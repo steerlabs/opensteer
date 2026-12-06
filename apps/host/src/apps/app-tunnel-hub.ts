@@ -155,12 +155,14 @@ export class AppTunnelHub {
   async connect(
     spec: AppRuntimeSpec,
     signal: AbortSignal,
+    expectedConnection?: RunnerConnectionId,
   ): Promise<{ stream: Duplex; port: number }> {
     const count = this.#counts.get(spec.appId) ?? 0;
     if (count >= 64) throw new AppTunnelError("Too many requests to this app");
     const computerId = spec.targetRunnerId ?? spec.folder.computerId;
     const connection = this.#runners.appConnection(computerId);
-    if (!connection) throw new AppTunnelError("The app's computer is not connected");
+    if (!connection || (expectedConnection && connection.connectionId !== expectedConnection))
+      throw new AppTunnelError("The app's computer is not connected");
     this.#counts.set(spec.appId, count + 1);
     const release = () => {
       const n = this.#counts.get(spec.appId) ?? 1;
@@ -231,7 +233,13 @@ export class AppTunnelHub {
 }
 
 function check(result: RunnerAppResult): RunnerAppResult {
+  if (!result.ok && result.reason === "termination_unknown")
+    throw new Error(result.error ?? "The computer did not confirm the server process ended");
   if (!result.ok)
-    throw new AppTunnelError(result.error ?? "App server failed", result.logTail, result.reason);
+    throw new AppTunnelError(
+      result.error ?? "App server failed",
+      result.logTail,
+      result.reason === "port_in_use" ? result.reason : undefined,
+    );
   return result;
 }

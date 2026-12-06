@@ -37,6 +37,7 @@ import {
 import {
   admitAppVisitor,
   admitCommand,
+  admitExecution,
   admitPluginServerCommand,
   admitServerPlacement,
   commandNotFoundMessage,
@@ -46,20 +47,25 @@ import {
   PluginRegistryStore,
   OpensteerStore,
   TriggerStore,
+  withPersonalTransaction,
   resolveResourceAccess,
   lineageAllowsPersonalContext,
   type AppAccessRecord,
   type AppApiStatus,
   type AppAuthorization,
   type AppKvEntry,
+  type AppMcpTool,
   type AppHostedRecord,
   type AppRecord,
   type AppRunScope,
-  type AppStore,
+  AppStore,
+  type AuthoritySubject,
   type AppVisitorAdmission,
   type CommandIdentity,
+  type DatabaseSchema,
   type PublishedApp,
 } from "@opensteer/database";
+import type { Transaction } from "kysely";
 import {
   appShareNext,
   type AppAccessGranted,
@@ -93,6 +99,8 @@ import type { AppShareLinks } from "./app-share.js";
 import { collectAppSources, snapshotAppFolder } from "./app-snapshot.js";
 import type { HostedAppsClientPort } from "./hosted-apps-client.js";
 import type { HostedAppSummary } from "@opensteer/control-plane-protocol";
+import { AppMcpSession } from "./app-mcp.js";
+import { answeredMcpError } from "../local-servers/mcp-clients.js";
 
 /** Who asks: the person from a client, an agent from its Run, or an automation script. */
 export type AppActor =
@@ -117,6 +125,11 @@ type AppPublishActor = AppActor;
 export interface AppCallLifetime {
   readonly targetRunnerId?: RunnerId;
   readonly sourceOnTarget?: true;
+  readonly prepare?: string;
+  readonly mcpPath?: string;
+  readonly pages?: { readonly path: string; readonly bundle?: boolean | undefined };
+  readonly staticPageSelected?: true;
+  readonly serverPage?: false;
   readonly signal?: AbortSignal;
   readonly checkLive?: () => Promise<void>;
 }
@@ -262,6 +275,10 @@ export class AppService {
   #hostedCleanupRetryTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #computers = new Map<RunnerId, Computer>();
   readonly #actual = new Map<AppId, Actual>();
+  readonly #mcpSessions = new Map<
+    string,
+    { handoff: PluginServerHandoff; session: AppMcpSession }
+  >();
   readonly #revocations = new Set<(appId: AppId, accessIds?: readonly string[]) => void>();
   readonly #bridgeRevocations = new Set<(appId: AppId) => void>();
   readonly #directory: string;
@@ -349,9 +366,7 @@ export class AppService {
               previous,
               lifetime,
             )
-          : input.static
-            ? await this.#publishBundle(actor, scope, publishKey, input, previous, lifetime)
-            : await this.#publishHtml(actor, scope, publishKey, input, previous, lifetime);
+          : await this.#publishPages(actor, scope, publishKey, input, previous, lifetime);
       // A server version made the app private: its visitors' open responses end now.
       if (result.revokedAccess.length) this.#endVisits(result.appId, result.revokedAccess);
       // A new version drops active API access until approved: end existing bridge SSE streams.
@@ -401,11 +416,16 @@ export class AppService {
     let server: AppServerSpec = {
       folder,
       command: start,
+      ...(lifetime.prepare ? { prepare: lifetime.prepare } : {}),
+      ...(lifetime.mcpPath ? { mcpPath: lifetime.mcpPath } : {}),
+      ...(lifetime.serverPage === false ? { page: false } : {}),
+      ...(lifetime.staticPageSelected ? { pageSource: "pages" } : {}),
       ...(lifetime.sourceOnTarget ? { sourceOnTarget: true } : {}),
     };
     const placement = { runnerId, readsFiles: Boolean(lifetime.sourceOnTarget) };
     await this.#admit(actor, lifetime, placement);
     await this.#ready(runnerId, lifetime.signal);
+    const pages = lifetime.pages ? await this.preparePages(lifetime.pages, lifetime) : {};
     if (!lifetime.sourceOnTarget && runnerId !== agentHome.computerId) {
       server = {
         ...server,
@@ -442,6 +462,7 @@ export class AppService {
         : {}),
       agentHome: server.sourceOnTarget ? server.folder : agentHome,
       command: server.command,
+      ...(server.snapshotDigest && server.prepare ? { prepare: server.prepare } : {}),
     };
     const abandon = async () => {
       if (reservation.published) {
@@ -472,6 +493,9 @@ export class AppService {
     }
     try {
       await this.#admit(actor, lifetime, placement);
+      const serverTools = server.mcpPath
+        ? await this.#readMcpTools(spec, server.mcpPath, runnerId, lifetime.signal)
+        : undefined;
       return await this.#options.apps.commit(
         {
           scope: run,
@@ -479,8 +503,10 @@ export class AppService {
           name: input.name,
           publishKey,
           expectedVersion: spec.version,
+          ...pages,
           server,
           serverGeneration: spec.generation,
+          ...(serverTools ? { serverTools } : {}),
         },
         this.#authorize(actor, lifetime, "read-write", placement),
       );
@@ -555,6 +581,11 @@ export class AppService {
           name: app.name,
           publishKey,
           expectedVersion: app.latestVersion + 1,
+          ...(app.version.bundle && app.version.sizeBytes !== null
+            ? { bundle: { manifest: app.version.bundle, totalBytes: app.version.sizeBytes } }
+            : app.version.sha256 && app.version.sizeBytes !== null
+              ? { html: { sha256: app.version.sha256, sizeBytes: app.version.sizeBytes } }
+              : {}),
           server: descriptor,
           serverGeneration: stopped.server.generation,
           moveToComputer: target,
@@ -568,7 +599,7 @@ export class AppService {
     });
   }
 
-  async #publishHtml(
+  async #publishPages(
     actor: AppPublishActor,
     scope: AppRunScope,
     publishKey: string,
@@ -576,13 +607,51 @@ export class AppService {
     previous: PublishedApp | undefined,
     lifetime: AppCallLifetime,
   ) {
-    if (!/\.html?$/iu.test(input.path))
+    const pages = await this.preparePages(input, lifetime);
+    await this.#admit(actor, lifetime);
+    const result = await this.#options.apps.commit(
+      {
+        scope,
+        ...(previous ? { appId: previous.id } : {}),
+        name: input.name,
+        publishKey,
+        ...pages,
+      },
+      this.#authorize(actor, lifetime),
+    );
+    if (previous && result.retiredServer)
+      await this.#halt(previous.computerId, previous.id, result.retiredServer.generation).catch(
+        () => undefined,
+      );
+    // Publishing a static bundle over a cloud-hosted server app enqueued its cloud cleanup atomically;
+    // abort any in-flight upload/follow job, drain immediately, and schedule retries on failure.
+    if (previous?.hosted) this.#abortHostedJob(previous.id);
+    if (previous?.hosted && this.#options.hostedApps)
+      await this.drainPendingHostedCleanups().catch(() => undefined);
+    return result;
+  }
+
+  preparePages(
+    input: {
+      readonly path: string;
+      readonly bundle?: boolean | undefined;
+      readonly static?: boolean | undefined;
+    },
+    lifetime: AppCallLifetime,
+  ) {
+    return input.bundle || input.static
+      ? this.#readBundle(input.path, lifetime).then((bundle) => ({ bundle }))
+      : this.#readHtml(input.path, lifetime).then((html) => ({ html }));
+  }
+
+  async #readHtml(path: string, lifetime: AppCallLifetime) {
+    if (!/\.html?$/iu.test(path))
       throw new OpensteerError({
         code: "bad_request",
         message: "Publish an HTML file (.html or .htm), or give start to publish a server folder",
       });
     // The file service resolves these opaque path segments inside Agent home.
-    const segments = input.path.replace(/^\.\//u, "").split("/");
+    const segments = path.replace(/^\.\//u, "").split("/");
     if (
       segments.some(
         (part) =>
@@ -660,51 +729,22 @@ export class AppService {
     } catch {
       throw new OpensteerError({ code: "bad_request", message: "App HTML must be UTF-8" });
     }
-    await this.#admit(actor, lifetime);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     // A digest names complete immutable bytes; interrupted writes cannot replace another version.
     await createPrivateFileAtomically(
       join(this.#directory, sha256),
       Buffer.from(bytes).toString("utf8"),
     );
-    await this.#admit(actor, lifetime);
-    const result = await this.#options.apps.commit(
-      {
-        scope,
-        ...(previous ? { appId: previous.id } : {}),
-        name: input.name,
-        publishKey,
-        html: { sha256, sizeBytes: bytes.byteLength },
-      },
-      this.#authorize(actor, lifetime),
-    );
-    // Publishing HTML over a server stops it; its port stays reserved for the app.
-    if (previous && result.retiredServer)
-      await this.#halt(previous.computerId, previous.id, result.retiredServer.generation).catch(
-        () => undefined,
-      );
-    // Publishing HTML over a cloud-hosted server app enqueued its cloud cleanup atomically;
-    // abort any in-flight upload/follow job, drain immediately, and schedule retries on failure.
-    if (previous?.hosted) this.#abortHostedJob(previous.id);
-    if (previous?.hosted && this.#options.hostedApps)
-      await this.drainPendingHostedCleanups().catch(() => undefined);
-    return result;
+    return { sha256, sizeBytes: bytes.byteLength };
   }
 
-  async #publishBundle(
-    actor: AppPublishActor,
-    scope: AppRunScope,
-    publishKey: string,
-    input: AppPublishInput,
-    previous: PublishedApp | undefined,
-    lifetime: AppCallLifetime,
-  ) {
+  async #readBundle(path: string, lifetime: AppCallLifetime) {
     const signal = AbortSignal.any([
       AbortSignal.timeout(60_000),
       ...(lifetime.signal ? [lifetime.signal] : []),
     ]);
     const collected = (
-      await staticBundleFiles(this.#options.files, input.path, {
+      await staticBundleFiles(this.#options.files, path, {
         signal,
         maximumDepth: bundleMaxDepth,
         maximumFiles: appBundleMaxFiles,
@@ -790,27 +830,7 @@ export class AppService {
       };
     }
 
-    await this.#admit(actor, lifetime);
-    const result = await this.#options.apps.commit(
-      {
-        scope,
-        ...(previous ? { appId: previous.id } : {}),
-        name: input.name,
-        publishKey,
-        bundle: { manifest, totalBytes },
-      },
-      this.#authorize(actor, lifetime),
-    );
-    if (previous && result.retiredServer)
-      await this.#halt(previous.computerId, previous.id, result.retiredServer.generation).catch(
-        () => undefined,
-      );
-    // Publishing a static bundle over a cloud-hosted server app enqueued its cloud cleanup atomically;
-    // abort any in-flight upload/follow job, drain immediately, and schedule retries on failure.
-    if (previous?.hosted) this.#abortHostedJob(previous.id);
-    if (previous?.hosted && this.#options.hostedApps)
-      await this.drainPendingHostedCleanups().catch(() => undefined);
-    return result;
+    return { manifest, totalBytes };
   }
 
   /** Retires abandoned reservations, drains pending hosted cleanups, then deletes unreferenced HTML and bundle blobs. */
@@ -1840,7 +1860,13 @@ export class AppService {
       });
   }
 
-  async stopConnectionServer(attempt: PluginServerHandoff): Promise<"ended" | "contact-lost"> {
+  async stopConnectionServer(
+    attempt: PluginServerHandoff & { readonly id?: string },
+  ): Promise<"ended" | "contact-lost"> {
+    if (attempt.backend === "http-mcp") {
+      const active = attempt.id ? this.#mcpSessions.get(attempt.id) : undefined;
+      return (await active?.session.close()) ? "ended" : "contact-lost";
+    }
     const appId = parseAppId(attempt.resourceId);
     await this.#options.apps.fenceServerGeneration(appId, attempt.generation, null);
     const computer = this.#computers.get(attempt.runnerId);
@@ -2027,43 +2053,9 @@ export class AppService {
         ? input.mintBridgeToken(app.version.version)
         : undefined;
     const wantsHtml = input.headers.accept?.includes("text/html") ?? input.path === "/";
-    if (!app.version.server) {
-      if (!["GET", "HEAD"].includes(input.method)) throw unavailable();
-      if (app.version.bundle) {
-        return this.#bundleResponse({
-          bundle: app.version.bundle,
-          path: input.path,
-          method: input.method,
-          accept: input.headers.accept,
-          theme: input.theme,
-          originMode: input.originMode,
-          ...(bridgeToken ? { bridgeToken } : {}),
-          visitor: false,
-        });
-      }
-      if ((input.originMode ? input.path.split("?")[0] : input.path) !== "/") throw unavailable();
-      const html = await this.#content(
-        app.version,
-        input.theme,
-        !!input.originMode,
-        false,
-        bridgeToken,
-      );
-      return {
-        status: 200,
-        headers: {
-          ...(input.originMode
-            ? {
-                ...appOriginHeaders(input.originMode),
-                "content-type": "text/html; charset=utf-8",
-                "cache-control": "private, no-store",
-              }
-            : { ...appFrameHeaders(), ...appCorsHeaders }),
-          "content-length": String(Buffer.byteLength(html)),
-        },
-        body: Readable.from(input.method === "HEAD" ? [] : [html]),
-      };
-    }
+    if (app.version.server?.page === false && !app.version.server.pageSource) throw unavailable();
+    if (!app.version.server || app.version.server.pageSource === "pages")
+      return this.staticPageResponse(input, app.version, bridgeToken);
     // Viewing never starts a server.
     const state = this.#view(app).state;
     if (state !== "running")
@@ -2111,7 +2103,12 @@ export class AppService {
   /** A tunnel to the exact running generation, never a start. */
   async connect(appId: string, userId: UserId, signal: AbortSignal) {
     const app = await this.#options.apps.get(userId, appId);
-    if (!app.version.server || !app.server)
+    if (
+      !app.version.server ||
+      !app.server ||
+      app.version.server.pageSource === "pages" ||
+      app.version.server.page === false
+    )
       throw new AppTunnelError("This app no longer runs a server");
     if (app.server.desiredState !== "running") throw new AppTunnelError(stateMessage.stopped);
     const computer = this.#computers.get(app.computerId);
@@ -2119,6 +2116,197 @@ export class AppService {
     if (!(await computer.synced))
       throw new AppTunnelError("This app's computer could not reconcile its app servers");
     return this.#options.tunnels.connect(await this.#spec(app), signal);
+  }
+
+  async staticPageResponse(
+    input: Pick<
+      Parameters<AppService["response"]>[0],
+      "method" | "path" | "headers" | "theme" | "originMode"
+    >,
+    source: {
+      readonly bundle?: AppBundleManifest | null;
+      readonly sha256?: string | null;
+      readonly sizeBytes: number | null;
+    },
+    bridgeToken?: string,
+  ): Promise<AppHttpResponse> {
+    if (!["GET", "HEAD"].includes(input.method)) throw unavailable();
+    if (source.bundle) {
+      return this.#bundleResponse({
+        bundle: source.bundle,
+        path: input.path,
+        method: input.method,
+        accept: input.headers.accept,
+        theme: input.theme,
+        originMode: input.originMode,
+        ...(bridgeToken ? { bridgeToken } : {}),
+        visitor: false,
+      });
+    }
+    if ((input.originMode ? input.path.split("?")[0] : input.path) !== "/") throw unavailable();
+    const html = await this.#content(source, input.theme, !!input.originMode, false, bridgeToken);
+    return {
+      status: 200,
+      headers: {
+        ...(input.originMode
+          ? {
+              ...appOriginHeaders(input.originMode),
+              "content-type": "text/html; charset=utf-8",
+              "cache-control": "private, no-store",
+            }
+          : { ...appFrameHeaders(), ...appCorsHeaders }),
+        "content-length": String(Buffer.byteLength(html)),
+      },
+      body: Readable.from(input.method === "HEAD" ? [] : [html]),
+    };
+  }
+
+  managedMcpTools(owner: UserId, appId?: string) {
+    return this.#options.apps.managedMcpTools(owner, appId).then((rows) =>
+      rows.map((row) => ({
+        ...row,
+        online: this.#computers.has(row.computerId),
+      })),
+    );
+  }
+
+  async callManagedMcp(input: {
+    readonly appId: AppId;
+    readonly owner: UserId;
+    readonly version: number;
+    readonly subject: AuthoritySubject;
+    readonly connectionId?: string;
+    readonly authorize: (tx: Transaction<DatabaseSchema>) => Promise<void>;
+    readonly tool: string;
+    readonly args: Readonly<Record<string, unknown>>;
+    readonly signal: AbortSignal;
+  }) {
+    const { apps, tunnels } = this.#options;
+    const app = await apps.get(input.owner, input.appId);
+    const path = app.version.server?.mcpPath;
+    if (!path || app.version.version !== input.version) throw missing();
+    if (app.server?.desiredState !== "running" || app.server.lastError)
+      throw new OpensteerError({ code: "conflict", message: stateMessage.stopped });
+    const spec = await this.#spec(app);
+    const connection = (await this.#ready(app.computerId, input.signal)).connection;
+    if (!connection.bootId) throw startFailure(new ComputerOfflineError());
+    const handoff: PluginServerHandoff = {
+      backend: "http-mcp",
+      resourceId: app.id,
+      generation: spec.generation,
+      runnerId: app.computerId,
+      runnerBootId: connection.bootId,
+      runnerConnectionId: connection.connectionId,
+    };
+    const signal = AbortSignal.any([input.signal, connection.signal, AbortSignal.timeout(30_000)]);
+    const session = new AppMcpSession(
+      tunnels,
+      { path, spec, connectionId: connection.connectionId },
+      signal,
+    );
+    const id = randomUUID();
+    this.#mcpSessions.set(id, { handoff, session });
+    let recorded = false;
+    try {
+      await withPersonalTransaction(apps.database, async (tx) => {
+        if (input.connectionId)
+          await tx
+            .selectFrom("agentConnections")
+            .select("id")
+            .where("id", "=", input.connectionId)
+            .forShare()
+            .executeTakeFirst();
+        await input.authorize(tx);
+        const current = await new AppStore(tx).get(input.owner, input.appId);
+        if (
+          current.server?.generation !== spec.generation ||
+          current.server.desiredState !== "running" ||
+          current.version.version !== spec.version
+        )
+          throw missing();
+        signal.throwIfAborted();
+        if (input.connectionId) {
+          const execution = await admitExecution(tx, {
+            ownerUserId: input.owner,
+            subject: input.subject,
+          });
+          if (execution.agentConnection?.agentConnectionId !== input.connectionId) throw missing();
+          await recordPluginServerHandoff(tx, execution, handoff, id);
+          recorded = true;
+        }
+      });
+      const client = await session.connect();
+      signal.throwIfAborted();
+      try {
+        return await client.callTool({ name: input.tool, arguments: input.args }, undefined, {
+          signal,
+        });
+      } catch (error) {
+        if (answeredMcpError(error)) throw error;
+        throw outcomeUnknown(
+          "The server did not confirm the MCP tool call. Check its outcome before repeating it.",
+        );
+      }
+    } finally {
+      const ended = await session.close();
+      this.#mcpSessions.delete(id);
+      if (recorded && ended) {
+        await apps.database
+          .updateTable("pluginServerAttempts")
+          .set({ terminalEvidenceAt: new Date() })
+          .where("id", "=", id)
+          .where("terminalEvidenceAt", "is", null)
+          .execute();
+      }
+    }
+  }
+
+  async #readMcpTools(
+    spec: AppRuntimeSpec,
+    path: string,
+    runnerId: RunnerId,
+    signal?: AbortSignal,
+  ) {
+    const connection = (await this.#ready(runnerId, signal)).connection;
+    const deadline = AbortSignal.any([
+      connection.signal,
+      AbortSignal.timeout(15_000),
+      ...(signal ? [signal] : []),
+    ]);
+    const session = new AppMcpSession(
+      this.#options.tunnels,
+      { spec, path, connectionId: connection.connectionId },
+      deadline,
+    );
+    try {
+      const client = await session.connect();
+      const tools = new Map<string, AppMcpTool>();
+      let cursor: string | undefined;
+      do {
+        const result = await client.listTools({ cursor }, { signal: deadline });
+        for (const tool of result.tools) {
+          if (tools.has(tool.name) || tools.size >= 500 || !tool.name || tool.name.length > 200)
+            throw new OpensteerError({
+              code: "bad_request",
+              message: "The MCP endpoint must declare at most 500 distinct tool names.",
+            });
+          tools.set(tool.name, {
+            name: tool.name,
+            title: tool.title ?? tool.name,
+            description: tool.description ?? "",
+            inputSchema: tool.inputSchema,
+            outputSchema: tool.outputSchema ?? null,
+            annotations: tool.annotations ?? {},
+          });
+        }
+        if (result.nextCursor && result.nextCursor === cursor)
+          throw new Error("The MCP endpoint repeated its tool cursor");
+        cursor = result.nextCursor;
+      } while (cursor);
+      return [...tools.values()];
+    } finally {
+      await session.close();
+    }
   }
 
   acceptTunnel(ticket: string, socket: import("ws").WebSocket): void {
@@ -2151,7 +2339,7 @@ export class AppService {
       appId: app.id,
       name: app.name,
       kind,
-      state,
+      state: app.version.server?.pageSource === "pages" ? "running" : state,
       ...(server && app.version.server
         ? {
             localUrl: `http://127.0.0.1:${server.port}`,
@@ -2220,6 +2408,9 @@ export class AppService {
         ? app.version.server.folder
         : await this.#options.agentHome(),
       command: app.version.server.command,
+      ...(app.version.server.snapshotDigest && app.version.server.prepare
+        ? { prepare: app.version.server.prepare }
+        : {}),
     };
   }
 
@@ -2445,6 +2636,13 @@ export class AppService {
     const actual = this.#actual.get(appId);
     if (!actual || actual.generation <= generation) this.#options.tunnels.close(appId);
     if (!connection || connection.signal.aborted) throw new ComputerOfflineError();
+    const sessions = [...this.#mcpSessions.values()].filter(
+      ({ handoff }) =>
+        handoff.resourceId === appId &&
+        handoff.generation <= generation &&
+        handoff.runnerConnectionId === connection.connectionId,
+    );
+    const closed = Promise.all(sessions.map(({ session }) => session.close()));
     await this.#options.tunnels.stop(computerId, connection, appId, generation);
     if (connection.bootId)
       await confirmPluginServerStop(this.#options.apps.database, {
@@ -2455,6 +2653,7 @@ export class AppService {
         runnerBootId: connection.bootId,
         runnerConnectionId: connection.connectionId,
       });
+    await closed;
     this.#observe(computerId, connection.connectionId, appId, generation, "stopped");
   }
 
@@ -2642,7 +2841,7 @@ export class AppService {
   }
 
   async #content(
-    version: { sha256: string | null; sizeBytes: number | null },
+    version: { sha256?: string | null; sizeBytes: number | null },
     theme: AppTheme,
     realOrigin: boolean,
     visitor = false,
@@ -2813,7 +3012,7 @@ function startFailure(error: unknown): OpensteerError {
     return new OpensteerError({
       code: "runner_offline",
       message: "The app's computer is not connected, so its server cannot start now.",
-      next: "Publish again once that computer is online.",
+      next: "Retry when that computer is online. This start was not queued.",
     });
   if (error instanceof AppTunnelError && error.portInUse)
     return new OpensteerError({

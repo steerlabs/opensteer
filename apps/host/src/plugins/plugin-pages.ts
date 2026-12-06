@@ -13,6 +13,7 @@ import {
   appRequestPath,
 } from "../apps/app-proxy.js";
 import type { PluginService } from "./plugin-service.js";
+import type { PluginRegistryStore } from "@opensteer/database";
 
 const unavailable = () =>
   new OpensteerError({ code: "not_found", message: "Plugin page is unavailable" });
@@ -23,15 +24,15 @@ type PageResponseInput = Parameters<AppService["response"]>[0];
 export class PluginPages {
   readonly #views = new Map<string, { plugin: string; user: UserId }>();
   readonly #tokens = new Map<string, string>();
-  readonly options: {
-    service: PluginService;
-    assertOwner: (user: UserId) => Promise<void>;
-    access: (user: UserId, plugin: string) => Promise<"all" | "read-only" | "off">;
-  };
+  readonly options: ConstructorParameters<typeof PluginPages>[0];
   constructor(options: {
     service: PluginService;
     assertOwner: (user: UserId) => Promise<void>;
     access: (user: UserId, plugin: string) => Promise<"all" | "read-only" | "off">;
+    staticPages?: {
+      readonly find: PluginRegistryStore["engineStaticPage"];
+      readonly respond: AppService["staticPageResponse"];
+    };
   }) {
     this.options = options;
   }
@@ -44,8 +45,12 @@ export class PluginPages {
   }
   async authorize(user: UserId, plugin: string) {
     await this.options.assertOwner(user);
+    if ((await this.options.access(user, plugin)) === "off") throw unavailable();
+    const pages = await this.options.staticPages?.find(user, plugin);
+    if (pages) return pages;
     const entry = await this.options.service.activeEntry(plugin);
-    if (!entry?.hasPage || (await this.options.access(user, plugin)) === "off") throw unavailable();
+    if (!entry?.hasPage) throw unavailable();
+    return undefined;
   }
   async view(user: UserId, plugin: string, theme: "light" | "dark") {
     await this.authorize(user, plugin);
@@ -66,7 +71,8 @@ export class PluginPages {
       ? input.userId
       : (await this.authorizeView(input.appId, input.token ?? "")).user;
     if (!user) throw unavailable();
-    await this.authorize(user, input.appId);
+    const pages = await this.authorize(user, input.appId);
+    if (pages) return this.options.staticPages!.respond(input, pages);
     appRequestPath(input.path);
     const headers = input.originMode
       ? appOriginRequestHeaders(input.headers)

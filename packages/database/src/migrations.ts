@@ -50,6 +50,7 @@ import {
 } from "./plugin-server-cutover-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
+import { applyPluginPageSelection } from "./plugin-page-selection-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1330,6 +1331,15 @@ export function migrationProvider(options?: {
               },
               [pluginRegistryMigrationName]: { up: applyPluginRegistry },
               [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
+              "0150_managed_plugin_mcp": {
+                up: async (db) => {
+                  await sql`
+                    alter table plugin_server_attempts drop constraint plugin_server_attempts_backend_check;
+                    alter table plugin_server_attempts add check (backend in ('http', 'mcp', 'http-mcp'))
+                  `.execute(db);
+                },
+              },
+              "0151_plugin_page_selection": { up: applyPluginPageSelection },
             }
           : {}),
       };

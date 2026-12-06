@@ -1956,8 +1956,8 @@ export interface PluginRegistryVersionTable {
   server: JsonColumn<
     | {
         readonly kind: "http";
-        readonly source: "in-place";
-        readonly page: true;
+        readonly source: "in-place" | "package";
+        readonly page: boolean;
         readonly spec: import("@opensteer/core").AppServerSpec;
       }
     | {
@@ -2340,7 +2340,7 @@ export interface DatabaseSchema {
     admittedGrantRevision: number;
     admittedAccessMode: ThreadAccessMode;
     threadId: ThreadId | null;
-    backend: "http" | "mcp";
+    backend: "http" | "mcp" | "http-mcp";
     resourceId: string;
     generation: number;
     runnerId: RunnerId;

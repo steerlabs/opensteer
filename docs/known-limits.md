@@ -12,6 +12,7 @@
   report stop state never proves one. Older CDP routes are closed without being tracked as
   attempts.
 - **Disconnected can include an uncertain end.** "Check its last action" marks it.
+- **A connected agent's server start requires an online Runner.** The Home does not queue an offline start for that agent.
 - **Opensteer can stop what happens next, not undo what was done.** That includes everything the
   person's own agents did for a connected agent with `tasks`, and anything an agent copied out.
 - **What a confirmed Stop proves.** A confirmed Stop proves that the engine and every process of

@@ -13,7 +13,7 @@ export interface PluginServerFence {
 }
 
 export interface PluginServerHandoff extends PluginServerFence {
-  readonly backend: "http" | "mcp";
+  readonly backend: "http" | "mcp" | "http-mcp";
   readonly resourceId: string;
   readonly generation: number;
 }
@@ -67,7 +67,7 @@ export async function confirmPluginServerStop(
   await db
     .updateTable("pluginServerAttempts")
     .set({ terminalEvidenceAt: new Date() })
-    .where("backend", "=", stop.backend)
+    .where("backend", "in", stop.backend === "http" ? ["http", "http-mcp"] : [stop.backend])
     .where("resourceId", "=", stop.resourceId)
     .where("generation", exact ? "=" : "<=", stop.generation)
     .where("runnerId", "=", stop.runnerId)

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AppIdSchema } from "./apps.js";
 import { ComputerAppBundleIdSchema, ComputerAppTeamIdSchema } from "./computer-app.js";
 import { DeviceIdSchema, PhoneDisplayDefinitionIdSchema } from "./devices.js";
 import { BrowserProfileIdSchema, BrowserSourceIdSchema } from "./ids.js";
@@ -19,7 +20,10 @@ export const AgentGrantPluginTargetSchema = z.discriminatedUnion("kind", [
   /** An installed plugin, by its stable package key. */
   z.strictObject({ kind: z.literal("installed"), pluginId: z.string().min(1).max(200) }),
   /** One local MCP server. */
-  z.strictObject({ kind: z.literal("local-server"), serverId: integrationId("isv") }),
+  z.strictObject({
+    kind: z.literal("local-server"),
+    serverId: z.union([integrationId("isv"), AppIdSchema]),
+  }),
   /** One device data account, such as Calendar on one phone. */
   z.strictObject({
     kind: z.literal("device-account"),

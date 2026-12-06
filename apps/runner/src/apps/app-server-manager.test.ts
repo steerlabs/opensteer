@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, writeFile, rm, readdir } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createServer } from "node:http";
 import type { AppRuntimeSpec } from "@opensteer/protocol";
 import { AppServerManager, type AppServerState } from "./app-server-manager.js";
@@ -268,6 +268,124 @@ it("lets Stop abort a pending start, which reports no failure and cannot run lat
     await expect(starting).rejects.toThrow("App server stopped");
     await expect(manager.start(spec)).rejects.toThrow(/stopped after the start/);
     expect(reports.states.filter((state) => state.state === "failed")).toEqual([]);
+  } finally {
+    await manager.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("prepares a snapshot once, reuses its outputs, and skips preparation for an in-place folder", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-app-prepared-"));
+  const inPlace = join(directory, "in-place");
+  await mkdir(inPlace);
+  const executions: string[] = [];
+  const manager = new AppServerManager({
+    privateDirectory: join(directory, "private"),
+    resolveRoot: async (spec) => {
+      if (!spec.snapshotDigest) return inPlace;
+      const root = await mkdtemp(join(directory, "snapshot-"));
+      await writeFile(
+        join(root, "prepare.cjs"),
+        `require('node:fs').writeFileSync('server.cjs', ${JSON.stringify(crashServer)});`,
+      );
+      return { root, remove: () => rm(root, { recursive: true, force: true }) };
+    },
+    planLaunch: async (id) => {
+      executions.push(id);
+      return (launch) => launch;
+    },
+    terminate: async (_id, stop) => {
+      await stop();
+      return "proven";
+    },
+  });
+  const spec = await specFor(directory, `${process.execPath} server.cjs`);
+  try {
+    const portable = {
+      ...spec,
+      snapshotDigest: "a".repeat(64),
+      prepare: `${process.execPath} prepare.cjs`,
+    };
+    await manager.start(portable);
+    expect(await (await fetch(`http://127.0.0.1:${spec.port}/`)).text()).toBe("ok");
+    await manager.stop(spec.appId, spec.generation);
+    await manager.start({ ...portable, generation: 2 });
+    expect(await (await fetch(`http://127.0.0.1:${spec.port}/`)).text()).toBe("ok");
+    await manager.stop(spec.appId, 2);
+    await writeFile(join(inPlace, "server.cjs"), crashServer);
+    await manager.start({ ...spec, generation: 3, prepare: "exit 1" });
+    expect(executions.filter((id) => id.endsWith(":prepare"))).toEqual([
+      `app:${spec.appId}:${spec.generation}:prepare`,
+    ]);
+  } finally {
+    await manager.stopAll();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("reports a failed preparation's output without starting the server", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-app-prepare-failed-"));
+  const root = join(directory, "source");
+  await mkdir(root);
+  const executions: string[] = [];
+  const manager = provenManager(root, executions);
+  const spec = await specFor(root, "exit 99");
+  try {
+    await expect(
+      manager.start({
+        ...spec,
+        snapshotDigest: "a".repeat(64),
+        prepare: "echo dependency-failed >&2; exit 7",
+      }),
+    ).rejects.toMatchObject({
+      message: "Server preparation exited with 7",
+      logTail: expect.stringContaining("dependency-failed"),
+    });
+    expect(executions).toEqual([`app:${spec.appId}:1:prepare`]);
+  } finally {
+    await manager.stopAll();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("stops a live preparation before reporting the generation stopped", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opensteer-app-prepare-stop-"));
+  const terminal: string[] = [];
+  const launches: string[] = [];
+  const manager = new AppServerManager({
+    resolveRoot: async () => root,
+    privateDirectory: join(root, "private"),
+    planLaunch: async (id) => {
+      launches.push(id);
+      return (launch) => launch;
+    },
+    terminate: async (id, stop) => {
+      await stop();
+      terminal.push(id);
+      return "proven";
+    },
+  });
+  const spec = await specFor(root, "exit 99");
+  await writeFile(
+    join(root, "prepare.cjs"),
+    `require('node:fs').writeFileSync('started', 'yes'); setInterval(() => {}, 1000);`,
+  );
+  try {
+    const result = expect(
+      manager.start({
+        ...spec,
+        snapshotDigest: "a".repeat(64),
+        prepare: `${process.execPath} prepare.cjs`,
+      }),
+    ).rejects.toThrow("App server stopped");
+    await vi.waitFor(async () => expect(await readFile(join(root, "started"), "utf8")).toBe("yes"));
+    await manager.stop(spec.appId, 1);
+    await result;
+    expect(launches).toEqual([`app:${spec.appId}:1:prepare`]);
+    expect(terminal).toEqual(launches);
+    await expect(readdir(join(root, "private", "prepared"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   } finally {
     await manager.stopAll();
     await rm(root, { recursive: true, force: true });

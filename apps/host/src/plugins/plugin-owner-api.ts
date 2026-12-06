@@ -11,7 +11,8 @@ import {
   EngineWebhookSetupSchema,
   EngineWebhookSchema,
 } from "./engine-feature-schemas.js";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { OpensteerError, raisedBeforeEffect, type UserId } from "@opensteer/core";
+import { callerLineage } from "../mcp/agent-caller.js";
 import {
   pluginDetailPreview,
   pluginLocalToolsMax,
@@ -56,6 +57,25 @@ type ServerCommand = Extract<
 >;
 type PublishCommand = Extract<PluginCommand, { type: "plugins.publish" }>;
 type PlaceCommand = Extract<PluginCommand, { type: "plugins.server.place" }>;
+type PageSource = NonNullable<PublishCommand["pageSource"]>;
+
+function invalidPublication(message: string) {
+  return raisedBeforeEffect(new OpensteerError({ code: "bad_request", message }));
+}
+
+function selectPageSource<P extends PageSource>(
+  requested: PageSource | undefined,
+  eligible: readonly P[],
+) {
+  if (requested !== undefined) {
+    const selected = eligible.find((source) => source === requested);
+    if (!selected) throw invalidPublication("Choose a page source this publication provides.");
+    return selected;
+  }
+  if (eligible.length > 1)
+    throw invalidPublication("Choose pageSource when more than one part serves a page.");
+  return eligible[0];
+}
 
 /**
  * The person's own authority over their plugins. Every call acts as the
@@ -91,10 +111,13 @@ export interface PluginOwnerApiOptions {
   readonly service: Service;
   readonly registry?: Pick<PluginRegistryStore, "enginePage">;
   readonly published?: {
-    readonly registry: Pick<PluginRegistryStore, "backend" | "engineVersion" | "packageServer">;
+    readonly registry: Pick<
+      PluginRegistryStore,
+      "backend" | "engineVersion" | "packageServer" | "enginePublishedVersion" | "admitPublication"
+    >;
     readonly apps: Pick<
       import("../apps/app-service.js").AppService,
-      "start" | "stop" | "delete" | "rollback" | "publish" | "place"
+      "start" | "stop" | "delete" | "rollback" | "publish" | "place" | "preparePages"
     >;
     readonly servers: Pick<
       import("../local-servers/local-server-service.js").LocalServerService,
@@ -1120,8 +1143,21 @@ export class PluginOwnerApi {
     const runtime = this.#options.published;
     if (!runtime)
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    const { server, pages } = command.parts;
+    const { server, pages, sandbox } = command.parts;
+    if (sandbox) {
+      if (server)
+        throw invalidPublication("This publication cannot yet combine a sandbox with a server.");
+      return this.#publishSandbox(command, userId, runtime, sandbox.path, authority);
+    }
+    const selectedPage = selectPageSource(command.pageSource, [
+      ...(pages ? ["pages" as const] : []),
+      ...(server?.kind === "start" && server.page ? ["server" as const] : []),
+    ]);
     if (server?.kind === "launch" || server?.kind === "attach") {
+      if (pages)
+        throw invalidPublication(
+          "This publication cannot yet combine static pages with a standalone MCP server.",
+        );
       if (command.pluginId)
         throw new OpensteerError({
           code: "bad_request",
@@ -1166,6 +1202,8 @@ export class PluginOwnerApi {
       this.#options.changed(userId);
       return { type: command.type, pluginId: plugin.id, version: plugin.activeVersion };
     }
+    if (server && !server.page && !server.mcpPath)
+      throw invalidPublication("The HTTP server must serve pages, declare an MCP path, or both.");
     if (!pages && !server)
       throw new OpensteerError({ code: "bad_request", message: "Choose a part to publish." });
     const target = server && (await runtime.deviceRunner(server.targetDeviceId));
@@ -1185,11 +1223,94 @@ export class PluginOwnerApi {
         ? {
             targetRunnerId: target,
             ...(server?.sourceOnTarget ? { sourceOnTarget: true } : {}),
+            ...(server?.kind === "start" && server.prepare ? { prepare: server.prepare } : {}),
+            ...(server?.kind === "start" && server.mcpPath ? { mcpPath: server.mcpPath } : {}),
+            ...(server?.page === false ? { serverPage: false } : {}),
+            ...(pages ? { pages } : {}),
+            ...(selectedPage === "pages" ? { staticPageSelected: true } : {}),
           }
         : {},
     );
     this.#options.changed(userId);
     return { type: command.type, pluginId: result.appId, version: result.version };
+  }
+
+  async #publishSandbox(
+    command: PublishCommand,
+    userId: UserId,
+    { registry, apps }: NonNullable<PluginOwnerApiOptions["published"]>,
+    path: string,
+    authority?: CommandAuthority,
+  ) {
+    if (command.pluginId && (await registry.backend(userId, command.pluginId))?.kind !== "engine")
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
+      );
+    const source = await this.#folder(path);
+    const sandboxPage = source.files.some(({ path }) => path === "ui/index.html");
+    const pageSource = selectPageSource(command.pageSource, [
+      ...(sandboxPage ? ["sandbox" as const] : []),
+      ...(command.parts.pages ? ["pages" as const] : []),
+    ]);
+    const sourcePages = command.parts.pages
+      ? await apps.preparePages(command.parts.pages, {})
+      : undefined;
+    const pages =
+      sourcePages &&
+      ("html" in sourcePages
+        ? sourcePages.html
+        : {
+            bundle: sourcePages.bundle.manifest,
+            sizeBytes: sourcePages.bundle.totalBytes,
+          });
+    const lineage = authority && callerLineage(authority.caller);
+    const key = JSON.stringify([
+      authority?.caller.key ?? userId,
+      command.type,
+      command.idempotencyKey,
+    ]);
+    const result = await this.#call(
+      this.#options.service.install(
+        {
+          ...source,
+          ...(command.pluginId ? { plugin: command.pluginId } : {}),
+          name: command.name,
+          key,
+          publication: {
+            sandboxPage,
+            pageSource: pageSource ?? null,
+            ...(pages ? { pages } : {}),
+            ...(lineage && !command.pluginId
+              ? { originConnectionId: lineage.agentConnectionId }
+              : {}),
+          },
+        },
+        owner,
+        undefined,
+        authority
+          ? async () => {
+              await registry.admitPublication(userId, authority.subject, command);
+            }
+          : undefined,
+      ),
+    );
+    if (result.status !== "installed") {
+      const message = z.object({ message: z.string() }).safeParse(result.error).data?.message;
+      throw invalidPublication((message ?? "The sandbox did not build.").slice(0, 1_800));
+    }
+    const version = await registry.enginePublishedVersion(
+      userId,
+      result.plugin.id,
+      result.version.id,
+    );
+    if (!version)
+      throw new OpensteerError({
+        code: "conflict",
+        message:
+          "The plug-in engine committed the sandbox but its registry version is unavailable.",
+      });
+    this.#options.changed(userId);
+    return { type: command.type, pluginId: result.plugin.id, version: version.version };
   }
 
   async #place(

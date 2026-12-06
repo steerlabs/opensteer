@@ -1,6 +1,8 @@
-import { AgentGrantSchema, type AgentGrant, type UserId } from "@opensteer/core";
+import { AgentGrantSchema, AppIdSchema, type AgentGrant, type UserId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
+import { assertCommandAdmitted, type AuthoritySubject } from "./resource-access.js";
+import type { Command } from "@opensteer/protocol/command-table";
 
 export class PluginRegistryStore {
   private readonly database: Kysely<DatabaseSchema>;
@@ -58,6 +60,21 @@ export class PluginRegistryStore {
     return row?.legacyVersionId;
   }
 
+  async enginePublishedVersion(owner: UserId, pluginId: string, deployment: string) {
+    return this.database
+      .selectFrom("pluginRegistryVersionIds as version")
+      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+      .select("version.version")
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.id", "=", pluginId)
+      .where("version.legacyVersionId", "=", deployment)
+      .executeTakeFirst();
+  }
+
+  admitPublication(ownerUserId: UserId, subject: AuthoritySubject, command: Command) {
+    return assertCommandAdmitted(this.database, { ownerUserId, subject, command });
+  }
+
   get(owner: UserId, id: string) {
     return this.database
       .selectFrom("pluginRegistryPlugins")
@@ -77,12 +94,30 @@ export class PluginRegistryStore {
           .onRef("version.pluginId", "=", "backend.pluginId")
           .onRef("version.version", "=", "backend.version"),
       )
-      .select("version.sandbox")
+      .select(["version.sandbox", "version.pageSource"])
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", id)
       .where("backend.legacyVersionId", "=", deployment)
       .executeTakeFirst();
-    return row?.sandbox?.hasPage ?? undefined;
+    return row?.pageSource === "pages" ? true : (row?.sandbox?.hasPage ?? undefined);
+  }
+
+  async engineStaticPage(owner: UserId, id: string) {
+    const row = await this.database
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .select("version.pages")
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.id", "=", id)
+      .where("plugin.deleting", "=", false)
+      .where("version.pageSource", "=", "pages")
+      .where("version.sandbox", "is not", null)
+      .executeTakeFirst();
+    return row?.pages;
   }
 
   /** Normalize grants submitted by clients that still name the legacy provider. */
@@ -95,7 +130,16 @@ export class PluginRegistryStore {
     )
       return grant;
     const result = await sql<{ grant: unknown }>`
-      select registry_canonical_grant(${JSON.stringify(grant)}::jsonb) as "grant"
+      select registry_canonical_grant(${JSON.stringify({
+        ...grant,
+        resources: grant.resources.map((resource) =>
+          resource.kind === "plugin" &&
+          resource.target.kind === "local-server" &&
+          AppIdSchema.safeParse(resource.target.serverId).success
+            ? { ...resource, target: { kind: "installed", pluginId: resource.target.serverId } }
+            : resource,
+        ),
+      })}::jsonb) as "grant"
     `.execute(this.database);
     return AgentGrantSchema.parse(result.rows[0]?.grant);
   }

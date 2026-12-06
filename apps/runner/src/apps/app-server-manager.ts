@@ -1,6 +1,7 @@
 import { programEnvironment, spawnSupervised, type SupervisedProcess } from "@opensteer/harness";
 import { hostCommandPlatform, planShellLaunch } from "@opensteer/shared/command";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,8 +35,8 @@ export interface AppServerState {
 }
 export class AppServerError extends Error {
   readonly logTail: string;
-  readonly reason: "port_in_use" | undefined;
-  constructor(message: string, logTail: string, reason?: "port_in_use") {
+  readonly reason: "port_in_use" | "termination_unknown" | undefined;
+  constructor(message: string, logTail: string, reason?: AppServerError["reason"]) {
     super(message);
     this.logTail = logTail;
     this.reason = reason;
@@ -72,6 +73,7 @@ export class AppServerManager {
   readonly #logs = new Map<string, string>();
   readonly #stopped = new Map<string, number>();
   readonly #starting = new Map<string, { generation: number; abort: AbortController }>();
+  readonly #preparations = new Map<string, { generation: number; stop: () => Promise<void> }>();
   readonly #listeners = new Set<(state: AppServerState) => void>();
   #epoch = 0;
   constructor(options: Options) {
@@ -118,7 +120,10 @@ export class AppServerManager {
         return this.#launch(spec, startSignal, epoch, current);
       })
       .catch((error: unknown) => {
-        if (!(error instanceof StaleStartError))
+        if (
+          !(error instanceof StaleStartError) &&
+          !(error instanceof AppServerError && error.reason === "termination_unknown")
+        )
           this.#emit({
             ...identity(spec),
             state: "failed",
@@ -162,6 +167,8 @@ export class AppServerManager {
       pending.abort.abort(new StaleStartError("App server stopped"));
     return this.#queues.run(appId, async () => {
       this.#logs.delete(appId);
+      const preparation = this.#preparations.get(appId);
+      if (preparation && preparation.generation <= generation) await preparation.stop();
       const server = this.#servers.get(appId);
       if (!server || server.spec.generation > generation) return;
       await this.#stop(server);
@@ -183,10 +190,15 @@ export class AppServerManager {
   ): Promise<void> {
     const wanted = new Map(apps.map((app) => [app.spec.appId, app]));
     const stops: Promise<void>[] = [];
-    for (const appId of new Set([...this.#servers.keys(), ...this.#starting.keys()])) {
+    for (const appId of new Set([
+      ...this.#servers.keys(),
+      ...this.#starting.keys(),
+      ...this.#preparations.keys(),
+    ])) {
       const entry = Math.max(
         this.#servers.get(appId)?.spec.generation ?? 0,
         this.#starting.get(appId)?.generation ?? 0,
+        this.#preparations.get(appId)?.generation ?? 0,
       );
       const app = wanted.get(appId);
       if (!app) stops.push(this.stop(appId, entry));
@@ -219,8 +231,11 @@ export class AppServerManager {
     for (const server of this.#servers.values())
       server.abort.abort(new Error("App connection was lost"));
     await Promise.all(
-      [...new Set([...this.#queues.keys(), ...this.#servers.keys()])].map((appId) =>
+      [
+        ...new Set([...this.#queues.keys(), ...this.#servers.keys(), ...this.#preparations.keys()]),
+      ].map((appId) =>
         this.#queues.run(appId, async () => {
+          await this.#preparations.get(appId)?.stop();
           const server = this.#servers.get(appId);
           if (server) await this.#stop(server);
         }),
@@ -234,6 +249,7 @@ export class AppServerManager {
     epoch: number,
     previous: Server | undefined,
   ): Promise<number> {
+    await this.#preparations.get(spec.appId)?.stop();
     // Resolve and check the identity-bound root even when replacing a live server.
     const source = await this.#options.resolveRoot(spec, signal);
     const folder = typeof source === "string" ? source : source.root;
@@ -264,6 +280,22 @@ export class AppServerManager {
         this.#options.privateDirectory ?? join(tmpdir(), "opensteer-app-launches");
       await mkdir(privateRoot, { recursive: true, mode: 0o700 });
       launchDirectory = await mkdtemp(join(privateRoot, "app-"));
+      if (spec.snapshotDigest && spec.prepare) {
+        const workingDirectory = launchDirectory;
+        await this.#prepare(
+          spec,
+          spec.snapshotDigest,
+          spec.prepare,
+          folder,
+          privateRoot,
+          workingDirectory,
+          signal,
+          async () => {
+            await rm(workingDirectory, { recursive: true, force: true });
+            await releaseRoot?.();
+          },
+        );
+      }
       const wrap = await this.#options.planLaunch(executionId, {
         environment,
         privateDirectory: launchDirectory,
@@ -364,10 +396,118 @@ export class AppServerManager {
         );
       }
     } finally {
-      if (!launched) await releaseRoot?.();
-      if (launchDirectory && this.#servers.get(spec.appId)?.launchDirectory !== launchDirectory)
-        await rm(launchDirectory, { recursive: true, force: true });
-      if (!this.#servers.has(spec.appId)) this.#slots.delete(spec.appId);
+      if (!this.#preparations.has(spec.appId)) {
+        if (!launched) await releaseRoot?.();
+        if (launchDirectory && this.#servers.get(spec.appId)?.launchDirectory !== launchDirectory)
+          await rm(launchDirectory, { recursive: true, force: true });
+        if (!this.#servers.has(spec.appId)) this.#slots.delete(spec.appId);
+      }
+    }
+  }
+
+  async #prepare(
+    spec: AppRuntimeSpec,
+    digest: string,
+    command: string,
+    folder: string,
+    privateRoot: string,
+    launchDirectory: string,
+    signal: AbortSignal,
+    discard: () => Promise<void>,
+  ): Promise<void> {
+    const key = createHash("sha256")
+      .update(JSON.stringify([digest, command]))
+      .digest("hex");
+    const cache = join(privateRoot, "prepared", spec.appId);
+    const prepared = join(cache, key);
+    const copyOptions = { recursive: true, verbatimSymlinks: true } as const;
+    const cached = await lstat(prepared).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    signal.throwIfAborted();
+    if (cached?.isDirectory()) {
+      await cp(prepared, folder, copyOptions);
+      return;
+    }
+    if (cached) throw new Error("Invalid prepared server cache directory");
+
+    const environment = { ...programEnvironment(), PLUGIN_ROOT: folder };
+    const executionId = `app:${spec.appId}:${spec.generation}:prepare`;
+    const wrap = await this.#options.planLaunch(executionId, {
+      environment,
+      privateDirectory: launchDirectory,
+      workspacePath: folder,
+    });
+    const shell = planShellLaunch(command, { environment, platform: hostCommandPlatform() });
+    signal.throwIfAborted();
+    const child = spawnSupervised({
+      ...wrap({ executable: shell.executable, args: shell.args, cwd: folder, environment }),
+      output: "raw",
+      stdin: "closed",
+      ...(shell.windowsCommandLine ? { windowsCommandLine: shell.windowsCommandLine } : {}),
+    });
+    let log: Buffer = Buffer.alloc(0);
+    const append = (chunk: Buffer) => {
+      log = Buffer.from(Buffer.concat([log, chunk]).subarray(-16 * 1_024));
+    };
+    const output = Promise.allSettled([drain(child.stdout, append), drain(child.stderr, append)]);
+    let releaseAfterStop: (() => Promise<void>) | undefined;
+    const stop = async () => {
+      const proof = await this.#options
+        .terminate(executionId, () => child.terminate(500))
+        .catch(() => "unknown" as const);
+      if (proof === "unknown")
+        throw new AppServerError(
+          "The computer could not confirm preparation ended",
+          log.toString("utf8"),
+          "termination_unknown",
+        );
+      await withTimeout(output, 5_000, {
+        timeoutError: () =>
+          new AppServerError(
+            "Preparation output did not close",
+            log.toString("utf8"),
+            "termination_unknown",
+          ),
+      });
+      if (releaseAfterStop) {
+        await releaseAfterStop();
+        this.#slots.delete(spec.appId);
+      }
+      this.#preparations.delete(spec.appId);
+    };
+    this.#preparations.set(spec.appId, { generation: spec.generation, stop });
+    let failure: unknown;
+    try {
+      const { code } = await withTimeout(child.exited, 30_000, {
+        signal,
+        timeoutError: () => new Error("Server preparation timed out"),
+      });
+      if (code !== 0) throw new Error(`Server preparation exited with ${code ?? "a signal"}`);
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      await stop();
+    } catch (error) {
+      releaseAfterStop = discard;
+      throw error;
+    }
+    signal.throwIfAborted();
+    if (failure)
+      throw new AppServerError(
+        failure instanceof Error ? failure.message : "Server preparation failed",
+        log.toString("utf8"),
+      );
+    await mkdir(cache, { recursive: true, mode: 0o700 });
+    const staged = await mkdtemp(join(cache, ".stage-"));
+    try {
+      await cp(folder, staged, copyOptions);
+      signal.throwIfAborted();
+      await rename(staged, prepared);
+    } finally {
+      await rm(staged, { force: true, recursive: true });
     }
   }
 
@@ -389,6 +529,7 @@ export class AppServerManager {
       throw new AppServerError(
         `Cannot prove app server ${server.spec.appId} stopped; retry stopping it before restarting`,
         server.log.toString("utf8"),
+        "termination_unknown",
       );
     await withTimeout(server.closed, 5_000, {
       timeoutError: () => new Error("App server did not stop"),
@@ -417,6 +558,7 @@ function sameRuntime(left: AppRuntimeSpec, right: AppRuntimeSpec): boolean {
     left.version === right.version &&
     left.port === right.port &&
     left.command === right.command &&
+    left.prepare === right.prepare &&
     left.snapshotDigest === right.snapshotDigest &&
     left.targetRunnerId === right.targetRunnerId &&
     left.folder.computerId === right.folder.computerId &&

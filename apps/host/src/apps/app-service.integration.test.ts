@@ -2,7 +2,7 @@ import { DeviceIdSchema } from "@opensteer/core";
 import Fastify from "fastify";
 import { slackChannelProviderManifest } from "@opensteer/channel-core";
 import { once } from "node:events";
-import { createServer, request, type Server } from "node:http";
+import { createServer, request, type RequestListener, type Server } from "node:http";
 import { Readable } from "node:stream";
 import { IdentityService } from "@opensteer/identity";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -29,6 +29,8 @@ import {
 } from "@opensteer/core";
 import {
   AgentConnectionStore,
+  admitExecution,
+  authorizeTarget,
   AppStore,
   PluginRegistryStore,
   pluginServerAttempt,
@@ -55,6 +57,13 @@ import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-ow
 import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
 import type { AdministrationService } from "../administration/administration-service.js";
 import { dispatchCommand } from "../commands/dispatch.js";
+import { readVerifiedPluginSnapshot } from "@opensteer/agent-plugins";
+import { AppServerManager, launchPluginPackage, openAppTunnel } from "@opensteer/runner";
+import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { WebSocketServer } from "ws";
 
 const html = "<title>First</title><body><h1>First</h1>";
 
@@ -170,6 +179,353 @@ function serviceFor(
 }
 
 describeStore("published app HTML", (it) => {
+  it("selects static pages while retaining an independently stoppable HTTP server", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.startRunFixture("composite-http-page");
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-composite-page-"));
+    let service: AppService;
+    const runner = fakeRunner(fixture.runnerId, () => service);
+    service = serviceFor(f.database, fixture.agentHome, {
+      dataDirectory: directory,
+      tunnels: new AppTunnelHub(runner.runners),
+    }).service;
+    const owner = { kind: "person", ownerId: fixture.userId } as const;
+    const api = new PluginOwnerApi({
+      assertOwner: async () => {},
+      changed: () => {},
+      published: {
+        registry: new PluginRegistryStore(f.database),
+        apps: service,
+        deviceRunner: async () => fixture.runnerId,
+      },
+    } as unknown as PluginOwnerApiOptions);
+    const command = {
+      type: "plugins.publish",
+      idempotencyKey: "both-page-parts",
+      name: "Static front and HTTP server",
+      parts: {
+        pages: { path: "index.html" },
+        server: {
+          kind: "start",
+          targetDeviceId: await f.store.requireSelfDeviceId(fixture.runnerId),
+          page: true,
+          source: ".",
+          start: "fixture-server",
+        },
+      },
+    } as const;
+    try {
+      await runner.connect();
+      const context = testHostApiContext(fixture.userId);
+      await expect(api.command(command, context)).rejects.toThrow(/Choose pageSource/);
+      expect(runner.starts).toHaveLength(0);
+      const result = await api.command({ ...command, pageSource: "pages" }, context);
+      if (result.type !== "plugins.publish") throw new Error("Missing publication receipt");
+      const { pluginId, version } = result;
+      expect(
+        await f.database
+          .selectFrom("pluginRegistryVersions")
+          .selectAll()
+          .where("pluginId", "=", pluginId)
+          .where("version", "=", version)
+          .executeTakeFirstOrThrow(),
+      ).toMatchObject({
+        pageSource: "pages",
+        pages: { sha256: expect.any(String) },
+        server: { kind: "http", page: true },
+      });
+      await service.stop(owner, pluginId);
+      const response = await service.response({
+        appId: pluginId,
+        userId: fixture.userId,
+        originMode: { origin: "https://composite.fixture.invalid", parents: [] },
+        theme: "light",
+        path: "/",
+        prefix: "",
+        method: "GET",
+        headers: {},
+        signal: AbortSignal.timeout(2_000),
+      });
+      expect(response.status).toBe(200);
+      let page = "";
+      for await (const chunk of response.body) page += String(chunk);
+      expect(page).toContain("<h1>First</h1>");
+      expect(runner.serving(pluginId)).toBe(false);
+    } finally {
+      await runner.disconnect();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("carries managed MCP over the declared app tunnel and closes the exact session on Disconnect", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.startRunFixture("managed-app-mcp");
+    await f.enablePersonalRemoteAccess();
+    const runnerId = createId("runner");
+    await enrollTestRunner(f.store, {
+      createdBy: fixture.userId,
+      runnerId,
+      name: "Remote MCP computer",
+      allowedModules: personalComputerGrant,
+      runnerKind: "local",
+      tokenSuffix: "managed-app-mcp",
+      environmentId: createId("environment"),
+    });
+    const relays = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(relays, "listening");
+    const address = relays.address();
+    if (!address || typeof address === "string") throw new Error("Expected a fixture relay port");
+    let service: AppService;
+    relays.on("connection", (socket, request) => {
+      const ticket = new URL(request.url ?? "/", "http://127.0.0.1").searchParams.get("ticket");
+      service.acceptTunnel(ticket ?? "", socket);
+    });
+    const sessions = new Map<string, StreamableHTTPServerTransport>();
+    const toolReceived = Promise.withResolvers<void>();
+    const finishTool = Promise.withResolvers<void>();
+    let calls = 0;
+    const intake: RequestListener = (request, reply) => {
+      if (request.url !== "/tools/mcp") {
+        reply.writeHead(404).end();
+        return;
+      }
+      const existing = request.headers["mcp-session-id"];
+      if (typeof existing === "string") {
+        const session = sessions.get(existing);
+        if (!session) {
+          reply.writeHead(404).end();
+          return;
+        }
+        void session.handleRequest(request, reply).catch((error: Error) => reply.destroy(error));
+        return;
+      }
+      const server = new McpServer(
+        { name: "managed-fixture", version: "1" },
+        { capabilities: { tools: {} } },
+      );
+      const session = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => crypto.randomUUID(),
+        enableJsonResponse: true,
+        onsessioninitialized: (id) => {
+          sessions.set(id, session);
+        },
+        onsessionclosed: (id) => {
+          sessions.delete(id);
+        },
+      });
+      server.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [
+          { name: "count", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+        ],
+      }));
+      server.setRequestHandler(CallToolRequestSchema, async () => {
+        if (++calls === 2) {
+          toolReceived.resolve();
+          await finishTool.promise;
+        }
+        return { content: [{ type: "text", text: String(calls) }] };
+      });
+      void server
+        .connect(session as unknown as Transport)
+        .then(() => session.handleRequest(request, reply))
+        .catch((error: Error) => reply.destroy(error));
+    };
+    const remote = fakeRunner(runnerId, () => service, {
+      intake,
+      tunnel: new URL(`http://127.0.0.1:${address.port}`),
+    });
+    const actor = { kind: "person", ownerId: fixture.userId } as const;
+    const connections = new AgentConnectionStore(f.database);
+    const deviceId = await f.store.requireSelfDeviceId(runnerId);
+    const agent = await connections.create({
+      userId: fixture.userId,
+      label: "Selected managed MCP caller",
+      clientName: "Selected managed MCP caller",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: { scope: "selected", tasks: false, resources: [{ kind: "device", deviceId }] },
+    });
+    await connections.connect(agent.id, { accessHash: `hash-${crypto.randomUUID()}` });
+    const subject = { kind: "connection", agentConnectionId: agent.id } as const;
+    let verifyAttempt = false;
+    service = serviceFor(f.database, fixture.agentHome, {
+      tunnels: new AppTunnelHub({
+        ...remote.runners,
+        async requestApp(id, connection, request, signal) {
+          if (request.type === "host.app.connect" && verifyAttempt)
+            expect(
+              await f.database
+                .selectFrom("pluginServerAttempts")
+                .select("id")
+                .where("backend", "=", "http-mcp")
+                .where("terminalEvidenceAt", "is", null)
+                .where("connectionId", "=", agent.id)
+                .executeTakeFirst(),
+            ).toBeDefined();
+          return remote.runners.requestApp(id, connection, request, signal);
+        },
+      }),
+    }).service;
+    try {
+      await remote.connect();
+      const { appId, version } = await service.publish(
+        actor,
+        "mcp-page",
+        {
+          name: "Counter",
+          path: ".",
+          start: "fixture-server",
+        },
+        { targetRunnerId: runnerId, mcpPath: "/tools/mcp" },
+      );
+      expect(await service.managedMcpTools(fixture.userId, appId)).toMatchObject([
+        { name: "count", appId, version },
+      ]);
+      expect(sessions.size).toBe(0);
+      verifyAttempt = true;
+      const call = () =>
+        service.callManagedMcp({
+          appId,
+          version,
+          owner: fixture.userId,
+          subject,
+          connectionId: agent.id,
+          tool: "count",
+          args: {},
+          signal: AbortSignal.timeout(15_000),
+          authorize: async (tx) => {
+            const execution = await admitExecution(tx, { ownerUserId: fixture.userId, subject });
+            expect(
+              authorizeTarget(execution, {
+                kind: "plugin",
+                target: { kind: "local-server", serverId: appId },
+              }),
+            ).toBe("read-write");
+            expect(
+              authorizeTarget(execution, {
+                kind: "plugin",
+                target: { kind: "installed", pluginId: appId },
+              }),
+            ).toBeNull();
+          },
+        });
+      await expect(call()).resolves.toMatchObject({ content: [{ type: "text", text: "1" }] });
+      expect(sessions.size).toBe(0);
+      const interrupted = expect(call()).rejects.toMatchObject({ reason: "outcome_unknown" });
+      await toolReceived.promise;
+      const attempt = await f.database
+        .selectFrom("pluginServerAttempts")
+        .selectAll()
+        .where("terminalEvidenceAt", "is", null)
+        .where("connectionId", "=", agent.id)
+        .executeTakeFirstOrThrow();
+      await expect(service.stopConnectionServer(attempt)).resolves.toBe("ended");
+      await interrupted;
+      expect(sessions.size).toBe(0);
+      verifyAttempt = false;
+      await service.stop(actor, appId);
+      await expect(call()).rejects.toThrow(/server is stopped/);
+      expect(remote.starts).toHaveLength(1);
+    } finally {
+      finishTool.resolve();
+      await remote.disconnect();
+      for (const client of relays.clients) client.terminate();
+      await new Promise<void>((resolve) => relays.close(() => resolve()));
+    }
+  });
+
+  it("prepares a Home-source snapshot on the remote Runner before serving it", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.startRunFixture("remote-prepare");
+    await f.enablePersonalRemoteAccess();
+    const runnerId = createId("runner");
+    await enrollTestRunner(f.store, {
+      createdBy: fixture.userId,
+      runnerId,
+      name: "Remote build computer",
+      allowedModules: personalComputerGrant,
+      runnerKind: "local",
+      tokenSuffix: "remote-prepare",
+      environmentId: createId("environment"),
+    });
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-remote-prepare-"));
+    const serverSource = `require('node:http').createServer((_, out) => out.end('built on Runner')).listen(process.env.PORT, '127.0.0.1');`;
+    const files = htmlFiles(() =>
+      Buffer.from(
+        `require('node:fs').writeFileSync('server.cjs', ${JSON.stringify(serverSource)});`,
+      ),
+    );
+    const list = await files.list();
+    files.list.mockResolvedValue({
+      ...list,
+      entries: [{ ...list.entries[0]!, name: "prepare.cjs" }],
+    });
+    const manager = new AppServerManager({
+      privateDirectory: join(directory, "runner", "private"),
+      resolveRoot: (spec) => {
+        const digest = spec.snapshotDigest!;
+        return launchPluginPackage({
+          stateDirectory: join(directory, "runner"),
+          digest,
+          fetchSnapshot: async () =>
+            (
+              await readVerifiedPluginSnapshot(
+                join(directory, "plugins", "data", "packages", digest),
+                digest,
+              )
+            ).map(({ path, mode, bytes }) => ({ path, mode, content: bytes.toString("base64") })),
+        });
+      },
+      planLaunch: async () => (launch) => launch,
+      terminate: async (_id, stop) => {
+        await stop();
+        return "proven";
+      },
+    });
+    let service: AppService;
+    const remote = fakeRunner(runnerId, () => service);
+    let started: AppRuntimeSpec | undefined;
+    service = serviceFor(f.database, fixture.agentHome, {
+      dataDirectory: directory,
+      files,
+      tunnels: new AppTunnelHub({
+        ...remote.runners,
+        async requestApp(id, connection, request, signal) {
+          if (request.type === "host.app.start") {
+            started = request.spec;
+            await manager.start(request.spec, signal);
+            return remote.result(request.spec.appId, request.spec.generation, {
+              ok: true,
+              port: request.spec.port,
+            });
+          }
+          return remote.runners.requestApp(id, connection, request, signal);
+        },
+      }),
+    }).service;
+    try {
+      await remote.connect();
+      await service.publish(
+        { kind: "person", ownerId: fixture.userId },
+        "portable-prepare",
+        { name: "Remote prepared app", path: ".", start: `${process.execPath} server.cjs` },
+        { targetRunnerId: runnerId, prepare: `${process.execPath} prepare.cjs` },
+      );
+      expect(started).toMatchObject({ targetRunnerId: runnerId, folder: fixture.agentHome });
+      expect(await (await fetch(`http://127.0.0.1:${started!.port}`)).text()).toBe(
+        "built on Runner",
+      );
+    } finally {
+      await manager.stopAll();
+      await remote.disconnect();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("pins Home source for a remote computer and runs a device source in place", async ({
     storeFixture: f,
   }) => {
@@ -1798,7 +2154,11 @@ async function text(body: Readable): Promise<string> {
  * A controlled Runner: each started app is an in-process HTTP server on its fixed port.
  * Process-tree containment is proven by the Runner's own manager tests.
  */
-function fakeRunner(computerId: RunnerId, service: () => AppService) {
+function fakeRunner(
+  computerId: RunnerId,
+  service: () => AppService,
+  { intake, tunnel }: { readonly intake?: RequestListener; readonly tunnel?: URL } = {},
+) {
   const base = RunnerConnectionFenceSchema.parse({
     runnerId: computerId,
     bootId: `rbt_${crypto.randomUUID()}`,
@@ -1853,7 +2213,7 @@ function fakeRunner(computerId: RunnerId, service: () => AppService) {
     if (running) running.generation = spec.generation;
     else {
       starts.push(spec);
-      const server = createServer((_request, response) => response.end(spec.appId));
+      const server = createServer(intake ?? ((_request, response) => response.end(spec.appId)));
       server.listen(spec.port, "127.0.0.1");
       await once(server, "listening", { signal: AbortSignal.timeout(2_000) });
       servers.set(spec.appId, { server, generation: spec.generation });
@@ -1864,11 +2224,28 @@ function fakeRunner(computerId: RunnerId, service: () => AppService) {
   const runners: AppRunners = {
     appConnection: (id) =>
       id === computerId && current
-        ? { connectionId: current.connectionId, signal: current.controller.signal }
+        ? {
+            connectionId: current.connectionId,
+            signal: current.controller.signal,
+            bootId: base.bootId,
+          }
         : undefined,
-    requestApp: async (_computer, connectionId, request) => {
+    requestApp: async (_computer, connectionId, request, signal) => {
       if (current?.connectionId !== connectionId) throw new Error("App connection was replaced");
       if (request.type === "host.app.start") return start(request.spec);
+      if (request.type === "host.app.connect" && tunnel) {
+        const { spec, ticket } = request;
+        if (servers.get(spec.appId)?.generation !== spec.generation)
+          return result(spec.appId, spec.generation, { ok: false, error: "Stale connection" });
+        await openAppTunnel(
+          { hostUrl: tunnel, mode: "development", controlCaPath: undefined },
+          ticket,
+          spec.port,
+          current.controller.signal,
+          signal,
+        );
+        return result(spec.appId, spec.generation, { ok: true, port: spec.port });
+      }
       if (request.type === "host.app.stop") {
         await close(request.appId, request.generation);
         return result(request.appId, request.generation, { ok: true });
@@ -1886,6 +2263,7 @@ function fakeRunner(computerId: RunnerId, service: () => AppService) {
   };
   return {
     runners,
+    result,
     starts,
     serving: (appId: string) => servers.has(appId),
     failNextStart: (error: string, logTail: string) => {

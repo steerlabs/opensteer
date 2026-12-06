@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { pluginOwnerId } from "./engine-protocol.js";
 import {
   OpensteerError,
+  AppIdSchema,
   agentGrantAccess,
   type AgentGrant,
   type AgentGrantPluginTarget,
@@ -292,7 +293,14 @@ export class PluginAuthority {
     signal?.throwIfAborted();
     const settings = await settingsStore.settings(owner);
     let grants: Record<string, "all" | "read-only" | "off"> = Object.fromEntries(
-      settings.map((s) => [s.pluginId, s.access]),
+      settings.flatMap((s) =>
+        AppIdSchema.safeParse(s.pluginId).success
+          ? [
+              [s.pluginId, s.access],
+              [`app_server_${s.pluginId}`, s.access],
+            ]
+          : [[s.pluginId, s.access]],
+      ),
     );
     if (input.plugin && input.write && (grants[input.plugin] ?? "all") !== "all")
       return { allowed: false, grants };

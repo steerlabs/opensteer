@@ -1,4 +1,7 @@
 export * from "./app-config.js";
+export { AppServerManager } from "./apps/app-server-manager.js";
+export { openAppTunnel } from "./apps/app-tunnel.js";
+export { launchPluginPackage } from "./skills/plugin-cache.js";
 export * from "./skills/agent-skills.js";
 export * from "./agent/command-ledger.js";
 export * from "./harness/harness-registry.js";

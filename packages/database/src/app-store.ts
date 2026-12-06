@@ -52,6 +52,15 @@ export const appPortCount = 16_384;
 export const appListLimit = 500;
 export const appVersionRetentionLimit = 20;
 
+export interface AppMcpTool {
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly outputSchema: Readonly<Record<string, unknown>> | null;
+  readonly annotations: Readonly<Record<string, unknown>>;
+}
+
 export interface AppServerRecord {
   readonly port: number;
   readonly desiredState: "running" | "stopped";
@@ -241,7 +250,17 @@ export class AppStore {
 
   async referencedDigests(): Promise<readonly string[]> {
     return (
-      await this.database.selectFrom("appVersions").select("sha256").distinct().execute()
+      await this.database
+        .selectFrom("appVersions")
+        .select("sha256")
+        .distinct()
+        .union(
+          this.database
+            .selectFrom("pluginRegistryVersions")
+            .select(sql<string | null>`pages->>'sha256'`.as("sha256"))
+            .where("sandbox", "is not", null),
+        )
+        .execute()
     ).flatMap((row) => (row.sha256 ? [row.sha256] : []));
   }
 
@@ -251,6 +270,12 @@ export class AppStore {
       .selectFrom("appVersions")
       .select("bundle")
       .where("bundle", "is not", null)
+      .unionAll(
+        this.database
+          .selectFrom("pluginRegistryVersions")
+          .select(sql<AppBundleManifest | null>`pages->'bundle'`.as("bundle"))
+          .where("sandbox", "is not", null),
+      )
       .execute();
     const digests = new Set<string>();
     for (const row of rows) {
@@ -769,6 +794,7 @@ export class AppStore {
       readonly bundle?: { readonly manifest: AppBundleManifest; readonly totalBytes: number };
       readonly server?: AppServerSpec;
       readonly serverGeneration?: number;
+      readonly serverTools?: readonly AppMcpTool[];
       readonly moveToComputer?: RunnerId;
     },
     authorize?: AppAuthorization,
@@ -781,12 +807,15 @@ export class AppStore {
     readonly revokedAccess: readonly string[];
   }> {
     const name = AppNameSchema.parse(input.name);
-    const kindCount =
-      Number(Boolean(input.html)) + Number(Boolean(input.bundle)) + Number(Boolean(input.server));
-    if (kindCount !== 1)
+    const pages = Boolean(input.html || input.bundle);
+    if (
+      (!pages && !input.server) ||
+      (input.html && input.bundle) ||
+      (input.server?.pageSource === "pages" && !pages)
+    )
       throw new OpensteerError({
         code: "bad_request",
-        message: "Publish exactly one of HTML, static bundle, or server",
+        message: "Publish a static page, a server, or both. Choose one static page format.",
       });
     if (input.html && (input.html.sizeBytes < 1 || input.html.sizeBytes > appMaxBytes))
       throw new OpensteerError({
@@ -919,6 +948,47 @@ export class AppStore {
           createdAt: now,
         })
         .execute();
+      const serverTools =
+        input.serverTools ??
+        (input.moveToComputer && input.server?.mcpPath
+          ? await tx
+              .selectFrom("pluginServerTools")
+              .select([
+                "name",
+                "title",
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "annotations",
+              ])
+              .where("pluginId", "=", app.id)
+              .where(
+                "version",
+                "=",
+                effectiveActiveVersion(app.latestVersion, app.activeVersion, app.activeVersionBase),
+              )
+              .where("status", "=", "active")
+              .execute()
+          : []);
+      if (serverTools.length) {
+        await tx
+          .insertInto("pluginServerTools")
+          .values(
+            serverTools.map((tool) => ({
+              ...tool,
+              id: randomUUID(),
+              pluginId: app.id,
+              version,
+              generation: input.serverGeneration!,
+              definitionNames: [],
+              schemaDigest: createHash("sha256").update(JSON.stringify(tool)).digest("hex"),
+              status: "active" as const,
+              createdAt: now,
+              updatedAt: now,
+            })),
+          )
+          .execute();
+      }
       // Prune unapproved, inactive version payloads older than the retention window so repeated
       // publishes do not grow disk usage unboundedly while keeping publish_key rows intact for
       // durable idempotency replays. Always retain the newest N, active_version, and granted versions.
@@ -1143,14 +1213,14 @@ export class AppStore {
     await commitPersonalMutation(this.database, async (tx) => {
       const attempts = await tx
         .selectFrom("pluginServerAttempts")
-        .select(["id", "resourceId", "generation"])
-        .where("backend", "=", "http")
+        .select(["id", "resourceId", "generation", "backend"])
+        .where("backend", "in", ["http", "http-mcp"])
         .where("runnerId", "=", computerId)
         .where("runnerConnectionId", reconnect ? "<>" : "=", connectionId)
         .where("terminalEvidenceAt", "is", null)
         .orderBy("resourceId")
         .execute();
-      for (const { resourceId, generation } of attempts)
+      for (const { resourceId, generation } of attempts.filter(({ backend }) => backend === "http"))
         await tx
           .updateTable("appServers")
           .set({
@@ -1172,6 +1242,39 @@ export class AppStore {
           .where("terminalEvidenceAt", "is", null)
           .execute();
     });
+  }
+
+  managedMcpTools(owner: UserId, appId?: string) {
+    let query = this.database
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .innerJoin("pluginServers as server", "server.pluginId", "plugin.id")
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .innerJoin("pluginServerTools as tool", (join) =>
+        join.onRef("tool.pluginId", "=", "plugin.id").onRef("tool.version", "=", "version.version"),
+      )
+      .select([
+        "plugin.id as appId",
+        "plugin.name as appName",
+        "server.computerId",
+        "server.desiredState",
+        "server.lastError",
+        "version.version",
+        "tool.name",
+        "tool.description",
+        "tool.inputSchema",
+        "tool.outputSchema",
+        "tool.annotations",
+      ])
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .where("tool.status", "=", "active")
+      .where(sql<boolean>`version.server->'spec'->>'mcpPath' is not null`);
+    if (appId) query = query.where("plugin.id", "=", appId);
+    return query.orderBy("plugin.id").orderBy("tool.name").execute();
   }
 
   /** Marks the exact generation before handing a start to the Runner. */

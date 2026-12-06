@@ -219,7 +219,12 @@ export class LocalServerService {
             );
             if (running && execution.agentConnection) {
               if (!fence)
-                throw raisedBeforeEffect(refused("conflict", "That computer is offline."));
+                throw raisedBeforeEffect(
+                  refused(
+                    "runner_offline",
+                    "That computer is offline. Retry when it is online. This start was not queued.",
+                  ),
+                );
               id = randomUUID();
             }
           },

@@ -343,6 +343,7 @@ it("publishes and manages a server through its registry identity", async () => {
   const publish = vi.fn(async () => ({ appId: pluginId, version: 2 }));
   const apps = {
     publish,
+    preparePages: vi.fn(),
     start: vi.fn(),
     stop: vi.fn(),
     delete: vi.fn(),
@@ -360,6 +361,8 @@ it("publishes and manages a server through its registry identity", async () => {
           activeVersion: 2,
         }),
         engineVersion: vi.fn(),
+        enginePublishedVersion: vi.fn(),
+        admitPublication: vi.fn(),
         packageServer: vi.fn(),
       },
       servers: { requestState: vi.fn(), place: vi.fn(), activateVersion: vi.fn() },

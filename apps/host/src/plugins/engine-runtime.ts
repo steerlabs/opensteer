@@ -124,7 +124,12 @@ import {
   InteractionId,
   type McpExecutionResult,
 } from "@opensteer/plugin-engine-mcp";
-import { engineAccounts, InstallAuthor, migrateEngineProduct } from "./engine-accounts.js";
+import {
+  engineAccounts,
+  InstallAuthor,
+  PublishSandbox,
+  migrateEngineProduct,
+} from "./engine-accounts.js";
 import {
   accountSelectionDigest,
   compositeBackend,
@@ -1092,6 +1097,10 @@ export async function startEngine(
                   Effect.provideService(
                     InstallAuthor,
                     input.kind === "catalog" ? "catalog" : "agent",
+                  ),
+                  Effect.provideService(
+                    PublishSandbox,
+                    input.kind === "files" ? input.publication : undefined,
                   ),
                   Effect.map((result) => ({
                     status: "installed" as const,

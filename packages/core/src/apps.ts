@@ -164,9 +164,20 @@ export const UiSurfaceBindingSchema = z.object({
 });
 export type UiSurfaceBinding = z.infer<typeof UiSurfaceBindingSchema>;
 
+export const AppServerPrepareSchema = z.string().trim().min(1).max(16_384);
+export const AppMcpPathSchema = z
+  .string()
+  .max(4096)
+  .regex(/^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*\/?)?$/u)
+  .refine((path) => !path.split("/").some((part) => part === "." || part === ".."));
+
 export const AppServerSpecSchema = z.strictObject({
   folder: ComputerFolderSchema,
   command: z.string().min(1).max(16_384),
+  prepare: AppServerPrepareSchema.optional(),
+  mcpPath: AppMcpPathSchema.optional(),
+  page: z.literal(false).optional(),
+  pageSource: z.literal("pages").optional(),
   snapshotDigest: z
     .string()
     .regex(/^[a-f0-9]{64}$/u)

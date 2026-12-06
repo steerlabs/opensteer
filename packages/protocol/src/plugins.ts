@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { AppNameSchema, DeviceIdSchema, IsoDateTimeSchema } from "@opensteer/core";
+import {
+  AppMcpPathSchema,
+  AppNameSchema,
+  AppServerPrepareSchema,
+  DeviceIdSchema,
+  IsoDateTimeSchema,
+} from "@opensteer/core";
 import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
 
 /**
@@ -567,6 +573,7 @@ const pluginSourcePath = z.string().min(1).max(4096);
 const serverPlacement = { targetDeviceId: DeviceIdSchema };
 const pluginPublishParts = z
   .strictObject({
+    sandbox: z.strictObject({ path: pluginSourcePath }).optional(),
     pages: z.strictObject({ path: pluginSourcePath, bundle: z.boolean().optional() }).optional(),
     server: z
       .discriminatedUnion("kind", [
@@ -576,7 +583,9 @@ const pluginPublishParts = z
           source: pluginSourcePath,
           sourceOnTarget: z.literal(true).optional(),
           start: z.string().min(1).max(16_384),
-          page: z.literal(true),
+          prepare: AppServerPrepareSchema.optional(),
+          mcpPath: AppMcpPathSchema.optional(),
+          page: z.boolean(),
         }),
         z.strictObject({
           ...serverPlacement,
@@ -594,8 +603,8 @@ const pluginPublishParts = z
       ])
       .optional(),
   })
-  .refine(({ pages, server }) => Boolean(pages) !== Boolean(server), {
-    message: "Choose one part to publish.",
+  .refine(({ sandbox, pages, server }) => Boolean(sandbox || pages || server), {
+    message: "Choose at least one part to publish.",
   });
 
 export const PluginCommandSchema = z.discriminatedUnion("type", [
@@ -605,6 +614,7 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     pluginId: PluginIdSchema.optional(),
     name: AppNameSchema,
     parts: pluginPublishParts,
+    pageSource: z.enum(["sandbox", "pages", "server"]).optional(),
   }),
   z.strictObject({
     type: z.literal("plugins.install"),

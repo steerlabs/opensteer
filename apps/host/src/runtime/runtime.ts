@@ -2525,6 +2525,7 @@ export async function createHostRuntime(
       store: integrationPlatformStore,
       devices,
       localServers,
+      ...(apps ? { managedApps: apps } : {}),
       authority: pluginAuthority,
     });
     const providerNames = localProviders;
@@ -3946,12 +3947,17 @@ export async function createHostRuntime(
         (await personalSettings(database)).ownerId,
         { temporaryExpiry: { connectionGeneration } },
       );
+    const pluginRegistry = new PluginRegistryStore(database);
     const pluginPages = new PluginPages({
       service: pluginService,
       assertOwner: (userId) => requirePersonalOwner(database, userId),
       access: async (userId, plugin) =>
         (await pluginAgentStore.settings(userId)).find((row) => row.pluginId === plugin)?.access ??
         "all",
+      staticPages: {
+        find: (user, plugin) => pluginRegistry.engineStaticPage(user, plugin),
+        respond: (input, page) => apps.staticPageResponse(input, page),
+      },
     });
     const pluginTools = new PluginToolHandlers({
       service: pluginService,
@@ -3972,7 +3978,6 @@ export async function createHostRuntime(
         await exportPluginSource(files, directory, source.files, authorize, signal);
       },
     });
-    const pluginRegistry = new PluginRegistryStore(database);
     const pluginOwnerApi = new PluginOwnerApi({
       service: pluginService,
       registry: pluginRegistry,
@@ -4242,7 +4247,7 @@ export async function createHostRuntime(
           if (attempt.kind === "plugin-server") {
             const server = await pluginServerAttempt(store.database, attempt.id);
             if (!server || server.terminalEvidenceAt) return;
-            if (server.backend === "http")
+            if (server.backend === "http" || server.backend === "http-mcp")
               return (await apps?.stopConnectionServer(server)) ?? "contact-lost";
             return localServers.stopConnectionServer(server);
           }

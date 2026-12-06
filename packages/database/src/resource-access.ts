@@ -146,6 +146,15 @@ export function grantCoverage(
       join plugin_registry_ids mapping on mapping.kind = 'local-server'
         and mapping.plugin_id = named.entry->'target'->>'pluginId'
       where named.entry->>'kind' = 'plugin' and named.entry->'target'->>'kind' = 'installed'
+      union all
+      select plugin.id, named.entry->>'access'
+      from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
+        then ${grant}->'resources' else '[]'::jsonb end) named(entry)
+      join plugin_registry_plugins plugin on plugin.id = named.entry->'target'->>'pluginId'
+        and plugin.owner_id = ${ownerUserId} and not plugin.deleting
+      join plugin_registry_versions version on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+      where named.entry->>'kind' = 'plugin' and named.entry->'target'->>'kind' = 'installed'
+        and version.server->'spec'->>'mcpPath' is not null
     ), live as (
       select covering.kind, devices.id, devices.kind as device_kind
       from covering join devices on devices.id = covering.device_id
@@ -178,6 +187,14 @@ export function grantCoverage(
         join plugin_registry_plugins plugin on plugin.id = placement.plugin_id
           and plugin.owner_id = ${ownerUserId} and not plugin.deleting
         join plugin_registry_ids mapping on mapping.kind = 'local-server' and mapping.plugin_id = plugin.id
+        union all
+        select jsonb_build_object('kind', 'plugin', 'access', 'read-write', 'target',
+          jsonb_build_object('kind', 'local-server', 'serverId', plugin.id))
+        from held join plugin_servers placement on placement.computer_id = held.runner_id
+        join plugin_registry_plugins plugin on plugin.id = placement.plugin_id
+          and plugin.owner_id = ${ownerUserId} and not plugin.deleting
+        join plugin_registry_versions version on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+        where version.server->'spec'->>'mcpPath' is not null
         union all
         select jsonb_build_object('kind', 'plugin', 'access', alias.access, 'target',
           jsonb_build_object('kind', 'local-server', 'serverId', alias.legacy_id))
@@ -2303,21 +2320,23 @@ async function commandReach(
   const ownTask = execution.threadId;
   if (command.type === "plugins.publish") {
     const part = command.parts.server;
-    if (!part) return selected ? outOfReach : inReach;
-    const runnerId = await findPlacementRunner(database, part.targetDeviceId);
     const readsHomeFiles =
-      (part.kind === "start" && !part.sourceOnTarget) ||
-      (part.kind === "launch" && part.source !== undefined);
-    if (
-      !runnerId ||
-      (selected && readsHomeFiles) ||
-      (
-        await admitServerPlacement(database, execution, runnerId, {
-          readsFiles: part.kind === "start" && !!part.sourceOnTarget,
-        })
-      ).answer === "not_found"
-    )
-      return outOfReach;
+      Boolean(command.parts.pages || command.parts.sandbox) ||
+      (part?.kind === "start" && !part.sourceOnTarget) ||
+      (part?.kind === "launch" && part.source !== undefined);
+    if (selected && (!part || readsHomeFiles)) return outOfReach;
+    if (part) {
+      const runnerId = await findPlacementRunner(database, part.targetDeviceId);
+      if (
+        !runnerId ||
+        (
+          await admitServerPlacement(database, execution, runnerId, {
+            readsFiles: part.kind === "start" && !!part.sourceOnTarget,
+          })
+        ).answer === "not_found"
+      )
+        return outOfReach;
+    }
     if (connection && readsHomeFiles) {
       const home = await database
         .selectFrom("personalSettings")
@@ -2342,7 +2361,7 @@ async function commandReach(
           .where("ownerId", "=", owner)
           .where("deleting", "=", false)
           .executeTakeFirst()
-      : part.kind === "start"
+      : !part || part.kind === "start"
         ? undefined
         : await database
             .selectFrom("plugins as package")

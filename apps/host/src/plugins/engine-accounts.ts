@@ -4,6 +4,7 @@ export { migrateEngineProduct };
 import { createHash } from "node:crypto";
 import { Context, Effect, Option, Schema } from "effect";
 import type { SqlClient } from "effect/sql";
+import type { SandboxPublication } from "./engine-protocol.js";
 import {
   AccountId,
   AccountConnectionTargetChanged,
@@ -44,6 +45,10 @@ const Creation = Context.Reference<
  */
 export const InstallAuthor = Context.Reference<"catalog" | "agent" | undefined>(
   "opensteer/PluginInstallAuthor",
+  { defaultValue: () => undefined },
+);
+export const PublishSandbox = Context.Reference<SandboxPublication | undefined>(
+  "opensteer/SandboxPublication",
   { defaultValue: () => undefined },
 );
 const RemovingAccount = Context.Reference<string[] | undefined>("opensteer/RemovingAccount", {
@@ -655,6 +660,20 @@ export function engineAccounts(options: {
           origin: creation?.origin,
         });
         const author = yield* InstallAuthor;
+        const publication = yield* PublishSandbox;
+        if (publication && owner === "personal") {
+          yield* storage(sql`select public.registry_engine_app(${app.id})`);
+          yield* storage(sql`update public.plugin_registry_versions as version set
+              pages = ${publication.pages ? JSON.stringify(publication.pages) : null}::jsonb,
+              page_source = ${publication.pageSource},
+              sandbox = jsonb_set(version.sandbox, '{hasPage}', to_jsonb(${publication.sandboxPage}::boolean))
+            from public.plugin_registry_version_ids as mapping
+            where (version.plugin_id, version.version) = (mapping.plugin_id, mapping.version)
+              and mapping.plugin_id = ${app.id} and mapping.legacy_version_id = ${version.id}`);
+          if (publication.originConnectionId)
+            yield* storage(sql`update public.plugin_registry_plugins set origin_connection_id = ${publication.originConnectionId}
+              where id = ${app.id} and origin_connection_id is null`);
+        }
         yield* storage(sql`insert into public.plugin_agent_settings
             (owner_user_id, plugin_id, access, author, version_authors)
           select personal.owner_id, ${app.id}, 'all', chosen.author,
