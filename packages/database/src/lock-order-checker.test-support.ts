@@ -627,7 +627,7 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
       }
       if (
         procedure === "registry_recheck_runner_placement" &&
-        /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set desired_state = 'stopped' where plugin_id = plugin_key;/u.test(
+        /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set desired_state = 'stopped', retired = true where plugin_id = plugin_key;/u.test(
           byName.get(procedure) ?? "",
         )
       )

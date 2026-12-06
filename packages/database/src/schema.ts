@@ -2344,6 +2344,7 @@ export interface DatabaseSchema {
     pluginId: string;
     version: number | null;
     port: number | null;
+    retired: Generated<boolean>;
     updatedAt: Timestamp;
   };
   pluginServerAttempts: {

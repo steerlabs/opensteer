@@ -1667,9 +1667,8 @@ export class AppStore {
   }
 
   /**
-   * Switches an app's active version back to an earlier immutable static version.
-   * Server versions cannot be rolled back because their folders on disk are mutable.
-   * Rolling back from a server version to a static version stops and retires its server.
+   * Switches an app to an immutable version and stops the current server.
+   * A retained server snapshot can be started explicitly after rollback.
    */
   async rollback(
     ownerId: UserId,
@@ -1696,7 +1695,8 @@ export class AppStore {
         throw new OpensteerError({
           code: "conflict",
           reason: "app-rollback-server-unsupported",
-          message: "Only static pages and portable server snapshots can be rolled back.",
+          message:
+            "Only static HTML and bundle versions can be rolled back without a server snapshot.",
         });
       const pinned = targetVersion !== app.latestVersion;
       await tx

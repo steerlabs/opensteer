@@ -485,7 +485,14 @@ export class LocalServerRegistry {
             servers,
           });
       const registration = input.administration
-        ? await this.#registrationResult(scoped, input.actorUserId, pluginId, name, plugin.issues)
+        ? await this.#registrationResult(
+            scoped,
+            input.actorUserId,
+            pluginId,
+            name,
+            plugin.issues,
+            !unchanged && runnerId !== null,
+          )
         : undefined;
       return { ...mutation, registration };
     };
@@ -593,19 +600,26 @@ export class LocalServerRegistry {
     pluginId: string,
     name: string,
     rawIssues: readonly unknown[],
+    launchRequested: boolean,
   ) {
     const issues = rawIssues.map((issue) =>
       typeof issue === "object" && issue !== null && "message" in issue
         ? String(issue.message)
         : String(issue),
     );
-    const server = (await this.list(owner, store)).find((entry) => entry.pluginId === pluginId);
-    if (!server)
+    const installed = (await this.list(owner, store)).find((entry) => entry.pluginId === pluginId);
+    if (!installed)
       throw new OpensteerError({
         code: "bad_request",
         message: `${name} was not registered: ${issues.join(" ") || "its launch is invalid"}`,
         next: "Correct the launch or URL and call local_server_add again.",
       });
+    // The receipt is written before the deferred registry projection. A new registration already
+    // wrote its start intent in this transaction, while an unchanged one keeps its current state.
+    const server =
+      launchRequested && installed.computerId
+        ? { ...installed, state: "approved" as const }
+        : installed;
     return {
       server,
       issues,

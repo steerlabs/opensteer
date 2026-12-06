@@ -4,7 +4,7 @@ export const registryApprovedServerIntent =
 export function registryLocalServerSql(
   intent: string,
   projectOrigin = false,
-  retainStoppedPlacement = false,
+  retainRetiredPlacement = false,
 ) {
   return `create or replace function registry_local_server(server_key text) returns void language plpgsql as $$
 declare
@@ -173,12 +173,12 @@ begin
       case when legacy.status <> 'disabled' and legacy.installation_status <> 'disabled'
         ${intent}
         ${
-          retainStoppedPlacement
+          retainRetiredPlacement
             ? `
         and not exists (
           select 1 from plugin_servers previous where previous.plugin_id = registered_id
             and previous.computer_id = runner_key and previous.generation = legacy.tool_generation
-            and previous.desired_state = 'stopped'
+            and previous.retired
         )`
             : ""
         }
@@ -197,7 +197,13 @@ begin
       legacy.tool_generation, legacy.status_detail, legacy.updated_at)
     on conflict (plugin_id) do update set version = excluded.version, computer_id = excluded.computer_id,
       desired_state = excluded.desired_state, generation = excluded.generation,
-      last_error = excluded.last_error, updated_at = excluded.updated_at
+      last_error = excluded.last_error, updated_at = excluded.updated_at${
+        retainRetiredPlacement
+          ? `,
+      retired = plugin_servers.retired and plugin_servers.computer_id = excluded.computer_id
+        and plugin_servers.generation = excluded.generation`
+          : ""
+      }
     where (plugin_servers.version, plugin_servers.computer_id, plugin_servers.desired_state,
       plugin_servers.generation, plugin_servers.last_error) is distinct from
       (excluded.version, excluded.computer_id, excluded.desired_state, excluded.generation, excluded.last_error);

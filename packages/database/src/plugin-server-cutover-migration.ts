@@ -15,6 +15,10 @@ export async function applyPluginServerCutover(database: Kysely<unknown>) {
   await sql`
     alter table app_servers alter constraint app_servers_app_id_computer_id_fkey
       deferrable initially deferred;
+    -- The registry backfill can run in the same transaction and leave this FK queued.
+    set constraints plugin_servers_plugin_id_version_fkey immediate;
+    alter table plugin_servers add column retired boolean not null default false;
+    set constraints plugin_servers_plugin_id_version_fkey deferred;
     alter table plugins add column origin_connection_id text
       references agent_connections(id) on delete set null;
     alter table plugin_versions add column pages jsonb;
@@ -219,7 +223,7 @@ $$;
         select placement.plugin_id from plugin_servers placement
         join plugin_registry_ids mapping on mapping.plugin_id = placement.plugin_id
         join plugin_registry_plugins plugin on plugin.id = placement.plugin_id
-        where mapping.kind = 'local-server' and placement.desired_state = 'running'
+        where mapping.kind = 'local-server' and not placement.retired
           and (placement.computer_id = runner_key or (device_key is not null and exists (
             select 1 from device_drivers driver where driver.runner_id = placement.computer_id
               and driver.device_id = device_key and driver.role = 'self')))
@@ -232,7 +236,7 @@ $$;
           )
         order by placement.plugin_id for no key update of placement
       loop
-        update plugin_servers set desired_state = 'stopped' where plugin_id = plugin_key;
+        update plugin_servers set desired_state = 'stopped', retired = true where plugin_id = plugin_key;
       end loop;
       return null;
     end $$;
