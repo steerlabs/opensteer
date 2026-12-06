@@ -105,6 +105,7 @@ describe("the command registry", () => {
       "ui.publish",
       "ui.activate",
       "plugins.publish",
+      "plugins.connection.set",
       "plugins.server.start",
       "plugins.server.stop",
       "plugins.server.place",

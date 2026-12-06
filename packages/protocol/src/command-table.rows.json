@@ -2249,7 +2249,7 @@
       "note": "The publisher's live grant and effective mode bound the plugin connection.",
       "effect": {
         "where": "database",
-        "why": "agent-connection-store.ts:193 commits the credentialless binding and its command receipt together",
+        "why": "agent-connection-store.ts:204 commits the credentialless binding and its command receipt together",
         "ongoing": false
       }
     },

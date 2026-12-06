@@ -1,12 +1,7 @@
 import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import { appContentHeight, appThemeScript, prepareAppHtml } from "./appFrame.js";
-import {
-  appBridgeRequestHeader,
-  appBridgeTokenHeader,
-  appSdkBootstrapSnippet,
-  type OpensteerSdk,
-} from "./appSdk.js";
+import { appBridgeRequestHeader, appBridgeTokenHeader, appSdkBootstrapSnippet } from "./appSdk.js";
 it("injects the size and theme bridge before an app's scripts while preserving its doctype", () => {
   const html =
     '<!doctype html><html><head><script src="https://cdn.test/chart.js"></script></head><body></body></html>';
@@ -33,7 +28,18 @@ it("bounds hostile or very tall height reports while ignoring unrelated messages
 it("sends plugin tools through the page RPC with the frame token and operation key", async () => {
   const result = { structuredContent: { status: "pending", requestId: "req_fixture" } };
   const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, result }) }));
-  const window = { fetch } as { fetch: typeof fetch; opensteer: OpensteerSdk };
+  const window = { fetch } as {
+    fetch: typeof fetch;
+    opensteer: {
+      tools: {
+        call(
+          name: string,
+          input: Record<string, unknown>,
+          options: { idempotencyKey: string },
+        ): Promise<unknown>;
+      };
+    };
+  };
   runInNewContext(appSdkBootstrapSnippet({ available: true, bridgeToken: "frame-capability" }), {
     window,
     addEventListener() {},
