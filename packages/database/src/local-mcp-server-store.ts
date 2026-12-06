@@ -30,6 +30,7 @@ import {
   confirmPluginServerStop,
   pluginServerAttempt,
   type PluginServerFence,
+  type RunnerServerAttempt,
 } from "./plugin-server-attempts.js";
 import { admitExecution, admitServerPlacement } from "./resource-access.js";
 
@@ -214,8 +215,12 @@ export class LocalMcpServerStore {
     }
   }
 
-  unsettledServerAttempts(serverId: IntegrationServerId, throughGeneration: number) {
-    return this.#database
+  /** A local MCP server's attempts still open, through a generation: always Runner-placed. */
+  async unsettledServerAttempts(
+    serverId: IntegrationServerId,
+    throughGeneration: number,
+  ): Promise<RunnerServerAttempt[]> {
+    const rows = await this.#database
       .selectFrom("pluginServerAttempts")
       .selectAll()
       .where("backend", "=", "mcp")
@@ -224,6 +229,7 @@ export class LocalMcpServerStore {
       .where("terminalEvidenceAt", "is", null)
       .orderBy("id")
       .execute();
+    return rows as RunnerServerAttempt[];
   }
 
   async connectionServerOwner(attemptId: string) {
