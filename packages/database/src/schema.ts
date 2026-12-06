@@ -950,6 +950,11 @@ export interface RunTable {
   bindingGeneration: Generated<number | null>;
   /** `background` once its engine finished a turn with background work still running. */
   phase: Generated<"turn" | "background">;
+  /**
+   * In the background phase: whether the work left running holds the task's completion, as its
+   * engine says. False when only commands nobody awaits remain.
+   */
+  backgroundHoldsCompletion: Generated<boolean>;
   /** Background inactivity deadline (`runBackgroundMaxMs` since last durable progress while in `background`); null during foreground turns. */
   backgroundDeadlineAt: Generated<Date | null>;
   /** The reply its channel was sent when a turn ended in the background. */
@@ -1026,6 +1031,8 @@ export interface RunAttemptTable {
  */
 export interface ExecutionNodeTable {
   stopSupported: Generated<boolean>;
+  /** A background command the agent waits on; it alone among commands holds completion. */
+  awaited: Generated<boolean>;
   stopping: Generated<boolean>;
   id: ExecutionNodeId;
   runId: RunId;

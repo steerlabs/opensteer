@@ -38,6 +38,7 @@ import { chatRoutesEndMigrationName } from "./chat-routes-end-migration.js";
 import { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { tabPreviewsMigrationName } from "./tab-previews-migration.js";
 import { retiredHarnessConfigMigrationName } from "./retired-harness-config-migration.js";
+import { taskWorkMigrationName } from "./task-work-migration.js";
 import { preparePersonalConversion } from "./personal-state.test-support.js";
 import { finishPersonalStateUpgrade } from "./personal-state-upgrade.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -172,6 +173,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         appUnifiedHostedPublishingMigrationName,
         tabPreviewsMigrationName,
         retiredHarnessConfigMigrationName,
+        taskWorkMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

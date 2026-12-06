@@ -38,6 +38,7 @@ import { cancelPending } from "./request-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import { runReply } from "./run-reply.js";
+import { outstandingDelegation, runHoldsCompletion } from "./work-predicates.js";
 const assignmentResultPreviewMaxBytes = 8 * 1_024;
 const truncatedReplyNote = "\n\n[Reply truncated. The full reply is in the task.]";
 interface AssignmentSummaryOptions {
@@ -413,15 +414,7 @@ export async function threadOrAssignmentHasPendingWork(
         "=",
         "assignmentId" in scope ? scope.assignmentId : scope.threadId,
       )
-      .where((expression) =>
-        expression.or([
-          expression("status", "=", "open"),
-          expression.and([
-            expression("status", "in", ["completed", "failed"]),
-            expression("resultStatus", "=", "pending"),
-          ]),
-        ]),
-      )
+      .where(outstandingDelegation())
       .limit(1)
       .executeTakeFirst(),
     transaction
@@ -433,6 +426,8 @@ export async function threadOrAssignmentHasPendingWork(
         "assignmentId" in scope ? scope.assignmentId : scope.threadId,
       )
       .where("status", "in", nonTerminalRunStatuses)
+      // A Run whose only work left is commands nobody awaits no longer holds completion.
+      .where(runHoldsCompletion())
       .limit(1)
       .executeTakeFirst(),
   ]);

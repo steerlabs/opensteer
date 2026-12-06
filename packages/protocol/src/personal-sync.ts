@@ -16,6 +16,7 @@ import {
   RunRetryViewSchema,
   RunStartHoldReasonSchema,
   TaskPurposeSchema,
+  TaskWorkSchema,
   ThreadFolderSchema,
   ThreadIdSchema,
   ThreadStatusSchema,
@@ -242,6 +243,13 @@ export const PersonalShellTaskSchema = z.object({
   externalWork: PersonalTaskExternalWorkSchema.nullable().optional(),
   /** Active provider retry on the earliest executing Run, when retrying. */
   retry: RunRetryViewSchema.nullable().optional(),
+  /**
+   * What its work is doing beyond `status` (`TaskWork`): a turn ended with work still running,
+   * child tasks still working. Derived by the Home whenever the row is read or published, so the
+   * Home republishes the row at the same `revision` when only this changes: a reader takes this
+   * field from the newest row it received, even at an equal revision. Absent means idle.
+   */
+  work: TaskWorkSchema.optional(),
 });
 export type PersonalShellTask = z.infer<typeof PersonalShellTaskSchema>;
 /** A task row plus the full Thread detail view, return hint included. */
