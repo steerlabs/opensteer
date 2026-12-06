@@ -1,9 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { callPluginTool } from "@opensteer/client/plugins";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { personalWebBuildId } from "@opensteer/protocol";
 import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
+import { RunFileRelay } from "../agents/run-file-relay.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import {
   connectCallerMachine,
@@ -11,6 +18,11 @@ import {
   waitForCondition,
 } from "../runtime/private-machine-host.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
+import {
+  createInProcessHomeFilesTransport,
+  testNativeFsHelperBinary,
+} from "../threads/home-files.test-support.js";
+import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 
 /** The plugin engine's fixture npm registry and files, which live outside this package's source. */
 interface PluginFixture {
@@ -39,11 +51,34 @@ integration("an installed plugin's write under a supervised connection", () => {
   beforeAll(async () => {
     const database = await cloneTestDatabase("host");
     close.unshift(async () => database.drop?.());
+    const stock = await mkdtemp(join(tmpdir(), "opensteer-plugin-owner-ui-"));
+    close.unshift(() => rm(stock, { recursive: true, force: true }));
+    await writeFile(join(stock, "index.html"), "<!doctype html><title>Standard Opensteer</title>");
+    await writeFile(
+      join(stock, "stock.js"),
+      `globalThis.build=${JSON.stringify(personalWebBuildId)}`,
+    );
+    await writeWebDistributionManifest({
+      buildId: personalWebBuildId,
+      directory: stock,
+      hostVersion: "1.0.0",
+    });
     const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
     const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
     close.unshift(() => registry.close());
+    const relay = new RunFileRelay();
+    let homeFiles: HomeFilesTransport;
     host = await startPrivateMachineHost(database.url, {
       logger: false,
+      homeFilesTransport: {
+        relay,
+        requestHomeFile: (...args) => homeFiles.requestHomeFile(...args),
+      },
+      webDistribution: {
+        directory: stock,
+        expectedHostVersion: "1.0.0",
+        manifestPath: join(stock, "opensteer-web.json"),
+      },
       pluginEngine: {
         npmRegistry: registry.origin,
         catalogUrl: `${registry.origin}/catalog`,
@@ -51,6 +86,12 @@ integration("an installed plugin's write under a supervised connection", () => {
       },
     });
     close.unshift(() => host.close());
+    homeFiles = createInProcessHomeFilesTransport({
+      relay,
+      runnerId: host.agentHome.computerId,
+      agentHomePath: host.agentHome.path,
+      helperBinary: testNativeFsHelperBinary,
+    }).transport;
     const machine = await connectCallerMachine(host, {
       name: "Home computer",
       token: host.hostingRunnerEnrollmentToken,
@@ -217,34 +258,30 @@ export default defineApp({}, { tools: router({ tick }) });`,
 
   it("serves the owner's page and tool while the page calls under its own binding", async () => {
     const owner = { headers: host.ownerHeaders };
-    const bind = (grant: import("@opensteer/core").AgentGrant, subjectPluginId = pluginId) =>
-      testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "plugins.connection.set",
-          pluginId: subjectPluginId,
-          idempotencyKey: randomUUID(),
-          connection: { grant, accessMode: "approval-required" },
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "plugins.connection.set",
+        pluginId,
+        idempotencyKey: randomUUID(),
+        connection: {
+          grant: {
+            scope: "selected",
+            tasks: false,
+            resources: [
+              { kind: "plugin", target: { kind: "installed", pluginId }, access: "read" },
+            ],
+          },
+          accessMode: "approval-required",
         },
-        owner,
-      );
-    await bind({
-      scope: "selected",
-      tasks: false,
-      resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
-    });
+      },
+      owner,
+    );
     const loadView = async (
-      theme: "light" | "dark",
-      subjectPluginId = pluginId,
+      view: { title: string; entryUrl?: string | null },
       title = "Ticker",
     ) => {
-      const view = await testRpcData(
-        host.origin,
-        "plugins.page.view",
-        { pluginId: subjectPluginId, theme },
-        owner,
-      );
       expect(view.title).toBe(title);
       const entry = new URL(view.entryUrl!);
       expect(entry.origin).not.toBe(host.origin.origin);
@@ -279,13 +316,70 @@ export default defineApp({}, { tools: router({ tick }) });`,
           payload: { method, params, idempotencyKey: randomUUID() },
         });
     };
-    const callDarkPage = await loadView("dark");
-    const callLightPage = await loadView("light");
+    const pageView = (theme: "light" | "dark", subjectPluginId = pluginId) =>
+      testRpcData(host.origin, "plugins.page.view", { pluginId: subjectPluginId, theme }, owner);
+    expect(await (await fetch(host.origin)).text()).toContain("Standard Opensteer");
+    const callDarkPage = await loadView(await pageView("dark"));
     const ownerCall = await callPluginTool(
       { rpc: host.api },
       { pluginId, tool: "tick", input: { source: "owner UI" }, idempotencyKey: randomUUID() },
     );
     expect(JSON.stringify(ownerCall.result)).toContain("ticked owner UI");
+
+    const custom = join(host.agentHome.path, "custom-plugin-owner-ui");
+    await mkdir(custom, { recursive: true });
+    await writeFile(
+      join(custom, "index.html"),
+      '<!doctype html><title>Custom Opensteer</title><iframe></iframe><script src="/owner.js"></script>',
+    );
+    const customCall = {
+      pluginId,
+      tool: "tick",
+      input: { source: "custom UI" },
+      idempotencyKey: randomUUID(),
+    };
+    await writeFile(
+      join(custom, "owner.js"),
+      `(async () => {
+      const read = ${JSON.stringify({ pluginId, theme: "light" })};
+      const response = await fetch("/v1/rpc/plugins.page.view?input=" + encodeURIComponent(JSON.stringify(read)));
+      const view = (await response.json()).data;
+      document.querySelector("iframe").src = view.entryUrl;
+      const call = await fetch("/v1/rpc/plugins.call", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(${JSON.stringify(customCall)})
+      });
+      return { view, call: (await call.json()).data };
+    })()`,
+    );
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "ui.publish",
+        platform: "web",
+        path: "custom-plugin-owner-ui",
+        idempotencyKey: randomUUID(),
+      },
+      owner,
+    );
+    const customIndex = await (await fetch(host.origin)).text();
+    expect(customIndex).toContain("Custom Opensteer");
+    expect(customIndex).toContain('<script src="/owner.js">');
+    const frame = { src: "" };
+    const customSource = await (await fetch(new URL("/owner.js", host.origin))).text();
+    const customView = await (runInNewContext(customSource, {
+      document: { querySelector: () => frame },
+      fetch: (path: string, options?: RequestInit) =>
+        fetch(new URL(path, host.origin), {
+          ...options,
+          headers: { ...Object.fromEntries(new Headers(options?.headers)), ...owner.headers },
+        }),
+    }) as Promise<{ view: Awaited<ReturnType<typeof pageView>>; call: typeof ownerCall }>);
+    expect(frame.src).toBe(customView.view.entryUrl);
+    expect(JSON.stringify(customView.call.result)).toContain("ticked custom UI");
+    const callLightPage = await loadView(customView.view);
     const discovery = (
       await callDarkPage("tools.call", {
         name: "discover",
@@ -311,22 +405,33 @@ export default defineApp({}, { tools: router({ tick }) });`,
     expect(await waitingRequests()).toEqual([]);
 
     const { pluginFixtureFiles } = await pluginFixture();
-    const installed = await host.runtime.plugins.install(
+    const sandbox = "ticker-controller";
+    for (const { path, content } of [
+      ...pluginFixtureFiles(1),
+      { path: "ui/index.html", content: "<!doctype html><h1>Ticker page</h1>" },
+    ]) {
+      const file = join(host.agentHome.path, sandbox, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }
+    const published = await testRpcData(
+      host.origin,
+      "commands.dispatch",
       {
-        kind: "files",
+        type: "plugins.publish",
+        idempotencyKey: randomUUID(),
         name: "Ticker controller",
-        files: [
-          ...pluginFixtureFiles(1),
-          { path: "ui/index.html", content: "<!doctype html><h1>Ticker page</h1>" },
-        ],
+        parts: { sandbox: { path: sandbox } },
+        connection: { grant: { scope: "everything" }, accessMode: "approval-required" },
       },
-      { caller: "personal", mode: "automatic" } as never,
+      owner,
     );
-    expect(installed.status).toBe("installed");
-    if (installed.status !== "installed") throw new Error("Could not build the calling plugin");
-    const controllerId = installed.plugin.id;
-    await bind({ scope: "everything" }, controllerId);
-    const callControllerPage = await loadView("light", controllerId, "Ticker controller");
+    if (published.type !== "plugins.publish") throw new Error("Missing the publication receipt");
+    const controllerId = published.pluginId;
+    const callControllerPage = await loadView(
+      await pageView("light", controllerId),
+      "Ticker controller",
+    );
     const waiting = tick(callControllerPage, item.id);
     await waitForCondition(async () => (await waitingRequests()).length === 1);
     const [request] = await waitingRequests();
@@ -347,5 +452,16 @@ export default defineApp({}, { tools: router({ tick }) });`,
       status: "pending",
       requestId: expect.any(String),
     });
+
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "ui.activate", platform: "web", buildId: null, idempotencyKey: randomUUID() },
+      owner,
+    );
+    expect(await (await fetch(host.origin)).text()).toContain("Standard Opensteer");
+    expect((await tick(callLightPage, item.id)).json().result.structuredContent.error).toEqual(
+      known.error,
+    );
   });
 });
