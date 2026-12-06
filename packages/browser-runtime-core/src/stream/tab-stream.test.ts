@@ -880,8 +880,8 @@ describe("TabStream CDP JPEG producer", () => {
       records,
       commands,
       captureViewport,
-      frame: (jpeg: Buffer, sessionId = 1) =>
-        onFrame?.({ data: jpeg.toString("base64"), sessionId, metadata: {} }),
+      frame: (jpeg: Buffer, sessionId = 1, metadata: Record<string, unknown> = {}) =>
+        onFrame?.({ data: jpeg.toString("base64"), sessionId, metadata }),
       keyRequest: (epoch = 0x1_0001) => control?.(encodeKeyReqRecord(21, epoch)),
       resize: (width: number, height: number) => {
         viewport = { width, height };
@@ -919,6 +919,31 @@ describe("TabStream CDP JPEG producer", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(cdp.commands.slice(asked).filter((c) => c === "Page.startScreencast")).toEqual([]);
     expect(cdp.captureViewport).not.toHaveBeenCalled();
+    await cdp.stream.close();
+  });
+
+  it("never sends a cast frame Chromium painted before one it already sent, and still frees the cast", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    const painted = (mark: number) => Buffer.concat([jpegOf(800, 600), Buffer.from([mark])]);
+    cdp.frame(painted(1), 1, { timestamp: 1_000.01 });
+    cdp.frame(painted(3), 1, { timestamp: 1_000.03 });
+    const acks = () => cdp.commands.filter((c) => c === "Page.screencastFrameAck").length;
+    const acked = acks();
+    // Chromium encodes frames in parallel: the paint before the newest one arrives last.
+    cdp.frame(painted(2), 1, { timestamp: 1_000.02 });
+    expect(frames(cdp.records).map((frame) => frame.payload.at(-1))).toEqual([1, 3]);
+    expect(acks()).toBe(acked + 1);
+    // The newest paint stays the picture a viewer that joins is sent.
+    cdp.keyRequest();
+    expect(frames(cdp.records).at(-1)!.payload.at(-1)).toBe(3);
+    // A stamp a whole second behind is the clock moving back, not a late paint: it is current.
+    cdp.frame(painted(4), 1, { timestamp: 998 });
+    expect(frames(cdp.records).at(-1)!.payload.at(-1)).toBe(4);
+    cdp.frame(painted(5), 1, { timestamp: 998.01 });
+    expect(frames(cdp.records).at(-1)!.payload.at(-1)).toBe(5);
     await cdp.stream.close();
   });
 

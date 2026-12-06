@@ -22,6 +22,7 @@ import {
 } from "@opensteer/browser-runtime-core";
 import { FakeSink, validClaims } from "@opensteer/browser-runtime-core/test-support";
 import {
+  decodeMediaRecord,
   encodeAckRecord,
   MediaRecordType,
   peekMediaRecord,
@@ -84,9 +85,15 @@ interface CastPicture {
   readonly pageScale: number;
 }
 
-/** Every screencast frame of one page's platform channel, recorded as it passes. */
+/**
+ * The cast pictures of one page that its media stream sent, in the order a viewer got them.
+ * Chromium can deliver a cast frame after one it painted later; such a frame is never what a
+ * viewer is shown, so only the frames the stream sent count as pictured.
+ */
 class FrameTap {
   readonly trace: CastPicture[] = [];
+  /** Every frame of the page's platform channel, as Chromium cast it. */
+  readonly #cast: CastPicture[] = [];
   #session: CdpSession | null = null;
 
   attach(session: CdpSession): void {
@@ -95,7 +102,7 @@ class FrameTap {
     session.on("Page.screencastFrame", (parameters) => {
       const frame = asRecord(parameters);
       const metadata = asRecord(frame.metadata);
-      this.trace.push({
+      this.#cast.push({
         at: performance.now(),
         data: Buffer.from(String(frame.data), "base64"),
         deviceHeight: Number(metadata.deviceHeight),
@@ -103,6 +110,12 @@ class FrameTap {
         pageScale: Number(metadata.pageScaleFactor ?? 1),
       });
     });
+  }
+
+  /** The media stream sent `payload`: the cast frame with those bytes is now pictured. */
+  sent(payload: Uint8Array): void {
+    const picture = this.#cast.findLast((cast) => cast.data.equals(payload));
+    if (picture) this.trace.push({ ...picture, at: performance.now() });
   }
 }
 
@@ -171,10 +184,16 @@ async function startFollowSession(
   cleanup.push(() => controller.close());
   // The media link's far end acknowledges each picture as the Host does for a viewer that keeps up.
   const mediaControls = new Map<number, (record: Uint8Array) => void>();
+  const streamedSurfaces = new Map<number, BrowserSurfaceId>();
   controller.setMediaSink({
     sendRecord: (record) => {
       if (peekMediaRecord(record).type !== MediaRecordType.FRAME) return;
       const { stream, epoch, sequence } = readFrameHeader(record);
+      const surfaceId = streamedSurfaces.get(stream);
+      const targetId = surfaceId ? ledger.binding(surfaceId)?.targetId : undefined;
+      const frame = decodeMediaRecord(record);
+      if (targetId && frame.type === MediaRecordType.FRAME)
+        frameTaps.get(targetId)?.sent(frame.payload);
       // After the send returns, as an ACK crossing the link would: the producer holds Chromium's
       // acknowledgement for this picture only once its send has returned.
       queueMicrotask(() => mediaControls.get(stream)?.(encodeAckRecord(stream, epoch, sequence)));
@@ -303,7 +322,7 @@ async function startFollowSession(
         surfaceId,
         "({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio, screenWidth: screen.width, screenHeight: screen.height, clientWidth: document.documentElement.clientWidth })",
       )) as PageState,
-    /** Every picture Chromium cast of the page for a media stream. */
+    /** Every picture Chromium cast of the page that its media stream sent, in the order sent. */
     pictures: (surfaceId: BrowserSurfaceId) => frameTap(surfaceId).trace,
     read,
     rootSurfaceId,
@@ -311,15 +330,17 @@ async function startFollowSession(
     screencastStarts: (surfaceId: BrowserSurfaceId) => sent(surfaceId, "Page.startScreencast"),
     sink,
     /** A person watches the page: its media stream starts, as the Host starts one for a viewer. */
-    watch: (surfaceId: BrowserSurfaceId) =>
-      controller.handle({
+    watch: (surfaceId: BrowserSurfaceId) => {
+      streamedSurfaces.set(++mediaStreams, surfaceId);
+      return controller.handle({
         type: "media.start",
-        stream: ++mediaStreams,
+        stream: mediaStreams,
         surfaceId,
         maxLongSide: 2_560,
         maxBitrateBps: 2_500_000,
         maxFps: 30,
-      }),
+      });
+    },
   };
   if (options.path) {
     await rootCdpNavigate(ledger, rootSurfaceId, `${origin}${options.path}`);

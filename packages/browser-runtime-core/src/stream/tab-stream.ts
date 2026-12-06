@@ -565,6 +565,14 @@ interface JpegPicture {
   readonly height: number;
 }
 
+/**
+ * Chromium encodes each cast frame on its thread pool, so a frame can arrive after one painted
+ * later than it. Those reorders are milliseconds apart. The frame's `timestamp` is wall-clock
+ * seconds, so a frame stamped a whole second before the newest means that clock moved back,
+ * and the frame is taken as current.
+ */
+const castReorderWindowSeconds = 1;
+
 function sameRaster(a: PageMediaConfig, b: PageMediaConfig): boolean {
   return (
     Math.round(a.viewportWidth * a.deviceScaleFactor) ===
@@ -606,6 +614,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
   #releaseRender: (() => void) | null = null;
   /** The last picture sent; it shows the page as it is now unless one is `#owed`. */
   #last: JpegPicture | null = null;
+  /** When Chromium painted the newest cast frame sent, in its metadata's seconds. */
+  #newestPaint: number | null = null;
   #owed = true;
   readonly #onFrame: (params: unknown) => void;
 
@@ -811,9 +821,27 @@ class CdpJpegMediaDriver implements PageMediaSession {
     const p = rawParams as {
       data?: unknown;
       sessionId?: unknown;
-      metadata?: { deviceWidth?: unknown; deviceHeight?: unknown; pageScaleFactor?: unknown };
+      metadata?: {
+        deviceWidth?: unknown;
+        deviceHeight?: unknown;
+        pageScaleFactor?: unknown;
+        timestamp?: unknown;
+      };
     };
     if (typeof p.data !== "string" || typeof p.sessionId !== "number") return;
+    const skip = (sessionId: number) =>
+      void this.#cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
+    const paintedAt =
+      typeof p.metadata?.timestamp === "number" && Number.isFinite(p.metadata.timestamp)
+        ? p.metadata.timestamp
+        : null;
+    if (paintedAt !== null && this.#newestPaint !== null) {
+      const behind = this.#newestPaint - paintedAt;
+      // An older paint delivered late: sending it would picture a page that has since painted as
+      // it was, until it paints again, and a still page never does. Its acknowledgement still
+      // frees the cast.
+      if (behind > 0 && behind < castReorderWindowSeconds) return skip(p.sessionId);
+    }
     if (
       typeof p.metadata?.pageScaleFactor === "number" &&
       Number.isFinite(p.metadata.pageScaleFactor) &&
@@ -822,12 +850,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
       this.#onPageScale?.(p.metadata.pageScaleFactor);
     }
     const buffer = Buffer.from(p.data, "base64");
-    if (buffer.byteLength === 0) {
-      void this.#cdp
-        .send("Page.screencastFrameAck", { sessionId: p.sessionId })
-        .catch(() => undefined);
-      return;
-    }
+    if (buffer.byteLength === 0) return skip(p.sessionId);
+    if (paintedAt !== null) this.#newestPaint = paintedAt;
 
     const sequence = this.#send(this.#keep(buffer, p.metadata));
     this.#pendingAckSessionId = p.sessionId;
