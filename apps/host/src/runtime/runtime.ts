@@ -196,6 +196,7 @@ import { RemotePersonalAccountGrantVerifier } from "../access/personal-account-g
 import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import type { AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
+import { toolExposureForDriver } from "../mcp/tool-exposure.js";
 import { RunToolTokenService } from "../agents/run-tool-tokens.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { AgentCallerResolver } from "../mcp/agent-caller.js";
@@ -2742,10 +2743,15 @@ export async function createHostRuntime(
             }
             throw error;
           }
+          const { driverKind, ...capabilityScope } = scope;
+          const toolExposure = driverKind ? toolExposureForDriver(driverKind) : undefined;
           return {
             credentials: {
-              agentTools: runToolTokens.issue(scope),
-              attachments: attachmentRunTokens.issue(scope),
+              agentTools: runToolTokens.issue({
+                ...capabilityScope,
+                ...(toolExposure ? { toolExposure } : {}),
+              }),
+              attachments: attachmentRunTokens.issue(capabilityScope),
             },
             status: "issued",
           };

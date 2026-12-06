@@ -3,7 +3,7 @@ import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-sc
 import { advertisedJsonSchema } from "@opensteer/shared/advertisedJsonSchema";
 import { createHash } from "node:crypto";
 import { DEFERRED_PROXY_GUIDE } from "../mcp/tool-exposure.js";
-import type { ToolExposureMode } from "./run-capability.js";
+import type { ToolExposureMode } from "./run-tool-tokens.js";
 import {
   type RunToolCapabilities,
   agentToolAnnotations,

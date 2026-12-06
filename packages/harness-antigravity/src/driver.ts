@@ -17,6 +17,7 @@ import {
   acpProtocolOutputBytes,
   createAcpProtocolClient,
   generateContainedAcpTitle,
+  isOpensteerMcpServer,
   normalizeAcpUpdate,
   type AcpErrorContext,
   type AcpHeldAssistantContext,
@@ -379,11 +380,19 @@ function locationsWithinWritableRoots(
 
 function isOpensteerMcpRequest(request: AcpPermissionRequest): boolean {
   const mcpMeta = record(record(request.toolCall.meta)?.mcp);
-  if (mcpMeta?.server === "opensteer" && typeof mcpMeta.tool === "string") {
+  if (
+    typeof mcpMeta?.server === "string" &&
+    isOpensteerMcpServer(mcpMeta.server) &&
+    typeof mcpMeta.tool === "string"
+  ) {
     return true;
   }
   const rawInput = record(request.toolCall.rawInput);
-  return rawInput?.ServerName === "opensteer" && typeof rawInput.ToolName === "string";
+  return (
+    typeof rawInput?.ServerName === "string" &&
+    isOpensteerMcpServer(rawInput.ServerName) &&
+    typeof rawInput.ToolName === "string"
+  );
 }
 
 /**

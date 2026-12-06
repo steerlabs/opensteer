@@ -2708,6 +2708,7 @@ const unknownHomeStep: HomeStep = (tool, step) => {
 
 /** Transcripts outlive their tool inventory, so removed names stay readable. */
 const homeSteps = new Map<string, HomeStep>([
+  ["tool_search", said(["Finding tools", "Found tools"], "list")],
   ["opensteer_task_list", said(["Looking up tasks", "Looked up tasks"], "list")],
   ["opensteer_task_read", said(["Reading a task", "Read a task"], "list")],
   ["opensteer_task_create", startedTask(["Starting a task", "Started a task"])],

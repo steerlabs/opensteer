@@ -146,6 +146,20 @@ it("matches the caller-visible MCP context byte budget", async () => {
     expect(plan.skills.includes("opensteer:browser")).toBe(run.capabilities.pages);
     expect(plan.skills.includes("opensteer:computer-use")).toBe(run.capabilities.computerUse);
   }
+  const deferredProxyPlan = agentToolsPlanForRun({
+    url: "http://localhost/mcp",
+    token: "budget",
+    purpose: "task",
+    ...runPlans["full-access"],
+    toolExposure: "deferred-proxy",
+  });
+  metrics["runPlan.deferredProxy.injectedTextBytes"] =
+    bytes(deferredProxyPlan.instructions) +
+    bytes(
+      await skillCatalog(
+        deferredProxyPlan.skills.map((skill) => OpensteerAgentSkillNameSchema.parse(skill)),
+      ),
+    );
   metrics["bundledSkills.catalogBytes"] = bytes(await skillCatalog(opensteerAgentSkillNames));
   metrics["bundledSkills.bodyBytes"] = 0;
   metrics["bundledSkills.referenceBytes"] = 0;

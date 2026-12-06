@@ -34,10 +34,27 @@ export function parseAcpToolCall(value: unknown): AcpToolCall | undefined {
 
 const OPENSTEER_PROXY_TOOLS = new Set(["tool_search", "tool_call"]);
 
+/** Whether an MCP server name addresses Opensteer's own MCP surface. */
+export function isOpensteerMcpServer(server: string): boolean {
+  const normalized = server.trim().toLowerCase();
+  return normalized === "opensteer" || normalized === "opensteer-direct";
+}
+
 function omitToolSummary(value: Record<string, unknown>): Record<string, unknown> {
   if (!("toolSummary" in value)) return value;
   const { toolSummary: _toolSummary, ...rest } = value;
   return rest;
+}
+
+function parseJsonObject(value: unknown): Record<string, unknown> | undefined {
+  if (isRecord(value)) return value;
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -47,20 +64,19 @@ function omitToolSummary(value: Record<string, unknown>): Record<string, unknown
 export function unwrapOpensteerToolCallProxy(
   rawInput: unknown,
 ): { readonly tool: string; readonly arguments: Record<string, unknown> } | undefined {
-  const input = isRecord(rawInput) ? rawInput : undefined;
+  const input = parseJsonObject(rawInput);
   if (!input) return undefined;
+  const nestedArguments = parseJsonObject(input.Arguments) ?? parseJsonObject(input.arguments);
   const inner =
     typeof input.name === "string"
       ? input
-      : isRecord(input.Arguments) && typeof input.Arguments.name === "string"
-        ? input.Arguments
-        : isRecord(input.arguments) && typeof input.arguments.name === "string"
-          ? input.arguments
-          : undefined;
+      : nestedArguments && typeof nestedArguments.name === "string"
+        ? nestedArguments
+        : undefined;
   const delegated = typeof inner?.name === "string" ? inner.name.trim() : "";
   if (!delegated || OPENSTEER_PROXY_TOOLS.has(delegated)) return undefined;
-  const delegatedArgs = isRecord(inner?.arguments) ? omitToolSummary(inner.arguments) : {};
-  return { tool: delegated, arguments: delegatedArgs };
+  const delegatedArgs = parseJsonObject(inner?.arguments);
+  return { tool: delegated, arguments: delegatedArgs ? omitToolSummary(delegatedArgs) : {} };
 }
 
 /**
@@ -76,7 +92,7 @@ export function acpMcpTool(
   const server = text(mcp?.server) ?? text(input?.ServerName);
   const tool = text(mcp?.tool) ?? text(input?.ToolName);
   if (!server || !tool) return undefined;
-  if (server.toLowerCase() === "opensteer" && tool === "tool_call") {
+  if (isOpensteerMcpServer(server) && tool === "tool_call") {
     const unwrapped = unwrapOpensteerToolCallProxy(call.rawInput);
     if (unwrapped) {
       return { server: "opensteer", tool: unwrapped.tool, arguments: unwrapped.arguments };

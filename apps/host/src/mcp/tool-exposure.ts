@@ -1,5 +1,6 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import type { ToolExposureMode } from "../agents/run-capability.js";
+import type { AgentToolAnnotations, AgentToolName } from "@opensteer/agent-tools";
+import type { ToolExposureMode } from "../agents/run-tool-tokens.js";
 
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
@@ -12,7 +13,7 @@ const MAX_SEARCH_RESULTS = 10;
  * Core Opensteer tools declared directly on harnesses that freeze their toolbox per turn.
  * Everything else offered to the Run stays callable via `tool_search` + `tool_call` (and directly).
  */
-export const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([
+export const PROXY_DIRECT_TOOLS: ReadonlySet<AgentToolName> = new Set([
   "opensteer_task_delegate",
   "opensteer_task_read",
   "opensteer_task_send",
@@ -28,14 +29,14 @@ export const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 export const DEFERRED_PROXY_GUIDE =
-  "Deferred Opensteer tools: only core Opensteer tools, `tool_search`, and `tool_call` are declared directly. For any Opensteer tool not declared directly (such as `opensteer_automation_*`, `opensteer_plugin_*`, `plugin_*`, `app_*`, `local_server_*`, `*_request`, `tab_close`/`tab_organize`/`tab_group_update`, `opensteer_task_*`, `computer_list`/`computer_apps`, `opensteer_command*`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "Only core Opensteer tools are declared directly. For any other Opensteer tool named here, call `tool_search` with its name, then `tool_call({ name, arguments })`.";
 
 export function toolExposureForDriver(driverKind: string): ToolExposureMode | undefined {
   return driverKind === "antigravity" ? "deferred-proxy" : undefined;
 }
 
 export function isProxyDirectTool(name: string): boolean {
-  return PROXY_DIRECT_TOOLS.has(name);
+  return PROXY_DIRECT_TOOLS.has(name as AgentToolName);
 }
 
 export interface SearchableMcpTool {
@@ -69,16 +70,19 @@ function scoreTool(
   return total;
 }
 
-/** Finds matching Opensteer tools for a deferred-proxy session within Antigravity's response budget. */
+/**
+ * Finds matching Opensteer tools for a deferred-proxy session within Antigravity's response budget.
+ * Returns `null` when the query contains no searchable terms (e.g. punctuation only).
+ */
 export function searchDeferredTools(
   tools: readonly SearchableMcpTool[],
   query: string,
-): DeferredSearchResultTool[] {
+): DeferredSearchResultTool[] | null {
   const terms = query
     .toLowerCase()
     .split(/[^a-z0-9_]+/u)
     .filter(Boolean);
-  if (terms.length === 0) return [];
+  if (terms.length === 0) return null;
   const found = tools
     .filter((tool) => tool.name !== TOOL_SEARCH && tool.name !== TOOL_CALL)
     .map((tool) => ({ tool, score: scoreTool(tool, terms) }))
@@ -117,7 +121,10 @@ export function searchDeferredTools(
   return results;
 }
 
-/** Antigravity injects `toolSummary` into MCP call arguments; strip it before strict validation. */
+/**
+ * Antigravity adds `toolSummary` to its declared MCP schemas and can forward it
+ * into call arguments (or nested proxy `arguments`); strip it before strict Zod parsing.
+ */
 export function stripAntigravityToolSummary(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   if (!("toolSummary" in value)) return value;
@@ -125,10 +132,26 @@ export function stripAntigravityToolSummary(value: unknown): unknown {
   return rest;
 }
 
+export const toolSearchAnnotations: AgentToolAnnotations = {
+  title: "Search Opensteer tools",
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+
+export const toolCallAnnotations: AgentToolAnnotations = {
+  title: "Invoke an Opensteer tool",
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+};
+
 export const toolSearchDefinition: Tool = {
   name: TOOL_SEARCH,
   description:
-    "Find Opensteer tools you do not have yet. Pass the returned tool's name and your arguments to `tool_call`. Search by name or purpose: automations, plugins, apps, browser profiles, tabs, tasks, computers, requests, settings/commands. Exact names work too.",
+    "Find Opensteer tools you do not have yet. Pass the returned tool's name and your arguments to `tool_call`. Search by tool name or keywords.",
   inputSchema: {
     type: "object",
     properties: {
@@ -137,13 +160,7 @@ export const toolSearchDefinition: Tool = {
     required: ["query"],
     additionalProperties: false,
   },
-  annotations: {
-    title: "Search Opensteer tools",
-    readOnlyHint: true,
-    destructiveHint: false,
-    idempotentHint: true,
-    openWorldHint: false,
-  },
+  annotations: toolSearchAnnotations,
   execution: { taskSupport: "forbidden" },
 };
 
@@ -160,12 +177,6 @@ export const toolCallDefinition: Tool = {
     required: ["name"],
     additionalProperties: false,
   },
-  annotations: {
-    title: "Invoke an Opensteer tool",
-    readOnlyHint: false,
-    destructiveHint: false,
-    idempotentHint: false,
-    openWorldHint: false,
-  },
+  annotations: toolCallAnnotations,
   execution: { taskSupport: "forbidden" },
 };

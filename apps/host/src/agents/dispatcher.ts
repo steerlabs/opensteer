@@ -606,6 +606,19 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         throw error;
       });
     if (!binding) return;
+    const browserGranted = !grantFamilies || grantFamilies.has("browser");
+    const runCapabilities = {
+      tabs: context.personalContext && (browserGranted || grantFamilies!.has("tasks")),
+      pages:
+        context.personalContext &&
+        browserGranted &&
+        runHasBrowserPages(harness.driverKind, runAccessMode),
+      computerUse:
+        context.personalContext &&
+        identity.modules.agents?.computerTool === 1 &&
+        (!grantFamilies || grantFamilies.has("computer")),
+      apps: context.personalContext && !selectedGrant,
+    };
     const toolExposure = toolExposureForDriver(harness.driverKind);
     const toolsToken = this.#runToolTokens.issue({
       bindingGeneration: binding.bindingGeneration,
@@ -616,6 +629,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       runnerBootId: identity.bootId,
       runnerId: identity.runnerId,
       threadId: context.thread.id,
+      capabilities: runCapabilities,
+      personalContext: context.personalContext,
       ...(toolExposure ? { toolExposure } : {}),
     });
     const skillPolicy = await this.#skillPolicy(command.requestedBy);
@@ -663,20 +678,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     const homeSettings = context.personalContext
       ? await this.#store.getAgentHomeSettings(context.run.requestedBy)
       : null;
-    const browserGranted = !grantFamilies || grantFamilies.has("browser");
     const toolsPlan = agentToolsPlanForRun({
-      capabilities: {
-        tabs: context.personalContext && (browserGranted || grantFamilies!.has("tasks")),
-        pages:
-          context.personalContext &&
-          browserGranted &&
-          runHasBrowserPages(harness.driverKind, runAccessMode),
-        computerUse:
-          context.personalContext &&
-          identity.modules.agents?.computerTool === 1 &&
-          (!grantFamilies || grantFamilies.has("computer")),
-        apps: context.personalContext && !selectedGrant,
-      },
+      capabilities: runCapabilities,
       ...(lineageGrant ? { grant: lineageGrant } : {}),
       settingsError: homeSettings?.file.error,
       themeError: homeSettings?.uiTheme?.error,

@@ -123,6 +123,8 @@ interface ActiveTurn {
   readonly runSignal: AbortSignal;
   /** Calls this turn announced and has not finished, keyed by node scope and call id. */
   readonly tools: Map<string, AcpToolCall>;
+  /** Calls whose `tool.started` has already been emitted in this turn. */
+  readonly startedTools: Set<string>;
   /** Calls this turn finished. A finished call absorbs every later frame for it. */
   readonly finishedTools: Set<string>;
   /** Prompt sequences whose `session/prompt` RPC has not settled yet. */
@@ -392,6 +394,7 @@ class AcpHarnessSession implements HarnessSession {
       terminal: false,
       stderrStart: this.#stderrPosition(),
       tools: new Map(),
+      startedTools: new Set(),
       finishedTools: new Set(),
     };
     this.#active = active;
@@ -1362,14 +1365,20 @@ class AcpHarnessSession implements HarnessSession {
     } else {
       active.tools.set(toolKey, merged);
     }
-    if (!earlier) {
+    const tool =
+      this.#options.hooks.toolIdentity?.(merged, this.#context) ?? acpToolIdentity(merged);
+    const waitingForProxyInput =
+      tool.namespace === "opensteer" &&
+      tool.name === "tool_call" &&
+      merged.rawInput === undefined &&
+      !terminal;
+    if (!active.startedTools.has(toolKey) && !waitingForProxyInput) {
+      active.startedTools.add(toolKey);
       if (!nodeKey) {
         this.#flushAssistant(active);
         this.#flushReasoning(active);
       }
       if (nodeKey) active.nodes.progress(nodeKey, merged.title ?? "Running tool");
-      const tool =
-        this.#options.hooks.toolIdentity?.(merged, this.#context) ?? acpToolIdentity(merged);
       this.#publish({
         data: {
           ...(nodeId ? { nodeId } : {}),

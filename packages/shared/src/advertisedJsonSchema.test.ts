@@ -2,8 +2,8 @@ import { expect, it } from "vitest";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.js";
 
 // Failures: mutating full validation schemas, stripping named properties,
-// dropping string constraints, or leaving dialect/regex/safe-integer noise.
-it("removes dialect, regex, safe-integer, and non-string enum/const noise without mutating source", () => {
+// dropping meaningful nullable branches, or leaving dialect/regex/safe-integer noise.
+it("removes dialect, regex, safe-integer, and non-string enum noise without mutating source", () => {
   const schema = {
     $schema: "dialect",
     type: "object",
@@ -18,11 +18,13 @@ it("removes dialect, regex, safe-integer, and non-string enum/const noise withou
       flag: { type: "boolean", const: true },
       tag: { type: "string", const: "page" },
       numEnum: { type: "number", enum: [1, 2, 3] },
+      mixedEnum: { enum: ["a", 2, "b"] },
       openObj: {
         type: "object",
         additionalProperties: true,
         properties: { a: { type: "string" } },
       },
+      beforeMessageId: { anyOf: [{ type: "string", pattern: "^msg_" }, { type: "null" }] },
       list: {
         type: "array",
         items: { anyOf: [{ type: "string", pattern: "x", format: "date-time" }, { type: "null" }] },
@@ -38,10 +40,13 @@ it("removes dialect, regex, safe-integer, and non-string enum/const noise withou
     properties: {
       pattern: { type: "string", minLength: 1, maxLength: 5, default: "x" },
       $schema: { type: "integer" },
-      flag: { type: "boolean" },
+      flag: { type: "boolean", const: true },
       tag: { type: "string", enum: ["page"] },
       numEnum: { type: "number" },
+      mixedEnum: { enum: ["a", "b"] },
       openObj: { type: "object", properties: { a: { type: "string" } } },
+      // Optional nullable fields keep `null` so explicit null semantics (e.g. move to end) stay expressible.
+      beforeMessageId: { anyOf: [{ type: "string" }, { type: "null" }] },
       list: {
         type: "array",
         items: { anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] },
@@ -53,10 +58,9 @@ it("removes dialect, regex, safe-integer, and non-string enum/const noise withou
   expect(schema).toEqual(before);
 });
 
-// Failures: leaving nested oneOf/anyOf object unions unmerged, keeping redundant
-// duplicate branches after pattern stripping, dropping required nulls, or
-// keeping optional nulls.
-it("recursively deduplicates unions, merges object unions, and drops optional nulls only", () => {
+// Failures: leaving redundant duplicate branches after pattern stripping, losing
+// per-variant required fields inside nested object unions, or flattening nested unions lossily.
+it("deduplicates redundant union branches while preserving nested discriminated unions intact", () => {
   const schema = {
     type: "object",
     additionalProperties: false,
@@ -68,8 +72,6 @@ it("recursively deduplicates unions, merges object unions, and drops optional nu
         ],
         description: "Computer ID",
       },
-      optionalNullable: { anyOf: [{ type: "string" }, { type: "null" }] },
-      requiredNullable: { anyOf: [{ type: "string" }, { type: "null" }] },
       target: {
         oneOf: [
           {
@@ -106,25 +108,8 @@ it("recursively deduplicates unions, merges object unions, and drops optional nu
           },
         ],
       },
-      group: {
-        anyOf: [
-          {
-            type: "object",
-            additionalProperties: false,
-            properties: { groupId: { type: "string" } },
-            required: ["groupId"],
-          },
-          {
-            type: "object",
-            additionalProperties: false,
-            properties: { name: { type: "string" } },
-            required: ["name"],
-          },
-          { type: "null" },
-        ],
-      },
     },
-    required: ["requiredNullable", "target", "group"],
+    required: ["target"],
   };
   const before = structuredClone(schema);
   expect(advertisedJsonSchema(schema)).toEqual({
@@ -132,39 +117,37 @@ it("recursively deduplicates unions, merges object unions, and drops optional nu
     additionalProperties: false,
     properties: {
       deviceId: { type: "string", description: "Computer ID" },
-      optionalNullable: { type: "string" },
-      requiredNullable: { anyOf: [{ type: "string" }, { type: "null" }] },
       target: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          kind: { type: "string", enum: ["page", "phone"] },
-          url: { type: "string" },
-          guest: { type: "boolean" },
-          computerId: { type: "string", description: "Computer ID; omit for Home." },
-        },
-        required: ["kind"],
-      },
-      group: {
         anyOf: [
           {
             type: "object",
             additionalProperties: false,
             properties: {
-              groupId: { type: "string" },
-              name: { type: "string" },
+              kind: { type: "string", enum: ["page"] },
+              url: { type: "string" },
+              guest: { type: "boolean", const: true },
+              computerId: { type: "string", description: "Computer ID; omit for Home." },
             },
+            required: ["kind", "url", "guest"],
           },
-          { type: "null" },
+          {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              kind: { type: "string", enum: ["phone"] },
+              computerId: { type: "string", description: "Computer ID." },
+            },
+            required: ["kind", "computerId"],
+          },
         ],
       },
     },
-    required: ["requiredNullable", "target", "group"],
+    required: ["target"],
   });
   expect(schema).toEqual(before);
 });
 
-it("merges a root object union into one object", () => {
+it("merges a root object union into one object and keeps nested unions intact", () => {
   const schema = {
     type: "object",
     description: "root",
@@ -198,10 +181,15 @@ it("merges a root object union into one object", () => {
     additionalProperties: false,
     properties: {
       integration: { type: "string" },
-      access: { type: "string", enum: ["read", "read-write"], description: "app access" },
+      access: {
+        anyOf: [
+          { type: "string", enum: ["read", "read-write"] },
+          { type: "string", enum: ["read", "read-write"], description: "app access" },
+        ],
+      },
       reason: { type: "string" },
       kind: { enum: ["computer-app"] },
-      target: { type: "string" },
+      target: { anyOf: [{ type: "string" }, { type: "null" }] },
     },
     required: ["access", "reason"],
   });

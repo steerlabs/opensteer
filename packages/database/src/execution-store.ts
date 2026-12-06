@@ -18,6 +18,7 @@ import {
   surrogateSafeCut,
   threadTitleRequestMaxLength,
   type ThreadExecutionBinding,
+  type HarnessId,
   type Message,
   type Run,
   type Thread,
@@ -1187,6 +1188,7 @@ export async function runCapabilityScope(
   runId: RunId,
 ): Promise<{
   readonly bindingGeneration: number;
+  readonly driverKind?: HarnessId;
   readonly environmentId: EnvironmentId;
   readonly grantId: GrantId;
   readonly requestedBy: UserId;
@@ -1194,7 +1196,6 @@ export async function runCapabilityScope(
   readonly runnerBootId: string;
   readonly runnerId: RunnerId;
   readonly threadId: ThreadId;
-  readonly toolExposure?: "deferred-proxy";
 } | null> {
   const row = await database
     .selectFrom("runs")
@@ -1222,6 +1223,7 @@ export async function runCapabilityScope(
   if (!row) return null;
   return {
     bindingGeneration: row.bindingGeneration,
+    ...(row.driverKind ? { driverKind: row.driverKind } : {}),
     environmentId: row.environmentId,
     grantId: row.grantId,
     requestedBy: row.requestedBy,
@@ -1229,7 +1231,6 @@ export async function runCapabilityScope(
     runnerBootId: row.runnerBootId,
     runnerId: row.runnerId,
     threadId: row.threadId,
-    ...(row.driverKind === "antigravity" ? { toolExposure: "deferred-proxy" as const } : {}),
   };
 }
 

@@ -98,8 +98,8 @@ it("includes deferred-proxy instructions and revises warm plans while keeping fu
   const proxy = agentToolsPlanForRun({ ...input, toolExposure: "deferred-proxy" });
   expect(proxy.tools).toEqual(ordinary.tools);
   expect(proxy.toolsRevision).not.toBe(ordinary.toolsRevision);
-  expect(proxy.instructions).toContain("Deferred Opensteer tools:");
+  expect(proxy.instructions).toContain("Only core Opensteer tools are declared directly.");
   expect(proxy.instructions).toContain("`tool_search`");
   expect(proxy.instructions).toContain("`tool_call({ name, arguments })`");
-  expect(ordinary.instructions).not.toContain("Deferred Opensteer tools:");
+  expect(ordinary.instructions).not.toContain("Only core Opensteer tools are declared directly.");
 });

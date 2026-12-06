@@ -80,6 +80,25 @@ describe("Antigravity tool identity", () => {
       }),
     ).toEqual({ limit: 5 });
 
+    const stringified = {
+      id: "p2b",
+      kind: "execute",
+      title: "MCP Tool tool_call",
+      rawInput: {
+        ServerName: "opensteer",
+        ToolName: "tool_call",
+        Arguments: JSON.stringify({
+          name: "opensteer_automation_list",
+          arguments: { limit: 7, toolSummary: "List" },
+        }),
+      },
+    };
+    expect(acpMcpTool(stringified)).toEqual({
+      server: "opensteer",
+      tool: "opensteer_automation_list",
+      arguments: { limit: 7 },
+    });
+
     expect(
       antigravityToolIdentity({ id: "p3", kind: "other", title: "Running tool_search" }, context),
     ).toEqual({ name: "tool_search", namespace: "opensteer" });
