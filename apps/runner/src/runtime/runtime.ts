@@ -5727,14 +5727,17 @@ export class RunnerRuntime {
     steer: NonNullable<HarnessSession["steer"]>,
   ): Promise<CommandDecision> {
     try {
-      const attachments = await this.#prepareAttachments(
-        active,
-        this.#canDeliverMessageAttachments(active.command.context.harness.driverKind)
-          ? null
-          : undefined,
-        command.threadId,
-        [command.input],
-      );
+      const hasArtifacts = command.input.content.some((part) => part.type === "artifact");
+      const attachments = hasArtifacts
+        ? await this.#prepareAttachments(
+            active,
+            this.#canDeliverMessageAttachments(active.command.context.harness.driverKind)
+              ? null
+              : undefined,
+            command.threadId,
+            [command.input],
+          )
+        : new Map<string, ResolvedAttachment>();
       await steer.call(active.session, {
         attachments,
         input: command.input,

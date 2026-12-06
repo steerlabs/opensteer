@@ -7,7 +7,7 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import {
@@ -661,6 +661,44 @@ describe("HostTransport", () => {
       await expect(transport.request("https://evil.example/file")).rejects.toThrow(
         /left its Host origin/,
       );
+    });
+
+    it("handles out-of-range HTTP statuses (600, 999) and control bytes in reason phrases without crashing", async () => {
+      const sendRawReply = async (rawStatusLine: string, body = ""): Promise<URL> => {
+        const tcp = createTcpServer((socket) => {
+          socket.once("data", () => {
+            socket.end(
+              `${rawStatusLine}\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+            );
+          });
+        });
+        tcp.listen(0, "127.0.0.1");
+        await once(tcp, "listening");
+        const { port } = tcp.address() as AddressInfo;
+        servers.push(tcp as unknown as Server);
+        return new URL(`http://127.0.0.1:${port}`);
+      };
+
+      for (const status of [600, 999]) {
+        const origin = await sendRawReply(`HTTP/1.1 ${status} Weird`);
+        const transport = createHostTransport({ hostOrigin: origin, mode: "development" });
+        await expect(
+          transport.fetch("/internal/v1/mcp", { expect: "any", method: "POST" }),
+        ).rejects.toMatchObject({
+          kind: "replyLost",
+          method: "POST",
+          route: "/internal/v1/mcp",
+        });
+      }
+
+      const weirdReasonOrigin = await sendRawReply("HTTP/1.1 200 O\x01K", "ok-body");
+      const transport = createHostTransport({ hostOrigin: weirdReasonOrigin, mode: "development" });
+      const response = await transport.fetch("/internal/v1/mcp", {
+        expect: "any",
+        method: "POST",
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("ok-body");
     });
   });
 

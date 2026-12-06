@@ -562,7 +562,6 @@ export function createHostTransport(policy: RunnerTransportPolicy): HostTranspor
           settled = true;
           clearTimer();
           const status = incoming.statusCode ?? 0;
-          const statusText = incoming.statusMessage ?? "";
           if (redirect === "error" && redirectStatuses.has(status)) {
             incoming.on("error", () => undefined);
             incoming.destroy();
@@ -577,20 +576,45 @@ export function createHostTransport(policy: RunnerTransportPolicy): HostTranspor
             );
             return;
           }
-          const responseHeaders = incomingHeadersToWeb(incoming.rawHeaders);
-          const isNullBody = method === "HEAD" || nullBodyStatuses.has(status);
-          if (isNullBody) {
-            incoming.resume();
-            resolve(new Response(null, { headers: responseHeaders, status, statusText }));
+          if (status < 200 || status > 599) {
+            incoming.on("error", () => undefined);
+            incoming.destroy();
+            reject(
+              new HostTransportError({
+                kind: "replyLost",
+                method,
+                origin: normalizedOrigin,
+                route: target.pathname,
+              }),
+            );
             return;
           }
-          resolve(
-            new Response(incomingToWebStream(incoming, signal), {
-              headers: responseHeaders,
-              status,
-              statusText,
-            }),
-          );
+          try {
+            const responseHeaders = incomingHeadersToWeb(incoming.rawHeaders);
+            const isNullBody = method === "HEAD" || nullBodyStatuses.has(status);
+            if (isNullBody) {
+              incoming.resume();
+              resolve(new Response(null, { headers: responseHeaders, status }));
+              return;
+            }
+            resolve(
+              new Response(incomingToWebStream(incoming, signal), {
+                headers: responseHeaders,
+                status,
+              }),
+            );
+          } catch {
+            incoming.on("error", () => undefined);
+            incoming.destroy();
+            reject(
+              new HostTransportError({
+                kind: "replyLost",
+                method,
+                origin: normalizedOrigin,
+                route: target.pathname,
+              }),
+            );
+          }
         };
 
         const req = isHttps

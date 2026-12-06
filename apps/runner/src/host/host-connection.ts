@@ -100,7 +100,6 @@ import {
   openRunnerAuxiliaryStream,
   runnerEnrollmentCredential,
   runnerIdentityProof,
-  runnerTransportWebSocketUrl,
   type FileRunnerIdentityStore,
   type HostTransport,
   type MediaMessagePort,
@@ -3400,13 +3399,6 @@ function operationalMessageEffectScope(message: RunnerOperationalReport): string
     default:
       return undefined;
   }
-}
-
-export function runnerWebSocketUrl(config: Pick<RunnerConfig, "hostUrl" | "mode">): URL {
-  return runnerTransportWebSocketUrl(
-    { hostOrigin: config.hostUrl, mode: config.mode },
-    "/internal/v1/runners",
-  );
 }
 
 function hostMessageFence(message: PostAuthenticationHostMessage): RunnerConnectionFence {

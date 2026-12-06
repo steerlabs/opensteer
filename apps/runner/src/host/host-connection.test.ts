@@ -51,7 +51,6 @@ import {
   CausallyOrderedRunnerSink,
   WebSocketMessageSink,
   ReconnectingHostConnection,
-  runnerWebSocketUrl,
   waitForRunnerReconnect,
 } from "./host-connection.js";
 import { LocalMcpServers } from "../computer-apps/local-mcp-servers.js";
@@ -540,31 +539,7 @@ describe("WebSocketMessageSink", () => {
   });
 });
 
-describe("runnerWebSocketUrl", () => {
-  it("rejects plaintext production connections", () => {
-    expect(() =>
-      runnerWebSocketUrl({
-        hostUrl: new URL("http://host.example"),
-        mode: "production",
-      }),
-    ).toThrow("HTTPS");
-  });
-
-  it("accepts plaintext production connections only on loopback", () => {
-    expect(
-      runnerWebSocketUrl({
-        hostUrl: new URL("http://127.0.0.1:4310"),
-        mode: "production",
-      }).href,
-    ).toBe("ws://127.0.0.1:4310/internal/v1/runners");
-    expect(() =>
-      runnerWebSocketUrl({
-        hostUrl: new URL("http://personal.example"),
-        mode: "production",
-      }),
-    ).toThrow("HTTPS");
-  });
-
+describe("ReconnectingHostConnection reconnect timers", () => {
   it("keeps the daemon alive while waiting to reconnect", async () => {
     const nativeSetTimeout = globalThis.setTimeout;
     let reconnectTimer: NodeJS.Timeout | undefined;
