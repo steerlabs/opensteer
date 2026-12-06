@@ -190,7 +190,11 @@ export class PluginService {
   readonly #idleMs: number;
   constructor(options: PluginServiceOptions) {
     this.#options = options;
-    this.skillCache = new PluginSkillCache(options.dataDirectory, options.databaseUrl);
+    this.skillCache = new PluginSkillCache(
+      options.dataDirectory,
+      options.databaseUrl,
+      options.owner,
+    );
     this.#idleMs = options.idleMs ?? 300_000;
     const source = import.meta.url.endsWith(".ts");
     this.#config = {
@@ -857,7 +861,7 @@ export class PluginService {
   async reconcileSkills(plugins?: readonly string[], signal?: AbortSignal) {
     const targets = plugins ?? [
       ...new Set([
-        ...(await engineActiveVersions(this.#options.databaseUrl)).keys(),
+        ...(await engineActiveVersions(this.#options.databaseUrl, this.#options.owner)).keys(),
         ...(await this.skillCache.plugins()),
       ]),
     ];
@@ -865,7 +869,9 @@ export class PluginService {
   }
   /** The plugin's skill record, only while it names the active version; never wakes the engine. */
   async activeEntry(plugin: string) {
-    const version = (await engineActiveVersions(this.#options.databaseUrl)).get(plugin) ?? null;
+    const version =
+      (await engineActiveVersions(this.#options.databaseUrl, this.#options.owner)).get(plugin) ??
+      null;
     return this.skillCache.current(plugin, version);
   }
   /** One refresh at a time per plugin, each reading the active version when it starts. */
@@ -875,7 +881,7 @@ export class PluginService {
     const next = previous.then(async () => {
       try {
         const active = async () =>
-          (await engineActiveVersions(this.#options.databaseUrl)).get(plugin);
+          (await engineActiveVersions(this.#options.databaseUrl, this.#options.owner)).get(plugin);
         const version = await active();
         if (version === undefined) await this.skillCache.remove(plugin);
         else if ((await this.skillCache.get(plugin))?.version !== version) {

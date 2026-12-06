@@ -1,0 +1,242 @@
+import { randomUUID } from "node:crypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as PgClient from "@effect/sql-pg/PgClient";
+import {
+  createDatabase,
+  migrateToLatest,
+  migrationProvider,
+  pluginRegistryMigrationName,
+  PluginRegistryStore,
+  type DatabaseSchema,
+} from "@opensteer/database";
+import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
+import { emptyPublicSchema } from "@opensteer/database/test-support/released-home";
+import { makePluginEngineStorage } from "@opensteer/plugin-engine-sdk";
+import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { Digest, SecureRandom } from "effect/crypto";
+import { SqlClient } from "effect/sql";
+import { sql, type Kysely } from "kysely";
+import { beforeEach, expect, it } from "vitest";
+import { migrateEngineProduct } from "./engine-storage.js";
+
+/** The engine catalogue adapter on the engine's own schema, built by the engine's migrations. */
+
+let url: string;
+let database: Kysely<DatabaseSchema>;
+/**
+ * A session that names the engine's tables unqualified, as the engine does. The lock order
+ * checker resolves the Host tables of deferred triggers unqualified too, so public follows.
+ */
+let engine: Kysely<unknown>;
+let registry: PluginRegistryStore;
+
+beforeEach(async (context) => {
+  const clone = await cloneTestDatabase("host");
+  url = clone.url;
+  database = createDatabase<DatabaseSchema>({ connectionString: url });
+  const session = new URL(url);
+  session.searchParams.set("options", "-c search_path=plugin_engine,public");
+  engine = createDatabase<unknown>({ connectionString: session.toString() });
+  registry = new PluginRegistryStore(database);
+  context.onTestFinished(async () => {
+    try {
+      await engine.destroy();
+      await database.destroy();
+    } finally {
+      await clone.drop();
+    }
+  });
+});
+
+/** The engine's tables as `startEngine` creates them, optionally without its product tables. */
+async function createEngineSchema(product: boolean) {
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(
+      NodeServices.layer,
+      Digest.layerWebCrypto,
+      SecureRandom.layerWebCrypto,
+      PgClient.layer({
+        url: Redacted.make(url),
+        startupParameters: { search_path: "plugin_engine", timezone: "UTC" },
+        maxConnections: 1,
+      }),
+    ),
+  );
+  try {
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const client = yield* SqlClient.SqlClient;
+        yield* client.unsafe("CREATE SCHEMA IF NOT EXISTS plugin_engine");
+        const storage = yield* makePluginEngineStorage({ provider: "postgresql" });
+        yield* storage.migrate;
+        if (product) yield* migrateEngineProduct(client);
+      }),
+    );
+  } finally {
+    await runtime.dispose();
+  }
+}
+
+/** The rows the engine writes for an install: a deployment of a code, and the app naming it. */
+async function engineInstall(input: {
+  id: string;
+  name: string;
+  slug: string;
+  deployment: string;
+}) {
+  const code = `code_${input.id}`;
+  await engine.transaction().execute(async (tx) => {
+    await sql`insert into plugin_engine_deployments
+      (id, code, owner, build, requirements, created_at, source_commit, file_count)
+      values (${input.deployment}, ${code}, 'personal', ${`build_${input.deployment}`}, '{}',
+        now() at time zone 'UTC', null, 1)`.execute(tx);
+    await sql`insert into plugin_engine_apps
+      (id, code, repository, owner, name, active_deployment, copied_from, created_at, slug)
+      values (${input.id}, ${code}, null, 'personal', ${input.name}, ${input.deployment}, null,
+        now() at time zone 'UTC', ${input.slug})`.execute(tx);
+  });
+}
+
+/** The engine's rename moves the name and its derived slug in one statement. */
+const engineRename = (id: string, name: string, slug: string) =>
+  sql`update plugin_engine_apps set name = ${name}, slug = ${slug} where id = ${id}`.execute(
+    engine,
+  );
+
+async function owner() {
+  return (await database.selectFrom("personalSettings").select("ownerId").executeTakeFirstOrThrow())
+    .ownerId;
+}
+
+it("installs on an engine created after the Home migration and frees a renamed plugin's namespace", async () => {
+  await seedPersonalFixture(database, "/tmp/engine-adapter");
+  await createEngineSchema(true);
+  expect(
+    (
+      await sql<{ table: string }>`select c.relname as table from pg_trigger t
+        join pg_class c on c.oid = t.tgrelid where t.tgname = 'mirror_registry_engine' order by 1`.execute(
+        database,
+      )
+    ).rows.map((row) => row.table),
+  ).toEqual(["opensteer_resource_creations", "plugin_engine_apps", "plugin_engine_deployments"]);
+
+  const first = `app_${randomUUID()}`;
+  const second = `app_${randomUUID()}`;
+  await engineInstall({ id: first, name: "Notes", slug: "notes", deployment: "dpl_first" });
+  const ownerId = await owner();
+  expect(await registry.get(ownerId, first)).toMatchObject({
+    name: "Notes",
+    namespace: "notes",
+    activeVersion: 1,
+    latestVersion: 1,
+  });
+  await engineRename(first, "Journal", "journal");
+  expect(await registry.get(ownerId, first)).toMatchObject({
+    name: "Journal",
+    namespace: "journal",
+  });
+  // Another plugin takes the freed name, by install and then by rename.
+  await engineInstall({ id: second, name: "Notes", slug: "notes", deployment: "dpl_second" });
+  expect(await registry.get(ownerId, second)).toMatchObject({
+    namespace: "notes",
+    activeVersion: 1,
+  });
+  await engineRename(second, "Diary", "diary");
+  await engineRename(first, "Notes", "notes");
+  expect(await registry.get(ownerId, first)).toMatchObject({ name: "Notes", namespace: "notes" });
+  expect(await registry.get(ownerId, second)).toMatchObject({ name: "Diary", namespace: "diary" });
+
+  // A receipt the registry cannot place still commits; the engine's install is not undone.
+  await sql`insert into opensteer_resource_creations (owner, key, kind, result)
+    values ('personal', 'foreign-key', 'plugin', jsonb_build_object('status','installed','origin','catalog',
+      'plugin', jsonb_build_object('id', ${first}::text), 'version', jsonb_build_object('id','dpl_second')))`.execute(
+    engine,
+  );
+  expect(
+    await database
+      .selectFrom("pluginRegistryVersions")
+      .select(["pluginId", "publishKey"])
+      .where("publishKey", "is not", null)
+      .execute(),
+  ).toEqual([]);
+  await sql`insert into opensteer_resource_creations (owner, key, kind, result)
+    values ('personal', 'install-key', 'plugin', jsonb_build_object('status','installed','origin','catalog',
+      'plugin', jsonb_build_object('id', ${second}::text), 'version', jsonb_build_object('id','dpl_second')))`.execute(
+    engine,
+  );
+  expect(await registry.versions(ownerId, second)).toMatchObject([
+    { version: 1, publishKey: "install-key", sandbox: { deploymentId: "dpl_second" } },
+  ]);
+  expect(await registry.get(ownerId, second)).toMatchObject({ source: { kind: "catalog" } });
+
+  // A deployment of the same code by another owner, which the engine's keys accept as active,
+  // projects as inactive.
+  await sql`insert into plugin_engine_deployments
+    (id, code, owner, build, requirements, created_at, source_commit, file_count)
+    values ('dpl_foreign', ${`code_${first}`}, 'other', 'build', '{}', now() at time zone 'UTC', null, 1)`.execute(
+    engine,
+  );
+  await sql`update plugin_engine_apps set active_deployment = 'dpl_foreign' where id = ${first}`.execute(
+    engine,
+  );
+  expect(await registry.get(ownerId, first)).toMatchObject({
+    activeVersion: null,
+    latestVersion: 1,
+  });
+
+  // A rerun of every engine projection and the installer changes no registry row.
+  const snapshot = async () =>
+    (
+      await sql`select xmin::text as xmin, plugin.*, (select json_agg(version order by version.version)
+        from plugin_registry_versions version where version.plugin_id = plugin.id) as versions
+        from plugin_registry_plugins plugin order by plugin.id`.execute(database)
+    ).rows;
+  const before = await snapshot();
+  await sql`select registry_engine_app(id) from plugin_engine_apps order by id`.execute(engine);
+  await sql`select install_engine_plugin_registry_adapter()`.execute(database);
+  expect(await snapshot()).toEqual(before);
+});
+
+it("migrates engine tables that predate the product tables, then installs the receipt adapter", async () => {
+  await sql.raw(emptyPublicSchema()).execute(database);
+  await migrateToLatest(database, {
+    async getMigrations() {
+      return Object.fromEntries(
+        Object.entries(await migrationProvider().getMigrations()).filter(
+          ([name]) => name < pluginRegistryMigrationName,
+        ),
+      );
+    },
+  });
+  await seedPersonalFixture(database, "/tmp/engine-adapter");
+  await createEngineSchema(false);
+  expect(
+    (
+      await sql<{
+        present: boolean;
+      }>`select to_regclass('plugin_engine.opensteer_resource_creations') is not null as present`.execute(
+        database,
+      )
+    ).rows,
+  ).toEqual([{ present: false }]);
+  const id = `app_${randomUUID()}`;
+  await engineInstall({ id, name: "Notes", slug: "notes", deployment: "dpl_first" });
+
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+  ]);
+  const ownerId = await owner();
+  expect(await registry.get(ownerId, id)).toMatchObject({ namespace: "notes", activeVersion: 1 });
+
+  await createEngineSchema(true);
+  await sql`insert into opensteer_resource_creations (owner, key, kind, result)
+    values ('personal', 'install-key', 'plugin', jsonb_build_object('status','installed','origin','files',
+      'plugin', jsonb_build_object('id', ${id}::text), 'version', jsonb_build_object('id','dpl_first')))`.execute(
+    engine,
+  );
+  expect(await registry.versions(ownerId, id)).toMatchObject([
+    { version: 1, publishKey: "install-key" },
+  ]);
+  expect(await registry.get(ownerId, id)).toMatchObject({ source: { kind: "files" } });
+});

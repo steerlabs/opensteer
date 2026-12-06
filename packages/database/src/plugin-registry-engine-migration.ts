@@ -1,4 +1,9 @@
-/** Stage 5 removes the engine catalogue adapter once publication owns canonical IDs. */
+/**
+ * Stage 5 removes the engine catalogue adapter once publication owns canonical IDs.
+ *
+ * These run inside the engine's own commits, so they never veto one: a row the engine accepts
+ * but the registry cannot represent is skipped or projected inactive, with a warning.
+ */
 export const PLUGIN_REGISTRY_ENGINE_SQL = `
 create function registry_engine_app(app_key text) returns void language plpgsql
   set search_path = public, pg_catalog as $$
@@ -15,7 +20,10 @@ begin
   end if;
 
   select owner_id into owner_key from personal_settings where singleton_key = 'personal';
-  if owner_key is null then raise exception 'Engine plugin % has no Home owner', app_key; end if;
+  if owner_key is null then
+    raise warning 'Plugin registry: engine plugin % was not projected, the Home has no owner', app_key;
+    return;
+  end if;
 
   insert into plugin_registry_ids (kind, legacy_id, plugin_id) values ('engine', app_key, app_key)
     on conflict (kind, legacy_id) do nothing;
@@ -25,7 +33,10 @@ begin
         left(encode(sha256(convert_to(legacy.slug, 'UTF8')), 'hex'), 8)
       else legacy.slug end,
       '{"kind":"engine"}', legacy.created_at at time zone 'UTC', legacy.created_at at time zone 'UTC')
-    on conflict (id) do update set name = excluded.name;
+    -- A rename moves the engine's slug, and so frees the old namespace for another plugin.
+    on conflict (id) do update set name = excluded.name, namespace = excluded.namespace
+    where (plugin_registry_plugins.name, plugin_registry_plugins.namespace)
+      is distinct from (excluded.name, excluded.namespace);
 
   with pending as materialized (
     select deployment.*, (coalesce((
@@ -50,13 +61,16 @@ begin
   select version into selected_version from plugin_registry_version_ids
     where plugin_id = app_key and legacy_version_id = legacy.active_deployment;
   if legacy.active_deployment is not null and selected_version is null then
-    raise exception 'Engine plugin % has a foreign or missing active deployment', app_key;
+    raise warning 'Plugin registry: engine plugin % has a foreign or missing active deployment %, projected inactive',
+      app_key, legacy.active_deployment;
   end if;
-  update plugin_registry_plugins set active_version = selected_version,
-    latest_version = coalesce((select max(version) from plugin_registry_versions where plugin_id = app_key), 0),
-    updated_at = coalesce((select max(created_at) from plugin_registry_versions where plugin_id = app_key),
-      legacy.created_at at time zone 'UTC')
-    where id = app_key;
+  update plugin_registry_plugins plugin set active_version = selected_version,
+    latest_version = latest.version, updated_at = latest.updated_at
+    from (select coalesce(max(version), 0) as version,
+        coalesce(max(created_at), legacy.created_at at time zone 'UTC') as updated_at
+      from plugin_registry_versions where plugin_id = app_key) latest
+    where plugin.id = app_key and (plugin.active_version, plugin.latest_version, plugin.updated_at)
+      is distinct from (selected_version, latest.version, latest.updated_at);
 end $$;
 
 create function registry_engine_install(owner_key text, request_key text, receipt jsonb) returns void
@@ -68,17 +82,22 @@ begin
     or not exists (select 1 from plugin_engine.plugin_engine_apps where owner = owner_key and id = app_key)
   then return; end if;
 
+  if not exists (select 1 from plugin_registry_version_ids
+    where plugin_id = app_key and legacy_version_id = receipt->'version'->>'id')
+  then
+    raise warning 'Plugin registry: engine install receipt % names version % outside plugin %, not projected',
+      request_key, receipt->'version'->>'id', app_key;
+    return;
+  end if;
   update plugin_registry_versions version set
     publish_caller_key = jsonb_build_array('engine', owner_key)::text, publish_key = request_key
     from plugin_registry_version_ids mapping
     where mapping.plugin_id = app_key and mapping.legacy_version_id = receipt->'version'->>'id'
       and (version.plugin_id, version.version) = (mapping.plugin_id, mapping.version)
       and version.publish_key is null;
-  if not exists (select 1 from plugin_registry_version_ids
-    where plugin_id = app_key and legacy_version_id = receipt->'version'->>'id')
-  then raise exception 'Engine plugin % has a foreign install receipt', app_key; end if;
   update plugin_registry_plugins plugin set source = jsonb_build_object('kind', receipt->>'origin')
     where plugin.id = app_key and receipt->>'origin' in ('catalog','files','mcp','graphql','openapi')
+      and plugin.source is distinct from jsonb_build_object('kind', receipt->>'origin')
       and exists (select 1 from plugin_registry_version_ids mapping where mapping.plugin_id = app_key
         and mapping.version = plugin.active_version and mapping.legacy_version_id = receipt->'version'->>'id');
 end $$;

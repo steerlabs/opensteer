@@ -1253,44 +1253,42 @@ describeStore("app lifecycle admission", (it) => {
     const { store: apps } = serviceFor(database, f.agentHome);
     const ids = Array.from({ length: 500 }, () => `app_${crypto.randomUUID()}` as AppId).sort();
     const server = { folder: f.agentHome, command: "node app.js" };
-    await database.transaction().execute(async (tx) => {
-      await tx
-        .insertInto("apps")
-        .values(
-          ids.map((id) => ({
-            id,
-            computerId: f.runnerId,
-            ownerId: f.userId,
-            name: "Stored",
-            creationKey: id,
-            latestVersion: 1,
-          })),
-        )
-        .execute();
-      await tx
-        .insertInto("appServers")
-        .values(
-          ids.map((appId, index) => ({
-            appId,
-            computerId: f.runnerId,
-            port: 49_152 + index,
-            desiredState: index === 499 ? ("running" as const) : ("stopped" as const),
-          })),
-        )
-        .execute();
-      await tx
-        .insertInto("appVersions")
-        .values(
-          ids.map((appId) => ({
-            appId,
-            version: 1,
-            server,
-            publishKey: appId,
-            createdByRun: f.run.id,
-          })),
-        )
-        .execute();
-    });
+    await database
+      .insertInto("apps")
+      .values(
+        ids.map((id) => ({
+          id,
+          computerId: f.runnerId,
+          ownerId: f.userId,
+          name: "Stored",
+          creationKey: id,
+          latestVersion: 1,
+        })),
+      )
+      .execute();
+    await database
+      .insertInto("appServers")
+      .values(
+        ids.map((appId, index) => ({
+          appId,
+          computerId: f.runnerId,
+          port: 49_152 + index,
+          desiredState: index === 499 ? ("running" as const) : ("stopped" as const),
+        })),
+      )
+      .execute();
+    await database
+      .insertInto("appVersions")
+      .values(
+        ids.map((appId) => ({
+          appId,
+          version: 1,
+          server,
+          publishKey: appId,
+          createdByRun: f.run.id,
+        })),
+      )
+      .execute();
     expect(await apps.runtimeSet(f.runnerId)).toHaveLength(500);
     expect((await apps.runtimeSet(f.runnerId)).at(-1)).toMatchObject({
       id: ids[499],
