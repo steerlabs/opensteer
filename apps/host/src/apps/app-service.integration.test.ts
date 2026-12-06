@@ -1665,6 +1665,25 @@ describeStore("app lifecycle admission", (it) => {
         ["unknown", "unknown"],
       ]),
     );
+    expect(b.tunnels.start).toHaveBeenCalledTimes(2);
+    const started = await dispatchCommand(caller, command("initial"), door);
+    expect(started).toMatchObject({ status: "done", output: { version: 1 } });
+    const { pluginId } = (started as { output: { pluginId: string } }).output;
+    const prior = (await attempts()).find(({ resourceId }) => resourceId === pluginId)!;
+    b.tunnels.start.mockImplementationOnce(async (_connection?: unknown, spec?: AppRuntimeSpec) => {
+      expect(await pluginServerAttempt(database, prior.id)).toMatchObject({
+        terminalEvidenceAt: expect.any(Date),
+        contactLostAt: null,
+      });
+      expect(spec).toMatchObject({ appId: pluginId, generation: prior.generation + 1 });
+      return spec!.port;
+    });
+    await expect(
+      dispatchCommand(caller, { ...command("replace"), pluginId }, door),
+    ).resolves.toMatchObject({
+      status: "done",
+      output: { pluginId, version: 2 },
+    });
   });
 
   for (const lost of [false, true]) {

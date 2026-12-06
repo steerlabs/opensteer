@@ -592,7 +592,7 @@ test("publishes a sandbox and static pages as one version and restores its selec
   await expect(api.command(command, session)).rejects.toThrow(/Choose pageSource/);
   const first = await api.command({ ...command, pageSource: "pages" }, session);
   if (first.type !== "plugins.publish") throw new Error("Missing publication receipt");
-  expect(await registry.engineStaticPage(personal.userId, first.pluginId)).toEqual(pages);
+  expect(await registry.staticPage(personal.userId, first.pluginId)).toEqual(pages);
   expect(
     await database
       .selectFrom("pluginRegistryVersions")
@@ -626,7 +626,7 @@ test("publishes a sandbox and static pages as one version and restores its selec
     pluginId: first.pluginId,
     version: first.version + 1,
   });
-  expect(await registry.engineStaticPage(personal.userId, first.pluginId)).toBeUndefined();
+  expect(await registry.staticPage(personal.userId, first.pluginId)).toBeUndefined();
   await api.command(
     {
       type: "plugins.version.activate",
@@ -636,5 +636,5 @@ test("publishes a sandbox and static pages as one version and restores its selec
     },
     session,
   );
-  expect(await registry.engineStaticPage(personal.userId, first.pluginId)).toEqual(pages);
+  expect(await registry.staticPage(personal.userId, first.pluginId)).toEqual(pages);
 });

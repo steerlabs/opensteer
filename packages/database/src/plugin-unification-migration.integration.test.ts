@@ -931,15 +931,17 @@ it("moves a retained server and retires several placements in registry key order
   };
   expect(authorizeTarget(execution, receipt.grant)).toBeNull();
   expect(authorizeTarget(execution, agentOperationGrantTarget(receipt))).toBe("read-write");
-  const deviceId = (await getSelfDeviceId(database, home.runnerId))!;
-  await database
-    .updateTable("devices")
-    .set({ removedAt: publishedAt })
-    .where("id", "=", deviceId)
-    .execute();
-  for (const { id } of [second, third])
+  for (const { id } of [second, third]) {
+    const pluginId = (await registry.localServerId(id))!;
+    const version = (await registry.get(home.userId, pluginId))!.activeVersion!;
+    await local.requestState(home.userId, id, false);
+    await local.place(home.userId, id, version, runnerId);
+    expect(await local.get(id)).toMatchObject({ runnerId, runtimeRequested: true });
+  }
+  await new OpensteerStore(database).revokeRunner(runnerId, home.userId);
+  for (const { id } of [first, second, third])
     expect(await local.get(id)).toMatchObject({ running: false, runtimeRequested: false });
-  expect(await local.get(first.id)).toMatchObject({ runnerId, running: true });
+  expect(await registry.staticPage(home.userId, firstId)).toEqual(pages);
 });
 
 it("records the origin once for both pages and server publications", async () => {
