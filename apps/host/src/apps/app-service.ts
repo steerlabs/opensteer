@@ -690,6 +690,17 @@ export class AppService {
       // This generation follows an acknowledged stop on the source. The destination
       // has never run it, and reconnect must not replay an unconfirmed handoff.
       const generation = stopped.server.generation;
+      const resumeAfterMove = launch
+        ? {
+            record: (tx: Kysely<DatabaseSchema>) =>
+              launch.record(tx, {
+                appId: id,
+                folder: descriptor.folder,
+                generation,
+                targetRunnerId: target,
+              }),
+          }
+        : {};
       const result = await this.#options.apps.commit(
         {
           scope,
@@ -705,23 +716,7 @@ export class AppService {
           server: descriptor,
           serverGeneration: generation,
           moveToComputer: target,
-          ...(resume
-            ? {
-                resumeAfterMove: {
-                  ...(launch
-                    ? {
-                        record: (tx: Kysely<DatabaseSchema>) =>
-                          launch.record(tx, {
-                            appId: id,
-                            folder: descriptor.folder,
-                            generation,
-                            targetRunnerId: target,
-                          }),
-                      }
-                    : {}),
-                },
-              }
-            : {}),
+          ...(resume ? { resumeAfterMove } : {}),
         },
         launch?.authorize ?? authorize,
       );
