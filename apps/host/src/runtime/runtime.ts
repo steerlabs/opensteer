@@ -23,6 +23,7 @@ import {
   grantedDeviceApprovals,
   recoverCommandAttempts,
   republishThreads,
+  withDatabaseOperationSignal,
 } from "@opensteer/database";
 import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
@@ -310,6 +311,8 @@ import { WatchService } from "../triggers/watch-service.js";
 import { withDevelopmentDatabaseReset } from "./development-database.js";
 import { LocalBootstrapService } from "./local-bootstrap.js";
 
+/** How long a Runner's sleep record may hold its message lane. */
+const sleepRecordBudgetMs = 5_000;
 // Refreshed on every start while the Host is unclaimed, so the window only ever
 // matters to a Host that has been left running and untouched for a year.
 const localSetupEnrollmentLifetimeMilliseconds = 365 * 24 * 60 * 60 * 1_000;
@@ -2850,12 +2853,15 @@ export async function createHostRuntime(
           if (result.changed) void runnerChanged(true);
         },
         onSleepRecorded: async (identity, asleepSince) => {
-          const changed = await store.setDeviceAsleep(
-            identity.runnerId,
-            asleepSince,
-            identity.connectionGeneration,
+          // The Runner's message lane waits on this hook, so only the record itself is awaited,
+          // and under a deadline: a lock held elsewhere cancels the write instead of holding
+          // later heartbeats. The in-memory state stays the live answer either way.
+          const changed = await withDatabaseOperationSignal(
+            AbortSignal.timeout(sleepRecordBudgetMs),
+            Date.now() + sleepRecordBudgetMs,
+            () =>
+              store.setDeviceAsleep(identity.runnerId, asleepSince, identity.connectionGeneration),
           );
-          // The Runner's message lane waits on this hook, so only the record itself is awaited.
           if (asleepSince === null) {
             void deviceAskReconciler
               ?.reconcileRunner(identity.runnerId)

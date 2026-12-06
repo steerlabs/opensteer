@@ -44,6 +44,8 @@ interface PackagedRuntime {
   readonly createHostRuntime: typeof createHostRuntime;
 }
 let packaged: PackagedRuntime | undefined;
+/** The build's directory and its steps, removed after the file even when the build failed. */
+let built: { directory: string; steps: Promise<unknown> } | undefined;
 
 // Building the packaged runtime is the file's fixture, not what the test proves: it is built once,
 // the Host bundle and the staged native runtimes side by side, before the Host is started from it.
@@ -52,6 +54,7 @@ beforeAll(async () => {
   if (!["darwin", "linux"].includes(process.platform))
     throw new Error("No desktop target for this test");
   const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-packaged-plugins-")));
+  built = { directory, steps: Promise.resolve() };
   const staged = join(directory, "runtime");
   const main = join(directory, "host-entry.ts");
   await writeFile(
@@ -60,7 +63,7 @@ beforeAll(async () => {
   );
   // The services directory as the bundle makes it, before anything is staged into it.
   await mkdir(dirname(join(staged, layout.hostScript)), { mode: 0o700, recursive: true });
-  await Promise.all([
+  const steps = [
     bundleNodeService(
       join(staged, layout.hostScript),
       "host",
@@ -83,7 +86,9 @@ beforeAll(async () => {
       join(staged, `${layout.pluginBridge}.modules`),
       { recursive: true },
     ),
-  ]);
+  ];
+  built.steps = Promise.allSettled(steps);
+  await Promise.all(steps);
   // Use Node's ESM loader for the staged bundle, bypassing Vitest's source transforms.
   const bundled = createRequire(import.meta.url)(join(staged, layout.hostScript)) as {
     createHostRuntime: typeof createHostRuntime;
@@ -91,7 +96,10 @@ beforeAll(async () => {
   packaged = { directory, staged, createHostRuntime: bundled.createHostRuntime };
 });
 afterAll(async () => {
-  if (packaged) await rm(packaged.directory, { recursive: true, force: true });
+  if (!built) return;
+  // A step still writing when another failed would recreate what is removed under it.
+  await built.steps;
+  await rm(built.directory, { recursive: true, force: true });
 });
 
 test.skipIf(process.platform === "win32")(
