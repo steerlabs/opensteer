@@ -2234,6 +2234,7 @@ export interface DatabaseSchema {
     ownerUserId: UserId;
     threadId: ThreadId | null;
     ownerCallDigest: Generated<string | null>;
+    ownerCallVersion: Generated<number | null>;
     runId: RunId | null;
     occurrenceId: TriggerOccurrenceId | null;
     watchActivationId: import("@opensteer/core").TriggerWatchActivationId | null;

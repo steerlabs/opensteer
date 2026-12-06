@@ -48,6 +48,11 @@ const commands = [
   { type: "session.revoke", sessionId: createId("authSession") },
   { type: "plugins.remove", pluginId: "plg_fixture" },
   {
+    type: "plugins.connection.set",
+    pluginId: "plg_fixture",
+    connection: { grant: { scope: "everything" }, accessMode: "approval-required" },
+  },
+  {
     type: "channel.connection.status.set",
     connectionId: createIntegrationId("connection"),
     status: "revoked",

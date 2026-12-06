@@ -11,6 +11,10 @@ import {
 } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import type { AgentGrant } from "@opensteer/core";
+import {
+  AgentSessionService,
+  OperationOutcomeUnknown,
+} from "../agent-sessions/agent-session-service.js";
 import { AgentCallerResolver } from "../mcp/agent-caller.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 
@@ -183,16 +187,16 @@ describeStore("plugin connections", (test) => {
       name: "Page v2",
       publishKey: randomUUID(),
       html: { sha256: "b".repeat(64), sizeBytes: 20 },
+      pluginBinding: {
+        userId: f.userId,
+        pluginId: v1.appId,
+        originConnectionId: null,
+        subject: person,
+        connection: { grant: everything, accessMode: "approval-required" },
+      },
     });
     await expect(liveAgentConnection(database, f.userId, first!.id)).rejects.toMatchObject({
       code: "forbidden",
-    });
-    await connections.bindPlugin({
-      userId: f.userId,
-      pluginId: v2.appId,
-      version: v2.version,
-      subject: person,
-      connection: { grant: everything, accessMode: "approval-required" },
     });
     const second = await connections.pluginBinding(f.userId, v2.appId, v2.version);
     expect(second?.id).not.toBe(first!.id);
@@ -202,4 +206,111 @@ describeStore("plugin connections", (test) => {
     });
     expect(await connections.pluginBinding(f.userId, v1.appId, v1.version)).toBeUndefined();
   });
+
+  for (const ending of ["before-send", "after-send", "child-stop"] as const) {
+    test(`settles a bound page's direct work at ${ending}`, async ({ storeFixture }) => {
+      const { database, store, startRunFixture } = storeFixture;
+      const { userId } = await startRunFixture(`plugin-${ending}`);
+      const connections = new AgentConnectionStore(database);
+      const parent = await connections.create({
+        userId,
+        label: "Publisher",
+        clientName: "Publisher",
+        accessMode: "full-access",
+        resource: "local",
+        grant: everything,
+      });
+      await connections.connect(parent.id, { accessHash: randomUUID() });
+      const app = await new AppStore(database).commit({
+        scope: { userId, threadId: null, runId: null, originConnectionId: parent.id },
+        name: "Publisher page",
+        publishKey: randomUUID(),
+        html: { sha256: "a".repeat(64), sizeBytes: 20 },
+        pluginBinding: {
+          userId,
+          originConnectionId: parent.id,
+          subject: { kind: "connection", agentConnectionId: parent.id },
+          connection: {
+            grant: everything,
+            accessMode: ending === "before-send" ? "approval-required" : "full-access",
+          },
+        },
+      });
+      const child = await connections.pluginBinding(userId, app.appId, app.version);
+      expect(child).toBeDefined();
+      const sessions = new AgentSessionService({ store, holdMs: 0 });
+      const sent = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const operationKey = randomUUID();
+      let executions = 0;
+      const operation = sessions.run({
+        ownerUserId: userId,
+        agentConnectionId: child!.id,
+        operationKey,
+        tool: "plugin_call",
+        input: { action: "write" },
+        calls: "Change the document",
+        effect: "write",
+        target: {
+          grant: { kind: "plugin", target: { kind: "installed", pluginId: app.appId } },
+          name: "Publisher page",
+          device: null,
+        },
+        execute: async () => {
+          executions += 1;
+          sent.resolve();
+          await release.promise;
+          throw new OperationOutcomeUnknown();
+        },
+      });
+      try {
+        if (ending === "before-send") {
+          expect(await operation).toMatchObject({ status: "pending" });
+          await connections.revoke(userId, parent.id);
+          await store.driveConnectionCleanups();
+          expect(executions).toBe(0);
+        } else {
+          await Promise.race([operation, sent.promise]);
+          expect(executions).toBe(1);
+          if (ending === "child-stop") {
+            const session = await database
+              .selectFrom("agentSessions")
+              .select(["id", "threadId"])
+              .where("connectionId", "=", child!.id)
+              .executeTakeFirstOrThrow();
+            expect(
+              await sessions.stopSession({
+                ownerUserId: userId,
+                threadId: session.threadId,
+                sessionId: session.id,
+              }),
+            ).toEqual({ ended: true });
+            expect(await liveAgentConnection(database, userId, parent.id)).toMatchObject({
+              principalKind: "mcp",
+            });
+          } else await connections.revoke(userId, parent.id);
+          release.resolve();
+          if (ending === "child-stop")
+            await expect(operation).rejects.toMatchObject({
+              receipt: { status: "unknown", ending: "stopped" },
+            });
+          else expect(await operation).toMatchObject({ status: "unknown" });
+        }
+      } finally {
+        release.resolve();
+      }
+      const receipt = await database
+        .selectFrom("agentOperations")
+        .select(["outcome", "handedOffAt"])
+        .where("operationKey", "=", operationKey)
+        .executeTakeFirstOrThrow();
+      if (ending === "before-send") expect(receipt.handedOffAt).toBeNull();
+      else expect(receipt).toMatchObject({ outcome: "unknown", handedOffAt: expect.any(Date) });
+      if (ending === "after-send")
+        expect(await store.driveConnectionCleanups()).toMatchObject({
+          failures: [],
+          settled: [child!.id, parent.id],
+        });
+    });
+  }
 });

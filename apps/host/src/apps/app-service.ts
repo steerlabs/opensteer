@@ -113,6 +113,7 @@ export type AppActor =
       readonly kind: "person";
       readonly ownerId: UserId;
       readonly originConnectionId?: string | undefined;
+      readonly proposalSubject?: AuthoritySubject | undefined;
       readonly readmit?: ((database: Kysely<DatabaseSchema>) => Promise<void>) | undefined;
     }
   | { readonly kind: "run"; readonly claims: RunToolScope }
@@ -138,6 +139,7 @@ type AccessCommand<
 type AppPublishActor = AppActor;
 
 export interface AppCallLifetime {
+  readonly pluginBinding?: import("@opensteer/database").PluginBindingRequest;
   readonly componentId?: AppId;
   readonly stageServer?: boolean;
   readonly requireStop?: boolean;
@@ -582,6 +584,7 @@ export class AppService {
           serverGeneration: spec.generation,
           ...(lifetime.stageServer ? { stopAfterPublish: true } : {}),
           ...(serverTools ? { serverTools } : {}),
+          ...(lifetime.pluginBinding ? { pluginBinding: lifetime.pluginBinding } : {}),
         },
         this.#authorize(actor, lifetime, "read-write", placement),
       );
@@ -726,6 +729,7 @@ export class AppService {
           name: input.name,
           publishKey,
           ...pages,
+          ...(lifetime.pluginBinding ? { pluginBinding: lifetime.pluginBinding } : {}),
         },
         this.#authorize(actor, lifetime, "read-write", source),
       )
@@ -2228,7 +2232,11 @@ export class AppService {
       return await requestAppHttp({
         ...input,
         ...(bridgeToken ? { bridgeToken } : {}),
-        connect: (signal) => this.#connectPublished(app, signal),
+        connect: async (signal) => {
+          const current = await this.#options.apps.get(app.ownerId, app.id);
+          if (current.version.version !== app.version.version) throw unavailable();
+          return this.#connectPublished(current, signal);
+        },
       });
     } catch (error) {
       if (input.signal.aborted) throw error;
@@ -2781,6 +2789,13 @@ export class AppService {
           if (execution.agentConnection && !connection.bootId) throw new ComputerOfflineError();
         } else {
           await this.#authorize(actor, lifetime, "read-write", placement)(tx);
+          if (actor.kind === "person" && actor.proposalSubject) {
+            execution = await admitExecution(tx, {
+              ownerUserId: actor.ownerId,
+              subject: actor.proposalSubject,
+            });
+            if (execution.agentConnection && !connection.bootId) throw new ComputerOfflineError();
+          }
         }
       },
       record: async (tx: Kysely<DatabaseSchema>, spec: AppRuntimeSpec) => {

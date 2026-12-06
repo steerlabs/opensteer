@@ -1,5 +1,12 @@
-import { expect, it } from "vitest";
+import { runInNewContext } from "node:vm";
+import { expect, it, vi } from "vitest";
 import { appContentHeight, appThemeScript, prepareAppHtml } from "./appFrame.js";
+import {
+  appBridgeRequestHeader,
+  appBridgeTokenHeader,
+  appSdkBootstrapSnippet,
+  type OpensteerSdk,
+} from "./appSdk.js";
 it("injects the size and theme bridge before an app's scripts while preserving its doctype", () => {
   const html =
     '<!doctype html><html><head><script src="https://cdn.test/chart.js"></script></head><body></body></html>';
@@ -21,6 +28,33 @@ it("bounds hostile or very tall height reports while ignoring unrelated messages
   for (const height of [-1, 0, NaN, Infinity, "500"])
     expect(appContentHeight({ type: "opensteer-app:size", height })).toBeNull();
   expect(appContentHeight({ type: "navigate", height: 500 })).toBeNull();
+});
+
+it("sends plugin tools through the page RPC with the frame token and operation key", async () => {
+  const result = { structuredContent: { status: "pending", requestId: "req_fixture" } };
+  const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, result }) }));
+  const window = { fetch } as { fetch: typeof fetch; opensteer: OpensteerSdk };
+  runInNewContext(appSdkBootstrapSnippet({ available: true, bridgeToken: "frame-capability" }), {
+    window,
+    addEventListener() {},
+  });
+  await expect(
+    window.opensteer.tools.call("opensteer_command", { command: {} }, { idempotencyKey: "key" }),
+  ).resolves.toEqual(result);
+  expect(fetch).toHaveBeenCalledWith("/__opensteer/api/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "content-type": "application/json",
+      [appBridgeRequestHeader]: "1",
+      [appBridgeTokenHeader]: "frame-capability",
+    },
+    body: JSON.stringify({
+      method: "tools.call",
+      params: { name: "opensteer_command", input: { command: {} } },
+      idempotencyKey: "key",
+    }),
+  });
 });
 
 it.each(["<title>Chart</title><body>Hi", "<body>Hi"])(

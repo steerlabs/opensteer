@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { callPluginTool } from "@opensteer/client/plugins";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import {
@@ -57,6 +59,7 @@ integration("an installed plugin's write under a supervised connection", () => {
     // A plugin with one write tool, installed by the person.
     const files = [
       ...pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
+      { path: "ui/index.html", content: "<!doctype html><h1>Ticker page</h1>" },
       {
         path: "index.ts",
         content: `
@@ -210,5 +213,139 @@ export default defineApp({}, { tools: router({ tick }) });`,
     });
     expect(await waitingRequests()).toEqual([]);
     expect(await ticks()).toBe(before);
+  });
+
+  it("serves the owner's page and tool while the page calls under its own binding", async () => {
+    const owner = { headers: host.ownerHeaders };
+    const bind = (grant: import("@opensteer/core").AgentGrant, subjectPluginId = pluginId) =>
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "plugins.connection.set",
+          pluginId: subjectPluginId,
+          idempotencyKey: randomUUID(),
+          connection: { grant, accessMode: "approval-required" },
+        },
+        owner,
+      );
+    await bind({
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
+    });
+    const loadView = async (
+      theme: "light" | "dark",
+      subjectPluginId = pluginId,
+      title = "Ticker",
+    ) => {
+      const view = await testRpcData(
+        host.origin,
+        "plugins.page.view",
+        { pluginId: subjectPluginId, theme },
+        owner,
+      );
+      expect(view.title).toBe(title);
+      const entry = new URL(view.entryUrl!);
+      expect(entry.origin).not.toBe(host.origin.origin);
+      const login = await host.runtime.app.inject({
+        method: "GET",
+        url: entry.pathname + entry.search,
+        headers: { host: entry.host },
+      });
+      expect(login.statusCode).toBe(200);
+      const cookie = login.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+      const page = await host.runtime.app.inject({
+        method: "GET",
+        url: "/",
+        headers: { host: entry.host, cookie, accept: "text/html" },
+      });
+      expect(page.statusCode).toBe(200);
+      expect(page.body).toContain("Ticker page");
+      const token = /const rpcToken="([^"]+)"/u.exec(page.body)?.[1];
+      expect(token).toBeTruthy();
+      return (method: string, params: Record<string, unknown>) =>
+        host.runtime.app.inject({
+          method: "POST",
+          url: "/__opensteer/api/rpc",
+          headers: {
+            host: entry.host,
+            cookie,
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-dest": "empty",
+            [appBridgeRequestHeader]: "1",
+            [appBridgeTokenHeader]: token!,
+          },
+          payload: { method, params, idempotencyKey: randomUUID() },
+        });
+    };
+    const callDarkPage = await loadView("dark");
+    const callLightPage = await loadView("light");
+    const ownerCall = await callPluginTool(
+      { rpc: host.api },
+      { pluginId, tool: "tick", input: { source: "owner UI" }, idempotencyKey: randomUUID() },
+    );
+    expect(JSON.stringify(ownerCall.result)).toContain("ticked owner UI");
+    const discovery = (
+      await callDarkPage("tools.call", {
+        name: "discover",
+        input: { query: "Ticker" },
+      })
+    ).json();
+    const item = discovery.result.structuredContent.items.find(
+      ({ name }: { name: string }) => name === "Ticker",
+    );
+    expect(item).toMatchObject({ access: "read-only" });
+    const tick = (call: typeof callDarkPage, id: string) =>
+      call("tools.call", {
+        name: "plugin_call",
+        input: { calls: { path: `${id}.tick`, input: { source: "plugin page" } } },
+      });
+    const known = (await tick(callDarkPage, item.id)).json().result.structuredContent;
+    const absent = (await tick(callLightPage, "plugin_that_does_not_exist")).json().result
+      .structuredContent;
+    expect(known).toMatchObject({
+      error: { code: "not_found", message: "That item is unavailable." },
+    });
+    expect(absent.error).toEqual(known.error);
+    expect(await waitingRequests()).toEqual([]);
+
+    const { pluginFixtureFiles } = await pluginFixture();
+    const installed = await host.runtime.plugins.install(
+      {
+        kind: "files",
+        name: "Ticker controller",
+        files: [
+          ...pluginFixtureFiles(1),
+          { path: "ui/index.html", content: "<!doctype html><h1>Ticker page</h1>" },
+        ],
+      },
+      { caller: "personal", mode: "automatic" } as never,
+    );
+    expect(installed.status).toBe("installed");
+    if (installed.status !== "installed") throw new Error("Could not build the calling plugin");
+    const controllerId = installed.plugin.id;
+    await bind({ scope: "everything" }, controllerId);
+    const callControllerPage = await loadView("light", controllerId, "Ticker controller");
+    const waiting = tick(callControllerPage, item.id);
+    await waitForCondition(async () => (await waitingRequests()).length === 1);
+    const [request] = await waitingRequests();
+    await answerRequest(request!.id, "allow");
+    expect((await waiting).body).toContain("ticked plugin page");
+
+    const proposed = await callControllerPage("tools.call", {
+      name: "opensteer_command",
+      input: {
+        command: {
+          type: "tab.open",
+          idempotencyKey: randomUUID(),
+          target: { kind: "page", url: "https://example.test/", guest: true },
+        },
+      },
+    });
+    expect(proposed.json().result.structuredContent).toMatchObject({
+      status: "pending",
+      requestId: expect.any(String),
+    });
   });
 });

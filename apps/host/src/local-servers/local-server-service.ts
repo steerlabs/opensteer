@@ -23,10 +23,12 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  admitExecution,
   admitPluginServerCommand,
   admitServerPlacement,
   commandNotFoundMessage,
   recordPluginServerHandoff,
+  type AuthoritySubject,
   type PluginServerHandoff,
   type PluginServerFence,
   type ServerComputerActivity,
@@ -219,7 +221,13 @@ export class LocalServerService {
   prepareServerStart(
     owner: UserId,
     runnerId: RunnerId,
-    command: { readonly authority: CommandAuthority; readonly command: Command },
+    command:
+      | { readonly authority: CommandAuthority; readonly command: Command }
+      | {
+          readonly subject: AuthoritySubject;
+          readonly readmit: (tx: Kysely<DatabaseSchema>) => Promise<void>;
+          readonly command: Command;
+        },
   ) {
     let execution: Awaited<ReturnType<typeof admitPluginServerCommand>>;
     let attemptId: string | null = null;
@@ -227,17 +235,26 @@ export class LocalServerService {
     return {
       attemptId: () => attemptId,
       readmit: async (tx: Kysely<DatabaseSchema>) => {
-        execution = await admitPluginServerCommand(
-          tx,
-          owner,
-          command.authority.subject,
-          command.command,
-        );
+        if ("readmit" in command) {
+          await command.readmit(tx);
+          execution = await admitExecution(tx, { ownerUserId: owner, subject: command.subject });
+        } else {
+          execution = await admitPluginServerCommand(
+            tx,
+            owner,
+            command.authority.subject,
+            command.command,
+          );
+        }
         const deviceId =
           command.command.type === "plugins.publish"
             ? command.command.parts.server?.targetDeviceId
             : undefined;
-        if ((await this.admitComputer(tx, execution, runnerId, deviceId)).answer !== "now")
+        const placement = await this.admitComputer(tx, execution, runnerId, deviceId);
+        if (
+          placement.answer === "not_found" ||
+          (placement.answer === "ask" && !("readmit" in command))
+        )
           throw refused("not_found", commandNotFoundMessage);
         if (
           !fence ||
@@ -710,11 +727,14 @@ export class LocalServerService {
   async callTool(
     callable: CallableIntegrationTool,
     args: Readonly<Record<string, unknown>>,
-    caller: Omit<
-      Pick<ToolCaller, "run" | "elicit" | "agentBindingId" | "authorize" | "authorizeAtHandoff">,
-      "agentBindingId"
-    > &
-      Partial<Pick<ToolCaller, "agentBindingId" | "threadId">>,
+    caller:
+      | ToolCaller
+      | (Pick<ToolCaller, "authorize" | "authorizeAtHandoff" | "elicit"> & {
+          readonly kind: "person";
+          readonly run: null;
+          readonly agentBindingId?: never;
+          readonly threadId?: never;
+        }),
     signal?: AbortSignal,
   ): Promise<LocalToolResponse> {
     const server = await this.#store.localMcp.get(callable.server.id);

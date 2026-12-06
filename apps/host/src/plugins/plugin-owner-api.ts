@@ -41,6 +41,7 @@ import type {
   AuthoritySubject,
   CommandIdentity,
   PluginAgentStore,
+  PluginBindingRequest,
   PluginRegistryStore,
 } from "@opensteer/database";
 import { IntegrationServerIdSchema } from "@opensteer/integration-core/ids";
@@ -1284,6 +1285,16 @@ export class PluginOwnerApi {
       });
     const origin = prepared?.originConnectionId ?? undefined;
     const { sandbox } = command.parts;
+    const binding =
+      prepared?.connection !== undefined && !sandbox
+        ? {
+            userId,
+            pluginId: command.pluginId,
+            originConnectionId: prepared.originConnectionId,
+            subject,
+            connection: prepared.connection,
+          }
+        : undefined;
     const result = sandbox
       ? await this.#publishSandbox(
           command,
@@ -1302,8 +1313,9 @@ export class PluginOwnerApi {
           undefined,
           origin,
           proposal,
+          binding,
         );
-    if (this.#options.connections && prepared?.connection !== undefined) {
+    if (!binding && this.#options.connections && prepared?.connection !== undefined) {
       await this.#options.connections.bindPlugin({
         userId,
         pluginId: result.pluginId,
@@ -1339,6 +1351,7 @@ export class PluginOwnerApi {
     component?: ServerComponent,
     originConnectionId?: string,
     proposal?: CommandProposal,
+    binding?: PluginBindingRequest,
   ) {
     const { server } = command.parts;
     const pages = component ? undefined : command.parts.pages;
@@ -1392,7 +1405,11 @@ export class PluginOwnerApi {
         {
           authority,
           command,
+          ...(proposal?.subject && proposal.readmit
+            ? { approval: { subject: proposal.subject, readmit: proposal.readmit } }
+            : {}),
           pages: page,
+          binding,
           expectedPackageId: existing?.packageId ?? undefined,
           componentPackageId: component?.backendId,
         },
@@ -1421,6 +1438,7 @@ export class PluginOwnerApi {
             kind: "person",
             ownerId: userId,
             originConnectionId,
+            proposalSubject: proposal?.subject,
             readmit: proposal?.readmit,
           },
       command.idempotencyKey,
@@ -1445,8 +1463,11 @@ export class PluginOwnerApi {
             ...(server?.page === false ? { serverPage: false } : {}),
             ...(pages ? { pages } : {}),
             ...(selectedPage === "pages" ? { staticPageSelected: true } : {}),
+            ...(binding ? { pluginBinding: binding } : {}),
           }
-        : {},
+        : binding
+          ? { pluginBinding: binding }
+          : {},
     );
     this.#options.changed(userId);
     return { type: command.type, pluginId: result.appId, version: result.version };

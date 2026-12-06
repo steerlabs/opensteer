@@ -122,6 +122,17 @@ export type AgentConnectionRefresh =
   | { readonly kind: "reused"; readonly userId: UserId; readonly connectionId: string }
   | { readonly kind: "invalid" };
 
+export interface PluginBindingRequest {
+  readonly userId: UserId;
+  readonly pluginId?: string | undefined;
+  readonly originConnectionId: string | null;
+  readonly subject: AuthoritySubject;
+  readonly connection: {
+    readonly grant: AgentGrant;
+    readonly accessMode: AgentConnection["accessMode"];
+  } | null;
+}
+
 export class AgentConnectionStore {
   readonly database: Kysely<DatabaseSchema>;
   readonly now: () => Date;
@@ -195,96 +206,110 @@ export class AgentConnectionStore {
     readonly pluginId: string;
     readonly version?: number;
     readonly subject: AuthoritySubject;
-    readonly connection: {
-      readonly grant: AgentGrant;
-      readonly accessMode: AgentConnection["accessMode"];
-    } | null;
+    readonly connection: PluginBindingRequest["connection"];
     readonly identity?: CommandIdentity;
   }): Promise<void> {
     await commitPersonalMutation(this.database, (tx) =>
       administrationCommand(tx, input.identity, async () => {
-        const registry = new PluginRegistryStore(tx);
-        const plugin = await registry.get(input.userId, input.pluginId);
-        if (
-          !plugin?.activeVersion ||
-          (input.version !== undefined && plugin.activeVersion !== input.version)
-        )
+        const plugin = await new PluginRegistryStore(tx).get(input.userId, input.pluginId);
+        if (!plugin?.activeVersion)
           throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        const version = plugin.activeVersion;
-        const family = await tx
-          .selectFrom("agentConnections")
-          .selectAll()
-          .where((eb) =>
-            eb.or([
-              eb.and([
-                eb("userId", "=", input.userId),
-                eb("pluginId", "=", plugin.id),
-                eb("revokedAt", "is", null),
-              ]),
-              ...(plugin.originConnectionId ? [eb("id", "=", plugin.originConnectionId)] : []),
-            ]),
-          )
-          .orderBy("id")
-          .forNoKeyUpdate()
-          .execute();
-        const existing = family.filter((row) => row.pluginId === plugin.id);
-        const execution = await admitExecution(tx, {
-          ownerUserId: input.userId,
-          subject: input.subject,
+        const bind = await this.preparePluginBindingCommit(tx, {
+          ...input,
+          originConnectionId: plugin.originConnectionId,
         });
-        const parentConnectionId = execution.agentConnection?.agentConnectionId ?? null;
-        if (
-          (input.connection || execution.actor !== "person") &&
-          parentConnectionId !== plugin.originConnectionId
-        )
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        const now = this.now();
-        if (!input.connection) {
-          await revokePluginChildren(tx, existing, now);
-          return;
-        }
-        const { accessMode } = input.connection;
-        const grant = await registry.canonicalGrant(AgentGrantSchema.parse(input.connection.grant));
-        assertConnectionMode("agent", accessMode);
-        assertPluginDelegation(execution, grant, accessMode);
-        await assertGrantable(tx, input.userId, grant);
-        const current = existing.find(
-          (row) =>
-            row.pluginVersion === version &&
-            row.parentConnectionId === parentConnectionId &&
-            row.accessMode === accessMode &&
-            isDeepStrictEqual(row.grant, grant),
-        );
-        await revokePluginChildren(
-          tx,
-          existing.filter((row) => row.id !== current?.id),
-          now,
-        );
-        if (current) return;
-        await tx
-          .insertInto("agentConnections")
-          .values({
-            id: `mcn_${randomUUID()}`,
-            userId: input.userId,
-            label: outsideName(plugin.name, 120) || "Plugin",
-            clientName: "Plugin",
-            resource: "opensteer:plugin",
-            createdAt: now,
-            connectedAt: now,
-            expiresAt: bridgeStoredExpiry,
-            lastUsedAt: null,
-            revokedAt: null,
-            grant: jsonValue(grant),
-            consentVersion: 2,
-            pluginId: plugin.id,
-            pluginVersion: version,
-            parentConnectionId,
-            accessMode,
-          })
-          .execute();
+        await bind(input.pluginId, input.version ?? plugin.activeVersion);
       }),
     );
   }
+
+  /** Lock the publisher and previous binding before the backend mutates its version. */
+  async preparePluginBindingCommit(tx: PersonalMutationTransaction, input: PluginBindingRequest) {
+    const family = await tx
+      .selectFrom("agentConnections")
+      .selectAll()
+      .where((eb) =>
+        eb.or([
+          ...(input.pluginId
+            ? [
+                eb.and([
+                  eb("userId", "=", input.userId),
+                  eb("pluginId", "=", input.pluginId!),
+                  eb("revokedAt", "is", null),
+                ]),
+              ]
+            : []),
+          ...(input.originConnectionId ? [eb("id", "=", input.originConnectionId)] : []),
+        ]),
+      )
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+    const existing = family.filter(
+      (row) => row.pluginId !== null && row.pluginId === input.pluginId,
+    );
+    return async (pluginId: string, version: number) => {
+      const registry = new PluginRegistryStore(tx);
+      const plugin = await registry.get(input.userId, pluginId);
+      if (!plugin || plugin.activeVersion !== version)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      const execution = await admitExecution(tx, {
+        ownerUserId: input.userId,
+        subject: input.subject,
+      });
+      const parentConnectionId = execution.agentConnection?.agentConnectionId ?? null;
+      if (
+        (input.connection || execution.actor !== "person") &&
+        parentConnectionId !== plugin.originConnectionId
+      )
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      const now = this.now();
+      if (!input.connection) {
+        await revokePluginChildren(tx, existing, now);
+        return;
+      }
+      const { accessMode } = input.connection;
+      const grant = await registry.canonicalGrant(AgentGrantSchema.parse(input.connection.grant));
+      assertConnectionMode("agent", accessMode);
+      assertPluginDelegation(execution, grant, accessMode);
+      await assertGrantable(tx, input.userId, grant);
+      const current = existing.find(
+        (row) =>
+          row.pluginVersion === version &&
+          row.parentConnectionId === parentConnectionId &&
+          row.accessMode === accessMode &&
+          isDeepStrictEqual(row.grant, grant),
+      );
+      await revokePluginChildren(
+        tx,
+        existing.filter((row) => row.id !== current?.id),
+        now,
+      );
+      if (current) return;
+      await tx
+        .insertInto("agentConnections")
+        .values({
+          id: `mcn_${randomUUID()}`,
+          userId: input.userId,
+          label: outsideName(plugin.name, 120) || "Plugin",
+          clientName: "Plugin",
+          resource: "opensteer:plugin",
+          createdAt: now,
+          connectedAt: now,
+          expiresAt: bridgeStoredExpiry,
+          lastUsedAt: null,
+          revokedAt: null,
+          grant: jsonValue(grant),
+          consentVersion: 2,
+          pluginId: plugin.id,
+          pluginVersion: version,
+          parentConnectionId,
+          accessMode,
+        })
+        .execute();
+    };
+  }
+
   /** A client that sent a grant made its consent on the grant screen (`consentVersion` 2). */
   async create(input: {
     userId: UserId;

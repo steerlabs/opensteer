@@ -445,6 +445,42 @@ describeStore("programmable apps end-to-end", (it) => {
           ),
         ).toBe(true);
 
+        const controller = new AbortController();
+        const notices: string[] = [];
+        const reads = vi.spyOn(store, "listThreadsForOwner");
+        await bridge.openEvents({
+          userId: f.userId,
+          appId,
+          sessionId: session.id,
+          calledVersion: 2,
+          signal: controller.signal,
+          write: (frame) => notices.push(frame),
+          end: () => undefined,
+        });
+        try {
+          await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+          realtime.wake("1", new Set(["shell"]));
+          await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+          await store.renameThread({
+            requestedBy: f.userId,
+            threadId: f.thread.id,
+            title: "Updated from the owner",
+            idempotencyKey: "bridge-events-rename",
+          });
+          realtime.wake("2", new Set(["shell"]));
+          await vi.waitFor(() => {
+            expect(notices).toEqual([
+              ": connected\n\n",
+              expect.stringMatching(
+                /^event: changed\ndata: \{"kinds":\["tasks"\],"at":"[^"]+"\}\n\n$/u,
+              ),
+            ]);
+          });
+        } finally {
+          controller.abort();
+          reads.mockRestore();
+        }
+
         // Roll back to v1 -> serves v1 HTML + binary PNG asset, and v2 API grant is stale!
         const rolled = await service.rollback(f.userId, appId, 1);
         expect(rolled).toMatchObject({

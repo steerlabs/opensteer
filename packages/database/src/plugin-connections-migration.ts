@@ -72,9 +72,11 @@ export async function applyPluginConnections(database: Kysely<unknown>): Promise
 
     alter table plugin_executions alter column thread_id drop not null,
       add column owner_call_digest text,
+      add column owner_call_version integer,
       drop constraint plugin_executions_origin_check,
       add constraint plugin_executions_origin_check check (
         num_nonnulls(run_id, occurrence_id, watch_activation_id, agent_session_id, owner_call_digest) = 1
-        and (thread_id is not null or owner_call_digest is not null));
+        and (thread_id is not null or owner_call_digest is not null)
+        and (owner_call_digest is null) = (owner_call_version is null));
   `.execute(database);
 }

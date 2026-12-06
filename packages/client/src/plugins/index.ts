@@ -51,6 +51,15 @@ export type PluginsHost = Pick<HostClient, "rpc" | "dispatch">;
 
 export * from "./sign-in.js";
 
+/** Runs a declared tool as the signed-in owner. Embedded pages use their own bridge. */
+export function callPluginTool(
+  client: Pick<HostClient, "rpc">,
+  input: Parameters<HostClient["rpc"]["plugins.call"]>[0],
+  signal?: AbortSignal,
+) {
+  return client.rpc["plugins.call"](input, signal ? { signal } : undefined).then(unwrapRpcResult);
+}
+
 /* ---- Reads ---- */
 
 /** The first screen of Plugins: a page of plugins, and the local tools beside them. */

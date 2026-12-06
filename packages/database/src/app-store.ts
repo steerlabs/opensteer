@@ -37,6 +37,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
+import { AgentConnectionStore, type PluginBindingRequest } from "./agent-connection-store.js";
 import { withPersonalReadTransaction, withPersonalTransaction } from "./personal-transaction.js";
 import type { DatabaseSchema } from "./schema.js";
 import { administrationCommand, type CommandIdentity } from "./administration-command.js";
@@ -809,6 +810,7 @@ export class AppStore {
       readonly stopAfterPublish?: boolean;
       readonly moveToComputer?: RunnerId;
       readonly resumeAfterMove?: true;
+      readonly pluginBinding?: PluginBindingRequest;
     },
     authorize?: AppAuthorization,
   ): Promise<{
@@ -852,6 +854,9 @@ export class AppStore {
         });
     }
     return commitPersonalMutation(this.database, async (tx, mutation) => {
+      const bind = input.pluginBinding
+        ? await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, input.pluginBinding)
+        : undefined;
       await authorize?.(tx);
       const { agentHome } = await authorizeRun(tx, input.scope);
       if (!input.appId && !input.html && !parsedBundle)
@@ -1063,6 +1068,12 @@ export class AppStore {
       }
       // Hosting keeps the explicitly shared version. A local publish only clears legacy local links.
       const revokedAccess = await revokeAllAccess(tx, app.id, "local");
+      if (bind) {
+        await sql`set constraints mirror_registry_app, mirror_registry_app_update immediate`.execute(
+          tx,
+        );
+        await bind(app.id, version);
+      }
       if (threadId) {
         const existingCard = await tx
           .selectFrom("transcriptItems")

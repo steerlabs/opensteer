@@ -138,6 +138,37 @@ export class PluginExecutions {
     const { database } = this.options.store;
     const missing = () =>
       new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const digest = (version: number) =>
+      createHash("sha256")
+        .update(canonicalJson([input.pluginId, version, input.tool, input.input]))
+        .digest("hex");
+    const id = `owner:${createHash("sha256")
+      .update(canonicalJson([userId, input.idempotencyKey]))
+      .digest("hex")}`;
+    const receipt = (row: PluginExecutionRecord) => {
+      const version = row.ownerCallVersion;
+      if (
+        version === null ||
+        (input.version !== undefined && input.version !== version) ||
+        row.ownerCallDigest !== digest(version)
+      )
+        throw new OpensteerError({
+          code: "conflict",
+          message: "This call key was used with different inputs.",
+        });
+      if (row.contactLostAt) throw new OperationOutcomeUnknown();
+      return {
+        version,
+        result: {
+          executionId: row.id,
+          status: row.state,
+          ...(row.result ? { ...row.result } : {}),
+          ...(row.reason ? { reason: row.reason } : {}),
+        },
+      };
+    };
+    const replay = await this.options.records.execution(id);
+    if (replay) return receipt(replay);
     const target = await new PluginRegistryStore(database).activeVersion(userId, input.pluginId);
     if (!target || (input.version !== undefined && input.version !== target.version))
       throw missing();
@@ -155,31 +186,6 @@ export class PluginExecutions {
       return connection;
     };
     await readmit(database);
-    const digest = createHash("sha256")
-      .update(canonicalJson([input.pluginId, target.version, input.tool, input.input]))
-      .digest("hex");
-    const id = `owner:${createHash("sha256")
-      .update(canonicalJson([userId, input.idempotencyKey]))
-      .digest("hex")}`;
-    const receipt = (row: PluginExecutionRecord) => {
-      if (row.ownerCallDigest !== digest)
-        throw new OpensteerError({
-          code: "conflict",
-          message: "This call key was used with different inputs.",
-        });
-      if (row.contactLostAt) throw new OperationOutcomeUnknown();
-      return {
-        version: target.version,
-        result: {
-          executionId: row.id,
-          status: row.state,
-          ...(row.result ? { ...row.result } : {}),
-          ...(row.reason ? { reason: row.reason } : {}),
-        },
-      };
-    };
-    const replay = await this.options.records.execution(id);
-    if (replay) return receipt(replay);
     const context = { caller: pluginOwnerId, mode: "automatic" } as const;
     const path =
       target.sandbox && target.namespace
@@ -219,7 +225,8 @@ export class PluginExecutions {
         runId: null,
         occurrenceId: null,
         watchActivationId: null,
-        ownerCallDigest: digest,
+        ownerCallDigest: digest(target.version),
+        ownerCallVersion: target.version,
         caller: context.caller,
         mode: context.mode,
         connectionId: connection?.id ?? null,
@@ -287,16 +294,19 @@ export class PluginExecutions {
             });
         if ((result as LocalToolResponse)[localToolBlocked]?.code === "outcome_unknown")
           throw new OperationOutcomeUnknown();
-        await this.options.records.updateLive(id, {
+        const settled = await this.options.records.updateLive(id, {
           state: result.isError === true ? "failed" : "completed",
           result: object.parse({ data: result }),
           reason: null,
+          terminalEvidenceAt: new Date(),
         });
-        await database
-          .updateTable("pluginExecutions")
-          .set({ terminalEvidenceAt: new Date() })
-          .where("id", "=", id)
-          .execute();
+        if (!settled)
+          await database
+            .updateTable("pluginExecutions")
+            .set({ terminalEvidenceAt: new Date() })
+            .where("id", "=", id)
+            .where("terminalEvidenceAt", "is", null)
+            .execute();
       }
       return receipt((await this.options.records.execution(id))!);
     } catch (error) {
@@ -307,18 +317,21 @@ export class PluginExecutions {
           error instanceof PluginServiceError &&
           (error.code === "interrupted" || error.code === "cancelled"));
       this.options.authority.endOwnerCall(id);
-      await this.options.records.updateLive(id, {
+      const now = new Date();
+      const settled = await this.options.records.updateLive(id, {
         state: lost ? "interrupted" : "failed",
         result: null,
         reason: lost ? pluginInterruptedReason : "The plugin call failed.",
+        terminalEvidenceAt: now,
+        contactLostAt: lost ? now : null,
       });
-      const now = new Date();
-      await database
-        .updateTable("pluginExecutions")
-        .set({ terminalEvidenceAt: now, contactLostAt: lost ? now : null })
-        .where("id", "=", id)
-        .where("terminalEvidenceAt", "is", null)
-        .execute();
+      if (!settled)
+        await database
+          .updateTable("pluginExecutions")
+          .set({ terminalEvidenceAt: now, contactLostAt: lost ? now : null })
+          .where("id", "=", id)
+          .where("terminalEvidenceAt", "is", null)
+          .execute();
       if (lost) throw new OperationOutcomeUnknown();
       throw error;
     } finally {

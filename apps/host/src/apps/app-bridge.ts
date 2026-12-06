@@ -33,11 +33,7 @@ import type { ConnectionCaller } from "../mcp/agent-caller.js";
 import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import type { HostApiCommand } from "@opensteer/protocol";
 import type { RealtimeHub } from "@opensteer/orchestration";
-import {
-  TabCommandResultSchema,
-  TabOrganizeInputSchema,
-  type HostToClientMessage,
-} from "@opensteer/protocol";
+import { TabOrganizeInputSchema, type HostToClientMessage } from "@opensteer/protocol";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { AppTheme } from "@opensteer/shared/appFrame";
 import { z } from "zod";
@@ -914,44 +910,26 @@ export class AppBridgeService {
       }
       case "tabs.open": {
         const { target } = parseOrBadRequest(tabsOpenParamsSchema, rawParams);
-        const reply = await command({
+        return command({
           type: "tab.open",
           target:
             target.kind === "app"
               ? { kind: "app", appId: target.appId }
               : { kind: "page", url: target.url, guest: true },
         });
-        const result = parseTabCommandReply(reply);
-        return result?.type === "tab.open" ? { tab: summarizeTab(result.tab) } : reply;
       }
       case "tabs.close": {
         const { tabIds } = parseOrBadRequest(tabsCloseParamsSchema, rawParams);
-        const reply = await command({ type: "tab.close", tabIds: [...tabIds] });
-        const result = parseTabCommandReply(reply);
-        return result?.type === "tab.close" ? { closed: result.closed.length } : reply;
+        return command({ type: "tab.close", tabIds: [...tabIds] });
       }
       case "tabs.organize": {
         const parsed = parseOrBadRequest(TabOrganizeInputSchema, rawParams);
-        const reply = await command({ type: "tab.organize", ...parsed });
-        const result = parseTabCommandReply(reply);
-        return result?.type === "tab.organize"
-          ? {
-              tabs: result.tabs.map(summarizeTab),
-              groups: result.layout.items.flatMap((item) =>
-                item.kind === "group" ? [item.group] : [],
-              ),
-            }
-          : reply;
+        return command({ type: "tab.organize", ...parsed });
       }
       default:
         throw unavailable();
     }
   }
-}
-
-function parseTabCommandReply(reply: unknown) {
-  return z.object({ status: z.literal("done"), result: TabCommandResultSchema }).safeParse(reply)
-    .data?.result;
 }
 
 function unavailable() {

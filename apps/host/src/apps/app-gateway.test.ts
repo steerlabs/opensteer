@@ -43,7 +43,10 @@ const cloud = {
   suffix: "cc-1234.apps.example.net",
 } as const;
 
-async function fixture(networked?: { readonly canonical: string; readonly suffix: string }) {
+async function fixture(
+  networked?: { readonly canonical: string; readonly suffix: string },
+  pageVersion?: () => Promise<number | undefined>,
+) {
   const seen: { path: string; headers: IncomingHttpHeaders }[] = [];
   const upstream = createServer((req, res) => {
     seen.push({ path: req.url!, headers: req.headers });
@@ -169,6 +172,7 @@ async function fixture(networked?: { readonly canonical: string; readonly suffix
       canonicalOrigin: networked?.canonical ?? "http://127.0.0.1:1234",
       deploymentId,
       realOrigins: true,
+      ...(pageVersion ? { pageVersion } : {}),
       ...(networked ? { appHostSuffix: networked.suffix } : {}),
     });
   const gateway = makeGateway();
@@ -247,6 +251,27 @@ async function fixture(networked?: { readonly canonical: string; readonly suffix
     },
   };
 }
+
+it("ends a versioned owner page at handover and accepts a fresh entry for the next version", async () => {
+  let current = 1;
+  const f = await fixture(undefined, async () => current);
+  try {
+    const ticket = (version: number) =>
+      new URL(
+        f.gateway.entryUrl(appId, session, "dark", { host: "127.0.0.1:1234" }, "app", version)!,
+      );
+    const entry = ticket(1);
+    const cookie = cookieOf(await f.inject(entry.pathname + entry.search));
+    expect((await f.inject("/", cookie)).statusCode).toBe(200);
+    current = 2;
+    expect((await f.inject("/", cookie)).statusCode).toBe(403);
+    const next = ticket(2);
+    const replacement = cookieOf(await f.inject(next.pathname + next.search));
+    expect((await f.inject("/", replacement)).statusCode).toBe(200);
+  } finally {
+    await f.close();
+  }
+});
 function cookieOf(response: { headers: Record<string, unknown> }): string {
   const raw = response.headers["set-cookie"];
   const cookie = (Array.isArray(raw) ? raw : [raw]).find(

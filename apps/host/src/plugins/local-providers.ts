@@ -467,7 +467,7 @@ export class LocalProviders {
       this.#options.localServers.callTool(
         callable,
         args,
-        { run: null, authorizeAtHandoff: authorize },
+        { kind: "person", run: null, authorizeAtHandoff: authorize },
         signal,
       );
   }
