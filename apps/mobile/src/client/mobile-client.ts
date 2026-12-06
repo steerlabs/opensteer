@@ -1,3 +1,4 @@
+import { flushQuietNow } from "../platform/scroll-activity.js";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
   createMessageOutboxStorage,
@@ -291,8 +292,6 @@ export class MobileClient {
   readonly #seed: readonly DeploymentConnectionInput[];
   readonly #selectionFile: SelectionFile;
   readonly #signedOutFile: SignedOutFile;
-  /** Deployments whose credential is held and usable, as last observed. */
-  readonly #credentialed = new Set<string>();
   /** The last automatic session-exchange answer for each selected route. */
   readonly #sessionFailures = new Map<string, HostSessionExchangeFailure>();
   /** Explicit sign-out suppresses silent Connect re-entry until a person clears it. */
@@ -329,6 +328,9 @@ export class MobileClient {
   #attachmentAttempt = 0;
   #disposed = false;
   #initialized = false;
+  #initialization: Promise<void> | undefined;
+  #publication: Promise<void> | undefined;
+  #publishNeeded = false;
   #selectionFileLoaded = false;
   #selectionReady = false;
   /** `undefined` is the one-time, first-launch auto-selection opportunity. */
@@ -369,12 +371,6 @@ export class MobileClient {
       ...(options.now ? { now: options.now } : {}),
     });
     this.#lifecycle = options.lifecycle;
-    if (options.lifecycle)
-      this.#detach.push(
-        options.lifecycle.onBackground(() => {
-          void this.savedViews.flush();
-        }),
-      );
     this.#detach.push(
       this.#savedViewCache.subscribe(() => {
         const client = this.#hostClient,
@@ -439,19 +435,31 @@ export class MobileClient {
         await options.privateFiles.removeFile(`${outboxDirectory}/${key}.json`);
       },
     });
-    // A build of this branch kept unsent waiting edits in a file beside the drafts; nothing
-    // reads it any more, so it goes.
-    void options.privateFiles
-      .removeFile(
-        `${options.draftsFilePath.slice(0, options.draftsFilePath.lastIndexOf("/"))}/unsent-edits-v1.json`,
-      )
-      .catch(() => undefined);
     this.drafts = createThreadDraftStore({
       filePath: options.draftsFilePath,
       ...(options.forgetDraftFiles ? { forgetDraftFiles: options.forgetDraftFiles } : {}),
       now: options.now ?? (() => new Date()),
       privateFiles: options.privateFiles,
     });
+    if (options.lifecycle) {
+      let flushing = false;
+      const flush = () => {
+        // Mobile reports background and freeze together.
+        if (flushing) return;
+        flushing = true;
+        queueMicrotask(() => {
+          flushing = false;
+        });
+        void this.drafts.flush().catch(noop);
+        void this.savedViews.flush();
+        const host = this.#hostClient;
+        if (host && "flushSavedState" in host && typeof host.flushSavedState === "function")
+          host.flushSavedState();
+        flushQuietNow();
+      };
+      this.#detach.push(options.lifecycle.onBackground(flush));
+      if (options.lifecycle.onFreeze) this.#detach.push(options.lifecycle.onFreeze(flush));
+    }
     this.#authStore = createSecureAuthStore(options.records, (error) =>
       this.#recordLoginIdFailure(error),
     );
@@ -721,24 +729,30 @@ export class MobileClient {
   }
 
   /** Loads what is on the device and attaches to the Deployment last used. */
-  async initialize(): Promise<void> {
-    const [, remembered, signedOut] = await Promise.all([
+  initialize(): Promise<void> {
+    return (this.#initialization ??= this.#initialize().catch((error: unknown) => {
+      this.#initialization = undefined;
+      throw error;
+    }));
+  }
+
+  async #initialize(): Promise<void> {
+    const [, remembered, signedOut, , catalog] = await Promise.all([
       this.drafts.load(),
       this.#selectionFile.read(),
       this.#signedOutFile.read(),
+      this.oauth.initialize(),
+      this.catalog.load(),
     ]);
     for (const deploymentId of signedOut) this.#signedOut.add(deploymentId);
     const removed = this.#iphoneApps?.removedDeploymentId?.();
     if (removed) this.#signedOut.add(removed);
     this.#selectionPreference = remembered;
     this.#selectionFileLoaded = true;
-    await this.oauth.initialize();
-    this.#initialized = true;
-    if (this.#seed.length > 0 && (await this.catalog.load()).deployments.length === 0) {
+    if (this.#seed.length > 0 && catalog.deployments.length === 0) {
       for (const connection of this.#seed) await this.catalog.upsertAndSelect(connection);
     }
     await this.oauth.reconcileCatalog();
-    await this.#republish();
     if (remembered !== null && remembered !== undefined) {
       // A Deployment this phone no longer holds is an ordinary thing to have
       // remembered — it was removed here, or dropped from the Account — and
@@ -767,6 +781,7 @@ export class MobileClient {
         }
       });
     }
+    this.#initialized = true;
     this.#selectionReady = true;
     await this.#republish();
     const selected = this.#attachedDeploymentId;
@@ -934,10 +949,12 @@ export class MobileClient {
    * app switch.
    */
   async foregrounded(): Promise<void> {
-    void this.#notificationPreviews?.reconcile().catch(noop);
-    await this.#savedViewCache.retryInvalidation();
-    await this.directoryRefresh.request("app-focus");
     this.#connection?.wake();
+    void this.#notificationPreviews?.reconcile().catch(noop);
+    await Promise.all([
+      this.#savedViewCache.retryInvalidation(),
+      this.directoryRefresh.request("app-focus"),
+    ]);
   }
 
   /**
@@ -1409,19 +1426,21 @@ export class MobileClient {
     // Durable local state lands before the old attachment is released. A file
     // write failure therefore leaves both the catalog and working client alone.
     const previousPreference = this.#selectionPreference;
-    await this.#selectionFile.write(id);
+    const changedPreference = previousPreference !== id;
+    if (changedPreference) await this.#selectionFile.write(id);
     if (!current()) {
-      await this.#selectionFile.write(previousPreference ?? null);
+      if (changedPreference) await this.#selectionFile.write(previousPreference ?? null);
       return null;
     }
     try {
       if (catalog.selectedDeploymentId !== id) await this.catalog.select(id);
     } catch (error) {
-      await this.#selectionFile.write(previousPreference ?? null).catch(noop);
+      if (changedPreference)
+        await this.#selectionFile.write(previousPreference ?? null).catch(noop);
       throw error;
     }
     if (!current()) {
-      await this.#selectionFile.write(previousPreference ?? null);
+      if (changedPreference) await this.#selectionFile.write(previousPreference ?? null);
       if (catalog.selectedDeploymentId !== null)
         await this.catalog.select(catalog.selectedDeploymentId);
       return null;
@@ -1462,6 +1481,7 @@ export class MobileClient {
     // socket is probed and replaced within idle + deadline (35 s). Background
     // pauses the probe.
     const connection = createConnectionController({
+      backoff: { baseMs: 300, maximumMs: 5_000 },
       liveness: { idleMs: realtimeIdleProbeMs, deadlineMs: realtimeIdleProbeDeadlineMs },
       ...(this.#lifecycle ? { lifecycle: this.#lifecycle } : {}),
       presentation: {
@@ -1505,7 +1525,15 @@ export class MobileClient {
       },
     });
     this.#connection = connection;
+    let accessLost = false;
     connection.subscribe(() => {
+      const lost = connection.getSnapshot().issue?.code === "access-lost";
+      const newlyLost = lost && !accessLost;
+      accessLost = lost;
+      if (newlyLost && this.#isCurrentSelection(id, selectionAttempt)) {
+        this.savedViews.invalidate(id);
+        void this.#host.clearPersonalStreamCache?.(id).catch(noop);
+      }
       void this.#republish();
     });
     unwatch = connection.subscribe(() => {
@@ -2598,10 +2626,7 @@ export class MobileClient {
       this.#signedOut.has(deploymentId)
     )
       return null;
-    const authorization = await this.#host.credentials.authorization(connection, expectedLoginId);
-    if (authorization === null) this.#credentialed.delete(deploymentId);
-    else this.#credentialed.add(deploymentId);
-    return authorization;
+    return this.#host.credentials.authorization(connection, expectedLoginId);
   }
 
   /**
@@ -2655,10 +2680,22 @@ export class MobileClient {
     return agreement;
   }
 
-  async #republish(): Promise<void> {
-    // Nothing can be said about credentials or the Account before protected
-    // storage has been read, and a catalog write during startup must not ask.
-    if (this.#disposed || !this.#initialized) return;
+  #republish(): Promise<void> {
+    if (this.#disposed || !this.#initialized) return Promise.resolve();
+    this.#publishNeeded = true;
+    return (this.#publication ??= Promise.resolve().then(async () => {
+      try {
+        while (this.#publishNeeded && !this.#disposed) {
+          this.#publishNeeded = false;
+          await this.#publishSnapshot();
+        }
+      } finally {
+        this.#publication = undefined;
+      }
+    }));
+  }
+
+  async #publishSnapshot(): Promise<void> {
     const [catalog, account] = await Promise.all([this.catalog.load(), this.oauth.state()]);
     if (catalog.revision < this.#state.catalog.revision) return;
     // Hide a removed/replaced authority before publishing its new catalog context.
@@ -2684,37 +2721,34 @@ export class MobileClient {
     ) {
       this.#iphoneApps?.stop();
     }
-    const unavailableCredentials = new Set<DeploymentId>();
-    for (const connection of catalog.deployments) {
-      const deploymentId = connection.authority.document.deploymentId;
-      // `held` never reaches the network, so drawing the list cannot turn into
-      // one token refresh per row.
-      try {
-        if (await this.#host.credentials.held(connection)) this.#credentialed.add(deploymentId);
-        else this.#credentialed.delete(deploymentId);
-      } catch (error) {
-        if (
-          !(error instanceof ClientOperationError) ||
-          error.failure.reason !== "login-storage-unavailable"
-        )
-          throw error;
-        this.#credentialed.delete(deploymentId);
-        unavailableCredentials.add(deploymentId);
-      }
-    }
+    const credentials = await Promise.all(
+      catalog.deployments.map(async (connection) => {
+        try {
+          return await this.#host.credentials.held(connection);
+        } catch (error) {
+          if (
+            !(error instanceof ClientOperationError) ||
+            error.failure.reason !== "login-storage-unavailable"
+          )
+            throw error;
+          return null;
+        }
+      }),
+    );
+    if (this.#disposed) return;
     const attachedId = this.#attachedDeploymentId;
-    const rows = catalog.deployments.map((connection) => {
+    const rows = catalog.deployments.map((connection, index) => {
       const deploymentId = connection.authority.document.deploymentId;
       const attached = deploymentId === attachedId;
       return describeDeploymentRow(connection, {
         attachment: attached ? this.#attachmentState : null,
-        credentialed:
-          this.#credentialed.has(deploymentId) && !(this.#attachmentRefused && attached),
-        sessionFailure: unavailableCredentials.has(deploymentId)
-          ? "unavailable"
-          : attached
-            ? (this.#sessionFailures.get(deploymentId) ?? null)
-            : null,
+        credentialed: credentials[index] === true && !(this.#attachmentRefused && attached),
+        sessionFailure:
+          credentials[index] === null
+            ? "unavailable"
+            : attached
+              ? (this.#sessionFailures.get(deploymentId) ?? null)
+              : null,
         verification: this.#verification.get(deploymentId) ?? null,
       });
     });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMobileLifecycle,
   networkStateOf,
@@ -47,7 +47,8 @@ class FakeNetwork implements NetworkSource {
   }
 }
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => vi.advanceTimersByTimeAsync(0);
+const foreground = () => vi.advanceTimersByTimeAsync(50);
 
 describe("networkStateOf", () => {
   it("reads an unreachable internet as offline even when a radio is connected", () => {
@@ -56,6 +57,9 @@ describe("networkStateOf", () => {
 });
 
 describe("createMobileLifecycle", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
   it("treats only `active` as the foreground", async () => {
     const appState = new FakeAppState();
     const lifecycle = createMobileLifecycle({ appState, network: new FakeNetwork() });
@@ -66,13 +70,14 @@ describe("createMobileLifecycle", () => {
     appState.change("inactive");
     appState.change("background");
     appState.change("active");
+    await foreground();
 
     expect(seen).toEqual(["background", "foreground"]);
     expect(lifecycle.getSnapshot().visibility).toBe("foreground");
     lifecycle.dispose();
   });
 
-  it("says the app may be frozen as it goes to the background, and resumed as it returns", () => {
+  it("says the app may be frozen as it goes to the background, and resumed as it returns", async () => {
     const appState = new FakeAppState();
     const lifecycle = createMobileLifecycle({ appState, network: new FakeNetwork() });
     const seen: string[] = [];
@@ -88,11 +93,12 @@ describe("createMobileLifecycle", () => {
     appState.change("background");
     appState.change("active");
 
+    await foreground();
     expect(seen).toEqual(["background", "freeze:background", "resume:foreground", "foreground"]);
     lifecycle.dispose();
   });
 
-  it("keeps iOS inactive in the preceding state, including an initially inactive app", () => {
+  it("keeps iOS inactive in the preceding state, including an initially inactive app", async () => {
     const appState = new FakeAppState();
     appState.currentState = "inactive";
     const lifecycle = createMobileLifecycle({ appState, network: new FakeNetwork() });
@@ -108,6 +114,7 @@ describe("createMobileLifecycle", () => {
     appState.change("inactive");
     expect(lifecycle.getSnapshot().visibility).toBe("background");
     appState.change("active");
+    await foreground();
     expect(seen).toEqual(["background", "foreground"]);
     lifecycle.dispose();
   });
@@ -122,10 +129,60 @@ describe("createMobileLifecycle", () => {
     // The phone moved while the process was suspended and nothing was delivered.
     network.reading = { isConnected: false };
     appState.change("active");
-    await settle();
+    await foreground();
 
     expect(network.reads).toBe(2);
     expect(lifecycle.getSnapshot().network).toBe("offline");
+    lifecycle.dispose();
+  });
+
+  it("ignores an older offline read after a newer foreground read reports online", async () => {
+    const appState = new FakeAppState();
+    const network = new FakeNetwork();
+    const lifecycle = createMobileLifecycle({ appState, network });
+    await settle();
+    const older = Promise.withResolvers<NetworkReading>();
+    vi.spyOn(network, "getNetworkStateAsync").mockReturnValueOnce(older.promise);
+    const seen = vi.fn();
+    lifecycle.onNetworkChange(seen);
+
+    appState.change("background");
+    appState.change("active");
+    await foreground();
+    appState.change("background");
+    appState.change("active");
+    await foreground();
+    older.resolve({ isConnected: false });
+    await settle();
+
+    expect(lifecycle.getSnapshot()).toEqual({ visibility: "foreground", network: "online" });
+    expect(seen).not.toHaveBeenCalled();
+    lifecycle.dispose();
+  });
+
+  it("forwards a Wi-Fi to cellular handover after the foreground coalescing window", async () => {
+    const appState = new FakeAppState();
+    const network = new FakeNetwork();
+    network.reading = { type: "WIFI", isConnected: true, isInternetReachable: true };
+    const lifecycle = createMobileLifecycle({ appState, network });
+    await settle();
+    vi.spyOn(network, "getNetworkStateAsync").mockImplementationOnce(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ ...network.reading, type: "CELLULAR" }), 65),
+        ),
+    );
+    const seen = vi.fn();
+    lifecycle.onNetworkChange(seen);
+
+    appState.change("background");
+    appState.change("active");
+    await foreground();
+    expect(lifecycle.getSnapshot().visibility).toBe("foreground");
+    expect(seen).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(15);
+
+    expect(seen.mock.calls).toEqual([["online", "changed"]]);
     lifecycle.dispose();
   });
 
@@ -139,7 +196,7 @@ describe("createMobileLifecycle", () => {
     lifecycle.onNetworkChange((state) => seen.push(state));
     appState.change("background");
     appState.change("active");
-    await settle();
+    await foreground();
     expect(seen).toEqual([]);
     network.emit({ type: "CELLULAR", isConnected: true, isInternetReachable: true });
     expect(seen).toEqual(["online"]);
@@ -147,7 +204,7 @@ describe("createMobileLifecycle", () => {
     appState.change("background");
     network.reading = { type: "WIFI", isConnected: true, isInternetReachable: true };
     appState.change("active");
-    await settle();
+    await foreground();
     expect(seen).toEqual(["online", "online"]);
     lifecycle.dispose();
   });
@@ -169,13 +226,41 @@ describe("createMobileLifecycle", () => {
     network.emit({ isConnected: false, type: "NONE" });
 
     expect(seen).toEqual([
-      "online changed",
+      "online reachable",
       "online same",
       "online changed",
-      "offline changed",
+      "offline same",
       "offline same",
     ]);
     expect(lifecycle.getSnapshot().network).toBe("offline");
+    lifecycle.dispose();
+  });
+
+  it("publishes the suspended handover before foreground and treats validation as reachability", async () => {
+    const appState = new FakeAppState();
+    const network = new FakeNetwork();
+    network.reading = { type: "WIFI", isConnected: true };
+    const lifecycle = createMobileLifecycle({ appState, network });
+    await settle();
+    const seen: string[] = [];
+    lifecycle.onForeground(() => seen.push("foreground"));
+    lifecycle.onNetworkChange((state, path) => seen.push(`${state} ${path}`));
+    appState.change("background");
+    appState.change("active");
+    await settle();
+    network.emit({ type: "CELLULAR", isConnected: true });
+    expect(seen).toEqual([]);
+    await foreground();
+    network.emit({ type: "CELLULAR", isConnected: true, isInternetReachable: true });
+    network.emit({ type: "CELLULAR", isConnected: true, isInternetReachable: false });
+    network.emit({ type: "CELLULAR", isConnected: true });
+    expect(seen).toEqual([
+      "online changed",
+      "foreground",
+      "online reachable",
+      "offline same",
+      "online reachable",
+    ]);
     lifecycle.dispose();
   });
 

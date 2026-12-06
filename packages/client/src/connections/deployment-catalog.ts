@@ -721,6 +721,7 @@ export class DeploymentCatalogStore {
   readonly #privateFiles: PrivateFilesystem;
   readonly #mutations = new MutationQueue();
   readonly #listeners = new Set<() => void>();
+  #loaded: { readonly bytes: Uint8Array | null; readonly catalog: DeploymentCatalog } | undefined;
 
   constructor(options: DeploymentCatalogStoreOptions) {
     this.#filePath = options.filePath;
@@ -740,6 +741,22 @@ export class DeploymentCatalogStore {
 
   async load(): Promise<DeploymentCatalog> {
     const stored = await this.#privateFiles.readFile(this.#filePath, maxDeploymentCatalogBytes);
+    const loaded = this.#loaded;
+    const bytes = loaded?.bytes;
+    if (
+      loaded &&
+      (stored === null
+        ? bytes === null
+        : bytes?.byteLength === stored.byteLength &&
+          stored.every((byte, index) => byte === bytes[index]))
+    )
+      return structuredClone(loaded.catalog);
+    const catalog = this.#parse(stored);
+    this.#loaded = { bytes: stored && Uint8Array.from(stored), catalog: structuredClone(catalog) };
+    return catalog;
+  }
+
+  #parse(stored: Uint8Array | null): DeploymentCatalog {
     if (stored === null) return emptyDeploymentCatalog();
     const serialized = new TextDecoder().decode(stored);
     let decoded: unknown;
@@ -1163,7 +1180,9 @@ export class DeploymentCatalogStore {
         ...result,
         revision: current.revision + 1,
       });
-      await this.#privateFiles.writeFileAtomic(this.#filePath, `${JSON.stringify(next)}\n`);
+      const bytes = new TextEncoder().encode(`${JSON.stringify(next)}\n`);
+      await this.#privateFiles.writeFileAtomic(this.#filePath, bytes);
+      this.#loaded = { bytes, catalog: structuredClone(next) };
       for (const listener of this.#listeners) listener();
       return next;
     });

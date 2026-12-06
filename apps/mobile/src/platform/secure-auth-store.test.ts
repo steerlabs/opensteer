@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MemorySecureStore } from "./memory-secure-store.js";
 import { createSecureAuthStore } from "./secure-auth-store.js";
 import { createSecureRecordStore } from "./secure-record-store.js";
+import { signInStorage } from "./sign-in-storage.js";
 
 const updatedAt = "2026-09-14T00:00:00.000Z";
 
@@ -158,11 +159,8 @@ describe("createSecureAuthStore", () => {
 
   it("signs out an identity this release cannot parse instead of failing", async () => {
     const { auth, secureStore } = store();
-    await auth.setAccount(accountCredential());
-    secureStore.put(
-      "opensteer.auth.account.g0.0",
-      JSON.stringify({ shape: "from another release" }),
-    );
+    const records = createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore });
+    await records.write("account", JSON.stringify({ shape: "from another release" }));
 
     expect((await auth.load()).account).toBeNull();
   });
@@ -221,4 +219,41 @@ describe("createSecureAuthStore", () => {
     expect((await auth.load()).hosts.map(({ deploymentId }) => deploymentId)).toEqual([first]);
     expect(secureStore.peek("opensteer.auth.hosts.g0.0")).toBe(JSON.stringify([first]));
   });
+});
+
+it("serializes sibling updates to the same index and reads independent records in parallel", async () => {
+  const { auth, secureStore } = store();
+  const records = createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore });
+  const sibling = createSecureAuthStore(records);
+  await Promise.all([auth.setHost(hostCredential(first)), sibling.setHost(hostCredential(second))]);
+  const read = records.read.bind(records);
+  const wait = Promise.withResolvers<string | null>();
+  const reads = vi
+    .spyOn(records, "read")
+    .mockImplementation((name) => (name === "account" ? wait.promise : read(name)));
+  const loading = auth.load();
+  await vi.waitFor(() => {
+    expect(reads).toHaveBeenCalledWith("signedOutTeams");
+    expect(reads).toHaveBeenCalledWith(`host.${second}`);
+    expect(reads).toHaveBeenCalledWith(`host.${second}.binding`);
+  });
+  wait.resolve(null);
+  expect((await loading).hosts.map(({ deploymentId }) => deploymentId)).toEqual([first, second]);
+});
+
+it("shares sign-out across auth handles with separately decorated Keychain access", async () => {
+  const backend = new MemorySecureStore();
+  const open = () =>
+    createSecureAuthStore(
+      createSecureRecordStore({
+        keyPrefix: "opensteer.auth",
+        secureStore: signInStorage(backend, "iPhone"),
+      }),
+    );
+  const auth = open();
+  const sibling = open();
+  await auth.setAccount(accountCredential());
+  expect((await sibling.load()).account?.subject).toBe(accountCredential().subject);
+  await auth.clearAccount();
+  expect((await sibling.load()).account).toBeNull();
 });

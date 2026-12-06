@@ -1,3 +1,4 @@
+import { useDraftVersion } from "./use-draft-version.js";
 import { useThreadTranscript } from "@opensteer/client/react";
 import type { ClientScope } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
@@ -43,15 +44,7 @@ import {
 } from "@opensteer/core";
 import type { HarnessModelDescriptor } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
 import {
@@ -99,7 +92,7 @@ import { setTaskDone, useTaskDoneLine } from "../threads/task-row.js";
  * it will stand; nothing about it waits in the bar. Only a failure to write it
  * down here is said beside the bar, and the draft stays.
  */
-export function Composer(props: {
+export const Composer = memo(function Composer(props: {
   /** Whether its pane is in front; one stacked out of sight holds no subscription. */
   readonly observed?: boolean;
   readonly variant?: "conversation" | "work";
@@ -174,7 +167,7 @@ export function Composer(props: {
   const notifications = useMobileNotifications();
   const { deploymentId, drafts, hostClient, threadId } = props;
   const userId = props.user.id;
-  useSyncExternalStore(drafts.subscribe, drafts.getVersion);
+  useDraftVersion(drafts, deploymentId, userId, threadId);
   const draft = drafts.readDraft(deploymentId, userId, threadId);
   const text = draft?.text ?? "";
   // The caret, as state only so an `@` it follows opens the reference picker.
@@ -222,7 +215,7 @@ export function Composer(props: {
   useEffect(() => {
     if (stopUnconfirmed && stopEvidence) void reconcileStop();
   }, [reconcileStop, stopEvidence, stopUnconfirmed]);
-  const reopenLine = useTaskDoneLine(threadId);
+  const reopenLine = useTaskDoneLine(hostClient, threadId);
   const [draftFailure, setDraftFailure] = useState<string | null>(null);
   const draftNotice = drafts.readDraftUnsaved(deploymentId, userId, threadId)
     ? "This draft could not be saved on this phone."
@@ -351,7 +344,9 @@ export function Composer(props: {
   const changeText = (next: string): void => {
     draftText.current = next;
     speech.syncDraftText(next);
-    void drafts.writeDraft(deploymentId, userId, threadId, next).catch(() => undefined);
+    void drafts
+      .writeDraft(deploymentId, userId, threadId, next, { debounce: true })
+      .catch(() => undefined);
   };
   const editText = (next: string): void => {
     changeText(next);
@@ -963,7 +958,7 @@ export function Composer(props: {
       )}
     </View>
   );
-}
+});
 
 /**
  * The field's padding, the same above and below. One 24-point body line plus

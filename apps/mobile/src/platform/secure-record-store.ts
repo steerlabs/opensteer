@@ -82,11 +82,33 @@ export interface SecureRecordStore {
   write(name: string, value: string): Promise<void>;
 }
 
+const stores = new WeakMap<SecureStoreLike, Map<string, SecureRecordStore>>();
+const storageBackends = new WeakMap<SecureStoreLike, SecureStoreLike>();
+
+/** A decorator changes how a call is made, while the backend still owns the records. */
+export function registerSecureStoreDecorator(
+  backend: SecureStoreLike,
+  decorated: SecureStoreLike,
+): SecureStoreLike {
+  storageBackends.set(decorated, storageBackends.get(backend) ?? backend);
+  return decorated;
+}
+
 export function createSecureRecordStore(options: {
   readonly keyPrefix: string;
   readonly secureStore: SecureStoreLike;
 }): SecureRecordStore {
   const { keyPrefix, secureStore } = options;
+  const backend = storageBackends.get(secureStore) ?? secureStore;
+  let prefixes = stores.get(backend);
+  if (prefixes === undefined) {
+    prefixes = new Map();
+    stores.set(backend, prefixes);
+  }
+  const existing = prefixes.get(keyPrefix);
+  if (existing !== undefined) return existing;
+
+  const cache = new Map<string, string | null>();
   const manifestKey = (name: string) => `${keyPrefix}.${name}`;
   const chunkKey = (name: string, generation: number, index: number) =>
     `${keyPrefix}.${name}.g${generation}.${index}`;
@@ -152,35 +174,42 @@ export function createSecureRecordStore(options: {
   const readRecord = async (name: string): Promise<string | null> => {
     const manifest = await readManifest(name);
     if (manifest === null || manifest.current === null) return null;
-    let value = "";
-    for (let index = 0; index < manifest.current.chunks; index += 1) {
-      const chunk = await secureStore.getItemAsync(
-        chunkKey(name, manifest.current.generation, index),
-      );
-      // A manifest without its chunks is a partially cleared record, which is
-      // a fault: reporting it keeps a half-written credential from being
-      // presented as a complete one.
-      if (chunk === null) {
-        throw new Error("A stored credential record on this device is incomplete.");
-      }
-      value += chunk;
+    const { chunks, generation } = manifest.current;
+    const values = await Promise.all(
+      Array.from({ length: chunks }, (_, index) =>
+        secureStore.getItemAsync(chunkKey(name, generation, index)),
+      ),
+    );
+    if (values.includes(null)) {
+      throw new Error("A stored credential record on this device is incomplete.");
     }
-    return value;
+    return values.join("");
   };
 
-  return {
+  const store: SecureRecordStore = {
     async assertAvailable(): Promise<void> {
       if (!(await secureStore.isAvailableAsync())) {
         throw new Error("This device's protected credential storage is unavailable.");
       }
     },
 
-    read: (name) => serialize(name, () => readRecord(name)),
+    read: (name) =>
+      serialize(name, async () => {
+        const cached = cache.get(name);
+        if (cached !== undefined) return cached;
+        const value = await readRecord(name);
+        cache.set(name, value);
+        return value;
+      }),
 
     remove: (name) =>
       serialize(name, async () => {
+        cache.delete(name);
         const stored = await readManifest(name);
-        if (stored === null) return;
+        if (stored === null) {
+          cache.set(name, null);
+          return;
+        }
         // The record stops existing for a reader here, before a single chunk
         // goes: an interrupted removal must leave nothing that reads as present
         // and comes back short.
@@ -194,10 +223,12 @@ export function createSecureRecordStore(options: {
         // manifest is what keeps generation numbers from being handed out
         // twice, so it outlives the value it described.
         await secureStore.deleteItemAsync(manifestKey(name));
+        cache.set(name, null);
       }),
 
     write: (name, value) =>
       serialize(name, async () => {
+        cache.delete(name);
         const chunks = splitIntoSecureStoreChunks(value);
         if (chunks.length > maxRecordChunks) {
           throw new Error("This credential is too large for protected storage on this device.");
@@ -231,8 +262,11 @@ export function createSecureRecordStore(options: {
           next: announced.next,
         });
         await collect(name, committed);
+        cache.set(name, value);
       }),
   };
+  prefixes.set(keyPrefix, store);
+  return store;
 }
 
 /**

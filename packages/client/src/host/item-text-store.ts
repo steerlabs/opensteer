@@ -27,7 +27,10 @@ function streamTailLimit(itemId: string): number {
 
 export class ItemTextStore {
   readonly #items = new Map<string, ItemText>();
-  readonly #faces = new Map<string, NonNullable<LiveFrame["item"]>>();
+  readonly #faces = new Map<
+    string,
+    { readonly item: NonNullable<LiveFrame["item"]>; readonly encoded: string }
+  >();
   readonly #listeners = new Map<string, Set<() => void>>();
   readonly #gaps = new Map<string, number>();
   readonly #closed = new Map<string, string>();
@@ -52,7 +55,7 @@ export class ItemTextStore {
   }
 
   item(itemId: string) {
-    return this.#faces.get(itemId);
+    return this.#faces.get(itemId)?.item;
   }
 
   subscribe(itemId: string, listener: () => void) {
@@ -152,8 +155,15 @@ export class ItemTextStore {
       256,
     );
     const offset = update.totalLength - text.length;
-    if (frame.item) this.#faces.set(frame.itemId, frame.item);
-    else if (!matches) this.#faces.delete(frame.itemId);
+    if (frame.item) {
+      // A provisional card's revision is the frame's sequence barrier. It has no
+      // durable body at that revision, so only its placement and visible fields
+      // change the card. Text readers use the store's per-item subscription.
+      const { revision: _revision, ...face } = frame.item;
+      const encoded = JSON.stringify(face);
+      if (!matches || this.#faces.get(frame.itemId)?.encoded !== encoded)
+        this.#faces.set(frame.itemId, { item: frame.item, encoded });
+    } else if (!matches) this.#faces.delete(frame.itemId);
     this.#replace(frame.itemId, {
       streamId: frame.streamId,
       text,

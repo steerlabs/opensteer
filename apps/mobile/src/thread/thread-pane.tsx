@@ -1,4 +1,7 @@
-import { useThreadTranscript } from "@opensteer/client/react";
+import {
+  useThreadTranscriptSelector,
+  type ThreadTranscriptSnapshot,
+} from "@opensteer/client/react";
 import {
   hostMessageOutbox,
   messageDeliveryStatusShown,
@@ -6,7 +9,7 @@ import {
   type MessageDeliveryAction,
 } from "@opensteer/client/host";
 import { presentMessageActionFailure, presentMessageTakeBack } from "@opensteer/client/feedback";
-import { useClientConnection, useOutboxTranscript } from "@opensteer/client/react";
+import { useOutboxTranscript } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { useConnectionReady, useShowsLive } from "../ui/connection-live.js";
@@ -14,7 +17,7 @@ import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { UnavailableState } from "../ui/unavailable-state.js";
 import { MessageDeliveryContext, type MessageDeliveryControls } from "./message-delivery.js";
 import { TranscriptImageContext } from "@opensteer/client/react";
-import { readTail, type TailReading } from "@opensteer/shared/tailFollow";
+import { followsTail } from "@opensteer/shared/tailFollow";
 import { useThreadVisits } from "@opensteer/client/react";
 import {
   messageAuthorName,
@@ -60,7 +63,7 @@ import {
 import { computerUseNowSummary, threadComputerUseNow } from "@opensteer/client/integrations";
 import type { BrowserPageContentPart, TabId } from "@opensteer/core";
 import { taskComputerRemovedSentence } from "@opensteer/core";
-import { useHostSnapshot, useWaitingInputs } from "@opensteer/client/react";
+import { useHostSelector, useWaitingInputs } from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { conversationActions } from "./conversation-actions.js";
 import {
@@ -69,17 +72,30 @@ import {
   useIsFocused,
   useNavigation,
 } from "@react-navigation/native";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   ActivityIndicator,
   FlatList,
   Pressable,
   StyleSheet,
   View,
+  type FlatListProps,
+  type LayoutChangeEvent,
   type ListRenderItemInfo,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   type ScrollViewProps,
+  type ViewStyle,
 } from "react-native";
 import { canRespondToRequests } from "@opensteer/client/host";
 import type { ThreadDraftQuote } from "../client/thread-drafts.js";
@@ -148,6 +164,7 @@ import {
   replyActivityKeys,
   transcriptSpacing,
 } from "./transcript.js";
+import { useListScrolling } from "../lib/use-list-scrolling.js";
 import { bubble } from "./bubble.js";
 import type { ThreadMutationOwner } from "./thread-mutation-gate.js";
 import { useThreadMutation } from "./thread-mutation-registry.js";
@@ -178,6 +195,51 @@ type TranscriptItem =
       readonly time: string | null;
     }
   | { readonly indicator: ThreadActivityIndicator; readonly key: string; readonly kind: "working" };
+
+const transcriptPosition = { minIndexForVisible: 1 };
+const noConversationActions = [] as const;
+const noRequests = [] as const;
+
+function transcriptItemKey(item: TranscriptItem): string {
+  return item.key;
+}
+
+function drawnAs(row: TranscriptItem) {
+  return row.kind === "group" ? row.group : row.key;
+}
+
+function selectThreadStructure(view: ThreadTranscriptSnapshot) {
+  return {
+    entries: view.entries,
+    inputQueue: view.inputQueue,
+    inputQueueError: view.inputQueueError,
+    runQueue: view.runQueue,
+    requests: view.requests,
+    synchronized: view.synchronized,
+    hasMore: view.hasMore,
+    moreTools: view.moreTools,
+    moreNodes: view.moreNodes,
+    moreRequests: view.moreRequests,
+  };
+}
+
+function sameThreadStructure(
+  left: ReturnType<typeof selectThreadStructure>,
+  right: ReturnType<typeof selectThreadStructure>,
+): boolean {
+  return (
+    left.entries === right.entries &&
+    left.inputQueue === right.inputQueue &&
+    left.inputQueueError === right.inputQueueError &&
+    left.runQueue === right.runQueue &&
+    left.requests === right.requests &&
+    left.synchronized === right.synchronized &&
+    left.hasMore === right.hasMore &&
+    left.moreTools === right.moreTools &&
+    left.moreNodes === right.moreNodes &&
+    left.moreRequests === right.moreRequests
+  );
+}
 
 /**
  * What the navigation bar says about this Thread: primitives only, so a header
@@ -312,23 +374,11 @@ function sameThreadPaneSelection(left: ThreadPaneSelection, right: ThreadPaneSel
 
 export function ThreadPane(props: ThreadPaneProps): ReactNode {
   const threadId = props.threadId;
-  const select = useMemo(() => {
-    const selections = new WeakMap<HostSnapshot, ThreadPaneSelection>();
-    return (snapshot: HostSnapshot): ThreadPaneSelection => {
-      const held = selections.get(snapshot);
-      if (held !== undefined) return held;
-      const next = selectThreadPane(snapshot, threadId);
-      selections.set(snapshot, next);
-      return next;
-    };
-  }, [threadId]);
-  const isEqual = useCallback(
-    (left: HostSnapshot, right: HostSnapshot) =>
-      sameThreadPaneSelection(select(left), select(right)),
-    [select],
+  const select = useCallback(
+    (snapshot: HostSnapshot) => selectThreadPane(snapshot, threadId),
+    [threadId],
   );
-  const state = useHostSnapshot(props.hostClient, isEqual);
-  const selection = useMemo(() => select(state.snapshot), [select, state.snapshot]);
+  const selection = useHostSelector(props.hostClient, select, sameThreadPaneSelection);
   // A connected agent's own task: its activity and the agent's state, with no composer.
   const session = useSessionTask(props.hostClient, threadId);
   if (session !== null)
@@ -347,20 +397,24 @@ export function ThreadPane(props: ThreadPaneProps): ReactNode {
   return (
     <ThreadPaneForUser
       {...props}
-      key={`${props.deploymentId}:${state.snapshot.user?.id ?? "signed-out"}:${props.threadId}`}
+      key={`${props.deploymentId}:${selection.user?.id ?? "signed-out"}:${props.threadId}`}
       snapshot={selection}
     />
   );
 }
 
-function ThreadPaneForUser(
+const ThreadPaneForUser = memo(function ThreadPaneForUser(
   props: ThreadPaneProps & { readonly snapshot: ThreadPaneSelection },
 ): ReactNode {
   const client = useMobileClient();
   const navigation = useNavigation();
   const notifications = useMobileNotifications();
   const gutter = useGutter();
-  const column = useReadingColumn();
+  const { maxWidth } = useReadingColumn();
+  const column = useMemo<ViewStyle>(
+    () => ({ alignSelf: "center", maxWidth: maxWidth ?? "100%", width: "100%" }),
+    [maxWidth],
+  );
   // The pane's own insets: a notch, the vertical bar or a reserved region can
   // stand at either side, so each side keeps its own as well as the gutter.
   const insets = useContentInsets();
@@ -375,22 +429,28 @@ function ThreadPaneForUser(
   const viewerUserId = snapshot.user?.id ?? null;
   const listRef = useRef<FlatList<TranscriptItem>>(null);
   // Whether the list follows the newest entry, and where it stood when last read or moved.
-  const tail = useRef<TailReading>({ follows: true, offset: 0 });
+  const tail = useRef<{ follows: boolean; offset: number }>({ follows: true, offset: 0 });
   const seenSequence = useRef<string | null>(null);
   const [pendingMessages, setPendingMessages] = useState(0);
   // The reader's own scrolling: a finger on the list, and the fling it
   // releases. Only these decide whether they are reading back. They are kept
   // apart because iOS reports the end of a jump the app made itself as the end
   // of a fling, which must not end a drag still under the finger.
-  const dragging = useRef(false);
+  const scrolling = useListScrolling();
+  const { dragging } = scrolling;
   const flinging = useRef(false);
-  // The rows above the reader and the screen's height at the last scroll event: motion is read
-  // only between two events over the same of both.
-  // Which way the reader's own gesture moves them: toward older messages or newer.
   const gesture = useRef<"older" | "newer" | null>(null);
-  const scrolled = useRef<{ readonly above: readonly unknown[]; readonly viewport: number } | null>(
-    null,
-  );
+  // The prefix above the last scroll sample, and the prefix to sample next.
+  const above = useRef({
+    first: undefined as string | undefined,
+    count: 0,
+    rows: [] as readonly TranscriptItem[],
+    sampledRows: [] as readonly TranscriptItem[],
+    sampledCount: 0,
+    revision: 0,
+    sampledRevision: -1,
+    viewport: 0,
+  });
   // The list's real extent, as the native scroll view reports it. FlatList's
   // own `scrollToEnd` aims at the last row's estimated place and leaves out
   // the content's padding and the keyboard's inset, so until every row above
@@ -399,7 +459,7 @@ function ThreadPaneForUser(
   const scrollToLatest = useCallback((animated: boolean): void => {
     const { content, inset, viewport } = extent.current;
     const offset = Math.max(0, content - viewport + inset);
-    tail.current = { ...tail.current, offset };
+    tail.current.offset = offset;
     listRef.current?.scrollToOffset({ animated, offset });
   }, []);
   const renderScroll = useCallback(
@@ -416,7 +476,7 @@ function ThreadPaneForUser(
   const [atTail, setAtTail] = useState(true);
   // Whether the list follows the newest entry, and what the pill and reading state show of it.
   const follow = useCallback((follows: boolean): void => {
-    tail.current = { ...tail.current, follows };
+    tail.current.follows = follows;
     setAtTail(follows);
   }, []);
   // How far below the bar the transcript starts: under the Run's page, then
@@ -459,7 +519,17 @@ function ThreadPaneForUser(
   const navigationFocused = useIsFocused();
   const appForeground = useAppForeground();
   const showing = inView && navigationFocused && appForeground;
-  const threadDetail = useThreadTranscript(hostClient, threadId, showing);
+  const threadDetail = useThreadTranscriptSelector(
+    hostClient,
+    threadId,
+    selectThreadStructure,
+    sameThreadStructure,
+    showing,
+  );
+  const transcriptImages = useMemo(
+    () => ({ client: hostClient, threadId }),
+    [hostClient, threadId],
+  );
   useFocusEffect(
     useCallback(() => {
       // The Host holds one active Thread. A task stays mounted under the one
@@ -546,7 +616,14 @@ function ThreadPaneForUser(
   const live = threadDetail.synchronized && connectionLive && environment?.status === "connected";
   const connectionReady = useConnectionReady(props.hostClient.connection);
   // A failed read is asked again once the connection is back; it says nothing until then.
-  const { readyRevision } = useClientConnection(props.hostClient.connection);
+  const subscribeConnection = useCallback(
+    (listener: () => void) => hostClient.connection.subscribe(listener),
+    [hostClient],
+  );
+  const readyRevision = useSyncExternalStore(
+    subscribeConnection,
+    () => hostClient.connection.getSnapshot().readyRevision,
+  );
   useEffect(() => setFailure(null), [readyRevision]);
   // A task whose computer was removed can never run again; one whose origin ended takes no more
   // messages either. Either says so where the composer was.
@@ -797,16 +874,16 @@ function ThreadPaneForUser(
     shownHead.current = { key: head.key, runId: head.turn.runId };
   }
 
-  // The first and last rows on screen, by key, as the list last reported them.
-  const visibleRows = useRef<{ readonly first: string; readonly last: string } | null>(null);
-  const onVisibleItems = useRef(
+  const onVisibleItems = useCallback(
     ({ viewableItems }: { viewableItems: readonly { item: TranscriptItem }[] }) => {
-      const row = viewableItems[0]?.item;
-      const last = viewableItems.at(-1)?.item;
-      visibleRows.current = row && last ? { first: row.key, last: last.key } : null;
+      const first = viewableItems[0]?.item.key;
+      const position = above.current;
+      if (position.first === first) return;
+      position.first = first;
+      position.count = rowsAbove(position.rows, first);
     },
-  ).current;
-  const shownItems = useRef<readonly TranscriptItem[]>([]);
+    [],
+  );
   const loadEarlier = useCallback(() => {
     if (paging.current || !canLoadEarlier) return;
     paging.current = true;
@@ -945,7 +1022,8 @@ function ThreadPaneForUser(
     anchorShown.current = anchorMessageId;
     reveal(anchor, anchorMessageId);
   }, [anchor, anchorMessageId, focused, reveal]);
-  useEffect(() => {
+  const transcriptMounted = thread !== null;
+  const revealReceipt = useCallback(() => {
     if (requestId === null || revealed.current === requestId) return;
     // A Request still waiting is shown in the composer, and that spends the
     // link: its answer landing later, given here or anywhere, moves nothing.
@@ -953,11 +1031,19 @@ function ThreadPaneForUser(
       revealed.current = requestId;
       return;
     }
-    if (receipt === null || receiptId === null || (receipt.activityKey !== null && !focused))
+    if (
+      !transcriptMounted ||
+      dragging.current ||
+      receipt === null ||
+      receiptId === null ||
+      (receipt.index >= 0 && listRef.current === null) ||
+      (receipt.activityKey !== null && !focused)
+    )
       return;
-    revealed.current = requestId;
     reveal(receipt, receiptId);
-  }, [focused, pendingRequest, receipt, receiptId, requestId, reveal]);
+    revealed.current = requestId;
+  }, [dragging, focused, pendingRequest, receipt, receiptId, requestId, reveal, transcriptMounted]);
+  useEffect(revealReceipt, [revealReceipt]);
   // A chip opens exactly the page or app it names, pushed so Back returns to
   // where it was opened; one already in front is left as it is.
   const surfaceTurns = useMemo(
@@ -1029,7 +1115,10 @@ function ThreadPaneForUser(
     [askedRequestId, snapshot.waitingRequests],
   );
   const dockableRequests = useMemo(
-    () => (threadDetail.requests ?? []).filter(({ id }) => id !== askedRequestId),
+    () =>
+      askedRequestId === null
+        ? threadDetail.requests
+        : threadDetail.requests.filter(({ id }) => id !== askedRequestId),
     [askedRequestId, threadDetail.requests],
   );
   const taskScope = useMemo<TaskScope>(
@@ -1186,7 +1275,21 @@ function ThreadPaneForUser(
     // Spaced as if the held turn were drawn, so drawing it later changes nothing below it.
     return heldHead === 0 ? rows : rows.slice(heldHead);
   }, [conversational, drawn, groups, heldHead, indicator, outcomes, viewerUserId]);
-  shownItems.current = items;
+  useLayoutEffect(() => {
+    const position = above.current;
+    position.rows = items;
+    position.count = rowsAbove(items, position.first);
+    // Compare the prefix above the *previous* sample, so crossing a row as the
+    // reader scrolls does not look like a change of content.
+    position.revision = position.sampledRevision;
+    for (let index = 0; index < position.sampledCount; index++) {
+      const row = items[index];
+      if (row === undefined || drawnAs(row) !== drawnAs(position.sampledRows[index]!)) {
+        position.revision++;
+        break;
+      }
+    }
+  }, [items]);
 
   // Sending a message while scrolled up returns the reader to the live tail. Track every seen
   // send key so deleting a newer local message does not treat an older remaining one as a send.
@@ -1260,70 +1363,146 @@ function ThreadPaneForUser(
     ],
   );
   const passwordsOffer = useMemo(() => passwordsSetupOffer(groups), [groups]);
-  const loadMoreActivity = (kind: "tools" | "nodes") => {
-    void hostClient.loadMoreOverlays(threadId, kind).catch(() =>
-      setFailure({
-        key: Date.now(),
-        resource: "more activity",
-        retry: () => loadMoreActivity(kind),
-      }),
-    );
-  };
-  const conversationFooter =
-    passwordsOffer !== null && viewerUserId !== null && !(voiceThread && onCall) ? (
-      <>
-        <PasswordsSuggestion
-          deploymentId={props.deploymentId}
-          hostClient={hostClient}
-          offer={passwordsOffer}
-          style={styles.passwords}
-          userId={viewerUserId}
-        />
-        {queueFooter}
-      </>
-    ) : (
-      (queueFooter ?? undefined)
-    );
-
-  const loadWaitingMessages = () => {
-    setFailure(null);
-    void hostClient
-      .loadThreadInputQueue(threadId)
-      .catch(() =>
-        setFailure({ key: Date.now(), resource: "waiting messages", retry: loadWaitingMessages }),
+  const loadMoreActivity = useCallback(
+    function loadMoreActivity(kind: "tools" | "nodes") {
+      void hostClient.loadMoreOverlays(threadId, kind).catch(() =>
+        setFailure({
+          key: Date.now(),
+          resource: "more activity",
+          retry: () => loadMoreActivity(kind),
+        }),
       );
-  };
-  const listFooter = (
-    <>
-      {threadDetail.inputQueueError !== undefined ? (
-        <AnswerPill
-          tone="secondary"
-          label="Retry loading waiting messages"
-          onPress={loadWaitingMessages}
-        />
-      ) : null}
-      {conversationFooter}
-      {threadDetail.moreTools ? (
-        <AnswerPill
-          tone="secondary"
-          label="Show more tools"
-          onPress={() => loadMoreActivity("tools")}
-        />
-      ) : null}
-      {threadDetail.moreNodes ? (
-        <AnswerPill
-          tone="secondary"
-          label="Show more subagents"
-          onPress={() => loadMoreActivity("nodes")}
-        />
-      ) : null}
-    </>
+    },
+    [hostClient, threadId],
+  );
+  const loadMoreRequests = useCallback(() => {
+    void hostClient.loadMoreOverlays(threadId, "requests").catch(() => undefined);
+  }, [hostClient, threadId]);
+  const loadWaitingMessages = useCallback(
+    function loadWaitingMessages() {
+      setFailure(null);
+      void hostClient
+        .loadThreadInputQueue(threadId)
+        .catch(() =>
+          setFailure({ key: Date.now(), resource: "waiting messages", retry: loadWaitingMessages }),
+        );
+    },
+    [hostClient, threadId],
+  );
+  const listFooter = useMemo(
+    () => (
+      <>
+        {threadDetail.inputQueueError !== undefined ? (
+          <AnswerPill
+            tone="secondary"
+            label="Retry loading waiting messages"
+            onPress={loadWaitingMessages}
+          />
+        ) : null}
+        {passwordsOffer !== null && viewerUserId !== null && !(voiceThread && onCall) ? (
+          <PasswordsSuggestion
+            deploymentId={deploymentId}
+            hostClient={hostClient}
+            offer={passwordsOffer}
+            style={styles.passwords}
+            userId={viewerUserId}
+          />
+        ) : null}
+        {queueFooter}
+        {threadDetail.moreTools ? (
+          <AnswerPill
+            tone="secondary"
+            label="Show more tools"
+            onPress={() => loadMoreActivity("tools")}
+          />
+        ) : null}
+        {threadDetail.moreNodes ? (
+          <AnswerPill
+            tone="secondary"
+            label="Show more subagents"
+            onPress={() => loadMoreActivity("nodes")}
+          />
+        ) : null}
+      </>
+    ),
+    [
+      deploymentId,
+      hostClient,
+      loadMoreActivity,
+      loadWaitingMessages,
+      onCall,
+      passwordsOffer,
+      queueFooter,
+      threadDetail.inputQueueError,
+      threadDetail.moreNodes,
+      threadDetail.moreTools,
+      viewerUserId,
+      voiceThread,
+    ],
+  );
+  const listHeader = useMemo(
+    () => (
+      <ThreadHeader
+        earlier={canLoadEarlier}
+        loadingEarlier={loadingEarlier}
+        onLoadEarlier={loadEarlier}
+        onOpenRequester={openSource}
+        requester={requester}
+      />
+    ),
+    [canLoadEarlier, loadEarlier, loadingEarlier, openSource, requester],
   );
 
   // Never under a finger: the list moves only where the reader puts it.
-  const keepPinned = (): void => {
+  const keepPinned = useCallback((): void => {
     if (tail.current.follows && !dragging.current) scrollToLatest(false);
-  };
+  }, [dragging, scrollToLatest]);
+  const onContentSizeChange = useCallback(
+    (_width: number, height: number) => {
+      extent.current.content = height;
+      keepPinned();
+    },
+    [keepPinned],
+  );
+  const onListLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      extent.current.viewport = event.nativeEvent.layout.height;
+      keepPinned();
+    },
+    [keepPinned],
+  );
+  const onMomentumScrollBegin = useCallback(() => {
+    flinging.current = true;
+    scrolling.onScroll();
+  }, [scrolling]);
+  const onMomentumScrollEnd = useCallback(() => {
+    flinging.current = false;
+    scrolling.onScroll();
+  }, [scrolling]);
+  const onScrollBeginDrag = useCallback(() => {
+    scrolling.onScrollBeginDrag();
+    gesture.current = null;
+  }, [scrolling]);
+  const onEndDrag = useCallback(() => {
+    scrolling.onScrollEndDrag();
+    revealReceipt();
+  }, [revealReceipt, scrolling]);
+  // FlatList estimates the row until it has measured it; retry once layout catches up.
+  const onScrollToIndexFailed = useCallback(
+    ({ averageItemLength, index }: { averageItemLength: number; index: number }) => {
+      if (dragging.current) return;
+      listRef.current?.scrollToOffset({ animated: false, offset: averageItemLength * index });
+      if (scrollAttempts.current < 3) {
+        scrollAttempts.current += 1;
+        if (scrollRetry.current !== null) clearTimeout(scrollRetry.current);
+        scrollRetry.current = setTimeout(() => {
+          if (!dragging.current)
+            listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0.5 });
+        }, 150);
+      }
+    },
+    [dragging],
+  );
 
   useThreadVisits(hostClient, threadId, focused && appForeground);
 
@@ -1340,64 +1519,131 @@ function ThreadPaneForUser(
     }
   }, [gone, navigationFocused, onGone]);
 
-  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>): void => {
-    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    const max = contentSize.height + extent.current.inset - layoutMeasurement.height;
-    // Only the reader's own finger, and the fling it releases, decide whether
-    // they follow. The list also moves by itself — rows measured after the
-    // jump to the end, a page arriving above, the dock growing as a Request
-    // docks — and each of those changes the content or the list's size, which
-    // `keepPinned` answers.
-    // The reader's motion is read only between two events over the same rows laid out the same
-    // way: a change of rows (given up above, which moves the offset to hold the reader's place,
-    // whatever the content's height comes to) is no motion of theirs, nor is a bounce past either
-    // edge springing back.
-    // A change to the rows above the reader (given up, added, or one of them redrawn) moves the
-    // offset to hold their place; rows changing below them, as text streams in, do not. Each row
-    // above is compared by the group it draws, which stays the same object while it is unchanged.
-    // The rows above where the reader was are compared, so crossing a row as they scroll changes
-    // nothing.
-    const rows = shownItems.current;
-    const drawnAs = (row: TranscriptItem) => (row.kind === "group" ? row.group : row.key);
-    const top = visibleRows.current?.first;
-    const firstShown = top === undefined ? -1 : rows.findIndex((row) => row.key === top);
-    const above = (firstShown < 0 ? rows : rows.slice(0, firstShown)).map(drawnAs);
-    const before = scrolled.current;
-    scrolled.current = { above, viewport: layoutMeasurement.height };
-    const sameContent =
-      before !== null &&
-      before.viewport === layoutMeasurement.height &&
-      before.above.every((row, index) => rows[index] !== undefined && drawnAs(rows[index]) === row);
-    const own = dragging.current || flinging.current;
-    if (!own) {
-      tail.current = { ...tail.current, offset: contentOffset.y };
-      return;
-    }
-    const clamp = (y: number) => Math.min(Math.max(y, 0), Math.max(max, 0));
-    // The gesture's direction, read from samples over the same rows above the reader. A sample a
-    // layout change made unreadable (rows updating above them as a Run streams) keeps it. Only a
-    // reader known to read on down asks for nothing: a page asked for in doubt adds history and
-    // takes nothing away.
-    const moved = clamp(contentOffset.y) - clamp(tail.current.offset);
-    if (sameContent && moved !== 0) gesture.current = moved < 0 ? "older" : "newer";
-    const towardOlder = gesture.current !== "newer";
-    tail.current = readTail(tail.current, contentOffset.y, max, true);
-    const follows = tail.current.follows;
-    // Only a change repaints: a scroll fires many times a second and the pill
-    // is the only thing on screen that depends on it.
-    setAtTail((current) => (current === follows ? current : follows));
-    // Asked for a screen ahead of the top, so the page lands above the reader,
-    // where the list keeps their place, instead of under them at the edge. Only
-    // as they move toward older messages: a short window sits within a screen of
-    // its top wherever the reader is, and reading on down never asks for the past.
-    if (
-      towardOlder &&
-      contentOffset.y < layoutMeasurement.height &&
-      contentSize.height > layoutMeasurement.height &&
-      !follows
-    )
-      loadEarlier();
-  };
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>): void => {
+      scrolling.onScroll();
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      const max = contentSize.height + extent.current.inset - layoutMeasurement.height;
+      // Only the reader's own finger, and the fling it releases, decide whether
+      // they follow. The list also moves by itself — rows measured after the
+      // jump to the end, a page arriving above, the dock growing as a Request
+      // docks — and each of those changes the content or the list's size, which
+      // `keepPinned` answers.
+      // The reader's motion is read only between two events over the same rows laid out the same
+      // way: a change of rows (given up above, which moves the offset to hold the reader's place,
+      // whatever the content's height comes to) is no motion of theirs, nor is a bounce past either
+      // edge springing back.
+      const position = above.current;
+      const sameContent =
+        position.sampledRevision === position.revision &&
+        position.viewport === layoutMeasurement.height;
+      position.sampledRows = position.rows;
+      position.sampledCount = position.count;
+      position.sampledRevision = position.revision;
+      position.viewport = layoutMeasurement.height;
+      const reading = tail.current;
+      if (!dragging.current && !flinging.current) {
+        reading.offset = contentOffset.y;
+        return;
+      }
+      const limit = Math.max(max, 0);
+      // The gesture's direction, read from samples over the same rows above the reader. A sample a
+      // layout change made unreadable (rows updating above them as a Run streams) keeps it. Only a
+      // reader known to read on down asks for nothing: a page asked for in doubt adds history and
+      // takes nothing away.
+      const moved =
+        Math.min(Math.max(contentOffset.y, 0), limit) -
+        Math.min(Math.max(reading.offset, 0), limit);
+      if (sameContent && moved !== 0) gesture.current = moved < 0 ? "older" : "newer";
+      const towardOlder = gesture.current !== "newer";
+      const follows = followsTail(reading, contentOffset.y, max, true);
+      reading.offset = contentOffset.y;
+      if (reading.follows !== follows) {
+        reading.follows = follows;
+        setAtTail(follows);
+      }
+      // Asked for a screen ahead of the top, so the page lands above the reader,
+      // where the list keeps their place, instead of under them at the edge. Only
+      // as they move toward older messages: a short window sits within a screen of
+      // its top wherever the reader is, and reading on down never asks for the past.
+      if (
+        towardOlder &&
+        contentOffset.y < layoutMeasurement.height &&
+        contentSize.height > layoutMeasurement.height &&
+        !follows
+      )
+        loadEarlier();
+    },
+    [dragging, loadEarlier, scrolling],
+  );
+
+  // Access capabilities follow the engine that will enforce them.
+  const placements = useMemo(
+    () => threadPlacementOptions(snapshot.environments, snapshot.harnesses),
+    [snapshot.environments, snapshot.harnesses],
+  );
+  const placement =
+    placements.find((option) => option.harnessInstanceId === thread?.harnessInstanceId) ?? null;
+  const taskComputer = useMemo(
+    () =>
+      thread &&
+      showTaskComputerLabel({
+        environmentId: thread.environmentId,
+        environments: snapshot.environments,
+        machines: snapshot.machines,
+      })
+        ? executionComputerForEnvironment({
+            environmentId: thread.environmentId,
+            environments: snapshot.environments,
+            fallbackName: thread.runnerLabel,
+            machines: snapshot.machines,
+          })
+        : null,
+    [snapshot.environments, snapshot.machines, thread],
+  );
+  const usageNotice = useMemo(
+    () =>
+      thread === null || viewerUserId === null
+        ? null
+        : usageLimitNotice({
+            entries,
+            placements,
+            scope: { deploymentId, userId: viewerUserId },
+            selection: thread,
+          }),
+    [deploymentId, entries, placements, thread, viewerUserId],
+  );
+  const openSettings = useCallback(
+    (conversation?: boolean) =>
+      navigation.navigate("ThreadSettings", {
+        ...(conversation ? { conversation: true } : {}),
+        deploymentId,
+        threadId,
+      }),
+    [deploymentId, navigation, threadId],
+  );
+  const besidePage = props.withPage !== undefined;
+  const actionsBesidePage = useMemo(
+    () =>
+      besidePage
+        ? conversationActions({
+            deploymentId,
+            onFind: () => navigation.navigate("ThreadFind", { deploymentId, threadId }),
+            threadId,
+          })
+        : noConversationActions,
+    [besidePage, deploymentId, navigation, threadId],
+  );
+  // Beside a page, before anything has been said, the page is the subject.
+  const lookupLoading = snapshot.lookup === "loading";
+  const hasWaiting = Boolean(waiting?.length);
+  const listEmpty = useMemo(
+    () =>
+      !besidePage && (lookupLoading || !hasWaiting) ? (
+        <EmptyThread loading={lookupLoading} voice={voiceThread} />
+      ) : undefined,
+    [besidePage, hasWaiting, lookupLoading, voiceThread],
+  );
 
   if (thread === null) {
     // Gone is a fact about the task; anything else not loaded yet is the
@@ -1423,31 +1669,6 @@ function ThreadPaneForUser(
     ) : null;
   }
 
-  // Access capabilities follow the engine that will enforce them.
-  const placements = threadPlacementOptions(snapshot.environments, snapshot.harnesses);
-  const placement =
-    placements.find((option) => option.harnessInstanceId === thread.harnessInstanceId) ?? null;
-  const taskComputer = showTaskComputerLabel({
-    environmentId: thread.environmentId,
-    environments: snapshot.environments,
-    machines: snapshot.machines,
-  })
-    ? executionComputerForEnvironment({
-        environmentId: thread.environmentId,
-        environments: snapshot.environments,
-        fallbackName: thread.runnerLabel,
-        machines: snapshot.machines,
-      })
-    : null;
-  const usageNotice =
-    snapshot.user === null
-      ? null
-      : usageLimitNotice({
-          entries,
-          placements,
-          scope: { deploymentId: props.deploymentId, userId: snapshot.user.id },
-          selection: thread,
-        });
   const disabledReason =
     thread.status === "archived"
       ? "This thread is archived and cannot take new messages."
@@ -1457,124 +1678,57 @@ function ThreadPaneForUser(
           ? "Sending your response…"
           : null;
 
-  const openSettings = (conversation?: boolean): void =>
-    navigation.navigate("ThreadSettings", {
-      ...(conversation ? { conversation: true } : {}),
-      deploymentId: props.deploymentId,
-      threadId: thread.id,
-    });
-
   // This pane's list scrolls under the Thread screen's transparent bar. iOS
   // takes the bar's height from the screen's own safe area; Android has no such
   // inset to read, so the number is stated there. Beside a page there is no bar
   // over it, only what that surface floats there itself.
   const companion = props.withPage ?? null;
   const headerClearance = props.headerClearance ?? (companion === null ? headerHeight : 0);
-  // Beside a page there is no title menu, so the composer's carries these.
-  const actionsBesidePage =
-    companion === null
-      ? []
-      : conversationActions({
-          deploymentId: props.deploymentId,
-          onFind: () =>
-            navigation.navigate("ThreadFind", { deploymentId: props.deploymentId, threadId }),
-          threadId,
-        });
   const transcript = (clearance: number): ReactNode => (
     <View style={styles.body}>
       <MessageDeliveryContext value={deliveryControls}>
         <ScrollEdgeSurface enabled={companion === null}>
-          <FlatList
+          <TranscriptList
             automaticallyAdjustsScrollIndicatorInsets={false}
             contentInsetAdjustmentBehavior="never"
-            contentContainerStyle={[
-              column,
-              {
-                ...sides,
-                paddingBottom: clearance + space[16],
-                paddingTop:
-                  headerClearance +
-                  pageInset +
-                  stripInset +
-                  space[12] +
-                  (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0),
-              },
-            ]}
+            clearance={clearance}
+            column={column}
+            contentTop={
+              headerClearance +
+              pageInset +
+              stripInset +
+              space[12] +
+              (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0)
+            }
+            indicatorTop={headerClearance + pageInset + stripInset}
+            paddingLeft={sides.paddingLeft}
+            paddingRight={sides.paddingRight}
             data={items}
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
-            keyExtractor={(item) => item.key}
+            keyExtractor={transcriptItemKey}
             ListFooterComponent={listFooter}
-            // Beside a page, before anything has been said, the page is the subject;
-            // a task holding only waiting words is not empty.
-            ListEmptyComponent={
-              companion === null && (snapshot.lookup === "loading" || !waiting?.length) ? (
-                <EmptyThread loading={snapshot.lookup === "loading"} voice={voiceThread} />
-              ) : undefined
-            }
-            ListHeaderComponent={
-              <ThreadHeader
-                earlier={canLoadEarlier}
-                loadingEarlier={loadingEarlier}
-                onLoadEarlier={loadEarlier}
-                onOpenRequester={openSource}
-                requester={requester}
-              />
-            }
+            ListEmptyComponent={listEmpty}
+            ListHeaderComponent={listHeader}
             // Paging upward inserts entries above what is being read; this is
             // what keeps the reader's place instead of jumping them to the top.
-            maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
-            onContentSizeChange={(_width, height) => {
-              extent.current.content = height;
-              keepPinned();
-            }}
-            onLayout={(event) => {
-              extent.current.viewport = event.nativeEvent.layout.height;
-              keepPinned();
-            }}
-            onMomentumScrollBegin={() => {
-              flinging.current = true;
-            }}
-            onMomentumScrollEnd={() => {
-              flinging.current = false;
-            }}
+            maintainVisibleContentPosition={transcriptPosition}
+            onContentSizeChange={onContentSizeChange}
+            onLayout={onListLayout}
+            onMomentumScrollBegin={onMomentumScrollBegin}
+            onMomentumScrollEnd={onMomentumScrollEnd}
             onScroll={handleScroll}
             onViewableItemsChanged={onVisibleItems}
-            onScrollBeginDrag={() => {
-              dragging.current = true;
-              gesture.current = null;
-            }}
-            onScrollEndDrag={() => {
-              dragging.current = false;
-            }}
-            // `scrollToIndex` needs somewhere to go before the row it names has
-            // been measured. FlatList hands back its own estimate for exactly
-            // this, and one more layout pass then lands on the row.
-            onScrollToIndexFailed={({ averageItemLength, index }) => {
-              listRef.current?.scrollToOffset({
-                animated: false,
-                offset: averageItemLength * index,
-              });
-              if (scrollAttempts.current < 3) {
-                scrollAttempts.current += 1;
-                if (scrollRetry.current !== null) clearTimeout(scrollRetry.current);
-                scrollRetry.current = setTimeout(
-                  () =>
-                    listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0.5 }),
-                  150,
-                );
-              }
-            }}
-            ref={listRef}
+            onScrollBeginDrag={onScrollBeginDrag}
+            onScrollEndDrag={onEndDrag}
+            onScrollToIndexFailed={onScrollToIndexFailed}
+            onTouchCancel={onEndDrag}
+            listRef={listRef}
             renderItem={renderItem}
             renderScrollComponent={renderScroll}
             // The pill and the load-earlier trigger both read scroll position, so
             // the list reports it every frame rather than every fourth one.
             scrollEventThrottle={16}
-            scrollIndicatorInsets={{
-              bottom: clearance,
-              top: headerClearance + pageInset + stripInset,
-            }}
           />
         </ScrollEdgeSurface>
       </MessageDeliveryContext>
@@ -1785,16 +1939,8 @@ function ThreadPaneForUser(
                   page={companion?.page ?? null}
                   onChangeModel={openSettings}
                   placeholder={threadComposerPlaceholder(items.length === 0 && !canLoadEarlier)}
-                  requests={editingReply ? [] : dockableRequests}
-                  {...(threadDetail.moreRequests
-                    ? {
-                        onMoreRequests: () => {
-                          void hostClient
-                            .loadMoreOverlays(threadId, "requests")
-                            .catch(() => undefined);
-                        },
-                      }
-                    : {})}
+                  requests={editingReply ? noRequests : dockableRequests}
+                  {...(threadDetail.moreRequests ? { onMoreRequests: loadMoreRequests } : {})}
                   focusDraft={focusDraft}
                   running={stopTarget !== null}
                   stopRunId={stopTarget?.id ?? null}
@@ -1831,7 +1977,7 @@ function ThreadPaneForUser(
     </>
   );
   return (
-    <TranscriptImageContext value={{ client: hostClient, threadId: thread.id }}>
+    <TranscriptImageContext value={transcriptImages}>
       <TaskScopeContext.Provider value={taskScope}>
         <AgentEngine value={placement?.driverKind ?? null}>
           <AgentMemoryContext value={agentMemory}>
@@ -1864,7 +2010,38 @@ function ThreadPaneForUser(
       </TaskScopeContext.Provider>
     </TranscriptImageContext>
   );
-}
+});
+
+const TranscriptList = memo(function TranscriptList({
+  clearance,
+  column,
+  contentTop,
+  indicatorTop,
+  listRef,
+  paddingLeft,
+  paddingRight,
+  ...props
+}: FlatListProps<TranscriptItem> & {
+  clearance: number;
+  column: ViewStyle;
+  contentTop: number;
+  indicatorTop: number;
+  listRef: React.RefObject<FlatList<TranscriptItem> | null>;
+  paddingLeft: number;
+  paddingRight: number;
+}): ReactNode {
+  return (
+    <FlatList
+      {...props}
+      contentContainerStyle={[
+        column,
+        { paddingLeft, paddingRight, paddingBottom: clearance + space[16], paddingTop: contentTop },
+      ]}
+      ref={listRef}
+      scrollIndicatorInsets={{ bottom: clearance, top: indicatorTop }}
+    />
+  );
+});
 
 function ThreadHeader(props: {
   readonly earlier: boolean;
@@ -1911,6 +2088,11 @@ function ThreadHeader(props: {
       ) : null}
     </View>
   );
+}
+
+function rowsAbove(items: readonly TranscriptItem[], first: string | undefined): number {
+  const index = first === undefined ? -1 : items.findIndex((row) => row.key === first);
+  return index < 0 ? items.length : index;
 }
 
 const noWaiting: readonly WaitingInput[] = [];

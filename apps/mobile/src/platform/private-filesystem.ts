@@ -50,6 +50,25 @@ const maximumDecodePasses = 4;
 const stagedUri = (uri: string): string => `${uri}.new`;
 const supersededUri = (uri: string): string => `${uri}.old`;
 
+/** Expo may wrap the native error and expose only its description. */
+export function isMissingDocument(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = Reflect.get(error, "code");
+  if (
+    code === "ENOENT" ||
+    code === "NSFileReadNoSuchFileError" ||
+    (code === 260 && Reflect.get(error, "domain") === "NSCocoaErrorDomain")
+  )
+    return true;
+  const message = Reflect.get(error, "message");
+  return (
+    typeof message === "string" &&
+    /\b(?:ENOENT|NSFileReadNoSuchFileError)\b|\bno such file\b|doesn[’']t exist[.!]?(?:\n|$)|does not exist[.!]?(?:\n|$)/iu.test(
+      message,
+    )
+  );
+}
+
 /**
  * `PrivateFilesystem` over the application's document directory.
  *
@@ -100,6 +119,16 @@ export function createDocumentPrivateFilesystem(
     if (file.exists) file.delete();
   };
 
+  const finishJournal = (uri: string, committed: boolean, useStaged: boolean): boolean => {
+    if (!committed) {
+      remove(stagedUri(uri));
+      return false;
+    }
+    filesystem.replace(useStaged ? stagedUri(uri) : supersededUri(uri), uri);
+    if (useStaged) remove(supersededUri(uri));
+    return true;
+  };
+
   /**
    * Brings `uri` back to a settled state after an interrupted write, and says
    * whether anything is there. Total: a path with no file and no journal is an
@@ -116,17 +145,28 @@ export function createDocumentPrivateFilesystem(
       remove(supersededUri(uri));
       return true;
     }
-    if (!filesystem.file(supersededUri(uri)).exists) {
-      remove(stagedUri(uri));
-      return false;
+    const committed = filesystem.file(supersededUri(uri)).exists;
+    return finishJournal(uri, committed, committed && filesystem.file(stagedUri(uri)).exists);
+  };
+
+  const readBytes = async (file: DocumentFile): Promise<Uint8Array | null> => {
+    try {
+      return await file.bytes();
+    } catch (error) {
+      if (isMissingDocument(error)) return null;
+      throw error;
     }
-    if (filesystem.file(stagedUri(uri)).exists) {
-      filesystem.replace(stagedUri(uri), uri);
-      remove(supersededUri(uri));
-      return true;
-    }
-    filesystem.replace(supersededUri(uri), uri);
-    return true;
+  };
+
+  const present = async (file: DocumentFile) => file.exists || (await readBytes(file)) !== null;
+
+  // Called after an actual read reported absence. An unreadable journal can still hold
+  // committed data, so establish whether its files exist before touching them.
+  const recoverMissing = async (uri: string): Promise<boolean> => {
+    const committed = await present(filesystem.file(supersededUri(uri)));
+    const useStaged = committed && (await present(filesystem.file(stagedUri(uri))));
+    if (filesystem.file(uri).exists) return settle(uri);
+    return finishJournal(uri, committed, useStaged);
   };
 
   return {
@@ -143,9 +183,15 @@ export function createDocumentPrivateFilesystem(
 
     async listFiles(path): Promise<readonly string[]> {
       const directory = filesystem.directory(within(path));
-      if (!directory.exists) return [];
+      let listed: readonly unknown[];
+      try {
+        listed = directory.list();
+      } catch (error) {
+        if (isMissingDocument(error)) return [];
+        throw error;
+      }
       // A directory entry can list; a file cannot. Names come from the entry's own URI.
-      return directory.list().flatMap((entry) => {
+      return listed.flatMap((entry) => {
         if (!entry || typeof entry !== "object" || typeof Reflect.get(entry, "list") === "function")
           return [];
         const uri = Reflect.get(entry, "uri");
@@ -156,13 +202,19 @@ export function createDocumentPrivateFilesystem(
     },
 
     async fileExists(path): Promise<boolean> {
-      return settle(within(path));
+      const uri = within(path);
+      const file = filesystem.file(uri);
+      if (file.exists) return settle(uri);
+      return (await readBytes(file)) !== null || (await recoverMissing(uri));
     },
 
     async readFile(path, maxBytes): Promise<Uint8Array | null> {
       const uri = within(path);
-      if (!settle(uri)) return null;
-      const bytes = await filesystem.file(uri).bytes();
+      const file = filesystem.file(uri);
+      if (file.exists) settle(uri);
+      let bytes = await readBytes(file);
+      if (bytes === null && (await recoverMissing(uri))) bytes = await readBytes(file);
+      if (bytes === null) return null;
       if (bytes.byteLength > maxBytes) {
         throw new Error("This private file exceeds its size limit.");
       }
@@ -171,10 +223,19 @@ export function createDocumentPrivateFilesystem(
 
     async removeFile(path): Promise<boolean> {
       const uri = within(path);
-      // The journal goes too: a `.new` left by an interrupted write would
-      // otherwise be recovered into the file this call just removed.
-      const existed = settle(uri);
-      remove(uri);
+      // Verify journal absence before deleting the target: an unreadable `.old` or `.new`
+      // must fail deletion rather than surviving to restore the file once access returns.
+      const removeJournal = async (journalUri: string): Promise<void> => {
+        const journal = filesystem.file(journalUri);
+        if (await present(journal)) journal.delete();
+      };
+      const file = filesystem.file(uri);
+      const existed = file.exists
+        ? true
+        : (await readBytes(file)) !== null || (await recoverMissing(uri));
+      await removeJournal(stagedUri(uri));
+      await removeJournal(supersededUri(uri));
+      if (existed) file.delete();
       return existed;
     },
 

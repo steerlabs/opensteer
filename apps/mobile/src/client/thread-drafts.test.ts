@@ -6,7 +6,13 @@ import {
   PlaceContentPartSchema,
 } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
-import { createThreadDraftStore, newTaskDraftKey, sameDraftSummary } from "./thread-drafts.js";
+import {
+  createThreadDraftStore,
+  newTaskDraftKey,
+  sameDraftSummary,
+  threadDraftKey,
+  threadDraftRevision,
+} from "./thread-drafts.js";
 
 const filePath = "/private/drafts.json";
 const deploymentId = "dep_0192f4a1-1111-4000-8000-000000000001";
@@ -575,9 +581,11 @@ describe("createThreadDraftStore", () => {
   it("never loses a draft to a newer one", async () => {
     const { drafts } = open();
     await drafts.load();
-    for (let index = 0; index < 60; index += 1) {
-      await drafts.writeDraft(deploymentId, userId, `thread-${index}`, `draft ${index}`);
-    }
+    await Promise.all(
+      Array.from({ length: 60 }, (_, index) =>
+        drafts.writeDraft(deploymentId, userId, `thread-${index}`, `draft ${index}`),
+      ),
+    );
     expect(drafts.readDraft(deploymentId, userId, "thread-0")?.text).toBe("draft 0");
     expect(drafts.readDraft(deploymentId, userId, "thread-59")?.text).toBe("draft 59");
   });
@@ -735,18 +743,23 @@ describe("new-task drafts", () => {
     expect(drafts.readDraft(deploymentId, userId, newTaskDraftKey(second))?.text).toBe("Kept");
   });
 
-  it("keeps recovered dictation for a new-task draft out of thread draft presence", async () => {
+  it("notifies the new-task draft owner of recovered dictation without changing thread draft presence", async () => {
     const { drafts } = open();
     await drafts.load();
     const key = newTaskDraftKey("home");
     const full = "a".repeat(50_000);
     await drafts.writeDraft(deploymentId, userId, key, full);
+    const changed = vi.fn();
+    const subscribedKey = threadDraftKey(deploymentId, userId, key);
+    const unsubscribe = drafts.subscribeKey(subscribedKey, changed);
     const target = drafts.captureEdit(deploymentId, userId, key);
     expect(await drafts.keepDictation(target, full, `${full} extra`, "extra")).toBe(false);
     expect(drafts.readDictatedText(deploymentId, userId, key)).toEqual({
       text: "extra",
       unsaved: false,
     });
+    expect(changed).toHaveBeenCalledOnce();
+    unsubscribe();
     expect([...drafts.readDraftSummary(deploymentId, userId).threadIds]).toEqual([]);
   });
 
@@ -1067,3 +1080,290 @@ it.each(["compactFirst", "keepFullHistory"] as const)(
     ).rejects.toThrow(/awaiting acknowledgement/);
   },
 );
+
+it("keeps the original flush pending until a mid-write edit is on disk", async () => {
+  const files = new MemoryPrivateFilesystem();
+  const write = files.writeFileAtomic.bind(files);
+  const firstStarted = Promise.withResolvers<void>();
+  const secondStarted = Promise.withResolvers<void>();
+  const firstRelease = Promise.withResolvers<void>();
+  const secondRelease = Promise.withResolvers<void>();
+  const writes = vi
+    .spyOn(files, "writeFileAtomic")
+    .mockImplementationOnce(async (path, data) => {
+      firstStarted.resolve();
+      await firstRelease.promise;
+      await write(path, data);
+    })
+    .mockImplementationOnce(async (path, data) => {
+      secondStarted.resolve();
+      await secondRelease.promise;
+      await write(path, data);
+    });
+  const { drafts } = open(files);
+  await drafts.load();
+  const firstEdit = drafts.writeDraft(deploymentId, userId, threadId, "first");
+  const firstFinished = vi.fn();
+  const firstFlush = drafts.flush().then(firstFinished);
+  await firstStarted.promise;
+  const secondEdit = drafts.writeDraft(deploymentId, userId, otherThreadId, "second");
+  const finished = vi.fn();
+  const secondFlush = drafts.flush().then(finished);
+  firstRelease.resolve();
+  await Promise.all([firstEdit, secondStarted.promise]);
+  expect(firstFinished).not.toHaveBeenCalled();
+  expect(finished).not.toHaveBeenCalled();
+  const firstOnDisk = open(files).drafts;
+  await firstOnDisk.load();
+  expect(firstOnDisk.readDraft(deploymentId, userId, threadId)?.text).toBe("first");
+  expect(firstOnDisk.readDraft(deploymentId, userId, otherThreadId)).toBeNull();
+  secondRelease.resolve();
+  await Promise.all([firstFlush, secondEdit, secondFlush]);
+  expect(writes).toHaveBeenCalledTimes(2);
+  const bothOnDisk = open(files).drafts;
+  await bothOnDisk.load();
+  expect(bothOnDisk.readDraft(deploymentId, userId, threadId)?.text).toBe("first");
+  expect(bothOnDisk.readDraft(deploymentId, userId, otherThreadId)?.text).toBe("second");
+});
+
+it("refuses a stale completion without writing, even when the disk is full", async () => {
+  const files = new FlakyFilesystem();
+  const { drafts } = open(files);
+  await drafts.load();
+  const target = drafts.captureEdit(deploymentId, userId, threadId);
+  await drafts.discardDraft(deploymentId, userId, threadId);
+  const writes = vi.spyOn(files, "writeFileAtomic");
+  files.failWrites = true;
+  const change = vi.fn(() => ({ text: "stale" }));
+  await expect(drafts.completeEdit(target, change)).resolves.toBe(false);
+  await expect(drafts.flush()).resolves.toBeUndefined();
+  expect(change).not.toHaveBeenCalled();
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it("keeps accepted optimistic edits when a following stale completion is refused", async () => {
+  const { drafts, privateFiles } = open();
+  await drafts.load();
+  const target = drafts.captureEdit(deploymentId, userId, threadId);
+  await drafts.discardDraft(deploymentId, userId, threadId);
+  const writes = vi.spyOn(privateFiles, "writeFileAtomic");
+  const edit = drafts.writeDraft(deploymentId, userId, otherThreadId, "keep this");
+  await expect(drafts.completeEdit(target, () => ({ text: "stale" }))).resolves.toBe(false);
+  await edit;
+  expect(writes).toHaveBeenCalledTimes(1);
+  const reopened = open(privateFiles).drafts;
+  await reopened.load();
+  expect(reopened.readDraft(deploymentId, userId, otherThreadId)?.text).toBe("keep this");
+});
+
+it("skips disk writes and resolves earlier unchanged edits when completeEdit rejects a draft limit", async () => {
+  const { drafts, privateFiles } = open();
+  await drafts.load();
+  await drafts.writeDraft(deploymentId, userId, threadId, "same");
+  await drafts.flush();
+  const target = drafts.captureEdit(deploymentId, userId, threadId);
+  const writes = vi.spyOn(privateFiles, "writeFileAtomic");
+  const unchanged = drafts.writeDraft(deploymentId, userId, threadId, "same");
+  const rejected = drafts.completeEdit(target, () => ({ text: "a".repeat(16_001) }));
+  await expect(rejected).rejects.toThrow("The combined draft exceeds its limit.");
+  await expect(unchanged).resolves.toBeUndefined();
+  await expect(drafts.flush()).resolves.toBeUndefined();
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it("retries draft hydration after a transient startup read refusal", async () => {
+  const { drafts: writer, privateFiles } = open();
+  await writer.load();
+  await writer.writeDraft(deploymentId, userId, threadId, "saved before restart");
+  await writer.flush();
+
+  const readSpy = vi
+    .spyOn(privateFiles, "readFile")
+    .mockRejectedValueOnce(new Error("Protected data is unavailable."));
+  const { drafts: reopened } = open(privateFiles);
+  await expect(reopened.load()).rejects.toThrow("Protected data is unavailable.");
+  await reopened.load();
+  expect(readSpy).toHaveBeenCalledTimes(2);
+  expect(reopened.readDraft(deploymentId, userId, threadId)?.text).toBe("saved before restart");
+});
+
+it("releases abandoned key versions, keeping live subscriptions and monotonic versions", async () => {
+  const { drafts } = open();
+  await drafts.load();
+  const entryKey = threadDraftKey(deploymentId, userId, threadId);
+  const unsubscribe = drafts.subscribeKey(entryKey, vi.fn());
+  const edit = drafts.writeDraft(deploymentId, userId, threadId, "first");
+  await drafts.flush();
+  await edit;
+  const firstVersion = drafts.getKeyVersion(entryKey);
+  await drafts.discardDraft(deploymentId, userId, threadId);
+  const discardedVersion = drafts.getKeyVersion(entryKey);
+  expect(discardedVersion).toBeGreaterThan(firstVersion);
+  unsubscribe();
+  expect(drafts.getKeyVersion(entryKey)).toBe(0);
+
+  const recreated = drafts.writeDraft(deploymentId, userId, threadId, "second");
+  expect(drafts.getKeyVersion(entryKey)).toBeGreaterThan(discardedVersion);
+  await drafts.flush();
+  await recreated;
+  await drafts.discardDraft(deploymentId, userId, threadId);
+  expect(drafts.getKeyVersion(entryKey)).toBe(0);
+});
+
+it("rejects a flush on exhausted retries and retries the same generation on the next flush", async () => {
+  const files = new FlakyFilesystem();
+  const { drafts } = open(files);
+  await drafts.load();
+  files.failWrites = true;
+  const edit = drafts.writeDraft(deploymentId, userId, threadId, "hold these words");
+  const flush = drafts.flush();
+  for (const result of await Promise.allSettled([edit, flush]))
+    expect(result).toMatchObject({
+      status: "rejected",
+      reason: { message: expect.stringContaining("no space") },
+    });
+  expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(true);
+  await expect(drafts.flush()).rejects.toThrow("no space");
+  files.failWrites = false;
+  await drafts.flush();
+  expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(false);
+  const reopened = open(files).drafts;
+  await reopened.load();
+  expect(reopened.readDraft(deploymentId, userId, threadId)?.text).toBe("hold these words");
+});
+
+it("rejects the original flush when a mid-write edit cannot be saved", async () => {
+  const files = new FlakyFilesystem();
+  const write = files.writeFileAtomic.bind(files);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(files, "writeFileAtomic").mockImplementationOnce(async (path, data) => {
+    started.resolve();
+    await release.promise;
+    await write(path, data);
+    files.failWrites = true;
+  });
+  const { drafts } = open(files);
+  await drafts.load();
+  const firstEdit = drafts.writeDraft(deploymentId, userId, threadId, "first");
+  const flush = expect(drafts.flush()).rejects.toThrow("no space");
+  await started.promise;
+  const laterEdit = expect(
+    drafts.writeDraft(deploymentId, userId, threadId, "second"),
+  ).rejects.toThrow("no space");
+  release.resolve();
+  await Promise.all([firstEdit, flush, laterEdit]);
+});
+
+it("folds debounced words into the claim and leaves later edits beyond the claim", async () => {
+  const { drafts, privateFiles } = open();
+  await drafts.load();
+  const writes = vi.spyOn(privateFiles, "writeFileAtomic");
+  const edit = drafts.writeDraft(deploymentId, userId, threadId, "send the latest words", {
+    debounce: true,
+  });
+  const revision = threadDraftRevision(drafts.readDraft(deploymentId, userId, threadId));
+  const claim = drafts.claimTaskStart(
+    deploymentId,
+    userId,
+    threadId,
+    {
+      text: "send the latest words",
+      threadId,
+      idempotencyKey: "message:latest",
+    },
+    revision,
+  );
+  const later = drafts.writeDraft(deploymentId, userId, threadId, "next message", {
+    debounce: true,
+  });
+  await Promise.all([edit, claim, later]);
+  expect(writes).toHaveBeenCalledTimes(2);
+  expect(drafts.readTaskStart(deploymentId, userId, threadId)?.text).toBe("send the latest words");
+  expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe("next message");
+});
+
+it("limits text batching to a one-second wait and only notifies relevant subscriptions", async () => {
+  vi.useFakeTimers();
+  try {
+    const { drafts, privateFiles } = open();
+    await drafts.load();
+    const writes = vi.spyOn(privateFiles, "writeFileAtomic");
+    const firstKey = threadDraftKey(deploymentId, userId, threadId);
+    const secondKey = threadDraftKey(deploymentId, userId, otherThreadId);
+    const first = vi.fn();
+    const second = vi.fn();
+    const summary = vi.fn();
+    drafts.subscribeKey(firstKey, first);
+    drafts.subscribeKey(secondKey, second);
+    drafts.subscribeSummary(summary);
+
+    const edits = [];
+    for (let index = 0; index < 10; index++) {
+      edits.push(
+        drafts.writeDraft(deploymentId, userId, threadId, `word ${index}`, { debounce: true }),
+      );
+      if (index < 9) await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(first).toHaveBeenCalledTimes(10);
+    expect(second).not.toHaveBeenCalled();
+    expect(summary).toHaveBeenCalledTimes(1);
+    expect(drafts.getKeyVersion(secondKey)).toBe(0);
+    expect(drafts.getSummaryVersion()).toBe(1);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(writes).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all(edits);
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(summary).toHaveBeenCalledTimes(1);
+    const version = drafts.getKeyVersion(firstKey);
+    const other = drafts.writeDraft(deploymentId, userId, newTaskDraftKey("home"), "new task", {
+      debounce: true,
+    });
+    await drafts.flush();
+    await other;
+    expect(drafts.getKeyVersion(firstKey)).toBe(version);
+    expect(summary).toHaveBeenCalledTimes(1);
+    await drafts.discardDraft(deploymentId, userId, threadId);
+    expect(summary).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("refuses a first-message claim with older text and keeps the newer draft", async () => {
+  const { drafts } = open();
+  const edit = drafts.writeDraft(deploymentId, userId, threadId, "latest words");
+  await expect(
+    drafts.claimTaskStart(deploymentId, userId, threadId, {
+      text: "previous words",
+      threadId,
+      idempotencyKey: "message:old",
+    }),
+  ).rejects.toMatchObject({ failure: { reason: "draft-changed" } });
+  await edit;
+  expect(drafts.readTaskStart(deploymentId, userId, threadId)).toBeNull();
+  expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toBe("latest words");
+});
+
+it("re-materializes edits accepted during the retry delay", async () => {
+  vi.useFakeTimers();
+  try {
+    const files = new MemoryPrivateFilesystem();
+    const writes = vi.spyOn(files, "writeFileAtomic").mockRejectedValueOnce(new Error("busy"));
+    const drafts = createThreadDraftStore({ filePath, privateFiles: files, now: () => new Date() });
+    const first = drafts.writeDraft(deploymentId, userId, threadId, "original", { debounce: true });
+    const flush = drafts.flush();
+    await vi.advanceTimersByTimeAsync(149);
+    expect(writes).toHaveBeenCalledTimes(1);
+    const latest = drafts.writeDraft(deploymentId, userId, threadId, "latest", { debounce: true });
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([first, flush, latest]);
+    expect(writes).toHaveBeenCalledTimes(2);
+    expect(new TextDecoder().decode((await files.readFile(filePath, 16_384))!)).toContain(
+      '"text":"latest"',
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});

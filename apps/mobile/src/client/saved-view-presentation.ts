@@ -1,3 +1,4 @@
+import { whenQuiet } from "../platform/scroll-activity.js";
 import type { UserId } from "@opensteer/core";
 import type { SavedViewCache } from "./saved-view-cache.js";
 import {
@@ -44,6 +45,7 @@ export class SavedViewPresentation {
   #client: HostClient | null = null;
   #detach: (() => void) | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
+  #cancelQuiet: (() => void) | null = null;
   #fresh = { tasks: false };
   #diskAllowed = true;
   #disposed = false;
@@ -130,7 +132,7 @@ export class SavedViewPresentation {
         if (!view || !current() || this.#fresh.tasks || this.#blocked) return;
         const user = this.#client?.getSnapshot().user?.id;
         if (user && user !== view.userId) {
-          this.#invalidate();
+          this.invalidate();
           return;
         }
         this.#savedUserId = view.userId;
@@ -158,10 +160,7 @@ export class SavedViewPresentation {
     this.#scope = scope;
     this.#onLive();
     if (initializing && !this.#blocked && !this.#invalidating() && this.#tasks) {
-      this.#cancelTimer();
-      this.#timer = setTimeout(() => {
-        void this.flush();
-      }, 2_000);
+      this.#scheduleWrite();
     }
   }
   attach(client: HostClient): void {
@@ -189,6 +188,22 @@ export class SavedViewPresentation {
   }
   retryInvalidation(): Promise<void> {
     return this.#cache.retryInvalidation();
+  }
+
+  /** Revoke saved data for a Deployment while allowing a fresh authenticated capture. */
+  invalidate(id: string | null = this.#id): void {
+    if (id === null) return;
+    if (id === this.#id) {
+      this.#generation += 1;
+      this.#diskAllowed = false;
+      this.#taskSource = null;
+      this.#cancelTimer();
+      this.#tasks = undefined;
+      this.#savedUserId = null;
+      this.#userId = null;
+      this.#publish({ tasks: blocked, failure: null });
+    }
+    void this.#cache.invalidate(id);
   }
 
   detach(): void {
@@ -253,9 +268,11 @@ export class SavedViewPresentation {
   #onLive(): void {
     const client = this.#client;
     if (!client || this.#blocked || this.#disposed || !this.#lease()) return;
+    // The controller can publish a refusal before the Host snapshot is cleared.
+    if (client.connection.getSnapshot().issue?.code === "access-lost") return;
     const snapshot = client.getSnapshot();
     if (snapshot.session === "authentication-required") {
-      this.#invalidate();
+      this.invalidate();
       this.#detach?.();
       this.#detach = null;
       this.#client = null;
@@ -268,7 +285,7 @@ export class SavedViewPresentation {
       (this.#savedUserId && this.#savedUserId !== snapshot.user.id) ||
       (this.#userId && this.#userId !== snapshot.user.id)
     )
-      this.#invalidate();
+      this.invalidate();
     this.#userId = snapshot.user.id;
     let tasks = this.#state.tasks,
       dirty = false;
@@ -292,29 +309,31 @@ export class SavedViewPresentation {
     if (tasks !== this.#state.tasks) this.#publish({ ...this.#state, tasks });
     if (dirty) this.#captureRevision += 1;
     if (dirty && this.#scope !== null && !this.#invalidating()) {
-      this.#cancelTimer();
-      this.#timer = setTimeout(() => {
-        void this.flush();
-      }, 2_000);
+      this.#scheduleWrite();
     }
   }
-  #invalidate(): void {
-    const id = this.#id;
-    if (id === null) return;
-    this.#generation += 1;
-    this.#diskAllowed = false;
-    this.#taskSource = null;
+  #scheduleWrite(): void {
+    // Leave an existing quiet request in place so a continuing stream of
+    // updates cannot move its deadline. The callback reads the latest view.
+    if (this.#cancelQuiet !== null) return;
     this.#cancelTimer();
-    this.#tasks = undefined;
-    this.#savedUserId = null;
-    this.#userId = null;
-    this.#publish({ tasks: blocked, failure: null });
-    void this.#cache.invalidate(id);
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      let ran = false;
+      const cancel = whenQuiet(() => {
+        ran = true;
+        this.#cancelQuiet = null;
+        void this.flush();
+      });
+      if (!ran) this.#cancelQuiet = cancel;
+    }, 2_000);
   }
 
   #cancelTimer(): void {
     if (this.#timer !== null) clearTimeout(this.#timer);
     this.#timer = null;
+    this.#cancelQuiet?.();
+    this.#cancelQuiet = null;
   }
   #publish(state: SavedPresentationState): void {
     this.#state = state;

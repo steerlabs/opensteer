@@ -1,3 +1,4 @@
+import { useSnapshotSelector } from "@opensteer/client/react";
 import {
   createHostSelection,
   hostSnapshotStore,
@@ -41,6 +42,13 @@ export function useMobileClient(): MobileClient {
 export function useMobileState(): MobileClientState {
   const client = useMobileClient();
   return useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
+}
+
+export function useMobileSelector<Value>(
+  select: (snapshot: MobileClientState) => Value,
+  isEqual: (left: Value, right: Value) => boolean = Object.is,
+): Value {
+  return useSnapshotSelector(useMobileClient(), select, isEqual);
 }
 
 /** The one attached Host client, re-rendering only when it is replaced or released. */

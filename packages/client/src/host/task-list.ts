@@ -127,6 +127,9 @@ export interface TaskListOptions {
   readonly previous?: Pick<TaskList, "ready"> | null | undefined;
 }
 
+// The tab store belongs to the client and stays the same across its snapshot publications.
+const taskRows = new WeakMap<TaskListSource["tabs"], ReadonlyMap<string, TaskRow>>();
+
 export function taskList(snapshot: TaskListSource, options: TaskListOptions = {}): TaskList {
   return arrange(
     snapshot,
@@ -250,17 +253,23 @@ function arrange(
   const ready: TaskRow[] = [];
   const done: TaskRow[] = [];
   const { openThreadId, previous } = options;
+  const previousRows = taskRows.get(snapshot.tabs);
+  const nextRows = new Map<string, TaskRow>();
   const holdOpen =
     openThreadId != null &&
     previous?.ready.some(({ threadId, done }) => done && threadId === openThreadId) === true;
   for (const entry of entries) {
-    const row = rowOf(snapshot, entry, asks.get(entry.thread.id) ?? []);
+    const next = rowOf(snapshot, entry, asks.get(entry.thread.id) ?? []);
+    const held = previousRows?.get(next.threadId);
+    const row = held && sameTaskRow(held, next) ? held : next;
+    nextRows.set(row.threadId, row);
     if (options.personTasksOnly && row.connectedAgentTask) continue;
     if (row.done)
       (row.unread || (holdOpen && row.threadId === openThreadId) ? ready : done).push(row);
     else if (row.stopped) ready.push(row);
     else working.push(row);
   }
+  taskRows.set(snapshot.tabs, nextRows);
   // `sort` mutates the fresh arrays above, which Hermes needs because it
   // lacks the change-by-copy array methods.
   working.sort(
@@ -475,10 +484,7 @@ function stateWord(tone: TaskTone, failureCode?: string | null): string | null {
   }
 }
 
-/**
- * Rows are rebuilt from the task list on every change a list hears, so
- * identity says nothing; a row redraws only when something it shows does.
- */
+/** Whether a row still shows the same Task state. */
 export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
   return (
     left.threadId === right.threadId &&

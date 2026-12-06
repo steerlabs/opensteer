@@ -5,12 +5,12 @@ export type HostSelectionEquality<Selection> = (previous: Selection, next: Selec
 export type HostSnapshotSource = Pick<HostClient, "getSnapshot" | "subscribe" | "snapshotReader">;
 
 /**
- * A client has one upstream subscription, regardless of how many consumers
- * select from it. This keeps the transport boundary singular while still
- * letting each screen subscribe at the smallest useful granularity.
+ * Consumers share the Host subscription and the subscription to its tab store.
+ * Each screen can still select at the smallest useful granularity.
  */
 export interface HostSnapshotStore {
   readonly getSnapshot: () => HostSnapshot;
+  readonly getNotificationVersion: () => number;
   readonly subscribe: (listener: () => void) => () => void;
   /** A reader of its own, for a client whose fields are read on demand. */
   readonly reader?: () => SnapshotReader;
@@ -38,6 +38,7 @@ export function trackSnapshot(
   views: WeakMap<HostSnapshot, HostSnapshot>,
   read: (field: PropertyKey) => void,
 ): HostSnapshot {
+  snapshot = rawSnapshot(snapshot);
   const held = views.get(snapshot);
   if (held) return held;
   const view = new Proxy(snapshot, {
@@ -61,17 +62,66 @@ export function rawSnapshot<Value>(value: Value): Value {
 function createHostSnapshotStore(hostClient: HostSnapshotSource): HostSnapshotStore {
   const listeners = new Set<() => void>();
   let unsubscribeFromClient: (() => void) | null = null;
+  let tabs: { store: HostSnapshot["tabs"]; revision: number; unsubscribe: () => void } | undefined;
+  let observedTabs: { store: HostSnapshot["tabs"]; revision: number } | undefined;
+  let notificationVersion = 0;
+
+  const syncTabsVersion = () => {
+    const store = rawSnapshot(hostClient.getSnapshot()).tabs;
+    if (
+      store !== observedTabs?.store ||
+      (store !== undefined && store.revision !== observedTabs?.revision)
+    ) {
+      observedTabs = store ? { store, revision: store.revision } : undefined;
+      notificationVersion += 1;
+    }
+    return notificationVersion;
+  };
 
   const publish = () => {
+    const store = rawSnapshot(hostClient.getSnapshot()).tabs;
+    observedTabs = store ? { store, revision: store.revision } : undefined;
+    notificationVersion += 1;
     for (const listener of listeners) listener();
+  };
+
+  const observeTabs = () => {
+    const store = rawSnapshot(hostClient.getSnapshot()).tabs;
+    if (!store || typeof store.subscribe !== "function") {
+      tabs?.unsubscribe();
+      tabs = undefined;
+      return;
+    }
+    if (tabs?.store === store) {
+      // The real Host also forwards tab changes through its own subscription.
+      tabs.revision = store.revision;
+      return;
+    }
+    tabs?.unsubscribe();
+    tabs = {
+      store,
+      revision: store.revision,
+      unsubscribe: store.subscribe(() => {
+        if (tabs?.store !== store || tabs.revision === store.revision) return;
+        tabs.revision = store.revision;
+        publish();
+      }),
+    };
   };
 
   return {
     getSnapshot: hostClient.getSnapshot,
+    getNotificationVersion: syncTabsVersion,
     ...(hostClient.snapshotReader ? { reader: hostClient.snapshotReader } : {}),
     subscribe: (listener) => {
       listeners.add(listener);
-      if (listeners.size === 1) unsubscribeFromClient = hostClient.subscribe(publish);
+      if (listeners.size === 1) {
+        observeTabs();
+        unsubscribeFromClient = hostClient.subscribe(() => {
+          observeTabs();
+          publish();
+        });
+      }
 
       let active = true;
       return () => {
@@ -81,6 +131,8 @@ function createHostSnapshotStore(hostClient: HostSnapshotSource): HostSnapshotSt
         if (listeners.size !== 0) return;
         unsubscribeFromClient?.();
         unsubscribeFromClient = null;
+        tabs?.unsubscribe();
+        tabs = undefined;
       };
     },
   };
@@ -100,6 +152,28 @@ export interface HostSelection<Selection> {
   readonly subscribe: (listener: () => void) => () => void;
 }
 
+export function memoizeSnapshotSelector<Snapshot, Selection>(
+  selector: (snapshot: Snapshot) => Selection,
+  isEqual: HostSelectionEquality<Selection>,
+  committed?: () => { readonly value: Selection } | undefined,
+): (snapshot: Snapshot, notificationVersion: number) => Selection {
+  let memo: { snapshot: Snapshot; notificationVersion: number; value: Selection } | undefined;
+  return (snapshot, notificationVersion) => {
+    if (
+      memo &&
+      memo.notificationVersion === notificationVersion &&
+      Object.is(memo.snapshot, snapshot)
+    )
+      return memo.value;
+    const next = selector(snapshot);
+    const previous = memo ?? committed?.();
+    const value =
+      previous && isEqual(rawSnapshot(previous.value), rawSnapshot(next)) ? previous.value : next;
+    memo = { snapshot, notificationVersion, value };
+    return value;
+  };
+}
+
 /**
  * Cache selector results by semantic equality. A subscriber only re-reads when
  * this returned identity changes.
@@ -111,26 +185,24 @@ export function createHostSelection<Selection>(
   /** The mounted reader this selection reads for; one of its own when none is given. */
   reader: SnapshotReader | undefined = store.reader?.(),
 ): HostSelection<Selection> {
-  let initialized = false;
-  let value: Selection;
-  // What the selector and its consumer read through the reader's view is what the reader needs.
+  const select = memoizeSnapshotSelector(
+    (snapshot: HostSnapshot) => selector(reader ? reader.view(snapshot) : snapshot),
+    isEqual,
+  );
   const getSnapshot = () => {
-    const snapshot = store.getSnapshot();
-    const next = selector(reader ? reader.view(snapshot) : snapshot);
-    if (initialized && isEqual(rawSnapshot(value), rawSnapshot(next))) return value;
-    initialized = true;
-    value = next;
-    return value;
+    return select(store.getSnapshot(), store.getNotificationVersion());
   };
 
   return {
     getSnapshot,
     subscribe: (listener) => {
       reader?.open();
-      getSnapshot();
+      let value = getSnapshot();
       const unsubscribe = store.subscribe(() => {
-        const previous = value;
-        if (getSnapshot() !== previous) listener();
+        const next = getSnapshot();
+        if (Object.is(next, value)) return;
+        value = next;
+        listener();
       });
       let open = true;
       return () => {

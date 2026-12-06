@@ -21,6 +21,8 @@ import { ItemTextStore, liveFrameKey } from "./item-text-store.js";
 import { PersonalShellStore } from "./personal-shell-store.js";
 import {
   personalCacheFormat,
+  preparePersonalCheckpoint,
+  type CheckpointQuietGate,
   type PersonalCacheScope,
   type PersonalStreamCache,
   type PersonalStreamCheckpoint,
@@ -142,11 +144,21 @@ export class ScopedPersonalStream {
    */
   readonly #dirty = new Map<string, Dirty>();
   #flushTimer: ReturnType<typeof setTimeout> | undefined;
+  #quietRequest: { cancel?: () => void } | undefined;
+  readonly #whenQuiet: CheckpointQuietGate | undefined;
   #candidate: ShellCandidate | undefined;
   #identity: ScopedPersonalIdentity | undefined;
   #sessionId: AuthSessionId | undefined;
   #generation = 0;
   #authority = 0;
+  #warmCheckpoint:
+    | {
+        readonly threadId: string;
+        readonly authority: number;
+        readonly until: number;
+        readonly read: Promise<PersonalStreamCheckpoint | null>;
+      }
+    | undefined;
   #send: ((frame: ScopedClientMessage) => void) | undefined;
   #background = false;
   #shellReady = false;
@@ -171,8 +183,10 @@ export class ScopedPersonalStream {
     cacheDeploymentId?: string,
     released?: () => void,
     acceptDeferredWork?: () => boolean,
+    whenQuiet?: CheckpointQuietGate,
   ) {
     this.cache = cache;
+    this.#whenQuiet = whenQuiet ?? cache?.whenQuiet;
     this.#resources = resources;
     this.#cacheDeploymentId = cacheDeploymentId;
     this.#released = released;
@@ -393,8 +407,17 @@ export class ScopedPersonalStream {
       this.#identity.viewerId !== identity.viewerId ||
       this.#identity.epoch !== identity.epoch;
     this.#identity = identity;
-    if (this.cache && (changed || !this.#fence))
-      this.#fence = this.cache.fence(identity).catch(() => -1);
+    if (changed) this.#fence = undefined;
+    void this.#takeFence(identity);
+  }
+
+  #takeFence(identity: ScopedPersonalIdentity): Promise<number> | undefined {
+    if (!this.cache) return;
+    const fence = (this.#fence ??= this.cache.fence(identity).catch(() => {
+      if (this.#fence === fence) this.#fence = undefined;
+      return -1;
+    }));
+    return fence;
   }
 
   setBackground(background: boolean) {
@@ -407,14 +430,14 @@ export class ScopedPersonalStream {
   clear(removeCheckpoints: boolean) {
     this.disconnect();
     this.#authority++;
+    this.#warmCheckpoint = undefined;
     const identity = this.#identity ?? this.#candidate?.identity;
     this.#identity = undefined;
     this.#fence = undefined;
     this.#sessionId = undefined;
     this.#candidate = undefined;
     this.#dirty.clear();
-    if (this.#flushTimer) clearTimeout(this.#flushTimer);
-    this.#flushTimer = undefined;
+    this.#cancelFlush();
     this.shell.begin(++this.#generation, false);
     for (const detail of this.#details.values()) {
       detail.transcript.begin(++this.#generation, false);
@@ -628,8 +651,10 @@ export class ScopedPersonalStream {
 
   #discardViewerCheckpoints() {
     this.#authority++;
+    this.#warmCheckpoint = undefined;
     this.#purge(this.#identity);
     this.#dirty.clear();
+    this.#cancelFlush();
     this.#early.length = 0;
     this.#earlyBytes = 0;
     for (const detail of this.#details.values()) {
@@ -648,6 +673,7 @@ export class ScopedPersonalStream {
 
   /** A task the shell no longer holds: its saved and retained cuts go, here and on disk. */
   #forgetTask(threadId: string) {
+    if (this.#warmCheckpoint?.threadId === threadId) this.#warmCheckpoint = undefined;
     for (const [key, detail] of this.#details) {
       if (detail.scope.threadId !== threadId) continue;
       delete detail.unconfirmed;
@@ -878,6 +904,28 @@ export class ScopedPersonalStream {
     this.#evict();
   }
 
+  /** Warm one read without creating a detail, changing selection, or claiming a socket slot. */
+  warmThreadCheckpoint(scope: Extract<DetailScope, { kind: "thread" }>): void {
+    const cache = this.cache;
+    const key = this.#key(scope);
+    if (!cache || !key || !this.#listsTask(scope.threadId)) return;
+    const detail = this.peekDetail(scope);
+    if (detail?.saved || detail?.transcript.getSnapshot().snapshot) return;
+    const now = Date.now();
+    if (
+      this.#warmCheckpoint?.threadId === scope.threadId &&
+      this.#warmCheckpoint.authority === this.#authority &&
+      this.#warmCheckpoint.until > now
+    )
+      return;
+    this.#warmCheckpoint = {
+      threadId: scope.threadId,
+      authority: this.#authority,
+      until: now + 5_000,
+      read: cache.load(key).catch(() => null),
+    };
+  }
+
   /** Whether a scope must first read its saved checkpoint, so it can paint it and resume from it. */
   #mustLoad(detail: ObservedDetail) {
     const identity = this.#identity;
@@ -901,24 +949,28 @@ export class ScopedPersonalStream {
       scopeKey: scopeKey(detail.scope),
       format: personalCacheFormat,
     } as const;
-    void this.cache
-      .load(key)
-      .catch(() => null)
-      .then((held) => {
-        clearTimeout(waited);
-        if (this.#authority !== authority || detail.saved !== "reading") return;
-        detail.saved = "read";
-        const saved = held && validDetailCheckpoint(held, detail.scope, identity);
-        if (saved && !detail.slot && !detail.transcript.getSnapshot().snapshot) {
-          // Painted now only for a task the current shell lists; otherwise the Host confirms it.
-          if (this.#listsTask(detail.scope.threadId)) {
-            const generation = ++this.#generation;
-            detail.transcript.begin(generation, false);
-            this.#installDetail(detail, saved, generation);
-          } else detail.unconfirmed = { saved, generation: 0 };
-        }
-        if (this.#details.get(scopeKey(detail.scope)) === detail) this.#reconcile();
-      });
+    const warm = this.#warmCheckpoint;
+    const matches = detail.scope.kind === "thread" && warm?.threadId === detail.scope.threadId;
+    if (matches) this.#warmCheckpoint = undefined;
+    const read =
+      matches && warm.authority === authority && warm.until > Date.now()
+        ? warm.read
+        : this.cache.load(key).catch(() => null);
+    void read.then((held) => {
+      clearTimeout(waited);
+      if (this.#authority !== authority || detail.saved !== "reading") return;
+      detail.saved = "read";
+      const saved = held && validDetailCheckpoint(held, detail.scope, identity);
+      if (saved && !detail.slot && !detail.transcript.getSnapshot().snapshot) {
+        // Painted now only for a task the current shell lists; otherwise the Host confirms it.
+        if (this.#listsTask(detail.scope.threadId)) {
+          const generation = ++this.#generation;
+          detail.transcript.begin(generation, false);
+          this.#installDetail(detail, saved, generation);
+        } else detail.unconfirmed = { saved, generation: 0 };
+      }
+      if (this.#details.get(scopeKey(detail.scope)) === detail) this.#reconcile();
+    });
     return true;
   }
 
@@ -1048,49 +1100,82 @@ export class ScopedPersonalStream {
     if (!this.cache || !this.#identity) return;
     // Only a synchronized cut is worth saving; a catch-up frame never replaces the last one marked.
     if (detail && !detail.transcript.getSnapshot().synchronized) return;
-    this.#dirty.set(
-      scopeKey(scope),
-      detail && {
-        detail,
-        state: detail.transcript.getSnapshot(),
-      },
-    );
-    this.#flushTimer ??= setTimeout(() => {
-      const idle = globalThis.requestIdleCallback;
-      if (idle) idle(() => this.flushCheckpoints(), { timeout: 1_000 });
-      else this.flushCheckpoints();
-    }, checkpointIntervalMs);
+    this.#dirty.set(scopeKey(scope), detail && { detail, state: detail.transcript.getSnapshot() });
+    if (this.#background) {
+      this.flushCheckpoints();
+    } else if (!this.#quietRequest) {
+      this.#flushTimer ??= setTimeout(
+        () => this.flushCheckpoints({ defer: true }),
+        checkpointIntervalMs,
+      );
+    }
   }
 
-  /** Writes every changed scope's checkpoint now: on the timer, when backgrounded or hidden. */
-  flushCheckpoints() {
-    if (this.#flushTimer) clearTimeout(this.#flushTimer);
+  #cancelFlush() {
+    if (this.#flushTimer !== undefined) clearTimeout(this.#flushTimer);
     this.#flushTimer = undefined;
+    const request = this.#quietRequest;
+    this.#quietRequest = undefined;
+    request?.cancel?.();
+  }
+
+  /** Writes changed scopes now unless the periodic flush is allowed to wait for idle time. */
+  flushCheckpoints(options: { readonly defer?: boolean } = {}) {
+    if (options.defer && this.#quietRequest) return;
+    this.#cancelFlush();
+    if (this.#dirty.size === 0) return;
+    const whenQuiet = this.#whenQuiet;
+    const idle = globalThis.requestIdleCallback;
+    if (options.defer && !this.#background && (whenQuiet || idle)) {
+      const request: { cancel?: () => void } = {};
+      this.#quietRequest = request;
+      const flush = () => {
+        if (this.#quietRequest === request) this.flushCheckpoints();
+      };
+      if (whenQuiet) {
+        const cancel = whenQuiet(flush, { maxDelayMs: 5_000 });
+        if (cancel) request.cancel = cancel;
+      } else {
+        const id = idle(flush, { timeout: 1_000 });
+        request.cancel = () => globalThis.cancelIdleCallback?.(id);
+      }
+      return;
+    }
     const dirty = [...this.#dirty];
     this.#dirty.clear();
+    const identity = this.#identity;
+    if (!identity) return;
+    const written = this.#takeFence(identity);
+    if (!written) return;
     for (const [key, entry] of dirty) {
       const checkpoint = this.#checkpointOf(entry);
       if (!checkpoint) continue;
       const authority = this.#authority;
-      const fence = () =>
-        entry ? entry.detail.subscriptions : this.shell.getSnapshot().generation;
-      const taken = fence();
+      const detail = entry?.detail;
+      const generation = () =>
+        detail ? detail.subscriptions : this.shell.getSnapshot().generation;
+      const taken = generation();
       const current = () =>
         authority === this.#authority &&
-        fence() === taken &&
-        (!entry || !entry.detail.transcript.getSnapshot().expanded);
-      const written = this.#fence;
-      if (!written) continue;
+        generation() === taken &&
+        (!detail || !detail.transcript.getSnapshot().expanded);
       const session = this.#sessionId;
-      this.#enqueue(key, async () =>
-        this.cache!.commit(checkpoint, current, await written, session),
-      );
+      const preparing = written
+        .then((fence) =>
+          fence >= 0 && current() ? preparePersonalCheckpoint(checkpoint, fence) : null,
+        )
+        .catch(() => null);
+      this.#enqueue(key, async () => {
+        const prepared = await preparing;
+        if (prepared)
+          await this.cache!.commit(checkpoint, current, prepared.fence, session, prepared);
+      });
     }
   }
 
   #checkpointOf(entry: Dirty): PersonalStreamCheckpoint | undefined {
     const scope = entry?.detail.scope ?? shellScope;
-    const state = entry ? entry.state : this.shell.getSnapshot();
+    const state = entry?.state ?? this.shell.getSnapshot();
     const cursor = this.#cursor(scope, state.through);
     const key = this.#key(scope);
     if (!cursor || !key || !state.synchronized) return;

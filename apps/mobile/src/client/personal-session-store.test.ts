@@ -4,6 +4,7 @@ import type { SessionExchangeResponse } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import { MemorySecureStore } from "../platform/memory-secure-store.js";
 import { createSecureRecordStore } from "../platform/secure-record-store.js";
+import { signInStorage } from "../platform/sign-in-storage.js";
 import {
   createPersonalSessionStore,
   personalSessionFrom,
@@ -96,8 +97,8 @@ describe("createPersonalSessionStore", () => {
 
   it("treats a record from another release as a session to establish again", async () => {
     const { secureStore, sessions } = store();
-    await sessions.save(session("2026-09-15T00:00:00.000Z"));
-    secureStore.put(`opensteer.auth.personal.${deploymentId}.g0.0`, '{"token":"short"}');
+    const records = createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore });
+    await records.write(`personal.${deploymentId}`, '{"token":"short"}');
 
     expect(await sessions.load(deploymentId)).toBeNull();
   });
@@ -158,7 +159,8 @@ describe("Personal saved-view login lifetime", () => {
       }),
     );
     const store = createPersonalSessionStore(records);
-    const [left, right] = await Promise.all([store.load(id), store.load(id)]);
+    const sibling = createPersonalSessionStore(records);
+    const [left, right] = await Promise.all([store.load(id), sibling.load(id)]);
     expect(left?.viewLoginId).toEqual(expect.any(String));
     expect(right).toEqual(left);
     expect(JSON.parse((await records.read(`personal.${id}`))!)).toEqual(left);
@@ -166,4 +168,69 @@ describe("Personal saved-view login lifetime", () => {
     await Promise.all([store.clear(id), store.load(id)]);
     expect(await store.load(id)).toBeNull();
   });
+});
+
+it("uses the record queue even with a parsed session memo, across rotation and clear", async () => {
+  const backend = new MemorySecureStore();
+  const open = () =>
+    createPersonalSessionStore(
+      createSecureRecordStore({
+        keyPrefix: "opensteer.auth",
+        secureStore: signInStorage(backend, "iPhone"),
+      }),
+    );
+  const sessions = open();
+  const sibling = open();
+  const now = new Date("2026-09-14T00:00:00.000Z");
+  const first = { ...session("2026-09-15T00:00:00.000Z"), viewLoginId: crypto.randomUUID() };
+  const next = { ...first, viewLoginId: crypto.randomUUID(), token: token.replaceAll("A", "C") };
+  await sessions.save(first);
+  expect(await sibling.authorization(deploymentId, now, first.viewLoginId)).toBe(
+    `PersonalRemote ${token}`,
+  );
+  await sibling.save(next);
+  expect(await sessions.authorization(deploymentId, now, first.viewLoginId)).toBeNull();
+  expect(await sessions.authorization(deploymentId, now, next.viewLoginId)).toBe(
+    `PersonalRemote ${next.token}`,
+  );
+  await sessions.clear(deploymentId);
+  expect(await sibling.authorization(deploymentId, now)).toBeNull();
+  expect(await sibling.load(deploymentId)).toBeNull();
+});
+
+it("evicts parsed session caches across sibling stores immediately on clear", async () => {
+  const backend = new MemorySecureStore();
+  const records = createSecureRecordStore({
+    keyPrefix: "opensteer.auth",
+    secureStore: signInStorage(backend, "iPhone"),
+  });
+  const first = createPersonalSessionStore(records);
+  const second = createPersonalSessionStore(records);
+  const saved = { ...session("2026-09-15T00:00:00.000Z"), viewLoginId: crypto.randomUUID() };
+  await first.save(saved);
+  expect(await second.load(deploymentId)).toEqual(saved);
+  await first.clear(deploymentId);
+  // Even if the underlying backend were populated directly with the exact same bytes,
+  // clear must have evicted the shared parsed memo rather than keeping it alive.
+  expect(await second.load(deploymentId)).toBeNull();
+});
+
+it("does not repopulate the parsed memo with an old credential during concurrent rotation", async () => {
+  const backend = new MemorySecureStore();
+  const records = createSecureRecordStore({
+    keyPrefix: "opensteer.auth",
+    secureStore: signInStorage(backend, "iPhone"),
+  });
+  const store = createPersonalSessionStore(records);
+  const now = new Date("2026-09-14T00:00:00.000Z");
+  const first = { ...session("2026-09-15T00:00:00.000Z"), viewLoginId: crypto.randomUUID() };
+  const next = { ...first, viewLoginId: crypto.randomUUID(), token: token.replaceAll("A", "D") };
+  await store.save(first);
+  const auth = store.authorization(deploymentId, now, first.viewLoginId);
+  const rotate = store.save(next);
+  await Promise.all([auth, rotate]);
+  expect(await store.authorization(deploymentId, now, first.viewLoginId)).toBeNull();
+  expect(await store.authorization(deploymentId, now, next.viewLoginId)).toBe(
+    `PersonalRemote ${next.token}`,
+  );
 });

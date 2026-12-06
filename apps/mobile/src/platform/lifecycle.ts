@@ -27,6 +27,8 @@ export interface MobileLifecycle extends ClientLifecycle {
   dispose(): void;
 }
 
+const foregroundNetworkWindowMs = 50;
+
 /**
  * What the phone knows about this app that the Host client cannot see.
  *
@@ -70,52 +72,83 @@ export function createMobileLifecycle(options: {
   };
 
   let lastReading: NetworkReading | undefined;
-  let networkRevision = 0;
+  let transport: string | undefined;
+  let networkGeneration = 0;
+  let foregroundTimer: ReturnType<typeof setTimeout> | undefined;
+  let foregroundReading: NetworkReading | undefined;
 
-  // A foreground reread that finds the path it left is the foreground itself,
-  // which the client already recovers from by probing or replacing. Announcing
-  // it as well would replace the sockets that recovery just kept or reopened.
-  // A listener notification, or a reread that finds another path, still goes out.
-  const readNetwork = (foreground = false): void => {
-    const revision = networkRevision;
+  const applyReading = (reading: NetworkReading, foreground = false): void => {
+    const nextTransport = transportOf(reading);
+    const state = networkStateOf(reading);
+    const path =
+      transport && nextTransport && nextTransport !== transport
+        ? "changed"
+        : state === "online" &&
+            (snapshot.network !== "online" ||
+              (reading.isInternetReachable === true && lastReading?.isInternetReachable !== true))
+          ? "reachable"
+          : "same";
+    transport = nextTransport ?? transport;
+    lastReading = reading;
+    if (!foreground || path !== "same" || state !== snapshot.network) publishNetwork(state, path);
+  };
+
+  const readNetwork = (accept: (reading: NetworkReading) => void): void => {
+    const generation = ++networkGeneration;
     void network
       .getNetworkStateAsync()
       .then((reading) => {
-        if (revision !== networkRevision) return;
-        const path = pathOf(lastReading, reading);
-        lastReading = reading;
-        if (foreground && path === "same") return;
-        publishNetwork(networkStateOf(reading), path);
+        if (generation === networkGeneration) accept(reading);
       })
       .catch(onReadFailure);
   };
 
   const networkSubscription = network.addNetworkStateListener((reading) => {
-    networkRevision += 1;
-    const path = pathOf(lastReading, reading);
-    lastReading = reading;
-    publishNetwork(networkStateOf(reading), path);
+    networkGeneration += 1;
+    if (foregroundTimer !== undefined) foregroundReading = reading;
+    else applyReading(reading);
   });
 
   const appStateSubscription = appState.addEventListener("change", (state) => {
     if (state !== "active" && state !== "background") return;
-    const visibility = state === "active" ? "foreground" : "background";
-    if (visibility === snapshot.visibility) return;
-    snapshot = { ...snapshot, visibility };
-    if (visibility === "foreground") {
-      readNetwork(true);
-      for (const listener of resumeListeners) listener();
-      for (const listener of foregroundListeners) listener();
+    if (state === "active") {
+      if (snapshot.visibility === "foreground" || foregroundTimer !== undefined) return;
+      // Coalesce the suspended handover before a foreground listener can open a socket.
+      const timer = setTimeout(() => {
+        foregroundTimer = undefined;
+        const reading = foregroundReading;
+        foregroundReading = undefined;
+        if (reading) applyReading(reading, true);
+        snapshot = { ...snapshot, visibility: "foreground" };
+        for (const listener of resumeListeners) listener();
+        for (const listener of foregroundListeners) listener();
+      }, foregroundNetworkWindowMs);
+      foregroundTimer = timer;
+      readNetwork((reading) => {
+        if (foregroundTimer === timer) foregroundReading = reading;
+        else if (snapshot.visibility === "foreground") applyReading(reading, true);
+      });
       return;
     }
+    networkGeneration += 1;
+    clearTimeout(foregroundTimer);
+    foregroundTimer = undefined;
+    foregroundReading = undefined;
+    if (snapshot.visibility === "background") return;
+    snapshot = { ...snapshot, visibility: "background" };
     for (const listener of backgroundListeners) listener();
     for (const listener of freezeListeners) listener();
   });
 
-  readNetwork();
+  readNetwork((reading) => {
+    if (foregroundTimer === undefined) applyReading(reading);
+  });
 
   return {
     dispose(): void {
+      networkGeneration += 1;
+      clearTimeout(foregroundTimer);
+      foregroundTimer = undefined;
       appStateSubscription.remove();
       networkSubscription.remove();
       backgroundListeners.clear();
@@ -148,13 +181,8 @@ export function createMobileLifecycle(options: {
   };
 }
 
-function pathOf(previous: NetworkReading | undefined, reading: NetworkReading): ClientNetworkPath {
-  return previous?.type &&
-    reading.type === previous.type &&
-    reading.isConnected === previous.isConnected &&
-    reading.isInternetReachable === previous.isInternetReachable
-    ? "same"
-    : "changed";
+function transportOf({ type }: NetworkReading): string | undefined {
+  return type === "NONE" || type === "UNKNOWN" ? undefined : type;
 }
 
 /**
@@ -165,6 +193,6 @@ function pathOf(previous: NetworkReading | undefined, reading: NetworkReading): 
 export function networkStateOf(reading: NetworkReading): ClientNetworkState {
   if (reading.isInternetReachable === false) return "offline";
   if (reading.isConnected === false) return "offline";
-  if (reading.isConnected === true) return "online";
+  if (reading.isConnected === true || reading.isInternetReachable === true) return "online";
   return "unknown";
 }

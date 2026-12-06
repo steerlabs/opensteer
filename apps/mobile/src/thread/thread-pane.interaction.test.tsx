@@ -159,6 +159,7 @@ const harness = vi.hoisted(() => ({
     readonly onScroll?: (event: object) => void;
     readonly onScrollBeginDrag?: () => void;
     readonly onScrollEndDrag?: () => void;
+    readonly onTouchCancel?: () => void;
     readonly onMomentumScrollBegin?: () => void;
     readonly onMomentumScrollEnd?: () => void;
     readonly onViewableItemsChanged?: (info: {
@@ -572,7 +573,8 @@ vi.mock("../ui/mobile-client-context.js", () => ({
     },
   }),
   // Home's context line names the computer from its row.
-  useMobileState: () => ({ rows: [{ deploymentId, name: "Studio Mac" }] }),
+  useMobileSelector: (select: (snapshot: unknown) => unknown) =>
+    select({ rows: [{ deploymentId, name: "Studio Mac" }] }),
   useSelectedHostClient: () => harness.activeHost,
 }));
 vi.mock("../ui/notifications-context.js", () => ({
@@ -1297,6 +1299,10 @@ function fakeHost(initial: FixtureHostSnapshot) {
   // What the Host answers the next "Load earlier" with: the transcript with that page merged in.
   let earlierPage: TranscriptFixtureSnapshot | null = null;
   const listeners = new Set<() => void>();
+  const transcriptListeners = new Set<() => void>();
+  const publishTranscript = () => {
+    for (const listener of transcriptListeners) listener();
+  };
   const runPlaces = new RunPlaceStore();
   const placeActivity = new PlaceActivityStore();
   // This device's view of each page tab, bound once it is activated here.
@@ -1342,6 +1348,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
       if (earlierPage !== null) {
         snapshot = { ...earlierPage, deploymentId };
         earlierPage = null;
+        publishTranscript();
         for (const listener of listeners) listener();
       }
       return true;
@@ -1423,14 +1430,19 @@ function fakeHost(initial: FixtureHostSnapshot) {
     const next = buildTranscriptView(value, id);
     if (
       existing &&
+      existing.runQueue.length === next.runQueue.length &&
+      existing.runQueue.every((run, index) => run === next.runQueue[index])
+    )
+      next.runQueue = existing.runQueue;
+    if (
+      existing &&
       existing.entries === next.entries &&
       existing.requests === next.requests &&
       existing.inputQueue === next.inputQueue &&
       existing.synchronized === next.synchronized &&
       existing.hasMore === next.hasMore &&
       existing.cuts === next.cuts &&
-      existing.runQueue.length === next.runQueue.length &&
-      existing.runQueue.every((run, index) => run === next.runQueue[index])
+      existing.runQueue === next.runQueue
     )
       return existing;
     views.set(id, next);
@@ -1444,8 +1456,8 @@ function fakeHost(initial: FixtureHostSnapshot) {
     getThreadTranscript: (id: string) => {
       return {
         subscribe: (listener: () => void) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
+          transcriptListeners.add(listener);
+          return () => transcriptListeners.delete(listener);
         },
         getSnapshot: () => transcriptView(snapshot, id),
       };
@@ -1585,9 +1597,11 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
     loadEarlierTranscript,
     loadDeferredWork,
+    publishTranscript,
     move(next: FixtureHostSnapshot) {
       snapshot = { ...next, deploymentId } as TranscriptFixtureSnapshot;
       act(() => {
+        publishTranscript();
         for (const listener of listeners) listener();
       });
     },
@@ -1798,6 +1812,31 @@ function sent(dispatch: ReturnType<typeof fakeHost>["dispatch"]): readonly strin
 }
 
 const queueControls = ["Queued", "Paused", "Resume", "Steer", "Up next", "Edit", "Remove"] as const;
+
+it("holds the transcript list across cut bookkeeping and unrelated draft edits", async () => {
+  const snapshot = snapshotFor({ entries: [], run: null, threadId: workId });
+  const host = fakeHost(snapshot);
+  const { drafts } = await mount(host, workId);
+  const before = harness.list;
+  expect(before).not.toBeNull();
+  harness.cuts++;
+  act(host.publishTranscript);
+  expect(harness.list === before).toBe(true);
+  await act(async () => {
+    const written = drafts.writeDraft(deploymentId, userId, otherWorkId, "Draft in another task");
+    await drafts.flush();
+    await written;
+  });
+  expect(harness.list === before).toBe(true);
+  host.move(
+    snapshotFor({
+      entries: [wrote("A new reply", createId("run"), workId)],
+      run: null,
+      threadId: workId,
+    }),
+  );
+  expect(harness.list === before).toBe(false);
+});
 
 describe("a conversation with a page", () => {
   const page = includedPage;
@@ -2062,6 +2101,7 @@ describe("a conversation with a page", () => {
     const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
     const first = await mount(host, workId, { draftPage: included, files });
     await type(first.container, "Message", "Explain this");
+    await act(async () => first.drafts.flush());
     await act(async () => first.root.render(<div />));
     expect(host.dispatch).not.toHaveBeenCalled();
     // Coming back, after a restart even, the words and the page are both still there.
@@ -2751,6 +2791,34 @@ describe("a link into Chat", () => {
     expect(harness.scrollToOffset).toHaveBeenCalled();
   });
 
+  it("keeps native drag ownership across a long pause until a touch is cancelled", async () => {
+    const host = fakeHost(
+      snapshotFor({ entries: chatAtWork().entries, run: null, threadId: conversationId }),
+    );
+    await mount(host, conversationId);
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        harness.list?.onLayout?.({ nativeEvent: { layout: { height: 600, width: 390 } } });
+        harness.list?.onScrollBeginDrag?.();
+        vi.advanceTimersByTime(4_000);
+      });
+      harness.scrollToOffset.mockClear();
+      act(() => harness.list?.onContentSizeChange?.(390, 2_000));
+      expect(harness.scrollToOffset).not.toHaveBeenCalled();
+      act(() => {
+        harness.list?.onTouchCancel?.();
+        harness.list?.onContentSizeChange?.(390, 2_100);
+      });
+      expect(harness.scrollToOffset).toHaveBeenCalledExactlyOnceWith({
+        animated: false,
+        offset: 1_500,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps paging earlier through a drag up while the rows above update in place", async () => {
     const chat = chatAtWork();
     const host = fakeHost(
@@ -3161,6 +3229,53 @@ describe("a link to an approval", () => {
     expect(harness.scrollToIndex).toHaveBeenCalledTimes(1);
     expect(harness.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 2 }));
   });
+
+  it.each(["onScrollEndDrag", "onTouchCancel"] as const)(
+    "holds a delayed receipt through an active drag until %s",
+    async (endDrag) => {
+      const first = joinedExchange("Plan the trip", "Also book the hotel", "Booked both.");
+      const second = exchange("Send Maya the agenda", "Sent it.");
+      const host = fakeHost(
+        snapshotFor({
+          earlier: true,
+          entries: second.entries,
+          run: null,
+          threadId: conversationId,
+        }),
+      );
+      host.holdEarlier(
+        snapshotFor({
+          entries: [...first.entries, ...second.entries],
+          run: null,
+          threadId: conversationId,
+        }),
+      );
+      const release = Promise.withResolvers<void>();
+      const loadEarlier = host.loadEarlierTranscript.getMockImplementation()!;
+      host.loadEarlierTranscript.mockImplementationOnce(async (...args) => {
+        await release.promise;
+        return loadEarlier(...args);
+      });
+      await mount(host, conversationId, { requestId: first.receipt.requestId });
+      expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(1);
+      act(() => harness.list?.onScrollBeginDrag?.());
+      release.resolve();
+      await settle();
+      expect(harness.scrollToIndex).not.toHaveBeenCalled();
+      expect(harness.navigate).not.toHaveBeenCalled();
+
+      act(() => harness.list?.[endDrag]?.());
+      expect(harness.scrollToIndex).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ index: 2 }),
+      );
+      expect(harness.navigate).toHaveBeenCalledExactlyOnceWith(
+        "ConversationActivity",
+        expect.objectContaining({ messageId: first.receipt.id }),
+      );
+      act(() => harness.list?.[endDrag]?.());
+      expect(harness.scrollToIndex).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("leaves an approval still waiting in the composer, and moves nothing once it is answered", async () => {
     const runId = createId("run");
@@ -6272,9 +6387,13 @@ it("says a refused Home draft isn't saved, before and after the computer answers
     ),
   );
   await type(container, "Message", "Book the flights");
+  await act(async () => drafts.flush());
   expect(text(container)).not.toContain("Couldn't save this draft");
   files.full = true;
   await type(container, "Message", "Book the flights for Friday");
+  await act(async () => {
+    await expect(drafts.flush()).rejects.toThrow("This device has no space left.");
+  });
   expect(
     container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value,
   ).toBe("Book the flights for Friday");
@@ -6297,6 +6416,7 @@ it("says a refused Home draft isn't saved, before and after the computer answers
   expect(text(container)).toContain("Couldn't save this draft on this device.");
   files.full = false;
   await type(container, "Message", "Book the flights for Friday morning");
+  await act(async () => drafts.flush());
   expect(text(container)).not.toContain("Couldn't save this draft");
   const relaunched = createThreadDraftStore({
     filePath: "/private/new-task.json",
@@ -6353,6 +6473,7 @@ describe("a new task Ask started", () => {
       ]),
     );
     await type(first.container, "Message", "Compare these");
+    await act(async () => first.drafts.flush());
     expect(text(first.container)).toContain("Research page");
     await act(async () => first.root.render(<div />));
 

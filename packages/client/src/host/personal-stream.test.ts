@@ -11,8 +11,19 @@ import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { HttpHostClient } from "./host-session-client.js";
 import type { ClientLifecycle } from "./lifecycle.js";
-import type { PersonalStreamCache } from "./personal-stream-cache.js";
-import { ScopedPersonalStream, type PersonalResourcePort } from "./scoped-personal-stream.js";
+import {
+  createPersonalStreamCache,
+  personalCacheFormat,
+  type PersonalStreamCheckpoint,
+  type CheckpointQuietGate,
+  type PersonalStreamCache,
+} from "./personal-stream-cache.js";
+import { memoryCheckpointStorage } from "../test-support/memory-checkpoint-storage.js";
+import {
+  ScopedPersonalStream,
+  scopeKey,
+  type PersonalResourcePort,
+} from "./scoped-personal-stream.js";
 import { ScopedThreadReader, TranscriptBodies } from "./scoped-thread-reader.js";
 import { nodeTranscriptCard } from "./transcript-item-view.js";
 import { detailThread } from "../test-support/scoped-transcript-fixture.js";
@@ -4451,6 +4462,117 @@ test("after a repair the reader reads again the latest page, its loaded overlay 
   }
 });
 
+test("repeated live text frames leave the projected transcript unchanged until the card moves", () => {
+  const f = fixture();
+  f.syncShell();
+  f.syncDetail();
+  const reader = new ScopedThreadReader(
+    f.detail,
+    {} as import("@opensteer/protocol").HostApiClient,
+    new TranscriptBodies(),
+  );
+  const changed = vi.fn();
+  const unsubscribe = reader.subscribe(changed);
+  const messageId = createId("message");
+  const attemptId = createId("runAttempt");
+  const card = { ...item, id: messageId, messageId, attemptId, position: "2", view: {} };
+  const frame = (text: string, position = card.position, revision = card.revision) => ({
+    ...f.address,
+    type: "host.live",
+    handle: 1,
+    liveBootId: boot,
+    runId,
+    attemptId,
+    bindingGeneration: 1,
+    streamId: "reply",
+    itemId: card.id,
+    afterSequence: "1",
+    item: { ...card, position, revision },
+    update: { operation: "replace", offset: 0, totalLength: text.length, text, incomplete: false },
+  });
+  const boot = crypto.randomUUID();
+  try {
+    expect(f.stream.receive(frame("A"))).toBe(true);
+    const drawn = reader.getSnapshot();
+    const textChanged = vi.fn();
+    const releaseText = f.detail.text.subscribe(card.id, textChanged);
+    expect(f.stream.receive(frame("A reply", "2", "2"))).toBe(true);
+    expect(reader.getSnapshot()).toBe(drawn);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(textChanged).toHaveBeenCalledOnce();
+    expect(f.detail.text.get(card.id)?.text).toBe("A reply");
+    releaseText();
+    expect(f.stream.receive(frame("A longer reply", "3"))).toBe(true);
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(f.detail.transcript.getSnapshot().liveItems.get(card.id)?.position).toBe("3");
+  } finally {
+    unsubscribe();
+    reader.dispose();
+  }
+});
+
+test("warms one disk checkpoint on press-in and reuses it when the task opens", async () => {
+  const cache = createPersonalStreamCache(memoryCheckpointStorage());
+  const checkpoint = Promise.withResolvers<PersonalStreamCheckpoint | null>();
+  const load = vi.spyOn(cache, "load").mockReturnValue(checkpoint.promise);
+  const stream = new ScopedPersonalStream(cache);
+  const sent: ScopedClientMessage[] = [];
+  stream.attach((frame) => sent.push(frame));
+  const { generation } = sent[0] as Extract<ScopedClientMessage, { type: "client.attach" }>;
+  const f = fixture();
+  const snapshot = { ...f.shellSnapshot(), generation };
+  expect(stream.receive(snapshot)).toBe(true);
+  expect(
+    stream.receive({
+      scope: shellScope,
+      subscriptionId: "shell",
+      type: "host.synchronized",
+      generation,
+      throughSequence: "1",
+    }),
+  ).toBe(true);
+  const key = {
+    deploymentId,
+    viewerId,
+    epoch,
+    scopeKey: scopeKey(threadScope),
+    format: personalCacheFormat,
+  } as const;
+  stream.warmThreadCheckpoint({ kind: "thread", threadId: createId("thread") });
+  expect(load).not.toHaveBeenCalled();
+  stream.warmThreadCheckpoint(threadScope);
+  stream.warmThreadCheckpoint(threadScope);
+  expect(load).toHaveBeenCalledExactlyOnceWith(key);
+  expect(stream.peekDetail(threadScope)).toBeUndefined();
+  expect(sent.some(({ type }) => type === "client.subscribe")).toBe(false);
+
+  stream.select(threadScope);
+  checkpoint.resolve({
+    kind: "detail",
+    scope: key,
+    cursor: {
+      deploymentId,
+      viewerId,
+      epoch,
+      scopeKey: key.scopeKey,
+      afterSequence: SequenceSchema.parse("1"),
+    },
+    state: f.detailSnapshot().snapshot as Extract<
+      PersonalStreamCheckpoint,
+      { kind: "detail" }
+    >["state"],
+  });
+  await vi.waitFor(() =>
+    expect(sent.find(({ type }) => type === "client.subscribe")).toMatchObject({
+      scope: threadScope,
+      cursor: { scopeKey: key.scopeKey, afterSequence: "1" },
+    }),
+  );
+  expect(load).toHaveBeenCalledOnce();
+  expect(stream.peekDetail(threadScope)?.transcript.getSnapshot().items.get(item.id)).toEqual(item);
+  stream.clear(false);
+});
+
 test("a stream sent again after a live reset replaces the text already held", () => {
   const f = fixture();
   f.syncShell();
@@ -5861,3 +5983,91 @@ test("receives host.connected-agent-activity with no opt-in, drops calls in flig
     host.dispose();
   }
 });
+
+test("cold attach does not resume a shell with a viewer purge queued behind a write", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const f = fixture(cache);
+  f.syncShell();
+  f.stream.flushCheckpoints();
+  await vi.waitFor(() => expect(storage.values.size).toBe(1));
+  const saved = (await cache.latestShell(deploymentId))!;
+  const write = storage.write;
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  storage.write = async (...args) => {
+    started.resolve();
+    await release.promise;
+    return write(...args);
+  };
+  const committing = cache.commit(
+    { ...saved, scope: { ...saved.scope, deploymentId: createId("deployment") } },
+    () => true,
+    0,
+  );
+  await started.promise;
+  try {
+    f.stream.clear(true);
+    const cold = new ScopedPersonalStream(cache, undefined, deploymentId);
+    await cold.restore();
+    const send = vi.fn();
+    cold.attach(send);
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ type: "client.attach" });
+    expect(send.mock.calls[0]?.[0]).not.toHaveProperty("cursor");
+    expect(send.mock.calls[0]?.[0]).not.toHaveProperty("expectedSessionId");
+    cold.disconnect();
+  } finally {
+    release.resolve();
+    await committing;
+    await cache.fence(saved.scope);
+  }
+});
+
+test.each(["quiet", "background"] as const)(
+  "serializes and encodes a checkpoint once when flushed by %s",
+  async (flush) => {
+    vi.useFakeTimers();
+    const storage = memoryCheckpointStorage();
+    const sizes = new Map<string, number>();
+    const write = storage.write;
+    storage.write = async (key, value, guard, bytes) => {
+      expect(bytes).toBeInstanceOf(Uint8Array);
+      const written = await write(key, value, guard, bytes);
+      if (written) sizes.set(key, bytes!.byteLength);
+      return written;
+    };
+    storage.list = async () =>
+      [...storage.values].map(([key, { savedAt }]) => ({ key, savedAt, bytes: sizes.get(key)! }));
+    let quiet: (() => void) | undefined;
+    const cancel = vi.fn();
+    const whenQuiet = vi.fn<CheckpointQuietGate>((callback) => {
+      quiet = callback;
+      return cancel;
+    });
+    const cache = createPersonalStreamCache(storage, { whenQuiet });
+    const f = fixture(cache);
+    const stringify = vi.spyOn(JSON, "stringify");
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    const checkpointStringifies = () =>
+      stringify.mock.calls.filter(
+        ([value]) => value && typeof value === "object" && Reflect.has(value, "fence"),
+      );
+    const checkpointEncodes = () =>
+      encode.mock.calls.filter(([value]) => value?.startsWith('{"scope":'));
+    f.syncShell();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(whenQuiet).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { maxDelayMs: 5_000 });
+    expect(checkpointStringifies()).toHaveLength(0);
+    expect(checkpointEncodes()).toHaveLength(0);
+    expect(storage.values.size).toBe(0);
+    if (flush === "quiet") quiet?.();
+    else f.stream.setBackground(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.values.size).toBe(1);
+    expect(checkpointStringifies()).toHaveLength(1);
+    expect(checkpointEncodes()).toHaveLength(1);
+    quiet?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checkpointStringifies()).toHaveLength(1);
+  },
+);

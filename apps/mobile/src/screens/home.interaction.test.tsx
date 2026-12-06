@@ -19,6 +19,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const harness = vi.hoisted(() => ({
   attached: true,
+  focused: true,
+  phoneSetup: vi.fn(() => false),
+  notificationsIntro: vi.fn(),
   options: [] as object[],
   readyRevision: 0,
   saved: "pending" as "pending" | "saved" | "live",
@@ -28,7 +31,7 @@ const harness = vi.hoisted(() => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: () => ({}) },
-  useIsFocused: () => true,
+  useIsFocused: () => harness.focused,
   useNavigation: () => ({
     dispatch: () => undefined,
     isFocused: () => true,
@@ -53,16 +56,17 @@ vi.mock("../ui/screen.js", () => ({ Screen: (props: { children: unknown }) => pr
 vi.mock("../ui/mobile-client-context.js", () => ({
   // Whether a request waits on the reader (`needsYouShown`).
   useHostValue: (client: unknown) => client !== null && harness.waiting,
-  useMobileState: () => ({
-    rows: [{ deploymentId: "dep_1", name: "Mac mini", signIn: null }],
-    selection: { deploymentId: "dep_1", session: null },
-  }),
+  useMobileSelector: (select: (snapshot: unknown) => unknown) =>
+    select({
+      rows: [{ deploymentId: "dep_1", name: "Mac mini", signIn: null }],
+      selection: { deploymentId: "dep_1", session: null },
+    }),
   useSavedSurface: () =>
     harness.saved === "saved" ? { source: "saved", userId: "usr_1" } : { source: harness.saved },
 }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => "gate",
-  useAttachedHost: () =>
+  useAttachedHostOf: () =>
     harness.attached
       ? {
           watchPersonalResource: () => () => undefined,
@@ -87,9 +91,9 @@ vi.mock("./needs-you.js", () => ({
   NeedsYouCard: (props: { deploymentId: string }) => `waiting on ${props.deploymentId}: `,
   needsYouShown: () => true,
 }));
-vi.mock("./notifications-intro.js", () => ({ useNotificationsIntro: () => undefined }));
+vi.mock("./notifications-intro.js", () => ({ useNotificationsIntro: harness.notificationsIntro }));
 vi.mock("./setup-ai.js", () => ({ useAiSetup: () => false }));
-vi.mock("../phone-setup/use-phone-setup.js", () => ({ usePhoneSetup: () => false }));
+vi.mock("../phone-setup/use-phone-setup.js", () => ({ usePhoneSetup: harness.phoneSetup }));
 
 const { HomeScreen } = await import("./home.js");
 
@@ -99,7 +103,9 @@ afterEach(() => {
   act(() => root?.unmount());
   root = null;
   document.body.replaceChildren();
-  Object.assign(harness, { options: [], top: 0, verticalBar: false, waiting: true });
+  harness.phoneSetup.mockClear();
+  harness.notificationsIntro.mockClear();
+  Object.assign(harness, { focused: true, options: [], top: 0, verticalBar: false, waiting: true });
 });
 
 function home(): string {
@@ -112,6 +118,13 @@ function home(): string {
 }
 
 describe("Home", () => {
+  it("keeps the composer mounted without running the setup prompts behind another route", () => {
+    Object.assign(harness, { attached: true, focused: false, readyRevision: 1, saved: "pending" });
+    expect(home()).toContain("composer");
+    expect(harness.phoneSetup).not.toHaveBeenCalled();
+    expect(harness.notificationsIntro).not.toHaveBeenCalled();
+  });
+
   it.each([
     { attached: true, readyRevision: 0, saved: "pending", shows: "gate" },
     { attached: true, readyRevision: 0, saved: "saved", shows: "waiting on dep_1: composer" },
