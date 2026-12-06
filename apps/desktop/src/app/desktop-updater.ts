@@ -634,7 +634,7 @@ export class DesktopUpdater {
         this.#set({ status: this.#enabled ? "error" : "unavailable", failed: "check" });
         throw new Error("Couldn't save update channel.");
       }
-      this.#recoveryFloor = null;
+      if (this.#recoveryFloor?.channel !== channel) this.#recoveryFloor = null;
       this.#set({ channel });
       if (this.#enabled) await this.#performCheck(true);
     });

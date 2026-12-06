@@ -1130,6 +1130,18 @@ it("refuses cache recovery when feed returns an older version, errors offline, o
       failed: "download",
       availableVersion: "0.1.398",
     });
+
+    // Case 6: Settings' "Check for updates" calls setChannel(currentChannel), which must keep
+    // the same-channel recovery floor instead of accepting stale 0.1.397.
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    expect(await u5.setChannel("stable")).toMatchObject({
+      status: "error",
+      failed: "download",
+      availableVersion: "0.1.398",
+    });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.397"));
+    await u5.download();
+    expect(mocks.updater.downloadUpdate).toHaveBeenCalledTimes(downloadsBefore);
   } finally {
     await rm(dir, { force: true, recursive: true });
   }
