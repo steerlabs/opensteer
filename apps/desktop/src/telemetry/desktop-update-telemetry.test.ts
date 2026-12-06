@@ -87,4 +87,40 @@ describe("attachDesktopUpdateTelemetry", () => {
 
     handle.detach();
   });
+
+  it("records offers first discovered while downloading without duplicating them", () => {
+    const listeners = new Set<(next: DesktopUpdateState) => void>();
+    const emit = (next: DesktopUpdateState) => {
+      for (const listener of listeners) listener(next);
+    };
+    const events: TelemetryEventPayload[] = [];
+
+    const handle = attachDesktopUpdateTelemetry({
+      initialState: updateState({ status: "available", availableVersion: "0.1.220" }),
+      subscribe: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      setReleaseChannel: vi.fn(),
+      record: (payload) => events.push(payload),
+    });
+
+    // Downloading the already-reported version does not re-emit `available`.
+    emit(updateState({ status: "downloading", availableVersion: "0.1.220", downloadPercent: 0 }));
+    // Pre-download or pre-restart refresh discovering 0.1.222 emits `available` once.
+    emit(updateState({ status: "downloading", availableVersion: "0.1.222", downloadPercent: 0 }));
+    emit(updateState({ status: "downloading", availableVersion: "0.1.222", downloadPercent: 50 }));
+    emit(updateState({ status: "downloaded", availableVersion: "0.1.222" }));
+    // A failed replacement for 0.1.223 that restores 0.1.222 must not emit another `downloaded`.
+    emit(updateState({ status: "downloading", availableVersion: "0.1.223", downloadPercent: 0 }));
+    emit(updateState({ status: "downloaded", availableVersion: "0.1.222" }));
+
+    expect(events).toEqual([
+      { name: "update_event", properties: { action: "available", channel: "stable" } },
+      { name: "update_event", properties: { action: "downloaded", channel: "stable" } },
+      { name: "update_event", properties: { action: "available", channel: "stable" } },
+    ]);
+
+    handle.detach();
+  });
 });

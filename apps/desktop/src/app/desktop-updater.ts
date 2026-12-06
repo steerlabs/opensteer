@@ -1,3 +1,5 @@
+import { access, copyFile, link, mkdir, rename, rm } from "node:fs/promises";
+import path from "node:path";
 import { app, autoUpdater as nativeUpdater, powerMonitor } from "electron";
 import { autoUpdater } from "electron-updater";
 import {
@@ -14,12 +16,16 @@ import { z } from "zod";
  * Registers `update-downloaded` before `quitAndInstall()` so `markArmed()` runs
  * before MacUpdater invokes Squirrel's quit-and-install.
  */
-export function handOffDesktopUpdate(options: {
+export async function handOffDesktopUpdate(options: {
   readonly isReady: () => boolean;
+  readonly verifyArchive?: () => Promise<boolean>;
   readonly destroyWindows: () => void;
   readonly controls: DesktopUpdateHandoffControls;
 }): Promise<void> {
-  return new Promise<void>((_resolve, reject) => {
+  if (!options.isReady()) throw new Error("The desktop update is no longer ready.");
+  if (options.verifyArchive && !(await options.verifyArchive()))
+    throw new Error("The desktop update archive is no longer available.");
+  await new Promise<void>((_resolve, reject) => {
     if (!options.isReady()) {
       reject(new Error("The desktop update is no longer ready."));
       return;
@@ -53,12 +59,96 @@ export interface DesktopUpdateAction {
 }
 
 export const desktopUpdateFirstCheckMs = 15_000;
-export const desktopUpdateCheckIntervalMs = 4 * 60 * 60_000;
+export const desktopUpdateCheckIntervalMs = 60 * 60_000;
+export const desktopUpdateResumeDelayMs = 15_000;
+export const desktopUpdateResumeCooldownMs = 5 * 60_000;
 
 const NativeUpdateErrorSchema = z.object({
   domain: z.string().optional(),
   message: z.string().optional(),
 });
+
+const DownloadedUpdateInfoSchema = z.object({
+  version: z.string().min(1).optional(),
+  downloadedFile: z.string().min(1).optional(),
+});
+
+const SemverCorePattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
+const SemverPrereleaseIdentifierPattern = /^(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)$/u;
+const SemverBuildMetadataPattern = /^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/u;
+const NumericIdentifierPattern = /^(?:0|[1-9]\d*)$/u;
+
+/** SemVer 2.0.0 comparison matching node-semver's strict grammar, trimming, and optional single leading `v`. */
+function compareSemver(left: string, right: string): number | null {
+  const parse = (raw: string) => {
+    const trimmed = raw.trim().replace(/^v/u, "");
+    const plus = trimmed.indexOf("+");
+    let withoutBuild = trimmed;
+    if (plus !== -1) {
+      const build = trimmed.slice(plus + 1);
+      if (!SemverBuildMetadataPattern.test(build)) return null;
+      withoutBuild = trimmed.slice(0, plus);
+    }
+    const dash = withoutBuild.indexOf("-");
+    const coreText = dash === -1 ? withoutBuild : withoutBuild.slice(0, dash);
+    const preText = dash === -1 ? "" : withoutBuild.slice(dash + 1);
+    const core = SemverCorePattern.exec(coreText);
+    if (!core) return null;
+    const prerelease = preText ? preText.split(".") : [];
+    if (
+      dash !== -1 &&
+      (prerelease.length === 0 ||
+        prerelease.some((part) => !SemverPrereleaseIdentifierPattern.test(part)))
+    )
+      return null;
+    return {
+      major: Number(core[1]),
+      minor: Number(core[2]),
+      patch: Number(core[3]),
+      prerelease,
+    };
+  };
+  const a = parse(left);
+  const b = parse(right);
+  if (!a || !b) return null;
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0;
+  if (a.prerelease.length === 0) return 1;
+  if (b.prerelease.length === 0) return -1;
+  const shared = Math.min(a.prerelease.length, b.prerelease.length);
+  for (let index = 0; index < shared; index += 1) {
+    const leftPart = a.prerelease[index]!;
+    const rightPart = b.prerelease[index]!;
+    if (leftPart === rightPart) continue;
+    const leftNumeric = NumericIdentifierPattern.test(leftPart);
+    const rightNumeric = NumericIdentifierPattern.test(rightPart);
+    if (leftNumeric && rightNumeric) return Number(leftPart) - Number(rightPart);
+    if (leftNumeric) return -1;
+    if (rightNumeric) return 1;
+    return leftPart < rightPart ? -1 : 1;
+  }
+  return a.prerelease.length - b.prerelease.length;
+}
+
+/** True only when both parse as valid SemVer and `candidate` is strictly greater than `baseline`. */
+function supersedesVersion(candidate: string, baseline: string): boolean {
+  const compared = compareSemver(candidate, baseline);
+  return compared !== null && compared > 0;
+}
+
+/** True only when both parse as valid SemVer and `candidate >= minimum`. */
+function meetsMinimumVersion(candidate: string, minimum: string): boolean {
+  const compared = compareSemver(candidate, minimum);
+  return compared !== null && compared >= 0;
+}
+
+/** True when two version strings represent the same SemVer release (or identical string). */
+function sameVersion(left: string, right: string): boolean {
+  const compared = compareSemver(left, right);
+  return compared === null ? left.trim() === right.trim() : compared === 0;
+}
 
 /** A fixed cause for the log; native messages carry URLs and local paths. */
 function updateFailureReason(error: unknown): "downgrade" | "other" | "signature" {
@@ -88,11 +178,22 @@ export class DesktopUpdater {
   readonly #listeners = new Set<(state: DesktopUpdateState) => void>();
   #state: DesktopUpdateState;
   #operation: Promise<void> | null = null;
+  #checking = false;
+  #proxyReplaced = false;
   #stopped = false;
   #lastCheckAt: number | null = null;
   #reservation: { owner: "local" | "remote"; done: Promise<void>; release(): void } | null = null;
   /** The zip MacUpdater's loopback server currently holds ready to hand to Squirrel. */
-  #downloaded: { readonly channel: DesktopUpdateChannel; readonly version: string } | null = null;
+  #downloaded: {
+    readonly channel: DesktopUpdateChannel;
+    readonly version: string;
+    readonly filePath: string | null;
+  } | null = null;
+  /** Minimum version required when retrying a failed cache-missing recovery on a channel. */
+  #recoveryFloor: {
+    readonly channel: DesktopUpdateChannel;
+    readonly version: string;
+  } | null = null;
   readonly #preference: {
     channel: DesktopUpdateChannel;
     save(channel: DesktopUpdateChannel): Promise<void>;
@@ -140,7 +241,8 @@ export class DesktopUpdater {
     autoUpdater.on("error", (error: unknown) => {
       const reason = updateFailureReason(error);
       const phase =
-        this.#state.status === "downloading" || this.#state.status === "downloaded"
+        !this.#checking &&
+        (this.#state.status === "downloading" || this.#state.status === "downloaded")
           ? "download"
           : "check";
       this.#log("desktop.update.failed", { reason });
@@ -151,14 +253,33 @@ export class DesktopUpdater {
       const percent = Math.min(100, Math.max(0, Math.floor(progress.percent)));
       if (percent !== this.#state.downloadPercent) this.#set({ downloadPercent: percent });
     });
-    autoUpdater.on("update-downloaded", () => {
+    autoUpdater.on("update-downloaded", (info?: unknown) => {
       if (this.#state.status !== "downloading") return;
-      this.#markDownloaded();
+      this.#proxyReplaced = true;
+      const parsed = DownloadedUpdateInfoSchema.safeParse(info);
+      const reportedVersion = parsed.success ? (parsed.data.version ?? null) : null;
+      const expectedVersion = this.#state.availableVersion;
+      if (reportedVersion && expectedVersion && !sameVersion(reportedVersion, expectedVersion)) {
+        this.#failDownload();
+        return;
+      }
+      this.#markDownloaded(parsed.success ? (parsed.data.downloadedFile ?? null) : null);
     });
   }
 
   state(): DesktopUpdateState {
     return this.#state;
+  }
+
+  /** Revalidates the downloaded archive right before native Squirrel handoff. */
+  async hasReadyArchive(): Promise<boolean> {
+    if (this.#state.status !== "downloaded") return false;
+    const retained = await this.#retainedDownloadStatus();
+    return (
+      retained.status === "ready" &&
+      this.#state.availableVersion !== null &&
+      sameVersion(retained.version, this.#state.availableVersion)
+    );
   }
 
   subscribe(listener: (state: DesktopUpdateState) => void): () => void {
@@ -173,11 +294,13 @@ export class DesktopUpdater {
     if (!this.#enabled || signal.aborted) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let waiting: Promise<void> | null = null;
-    const untilStale = () => {
+    let wakePending = false;
+    let wakeNotBefore = 0;
+    const untilStale = (maxAgeMs: number) => {
       if (this.#lastCheckAt === null) return 0;
       const now = Date.now();
       if (this.#lastCheckAt > now) this.#lastCheckAt = now;
-      return desktopUpdateCheckIntervalMs - (now - this.#lastCheckAt);
+      return maxAgeMs - (now - this.#lastCheckAt);
     };
     const schedule = (delay: number) => {
       clearTimeout(timer);
@@ -185,10 +308,23 @@ export class DesktopUpdater {
     };
     const tick = () => {
       if (signal.aborted) return;
-      const remaining = untilStale();
+      const maxAgeMs = wakePending ? desktopUpdateResumeCooldownMs : desktopUpdateCheckIntervalMs;
+      const remaining = untilStale(maxAgeMs);
       if (remaining > 0) {
-        schedule(remaining);
+        wakePending = false;
+        wakeNotBefore = 0;
+        schedule(untilStale(desktopUpdateCheckIntervalMs));
         return;
+      }
+      if (wakePending) {
+        const now = Date.now();
+        if (wakeNotBefore - now > desktopUpdateResumeDelayMs)
+          wakeNotBefore = now + desktopUpdateResumeDelayMs;
+        const wakeRemaining = wakeNotBefore - now;
+        if (wakeRemaining > 0) {
+          schedule(wakeRemaining);
+          return;
+        }
       }
       const busy = this.#reservation?.done ?? this.#operation;
       if (busy) {
@@ -198,17 +334,24 @@ export class DesktopUpdater {
         void busy.then(() => {
           if (signal.aborted || waiting !== busy) return;
           waiting = null;
-          // A manual check waiting on the same reservation may satisfy this one.
+          // A manual check waiting on the same reservation may satisfy this one,
+          // and a wake recovery delay still applies if resume fired while busy.
           schedule(0);
         });
         return;
       }
+      wakePending = false;
+      wakeNotBefore = 0;
       schedule(desktopUpdateCheckIntervalMs);
       if (this.#checkable()) void this.#check(false);
     };
     schedule(desktopUpdateFirstCheckMs);
     const resume = () => {
-      if (untilStale() <= 0) tick();
+      if (this.#stopped || untilStale(desktopUpdateResumeCooldownMs) > 0) return;
+      wakePending = true;
+      wakeNotBefore = Date.now() + desktopUpdateResumeDelayMs;
+      // Wait briefly for network recovery after wake unless already waiting on a busy action.
+      if (!waiting) schedule(desktopUpdateResumeDelayMs);
     };
     powerMonitor.on("resume", resume);
     signal.addEventListener(
@@ -229,23 +372,240 @@ export class DesktopUpdater {
     return this.#state;
   }
 
-  /** Downloads the version on offer, or retries its failed download. */
-  async #download(): Promise<void> {
+  async #queryFeed(): Promise<Awaited<ReturnType<typeof autoUpdater.checkForUpdates>>> {
+    this.#lastCheckAt = Date.now();
+    this.#log("desktop.update.checking", {});
+    this.#applyChannel();
+    this.#checking = true;
+    try {
+      return await autoUpdater.checkForUpdates();
+    } finally {
+      this.#checking = false;
+    }
+  }
+
+  #recordRecoveryFloor(version: string): void {
+    const channel = this.#state.channel;
+    if (
+      !this.#recoveryFloor ||
+      this.#recoveryFloor.channel !== channel ||
+      supersedesVersion(version, this.#recoveryFloor.version)
+    ) {
+      this.#recoveryFloor = { channel, version };
+    }
+  }
+
+  async #retainedDownloadStatus(): Promise<
+    | { readonly status: "none" }
+    | { readonly status: "missing"; readonly version: string }
+    | { readonly status: "ready"; readonly version: string }
+  > {
+    if (!this.#downloaded || this.#downloaded.channel !== this.#state.channel)
+      return { status: "none" };
+    const { version, filePath } = this.#downloaded;
+    if (filePath) {
+      const exists = await access(filePath).then(
+        () => true,
+        () => false,
+      );
+      if (!exists) {
+        this.#downloaded = null;
+        this.#recordRecoveryFloor(version);
+        return { status: "missing", version };
+      }
+    }
+    return { status: "ready", version };
+  }
+
+  async #retainedDownloadForChannel(): Promise<string | null> {
+    const retained = await this.#retainedDownloadStatus();
+    return retained.status === "ready" ? retained.version : null;
+  }
+
+  #effectiveRecoveryFloor(explicit?: string): string | null {
+    const channelFloor =
+      this.#recoveryFloor?.channel === this.#state.channel ? this.#recoveryFloor.version : null;
+    if (!explicit) return channelFloor;
+    if (!channelFloor) return explicit;
+    return supersedesVersion(channelFloor, explicit) ? channelFloor : explicit;
+  }
+
+  async #refreshBeforeDownload(options: {
+    readonly minimumVersion?: string;
+  }): Promise<"already-downloaded" | "download" | "none"> {
+    try {
+      const result = await this.#queryFeed();
+      const latestVersion = result?.updateInfo.version ?? null;
+      if (result?.isUpdateAvailable) {
+        const downloadedForChannel = await this.#retainedDownloadForChannel();
+        if (
+          downloadedForChannel &&
+          (!latestVersion || !supersedesVersion(latestVersion, downloadedForChannel))
+        ) {
+          this.#set({
+            status: "downloaded",
+            availableVersion: downloadedForChannel,
+            latestVersion: downloadedForChannel,
+            downloadPercent: null,
+            failed: null,
+          });
+          return "already-downloaded";
+        }
+        const minimumVersion = this.#effectiveRecoveryFloor(options.minimumVersion);
+        if (
+          minimumVersion &&
+          (!latestVersion || !meetsMinimumVersion(latestVersion, minimumVersion))
+        ) {
+          this.#set({
+            status: "error",
+            availableVersion: minimumVersion,
+            latestVersion: minimumVersion,
+            downloadPercent: null,
+            failed: "download",
+          });
+          return "none";
+        }
+        this.#log("desktop.update.available", {});
+        this.#set({
+          availableVersion: latestVersion,
+          latestVersion,
+          failed: null,
+        });
+        return "download";
+      }
+      this.#recoveryFloor = null;
+      this.#log("desktop.update.not-available", {});
+      this.#set({
+        // With downgrades disabled, an unavailable unequal version is older.
+        status:
+          latestVersion && latestVersion !== this.#state.currentVersion ? "ahead" : "up-to-date",
+        availableVersion: null,
+        latestVersion,
+        downloadPercent: null,
+        failed: null,
+      });
+      return "none";
+    } catch {
+      // Cache recovery must never fall back to an older offer cached inside electron-updater.
+      const minimumVersion = this.#effectiveRecoveryFloor(options.minimumVersion);
+      if (minimumVersion) {
+        this.#failDownload();
+        return "none";
+      }
+      // A failed refresh keeps electron-updater's previously cached offer so Download still works.
+      return "download";
+    }
+  }
+
+  async #backupArchive(filePath: string): Promise<string | null> {
+    const pendingDir = path.dirname(filePath);
+    const backupPath = path.join(
+      path.dirname(pendingDir),
+      `.opensteer-retained-${process.pid}-${crypto.randomUUID()}.zip`,
+    );
+    try {
+      await link(filePath, backupPath);
+      return backupPath;
+    } catch {
+      try {
+        await copyFile(filePath, backupPath);
+        return backupPath;
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  async #restoreArchive(backupPath: string | null, filePath: string | null): Promise<boolean> {
+    if (!filePath) return true;
+    if (backupPath) {
+      try {
+        await mkdir(path.dirname(filePath), { recursive: true });
+        await rename(backupPath, filePath);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return access(filePath).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  async #transferUpdate(options?: { readonly restoreOnFailure?: boolean }): Promise<void> {
+    const previous = this.#downloaded;
+    const backupPath = previous?.filePath ? await this.#backupArchive(previous.filePath) : null;
+    this.#downloaded = null;
+    this.#proxyReplaced = false;
+    this.#log("desktop.update.downloading", {});
+    let replaced = false;
+    try {
+      const files = await autoUpdater.downloadUpdate();
+      if (this.#state.status === "downloading") {
+        const filePath =
+          Array.isArray(files) && typeof files[0] === "string" && files[0].length > 0
+            ? files[0]
+            : null;
+        this.#markDownloaded(filePath);
+      }
+      replaced = this.#state.status === "downloaded";
+    } catch {
+      replaced = false;
+    } finally {
+      if (replaced) {
+        if (backupPath) await rm(backupPath, { force: true }).catch(() => undefined);
+      } else {
+        // Only restore the prior archive when MacUpdater never replaced its loopback server.
+        const canRestore = previous !== null && !this.#proxyReplaced;
+        const restored = canRestore
+          ? await this.#restoreArchive(backupPath, previous.filePath)
+          : false;
+        if (backupPath) await rm(backupPath, { force: true }).catch(() => undefined);
+        if (canRestore && restored) {
+          this.#downloaded = previous;
+          if (options?.restoreOnFailure && previous.channel === this.#state.channel) {
+            this.#set({
+              status: "downloaded",
+              availableVersion: previous.version,
+              latestVersion: this.#state.latestVersion ?? previous.version,
+              downloadPercent: null,
+              failed: null,
+            });
+          } else if (this.#state.status === "downloading") {
+            this.#failDownload();
+          }
+        } else if (this.#state.status === "downloading") {
+          this.#failDownload();
+        }
+      }
+    }
+  }
+
+  /** Downloads the version on offer, optionally refreshing first, or retries its failed download. */
+  async #download(options: {
+    readonly refresh: boolean;
+    readonly expectedVersion?: string;
+    readonly minimumVersion?: string;
+    readonly restoreOnFailure?: boolean;
+  }): Promise<void> {
     // A check in flight may replace the offer.
     while (this.#operation) await this.#operation;
+    if (options.expectedVersion && this.#state.availableVersion !== options.expectedVersion)
+      throw new Error("The desktop update offer changed.");
     const { status, failed } = this.#state;
     if (this.#stopped || !(status === "available" || (status === "error" && failed === "download")))
       return;
-    this.#downloaded = null;
-    this.#log("desktop.update.downloading", {});
-    this.#set({ status: "downloading", downloadPercent: 0, failed: null });
     await this.#exclusive(async () => {
-      try {
-        await autoUpdater.downloadUpdate();
-        if (this.#state.status === "downloading") this.#markDownloaded();
-      } catch {
-        if (this.#state.status === "downloading") this.#failDownload();
+      this.#set({ status: "downloading", downloadPercent: 0, failed: null });
+      if (options.refresh) {
+        // electron-updater downloads what its last check cached, which may be stale.
+        const outcome = await this.#refreshBeforeDownload(
+          options.minimumVersion ? { minimumVersion: options.minimumVersion } : {},
+        );
+        if (outcome !== "download" || this.#stopped) return;
       }
+      await this.#transferUpdate(options.restoreOnFailure ? { restoreOnFailure: true } : undefined);
     });
   }
 
@@ -274,6 +634,7 @@ export class DesktopUpdater {
         this.#set({ status: this.#enabled ? "error" : "unavailable", failed: "check" });
         throw new Error("Couldn't save update channel.");
       }
+      this.#recoveryFloor = null;
       this.#set({ channel });
       if (this.#enabled) await this.#performCheck(true);
     });
@@ -295,35 +656,136 @@ export class DesktopUpdater {
   async download(): Promise<void> {
     await this.#reserve("local", async () => {
       if (!this.#state.availableVersion) return;
-      await this.#download();
+      const minimumVersion =
+        this.#recoveryFloor?.channel === this.#state.channel
+          ? this.#recoveryFloor.version
+          : undefined;
+      await this.#download(minimumVersion ? { refresh: true, minimumVersion } : { refresh: true });
     });
   }
 
   restart(install: () => Promise<void>): Promise<void> {
-    return this.#reserve("local", () => this.#restart(install));
+    return this.#reserve("local", () => this.#restart(install, { refresh: true }));
   }
 
   remoteAction<T>(run: (action: DesktopUpdateAction) => Promise<T>): Promise<T> {
-    return this.#reserve("remote", () =>
-      run({
+    return this.#reserve("remote", () => {
+      let targetVersion: string | null = null;
+      return run({
         check: () => this.#requestedCheck(),
         setChannel: (channel) => this.#setChannel(channel),
         download: async (target) => {
+          while (this.#operation) await this.#operation;
           if (this.#state.availableVersion !== target)
             throw new Error("The desktop update offer changed.");
-          if (this.#state.status === "downloaded") return;
-          await this.#download();
-          if (this.state().status !== "downloaded")
+          if (this.#state.status === "downloaded") {
+            const retained = await this.#retainedDownloadStatus();
+            if (retained.status === "ready" && sameVersion(retained.version, target)) {
+              targetVersion = target;
+              return;
+            }
             throw new Error("The desktop update could not be downloaded.");
+          }
+          await this.#download({ refresh: false, expectedVersion: target });
+          const current = this.state();
+          if (
+            current.status !== "downloaded" ||
+            current.availableVersion !== target ||
+            !this.#downloaded ||
+            !sameVersion(this.#downloaded.version, target)
+          )
+            throw new Error("The desktop update could not be downloaded.");
+          targetVersion = target;
         },
-        restart: (install) => this.#restart(install),
-      }),
-    );
+        restart: (install) =>
+          this.#restart(install, {
+            refresh: false,
+            ...(targetVersion ? { expectedVersion: targetVersion } : {}),
+          }),
+      });
+    });
   }
 
-  async #restart(install: () => Promise<void>): Promise<void> {
-    if (this.#state.status !== "downloaded")
+  async #restart(
+    install: () => Promise<void>,
+    options: { readonly refresh: boolean; readonly expectedVersion?: string },
+  ): Promise<void> {
+    const priorStaged =
+      options.refresh && this.#state.status === "downloaded" && this.#state.availableVersion
+        ? { channel: this.#state.channel, version: this.#state.availableVersion }
+        : null;
+    while (this.#operation) await this.#operation;
+    if (this.#stopped) throw new Error("The desktop update is no longer ready.");
+    if (
+      priorStaged &&
+      this.#state.status === "available" &&
+      this.#state.channel === priorStaged.channel &&
+      this.#state.availableVersion &&
+      supersedesVersion(this.#state.availableVersion, priorStaged.version)
+    ) {
+      // An in-flight poll superseded our staged build right as Restart was clicked.
+      await this.#download({ refresh: false, restoreOnFailure: true });
+    } else if (this.#state.status !== "downloaded") {
       throw new Error("The desktop update is no longer ready.");
+    } else if (options.refresh) {
+      const retained = await this.#retainedDownloadStatus();
+      if (retained.status !== "ready") {
+        // A cache cleaner deleted the downloaded zip; only recover the same or a newer version.
+        const minimumVersion =
+          retained.status === "missing" ? retained.version : this.#state.availableVersion;
+        if (!minimumVersion) throw new Error("The desktop update is no longer ready.");
+        this.#recordRecoveryFloor(minimumVersion);
+        this.#set({ status: "available", downloadPercent: null, failed: null });
+        await this.#download({ refresh: true, minimumVersion });
+        if (
+          this.#state.status !== "downloaded" ||
+          !this.#downloaded ||
+          !meetsMinimumVersion(this.#downloaded.version, minimumVersion)
+        )
+          throw new Error("The desktop update is no longer ready.");
+      } else {
+        await this.#exclusive(async () => {
+          let latestVersion: string | null = null;
+          try {
+            const result = await this.#queryFeed();
+            const candidate = result?.updateInfo.version ?? null;
+            if (
+              result?.isUpdateAvailable &&
+              candidate &&
+              supersedesVersion(candidate, retained.version)
+            ) {
+              latestVersion = candidate;
+            }
+          } catch {
+            // Keep the already-downloaded update ready when offline or the feed errors.
+          }
+          if (!latestVersion || this.#stopped) return;
+          this.#log("desktop.update.available", {});
+          this.#set({
+            status: "downloading",
+            availableVersion: latestVersion,
+            latestVersion,
+            downloadPercent: 0,
+            failed: null,
+          });
+          await this.#transferUpdate({ restoreOnFailure: true });
+        });
+      }
+    }
+    if (
+      this.#stopped ||
+      this.#state.status !== "downloaded" ||
+      (options.expectedVersion &&
+        (!this.#downloaded || !sameVersion(this.#downloaded.version, options.expectedVersion)))
+    )
+      throw new Error("The desktop update is no longer ready.");
+    const verifiedArchive = await this.#retainedDownloadStatus();
+    if (verifiedArchive.status !== "ready") {
+      if (options.refresh && verifiedArchive.status === "missing") {
+        this.#failDownload();
+      }
+      throw new Error("The desktop update is no longer ready.");
+    }
     await install();
   }
 
@@ -376,23 +838,35 @@ export class DesktopUpdater {
   }
 
   async #performCheck(manual: boolean): Promise<void> {
-    this.#lastCheckAt = Date.now();
-    const downloadedForChannel =
-      this.#downloaded?.channel === this.#state.channel ? this.#downloaded.version : null;
     if (manual)
       this.#set({ status: "checking", availableVersion: null, latestVersion: null, failed: null });
-    this.#log("desktop.update.checking", {});
-    this.#applyChannel();
     try {
-      const result = await autoUpdater.checkForUpdates();
+      const result = await this.#queryFeed();
       const latestVersion = result?.updateInfo.version ?? null;
       if (result?.isUpdateAvailable) {
-        if (downloadedForChannel && latestVersion === downloadedForChannel) {
+        const downloadedForChannel = await this.#retainedDownloadForChannel();
+        const recoveryFloor =
+          this.#recoveryFloor?.channel === this.#state.channel ? this.#recoveryFloor.version : null;
+        if (
+          downloadedForChannel &&
+          (!latestVersion || !supersedesVersion(latestVersion, downloadedForChannel))
+        ) {
           this.#set({
             status: "downloaded",
             availableVersion: downloadedForChannel,
-            latestVersion,
+            latestVersion: downloadedForChannel,
             failed: null,
+          });
+        } else if (
+          recoveryFloor &&
+          (!latestVersion || !meetsMinimumVersion(latestVersion, recoveryFloor))
+        ) {
+          this.#set({
+            status: "error",
+            availableVersion: recoveryFloor,
+            latestVersion: recoveryFloor,
+            downloadPercent: null,
+            failed: "download",
           });
         } else {
           this.#log("desktop.update.available", {});
@@ -404,6 +878,7 @@ export class DesktopUpdater {
           });
         }
       } else {
+        this.#recoveryFloor = null;
         this.#log("desktop.update.not-available", {});
         this.#set({
           // With downgrades disabled, an unavailable unequal version is older.
@@ -416,6 +891,7 @@ export class DesktopUpdater {
       }
     } catch {
       if (manual) {
+        const downloadedForChannel = await this.#retainedDownloadForChannel();
         // Keep an already-downloaded update ready on the same channel if a check fails offline.
         if (downloadedForChannel) {
           this.#set({
@@ -437,9 +913,10 @@ export class DesktopUpdater {
     }
   }
 
-  #markDownloaded(): void {
+  #markDownloaded(filePath: string | null = null): void {
     const version = this.#state.availableVersion;
-    if (version) this.#downloaded = { channel: this.#state.channel, version };
+    if (version) this.#downloaded = { channel: this.#state.channel, version, filePath };
+    this.#recoveryFloor = null;
     this.#log("desktop.update.downloaded", {});
     this.#set({ status: "downloaded", downloadPercent: null, failed: null });
   }
