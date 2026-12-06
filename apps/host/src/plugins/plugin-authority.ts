@@ -22,7 +22,6 @@ import {
   TriggerStore,
   type DatabaseSchema,
   liveConnection,
-  readLiveAgentConnectionRow,
 } from "@opensteer/database";
 import type { Transaction } from "kysely";
 import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
@@ -345,15 +344,6 @@ export class PluginAuthority {
           pinned.pluginId,
         );
         if (current?.sandbox?.deploymentId !== pinned.version) return { allowed: false };
-        if (current.originConnectionId) {
-          const live = await readLiveAgentConnectionRow(
-            settingsStore.database,
-            owner,
-            current.originConnectionId,
-            !!handoff,
-          );
-          if (!live) return { allowed: false };
-        }
       }
       const access = input.plugin ? (grants[input.plugin] ?? "all") : "all";
       if (

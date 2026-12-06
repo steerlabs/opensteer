@@ -16,6 +16,7 @@ import {
   agentGrantResourceKey,
   everythingAgentGrant,
   isAgentGrantCoveringResource,
+  minThreadAccessMode,
   threadAccessModeAtMost,
   type AgentGrant,
   type AgentGrantCoveringResource,
@@ -64,6 +65,7 @@ import {
   admitExecution,
   assertPluginDelegation,
   connectionGrantsAsHeld,
+  intersectHeldGrants,
   grantAsHeld,
   grantCoverage,
   type AuthoritySubject,
@@ -128,10 +130,10 @@ export interface PluginBindingRequest {
   readonly pluginId?: string | undefined;
   readonly originConnectionId: string | null;
   readonly subject: AuthoritySubject;
-  readonly connection: {
-    readonly grant: AgentGrant;
-    readonly accessMode: AgentConnection["accessMode"];
-  } | null;
+  readonly connection?:
+    | { readonly grant: AgentGrant; readonly accessMode: AgentConnection["accessMode"] }
+    | null
+    | undefined;
 }
 
 export class AgentConnectionStore {
@@ -145,13 +147,16 @@ export class AgentConnectionStore {
   requireOwner(userId: UserId): Promise<void> {
     return requirePersonalOwner(this.database, userId);
   }
-  pluginBinding(userId: UserId, pluginId: string, version: number) {
+  pluginBinding(userId: UserId, pluginId: string, version: number, generation?: number) {
     return this.database
       .selectFrom("agentConnections")
       .select("id")
       .where("userId", "=", userId)
       .where("pluginId", "=", pluginId)
       .where("pluginVersion", "=", version)
+      .$if(generation !== undefined, (query) =>
+        query.where("pluginActivationGeneration", "=", generation!),
+      )
       .where("revokedAt", "is", null)
       .where(activePluginBinding())
       .executeTakeFirst();
@@ -173,35 +178,19 @@ export class AgentConnectionStore {
     const originConnectionId = execution.agentConnection?.agentConnectionId ?? null;
     const registry = new PluginRegistryStore(this.database);
     const plugin = input.pluginId ? await registry.get(input.userId, input.pluginId) : undefined;
-    if (input.connection && plugin && plugin.originConnectionId !== originConnectionId)
+    if (
+      input.connection &&
+      plugin &&
+      execution.actor !== "person" &&
+      plugin.originConnectionId !== originConnectionId
+    )
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    const inherited =
-      input.connection === undefined &&
-      plugin?.activeVersion &&
-      plugin.originConnectionId === originConnectionId
-        ? await this.database
-            .selectFrom("agentConnections")
-            .select(["grant", "accessMode"])
-            .where("pluginId", "=", plugin.id)
-            .where("pluginVersion", "=", plugin.activeVersion)
-            .where("pluginActivationGeneration", "=", plugin.activationGeneration)
-            .where("userId", "=", input.userId)
-            .where(
-              "parentConnectionId",
-              originConnectionId === null ? "is" : "=",
-              originConnectionId,
-            )
-            .where("revokedAt", "is", null)
-            .executeTakeFirst()
-        : undefined;
-    const chosen = input.connection ?? inherited;
-    if (!chosen)
-      return { originConnectionId, connection: input.connection === null ? null : undefined };
-    const grant = await registry.canonicalGrant(AgentGrantSchema.parse(chosen.grant));
-    assertConnectionMode("agent", chosen.accessMode);
-    assertPluginDelegation(execution, grant, chosen.accessMode);
+    if (!input.connection) return { originConnectionId, connection: input.connection };
+    const grant = await registry.canonicalGrant(AgentGrantSchema.parse(input.connection.grant));
+    assertConnectionMode("agent", input.connection.accessMode);
+    assertPluginDelegation(execution, grant, input.connection.accessMode);
     await assertGrantable(this.database, input.userId, grant);
-    return { originConnectionId, connection: { grant, accessMode: chosen.accessMode } };
+    return { originConnectionId, connection: { grant, accessMode: input.connection.accessMode } };
   }
 
   async bindPlugin(input: {
@@ -209,7 +198,7 @@ export class AgentConnectionStore {
     readonly pluginId: string;
     readonly version?: number;
     readonly subject: AuthoritySubject;
-    readonly connection: PluginBindingRequest["connection"];
+    readonly connection: Exclude<PluginBindingRequest["connection"], undefined>;
     readonly identity?: CommandIdentity;
   }): Promise<void> {
     await commitPersonalMutation(this.database, (tx) =>
@@ -217,17 +206,27 @@ export class AgentConnectionStore {
         const plugin = await new PluginRegistryStore(tx).get(input.userId, input.pluginId);
         if (!plugin?.activeVersion)
           throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        const bind = await this.preparePluginBindingCommit(tx, {
-          ...input,
-          originConnectionId: plugin.originConnectionId,
+        const execution = await admitExecution(tx, {
+          ownerUserId: input.userId,
+          subject: input.subject,
         });
-        await bind(input.pluginId, input.version ?? plugin.activeVersion);
+        const originConnectionId = execution.agentConnection?.agentConnectionId ?? null;
+        const bind = await this.preparePluginBindingCommit(tx, { ...input, originConnectionId });
+        await bind?.(input.pluginId, input.version ?? plugin.activeVersion);
       }),
     );
   }
 
   /** Lock the publisher and previous binding before the backend mutates its version. */
   async preparePluginBindingCommit(tx: PersonalMutationTransaction, input: PluginBindingRequest) {
+    const registry = new PluginRegistryStore(tx);
+    const before = input.pluginId ? await registry.get(input.userId, input.pluginId) : undefined;
+    if (input.connection === undefined && !before?.activeVersion) return;
+    const bindings = tx
+      .selectFrom("agentConnections")
+      .where("userId", "=", input.userId)
+      .where("pluginId", "=", input.pluginId ?? "")
+      .where("revokedAt", "is", null);
     const family = await tx
       .selectFrom("agentConnections")
       .selectAll()
@@ -240,6 +239,7 @@ export class AgentConnectionStore {
                   eb("pluginId", "=", input.pluginId!),
                   eb("revokedAt", "is", null),
                 ]),
+                eb("id", "in", bindings.select("parentConnectionId")),
               ]
             : []),
           ...(input.originConnectionId ? [eb("id", "=", input.originConnectionId)] : []),
@@ -251,31 +251,72 @@ export class AgentConnectionStore {
     const existing = family.filter(
       (row) => row.pluginId !== null && row.pluginId === input.pluginId,
     );
+    const previous = existing.find(
+      (row) =>
+        row.pluginVersion === before?.activeVersion &&
+        row.pluginActivationGeneration === before?.activationGeneration,
+    );
+    if (input.connection === undefined && !previous) return;
     return async (pluginId: string, version: number) => {
-      const registry = new PluginRegistryStore(tx);
       const plugin = await registry.get(input.userId, pluginId);
       if (!plugin || plugin.activeVersion !== version)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-      const execution = await admitExecution(tx, {
-        ownerUserId: input.userId,
-        subject: input.subject,
-      });
-      const parentConnectionId = execution.agentConnection?.agentConnectionId ?? null;
+      const now = this.now();
+      const inherit = input.connection === undefined;
+      const parentConnectionId = inherit
+        ? (previous?.parentConnectionId ?? null)
+        : input.originConnectionId;
+      const chosen = inherit ? previous : input.connection;
+      if (inherit && previous?.pluginActivationGeneration === plugin.activationGeneration) return;
+      const parent = family.find(({ id }) => id === parentConnectionId);
+      const publisher = inherit
+        ? undefined
+        : await admitExecution(tx, { ownerUserId: input.userId, subject: input.subject });
       if (
-        (input.connection || execution.actor !== "person") &&
-        parentConnectionId !== plugin.originConnectionId
+        publisher &&
+        ((publisher.agentConnection?.agentConnectionId ?? null) !== parentConnectionId ||
+          (publisher.actor !== "person" && parentConnectionId !== plugin.originConnectionId))
       )
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-      const now = this.now();
-      if (!input.connection) {
+      if (
+        !chosen ||
+        (inherit && parentConnectionId && (!parent || !connectionActive(parent, now)))
+      ) {
         await revokePluginChildren(tx, existing, now);
         return;
       }
-      const { accessMode } = input.connection;
-      const grant = await registry.canonicalGrant(AgentGrantSchema.parse(input.connection.grant));
-      assertConnectionMode("agent", accessMode);
-      assertPluginDelegation(execution, grant, accessMode);
-      await assertGrantable(tx, input.userId, grant);
+      let accessMode = chosen.accessMode;
+      let grant = AgentGrantSchema.parse(chosen.grant);
+      const execution =
+        publisher ??
+        (parentConnectionId
+          ? await admitExecution(tx, {
+              ownerUserId: input.userId,
+              subject: { kind: "connection", agentConnectionId: parentConnectionId },
+            })
+          : undefined);
+      if (execution) {
+        if (inherit && execution.agentConnection) {
+          const [held] = await connectionGrantsAsHeld(tx, input.userId, [grant]);
+          grant = agentGrantNarrowed(grant, execution.agentConnection.grant)
+            ? intersectHeldGrants(held!, execution.agentConnection.grant)
+            : grant;
+          // A device's transport aliases are only part-scoped authority at standing time.
+          if (grant.scope === "selected")
+            grant = {
+              ...grant,
+              resources: grant.resources.filter(
+                (resource) => resource.kind !== "plugin" || resource.target.kind !== "local-server",
+              ),
+            };
+          accessMode = minThreadAccessMode(accessMode, execution.mode);
+        } else {
+          grant = await registry.canonicalGrant(grant);
+          await assertGrantable(tx, input.userId, grant);
+        }
+        assertConnectionMode("agent", accessMode);
+        assertPluginDelegation(execution, grant, accessMode);
+      }
       const current = existing.find(
         (row) =>
           row.pluginVersion === version &&

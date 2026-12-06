@@ -7,7 +7,6 @@ import {
   type RunnerId,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
-import { liveConnection } from "./connection-liveness.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
   admitExecution,
@@ -49,6 +48,15 @@ export class PluginRegistryStore {
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
       .where("plugin.deleting", "=", false)
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("pluginRegistryVersions as version")
+            .select("version.version")
+            .whereRef("version.pluginId", "=", "plugin.id")
+            .whereRef("version.version", "=", "plugin.activeVersion")
+            .where("version.prunedAt", "is", null),
+        ),
+      )
       .where(({ not, exists, selectFrom }) =>
         not(
           exists(
@@ -340,6 +348,30 @@ export class PluginRegistryStore {
       .executeTakeFirst();
   }
 
+  async pageActivation(owner: UserId, pluginId: string, kind: "app" | "plugin") {
+    const row = await this.database
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .select(["plugin.activeVersion as version", "plugin.activationGeneration as generation"])
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.id", "=", pluginId)
+      .where("plugin.deleting", "=", false)
+      .$if(kind === "plugin", (query) =>
+        query.where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom("pluginAgentSettings as settings")
+                .select("settings.pluginId")
+                .whereRef("settings.pluginId", "=", "plugin.id")
+                .whereRef("settings.ownerUserId", "=", "plugin.ownerId")
+                .where("settings.access", "=", "off"),
+            ),
+          ),
+        ),
+      )
+      .executeTakeFirst();
+    return row?.version ? { version: row.version, generation: row.generation } : undefined;
+  }
+
   activeVersion(owner: UserId, id: string) {
     return this.database
       .selectFrom("pluginRegistryPlugins as plugin")
@@ -364,19 +396,6 @@ export class PluginRegistryStore {
       .where("plugin.id", "=", id)
       .where("plugin.deleting", "=", false)
       .where("version.prunedAt", "is", null)
-      .where((eb) =>
-        eb.or([
-          eb("plugin.originConnectionId", "is", null),
-          eb.exists(
-            eb
-              .selectFrom("agentConnections")
-              .select("agentConnections.id")
-              .whereRef("agentConnections.id", "=", "plugin.originConnectionId")
-              .whereRef("agentConnections.userId", "=", "plugin.ownerId")
-              .where(liveConnection()),
-          ),
-        ]),
-      )
       .executeTakeFirst();
   }
 
@@ -400,7 +419,7 @@ export class PluginRegistryStore {
     return row?.hasPage ?? undefined;
   }
 
-  async staticPage(owner: UserId, id: string, pinnedVersion?: number) {
+  async staticPage(owner: UserId, id: string, pinnedVersion?: number, includeApp = false) {
     const row = await this.database
       .selectFrom("pluginRegistryPlugins as plugin")
       .innerJoin("pluginRegistryVersions as version", (join) =>
@@ -416,11 +435,13 @@ export class PluginRegistryStore {
       )
       .where("plugin.deleting", "=", false)
       .where("version.pageSource", "=", "pages")
-      .where((eb) =>
-        eb.or([
-          eb("version.sandbox", "is not", null),
-          sql<boolean>`version.server->>'kind' in ('stdio', 'attach')`,
-        ]),
+      .$if(!includeApp, (query) =>
+        query.where((eb) =>
+          eb.or([
+            eb("version.sandbox", "is not", null),
+            sql<boolean>`version.server->>'kind' in ('stdio', 'attach')`,
+          ]),
+        ),
       )
       .executeTakeFirst();
     return row?.pages;

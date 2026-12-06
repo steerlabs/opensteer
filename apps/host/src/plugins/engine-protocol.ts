@@ -1,8 +1,11 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
 import {
+  AgentGrantSchema,
   AppBundleManifestSchema,
   BlockedSchema,
   PluginAccountConsentSchema,
+  ThreadAccessModeSchema,
+  UserIdSchema,
 } from "@opensteer/core";
 import {
   OAuthBrokerDrivePickerSchema,
@@ -277,6 +280,24 @@ export const SandboxPublicationSchema = z.strictObject({
     })
     .optional(),
   originConnectionId: z.string().optional(),
+  binding: z
+    .strictObject({
+      userId: UserIdSchema,
+      originConnectionId: id.nullable(),
+      subject: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("person") }),
+        z.strictObject({
+          kind: z.literal("connection"),
+          agentConnectionId: id,
+          delegated: z.literal(true).optional(),
+        }),
+        z.strictObject({ kind: z.literal("binding"), bindingId: id }),
+      ]),
+      connection: z
+        .strictObject({ grant: AgentGrantSchema, accessMode: ThreadAccessModeSchema })
+        .nullish(),
+    })
+    .optional(),
   server: z
     .strictObject({
       componentId: id,
@@ -763,6 +784,8 @@ export class PluginServiceError extends Error {
     this.tag = tag;
   }
 }
+/** An error frame received from the engine for this exact request. */
+export class PluginEngineReplyError extends PluginServiceError {}
 export const EngineInitSchema = z.strictObject({
   databaseUrl: id,
   directory: id,

@@ -328,6 +328,10 @@ const webhookView = (w: z.infer<typeof EngineWebhookSchema>) => ({
  */
 function hostError(error: unknown): never {
   if (error instanceof PluginServiceError) {
+    if (error.tag === "PluginBindingUnavailable")
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
+      );
     const code =
       error.code === "invalid"
         ? "bad_request"
@@ -1285,16 +1289,15 @@ export class PluginOwnerApi {
       });
     const origin = prepared?.originConnectionId ?? undefined;
     const { sandbox } = command.parts;
-    const binding =
-      prepared?.connection !== undefined && !sandbox
-        ? {
-            userId,
-            pluginId: command.pluginId,
-            originConnectionId: prepared.originConnectionId,
-            subject,
-            connection: prepared.connection,
-          }
-        : undefined;
+    const binding = prepared
+      ? ({
+          userId,
+          pluginId: command.pluginId,
+          originConnectionId: prepared.originConnectionId,
+          subject,
+          connection: prepared.connection,
+        } satisfies PluginBindingRequest)
+      : undefined;
     const result = sandbox
       ? await this.#publishSandbox(
           command,
@@ -1304,6 +1307,7 @@ export class PluginOwnerApi {
           authority,
           origin,
           proposal,
+          binding,
         )
       : await this.#publishServerOrPages(
           command,
@@ -1315,30 +1319,6 @@ export class PluginOwnerApi {
           proposal,
           binding,
         );
-    if (!binding && this.#options.connections && prepared?.connection !== undefined) {
-      await this.#options.connections.bindPlugin({
-        userId,
-        pluginId: result.pluginId,
-        version: result.version,
-        subject,
-        connection: prepared.connection,
-        identity: {
-          requestedBy: userId,
-          idempotencyKey: createHash("sha256")
-            .update(publicationKey(command, userId, authority))
-            .update(":connection")
-            .digest("hex"),
-          type: "plugins.connection.set",
-          request: {
-            pluginId: result.pluginId,
-            version: result.version,
-            declared: command.connection ?? null,
-          },
-          authoritySource: authority?.identity.authoritySource ?? { kind: "person" },
-          ...(proposal?.readmit ? { admit: proposal.readmit } : {}),
-        },
-      });
-    }
     this.#options.bindingChanged?.(userId);
     return result;
   }
@@ -1481,6 +1461,7 @@ export class PluginOwnerApi {
     authority?: CommandAuthority,
     originConnectionId?: string,
     proposal?: CommandProposal,
+    binding?: PluginBindingRequest,
   ) {
     const { registry, apps } = runtime;
     if (command.pluginId && (await registry.backend(userId, command.pluginId))?.kind !== "engine")
@@ -1567,6 +1548,16 @@ export class PluginOwnerApi {
               ...(pages ? { pages } : {}),
               ...(server ? { server } : {}),
               ...(lineage && !command.pluginId ? { originConnectionId: lineage } : {}),
+              ...(binding
+                ? {
+                    binding: {
+                      userId: binding.userId,
+                      originConnectionId: binding.originConnectionId,
+                      subject: binding.subject,
+                      connection: binding.connection,
+                    },
+                  }
+                : {}),
             },
           },
           owner,

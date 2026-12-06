@@ -797,6 +797,7 @@ export class LocalServerService {
           readonly run: null;
           readonly agentBindingId?: never;
           readonly threadId?: never;
+          readonly recordOwnerHandoff?: NonNullable<ToolCaller["authorizeAtHandoff"]>;
         }),
     signal?: AbortSignal,
   ): Promise<LocalToolResponse> {
@@ -868,8 +869,11 @@ export class LocalServerService {
           : new Error("Local tool authority changed; the call was not sent.");
       throw admissionError;
     };
+    const recordOwnerHandoff =
+      "recordOwnerHandoff" in caller ? caller.recordOwnerHandoff : undefined;
     const handoff = async (send: () => Promise<void>) => {
       let sending: Promise<void> | undefined;
+      let ownerHandedOff = false;
       try {
         call.signal.throwIfAborted();
         await caller.authorize?.();
@@ -877,13 +881,18 @@ export class LocalServerService {
           await assertCallable(grants);
           await caller.authorizeAtHandoff?.(transaction);
           call.signal.throwIfAborted();
+          if (recordOwnerHandoff) return recordOwnerHandoff(transaction);
           // Start the wire submission under the authority fence. Its transport
           // acknowledgement and the server's work are outside that fence.
           sending = send();
           void sending.catch(() => undefined);
         });
+        if (recordOwnerHandoff) {
+          ownerHandedOff = true;
+          sending = send();
+        }
       } catch (error) {
-        if (!sending) denyAdmission(error);
+        if (!sending && !ownerHandedOff) denyAdmission(error);
         throw error;
       }
       await sending;
@@ -896,6 +905,11 @@ export class LocalServerService {
           await assertCallable(this.#store);
           await caller.authorize?.();
           call.signal.throwIfAborted();
+          if (recordOwnerHandoff)
+            await this.#store.withToolDispatch(async (transaction, grants) => {
+              await assertCallable(grants);
+              await recordOwnerHandoff(transaction);
+            });
         } catch (error) {
           denyAdmission(error);
         }
@@ -933,7 +947,7 @@ export class LocalServerService {
       if (call.timedOut || !call.signal.aborted) upstream.letGo();
       const computer = server?.runnerName ?? "Its computer";
       const closed = upstream.computer?.closeError ?? null;
-      if (integrationToolEffect(callable.tool.annotations) === "write") {
+      if (recordOwnerHandoff || integrationToolEffect(callable.tool.annotations) === "write") {
         return refusal(
           `${computer} did not confirm this${
             closed?.code === "too-large" ? ": its answer was too large to carry" : ""

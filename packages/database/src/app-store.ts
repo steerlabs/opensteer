@@ -857,8 +857,18 @@ export class AppStore {
         });
     }
     return commitPersonalMutation(this.database, async (tx, mutation) => {
-      const bind = input.pluginBinding
-        ? await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, input.pluginBinding)
+      const binding =
+        input.pluginBinding ??
+        (input.appId
+          ? {
+              userId: input.scope.userId,
+              pluginId: input.appId,
+              originConnectionId: null,
+              subject: { kind: "person" } as const,
+            }
+          : undefined);
+      const bind = binding
+        ? await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, binding)
         : undefined;
       await authorize?.(tx);
       const { agentHome } = await authorizeRun(tx, input.scope);
@@ -1632,6 +1642,12 @@ export class AppStore {
   }> {
     const id = parseAppId(appId);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
+      const bind = await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
+        userId: ownerId,
+        pluginId: id,
+        originConnectionId: null,
+        subject: { kind: "person" },
+      });
       const app = await lockApp(tx, ownerId, id);
       await this.#rollbackTarget(tx, app.id, app.computerId, targetVersion, component);
       const pinned = targetVersion !== app.latestVersion;
@@ -1662,6 +1678,12 @@ export class AppStore {
       // Local version rollback never silently deletes or breaks the cloud-shared copy;
       // the owner explicitly updates or removes the cloud copy when ready.
       const revokedAccess = await revokeAllAccess(tx, app.id, "local");
+      if (bind) {
+        await sql`set constraints mirror_registry_app, mirror_registry_app_update immediate`.execute(
+          tx,
+        );
+        await bind(app.id, targetVersion);
+      }
       mutation.bumpResource("tab");
       const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
       if (!record?.version) throw missing();

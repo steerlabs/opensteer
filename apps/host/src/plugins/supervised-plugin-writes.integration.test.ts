@@ -5,10 +5,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { callPluginTool } from "@opensteer/client/plugins";
+import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { personalWebBuildId } from "@opensteer/protocol";
 import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
@@ -39,6 +41,7 @@ const pluginFixture = () =>
 
 // These need a PostgreSQL test database, which `pnpm test:integration` provides.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
+const executionReceipt = z.object({ executionId: z.string() });
 
 /**
  * A supervised connected agent and a plugin the person installed: its write tool is offered and
@@ -105,7 +108,10 @@ integration("an installed plugin's write under a supervised connection", () => {
         path: "index.ts",
         content: `
 import { defineApp, object, string, mutation, router } from "apps";
-const tick = mutation({ input: object({ source: string() }) }, async (_ctx, { source }) => "ticked " + source);
+const tick = mutation({ input: object({ source: string() }) }, async (_ctx, { source }) => {
+  if (source === "confirmed failure") throw new Error("Ticker rejected the call");
+  return "ticked " + source;
+});
 export default defineApp({}, { tools: router({ tick }) });`,
       },
     ];
@@ -175,6 +181,217 @@ export default defineApp({}, { tools: router({ tick }) });`,
       threadId: null,
       terminalEvidenceAt: expect.any(Date),
     });
+  });
+
+  it("carries a publisher's connection across sandbox publications and rollback, while Disconnect leaves owner use available", async () => {
+    const agent = await connectAgent(host, { scope: "everything" });
+    close.unshift(() => agent.close());
+    const { pluginFixtureFiles } = await pluginFixture();
+    const folder = "sandbox-handover";
+    const write = async (revision: number) => {
+      for (const { path, content } of [
+        ...pluginFixtureFiles(revision).filter(({ path }) => path !== "index.ts"),
+        { path: "ui/index.html", content: `<!doctype html><h1>Handover ${revision}</h1>` },
+        {
+          path: "index.ts",
+          content: `import { defineApp, object, query, router } from "apps";
+export default defineApp({}, { tools: router({ revision: query({ input: object({}) }, async () => ${revision}) }) });`,
+        },
+      ]) {
+        const file = join(host.agentHome.path, folder, path);
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, content);
+      }
+    };
+    const command = () => ({
+      type: "plugins.publish" as const,
+      name: "Sandbox handover",
+      idempotencyKey: randomUUID(),
+      parts: { sandbox: { path: folder } },
+    });
+    const owner = { headers: host.ownerHeaders };
+    const agentPublish = async (input: Record<string, unknown>) => {
+      const reply = await agent.call("opensteer_command", { command: input });
+      expect(reply.structuredContent).toMatchObject({
+        status: "done",
+        result: { type: "plugins.publish" },
+      });
+      return reply.structuredContent!.result as { pluginId: string; version: number };
+    };
+    await write(1);
+    const first = await agentPublish({
+      ...command(),
+      connection: { grant: { scope: "everything" }, accessMode: "approval-required" },
+    });
+    const connections = new AgentConnectionStore(host.store.database);
+    const activeBinding = async (version: number) => {
+      const binding = await connections.pluginBinding(host.ownerId, first.pluginId, version);
+      expect(binding?.id).toEqual(expect.any(String));
+      const row = await host.store.database
+        .selectFrom("agentConnections")
+        .selectAll()
+        .where("id", "=", binding!.id)
+        .executeTakeFirstOrThrow();
+      expect(row).toMatchObject({
+        parentConnectionId: agent.id,
+        accessMode: "approval-required",
+        grant: { scope: "everything" },
+        revokedAt: null,
+      });
+      const view = await testRpcData(
+        host.origin,
+        "plugins.page.view",
+        { pluginId: first.pluginId, theme: "light" },
+        owner,
+      );
+      expect(view.entryUrl).toEqual(expect.any(String));
+      const entry = new URL(view.entryUrl!);
+      const page = await host.runtime.app.inject({
+        method: "GET",
+        url: entry.pathname + entry.search,
+        headers: { host: entry.host },
+      });
+      expect(page.statusCode).toBe(200);
+      expect(page.body).toContain(`Handover ${version}`);
+      const cookie = String(page.headers["set-cookie"]).split(";", 1)[0]!;
+      const info = await host.runtime.app.inject({
+        method: "GET",
+        url: "/__opensteer/api/info",
+        headers: { host: entry.host, cookie },
+      });
+      expect(info.json()).toMatchObject({ connectionAvailable: true, version });
+      return row.id;
+    };
+    const binding1 = await activeBinding(1);
+    await write(2);
+    expect(await agentPublish({ ...command(), pluginId: first.pluginId })).toMatchObject({
+      version: 2,
+    });
+    const binding2 = await activeBinding(2);
+    await write(3);
+    expect(
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        { ...command(), pluginId: first.pluginId },
+        owner,
+      ),
+    ).toMatchObject({ version: 3 });
+    const binding3 = await activeBinding(3);
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "plugins.version.activate",
+        pluginId: first.pluginId,
+        version: 2,
+        idempotencyKey: randomUUID(),
+      },
+      owner,
+    );
+    const rolled = await activeBinding(2);
+    expect(new Set([binding1, binding2, binding3, rolled]).size).toBe(4);
+
+    await connections.revoke(host.ownerId, agent.id);
+    expect(await connections.pluginBinding(host.ownerId, first.pluginId, 2)).toBeUndefined();
+    const view = await testRpcData(
+      host.origin,
+      "plugins.page.view",
+      { pluginId: first.pluginId, theme: "light" },
+      owner,
+    );
+    expect(view.entryUrl).toEqual(expect.any(String));
+    const entry = new URL(view.entryUrl!);
+    expect(
+      await host.runtime.app.inject({
+        method: "GET",
+        url: entry.pathname + entry.search,
+        headers: { host: entry.host },
+      }),
+    ).toMatchObject({ statusCode: 200 });
+    const result = await testRpcData(
+      host.origin,
+      "plugins.call",
+      {
+        pluginId: first.pluginId,
+        version: 2,
+        tool: "revision",
+        input: {},
+        idempotencyKey: randomUUID(),
+      },
+      owner,
+    );
+    expect(result).toMatchObject({ version: 2, result: { status: "completed" } });
+  });
+
+  it("records a handed-off owner call as unknown when the transport loses its answer", async () => {
+    const call = {
+      pluginId,
+      tool: "tick",
+      input: { source: "lost owner call" },
+      idempotencyKey: randomUUID(),
+    };
+    const owner = { headers: host.ownerHeaders };
+    const service = host.runtime.plugins;
+    const send = service.call;
+    const fault = vi
+      .spyOn(service, "call")
+      .mockImplementationOnce((input, context, signal, handoff) =>
+        send(input, context, signal, async (engine) => {
+          await handoff!(engine);
+          throw new Error("Engine transport lost at submission");
+        }),
+      );
+    let result;
+    try {
+      result = await testRpcData(host.origin, "plugins.call", call, owner);
+    } finally {
+      fault.mockRestore();
+    }
+    expect(result.result).toMatchObject({ status: "unknown" });
+    const { executionId: id } = executionReceipt.parse(result.result);
+    const records = host.runtime.pluginRequests.options.records;
+    await expect(records.execution(id)).resolves.toMatchObject({
+      connectionId: null,
+      engineUnsent: null,
+      contactLostAt: expect.any(Date),
+    });
+    expect(await testRpcData(host.origin, "plugins.call", call, owner)).toEqual(result);
+
+    // Emulate the same durable handoff at a crash, before the Host can record an outcome.
+    await host.store.database
+      .updateTable("pluginExecutions")
+      .set({ state: "running", contactLostAt: null, terminalEvidenceAt: null, reason: null })
+      .where("id", "=", id)
+      .execute();
+    await host.runtime.pluginRequests.recover();
+    expect((await testRpcData(host.origin, "plugins.call", call, owner)).result).toMatchObject({
+      executionId: id,
+      status: "unknown",
+    });
+  });
+
+  it("retains the answered failure from an owner call", async () => {
+    const answered = await testRpcData(
+      host.origin,
+      "plugins.call",
+      {
+        pluginId,
+        tool: "tick",
+        input: { source: "confirmed failure" },
+        idempotencyKey: randomUUID(),
+      },
+      { headers: host.ownerHeaders },
+    );
+    const { executionId } = executionReceipt.parse(answered.result);
+    await expect(
+      host.runtime.pluginRequests.options.records.execution(executionId),
+    ).resolves.toMatchObject({
+      engineUnsent: null,
+      terminalEvidenceAt: expect.any(Date),
+      contactLostAt: null,
+    });
+    expect(answered.result).toMatchObject({ status: "failed" });
   });
 
   it("offers it, asks the person once, runs it once when allowed and not at all when refused", async () => {

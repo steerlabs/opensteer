@@ -2,6 +2,13 @@ import type { ResolvedAccounts } from "apps/contracts";
 import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
 export { migrateEngineProduct };
 import { createHash } from "node:crypto";
+import { OpensteerError, UserIdSchema } from "@opensteer/core";
+import {
+  AgentConnectionStore,
+  PluginRegistryStore,
+  type AuthoritySubject,
+} from "@opensteer/database";
+import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option, Schema } from "effect";
 import type { SqlClient } from "effect/sql";
 import type { SandboxPublication } from "./engine-protocol.js";
@@ -33,6 +40,7 @@ import {
   type EngineAccountMetadata,
 } from "./engine-protocol.js";
 import { pluginNamespace } from "./provider-names.js";
+import { engineHomeTransaction } from "./engine-home-transaction.js";
 
 const table = ["opensteer_account_links"];
 type CreationKind =
@@ -669,24 +677,25 @@ export function engineAccounts(options: {
     // version keeps the author it was installed with.
     appDeployed: (app, version) =>
       Effect.gen(function* () {
-        const creation = yield* Creation;
-        yield* rememberCreation("plugin", {
-          status: "installed",
-          plugin: app,
-          version,
-          origin: creation?.origin,
-        });
-        const author = yield* InstallAuthor;
         const publication = yield* PublishSandbox;
-        if (yield* ActivateSandbox)
-          yield* storage(
-            sql`select public.registry_activate_stopped_component(${app.id}, ${version.id})`,
-          );
-        if (publication) {
-          yield* storage(sql`select public.registry_engine_app(${app.id})`);
-          if (publication.server) {
-            const server = publication.server;
-            const claimed = yield* storage(sql<{ plugin_id: string }>`
+        const recordDeployment = Effect.gen(function* () {
+          const creation = yield* Creation;
+          yield* rememberCreation("plugin", {
+            status: "installed",
+            plugin: app,
+            version,
+            origin: creation?.origin,
+          });
+          const author = yield* InstallAuthor;
+          if (yield* ActivateSandbox)
+            yield* storage(
+              sql`select public.registry_activate_stopped_component(${app.id}, ${version.id})`,
+            );
+          if (publication) {
+            yield* storage(sql`select public.registry_engine_app(${app.id})`);
+            if (publication.server) {
+              const server = publication.server;
+              const claimed = yield* storage(sql<{ plugin_id: string }>`
               update public.plugin_server_components component set
                 parent_plugin_id = plugin.id, pending_key = null, restore_version = null
               from public.plugin_registry_plugins plugin, public.plugin_registry_versions backing
@@ -699,9 +708,9 @@ export function engineAccounts(options: {
                   (placement.plugin_id, placement.version) = (backing.plugin_id, backing.version)
                   and placement.desired_state = 'stopped')
               returning component.plugin_id`);
-            if (!claimed[0]) yield* Effect.fail(new StorageError());
-          }
-          yield* storage(sql`update public.plugin_registry_versions as version set
+              if (!claimed[0]) yield* Effect.fail(new StorageError());
+            }
+            yield* storage(sql`update public.plugin_registry_versions as version set
               pages = ${publication.pages ? JSON.stringify(publication.pages) : null}::jsonb,
               page_source = ${publication.pageSource},
               server_component_id = ${publication.server?.componentId ?? null},
@@ -715,11 +724,11 @@ export function engineAccounts(options: {
             from public.plugin_registry_version_ids as mapping
             where (version.plugin_id, version.version) = (mapping.plugin_id, mapping.version)
               and mapping.plugin_id = ${app.id} and mapping.legacy_version_id = ${version.id}`);
-          if (publication.originConnectionId)
-            yield* storage(sql`update public.plugin_registry_plugins set origin_connection_id = ${publication.originConnectionId}
+            if (publication.originConnectionId)
+              yield* storage(sql`update public.plugin_registry_plugins set origin_connection_id = ${publication.originConnectionId}
               where id = ${app.id} and origin_connection_id is null`);
-        }
-        yield* storage(sql`insert into public.plugin_agent_settings
+          }
+          yield* storage(sql`insert into public.plugin_agent_settings
             (owner_user_id, plugin_id, access, author, version_authors)
           select personal.owner_id, ${app.id}, 'all', chosen.author,
             jsonb_build_object(${version.id}::text, chosen.author)
@@ -732,6 +741,63 @@ export function engineAccounts(options: {
           where personal.singleton_key = 'personal'
           on conflict (owner_user_id, plugin_id) do update set author = excluded.author,
             version_authors = plugin_agent_settings.version_authors || excluded.version_authors`);
+        });
+        const declared = publication?.binding;
+        const [personal] = yield* storage(sql<{ owner_id: string }>`
+          select owner_id from public.personal_settings where singleton_key = 'personal'`);
+        if (!declared && !personal) return yield* recordDeployment;
+        if (!personal || (declared && declared.userId !== personal.owner_id))
+          return yield* Effect.fail(new StorageError());
+        const userId = UserIdSchema.parse(personal.owner_id);
+        const savedSubject = declared?.subject;
+        const subject: AuthoritySubject =
+          savedSubject?.kind === "connection"
+            ? {
+                kind: "connection",
+                agentConnectionId: savedSubject.agentConnectionId,
+                ...(savedSubject.delegated ? { delegated: true } : {}),
+              }
+            : (savedSubject ?? { kind: "person" });
+        const run = Effect.runPromiseWith(yield* Effect.context<never>());
+        yield* engineHomeTransaction(sql, (database) =>
+          commitPersonalMutation(
+            database,
+            async (tx) => {
+              const bind = await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
+                userId,
+                pluginId: app.id,
+                originConnectionId: declared?.originConnectionId ?? null,
+                subject,
+                connection: declared?.connection,
+              });
+              await run(recordDeployment);
+              if (!bind) return;
+              if (!publication) await run(sql`select public.registry_engine_app(${app.id})`);
+              const canonical = await new PluginRegistryStore(tx).enginePublishedVersion(
+                userId,
+                app.id,
+                version.id,
+              );
+              if (!canonical)
+                throw new Error("Sandbox activation is absent from the plugin registry");
+              await bind(app.id, canonical.version);
+            },
+            undefined,
+            "non-retrying",
+          ),
+        ).pipe(
+          Effect.catch((error) =>
+            error instanceof OpensteerError && error.code === "not_found"
+              ? Effect.die(
+                  new PluginServiceError(
+                    "forbidden",
+                    "That item is unavailable.",
+                    "PluginBindingUnavailable",
+                  ),
+                )
+              : Effect.fail(new StorageError()),
+          ),
+        );
       }),
     appRemoving: () => Effect.void,
     appAccountConnected: (input) =>

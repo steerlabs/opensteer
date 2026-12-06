@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const pluginConnectionsMigrationName = "0151_plugin_connections";
+export const pluginConnectionsMigrationName = "0151_plugin_connections_contract";
 
 export async function applyPluginConnections(database: Kysely<unknown>): Promise<void> {
   await sql`

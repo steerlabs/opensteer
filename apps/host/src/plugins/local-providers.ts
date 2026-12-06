@@ -461,13 +461,13 @@ export class LocalProviders {
     if (!callable) return undefined;
     return (
       args: Record<string, unknown>,
-      authorize: NonNullable<ToolCaller["authorizeAtHandoff"]>,
+      recordOwnerHandoff: NonNullable<ToolCaller["authorizeAtHandoff"]>,
       signal: AbortSignal,
     ) =>
       this.#options.localServers.callTool(
         callable,
         args,
-        { kind: "person", run: null, authorizeAtHandoff: authorize },
+        { kind: "person", run: null, recordOwnerHandoff },
         signal,
       );
   }

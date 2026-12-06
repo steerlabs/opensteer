@@ -180,7 +180,6 @@ it("keeps post-0025 migrations compatible with a running previous Host unless ma
       if (
         // Tabs/apps have an explicitly approved breaking storage migration.
         name === tabsAndAppsMigrationName ||
-        name === pluginConnectionsMigrationName ||
         name === personalCurrentStateMigrationName ||
         Number(name.slice(0, 4)) <= 25 ||
         /(?:^|_)contract(?:_|$)/u.test(name)

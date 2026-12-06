@@ -27,7 +27,6 @@ import {
   type OpensteerStore,
   type PluginExecutionRecord,
   liveConnection,
-  readLiveAgentConnectionRow,
 } from "@opensteer/database";
 import {
   commitPersonalMutation,
@@ -47,6 +46,7 @@ import {
   type PluginCaller,
   type PluginExecution,
   PluginServiceError,
+  PluginEngineReplyError,
   pluginComputerStoppedReason,
   operations,
 } from "./engine-protocol.js";
@@ -58,7 +58,11 @@ import { workspaceMcpServers } from "apps/contracts";
 import { sql } from "kysely";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { AppService } from "../apps/app-service.js";
-import { localToolBlocked, type LocalToolResponse } from "../local-servers/mcp-clients.js";
+import {
+  answeredMcpError,
+  localToolBlocked,
+  type LocalToolResponse,
+} from "../local-servers/mcp-clients.js";
 
 export const pluginInterruptedReason =
   "Plugin program interrupted. Earlier calls may have taken effect. Check current state with a safe read; never rerun the program blindly.";
@@ -171,20 +175,14 @@ export class PluginExecutions {
     const target = await new PluginRegistryStore(database).activeVersion(userId, input.pluginId);
     if (!target || (input.version !== undefined && input.version !== target.version))
       throw missing();
-    const readmit = async (tx: typeof database, lock = false) => {
-      const connection = target.originConnectionId
-        ? await readLiveAgentConnectionRow(tx, userId, target.originConnectionId, lock)
-        : undefined;
+    const readmit = async (tx: typeof database) => {
       if (
-        (target.originConnectionId && !connection) ||
         (await new PluginRegistryStore(tx).activeVersion(userId, input.pluginId))?.version !==
-          target.version
+        target.version
       )
         throw missing();
       signal?.throwIfAborted();
-      return connection;
     };
-    await readmit(database);
     const context = { caller: pluginOwnerId, mode: "automatic" } as const;
     const path =
       target.sandbox && target.namespace
@@ -214,7 +212,7 @@ export class PluginExecutions {
     const submission = new AbortController();
     const lifetime = signal ? AbortSignal.any([submission.signal, signal]) : submission.signal;
     const reserved = await commitPersonalMutation(database, async (tx) => {
-      const connection = await readmit(tx, true);
+      await readmit(tx);
       const existing = await new PluginAgentStore(tx).execution(id);
       if (existing) return existing;
       await new PluginAgentStore(tx).insert({
@@ -228,9 +226,9 @@ export class PluginExecutions {
         ownerCallVersion: target.version,
         caller: context.caller,
         mode: context.mode,
-        connectionId: connection?.id ?? null,
-        admittedGrantRevision: connection?.grantRevision ?? null,
-        admittedAccessMode: connection?.accessMode ?? null,
+        connectionId: null,
+        admittedGrantRevision: null,
+        admittedAccessMode: null,
         engineUnsent: true,
         state: "running",
         requestId: null,
@@ -243,21 +241,18 @@ export class PluginExecutions {
     });
     if (reserved) return receipt(reserved);
     this.#submissions.set(id, submission);
-    let managedSubmitted = false;
-    const beforeSend = async (engineProcess: EngineProcess | null) => {
-      await commitPersonalMutation(database, async (tx) => {
-        await readmit(tx, true);
-        lifetime.throwIfAborted();
-        const updated = await tx
-          .updateTable("pluginExecutions")
-          .set({ engineProcess, engineUnsent: null })
-          .where("id", "=", id)
-          .where("state", "=", "running")
-          .where("engineUnsent", "=", true)
-          .where("terminalEvidenceAt", "is", null)
-          .executeTakeFirst();
-        if (!updated.numUpdatedRows) throw missing();
-      });
+    const recordSend = async (tx: typeof database, engineProcess: EngineProcess | null) => {
+      await readmit(tx);
+      lifetime.throwIfAborted();
+      const updated = await tx
+        .updateTable("pluginExecutions")
+        .set({ engineProcess, engineUnsent: null })
+        .where("id", "=", id)
+        .where("state", "=", "running")
+        .where("engineUnsent", "=", true)
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirst();
+      if (!updated.numUpdatedRows) throw missing();
     };
     try {
       if (sandbox && path) {
@@ -266,31 +261,20 @@ export class PluginExecutions {
           { calls: { path, input: input.input }, executionId: id },
           context,
           lifetime,
-          beforeSend,
+          (process) => commitPersonalMutation(database, (tx) => recordSend(tx, process)),
         );
         await this.#reports;
         await this.#record(engine);
       } else {
-        await beforeSend(null);
         const result = localTool
-          ? await localTool(
-              input.input,
-              async (tx) => {
-                await readmit(tx, true);
-              },
-              lifetime,
-            )
+          ? await localTool(input.input, (tx) => recordSend(tx, null), lifetime)
           : await apps!.callManagedMcp({
               appId: managedId!,
               owner: userId,
               version: target.runtimeVersion!,
               subject: { kind: "person" },
-              authorize: async (tx) => {
-                await readmit(tx, true);
-              },
-              onSubmitted: () => {
-                managedSubmitted = true;
-              },
+              authorize: readmit,
+              recordOwnerHandoff: (tx) => recordSend(tx, null),
               args: input.input,
               tool: input.tool,
               signal: lifetime,
@@ -313,15 +297,14 @@ export class PluginExecutions {
       }
       return receipt((await this.options.records.execution(id))!);
     } catch (error) {
+      await this.#reports;
+      const row = await this.options.records.execution(id);
+      if (row?.terminalEvidenceAt && terminal.has(row.state)) return receipt(row);
+      // A reply is evidence only when it came from the matching engine or server request.
       const lost =
-        error instanceof OperationOutcomeUnknown ||
-        (managedSubmitted &&
-          error instanceof OpensteerError &&
-          error.reason === "outcome_unknown") ||
-        (sandbox &&
-          this.options.service.executionWasSent(id) &&
-          error instanceof PluginServiceError &&
-          (error.code === "interrupted" || error.code === "cancelled"));
+        row?.engineUnsent === null &&
+        !(error instanceof PluginEngineReplyError) &&
+        !answeredMcpError(error);
       this.options.authority.endOwnerCall(id);
       const now = new Date();
       const settled = await this.options.records.updateLive(id, {
@@ -420,28 +403,42 @@ export class PluginExecutions {
   async #record(execution: PluginExecution, contactLost = false) {
     const row = await this.options.records.execution(execution.id);
     if (!row || row.caller !== execution.caller) return;
-    if ((execution.drained || contactLost) && !row.terminalEvidenceAt) {
-      const now = new Date();
-      await this.options.store.database
-        .updateTable("pluginExecutions")
-        .set({ terminalEvidenceAt: now, contactLostAt: contactLost ? now : null })
-        .where("id", "=", row.id)
-        .where("terminalEvidenceAt", "is", null)
-        .execute();
-    }
-    if (terminal.has(row.state)) return;
+    const answer = execution.result?.execution;
+    const ownerResult = row.ownerCallDigest !== null && execution.state === "completed";
+    const unconfirmed =
+      contactLost ||
+      (ownerResult && answer?.toolCalls.some(({ outcome }) => outcome === "interrupted"));
+    const failed =
+      ownerResult &&
+      (answer?.ok === false || answer?.toolCalls.some(({ outcome }) => outcome === "failure"));
+    const state = unconfirmed && ownerResult ? "interrupted" : failed ? "failed" : execution.state;
+    const now = new Date();
+    const evidence =
+      (execution.drained || contactLost) && !row.terminalEvidenceAt
+        ? { terminalEvidenceAt: now, contactLostAt: unconfirmed ? now : null }
+        : undefined;
     const result =
-      execution.state === "completed" && execution.result
+      execution.state === "completed" && execution.result && !unconfirmed
         ? object.parse({
             data: execution.result,
             ...(execution.targets ? { targets: execution.targets } : {}),
           })
         : null;
-    const updated = await this.options.records.updateLive(execution.id, {
-      state: execution.state,
-      result,
-      reason: execution.reason ?? null,
-    });
+    const updated = terminal.has(row.state)
+      ? undefined
+      : await this.options.records.updateLive(execution.id, {
+          state,
+          result,
+          reason: unconfirmed && ownerResult ? pluginInterruptedReason : (execution.reason ?? null),
+          ...evidence,
+        });
+    if (!updated && evidence)
+      await this.options.store.database
+        .updateTable("pluginExecutions")
+        .set(evidence)
+        .where("id", "=", row.id)
+        .where("terminalEvidenceAt", "is", null)
+        .execute();
     if (!updated) return;
     if (
       ["interrupted", "expired", "cancelled", "failed"].includes(execution.state) &&
@@ -532,7 +529,9 @@ export class PluginExecutions {
     await database
       .updateTable("pluginExecutions")
       .set({ contactLostAt: new Date() })
-      .where("connectionId", "is not", null)
+      .where((eb) =>
+        eb.or([eb("connectionId", "is not", null), eb("ownerCallDigest", "is not", null)]),
+      )
       .where("engineUnsent", "is distinct from", true)
       .where("terminalEvidenceAt", "is", null)
       .where("contactLostAt", "is", null)

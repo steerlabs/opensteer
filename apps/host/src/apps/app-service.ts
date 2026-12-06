@@ -2414,7 +2414,7 @@ export class AppService {
     readonly subject: AuthoritySubject;
     readonly connectionId?: string;
     readonly authorize: (tx: Transaction<DatabaseSchema>) => Promise<void>;
-    readonly onSubmitted?: () => void;
+    readonly recordOwnerHandoff?: (tx: Transaction<DatabaseSchema>) => Promise<void>;
     readonly tool: string;
     readonly args: Readonly<Record<string, unknown>>;
     readonly signal: AbortSignal;
@@ -2481,18 +2481,27 @@ export class AppService {
       await session.connect();
       let submitted = false;
       try {
-        const begin = async (tx: Transaction<DatabaseSchema>) => {
-          await checkHandoff(tx);
+        const send = () => {
           submitted = true;
-          input.onSubmitted?.();
           const sent = session.request((client) =>
             client.callTool({ name: input.tool, arguments: input.args }, undefined, { signal }),
           );
           void sent.catch(() => undefined);
           return { sent };
         };
+        if (input.recordOwnerHandoff) {
+          const recordOwnerHandoff = input.recordOwnerHandoff;
+          await withPersonalTransaction(apps.database, async (tx) => {
+            await checkHandoff(tx);
+            await recordOwnerHandoff(tx);
+          });
+          return await send().sent;
+        }
         return await (
-          await withPersonalTransaction(apps.database, begin)
+          await withPersonalTransaction(apps.database, async (tx) => {
+            await checkHandoff(tx);
+            return send();
+          })
         ).sent;
       } catch (error) {
         if (!submitted || answeredMcpError(error)) throw error;

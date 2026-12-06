@@ -470,22 +470,35 @@ export class LocalServerRegistry {
           })()
         : await scoped.install({
             beforeInstall: async (transaction) => {
-              if (publication?.binding) {
+              const registry = new PluginRegistryStore(transaction);
+              const existing =
+                !publication && updating
+                  ? await registry.packageServer(input.actorUserId, pluginId)
+                  : undefined;
+              const binding =
+                publication?.binding ??
+                (existing
+                  ? {
+                      userId: input.actorUserId,
+                      subject: { kind: "person" } as const,
+                      originConnectionId: null,
+                      pluginId: existing.id,
+                    }
+                  : undefined);
+              if (binding) {
                 const bind = await new AgentConnectionStore(transaction).preparePluginBindingCommit(
                   transaction,
-                  publication.binding,
+                  binding,
                 );
-                applyBinding = async () => {
-                  await sql`set constraints mirror_registry_local_source, mirror_registry_local_secret immediate`.execute(
-                    transaction,
-                  );
-                  const plugin = await new PluginRegistryStore(transaction).packageServer(
-                    input.actorUserId,
-                    pluginId,
-                  );
-                  if (!plugin?.activeVersion) throw refused("not_found", commandNotFoundMessage);
-                  await bind(plugin.id, plugin.activeVersion);
-                };
+                if (bind)
+                  applyBinding = async () => {
+                    await sql`set constraints mirror_registry_local_source, mirror_registry_local_secret immediate`.execute(
+                      transaction,
+                    );
+                    const plugin = await registry.packageServer(input.actorUserId, pluginId);
+                    if (!plugin?.activeVersion) throw refused("not_found", commandNotFoundMessage);
+                    await bind(plugin.id, plugin.activeVersion);
+                  };
               }
               await input.authorize?.();
               await admitPlacement(transaction);

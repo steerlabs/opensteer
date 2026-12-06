@@ -204,24 +204,96 @@ describeStore("plugin connections", (test) => {
     await expect(liveAgentConnection(database, f.userId, first!.id)).rejects.toMatchObject({
       code: "forbidden",
     });
-    expect(await connections.pluginBinding(f.userId, v1.appId, v1.version)).toBeUndefined();
+    const replacedFirst = await connections.pluginBinding(f.userId, v1.appId, v1.version);
+    expect(replacedFirst?.id).toEqual(expect.any(String));
+    expect(replacedFirst?.id).not.toBe(first!.id);
+    await expect(liveAgentConnection(database, f.userId, replacedFirst!.id)).resolves.toMatchObject(
+      {
+        grant: everything,
+        accessMode: "approval-required",
+      },
+    );
 
     // A version can become active twice before the cleanup worker sees that it was replaced.
     await apps.rollback(f.userId, v2.appId, v2.version);
     await expect(liveAgentConnection(database, f.userId, second!.id)).rejects.toMatchObject({
       code: "forbidden",
     });
-    expect(await connections.pluginBinding(f.userId, v2.appId, v2.version)).toBeUndefined();
-    await connections.bindPlugin({
-      userId: f.userId,
-      pluginId: v2.appId,
-      version: v2.version,
-      subject: person,
-      connection: { grant: everything, accessMode: "approval-required" },
+    const replacedSecond = await connections.pluginBinding(f.userId, v2.appId, v2.version);
+    expect(replacedSecond?.id).toEqual(expect.any(String));
+    expect(new Set([first!.id, second!.id, replacedFirst!.id, replacedSecond!.id]).size).toBe(4);
+  });
+
+  test("narrows an inherited binding to the publishing connection's current grant and mode", async ({
+    storeFixture,
+  }) => {
+    const { database, startRunFixture } = storeFixture;
+    const { userId } = await startRunFixture("plugin-inherited-binding");
+    const connections = new AgentConnectionStore(database);
+    const parent = await connections.create({
+      userId,
+      label: "Publisher",
+      clientName: "Publisher",
+      accessMode: "full-access",
+      resource: "local",
+      grant: everything,
     });
-    expect((await connections.pluginBinding(f.userId, v2.appId, v2.version))?.id).not.toBe(
-      second!.id,
-    );
+    await connections.connect(parent.id, { accessHash: randomUUID() });
+    const appStore = new AppStore(database);
+    const subject = { kind: "connection", agentConnectionId: parent.id } as const;
+    const scope = {
+      userId,
+      threadId: null,
+      runId: null,
+      callerKey: `connection:${parent.id}`,
+      originConnectionId: parent.id,
+    };
+    const first = await appStore.commit({
+      scope,
+      name: "Page",
+      publishKey: randomUUID(),
+      html: { sha256: "a".repeat(64), sizeBytes: 20 },
+      pluginBinding: {
+        userId,
+        subject,
+        originConnectionId: parent.id,
+        connection: { grant: everything, accessMode: "full-access" },
+      },
+    });
+    const original = await connections.pluginBinding(userId, first.appId, first.version);
+    expect(original?.id).toEqual(expect.any(String));
+    await connections.update(userId, {
+      connectionId: parent.id,
+      expectedRevision: (await liveAgentConnection(database, userId, parent.id)).grantRevision,
+      grant: tasksOnly,
+      accessMode: "approval-required",
+    });
+    const next = await appStore.commit({
+      appId: first.appId,
+      scope,
+      name: "Page",
+      publishKey: randomUUID(),
+      html: { sha256: "b".repeat(64), sizeBytes: 20 },
+      pluginBinding: { userId, pluginId: first.appId, subject, originConnectionId: parent.id },
+    });
+    const carried = await connections.pluginBinding(userId, next.appId, next.version);
+    expect(carried?.id).toEqual(expect.any(String));
+    expect(carried?.id).not.toBe(original?.id);
+    await expect(liveAgentConnection(database, userId, carried!.id)).resolves.toMatchObject({
+      grant: tasksOnly,
+      accessMode: "approval-required",
+    });
+    expect(
+      await database
+        .selectFrom("agentConnections")
+        .select(["parentConnectionId", "grant", "accessMode"])
+        .where("id", "=", carried!.id)
+        .executeTakeFirst(),
+    ).toEqual({
+      parentConnectionId: parent.id,
+      grant: tasksOnly,
+      accessMode: "approval-required",
+    });
   });
 
   for (const ending of ["before-send", "after-send", "child-stop"] as const) {

@@ -1,4 +1,6 @@
-import { requirePersonalOwner } from "./personal-settings-store.js";
+import { findPersonalSettings, requirePersonalOwner } from "./personal-settings-store.js";
+import { AgentConnectionStore } from "./agent-connection-store.js";
+import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -7,7 +9,7 @@ import {
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
 import { randomUUID } from "node:crypto";
-import type { Kysely, Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { OpensteerError, type UserId, type RunnerId, type ThreadId } from "@opensteer/core";
 import type { DatabaseSchema, PluginStaticPages } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
@@ -262,6 +264,18 @@ export class PluginStore {
     // The single personal write path: the new version, installations and launches
     // reach clients as one plugin change.
     await commitPersonalMutation(this.database, async (tx, mutation) => {
+      const owner = (await findPersonalSettings(tx))?.ownerId;
+      const registry = new PluginRegistryStore(tx);
+      const prior = owner ? await registry.packageServer(owner, input.pluginId) : undefined;
+      const bind =
+        owner && prior
+          ? await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
+              userId: owner,
+              pluginId: prior.id,
+              originConnectionId: null,
+              subject: { kind: "person" },
+            })
+          : undefined;
       const plugin = await tx
         .selectFrom("plugins")
         .select(["id", "currentVersionId"])
@@ -342,6 +356,13 @@ export class PluginStore {
           })
           .where("id", "=", server.id)
           .execute();
+      }
+      if (owner && bind) {
+        await sql`set constraints mirror_registry_local_source, mirror_registry_local_secret immediate`.execute(
+          tx,
+        );
+        const active = await registry.packageServer(owner, input.pluginId);
+        if (active?.activeVersion) await bind(active.id, active.activeVersion);
       }
     });
   }
