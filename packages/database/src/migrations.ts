@@ -51,7 +51,10 @@ import {
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
 import { applyPluginPageSelection } from "./plugin-page-selection-migration.js";
-import { applyPluginServerLifecycle } from "./plugin-server-lifecycle-migration.js";
+import {
+  applyPluginPlacementRetirement,
+  applyPluginServerLifecycle,
+} from "./plugin-server-lifecycle-migration.js";
 import {
   registryLocalServerSql,
   registryPackageVersionProjection,
@@ -1355,6 +1358,7 @@ export function migrationProvider(options?: {
                     .execute(db);
                 },
               },
+              "0154_retire_plugin_placements": { up: applyPluginPlacementRetirement },
             }
           : {}),
       };

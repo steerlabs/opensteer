@@ -250,12 +250,17 @@ export class LocalMcpServerStore {
       if ((await admitServerPlacement(tx, execution, attempt.runnerId)).answer !== "now")
         throw changedServer();
       const server = await tx
-        .selectFrom("integrationServers")
-        .select("id")
-        .where("id", "=", serverId)
-        .where("runtimeOwnerAttemptId", "=", attemptId)
-        .where("runtimeRequested", "=", true)
-        .forShare()
+        .selectFrom("integrationServers as server")
+        .innerJoin("pluginRegistryIds as mapping", (join) =>
+          join.on("mapping.kind", "=", "local-server").onRef("mapping.legacyId", "=", "server.id"),
+        )
+        .innerJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
+        .select("server.id")
+        .where("server.id", "=", serverId)
+        .where("server.runtimeOwnerAttemptId", "=", attemptId)
+        .where("placement.desiredState", "=", "running")
+        .whereRef("placement.generation", "=", "server.toolGeneration")
+        .forShare("server")
         .executeTakeFirst();
       if (!server) throw changedServer();
     });
@@ -751,7 +756,6 @@ async function serverRows(
       "integrationServers.status",
       "integrationServers.statusDetail",
       "integrationServers.toolGeneration",
-      "integrationServers.runtimeRequested",
       "integrationServers.runtimeStartKey",
       "integrationServers.runtimeOwnerAttemptId",
       "integrationServers.transport",
@@ -797,30 +801,33 @@ async function records(
             .execute()
         ).map((row) => [row.id, row] as const),
   );
-  return servers.map(({ row, transport }) => ({
-    approvedLaunchDigest: row.approvedLaunchDigest,
-    id: row.id,
-    installationId: row.installationId,
-    installationTitle: row.installationTitle,
-    launch: transport.launch,
-    launchDigest: localMcpLaunchDigest(transport.launch),
-    runtimeRequested: row.runtimeRequested,
-    runtimeStartKey: row.runtimeStartKey,
-    runtimeOwnerAttemptId: row.runtimeOwnerAttemptId,
-    toolGeneration: row.toolGeneration,
-    running:
+  return servers.map(({ row, transport }) => {
+    const running =
       row.desiredState === "running" &&
       row.placementRunnerId === transport.runnerId &&
-      Number(row.placementGeneration) === row.toolGeneration,
-    name: row.name,
-    pluginName: row.pluginName,
-    runnerId: transport.runnerId,
-    deviceId: transport.runnerId ? (computers.get(transport.runnerId)?.deviceId ?? null) : null,
-    runnerName: transport.runnerId ? (computers.get(transport.runnerId)?.name ?? null) : null,
-    status: row.status,
-    statusDetail: row.statusDetail,
-    declined: row.status === "disabled" && row.statusDetail === declinedSentence,
-  }));
+      Number(row.placementGeneration) === row.toolGeneration;
+    return {
+      approvedLaunchDigest: row.approvedLaunchDigest,
+      id: row.id,
+      installationId: row.installationId,
+      installationTitle: row.installationTitle,
+      launch: transport.launch,
+      launchDigest: localMcpLaunchDigest(transport.launch),
+      runtimeRequested: running,
+      runtimeStartKey: row.runtimeStartKey,
+      runtimeOwnerAttemptId: row.runtimeOwnerAttemptId,
+      toolGeneration: row.toolGeneration,
+      running,
+      name: row.name,
+      pluginName: row.pluginName,
+      runnerId: transport.runnerId,
+      deviceId: transport.runnerId ? (computers.get(transport.runnerId)?.deviceId ?? null) : null,
+      runnerName: transport.runnerId ? (computers.get(transport.runnerId)?.name ?? null) : null,
+      status: row.status,
+      statusDetail: row.statusDetail,
+      declined: row.status === "disabled" && row.statusDetail === declinedSentence,
+    };
+  });
 }
 
 /** The answered request, verified as that Mac's owner's, and the server it names. */
@@ -927,19 +934,24 @@ async function lockedRunning(
   launchDigest: string,
 ) {
   const server = await transaction
-    .selectFrom("integrationServers")
+    .selectFrom("integrationServers as server")
+    .innerJoin("pluginRegistryIds as mapping", (join) =>
+      join.on("mapping.kind", "=", "local-server").onRef("mapping.legacyId", "=", "server.id"),
+    )
+    .innerJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
     .select([
-      "status",
-      "toolGeneration",
-      "transport",
-      "runtimeRequested",
-      "runtimeStartKey",
-      "runtimeOwnerAttemptId",
+      "server.status",
+      "server.toolGeneration",
+      "server.transport",
+      "server.runtimeStartKey",
+      "server.runtimeOwnerAttemptId",
     ])
-    .where("id", "=", serverId)
-    .forNoKeyUpdate()
+    .where("server.id", "=", serverId)
+    .where("placement.desiredState", "=", "running")
+    .whereRef("placement.generation", "=", "server.toolGeneration")
+    .forNoKeyUpdate("server")
     .executeTakeFirst();
-  if (!server || server.status === "disabled" || !server.runtimeRequested) {
+  if (!server || server.status === "disabled") {
     return null;
   }
   const transport = IntegrationServerTransportSchema.parse(server.transport);

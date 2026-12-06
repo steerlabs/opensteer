@@ -359,6 +359,7 @@ type State = {
   statementViolations: Set<string>;
   held: Map<string, Held>;
   privateRows: Set<string>;
+  mutatedTables: Set<string>;
   high?: Held;
   last: Map<string, string>;
   migration: boolean;
@@ -624,6 +625,13 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
           throw new Error("Local plugin registry flush no longer orders tool rows");
         orderedDeferredTables.add("plugin_server_tools");
       }
+      if (
+        procedure === "registry_recheck_runner_placement" &&
+        /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set desired_state = 'stopped' where plugin_id = plugin_key;/u.test(
+          byName.get(procedure) ?? "",
+        )
+      )
+        orderedDeferredTables.add("plugin_servers");
       // This cursor is the generation-row ordering contract in migration 0078.
       // Check the installed body so a changed implementation cannot retain the ordering claim.
       if (procedure === "opensteer_flush_integration_authority") {
@@ -680,6 +688,7 @@ function sessionState(client: Client): State {
     statementViolations: new Set(),
     held,
     privateRows: new Set(),
+    mutatedTables: new Set(),
     last: new Map(),
     migration: false,
     functions: new Map(),
@@ -956,7 +965,21 @@ async function checked(
   state.statementViolations.clear();
   await trackAdvisories(client, config, origin, state);
   const classification = classify(sql);
+  if (classification.mutation) state.mutatedTables.add(classification.mutation.table);
   const flushingDeferred = /^set\s+constraints\s+all\s+immediate\s*;?$/iu.test(sql);
+  // pgrowlocks reports physical order. Recognize the verified placement cursor only when
+  // this transaction retires a device and leaves the app and package adapters alone.
+  const retiringPlacements =
+    flushingDeferred &&
+    ["runners", "devices", "device_drivers"].some((table) => state.mutatedTables.has(table)) &&
+    ![
+      "integration_servers",
+      "integration_installations",
+      "plugins",
+      "apps",
+      "app_servers",
+      "app_versions",
+    ].some((table) => state.mutatedTables.has(table));
   if (flushingDeferred)
     for (const table of state.deferredTables)
       classification.targets.push({
@@ -1076,7 +1099,9 @@ async function checked(
       (table === "client_changes" &&
         /^\s*delete\b/iu.test(statement) &&
         [...state.held.keys()].some((key) => key.startsWith("client_sync_state:"))) ||
-      (flushingDeferred && state.orderedDeferredTables.has(table)) ||
+      (flushingDeferred &&
+        state.orderedDeferredTables.has(table) &&
+        (table !== "plugin_servers" || retiringPlacements)) ||
       (table === "plugin_owner_settings" &&
         state.orderedDeferredTables.has(table) &&
         classification.ts.some(

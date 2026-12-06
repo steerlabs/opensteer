@@ -1,7 +1,11 @@
 export const registryApprovedServerIntent =
   "and legacy.approved_launch_digest = registry_launch_digest(legacy.transport->'launch')";
 
-export function registryLocalServerSql(intent: string, projectOrigin = false) {
+export function registryLocalServerSql(
+  intent: string,
+  projectOrigin = false,
+  retainStoppedPlacement = false,
+) {
   return `create or replace function registry_local_server(server_key text) returns void language plpgsql as $$
 declare
   legacy record;
@@ -168,6 +172,16 @@ begin
     values (registered_id, selected_version, runner_key,
       case when legacy.status <> 'disabled' and legacy.installation_status <> 'disabled'
         ${intent}
+        ${
+          retainStoppedPlacement
+            ? `
+        and not exists (
+          select 1 from plugin_servers previous where previous.plugin_id = registered_id
+            and previous.computer_id = runner_key and previous.generation = legacy.tool_generation
+            and previous.desired_state = 'stopped'
+        )`
+            : ""
+        }
         and (pinned_version is not null or legacy.current_version_id is null or exists (
           select 1 from plugin_versions version where version.id = legacy.current_version_id
             and version.digest = descriptor->'launch'->>'packageDigest'

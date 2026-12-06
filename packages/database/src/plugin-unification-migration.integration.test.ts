@@ -441,6 +441,7 @@ it("preserves app, engine and runner estates and their backend identities across
     { migrationName: "0151_plugin_page_selection", direction: "Up", status: "Success" },
     { migrationName: "0152_plugin_server_lifecycle", direction: "Up", status: "Success" },
     { migrationName: "0153_plugin_packaged_pages", direction: "Up", status: "Success" },
+    { migrationName: "0154_retire_plugin_placements", direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
   const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
@@ -857,6 +858,7 @@ it("reprojects direct servers on install, stop, rename and device removal", asyn
     .set({ status: "active" })
     .where("id", "=", installationId)
     .execute();
+  await local.requestState(home.userId, server.id, true);
   const deviceId = (await getSelfDeviceId(database, home.runnerId))!;
   await database
     .updateTable("devices")
@@ -864,6 +866,19 @@ it("reprojects direct servers on install, stop, rename and device removal", asyn
     .where("id", "=", deviceId)
     .execute();
   expect(await local.get(server.id)).toMatchObject({ running: false, runtimeRequested: false });
+  await database
+    .updateTable("devices")
+    .set({ removedAt: null })
+    .where("id", "=", deviceId)
+    .execute();
+  await database
+    .updateTable("integrationServers")
+    .set({ statusDetail: "Refreshed after reconnect" })
+    .where("id", "=", server.id)
+    .execute();
+  expect(await local.get(server.id)).toMatchObject({ running: false, runtimeRequested: false });
+  await local.requestState(home.userId, server.id, true);
+  expect(await local.get(server.id)).toMatchObject({ running: true, runtimeRequested: true });
 });
 
 it("moves a retained server and retires several placements in registry key order", async () => {
