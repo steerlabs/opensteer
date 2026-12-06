@@ -5,9 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stagePluginEngineRuntime } from "./stage-runtime.js";
-import { PluginService } from "../../apps/host/src/plugins/plugin-service.js";
-import { pluginFixtureFiles, pluginFixtureProcesses, pluginFixtureRegistry } from "./fixture.ts";
+import type { PluginService } from "../../apps/host/src/plugins/plugin-service.js";
 
 const usage = `Usage:
   pnpm measure:plugin-engine -- --payload-only
@@ -25,6 +23,17 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   process.stdout.write(usage);
   process.exit(0);
 }
+
+// Imported after the help check, which then needs none of the Host.
+const [
+  { stagePluginEngineRuntime },
+  { PluginService: Service },
+  { pluginFixtureFiles, pluginFixtureProcesses, pluginFixtureRegistry },
+] = await Promise.all([
+  import("./stage-runtime.js"),
+  import("../../apps/host/src/plugins/plugin-service.js"),
+  import("./fixture.ts"),
+]);
 
 const payload = await mkdtemp(join(tmpdir(), "opensteer-plugin-payload-"));
 try {
@@ -102,7 +111,7 @@ if (!process.argv.includes("--payload-only")) {
     )
       throw new Error(JSON.stringify(result));
   };
-  let service = new PluginService(options);
+  let service = new Service(options);
   const owned = new Set<number>();
   const track = () => {
     const pid = service.state().pid;
@@ -127,7 +136,7 @@ if (!process.argv.includes("--payload-only")) {
     }
     track();
     await service.close();
-    service = new PluginService(options);
+    service = new Service(options);
     await service.start();
     sample("Host started, 10 plugins installed", service);
     await call(service, 1);

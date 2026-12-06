@@ -2,9 +2,9 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFile, cp, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
-import { expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { parseHostConfig } from "../packages/config/src/index.js";
 import { createDatabase } from "../packages/database/src/connection.js";
@@ -34,12 +34,81 @@ import {
 const deadline = <T>(work: Promise<T>, message: string) =>
   withTimeout(work, 20_000, { timeoutError: () => new Error(message) });
 
+const platform = process.platform as "darwin" | "linux" | "win32";
+const architecture = process.arch === "x64" ? "amd64" : "arm64";
+
+/** The packaged runtime the Desktop ships, built from this source, and its Host module loaded. */
+interface PackagedRuntime {
+  readonly directory: string;
+  readonly staged: string;
+  readonly createHostRuntime: typeof createHostRuntime;
+}
+let packaged: PackagedRuntime | undefined;
+/** The build's directory and its steps, removed after the file even when the build failed. */
+let built: { directory: string; steps: Promise<unknown> } | undefined;
+
+// Building the packaged runtime is the file's fixture, not what the test proves: it is built once,
+// the Host bundle and the staged native runtimes side by side, before the Host is started from it.
+beforeAll(async () => {
+  if (process.platform === "win32") return;
+  if (!["darwin", "linux"].includes(process.platform))
+    throw new Error("No desktop target for this test");
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-packaged-plugins-")));
+  built = { directory, steps: Promise.resolve() };
+  const staged = join(directory, "runtime");
+  const main = join(directory, "host-entry.ts");
+  await writeFile(
+    main,
+    `export { createHostRuntime } from ${JSON.stringify(resolve("apps/host/src/runtime/runtime.ts"))};`,
+  );
+  // The services directory as the bundle makes it, before anything is staged into it.
+  await mkdir(dirname(join(staged, layout.hostScript)), { mode: 0o700, recursive: true });
+  const steps = [
+    bundleNodeService(
+      join(staged, layout.hostScript),
+      "host",
+      main,
+      Object.fromEntries(
+        Object.entries(hostProcessEntries.processes).map(([name, entry]) => [
+          name,
+          resolve("apps/host", entry),
+        ]),
+      ),
+    ),
+    stagePluginRuntime(staged, platform, architecture),
+    stageSharpRuntime(staged, platform, architecture),
+    copyFile(
+      resolve("apps/host/dist/plugin-engine-bridge.json"),
+      join(staged, layout.pluginBridge),
+    ),
+    cp(
+      resolve("apps/host/dist/plugin-engine-bridge.json.modules"),
+      join(staged, `${layout.pluginBridge}.modules`),
+      { recursive: true },
+    ),
+  ];
+  built.steps = Promise.allSettled(steps);
+  await Promise.all(steps);
+  // Use Node's ESM loader for the staged bundle, bypassing Vitest's source transforms.
+  const bundled = createRequire(import.meta.url)(join(staged, layout.hostScript)) as {
+    createHostRuntime: typeof createHostRuntime;
+  };
+  packaged = { directory, staged, createHostRuntime: bundled.createHostRuntime };
+});
+afterAll(async () => {
+  if (!built) return;
+  // A step still writing when another failed would recreate what is removed under it.
+  await built.steps;
+  await rm(built.directory, { recursive: true, force: true });
+});
+
 test.skipIf(process.platform === "win32")(
   "starts a personal Host from packaged modules, installs and executes a plugin, and stops its children",
   async (context) => {
+    if (!packaged) throw new Error("The packaged runtime was not built");
+    const { directory, staged } = packaged;
+    const bundled = packaged;
     const clone = await cloneTestDatabase("host");
-    const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-packaged-plugins-")));
-    context.onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const registry = await pluginFixtureRegistry(undefined, undefined, (request, response) => {
       if (request.url === "/not-openapi" || request.url === "/missing-openapi") {
         response.statusCode = request.url === "/not-openapi" ? 200 : 404;
@@ -72,45 +141,10 @@ test.skipIf(process.platform === "win32")(
       return true;
     });
     context.onTestFinished(() => registry.close());
-    const staged = join(directory, "runtime");
-    const main = join(directory, "host-entry.ts");
-    await writeFile(
-      main,
-      `export { createHostRuntime } from ${JSON.stringify(resolve("apps/host/src/runtime/runtime.ts"))};`,
-    );
-    await bundleNodeService(
-      join(staged, layout.hostScript),
-      "host",
-      main,
-      Object.fromEntries(
-        Object.entries(hostProcessEntries.processes).map(([name, entry]) => [
-          name,
-          resolve("apps/host", entry),
-        ]),
-      ),
-    );
-    const architecture = process.arch === "x64" ? "amd64" : "arm64";
-    if (!["darwin", "linux", "win32"].includes(process.platform))
-      throw new Error("No desktop target for this test");
-    const platform = process.platform as "darwin" | "linux" | "win32";
-    await stagePluginRuntime(staged, platform, architecture);
-    await stageSharpRuntime(staged, platform, architecture);
-    await copyFile(
-      resolve("apps/host/dist/plugin-engine-bridge.json"),
-      join(staged, layout.pluginBridge),
-    );
-    const modules = join(staged, `${layout.pluginBridge}.modules`);
-    await cp(resolve("apps/host/dist/plugin-engine-bridge.json.modules"), modules, {
-      recursive: true,
-    });
-    const compiler = join(modules, "compiler");
+    const compiler = join(staged, `${layout.pluginBridge}.modules`, "compiler");
     const heldCompiler = join(directory, "compiler");
     await rename(compiler, heldCompiler);
     await mkdir(compiler);
-    // Use Node's ESM loader for the staged bundle, bypassing Vitest's source transforms.
-    const bundled = createRequire(import.meta.url)(join(staged, layout.hostScript)) as {
-      createHostRuntime: typeof createHostRuntime;
-    };
     const port = await freePort();
     const data = join(directory, "data");
     const config = parseHostConfig({

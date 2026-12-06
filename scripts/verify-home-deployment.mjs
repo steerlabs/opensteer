@@ -18,25 +18,6 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  apiVersionHeaders,
-  hostKeyFingerprint,
-  verifyHostDiscoveryEnvelope,
-} from "../packages/deployment-authority/src/index.ts";
-
-import { registerCloudComputerRoutes } from "../apps/control-plane/src/cloud-computers/routes.ts";
-import { ControlPlaneError } from "../apps/control-plane/src/server/errors.ts";
-import {
-  CloudComputerBootResponseSchema,
-  CloudComputerEgressResponseSchema,
-  managedHomeClaimPath,
-  managedHomeClaimReceiptSigningBytes,
-} from "../packages/control-plane-protocol/src/cloud-computers.ts";
-import { MediaLinkClient } from "../packages/client/src/media/media-link-client.ts";
-import { officialOpensteerAccountProviderId } from "../packages/control-plane-protocol/src/index.ts";
-import { MediaCodec, isKeyFrame } from "../packages/media/src/wire.ts";
-import { scopedPersonalApiVersion } from "../packages/protocol/src/personal-sync.ts";
-
-import {
   accountFixtureRoute,
   assertBuildSpace,
   installerContents,
@@ -55,6 +36,32 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   );
   process.exit(0);
 }
+
+// Imported after the help check, which then needs none of the workspace packages.
+const [
+  { apiVersionHeaders, hostKeyFingerprint, verifyHostDiscoveryEnvelope },
+  { registerCloudComputerRoutes },
+  { ControlPlaneError },
+  {
+    CloudComputerBootResponseSchema,
+    CloudComputerEgressResponseSchema,
+    managedHomeClaimPath,
+    managedHomeClaimReceiptSigningBytes,
+  },
+  { MediaLinkClient },
+  { officialOpensteerAccountProviderId },
+  { MediaCodec, isKeyFrame },
+  { scopedPersonalApiVersion },
+] = await Promise.all([
+  import("../packages/deployment-authority/src/index.ts"),
+  import("../apps/control-plane/src/cloud-computers/routes.ts"),
+  import("../apps/control-plane/src/server/errors.ts"),
+  import("../packages/control-plane-protocol/src/cloud-computers.ts"),
+  import("../packages/client/src/media/media-link-client.ts"),
+  import("../packages/control-plane-protocol/src/index.ts"),
+  import("../packages/media/src/wire.ts"),
+  import("../packages/protocol/src/personal-sync.ts"),
+]);
 
 const root = resolve(import.meta.dirname, "..");
 const requireHost = createRequire(resolve(root, "apps/host/package.json"));

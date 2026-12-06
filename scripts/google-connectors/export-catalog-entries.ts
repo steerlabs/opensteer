@@ -2,20 +2,7 @@ import { lstat, mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import {
-  CatalogFeed,
-  CatalogFeedSource,
-  type CatalogFeedEntry,
-} from "@opensteer/plugin-engine-catalog/contracts";
-import { Schema } from "effect";
-import { serialize, sha256, sourcePath } from "../catalog-snapshot/core.ts";
-import {
-  holdLock,
-  lockOf,
-  separatePlaces,
-  stagingBeside,
-  writeTree,
-} from "../catalog-snapshot/disk.ts";
+import type { CatalogFeedEntry } from "@opensteer/plugin-engine-catalog/contracts";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const packages = join(repository, "experiments/google-connectors");
@@ -48,21 +35,36 @@ const tracks = {
   },
 } as const;
 type Track = Exclude<keyof typeof tracks, "qualification">;
+type Catalog = Awaited<ReturnType<typeof catalog>>;
 
-const manifestSchema = Schema.fromJsonString(
-  Schema.Struct({
-    name: Schema.NonEmptyString,
-    private: Schema.Literal(true),
-    type: Schema.Literal("module"),
-    dependencies: Schema.Struct({ apps: Schema.Literal("*") }),
-    pluginEngine: Schema.Struct({
-      title: Schema.NonEmptyString,
-      description: Schema.NonEmptyString,
+/** The engine's schemas and the catalog's disk helpers, loaded by the first export, not by `--help`. */
+async function catalog() {
+  const [{ Schema }, { CatalogFeed, CatalogFeedSource }, core, disk] = await Promise.all([
+    import("effect"),
+    import("@opensteer/plugin-engine-catalog/contracts"),
+    import("../catalog-snapshot/core.ts"),
+    import("../catalog-snapshot/disk.ts"),
+  ]);
+  const manifestSchema = Schema.fromJsonString(
+    Schema.Struct({
+      name: Schema.NonEmptyString,
+      private: Schema.Literal(true),
+      type: Schema.Literal("module"),
+      dependencies: Schema.Struct({ apps: Schema.Literal("*") }),
+      pluginEngine: Schema.Struct({
+        title: Schema.NonEmptyString,
+        description: Schema.NonEmptyString,
+      }),
     }),
-  }),
-);
+  );
+  return { Schema, CatalogFeed, CatalogFeedSource, manifestSchema, ...core, ...disk };
+}
 
-async function bundle(id: string, category: string) {
+async function bundle(
+  { Schema, CatalogFeedSource, manifestSchema, serialize, sha256, sourcePath }: Catalog,
+  id: string,
+  category: string,
+) {
   const directory = join(packages, id);
   const paths = ["index.ts", "package.json"];
   const contents = await readdir(directory, { withFileTypes: true });
@@ -109,6 +111,17 @@ export async function exportCatalogEntries({
   track: Track | "all";
   baseIndex?: string | undefined;
 }) {
+  const engine = await catalog();
+  const {
+    Schema,
+    CatalogFeed,
+    serialize,
+    separatePlaces,
+    holdLock,
+    lockOf,
+    stagingBeside,
+    writeTree,
+  } = engine;
   const { out: destination } = await separatePlaces({ out }, repository);
   const configured = Object.values(tracks)
     .flatMap((entries) => Object.keys(entries))
@@ -124,7 +137,7 @@ export async function exportCatalogEntries({
     (Object.keys(tracks) as (keyof typeof tracks)[]).map(async (stage) => ({
       stage,
       bundles: await Promise.all(
-        Object.entries(tracks[stage]).map(([id, category]) => bundle(id, category)),
+        Object.entries(tracks[stage]).map(([id, category]) => bundle(engine, id, category)),
       ),
     })),
   );

@@ -83,9 +83,17 @@ const match = (value, expected, exact = false) =>
       : value.toLowerCase().includes(String(expected).toLowerCase());
 
 class Operation {
-  constructor(environment, label, timeout = DEFAULT_TIMEOUT, releases = new Set()) {
+  constructor(
+    environment,
+    label,
+    timeout = DEFAULT_TIMEOUT,
+    releases = new Set(),
+    outstanding = new Set(),
+  ) {
     this.environment = environment;
     this.releases = releases;
+    // Its page's commands left unanswered at a deadline, across operations, until each answers.
+    this.outstanding = outstanding;
     this.label = label;
     this.timeout = timeout;
     this.deadline = performance.now() + timeout;
@@ -147,10 +155,12 @@ class Operation {
 
   leftUnanswered(pending, until) {
     const owed = { open: true, until };
-    owed.answered = Promise.resolve(pending).then(
-      () => (owed.open = false),
-      () => (owed.open = false),
-    );
+    const answered = () => {
+      owed.open = false;
+      this.outstanding.delete(owed);
+    };
+    this.outstanding.add(owed);
+    owed.answered = Promise.resolve(pending).then(answered, answered);
     this.unanswered.push(owed);
   }
 
@@ -536,7 +546,12 @@ export function createPage(environment) {
         throw error;
       },
     );
-    return operation.race(versionLookup);
+    const lookup = versionLookup;
+    return operation.race(lookup).catch((error) => {
+      if (error instanceof DeadlineError)
+        operation.leftUnanswered(lookup, operation.deadline + RELEASE_GRACE);
+      throw error;
+    });
   };
   const smartModifier = (key, mac) => (key === "ControlOrMeta" ? (mac ? "Meta" : "Control") : key);
   const modifierMask = (modifiers, mac) => {
@@ -751,8 +766,39 @@ export function createPage(environment) {
       watchDialog();
       if (done) unsubscribe();
     });
+  // Commands an action left unanswered when it ran out of time: its caller already has the
+  // timeout, but each reply is still owed to the page's program until it comes or its grace ends.
+  const outstanding = new Set();
+  /** Waits until every command left unanswered at a deadline has answered or had its grace. */
+  const settleOutstanding = () =>
+    Promise.all(
+      [...outstanding].map(
+        (owed) =>
+          new Promise((resolve) => {
+            let timer;
+            const finish = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            // A timer can wake early (whole-millisecond delays), so it looks again.
+            const wake = () => {
+              const left = owed.until - performance.now();
+              if (left > 0) timer = setTimeout(wake, Math.ceil(left));
+              else finish();
+            };
+            owed.answered.then(finish);
+            wake();
+          }),
+      ),
+    );
   const operate = (label, options, action) =>
-    new Operation(environment, label, options?.timeout ?? DEFAULT_TIMEOUT, releases).run(action);
+    new Operation(
+      environment,
+      label,
+      options?.timeout ?? DEFAULT_TIMEOUT,
+      releases,
+      outstanding,
+    ).run(action);
   const geometry = async (operation, element, options) => {
     const result = await operation.call(element, "geometry", {
       ...options,
@@ -1094,6 +1140,7 @@ export function createPage(environment) {
   );
   return {
     page,
+    settleOutstanding,
     /**
      * Waits for a departing session's in-flight releases before it detaches:
      * the runtime releases what a departing agent still holds, and a release

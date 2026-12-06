@@ -1,12 +1,7 @@
 /** One catalog-derived contract table compiled by the Mac helper and iPhone pod. */
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { format } from "prettier";
 import { fileURLToPath } from "node:url";
-import { getDeviceDefinition } from "../packages/integration-catalog/src/devices.js";
-import { isComputerAppDefinition } from "../packages/integration-core/src/computer-app.js";
-import { computerAppOperationContract } from "../packages/integration-core/src/computer-app-tools.js";
-import { computerUseDataApps, iphoneDataAppIds } from "../packages/protocol/src/computer-use.js";
 
 const output = path.resolve(
   fileURLToPath(
@@ -18,6 +13,20 @@ const output = path.resolve(
 );
 
 export async function generateAppleDataContracts(): Promise<void> {
+  // Loaded here, not by `--help`: Prettier and the catalogs are most of this script's imports.
+  const [
+    { format },
+    { getDeviceDefinition },
+    { isComputerAppDefinition },
+    { computerAppOperationContract },
+    { computerUseDataApps, iphoneDataAppIds },
+  ] = await Promise.all([
+    import("prettier"),
+    import("../packages/integration-catalog/src/devices.js"),
+    import("../packages/integration-core/src/computer-app.js"),
+    import("../packages/integration-core/src/computer-app-tools.js"),
+    import("../packages/protocol/src/computer-use.js"),
+  ]);
   const apps = Object.entries(computerUseDataApps).map(([definitionId, grant]) => {
     const definition = getDeviceDefinition(definitionId);
     if (!definition || !isComputerAppDefinition(definition)) {

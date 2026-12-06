@@ -54,6 +54,11 @@ interface Call {
   failure: (ReplFailure & { sliceLimit?: SliceLimit }) | undefined;
   poisoned: boolean;
   body: QuickJSHandle;
+  /**
+   * Browser code: settles after `body`, once the commands its page actions left unanswered at
+   * their own timeouts have answered or had their grace. Until then the body is not read.
+   */
+  settling: QuickJSHandle | undefined;
   queue: HostCall[];
   dispatched: Map<number, HostCall>;
   timers: Map<number, { timeout: NodeJS.Timeout; callback: QuickJSHandle }>;
@@ -74,6 +79,7 @@ interface Context {
   phones: Map<string, string>;
   receiveEvents: QuickJSHandle | undefined;
   endBrowserCall: QuickJSHandle | undefined;
+  settleBrowserCall: QuickJSHandle | undefined;
   browserCodec: QuickJSHandle | undefined;
   computerFailure: QuickJSHandle | undefined;
 }
@@ -202,6 +208,7 @@ function dispose(key: string, discard = false) {
   if (discard || context.call) return;
   context.receiveEvents?.dispose();
   context.endBrowserCall?.dispose();
+  context.settleBrowserCall?.dispose();
   context.browserCodec?.dispose();
   context.computerFailure?.dispose();
   context.vm.dispose();
@@ -228,6 +235,7 @@ async function create(key: string, connection: boolean): Promise<Context> {
     phones: new Map(),
     receiveEvents: undefined,
     endBrowserCall: undefined,
+    settleBrowserCall: undefined,
     browserCodec: undefined,
     computerFailure: undefined,
   };
@@ -314,9 +322,12 @@ async function create(key: string, connection: boolean): Promise<Context> {
     }
     context.receiveEvents = vm.getProp(vm.global, "__browserReceiveEvents");
     context.endBrowserCall = vm.getProp(vm.global, "__browserEndCall");
+    context.settleBrowserCall = vm.getProp(vm.global, "__browserSettleCall");
     context.browserCodec = vm.getProp(vm.global, "__browserCodec");
     vm.unwrapResult(
-      vm.evalCode("delete globalThis.__browserReceiveEvents; delete globalThis.__browserEndCall;"),
+      vm.evalCode(
+        "delete globalThis.__browserReceiveEvents; delete globalThis.__browserEndCall; delete globalThis.__browserSettleCall;",
+      ),
     ).dispose();
   } else {
     if (connection) vm.setProp(vm.global, "__computerConnection", vm.true);
@@ -566,6 +577,18 @@ function settleBrowserCall(key: string, context: Context, call: Call): void {
   } else result.value.dispose();
 }
 
+/** Whether browser code's body is still settling: see `Call.settling`. */
+function browserCallSettling(context: Context, call: Call): boolean {
+  if (!call.settling) return false;
+  const state = slice(context, () => context.vm.getPromiseState(call.settling!));
+  if (state.type === "pending") return true;
+  if (state.type === "fulfilled") state.value.dispose();
+  else state.error.dispose();
+  call.settling.dispose();
+  call.settling = undefined;
+  return false;
+}
+
 async function pump(key: string, context: Context) {
   const call = context.call;
   if (!call || call.pumping) return;
@@ -583,9 +606,10 @@ async function pump(key: string, context: Context) {
         }
       }
       first = false;
-      const state = call.settled
-        ? undefined
-        : slice(context, () => context.vm.getPromiseState(call.body));
+      const state =
+        call.settled || browserCallSettling(context, call)
+          ? undefined
+          : slice(context, () => context.vm.getPromiseState(call.body));
       if (state && state.type !== "pending") {
         settleBrowserCall(key, context, call);
         call.settled = true;
@@ -657,6 +681,7 @@ async function pump(key: string, context: Context) {
           ...(browser && call.poisoned ? { reset: true } : {}),
         });
         call.body.dispose();
+        call.settling?.dispose();
         context.call = undefined;
         // Interrupted/OOM runtimes are discarded. Ordinary errors keep the
         // Run's globals after all guest jobs and dispatched work have drained.
@@ -752,6 +777,7 @@ async function handle(input: unknown) {
       failure: undefined,
       poisoned: false,
       body: context.vm.undefined,
+      settling: undefined,
       queue: [],
       dispatched: new Map(),
       timers: new Map(),
@@ -786,6 +812,15 @@ async function handle(input: unknown) {
       return;
     }
     call.body = result.value;
+    if (context.settleBrowserCall) {
+      const settling = slice(context, () =>
+        context.vm.callFunction(context.settleBrowserCall!, context.vm.undefined, call.body),
+      );
+      if (settling.error) {
+        call.failure ??= readFailure(context, settling.error);
+        settling.error.dispose();
+      } else call.settling = settling.value;
+    }
     await pump(message.context, context);
     return;
   }
