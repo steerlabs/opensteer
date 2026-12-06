@@ -13,7 +13,7 @@ import {
 } from "@opensteer/protocol";
 import { delay } from "@opensteer/shared/delay";
 import { randomUUID } from "node:crypto";
-import WebSocket, { type RawData } from "ws";
+import WebSocket from "ws";
 import { answerAuxiliaryChallenge, RunnerAuxiliaryFenceLedger } from "./auxiliary-connection.js";
 import { RunnerConnectionFenceLedger } from "./fence-ledger.js";
 import {
@@ -23,8 +23,11 @@ import {
 } from "./fenced-dispatch.js";
 import type { FileRunnerIdentityStore, RunnerIdentity } from "./identity.js";
 import { runnerEnrollmentCredential, runnerIdentityProof } from "./proof.js";
+import { SocketFrameQueue } from "./socket-frame-queue.js";
 import { runnerWebSocketTransport } from "./transport.js";
 
+const defaultMaxPrimaryPayloadBytes = 4 * 1024 * 1024;
+const defaultMaxAuxiliaryPayloadBytes = 8 * 1024 * 1024 + 16 * 1024;
 const handshakeTimeoutMs = 15_000;
 const maximumReconnectDelayMs = 30_000;
 
@@ -62,6 +65,7 @@ export interface RunnerModuleConnectionOptions {
   readonly identity: RunnerIdentity;
   readonly identityStore: Pick<FileRunnerIdentityStore, "acceptHostConnection">;
   readonly logger: RunnerModuleLogger;
+  readonly maxPayloadBytes?: number;
   readonly module: RunnerAuxiliaryModule;
   readonly mode: RuntimeMode;
   /** Called once the module's own stream is open and fenced. */
@@ -118,45 +122,64 @@ export class RunnerModuleConnection {
   }
 
   async #connectOnce(signal: AbortSignal): Promise<void> {
-    const { firstFrame: challenge, socket: primary } = await this.#openSocket(
+    const { frames: primaryFrames, socket: primary } = await this.#openSocket(
       "/internal/v1/runners",
+      defaultMaxPrimaryPayloadBytes,
+      "Runner input queue exceeded",
       signal,
-      "Host did not issue a Runner challenge",
     );
     try {
-      const welcome = await this.#authenticate(primary, challenge, signal);
-      const ticket = await this.#requestTicket(primary, signal);
-      const { firstFrame: streamChallenge, socket: auxiliary } = await this.#openSocket(
+      const welcome = await this.#authenticate(primary, primaryFrames, signal);
+      const ticket = await this.#requestTicket(primary, primaryFrames, signal);
+      const { frames: auxiliaryFrames, socket: auxiliary } = await this.#openSocket(
         `/internal/v1/runners/auxiliary/${this.#options.module}`,
+        this.#options.maxPayloadBytes ?? defaultMaxAuxiliaryPayloadBytes,
+        "module input queue exceeded",
         signal,
-        "Host did not challenge the stream",
       );
       try {
-        await this.#openStream(auxiliary, streamChallenge, ticket, signal);
-        await this.#pump(primary, auxiliary, welcome.heartbeatIntervalMs, signal);
+        await this.#openStream(auxiliary, auxiliaryFrames, ticket, signal);
+        await this.#pump(
+          primary,
+          primaryFrames,
+          auxiliary,
+          auxiliaryFrames,
+          welcome.heartbeatIntervalMs,
+          signal,
+        );
       } finally {
+        this.#auxiliaryFence.release();
+        auxiliaryFrames.dispose();
         await this.#options.onStreamClosed?.();
-        auxiliary.close(1000, "module stream closed");
+        if (auxiliary.readyState === WebSocket.OPEN) {
+          auxiliary.close(1000, "module stream closed");
+        }
       }
     } finally {
-      primary.close(1000, "runner connection closed");
+      primaryFrames.dispose();
+      if (primary.readyState === WebSocket.OPEN) {
+        primary.close(1000, "runner connection closed");
+      }
     }
   }
 
   /**
-   * The Host speaks first on every socket, and its first frame can arrive in
-   * the same read as the upgrade response: ws emits it before an `await` on
-   * "open" resumes. So the first frame is awaited from the moment the socket
-   * exists.
+   * Owns `"message"` from the moment the socket exists so frames sent in the
+   * same read as the upgrade response or right after a handshake reply (such as
+   * `browser.media.uplink` during `onStream`) are buffered rather than dropped.
    */
   async #openSocket(
     path: string,
+    maxPayload: number,
+    overflowCloseReason: string,
     signal: AbortSignal,
-    firstFrameTimeoutMessage: string,
   ): Promise<{
-    readonly firstFrame: Promise<{ readonly frame: Buffer }>;
+    readonly frames: SocketFrameQueue;
     readonly socket: WebSocket;
   }> {
+    if (signal.aborted) {
+      throw new Error("Runner connection aborted");
+    }
     const transport = await runnerWebSocketTransport(
       {
         ...(this.#options.controlCaPath ? { controlCaPath: this.#options.controlCaPath } : {}),
@@ -169,38 +192,47 @@ export class RunnerModuleConnection {
       ...(transport.ca ? { ca: transport.ca } : {}),
       followRedirects: false,
       headers: this.#options.headers,
+      maxPayload,
       perMessageDeflate: false,
       rejectUnauthorized: true,
     });
-    const firstFrame = nextFrame(socket, signal, firstFrameTimeoutMessage);
-    firstFrame.catch(() => undefined);
-    await new Promise<void>((resolve, reject) => {
-      const fail = (error: unknown) =>
-        reject(error instanceof Error ? error : new Error("Runner socket failed"));
-      const abort = () => {
-        socket.close();
-        fail(new Error("Runner connection aborted"));
-      };
-      signal.addEventListener("abort", abort, { once: true });
-      socket.once("open", () => {
-        signal.removeEventListener("abort", abort);
-        resolve();
-      });
-      socket.once("error", (error) => {
-        signal.removeEventListener("abort", abort);
-        fail(error);
-      });
+    const frames = new SocketFrameQueue(socket, {
+      closeMessage: "Runner socket closed during the handshake",
+      overflowCloseReason,
     });
-    return { firstFrame, socket };
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const fail = (error: unknown) =>
+          reject(error instanceof Error ? error : new Error("Runner socket failed"));
+        const abort = () => {
+          socket.close();
+          fail(new Error("Runner connection aborted"));
+        };
+        signal.addEventListener("abort", abort, { once: true });
+        socket.once("open", () => {
+          signal.removeEventListener("abort", abort);
+          resolve();
+        });
+        socket.once("error", (error) => {
+          signal.removeEventListener("abort", abort);
+          fail(error);
+        });
+      });
+    } catch (error) {
+      frames.dispose();
+      throw error;
+    }
+    return { frames, socket };
   }
 
-  async #authenticate(
-    socket: WebSocket,
-    challengeFrameReceived: Promise<{ readonly frame: Buffer }>,
-    signal: AbortSignal,
-  ) {
-    const challengeFrame = await challengeFrameReceived;
-    const challenge = HostToRunnerMessageSchema.parse(parseJson(challengeFrame.frame));
+  async #authenticate(socket: WebSocket, frames: SocketFrameQueue, signal: AbortSignal) {
+    const challengeFrame = await frames.next(
+      signal,
+      handshakeTimeoutMs,
+      "Host did not issue a Runner challenge",
+      "Runner connection aborted",
+    );
+    const challenge = HostToRunnerMessageSchema.parse(parseJson(challengeFrame.data));
     if (challenge.type !== "host.challenge") {
       throw new Error("Host did not start the Runner authentication handshake");
     }
@@ -214,8 +246,13 @@ export class RunnerModuleConnection {
       publicKeyPem: this.#identity.publicKeyPem,
     });
     await send(socket, JSON.stringify(proof));
-    const welcomeFrame = await nextFrame(socket, signal, "Host did not acknowledge the proof");
-    const welcome = HostToRunnerMessageSchema.parse(parseJson(welcomeFrame.frame));
+    const welcomeFrame = await frames.next(
+      signal,
+      handshakeTimeoutMs,
+      "Host did not acknowledge the proof",
+      "Runner connection aborted",
+    );
+    const welcome = HostToRunnerMessageSchema.parse(parseJson(welcomeFrame.data));
     if (welcome.type === "host.error") {
       throw new Error(`Host rejected Runner authentication: ${welcome.error.message}`);
     }
@@ -257,7 +294,11 @@ export class RunnerModuleConnection {
     return welcome;
   }
 
-  async #requestTicket(socket: WebSocket, signal: AbortSignal): Promise<string> {
+  async #requestTicket(
+    socket: WebSocket,
+    frames: SocketFrameQueue,
+    signal: AbortSignal,
+  ): Promise<string> {
     const requestId = RunnerAuxiliaryRequestIdSchema.parse(`aux:${randomUUID()}`);
     await send(
       socket,
@@ -269,8 +310,13 @@ export class RunnerModuleConnection {
       }),
     );
     for (;;) {
-      const next = await nextFrame(socket, signal, "Host did not issue an auxiliary ticket");
-      const message = HostToRunnerMessageSchema.parse(parseJson(next.frame));
+      const next = await frames.next(
+        signal,
+        handshakeTimeoutMs,
+        "Host did not issue an auxiliary ticket",
+        "Runner connection aborted",
+      );
+      const message = HostToRunnerMessageSchema.parse(parseJson(next.data));
       if (message.type === "host.error") {
         throw new Error(`Host refused the auxiliary ticket: ${message.error.message}`);
       }
@@ -299,11 +345,16 @@ export class RunnerModuleConnection {
 
   async #openStream(
     socket: WebSocket,
-    challengeFrameReceived: Promise<{ readonly frame: Buffer }>,
+    frames: SocketFrameQueue,
     ticket: string,
     signal: AbortSignal,
   ): Promise<void> {
-    const challengeFrame = await challengeFrameReceived;
+    const challengeFrame = await frames.next(
+      signal,
+      handshakeTimeoutMs,
+      "Host did not challenge the stream",
+      "Runner connection aborted",
+    );
     const proof = answerAuxiliaryChallenge(
       {
         bootId: this.#options.bootId,
@@ -312,11 +363,16 @@ export class RunnerModuleConnection {
         runnerId: this.#identity.runnerId,
         ticket,
       },
-      parseJson(challengeFrame.frame),
+      parseJson(challengeFrame.data),
     );
     await send(socket, JSON.stringify(proof));
-    const welcomeFrame = await nextFrame(socket, signal, "Host did not welcome the stream");
-    const parsed = parseJson(welcomeFrame.frame);
+    const welcomeFrame = await frames.next(
+      signal,
+      handshakeTimeoutMs,
+      "Host did not welcome the stream",
+      "Runner connection aborted",
+    );
+    const parsed = parseJson(welcomeFrame.data);
     const rejection = parsed as { readonly type?: unknown; readonly error?: { message?: string } };
     if (rejection.type === "host.auxiliary.rejected") {
       throw new Error(
@@ -325,6 +381,27 @@ export class RunnerModuleConnection {
     }
     const welcome = RunnerAuxiliaryWelcomeSchema.parse(parsed);
     const fence = this.#auxiliaryFence.adopt(welcome);
+    // A module stream whose lease ran out is closed, not broken: register
+    // before `onStream` so expiry during attach tears the stream down instead
+    // of draining buffered frames on a dead stream.
+    this.#auxiliaryFence.onLeaseExpired((reason) => {
+      frames.dispose(reason);
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.close(4000, "module stream lease expired");
+      }
+    });
+    if (signal.aborted) {
+      throw new Error("Runner connection aborted");
+    }
+    if (this.#auxiliaryFence.expired) {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.close(4000, "module stream lease expired");
+      }
+      throw new Error("The auxiliary stream lease has expired");
+    }
+    if (frames.ended || socket.readyState !== WebSocket.OPEN) {
+      throw frames.ended ?? new Error("Runner module stream closed");
+    }
     await this.#options.onStream({
       ...(welcome.screenDrivers === 1 ? { screenDrivers: 1 } : {}),
       ...(welcome.screenDriverStandby === 1 ? { screenDriverStandby: 1 } : {}),
@@ -338,7 +415,9 @@ export class RunnerModuleConnection {
 
   async #pump(
     primary: WebSocket,
+    primaryFrames: SocketFrameQueue,
     auxiliary: WebSocket,
+    auxiliaryFrames: SocketFrameQueue,
     heartbeatIntervalMs: number,
     signal: AbortSignal,
   ): Promise<void> {
@@ -363,9 +442,6 @@ export class RunnerModuleConnection {
         this.#primaryFence.renew(message.connectionLeaseExpiresAt);
       },
     });
-    // A module stream whose lease ran out is closed, not broken: say so once,
-    // here, and let the run loop below reopen it like any other disconnect.
-    this.#auxiliaryFence.onLeaseExpired(() => auxiliary.close(4000, "module stream lease expired"));
     const heartbeat = setInterval(() => {
       void sendHeartbeat(primary, () => ({
         ...this.#primaryFence.fence,
@@ -384,25 +460,55 @@ export class RunnerModuleConnection {
     heartbeat.unref();
     try {
       await new Promise<void>((resolve, reject) => {
-        const stop = (error?: Error) => (error ? reject(error) : resolve());
+        let stopped = false;
+        const stop = (error?: Error) => {
+          if (stopped) return;
+          stopped = true;
+          signal.removeEventListener("abort", abort);
+          primaryFrames.dispose(error);
+          auxiliaryFrames.dispose(error);
+          if (error) {
+            void auxiliaryDispatcher.abortAndDrain(error);
+            void primaryDispatcher.abortAndDrain(error);
+            reject(error);
+          } else {
+            resolve();
+          }
+        };
         const abort = () => stop(new Error("Runner connection aborted"));
+        if (signal.aborted) {
+          abort();
+          return;
+        }
+        if (this.#auxiliaryFence.expired) {
+          if (auxiliary.readyState === WebSocket.OPEN) {
+            auxiliary.close(4000, "module stream lease expired");
+          }
+          stop(new Error("The auxiliary stream lease has expired"));
+          return;
+        }
+        if (primaryFrames.ended || primary.readyState !== WebSocket.OPEN) {
+          stop(primaryFrames.ended ?? new Error("Primary Runner connection closed"));
+          return;
+        }
+        if (auxiliaryFrames.ended || auxiliary.readyState !== WebSocket.OPEN) {
+          stop(auxiliaryFrames.ended ?? new Error("Runner module stream closed"));
+          return;
+        }
         signal.addEventListener("abort", abort, { once: true });
         primary.once("close", () => stop(new Error("Primary Runner connection closed")));
         primary.once("error", (error) => stop(toError(error)));
         auxiliary.once("close", () => stop(new Error("Runner module stream closed")));
         auxiliary.once("error", (error) => stop(toError(error)));
-        auxiliary.on("message", (raw, isBinary) => {
+        primaryFrames.drainTo(({ data }) => {
+          let parsed: unknown;
           try {
-            const frame = parseInboundAuxiliaryFrame(rawBuffer(raw), isBinary);
-            void auxiliaryDispatcher.dispatch(frame).catch((error: unknown) => {
-              auxiliary.close(1011, toError(error).message.slice(0, 120));
-            });
-          } catch (error) {
-            auxiliary.close(1008, toError(error).message.slice(0, 120));
+            parsed = parseJson(data);
+          } catch {
+            stop(new Error("Host sent an invalid Runner protocol frame"));
+            return;
           }
-        });
-        primary.on("message", (raw) => {
-          const message = HostToRunnerMessageSchema.safeParse(parseJson(rawBuffer(raw)));
+          const message = HostToRunnerMessageSchema.safeParse(parsed);
           if (!message.success) {
             stop(new Error("Host sent an invalid Runner protocol frame"));
             return;
@@ -418,6 +524,25 @@ export class RunnerModuleConnection {
           void primaryDispatcher.dispatch(message.data).catch((error: unknown) => {
             stop(toError(error));
           });
+        });
+        if (stopped) return;
+        auxiliaryFrames.drainTo(({ data, isBinary }) => {
+          try {
+            const frame = parseInboundAuxiliaryFrame(data, isBinary);
+            void auxiliaryDispatcher.dispatch(frame).catch((error: unknown) => {
+              const reason = toError(error);
+              if (auxiliary.readyState === WebSocket.OPEN) {
+                auxiliary.close(1011, reason.message.slice(0, 120));
+              }
+              stop(reason);
+            });
+          } catch (error) {
+            const reason = toError(error);
+            if (auxiliary.readyState === WebSocket.OPEN) {
+              auxiliary.close(1008, reason.message.slice(0, 120));
+            }
+            stop(reason);
+          }
         });
       });
     } finally {
@@ -442,12 +567,6 @@ function modulePrimaryMessageFence(message: PostAuthenticationHostMessage): Runn
     default:
       return message;
   }
-}
-
-function rawBuffer(raw: RawData): Buffer {
-  if (Buffer.isBuffer(raw)) return raw;
-  if (Array.isArray(raw)) return Buffer.concat(raw);
-  return Buffer.from(raw);
 }
 
 function parseJson(frame: Buffer): unknown {
@@ -482,33 +601,5 @@ function send(socket: WebSocket, frame: Buffer | string, binary = false): Promis
       return;
     }
     socket.send(frame, { binary }, (error) => (error ? reject(error) : resolve()));
-  });
-}
-
-async function nextFrame(
-  socket: WebSocket,
-  signal: AbortSignal,
-  timeoutMessage: string,
-): Promise<{ readonly frame: Buffer }> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error(timeoutMessage)), handshakeTimeoutMs);
-    timer.unref();
-    const abort = () => finish(new Error("Runner connection aborted"));
-    const onMessage = (raw: RawData) => finish(undefined, rawBuffer(raw));
-    const onClose = () => finish(new Error("Runner socket closed during the handshake"));
-    const onError = (error: unknown) => finish(toError(error));
-    function finish(error?: Error, frame?: Buffer): void {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
-      socket.off("message", onMessage);
-      socket.off("close", onClose);
-      socket.off("error", onError);
-      if (error || !frame) reject(error ?? new Error(timeoutMessage));
-      else resolve({ frame });
-    }
-    signal.addEventListener("abort", abort, { once: true });
-    socket.on("message", onMessage);
-    socket.once("close", onClose);
-    socket.once("error", onError);
   });
 }
