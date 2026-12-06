@@ -33,24 +33,9 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { kind: 1 },
     reason: "Setup overview maps the projected Home kind to its host form, not Deployment policy.",
   },
-  "packages/client/src/host/app-presentation.ts": {
-    counts: { "app.kind": 1 },
-    reason:
-      "The app content kind (a page or a server) that every client's app list asks through appIsServer, not Deployment policy.",
-  },
   "apps/hosted-apps/src/database/store.ts": {
     counts: { "metadata.kind": 2, "row.kind": 2, "app.kind": 1 },
     reason: "The published content type selects static files or a server runtime and its recovery.",
-  },
-  "apps/web/src/components/apps/app-share.tsx": {
-    counts: { "share.kind": 2 },
-    reason:
-      "The hosted content type determines whether its Share panel shows server settings and logs.",
-  },
-  "apps/web/src/components/apps/app-access-controls.tsx": {
-    counts: { "item.kind": 1 },
-    reason:
-      "The app content kind selects HTML or server copy for access controls, not Deployment policy.",
   },
   "apps/host/src/apps/app-service.ts": {
     counts: { "pinned.source.kind": 1 },
@@ -182,25 +167,13 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason:
       "A saved catalog row or an Account directory row for a team server a previous release kept is left out by its retired kind before either parses.",
   },
-  "packages/client/src/integrations/computer-app-approval.ts": {
-    counts: {
-      "review.request.kind": 1,
-      "request.kind": 1,
-    },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
-  },
   "packages/client/src/mock/mock-host-client.ts": {
-    counts: {
-      kind: 2,
-      "request.kind": 1,
-    },
-    reason: "The mock uses the app content kind and distinguishes server approval requests.",
+    counts: { "request.kind": 1 },
+    reason: "The mock distinguishes server approval requests.",
   },
-  "packages/client/src/react/use-thread-server-approvals.ts": {
-    counts: {
-      "request.kind": 1,
-    },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
+  "packages/client/src/mock/mock-plugins.ts": {
+    counts: { kind: 2 },
+    reason: "The hosted plugin's content type selects persistent data and environment keys.",
   },
   "packages/database/src/deployment-store.ts": {
     counts: {

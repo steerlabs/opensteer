@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Tab, TabId, TabLayout } from "@opensteer/core";
 import type { InstalledPluginView, PluginsInstalledFilter } from "@opensteer/protocol";
+import { clientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import { normalizePluginsFilter, PluginsList, type PluginsListState } from "../host/apps.js";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { unwrapRpcResult } from "../host/host-session-client.js";
@@ -245,13 +246,17 @@ function pluginRecordRevision(snapshot: HostSnapshot, pluginId: string | null): 
 /**
  * One plugin's detail (`plugins.get`), read when shown and again only when that plugin's record
  * changes or on reconnect. Concurrent in-flight readers of the same `(hostClient, pluginId)` at
- * the same revision share one RPC, while later mounts after settlement read fresh. Null until the
- * first read lands or if it fails; a failed reread keeps the last answer.
+ * the same revision share one RPC, while later mounts after settlement read fresh. A temporary
+ * refresh failure keeps the last answer.
  */
 export function usePlugin(
   hostClient: HostClient | null,
   pluginId: string | null,
-): InstalledPluginView | null {
+): {
+  readonly plugin: InstalledPluginView | null;
+  readonly error: ClientIssue | null;
+  readonly retry: () => void;
+} {
   const store = hostClient ? hostSnapshotStore(hostClient) : null;
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -275,7 +280,18 @@ export function usePlugin(
     readonly client: HostClient;
     readonly pluginId: string;
     readonly plugin: InstalledPluginView | null;
+    readonly error: ClientIssue | null;
   } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => {
+    if (!hostClient || pluginId === null) return;
+    setRead((held) =>
+      held?.client === hostClient && held.pluginId === pluginId && held.error
+        ? { ...held, error: null }
+        : held,
+    );
+    setAttempt((value) => value + 1);
+  }, [hostClient, pluginId]);
   useEffect(() => {
     if (!hostClient || pluginId === null) return;
     let current = true;
@@ -289,7 +305,6 @@ export function usePlugin(
     if (existing && existing.revision === revision) {
       entry = existing;
     } else {
-      // A client that cannot answer for the plugin leaves it unread, as a failed read does.
       const promise = Promise.resolve()
         .then(() => hostClient.rpc["plugins.get"]({ pluginId }))
         .then(unwrapRpcResult);
@@ -301,22 +316,31 @@ export function usePlugin(
       void promise.then(cleanup, cleanup);
     }
     void entry.promise.then(
-      (plugin) => current && setRead({ client: hostClient, pluginId, plugin }),
-      () =>
-        current &&
-        setRead((held) =>
-          held?.client === hostClient && held.pluginId === pluginId
-            ? held
-            : { client: hostClient, pluginId, plugin: null },
-        ),
+      (plugin) => current && setRead({ client: hostClient, pluginId, plugin, error: null }),
+      (reason: unknown) => {
+        if (!current) return;
+        setRead((held) => {
+          const plugin =
+            held?.client === hostClient && held.pluginId === pluginId ? held.plugin : null;
+          const error = clientIssue(reason, {
+            operation: plugin ? "refresh" : "read",
+            label: "this plugin",
+          });
+          return {
+            client: hostClient,
+            pluginId,
+            plugin: error?.code === "access-lost" || error?.code === "sign-in" ? null : plugin,
+            error,
+          };
+        });
+      },
     );
     return () => {
       current = false;
     };
-  }, [hostClient, pluginId, revision]);
-  return hostClient && read?.client === hostClient && read.pluginId === pluginId
-    ? read.plugin
-    : null;
+  }, [hostClient, pluginId, revision, attempt]);
+  const result = read?.client === hostClient && read?.pluginId === pluginId ? read : null;
+  return { plugin: result?.plugin ?? null, error: result?.error ?? null, retry };
 }
 
 const noPluginSubscription = () => () => undefined;

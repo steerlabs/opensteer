@@ -28,7 +28,7 @@ export function AppTab({
 }) {
   const pluginId = place.tab.pluginId ?? null;
   const theme = useAppTheme();
-  const plugin = usePlugin(hostClient, pluginId);
+  const { plugin } = usePlugin(hostClient, pluginId);
   const unavailable = place.unavailableReason;
   const { view, failed, retry, reopen } = useAppView(
     hostClient,

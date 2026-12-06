@@ -25,7 +25,6 @@ import {
   pluginSkillsReader,
   pluginToolsReader,
   pluginVersionsReader,
-  readPlugin,
   readPluginWebhookSetup,
   removePlugin,
   removePluginWebhook,
@@ -40,6 +39,7 @@ import {
 } from "@opensteer/client/plugins";
 import {
   useAppView,
+  usePlugin,
   usePluginScheduleRuns,
   usePluginSection,
   usePluginWorkflowRuns,
@@ -85,18 +85,9 @@ function usePluginAction() {
 
 export function PluginPage({ pluginId }: { readonly pluginId: string }) {
   const { hostClient } = useShell();
-  const detail = useSettingsRead(
-    () => readPlugin(hostClient, pluginId),
-    `plugin:${pluginId}`,
-    false,
-    {
-      pluginId,
-      categories: ["schedules", "webhooks", "webhookSources"],
-    },
-  );
+  const { plugin: data, error, retry } = usePlugin(hostClient, pluginId);
   const scheduled = usePluginScheduleRuns(hostClient, pluginId);
   const runs = usePluginWorkflowRuns(hostClient, pluginId);
-  const data = detail.data;
   const schedules =
     data?.schedules.length ||
     scheduled.pending.length ||
@@ -104,7 +95,7 @@ export function PluginPage({ pluginId }: { readonly pluginId: string }) {
     scheduled.error ? (
       <SchedulesSection pluginId={pluginId} data={data} runs={scheduled} />
     ) : null;
-  const refused = data ? null : pluginEngineRefusal(detail.issue);
+  const refused = data ? null : pluginEngineRefusal(error);
   const engine = usePluginEngine(refused);
   return (
     <div className="plugins-area plugin-page">
@@ -113,16 +104,17 @@ export function PluginPage({ pluginId }: { readonly pluginId: string }) {
         Plugins
       </Link>
       <EngineNotice engine={data ? null : engine} />
-      <SettingsError message={!refused ? detail.error : null} />
+      <SettingsError message={!refused ? readWords(error) : null} />
       {data ? (
-        <PluginContent data={data} reload={detail.reload} runs={runs} schedules={schedules} />
-      ) : detail.error ? (
-        <button className="btn" onClick={detail.reload} type="button">
+        <PluginContent data={data} reload={retry} runs={runs} schedules={schedules} />
+      ) : !error ? (
+        <LoadingRows label="Loading plugin" rows={4} />
+      ) : null}
+      {error ? (
+        <button className="btn" onClick={retry} type="button">
           Try again
         </button>
-      ) : (
-        <LoadingRows label="Loading plugin" rows={4} />
-      )}
+      ) : null}
       {!data && schedules}
     </div>
   );

@@ -146,7 +146,7 @@ function LiveApp({
     observer.observe(card.current);
     return () => observer.disconnect();
   }, [card, near]);
-  const plugin = usePlugin(client, entry.pluginId);
+  const { plugin } = usePlugin(client, entry.pluginId);
   const { view, failed, retry, reopen } = useAppView(client, entry.pluginId, theme, near);
   const title = plugin?.plugin.name || view?.title || entry.title;
   return (

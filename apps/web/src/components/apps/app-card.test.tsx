@@ -233,7 +233,7 @@ it("coalesces concurrent in-flight usePlugin reads, reads fresh on later remount
   });
 
   function Reader({ label }: { readonly label: string }) {
-    const plugin = usePlugin(client, pluginId);
+    const { plugin } = usePlugin(client, pluginId);
     return <span data-reader={label}>{plugin?.plugin.name ?? "pending"}</span>;
   }
 
