@@ -651,8 +651,6 @@ export async function createHostServer(
     apps: dependencies.apps,
     store: dependencies.store,
     agentTools: dependencies.agentTools,
-    tabs: dependencies.tabs,
-    triggers: dependencies.triggers.service,
     realtime: dependencies.realtime,
   });
   const appGateway = new AppGateway({
@@ -660,9 +658,18 @@ export async function createHostServer(
     bridge: appBridge,
     ...(dependencies.plugins?.pages ? { plugins: dependencies.plugins.pages } : {}),
     identity: dependencies.authenticator.identity,
-    pageVersion: async (owner, pluginId) =>
-      (await new PluginRegistryStore(dependencies.store.database).activeVersion(owner, pluginId))
-        ?.version,
+    pageActivation: (...input) =>
+      new PluginRegistryStore(dependencies.store.database).pageActivation(...input),
+    staticPages: {
+      find: (owner, pluginId, version) =>
+        new PluginRegistryStore(dependencies.store.database).staticPage(
+          owner,
+          pluginId,
+          version,
+          true,
+        ),
+      respond: (...input) => dependencies.apps.staticPageResponse(...input),
+    },
     signingKey: dependencies.appOriginSigningKey,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
     deploymentId: dependencies.discovery.document.deploymentId,
@@ -1932,7 +1939,6 @@ export async function createHostServer(
     | "apps.get"
     | "apps.view"
     | "apps.versions"
-    | "apps.rollback"
     | "attachment.get"
     | "attachment.upload"
     | "attachment.content"

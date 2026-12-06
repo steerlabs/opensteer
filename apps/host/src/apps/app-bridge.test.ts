@@ -9,12 +9,37 @@ const userId = createId("user");
 const appId = AppIdSchema.parse("app_00000000-0000-4000-8000-000000000001");
 const connectionId = "mcn_00000000-0000-4000-8000-000000000001";
 const taskId = createId("thread");
+const automationId = createId("trigger");
 
 function fixture() {
   let binding = false;
   const items = new Map<string, { key: string; value: unknown; updatedAt: Date }>();
   const revoked = new Set<(id: typeof appId) => void>();
-  const extraTask = { id: taskId, title: "Notes", listed: true, accessMode: "approval-required" };
+  const at = new Date().toISOString();
+  const extraTask = {
+    id: taskId,
+    title: "Notes",
+    listed: true,
+    accessMode: "approval-required",
+    status: "idle",
+    createdAt: at,
+    updatedAt: at,
+    doneAt: null,
+    pendingRequests: 2,
+    parentTaskId: null,
+    purpose: "task",
+    aiAccountId: createId("harnessInstance"),
+    modelSelection: { providerId: "openai", modelId: "fixture", options: {} },
+    inputQueuePaused: false,
+  };
+  const readTask = vi.fn(async () => ({
+    task: extraTask,
+    items: [],
+    recentRuns: [],
+    recentPlaces: [],
+    hasMore: false,
+    nextCursor: null,
+  }));
   vi.spyOn(PluginRegistryStore.prototype, "get").mockResolvedValue({
     name: "Notes",
     activeVersion: 2,
@@ -37,34 +62,73 @@ function fixture() {
   const agentTools = {
     pluginCaller: vi.fn(async () => caller),
     listInternalTools: vi.fn(async () => []),
-    callInternalTool: vi.fn(async () => ({ status: "pending", requestId: createId("request") })),
+    callInternalTool: vi.fn(async (_caller, _refresh, name: string) => {
+      switch (name) {
+        case "opensteer_task_read":
+          return readTask();
+        case "opensteer_task_list":
+          return {
+            tasks: [{ ...extraTask, delegationId: null, taskStatus: null }],
+            hasMore: false,
+            nextCursor: null,
+          };
+        case "opensteer_request_list":
+          return { requests: [], window: { hasMore: false, nextCursor: null } };
+        case "tab_list":
+          return { tabs: [], groups: [], nextCursor: null };
+        case "app_list":
+          return {
+            apps: [
+              {
+                appId,
+                name: "Notes",
+                kind: "html",
+                version: 2,
+                state: "running",
+                folder: "/private",
+                computerId: createId("runner"),
+                taskId,
+                updatedAt: at,
+              },
+            ],
+          };
+        case "opensteer_automation_list":
+          return {
+            automations: [
+              {
+                id: automationId,
+                name: "Reminder",
+                script: "secret",
+                webhookRouteKey: "secret",
+                kind: "webhook",
+                status: "active",
+                createdAt: at,
+                updatedAt: at,
+                createdBy: userId,
+                currentRevisionId: createId("triggerRevision"),
+                nextFireAt: null,
+                pauseReason: null,
+                taskId,
+                taskTitle: "Notes",
+                createdByTaskId: null,
+                latestOccurrence: null,
+                source: { kind: "webhook" },
+                watch: null,
+              },
+            ],
+          };
+        default:
+          return { status: "pending", requestId: createId("request") };
+      }
+    }),
     callInternalToolResult: vi.fn(async () => ({ content: [] })),
   };
-  const store = {
-    database: {},
-    listThreadsForOwner: vi.fn(async () => [extraTask]),
-    readTask: vi.fn(async () => extraTask),
-    threadMessagePageForOwner: vi.fn(async () => ({ messages: [] })),
-  } as unknown as AppBridgeServiceOptions["store"];
+  const store = { database: {} } as AppBridgeServiceOptions["store"];
   const service = new AppBridgeService({
     store,
     agentTools,
     realtime,
     apps: {
-      list: vi.fn(
-        async () =>
-          [
-            {
-              appId,
-              name: "Notes",
-              kind: "html",
-              version: 2,
-              state: "running",
-              folder: "/private",
-              access: { entries: [{ link: "secret" }] },
-            },
-          ] as never,
-      ),
       kvGet: async (_user, _app, key) => items.get(key) ?? null,
       kvList: async () => [...items.values()],
       kvSet: async (_user, _app, key, value) => {
@@ -78,19 +142,14 @@ function fixture() {
         return () => revoked.delete(callback);
       },
     },
-    tabs: { list: async () => ({ tabs: [], groups: [], nextCursor: null }) } as never,
-    triggers: {
-      list: async () => [
-        { id: "automation", name: "Reminder", script: "secret", webhookRouteKey: "secret" },
-      ],
-    } as never,
     activeRunIdForThread: async () => createId("run"),
   });
   return {
     service,
     caller,
     agentTools,
-    store,
+    readTask,
+    extraTask,
     enable: () => {
       binding = true;
     },
@@ -159,15 +218,14 @@ describe("the plugin page bridge", () => {
       { operationKey: "request-1" },
     );
     expect(await f.rpc("tasks.list", { folder: "notes" })).toMatchObject({
-      tasks: [{ id: taskId }],
+      tasks: [{ id: taskId, pendingRequestCount: 2 }],
     });
-    expect(f.store.listThreadsForOwner).toHaveBeenCalledWith(
-      userId,
-      50,
-      expect.objectContaining({
-        authority: { kind: "connection", connectionId, userId, accessMode: "approval-required" },
-        folder: "notes",
-      }),
+    expect(f.agentTools.callInternalTool).toHaveBeenCalledWith(
+      f.caller,
+      expect.any(Function),
+      "opensteer_task_list",
+      { limit: 50, done: false, folder: "notes" },
+      { operationKey: "request-1" },
     );
     expect(await f.rpc("tasks.get", { taskId })).toMatchObject({
       task: { id: taskId },
@@ -176,7 +234,7 @@ describe("the plugin page bridge", () => {
     expect(await f.rpc("apps.list")).toEqual({
       apps: [{ appId, name: "Notes", kind: "html", version: 2, state: "running" }],
     });
-    expect(await f.rpc("automations.list")).toMatchObject({ automations: [{ id: "automation" }] });
+    expect(await f.rpc("automations.list")).toMatchObject({ automations: [{ id: automationId }] });
     expect(JSON.stringify(await f.rpc("automations.list"))).not.toContain("secret");
   });
 
@@ -207,15 +265,18 @@ describe("the plugin page bridge", () => {
     await expect(
       f.rpc("tasks.create", { message: "Start", folder: "../private" }),
     ).rejects.toMatchObject({ code: "bad_request" });
-    vi.mocked(f.store.readTask).mockResolvedValueOnce({
-      listed: true,
-      accessMode: "full-access",
-    } as never);
+    f.readTask.mockResolvedValueOnce({
+      ...(await f.readTask()),
+      task: { ...f.extraTask, accessMode: "full-access" },
+    });
     await expect(f.rpc("tasks.send", { taskId, text: "Try" })).rejects.toMatchObject({
       reason: "task-requires-person-send",
     });
     for (const method of ["tasks.send", "tasks.update", "tasks.interrupt"]) {
-      vi.mocked(f.store.readTask).mockResolvedValueOnce({ listed: false } as never);
+      f.readTask.mockResolvedValueOnce({
+        ...(await f.readTask()),
+        task: { ...f.extraTask, listed: false },
+      });
       const params =
         method === "tasks.send"
           ? { taskId, text: "Try" }

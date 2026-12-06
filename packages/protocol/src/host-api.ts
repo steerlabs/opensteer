@@ -50,7 +50,6 @@ import {
   AppsListResultSchema,
   AppsVersionsInputSchema,
   AppsVersionsResultSchema,
-  AppRollbackInputSchema,
 } from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
@@ -2484,7 +2483,6 @@ const workspaceHostApi = defineRpc({
   "apps.list": declaration("GET", AppsListInputSchema, AppsListResultSchema),
   "apps.get": declaration("GET", z.strictObject({ appId: AppIdSchema }), AppViewSchema),
   "apps.versions": declaration("GET", AppsVersionsInputSchema, AppsVersionsResultSchema),
-  "apps.rollback": declaration("POST", AppRollbackInputSchema, AppViewSchema),
   "ui.get": declaration("GET", emptyInputSchema, UiStateSchema),
   "apps.hosted.logs": declaration(
     "GET",

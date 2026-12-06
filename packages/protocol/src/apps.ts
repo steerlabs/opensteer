@@ -200,10 +200,6 @@ export const AppsVersionsInputSchema = z.strictObject({ appId: AppIdSchema });
 export const AppsVersionsResultSchema = z.object({
   versions: z.array(AppVersionSummarySchema).max(200),
 });
-export const AppRollbackInputSchema = z.strictObject({
-  appId: AppIdSchema,
-  version: z.number().int().positive(),
-});
 export const HostAppsChangedSchema = z.object({
   type: z.literal("host.apps.changed"),
   /** Every app whose record (`apps.get`, `apps.list`) changed. */

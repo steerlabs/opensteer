@@ -2670,13 +2670,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         );
       return rpcSuccess({ versions: client.programmableApps.listVersions(app) });
     },
-    "apps.rollback": async ({ appId, version }) => {
-      try {
-        return rpcSuccess(client.rollbackAppMock(appId, version));
-      } catch (error) {
-        return mockRefusal(error);
-      }
-    },
     "apps.hosted.logs": async ({ appId }) => {
       const app = client.apps.find((value) => value.appId === appId);
       if (!app?.hosted) {
@@ -3182,6 +3175,13 @@ async function executeMockCommand(
         status: 409,
         message: "Request changed; read it again before answering",
       });
+  }
+  if (command.type === "plugins.version.activate" && command.version !== undefined) {
+    const app = client.apps.find(({ appId }) => appId === command.pluginId);
+    if (app) {
+      client.rollbackAppMock(app.appId, command.version);
+      return rpcSuccess({ type: command.type });
+    }
   }
   if (isMockPluginCommand(command)) return rpcSuccess(await client.enginePlugins.command(command));
   if (isMockSignInCommand(command))
@@ -4515,8 +4515,17 @@ export class MockHostClient implements HostClient {
       getApp: async (appId) => unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App,
       listAppVersions: async (appId) =>
         unwrapRpcResult(await this.rpc["apps.versions"]({ appId })).versions,
-      rollbackApp: async (appId, version) =>
-        unwrapRpcResult(await this.rpc["apps.rollback"]({ appId, version })) as App,
+      rollbackApp: async (appId, version) => {
+        unwrapRpcResult(
+          await this.rpc["commands.dispatch"]({
+            type: "plugins.version.activate",
+            pluginId: appId,
+            version,
+            idempotencyKey: crypto.randomUUID(),
+          }),
+        );
+        return unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App;
+      },
       getHostedAppLogs: async (appId) =>
         unwrapRpcResult(await this.rpc["apps.hosted.logs"]({ appId })),
       activated: (tab, viewer, wake) => {

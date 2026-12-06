@@ -632,8 +632,17 @@ export class HttpHostClient {
     getApp: async (appId) => unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App,
     listAppVersions: async (appId) =>
       unwrapRpcResult(await this.rpc["apps.versions"]({ appId })).versions,
-    rollbackApp: async (appId, version) =>
-      unwrapRpcResult(await this.rpc["apps.rollback"]({ appId, version })) as App,
+    rollbackApp: async (appId, version) => {
+      unwrapRpcResult(
+        await this.rpc["commands.dispatch"]({
+          type: "plugins.version.activate",
+          pluginId: appId,
+          version,
+          idempotencyKey: mutationIdempotencyKey("app-rollback"),
+        }),
+      );
+      return unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App;
+    },
     getHostedAppLogs: async (appId) =>
       unwrapRpcResult(await this.rpc["apps.hosted.logs"]({ appId })),
     activated: (tab, viewer, wake) => {

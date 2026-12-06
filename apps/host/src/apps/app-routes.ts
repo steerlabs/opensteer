@@ -24,7 +24,7 @@ import type { AppGateway } from "./app-gateway.js";
 import type { AppService } from "./app-service.js";
 
 export function createAppHandlers(
-  apps: Pick<AppService, "read" | "list" | "view" | "hostedLogs" | "listVersions" | "rollback">,
+  apps: Pick<AppService, "read" | "list" | "view" | "hostedLogs" | "listVersions">,
   gateway?: Pick<AppGateway, "entryUrl" | "requireAppAddress">,
 ) {
   return {
@@ -62,11 +62,6 @@ export function createAppHandlers(
       rpcSuccess({
         versions: await apps.listVersions(requireSession(context).user.id, input.appId),
       }),
-    "apps.rollback": async (
-      input: { appId: AppId; version: number },
-      context: HostApiServerContext,
-    ) =>
-      rpcSuccess(await apps.rollback(requireSession(context).user.id, input.appId, input.version)),
   };
 }
 

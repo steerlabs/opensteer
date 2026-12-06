@@ -1455,13 +1455,6 @@ const doorRoutes = new Map<string, DoorRoute>([
     { kind: "not a Home command", why: "signing in or out: the person’s own session" },
   ],
   [
-    "POST /v1/rpc/apps.rollback",
-    {
-      kind: "not a Home command",
-      why: "a person-only app version rollback from the Apps screen; never exposed to agents",
-    },
-  ],
-  [
     "POST /v1/rpc/apps.view",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],

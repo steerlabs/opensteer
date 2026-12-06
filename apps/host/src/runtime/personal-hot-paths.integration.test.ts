@@ -41,6 +41,7 @@ import {
 } from "./computer-apps.test-support.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
 import { connectAgent } from "./connected-agent.test-support.js";
+import { traceQueries } from "./trace-queries.test-support.js";
 import {
   acceptCallerRun,
   acknowledgeCommands,
@@ -56,25 +57,6 @@ import {
 const reportPath = process.env.OPENSTEER_HOT_PATH_REPORT;
 const iterations = reportPath ? Number(process.env.OPENSTEER_HOT_PATH_ITERATIONS ?? 31) : 1;
 const warmups = iterations > 1 ? 4 : 0;
-
-function traceQueries(record: (sql: string) => void) {
-  const prototype: { query(...args: unknown[]): unknown } = pg.Client.prototype;
-  const query = prototype.query;
-  return vi.spyOn(prototype, "query").mockImplementation(function (
-    this: pg.Client,
-    ...args: unknown[]
-  ) {
-    const first = args[0];
-    record(
-      typeof first === "string"
-        ? first
-        : first && typeof first === "object" && "text" in first && typeof first.text === "string"
-          ? first.text
-          : "<unknown>",
-    );
-    return Reflect.apply(query, this, args);
-  });
-}
 
 it.skipIf(Boolean(reportPath))(
   "marks a task without an agent session Done within its query budget",

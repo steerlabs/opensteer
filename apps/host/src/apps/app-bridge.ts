@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  agentGrantAllowsTasks,
   AppIdSchema,
   AppKvKeySchema,
   IconNameSchema,
@@ -10,11 +9,8 @@ import {
   TabKindSchema,
   ThreadFolderSchema,
   ThreadIdSchema,
-  normalizeThreadFolder,
   type AppId,
   type AuthSessionId,
-  type Message,
-  type Request,
   type RunId,
   type Tab,
   type Thread,
@@ -24,11 +20,16 @@ import {
 import {
   AgentConnectionStore,
   PluginRegistryStore,
-  connectionRequests,
-  requestFromRow,
-  withDatabaseTransaction,
   type OpensteerStore,
 } from "@opensteer/database";
+import {
+  app_list,
+  opensteer_automation_list,
+  opensteer_request_list,
+  opensteer_task_list,
+  opensteer_task_read,
+  tab_list,
+} from "@opensteer/agent-tools/tools";
 import type { ConnectionCaller } from "../mcp/agent-caller.js";
 import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import type { HostApiCommand } from "@opensteer/protocol";
@@ -37,8 +38,6 @@ import { TabOrganizeInputSchema, type HostToClientMessage } from "@opensteer/pro
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { AppTheme } from "@opensteer/shared/appFrame";
 import { z } from "zod";
-import type { TabService } from "../tabs/tab-service.js";
-import type { TriggerService } from "../triggers/trigger-service.js";
 import type { AppService } from "./app-service.js";
 
 export type AppBridgeEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv";
@@ -55,22 +54,12 @@ export interface AppBridgeInfo {
 }
 
 export interface AppBridgeServiceOptions {
-  readonly apps: Pick<
-    AppService,
-    "list" | "kvGet" | "kvList" | "kvSet" | "kvDelete" | "onBridgeRevoked"
-  >;
-  readonly store: Pick<
-    OpensteerStore,
-    "listThreadsForOwner" | "readTask" | "threadMessagePageForOwner"
-  > & {
-    readonly database: OpensteerStore["database"];
-  };
+  readonly apps: Pick<AppService, "kvGet" | "kvList" | "kvSet" | "kvDelete" | "onBridgeRevoked">;
+  readonly store: Pick<OpensteerStore, "database">;
   readonly agentTools: Pick<
     OpensteerMcpService,
     "pluginCaller" | "listInternalTools" | "callInternalTool" | "callInternalToolResult"
   >;
-  readonly tabs: Pick<TabService, "list">;
-  readonly triggers: Pick<TriggerService, "list">;
   readonly realtime: Pick<
     RealtimeHub,
     "observe" | "observeScopes" | "observeResources" | "onSessionClosed"
@@ -219,12 +208,26 @@ const methodMetadata: Readonly<Record<string, { write: boolean }>> = {
   "tabs.organize": { write: true },
 };
 
-function summarizeTask(thread: Thread) {
+function summarizeTask(
+  thread: Pick<
+    Thread,
+    | "id"
+    | "title"
+    | "status"
+    | "accessMode"
+    | "folder"
+    | "icon"
+    | "color"
+    | "pendingRequests"
+    | "createdAt"
+    | "updatedAt"
+  > & { doneAt?: string | null | undefined },
+) {
   return {
     id: thread.id,
     title: thread.title,
     status: thread.status,
-    done: thread.doneAt !== null,
+    done: thread.doneAt != null,
     accessMode: thread.accessMode,
     folder: thread.folder ?? null,
     icon: thread.icon ?? null,
@@ -235,40 +238,7 @@ function summarizeTask(thread: Thread) {
   };
 }
 
-function messageText(message: Message): string {
-  const chunks: string[] = [];
-  for (const part of message.content) {
-    if (part.type === "text" && part.text.trim()) chunks.push(part.text);
-  }
-  return chunks.join("\n").trim();
-}
-
-function summarizeMessage(message: Message) {
-  return {
-    id: message.id,
-    role: message.author.kind === "human" ? "user" : message.author.kind,
-    text: messageText(message),
-    createdAt: message.createdAt,
-  };
-}
-
-function summarizeRequestTitle(request: Request): string {
-  const presentation = request.presentation as {
-    readonly title?: string;
-    readonly question?: string;
-    readonly prompt?: string;
-    readonly summary?: string;
-  };
-  return (
-    presentation.title ??
-    presentation.question ??
-    presentation.prompt ??
-    presentation.summary ??
-    request.kind
-  );
-}
-
-function summarizeTab(tab: Tab) {
+function summarizeTab(tab: Pick<Tab, "tabId" | "kind" | "title" | "url" | "appId" | "groupId">) {
   return {
     tabId: tab.tabId,
     kind: tab.kind,
@@ -306,8 +276,6 @@ export class AppBridgeService {
   readonly #apps: AppBridgeServiceOptions["apps"];
   readonly #store: AppBridgeServiceOptions["store"];
   readonly #agentTools: AppBridgeServiceOptions["agentTools"];
-  readonly #tabs: AppBridgeServiceOptions["tabs"];
-  readonly #triggers: AppBridgeServiceOptions["triggers"];
   readonly #realtime: AppBridgeServiceOptions["realtime"];
   readonly #activeRunIdForThread: NonNullable<AppBridgeServiceOptions["activeRunIdForThread"]>;
   readonly #now: () => number;
@@ -322,8 +290,6 @@ export class AppBridgeService {
     this.#apps = options.apps;
     this.#store = options.store;
     this.#agentTools = options.agentTools;
-    this.#tabs = options.tabs;
-    this.#triggers = options.triggers;
     this.#realtime = options.realtime;
     this.#now = options.now ?? (() => Date.now());
     this.#activeRunIdForThread =
@@ -345,23 +311,29 @@ export class AppBridgeService {
     appId: AppId,
     theme: AppTheme,
     calledVersion?: number,
+    generation?: number,
   ): Promise<AppBridgeInfo> {
-    const plugin = await this.#active(userId, appId, calledVersion);
+    const plugin = await this.#active(userId, appId, calledVersion, generation);
     return {
       available: true,
       appId,
       name: plugin.name,
       version: plugin.version,
       latestVersion: plugin.latestVersion,
-      connectionAvailable: Boolean(await this.#caller(userId, appId, plugin.version)),
+      connectionAvailable: Boolean(
+        await this.#caller(userId, appId, plugin.version, plugin.activationGeneration),
+      ),
       theme,
     };
   }
 
-  async #active(userId: UserId, appId: AppId, calledVersion?: number) {
+  async #active(userId: UserId, appId: AppId, calledVersion?: number, generation?: number) {
     const plugin = await new PluginRegistryStore(this.#store.database).get(userId, appId);
     if (!plugin?.activeVersion) throw unavailable();
-    if (calledVersion !== undefined && calledVersion !== plugin.activeVersion)
+    if (
+      (calledVersion !== undefined && calledVersion !== plugin.activeVersion) ||
+      (generation !== undefined && generation !== plugin.activationGeneration)
+    )
       throw new OpensteerError({
         code: "forbidden",
         reason: "app-version-changed",
@@ -370,11 +342,12 @@ export class AppBridgeService {
     return { ...plugin, version: plugin.activeVersion };
   }
 
-  async #caller(userId: UserId, appId: AppId, version: number) {
+  async #caller(userId: UserId, appId: AppId, version: number, generation: number) {
     const binding = await new AgentConnectionStore(this.#store.database).pluginBinding(
       userId,
       appId,
       version,
+      generation,
     );
     if (!binding) return undefined;
     return this.#agentTools.pluginCaller(userId, binding.id).catch((error: unknown) => {
@@ -391,7 +364,11 @@ export class AppBridgeService {
     userId: UserId,
     appId: AppId,
     body: unknown,
-    options?: { readonly calledVersion?: number; readonly signal?: AbortSignal },
+    options?: {
+      readonly calledVersion?: number;
+      readonly generation?: number;
+      readonly signal?: AbortSignal;
+    },
   ): Promise<unknown> {
     const envelope = parseOrBadRequest(rpcEnvelopeSchema, body);
     const meta = methodMetadata[envelope.method];
@@ -414,10 +391,10 @@ export class AppBridgeService {
     }
     this.#inFlight.set(appId, current + 1);
     try {
-      const plugin = await this.#active(userId, appId, options?.calledVersion);
+      const plugin = await this.#active(userId, appId, options?.calledVersion, options?.generation);
       const caller = envelope.method.startsWith("kv.")
         ? undefined
-        : await this.#caller(userId, appId, plugin.version);
+        : await this.#caller(userId, appId, plugin.version, plugin.activationGeneration);
       if (envelope.method === "tools.list" && !caller) return { tools: [] };
       if (!caller && !envelope.method.startsWith("kv.")) throw unavailable();
       return await this.#dispatch(
@@ -441,12 +418,23 @@ export class AppBridgeService {
     readonly appId: AppId;
     readonly sessionId: AuthSessionId;
     readonly calledVersion?: number;
+    readonly generation?: number;
     readonly signal: AbortSignal;
     readonly write: (chunk: string) => void;
     readonly end: () => void;
   }): Promise<void> {
-    const plugin = await this.#active(input.userId, input.appId, input.calledVersion);
-    const caller = await this.#caller(input.userId, input.appId, plugin.version);
+    const plugin = await this.#active(
+      input.userId,
+      input.appId,
+      input.calledVersion,
+      input.generation,
+    );
+    const caller = await this.#caller(
+      input.userId,
+      input.appId,
+      plugin.version,
+      plugin.activationGeneration,
+    );
     const streams = this.#streams.get(input.appId) ?? new Set<AbortController>();
     if (streams.size >= maxConcurrentStreamsPerApp) {
       throw new OpensteerError({
@@ -489,8 +477,14 @@ export class AppBridgeService {
       try {
         if (
           caller &&
-          (await this.#caller(input.userId, input.appId, plugin.version))?.connectionId !==
-            caller.connectionId
+          (
+            await this.#caller(
+              input.userId,
+              input.appId,
+              plugin.version,
+              plugin.activationGeneration,
+            )
+          )?.connectionId !== caller.connectionId
         ) {
           close();
           return;
@@ -563,7 +557,12 @@ export class AppBridgeService {
           while (queued.size > 0 && !closed) {
             const kinds = [...queued];
             queued.clear();
-            const active = await this.#caller(input.userId, input.appId, plugin.version);
+            const active = await this.#caller(
+              input.userId,
+              input.appId,
+              plugin.version,
+              plugin.activationGeneration,
+            );
             if (!active || active.connectionId !== caller.connectionId) {
               close();
               return;
@@ -575,7 +574,7 @@ export class AppBridgeService {
                 input.appId,
                 methods[kind],
                 {},
-                "",
+                randomUUID(),
                 active,
               ).catch((error: unknown) => {
                 if (
@@ -688,19 +687,12 @@ export class AppBridgeService {
         },
         suffix + ":" + idempotencyKey,
       );
-    const readTask = async (taskId: ThreadId) => {
-      if (!caller || !agentGrantAllowsTasks(caller.grant)) throw unavailable();
-      const thread = await this.#store.readTask({ kind: "connection" }, taskId, userId, {
-        ...(caller.grant.scope === "selected" ? { lineageConnectionId: caller.connectionId } : {}),
-        connectionAuthority: {
-          kind: "connection",
-          userId,
-          connectionId: caller.connectionId,
-          accessMode: caller.accessMode,
-        },
-      });
-      if (!thread?.listed) throw unavailable();
-      return thread;
+    const readTask = async (taskId: ThreadId, limit = 1) => {
+      const result = opensteer_task_read.output.parse(
+        await tool("opensteer_task_read", { taskId, limit }),
+      );
+      if (result.task.listed === false) throw unavailable();
+      return result;
     };
     switch (method) {
       case "kv.get": {
@@ -747,79 +739,80 @@ export class AppBridgeService {
           query,
           folder,
         } = parseOrBadRequest(tasksListParamsSchema, rawParams);
-        const normalizedFolder = folder ? normalizeThreadFolder(folder) : null;
-        if (!caller || !agentGrantAllowsTasks(caller.grant)) throw unavailable();
-        const threads = await this.#store.listThreadsForOwner(userId, limit, {
-          authority: {
-            kind: "connection",
-            userId,
-            connectionId: caller.connectionId,
-            accessMode: caller.accessMode,
-          },
-          ...(includeDone ? {} : { openOnly: true }),
-          ...(query ? { query } : {}),
-          ...(normalizedFolder ? { folder: normalizedFolder } : {}),
-        });
-        return { tasks: threads.map(summarizeTask) };
+        const tasks: ReturnType<typeof summarizeTask>[] = [];
+        let cursor: string | undefined;
+        do {
+          const page = opensteer_task_list.output.parse(
+            await tool("opensteer_task_list", {
+              limit: Math.min(50, limit - tasks.length),
+              ...(cursor ? { cursor } : {}),
+              ...(includeDone ? {} : { done: false }),
+              ...(query?.trim() ? { query } : {}),
+              ...(folder ? { folder } : {}),
+            }),
+          );
+          tasks.push(
+            ...page.tasks.map((task) =>
+              summarizeTask({
+                ...task,
+                title: task.title ?? "Task",
+                accessMode: task.accessMode ?? "approval-required",
+                createdAt: task.createdAt ?? task.updatedAt,
+              }),
+            ),
+          );
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor && tasks.length < limit);
+        return { tasks };
       }
       case "tasks.get": {
         const { taskId, limit = 50 } = parseOrBadRequest(tasksGetParamsSchema, rawParams);
-        const thread = await readTask(taskId);
-        const page = await this.#store.threadMessagePageForOwner({
-          threadId: taskId,
-          ownerId: userId,
-          maxItems: limit,
-        });
-        if (!page) throw unavailable();
-        return { task: summarizeTask(thread), messages: page.messages.map(summarizeMessage) };
+        const { task, items } = await readTask(taskId, limit);
+        return {
+          task: summarizeTask(task),
+          messages: items
+            .filter(({ type }) => type === "message")
+            .map((item) => ({
+              id: item.itemId,
+              role: item.author?.kind === "human" ? "user" : item.author?.kind,
+              text: item.text ?? "",
+              createdAt: item.createdAt,
+            })),
+        };
       }
       case "requests.list": {
         const { taskId, limit = 50 } = parseOrBadRequest(requestsListParamsSchema, rawParams);
-        if (!caller || !agentGrantAllowsTasks(caller.grant)) throw unavailable();
-        if (taskId) await readTask(taskId);
-        const requests = await withDatabaseTransaction(this.#store.database, async (tx) =>
-          (
-            await connectionRequests(tx, {
-              kind: "connection",
-              userId,
-              connectionId: caller.connectionId,
-              accessMode: caller.accessMode,
-            })
-          )
-            .where("status", "=", "pending")
-            .$if(taskId !== undefined, (query) => query.where("originatingThreadId", "=", taskId!))
-            .orderBy("createdAt", "desc")
-            .orderBy("id", "desc")
-            .limit(limit)
-            .execute(),
+        const { requests } = opensteer_request_list.output.parse(
+          await tool("opensteer_request_list", {
+            ...(taskId ? { taskId } : {}),
+            limit,
+            status: "pending",
+          }),
         );
         return {
-          requests: requests.map((row) => {
-            const request = requestFromRow(row);
-            return {
-              id: request.id,
-              threadId: request.originatingThreadId,
-              kind: request.kind,
-              status: request.status,
-              title: summarizeRequestTitle(request),
-              createdAt: request.createdAt,
-            };
-          }),
+          requests: requests.map((request) => ({
+            id: request.id,
+            threadId: request.originatingTaskId ?? null,
+            kind: request.kind,
+            status: request.status,
+            title: request.title ?? request.kind,
+            createdAt: request.createdAt,
+          })),
         };
       }
       case "tabs.list": {
         const { kind } = parseOrBadRequest(tabsListParamsSchema, rawParams);
-        const { tabs, groups } = await this.#tabs.list(
-          { kind: "connection", caller: caller! },
-          kind ? { kind } : {},
-        );
-        return { tabs: tabs.map(summarizeTab), groups };
+        const result = await tool("tab_list", kind ? { kind } : {});
+        const { tabs, groups } = tab_list.output.parse(result);
+        return tabs ? { tabs: tabs.map(summarizeTab), groups: groups ?? [] } : result;
       }
       case "apps.list": {
         const { query } = parseOrBadRequest(appsListParamsSchema, rawParams);
-        const listed = await this.#apps.list({ kind: "connection", caller: caller! }, query);
+        const { apps } = app_list.output.parse(
+          await tool("app_list", query?.trim() ? { query } : {}),
+        );
         return {
-          apps: listed.map(({ appId, name, kind, state, version }) => ({
+          apps: apps.map(({ appId, name, kind, state, version }) => ({
             appId,
             name,
             kind,
@@ -830,20 +823,17 @@ export class AppBridgeService {
       }
       case "automations.list": {
         const { limit = 50 } = parseOrBadRequest(automationsListParamsSchema, rawParams);
-        if (!caller || !agentGrantAllowsTasks(caller.grant)) throw unavailable();
-        const listed = await this.#triggers.list(userId, {
-          reader: { kind: "connection" },
-          limit,
-          ...(caller.grant.scope === "selected" ? { originConnectionId: caller.connectionId } : {}),
-        });
+        const { automations } = opensteer_automation_list.output.parse(
+          await tool("opensteer_automation_list", { limit }),
+        );
         return {
-          automations: listed.map(
-            ({ id, name, kind, status, anchorThreadId, createdAt, updatedAt }) => ({
+          automations: (automations ?? []).map(
+            ({ id, name, kind, status, taskId, createdAt, updatedAt }) => ({
               id,
               name,
               kind,
               status,
-              anchorThreadId,
+              anchorThreadId: taskId,
               createdAt,
               updatedAt,
             }),
@@ -858,11 +848,11 @@ export class AppBridgeService {
           ...(folder ? { folder } : {}),
         });
         const taskId = z.object({ threadId: ThreadIdSchema }).safeParse(created).data?.threadId;
-        return taskId ? { task: summarizeTask(await readTask(taskId)) } : created;
+        return taskId ? { task: summarizeTask((await readTask(taskId)).task) } : created;
       }
       case "tasks.send": {
         const { taskId, text } = parseOrBadRequest(tasksSendParamsSchema, rawParams);
-        const thread = await readTask(taskId);
+        const { task: thread } = await readTask(taskId);
         if (thread.accessMode !== "approval-required")
           throw new OpensteerError({
             code: "forbidden",
@@ -896,7 +886,7 @@ export class AppBridgeService {
           const result = await command(update);
           if (typeof result === "string" || result.status !== "done") return result;
         }
-        return { task: summarizeTask(await readTask(taskId)) };
+        return { task: summarizeTask((await readTask(taskId)).task) };
       }
       case "tasks.interrupt": {
         const { taskId } = parseOrBadRequest(tasksInterruptParamsSchema, rawParams);

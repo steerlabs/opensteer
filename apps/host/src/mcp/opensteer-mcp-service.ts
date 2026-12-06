@@ -16,6 +16,7 @@ import {
 import {
   agentTools,
   agentToolFamilies,
+  grantOffersTool,
   toolsFor,
   agentToolAnnotations,
   connectionInstructionsFor,
@@ -105,6 +106,14 @@ function toolNamed(name: string, caller?: AgentCaller): AgentTool | undefined {
   if (name === "discover") return caller?.kind === "connection" ? discover : undefined;
   return agentTools.find((spec) => spec.name === name);
 }
+
+const legacyPageReads = new Set([
+  "opensteer_task_list",
+  "opensteer_request_list",
+  "tab_list",
+  "app_list",
+  "opensteer_automation_list",
+]);
 /**
  * A connected agent learns of a task's pending Requests only from `pendingRequest`, which the
  * origin predicate chose; a task's count of them is never part of what it is told.
@@ -876,7 +885,7 @@ export class OpensteerMcpService {
     args: unknown,
     identity: { readonly operationKey: string; readonly signal?: AbortSignal },
   ) {
-    return this.#callTool(resolveCaller, name, args, { ...identity, caller });
+    return this.#callTool(resolveCaller, name, args, { ...identity, caller }, true);
   }
 
   async #callToolResult(
@@ -1063,13 +1072,30 @@ export class OpensteerMcpService {
     name: string,
     value: unknown,
     identity: Parameters<OpensteerMcpService["callTool"]>[3],
+    legacyPage = false,
   ): Promise<Record<string, unknown> | string> {
     if (!toolNamed(name) && name !== "discover") throw unknownTool();
     let caller = identity.caller ?? (await authenticate());
     const found = toolNamed(name, caller);
     if (!found) throw unknownTool();
     const tool = found;
-    if (caller.kind === "connection") await this.assertToolOffered(caller, name);
+    const checkOffering = () => {
+      if (caller.kind !== "connection") return;
+      if (
+        legacyPage &&
+        caller.agentConnection?.principalKind === "plugin" &&
+        legacyPageReads.has(name) &&
+        // AppService filters app_list by the same plugin grant as the canonical plugin reads.
+        grantOffersTool(
+          caller.grant,
+          tool.name === "app_list" ? "plugin_search" : tool.name,
+          caller.accessMode,
+        )
+      )
+        return;
+      return this.assertToolOffered(caller, name);
+    };
+    await checkOffering();
     const input = parseToolInput(tool, caller, value);
     if (!this.options.handlers[tool.name])
       throw new OpensteerError({
@@ -1218,7 +1244,7 @@ export class OpensteerMcpService {
     const check = async () => {
       identity.signal?.throwIfAborted();
       if (caller.kind === "connection") {
-        await this.assertToolOffered(caller, name);
+        await checkOffering();
         await this.#assertConnectionTaskKind(caller, name, input);
       }
       const access = "readsOnly" in tool && tool.readsOnly?.(input as never) ? "read" : tool.access;
@@ -1293,7 +1319,9 @@ export class OpensteerMcpService {
           ].join(", ")}`,
         );
       return (
-        caller.kind === "connection" && name.startsWith("opensteer_task_")
+        caller.kind === "connection" &&
+        caller.agentConnection?.principalKind !== "plugin" &&
+        name.startsWith("opensteer_task_")
           ? withoutRequestCounts(output.data)
           : output.data
       ) as Record<string, unknown> | string;

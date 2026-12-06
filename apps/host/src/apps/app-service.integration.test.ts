@@ -819,7 +819,7 @@ describeStore("published app HTML", (it) => {
         })
         .execute();
     await insertSession();
-    const { service, store: apps } = serviceFor(database, f.agentHome);
+    const apps = new AppStore(database);
     const published = await apps.commit({
       scope: runScope(f),
       name: "Session app",
@@ -909,8 +909,8 @@ describeStore("published app HTML", (it) => {
       identity,
       signingKey: Buffer.alloc(32, 5),
       canonicalOrigin: "http://127.0.0.1:1234",
+      pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
       apps: {
-        get: (user, id) => service.get(user, id),
         onRevoked: () => () => undefined,
         connect: async () => {
           throw new Error("Not a server app");
@@ -1047,8 +1047,8 @@ describeStore("published app HTML", (it) => {
       identity,
       signingKey: Buffer.alloc(32, 5),
       canonicalOrigin: home,
+      pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
       apps: {
-        get: (user, id) => service.get(user, id),
         onRevoked: () => () => undefined,
         connect: async () => {
           throw new Error("Not a server app");

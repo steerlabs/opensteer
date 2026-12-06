@@ -61,6 +61,7 @@ const identitySchema = z.strictObject({
   sessionId: AuthSessionIdSchema,
   theme: z.enum(["light", "dark"]),
   version: z.number().int().positive().optional(),
+  generation: z.number().int().positive().optional(),
   expiry: z.number().int(),
 });
 type AppIdentity = z.infer<typeof identitySchema>;
@@ -71,12 +72,20 @@ const bridgeTokenSchema = z.strictObject({
   origin: z.string(),
   theme: z.enum(["light", "dark"]),
   version: z.number().int().min(1),
+  generation: z.number().int().positive().optional(),
   expiry: z.number().int(),
 });
 type AppBridgeToken = z.infer<typeof bridgeTokenSchema>;
 const bridgeTokenDomain = "opensteer:app-bridge-token\0";
 /** Every request on this Home's app gateway is served strictly to the signed-in owner. */
-type Admitted = { readonly kind: "owner"; readonly userId: UserId };
+type StaticPage = Parameters<AppService["staticPageResponse"]>[1];
+type Activation = { readonly version: number; readonly generation: number };
+type Admitted = {
+  readonly kind: "owner";
+  readonly userId: UserId;
+  readonly activation: Activation;
+  readonly staticPage?: StaticPage;
+};
 type UpgradeListener = (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
 
 /** Said when a Host has no address apart from its own to open an app on. */
@@ -220,12 +229,24 @@ function ownPath(path: string, origin: string): string {
 }
 
 interface AppGatewayOptions {
-  apps: Pick<AppService, "get" | "response" | "connect" | "onRevoked">;
+  apps: Pick<AppService, "response" | "connect" | "onRevoked">;
   /** Same-origin owner API bridge (`/__opensteer/*`). Absent disables bridge endpoints. */
   bridge?: Pick<AppBridgeService, "info" | "rpc" | "openEvents">;
   identity: Pick<IdentityService, "isSessionCurrent">;
-  plugins?: Pick<import("../plugins/plugin-pages.js").PluginPages, "authorize" | "response">;
-  pageVersion?: (owner: UserId, pluginId: string) => Promise<number | undefined>;
+  plugins?: Pick<import("../plugins/plugin-pages.js").PluginPages, "response">;
+  pageActivation: (
+    owner: UserId,
+    pluginId: string,
+    kind: AppIdentity["kind"],
+  ) => Promise<Activation | undefined>;
+  staticPages?: {
+    readonly find: (
+      owner: UserId,
+      pluginId: string,
+      version: number,
+    ) => Promise<StaticPage | null | undefined>;
+    readonly respond: AppService["staticPageResponse"];
+  };
   signingKey: Uint8Array;
   canonicalOrigin: string;
   /** This Home's own Deployment id, used to admit its custom desktop UI origin as a frame ancestor. */
@@ -241,6 +262,7 @@ interface AppGatewayOptions {
 
 export class AppGateway {
   readonly #tickets = new Map<string, { identity: AppIdentity; expiry: number }>();
+  readonly #staticPages = new Map<string, Promise<StaticPage | null | undefined>>();
   readonly #sockets = new Map<Duplex, number>();
   readonly #admitted = new Map<string, Set<{ controller: AbortController; socket: Duplex }>>();
   readonly #options: AppGatewayOptions;
@@ -711,6 +733,7 @@ export class AppGateway {
         }
         const rawHeader = input.request.headers[appBridgeTokenHeader];
         let calledVersion: number | undefined;
+        let generation: number | undefined;
         if (rawHeader !== undefined) {
           const verified = this.#verifyBridgeToken(
             typeof rawHeader === "string" ? rawHeader : undefined,
@@ -728,8 +751,15 @@ export class AppGateway {
             return;
           }
           calledVersion = verified.version;
+          generation = verified.generation;
         }
-        const info = await bridge.info(ownerId, appId, input.identity.theme, calledVersion);
+        const info = await bridge.info(
+          ownerId,
+          appId,
+          input.identity.theme,
+          calledVersion,
+          generation,
+        );
         if (input.controller.signal.aborted) return;
         sendJson(200, info);
         return;
@@ -778,6 +808,7 @@ export class AppGateway {
         if (input.controller.signal.aborted) return;
         const result = await bridge.rpc(ownerId, appId, body, {
           calledVersion: token.version,
+          ...(token.generation === undefined ? {} : { generation: token.generation }),
           signal: input.controller.signal,
         });
         if (input.controller.signal.aborted) return;
@@ -817,6 +848,7 @@ export class AppGateway {
         appId,
         sessionId: input.identity.sessionId,
         calledVersion: eventToken.version,
+        ...(eventToken.generation === undefined ? {} : { generation: eventToken.generation }),
         signal: input.controller.signal,
         write: (chunk) => {
           if (input.reply.writableEnded || input.controller.signal.aborted) return;
@@ -905,7 +937,18 @@ export class AppGateway {
         entry.identity.appId === mode.appId &&
         entry.identity.origin === mode.origin
       ) {
-        admittedNow = { identity: entry.identity, admitted: await this.#authorize(entry.identity) };
+        const admitted = await this.#authorize(entry.identity);
+        admittedNow = {
+          identity:
+            entry.identity.version !== undefined || entry.identity.kind === "plugin"
+              ? {
+                  ...entry.identity,
+                  version: admitted.activation.version,
+                  generation: admitted.activation.generation,
+                }
+              : entry.identity,
+          admitted,
+        };
         minted = true;
       } else if (entryOnly) throw new Error("App entry is not current");
     }
@@ -950,9 +993,16 @@ export class AppGateway {
               origin: identity.origin,
               theme: identity.theme,
               version,
+              generation: admitted.activation.generation,
               expiry: identity.expiry,
             })
         : undefined;
+    if (admitted.staticPage && this.#options.staticPages)
+      return this.#options.staticPages.respond(
+        { ...input, theme: identity.theme },
+        admitted.staticPage,
+        mintBridgeToken?.(admitted.activation.version),
+      );
     const service = identity.kind === "plugin" ? this.#options.plugins : this.#options.apps;
     if (!service) throw new Error("App target is unavailable");
     return service.response({
@@ -1026,16 +1076,42 @@ export class AppGateway {
     if (identity.expiry <= Date.now()) throw new Error("App session ended");
     if (!(await this.#options.identity.isSessionCurrent(identity.sessionId, identity.userId)))
       throw new Error("App session ended");
-    if (this.#options.pageVersion) {
-      const active = await this.#options.pageVersion(identity.userId, identity.appId);
-      if (active === undefined || (identity.version !== undefined && active !== identity.version))
-        throw new Error("App page version ended");
+    const activation = await this.#options.pageActivation(
+      identity.userId,
+      identity.appId,
+      identity.kind,
+    );
+    if (
+      !activation ||
+      (identity.version !== undefined && activation.version !== identity.version) ||
+      (identity.generation !== undefined && activation.generation !== identity.generation)
+    )
+      throw new Error("App page version ended");
+    const key = JSON.stringify([
+      identity.userId,
+      identity.sessionId,
+      identity.appId,
+      activation.version,
+      activation.generation,
+    ]);
+    let page = this.#staticPages.get(key);
+    if (!page && this.#options.staticPages) {
+      page = this.#options.staticPages.find(identity.userId, identity.appId, activation.version);
+      this.#staticPages.set(key, page);
+      if (this.#staticPages.size > 200)
+        this.#staticPages.delete(this.#staticPages.keys().next().value!);
+      const claimed = page;
+      void page.catch(() => {
+        if (this.#staticPages.get(key) === claimed) this.#staticPages.delete(key);
+      });
     }
-    if (identity.kind === "plugin") {
-      if (!this.#options.plugins) throw new Error("Plugin pages unavailable");
-      await this.#options.plugins.authorize(identity.userId, identity.appId);
-    } else await this.#options.apps.get(identity.userId, identity.appId);
-    return { kind: "owner", userId: identity.userId };
+    const staticPage = await page;
+    return {
+      kind: "owner",
+      userId: identity.userId,
+      activation,
+      ...(staticPage ? { staticPage } : {}),
+    };
   }
   #track(socket: Duplex, controller: AbortController): () => void {
     this.#sockets.set(socket, (this.#sockets.get(socket) ?? 0) + 1);

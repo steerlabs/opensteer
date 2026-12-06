@@ -1486,6 +1486,8 @@ export class OpensteerStore {
     readonly maxItems?: number;
     readonly ownerId: UserId;
     readonly query?: string;
+    readonly folder?: string;
+    readonly listedOnly?: boolean;
     readonly scope: AgentThreadListScope;
     readonly scopeId: string;
     readonly parentThreadId?: ThreadId;

@@ -421,6 +421,11 @@ interface AgentThreadListEntry {
   readonly lastVisitedAt: string | null;
   readonly environmentId: EnvironmentId;
   readonly id: ThreadId;
+  readonly accessMode: ThreadRow["accessMode"];
+  readonly color: ThreadRow["color"];
+  readonly createdAt: string;
+  readonly folder: ThreadRow["folder"];
+  readonly icon: ThreadRow["icon"];
   readonly parentThreadId: ThreadId | null;
   readonly pendingRequests: number;
   readonly status: ThreadRow["status"];
@@ -915,6 +920,8 @@ export async function agentThreadPageForOwner(
     readonly maxItems?: number;
     readonly ownerId: UserId;
     readonly query?: string;
+    readonly folder?: string;
+    readonly listedOnly?: boolean;
     readonly scope: AgentThreadListScope;
     readonly scopeId: string;
     readonly parentThreadId?: ThreadId;
@@ -933,7 +940,7 @@ export async function agentThreadPageForOwner(
   const since = input.changedSince ?? null;
   // A changed page orders by recent activity, so its cursor is bound to that order and that time.
   const cursorKind = since ? "agent-thread-changed" : "agent-thread";
-  const filterKey = `${input.done === undefined ? "" : `:done=${input.done}`}${input.hasPendingRequests === undefined ? "" : `:pending=${input.hasPendingRequests}`}`;
+  const filterKey = `${input.done === undefined ? "" : `:done=${input.done}`}${input.hasPendingRequests === undefined ? "" : `:pending=${input.hasPendingRequests}`}${input.folder ? `:folder=${JSON.stringify(input.folder)}` : ""}`;
   const cursorScope = since
     ? `${input.scopeId}${filterKey}@${since.toISOString()}`
     : `${input.scopeId}${filterKey}`;
@@ -965,6 +972,8 @@ export async function agentThreadPageForOwner(
       let base = transaction
         .selectFrom("threads")
         .where("threads.removedAt", "is", null)
+        .$if(input.folder !== undefined, (q) => q.where("threads.folder", "=", input.folder!))
+        .$if(input.listedOnly === true, (q) => q.where(sidebarTaskSql()))
         .$if(input.nativeOnly === true, (q) => q.where("threads.worker", "=", "native"))
         .$if(input.reader.kind === "work", (query) =>
           query.where(readerSees(input.reader, sql.ref("threads.origin_connection_id"))),
@@ -1079,6 +1088,11 @@ export async function agentThreadPageForOwner(
           .select([
             "threads.environmentId",
             "threads.id",
+            "threads.accessMode",
+            "threads.color",
+            "threads.createdAt",
+            "threads.folder",
+            "threads.icon",
             "threads.status",
             "threads.title",
             "threads.doneAt",
@@ -1145,6 +1159,7 @@ export async function agentThreadPageForOwner(
               return {
                 ...row,
                 pendingRequests: row.pendingRequests ?? 0,
+                createdAt: row.createdAt.toISOString(),
                 updatedAt: row.updatedAt.toISOString(),
                 doneAt: row.doneAt?.toISOString() ?? null,
                 doneBy: row.doneBy ?? null,

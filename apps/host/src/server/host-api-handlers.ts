@@ -62,7 +62,6 @@ export function createHostApiHandlers(
     | "apps.list"
     | "apps.get"
     | "apps.versions"
-    | "apps.rollback"
     | "apps.hosted.logs"
     | "tabs.get"
     | "tabs.state"

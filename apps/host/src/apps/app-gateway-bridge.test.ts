@@ -71,7 +71,6 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
 
   const gateway = new AppGateway({
     apps: {
-      get: vi.fn(async () => ({}) as never),
       onRevoked: () => () => undefined,
       connect: vi.fn(async () => {
         throw new Error("Should never reach upstream connect");
@@ -93,6 +92,7 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
       openEvents: bridgeOpenEvents,
     },
     identity: { isSessionCurrent: vi.fn(async () => true) },
+    pageActivation: async () => ({ version: 1, generation: 7 }),
     signingKey,
     canonicalOrigin,
     deploymentId: createId("deployment"),

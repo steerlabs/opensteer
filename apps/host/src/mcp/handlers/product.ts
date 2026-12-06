@@ -598,6 +598,9 @@ export class ProductToolHandlers {
         throw forbidden("Parent task is unavailable");
     }
     const connectionAuthority = connectionAuthorityForLineage(caller);
+    const plugin =
+      caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
+    const folder = input.folder ? normalizeThreadFolder(input.folder) : undefined;
     const page = await this.#store.agentThreadPageForOwner({
       ...(parentThreadId ? { parentThreadId } : {}),
       ...(input.cursor ? { before: input.cursor } : {}),
@@ -606,13 +609,15 @@ export class ProductToolHandlers {
       maxItems: input.limit,
       ownerId: claims.requestedBy,
       ...(input.query ? { query: input.query } : {}),
+      ...(folder ? { folder } : {}),
+      ...(plugin && !parentThreadId ? { listedOnly: true } : {}),
       ...(input.changedSince ? { changedSince: new Date(input.changedSince) } : {}),
       ...(input.done === undefined ? {} : { done: input.done }),
       ...(input.hasPendingRequests === undefined
         ? {}
         : { hasPendingRequests: input.hasPendingRequests }),
       ...(connectionAuthority ? { connectionAuthority } : {}),
-      ...(caller.kind === "connection" ? { omitPendingRequests: true } : {}),
+      ...(caller.kind === "connection" && !plugin ? { omitPendingRequests: true } : {}),
       scope,
       ...(caller.kind === "connection" ? { nativeOnly: true } : {}),
       reader: callerReader(caller),
@@ -625,6 +630,15 @@ export class ProductToolHandlers {
         environmentConnected: this.#isEnvironmentConnected(summary.environmentId),
         environmentId: summary.environmentId,
         id: summary.id,
+        ...(plugin
+          ? {
+              accessMode: summary.accessMode,
+              color: summary.color,
+              createdAt: summary.createdAt,
+              folder: summary.folder ?? undefined,
+              icon: summary.icon ?? undefined,
+            }
+          : {}),
         link: formatReferenceLink(summary.id, summary.title ?? "Task"),
         parentThreadId: summary.parentThreadId,
         pendingRequests: summary.pendingRequests,

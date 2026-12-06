@@ -1,12 +1,18 @@
 import Fastify from "fastify";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, vi } from "vitest";
-import { createId, type AppId, type ComputerFolder, type ThreadId } from "@opensteer/core";
-import { AgentConnectionStore, AppStore, type DatabaseSchema } from "@opensteer/database";
+import { createId, type AppId, type ComputerFolder } from "@opensteer/core";
+import {
+  AgentConnectionStore,
+  AppStore,
+  PluginRegistryStore,
+  type DatabaseSchema,
+} from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import { RealtimeHub } from "@opensteer/orchestration";
 import { appOriginKey, appOriginShareParameter } from "@opensteer/shared/appFrame";
@@ -14,6 +20,8 @@ import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/
 import type { Kysely } from "kysely";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { AgentCallerResolver } from "../mcp/agent-caller.js";
+import { ProductToolHandlers } from "../mcp/handlers/product.js";
+import { traceQueries } from "../runtime/trace-queries.test-support.js";
 import { AppBridgeService } from "./app-bridge.js";
 import { AppGateway } from "./app-gateway.js";
 import { AppService } from "./app-service.js";
@@ -278,6 +286,13 @@ describeStore("programmable apps end-to-end", (it) => {
       const session = testHostApiContext(f.userId).session!;
       const realtime = new RealtimeHub();
       const connections = new AgentConnectionStore(store.database);
+      const registry = new PluginRegistryStore(store.database);
+      const product = new ProductToolHandlers({
+        deploymentId: createId("deployment"),
+        store,
+        realtime,
+        isEnvironmentConnected: () => true,
+      } as unknown as ConstructorParameters<typeof ProductToolHandlers>[0]);
       const bind = (appId: AppId, version: number) =>
         connections.bindPlugin({
           userId: f.userId,
@@ -291,7 +306,9 @@ describeStore("programmable apps end-to-end", (it) => {
         store,
         agentTools: new OpensteerMcpService({
           store,
-          handlers: {},
+          handlers: {
+            opensteer_task_list: (call) => product.opensteer_task_list(call),
+          },
           publicUrl: new URL("https://e2e.home.example.net"),
           callers: new AgentCallerResolver({
             store,
@@ -302,13 +319,6 @@ describeStore("programmable apps end-to-end", (it) => {
             },
           }),
         }),
-        tabs: {
-          list: vi.fn(async () => ({ tabs: [], groups: [], nextCursor: null })),
-          open: vi.fn(),
-          close: vi.fn(),
-          organize: vi.fn(),
-        } as never,
-        triggers: { list: vi.fn(async () => []) } as never,
         realtime,
       });
       const gateway = new AppGateway({
@@ -320,6 +330,11 @@ describeStore("programmable apps end-to-end", (it) => {
         deploymentId: createId("deployment"),
         realOrigins: true,
         appHostSuffix: suffix,
+        pageActivation: (...input) => registry.pageActivation(...input),
+        staticPages: {
+          find: (owner, id, version) => registry.staticPage(owner, id, version, true),
+          respond: (...input) => service.staticPageResponse(...input),
+        },
       });
       const app = Fastify();
       gateway.installHttp(app);
@@ -380,14 +395,25 @@ describeStore("programmable apps end-to-end", (it) => {
         expect(spaDoc.statusCode).toBe(200);
         expect(spaDoc.body).toContain("Room v2");
 
-        const jsAsset = await app.inject({
-          method: "GET",
-          url: "/app.js",
-          headers: { host: hostHeader, cookie: ownerCookie },
-        });
+        const queries = new AsyncLocalStorage<string[]>();
+        const assetStatements: string[] = [];
+        const trace = traceQueries((statement) => queries.getStore()?.push(statement));
+        const jsAsset = await queries
+          .run(assetStatements, () =>
+            app
+              .inject({
+                method: "GET",
+                url: "/app.js",
+                headers: { host: hostHeader, cookie: ownerCookie },
+              })
+              .then((response) => response),
+          )
+          .finally(() => trace.mockRestore());
         expect(jsAsset.statusCode).toBe(200);
         expect(jsAsset.headers["content-type"]).toContain("application/javascript");
         expect(jsAsset.body).toBe("window.__roomVersion = 2;");
+        expect(assetStatements).toEqual([expect.stringContaining('"activation_generation"')]);
+        expect(assetStatements[0]).not.toMatch(/\bjoin\b/iu);
 
         // KV works before API grant; tasks.list refused until approved
         const kvSet = await app.inject({
@@ -424,6 +450,25 @@ describeStore("programmable apps end-to-end", (it) => {
 
         // Approve Read on v2 -> tasks.list returns owner's real PostgreSQL task!
         await bind(appId, 2);
+        await store.requests.create({
+          callId: "app-page-pending-request",
+          kind: "browser.access",
+          mode: "durable",
+          originatingRunId: f.run.id,
+          originatingThreadId: f.thread.id,
+          payload: {
+            kind: "browser.access",
+            reason: "Test the page's pending count",
+            suggestion: { kind: "user_choice" },
+          },
+          presentation: {
+            kind: "external",
+            subject: { id: f.thread.id, kind: "thread" },
+            title: "Choose browser access",
+          },
+          requestedBy: f.userId,
+          requiredActor: "requester",
+        });
         const allowedTasks = await app.inject({
           method: "POST",
           url: "/__opensteer/api/rpc",
@@ -438,16 +483,18 @@ describeStore("programmable apps end-to-end", (it) => {
           },
           payload: JSON.stringify({ method: "tasks.list", params: {} }),
         });
-        expect(allowedTasks.statusCode).toBe(200);
-        expect(
-          (allowedTasks.json() as { result: { tasks: { id: ThreadId }[] } }).result.tasks.some(
-            (t) => t.id === f.thread.id,
-          ),
-        ).toBe(true);
+        expect(allowedTasks.statusCode, allowedTasks.body).toBe(200);
+        expect(allowedTasks.json()).toMatchObject({
+          result: {
+            tasks: expect.arrayContaining([
+              expect.objectContaining({ id: f.thread.id, pendingRequestCount: 1 }),
+            ]),
+          },
+        });
 
         const controller = new AbortController();
         const notices: string[] = [];
-        const reads = vi.spyOn(store, "listThreadsForOwner");
+        const reads = vi.spyOn(store, "agentThreadPageForOwner");
         await bridge.openEvents({
           userId: f.userId,
           appId,
@@ -481,7 +528,7 @@ describeStore("programmable apps end-to-end", (it) => {
           reads.mockRestore();
         }
 
-        // Roll back to v1 -> serves v1 HTML + binary PNG asset, and v2 API grant is stale!
+        // Roll back to v1 -> serves v1 HTML + binary PNG asset with the existing grant.
         const rolled = await service.rollback(f.userId, appId, 1);
         expect(rolled).toMatchObject({
           version: 1,
@@ -512,8 +559,7 @@ describeStore("programmable apps end-to-end", (it) => {
         expect(pngRes.headers["content-type"]).toBe("image/png");
         expect(new Uint8Array(pngRes.rawPayload)).toEqual(pngHeader);
 
-        // Calling with v1's token fails with app-api-approval-stale because v1 is not approved yet
-        const staleTasks = await app.inject({
+        const rolledBackTasks = await app.inject({
           method: "POST",
           url: "/__opensteer/api/rpc",
           headers: {
@@ -527,10 +573,10 @@ describeStore("programmable apps end-to-end", (it) => {
           },
           payload: JSON.stringify({ method: "tasks.list", params: {} }),
         });
-        expect(staleTasks.statusCode).toBe(404);
-        expect(staleTasks.json()).toMatchObject({
-          ok: false,
-          error: { code: "not_found" },
+        expect(rolledBackTasks.statusCode).toBe(200);
+        expect(rolledBackTasks.json()).toMatchObject({
+          ok: true,
+          result: { tasks: expect.arrayContaining([expect.objectContaining({ id: f.thread.id })]) },
         });
 
         // The Home gateway stays strictly owner-only: unauthenticated share-link attempts are refused.
@@ -541,7 +587,6 @@ describeStore("programmable apps end-to-end", (it) => {
         });
         expect(visitEntry.statusCode).toBe(403);
 
-        await bind(appId, 1);
         expect(await connections.pluginBinding(f.userId, appId, 1)).toBeDefined();
         expect(await connections.pluginBinding(f.userId, appId, 2)).toBeUndefined();
 

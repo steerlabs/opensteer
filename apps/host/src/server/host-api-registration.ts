@@ -142,7 +142,6 @@ export const hostApiScopes = {
   "triggers.get": "session",
   "triggers.list": "session",
   "apps.versions": "session",
-  "apps.rollback": "mutation",
   "apps.hosted.logs": "session",
 } satisfies Record<keyof typeof hostApi, HostApiScope>;
 
