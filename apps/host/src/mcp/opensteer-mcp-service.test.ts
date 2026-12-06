@@ -818,7 +818,8 @@ describe("Opensteer MCP spine", () => {
   function standingDatabase() {
     const state: { standing: Record<string, unknown> | undefined } = { standing: undefined };
     const query: Record<string, unknown> = {};
-    for (const name of ["select", "where", "forShare"]) query[name] = vi.fn(() => query);
+    for (const name of ["leftJoin", "select", "where", "forShare"])
+      query[name] = vi.fn(() => query);
     query.$if = vi.fn((condition: boolean, add: (inner: unknown) => unknown) =>
       condition ? add(query) : query,
     );
@@ -839,6 +840,11 @@ describe("Opensteer MCP spine", () => {
     cleanupMaximumMode: null,
     bridgeSenders: null,
     bridgeAccountId: null,
+    principalKind: "mcp",
+    parentGrant: null,
+    parentMode: null,
+    parentConsentVersion: null,
+    parentCoverage: null,
     connectionState: "live",
     cleanupReason: null,
     revokedCause: null,

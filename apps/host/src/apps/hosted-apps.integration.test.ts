@@ -1271,7 +1271,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       expect(change).toEqual({
         ownerId,
         appIds: [appId],
-        effect: { view: false, tab: false, surfaces: false },
+        effect: { view: false, tab: false },
       });
     }
 
@@ -1303,9 +1303,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       appId,
     });
     expect(changes).toEqual([
-      { ownerId, appIds: [appId], effect: { view: false, tab: false, surfaces: false } },
-      { ownerId, appIds: [appId], effect: { view: false, tab: false, surfaces: false } },
-      { ownerId, appIds: [appId], effect: { view: false, tab: false, surfaces: false } },
+      { ownerId, appIds: [appId], effect: { view: false, tab: false } },
+      { ownerId, appIds: [appId], effect: { view: false, tab: false } },
+      { ownerId, appIds: [appId], effect: { view: false, tab: false } },
     ]);
     expect(await store.updateHostedDeployment(ownerId, appId, stored)).toBe("missing");
   });

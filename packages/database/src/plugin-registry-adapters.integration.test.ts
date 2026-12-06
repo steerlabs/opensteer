@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AppIdSchema, type AppHostedDeploymentId } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Selectable } from "kysely";
 import { beforeEach, expect, it } from "vitest";
 import { AppStore, appVersionRetentionLimit, type AppHostedRecord } from "./app-store.js";
 import { createDatabase } from "./connection.js";
@@ -70,7 +70,10 @@ const identity = (type: string) => {
 };
 
 /** The registry projection the legacy app rows imply, read from both sides. */
-async function expectMirrored(appId: string) {
+async function expectMirrored(
+  appId: string,
+  expectedKv?: readonly Selectable<DatabaseSchema["pluginKv"]>[],
+) {
   const app = await database
     .selectFrom("apps")
     .selectAll()
@@ -163,12 +166,16 @@ async function expectMirrored(appId: string) {
       .orderBy("id")
       .execute(),
   ).toEqual(access.map(({ appId: pluginId, ...row }) => ({ ...row, pluginId })));
-  const kv = await database
-    .selectFrom("appKv")
-    .selectAll()
-    .where("appId", "=", appId as never)
-    .orderBy("key")
-    .execute();
+  const kv =
+    expectedKv ??
+    (
+      await database
+        .selectFrom("appKv")
+        .selectAll()
+        .where("appId", "=", appId as never)
+        .orderBy("key")
+        .execute()
+    ).map(({ appId: pluginId, ...row }) => ({ ...row, pluginId }));
   expect(
     await database
       .selectFrom("pluginKv")
@@ -176,7 +183,7 @@ async function expectMirrored(appId: string) {
       .where("pluginId", "=", appId)
       .orderBy("key")
       .execute(),
-  ).toEqual(kv.map(({ appId: pluginId, ...row }) => ({ ...row, pluginId })));
+  ).toEqual(kv);
 }
 
 async function registrySnapshot() {
@@ -260,10 +267,19 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
   await expectMirrored(appId);
 
   await store.kvSet(p.userId, appId, "counter", { value: 1 });
-  await store.kvSet(p.userId, appId, "counter", { value: 2 });
+  const counter = await store.kvSet(p.userId, appId, "counter", { value: 2 });
   await store.kvSet(p.userId, appId, "other", "x");
   await store.kvDelete(p.userId, appId, "other");
-  await expectMirrored(appId);
+  const expectedKv = [
+    {
+      pluginId: appId,
+      key: "counter",
+      value: { value: 2 },
+      sizeBytes: 11,
+      updatedAt: counter.updatedAt,
+    },
+  ];
+  await expectMirrored(appId, expectedKv);
 
   // A link is shared only through the hosted service, so the page is published there first.
   const publishedAt = new Date("2026-11-01T00:00:00Z");
@@ -283,7 +299,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
     updatedAt: publishedAt,
   };
   await store.upsertHostedDeployment(p.userId, appId, page);
-  await expectMirrored(appId);
+  await expectMirrored(appId, expectedKv);
   const granted = await store.grantAccess({
     ownerId: p.userId,
     appId,
@@ -292,7 +308,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
     identity: identity("app.access.grant"),
     externalLink: "https://page.example.invalid/share/link",
   });
-  await expectMirrored(appId);
+  await expectMirrored(appId, expectedKv);
   await store.revokeAccess({
     ownerId: p.userId,
     appId,
@@ -306,7 +322,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
       .where("id", "=", granted.accessId)
       .executeTakeFirstOrThrow(),
   ).toMatchObject({ revokedAt: expect.any(Date) });
-  await expectMirrored(appId);
+  await expectMirrored(appId, expectedKv);
   // Unsharing while a newer upload is being cancelled, then archiving, each project.
   const unsharedAt = new Date("2026-11-02T00:00:00Z");
   const unshared: AppHostedRecord = {
@@ -318,7 +334,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
     updatedAt: unsharedAt,
   };
   expect(await store.updateHostedDeployment(p.userId, appId, unshared)).toBe("updated");
-  await expectMirrored(appId);
+  await expectMirrored(appId, expectedKv);
   expect(
     await database
       .selectFrom("pluginHostedDeployments")
@@ -344,7 +360,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
       updatedAt: archivedAt,
     }),
   ).toBe("updated");
-  await expectMirrored(appId);
+  await expectMirrored(appId, expectedKv);
 
   // Hosted state belongs to a server app.
   const reservation = await store.reserve({
@@ -559,12 +575,6 @@ it("writes nothing for a legacy update that changes no projected column", async 
   const before = await registrySnapshot();
 
   await database.updateTable("apps").set({ name: "Notes" }).where("id", "=", appId).execute();
-  await database
-    .updateTable("appVersions")
-    .set({ apiAccess: "read" })
-    .where("appId", "=", appId)
-    .where("version", "=", 1)
-    .execute();
   await sql`update app_versions set sha256 = sha256 where app_id = ${appId}`.execute(database);
   await sql`update app_access set last_used_at = last_used_at where id = ${granted.accessId}`.execute(
     database,

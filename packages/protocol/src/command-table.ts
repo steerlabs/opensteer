@@ -1071,6 +1071,16 @@ export const commandTable: CommandTable = {
     governsKinds: ["plugin", "device"],
     governs: (c) => resource("plugin", c.pluginId),
   },
+  "plugins.connection.set": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    faces: two({ class: "narrow" }, { class: "widen-self", lineage: true, fullAccess: true }),
+    face: (command) => (command.connection === null ? 0 : 1),
+    governsKinds: ["plugin"],
+    governs: (command) => resource("plugin", command.pluginId),
+    effect: "database",
+  },
   "plugins.install": {
     family: "plugins",
     scope: "new",

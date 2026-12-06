@@ -8,6 +8,7 @@ import { createCredentialResponseRedactor } from "@opensteer/access/host";
 import type { RequestCancellationReason, RunId } from "@opensteer/core";
 import type { CallableIntegrationTool } from "@opensteer/database";
 import type { ToolCaller } from "../agents/tool-caller.js";
+type InputCaller = Pick<ToolCaller, "run" | "elicit">;
 
 const toolTimeoutMs = 60_000;
 export const serverInputTimeoutMs = 180_000;
@@ -16,7 +17,7 @@ type FormParams = Exclude<ElicitRequest["params"], { mode: "url" }>;
 export class InputCall {
   readonly computerName: string;
   readonly callable: CallableIntegrationTool;
-  readonly caller: ToolCaller;
+  readonly caller: InputCaller;
   readonly #cancel = new AbortController();
   readonly #startedAt = Date.now();
   #secrets: string[];
@@ -28,7 +29,7 @@ export class InputCall {
 
   constructor(
     callable: CallableIntegrationTool,
-    caller: ToolCaller,
+    caller: InputCaller,
     signal?: AbortSignal,
     secrets: string[] = [],
     computerName = "its computer",
@@ -182,7 +183,7 @@ export class ServerInput {
   start(
     client: Client,
     callable: CallableIntegrationTool,
-    caller: ToolCaller,
+    caller: InputCaller,
     signal?: AbortSignal,
     computerName?: string,
   ): InputCall {

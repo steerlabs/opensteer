@@ -37,7 +37,10 @@ export function enginePages(
       );
       const read = engine.apps.get({ app });
       const target = yield* read;
-      if (!target.activeVersion)
+      if (
+        !target.activeVersion ||
+        (input.version !== undefined && target.activeVersion !== input.version)
+      )
         return yield* Effect.fail(new PluginServiceError("invalid", "Plugin is not deployed"));
       const current = yield* engine.apps.version({ app, version: target.activeVersion });
       const path = new URL(input.request.url).pathname;

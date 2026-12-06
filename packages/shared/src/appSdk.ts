@@ -198,7 +198,8 @@ export function appSdkBootstrapSnippet(options: {
     if(!apiAvailable||!nativeFetch)return{available:false,access:'none',stale:false,theme:document.documentElement.dataset.theme||'dark'};
     const res=await nativeFetch(rpcPrefix+'/api/info',{method:'GET',credentials:'same-origin',headers:{[rpcHeader]:'1',...(rpcToken?{[rpcTokenHeader]:rpcToken}:{})}});
     if(!res.ok)return{available:false,access:'none',stale:false,theme:document.documentElement.dataset.theme||'dark'};
-    return res.json();
+    const info=await res.json();
+    return {...info,access:info.connectionAvailable?'read-write':'none',approvedVersion:null,stale:false};
   };
   let sse=null;
   const subs=new Set();
@@ -253,6 +254,10 @@ export function appSdkBootstrapSnippet(options: {
     info:infoApi,
     call:callApi,
     subscribe:subscribeApi,
+    tools:Object.freeze({
+      list:()=>callApi('tools.list',{}),
+      call:(name,input,o)=>callApi('tools.call',{name,input},o),
+    }),
     tasks:Object.freeze({
       list:(p)=>callApi('tasks.list',p),
       get:(taskId,p)=>callApi('tasks.get',{...(p||{}),taskId}),
@@ -314,6 +319,7 @@ export interface OpensteerAppInfo {
   readonly name?: string;
   readonly version?: number;
   readonly latestVersion?: number;
+  readonly connectionAvailable?: boolean;
   readonly access: OpensteerAppAccess;
   readonly approvedVersion?: number | null;
   readonly stale: boolean;
@@ -383,6 +389,12 @@ export interface OpensteerChangeEvent {
   readonly at: string;
 }
 
+export interface OpensteerCommandReceipt {
+  readonly status: string;
+  readonly requestId?: string;
+  readonly next?: string;
+}
+
 export interface OpensteerSdk {
   readonly version: 1;
   readonly available: boolean;
@@ -396,6 +408,10 @@ export interface OpensteerSdk {
     kindsOrListener: readonly OpensteerEventKind[] | ((event: OpensteerChangeEvent) => void),
     listener?: (event: OpensteerChangeEvent) => void,
   ): () => void;
+  readonly tools: {
+    list(): Promise<{ readonly tools: readonly { readonly name: string; readonly title?: string; readonly description?: string; readonly inputSchema: unknown }[] }>;
+    call(name: string, input: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<unknown>;
+  };
   readonly tasks: {
     list(params?: {
       readonly limit?: number;
@@ -413,18 +429,18 @@ export interface OpensteerSdk {
       readonly text?: string;
       readonly folder?: string;
     }): boolean;
-    /** Creates an approval-required task (optional relative folder inside Agent home). Requires read-write grant. */
+    /** Creates a Supervised task in Agent home, subject to the plugin connection's mode. */
     create(
       params: { readonly message: string; readonly title?: string; readonly folder?: string },
       options?: { readonly idempotencyKey?: string },
-    ): Promise<{ readonly task: OpensteerTaskSummary }>;
+    ): Promise<{ readonly task: OpensteerTaskSummary } | OpensteerCommandReceipt>;
     /** Sends a message to an approval-required task. For full-access tasks, call ui.draftMessage(). */
     send(
       taskId: string,
       params: { readonly text: string },
       options?: { readonly idempotencyKey?: string },
-    ): Promise<{ readonly accepted: true }>;
-    /** Updates display fields (title, done, icon) only. Requires read-write grant. */
+    ): Promise<{ readonly accepted: true } | OpensteerCommandReceipt>;
+    /** Updates the title, done state or icon through the command door. */
     update(
       taskId: string,
       params: {
@@ -433,11 +449,11 @@ export interface OpensteerSdk {
         readonly icon?: string | null;
       },
       options?: { readonly idempotencyKey?: string },
-    ): Promise<{ readonly task: OpensteerTaskSummary }>;
+    ): Promise<{ readonly task: OpensteerTaskSummary } | OpensteerCommandReceipt>;
     interrupt(
       taskId: string,
       options?: { readonly idempotencyKey?: string },
-    ): Promise<{ readonly interrupted: boolean }>;
+    ): Promise<{ readonly interrupted: boolean } | OpensteerCommandReceipt>;
   };
   readonly requests: {
     /** Read-only list of pending requests waiting on you. Use ui.openRequest(id) to open Trusted Chrome. */
@@ -452,11 +468,11 @@ export interface OpensteerSdk {
     open(
       target: { readonly kind: "app"; readonly appId: string } | { readonly kind: "url"; readonly url: string },
       options?: { readonly idempotencyKey?: string },
-    ): Promise<{ readonly tab: OpensteerTabSummary }>;
+    ): Promise<{ readonly tab: OpensteerTabSummary } | OpensteerCommandReceipt>;
     close(
       tabIds: readonly string[],
       options?: { readonly idempotencyKey?: string },
-    ): Promise<{ readonly closed: number }>;
+    ): Promise<{ readonly closed: number } | OpensteerCommandReceipt>;
     organize(
       params: Record<string, unknown>,
       options?: { readonly idempotencyKey?: string },
@@ -468,7 +484,7 @@ export interface OpensteerSdk {
   readonly automations: {
     list(): Promise<{ readonly automations: readonly Record<string, unknown>[] }>;
   };
-  /** Per-app private cross-device KV store (available on isolated origins without API approval). */
+  /** Private plugin storage. Available on isolated origins. */
   readonly kv: {
     get(key: string): Promise<{ readonly entry: OpensteerKvEntry | null }>;
     set(key: string, value: unknown): Promise<{ readonly entry: OpensteerKvEntry }>;

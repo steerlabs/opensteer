@@ -800,10 +800,36 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         }),
       ).toMatchObject({ status: "done", output: { version: 2 } });
       expect((await h.cloud(pluginId))?.live?.sourceSha256).toBe(v2.archiveSha256);
+      // Shipping a version to the cloud never activates it here: the plugin's active version and
+      // its activation generation, which carries its connection binding, stay as they were.
+      const activation = () =>
+        h.database
+          .selectFrom("pluginRegistryPlugins")
+          .select(["activeVersion", "activationGeneration"])
+          .where("id", "=", pluginId)
+          .executeTakeFirstOrThrow();
+      const active = await activation();
+      expect(active.activeVersion).toBe(1);
       expect(
         await agent.send({
           type: "plugins.hosted.deploy",
           idempotencyKey: "one",
+          pluginId,
+          version: 1,
+        }),
+      ).toMatchObject({ status: "done", output: { version: 1 } });
+      expect(await activation()).toEqual(active);
+      await agent.send({
+        type: "plugins.hosted.deploy",
+        idempotencyKey: "two-again",
+        pluginId,
+        version: 2,
+      });
+      expect(await activation()).toEqual(active);
+      expect(
+        await agent.send({
+          type: "plugins.hosted.deploy",
+          idempotencyKey: "one-again",
           pluginId,
           version: 1,
         }),

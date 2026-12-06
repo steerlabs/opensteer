@@ -1,4 +1,4 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { AppRuntimeSpec, RunnerConnectionId } from "@opensteer/protocol";
@@ -6,7 +6,7 @@ import { Readable, Transform } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
 import { requestAppHttp } from "./app-proxy.js";
 import type { AppTunnelHub } from "./app-tunnel-hub.js";
-import { answeredMcpError } from "../local-servers/mcp-clients.js";
+import { answeredMcpError, ToolMcpClient } from "../local-servers/mcp-clients.js";
 
 export interface AppMcpTarget {
   readonly path: string;
@@ -16,7 +16,7 @@ export interface AppMcpTarget {
 
 /** One MCP session on the app's declared path, over the same tunnel as its page. */
 export class AppMcpSession {
-  readonly #client = new Client({ name: "opensteer-app", version: "1" });
+  readonly #client = new ToolMcpClient({ name: "opensteer-app", version: "1" });
   readonly #transport: StreamableHTTPClientTransport;
   readonly #work = new AbortController();
   readonly #signal: AbortSignal;

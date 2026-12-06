@@ -1,5 +1,5 @@
 import { homeFailureText } from "./failure-text.js";
-import type { App, AppApiGrantAccess, AppId } from "@opensteer/core";
+import type { App, AppId } from "@opensteer/core";
 import type { TabsClient } from "./tabs-contract.js";
 
 export type AppAction =
@@ -34,14 +34,7 @@ export interface AppsListState {
 export interface AppsSource {
   readonly client: Pick<
     TabsClient,
-    | "listApps"
-    | "renameApp"
-    | "startApp"
-    | "stopApp"
-    | "deleteApp"
-    | "grantAppApiAccess"
-    | "revokeAppApiAccess"
-    | "rollbackApp"
+    "listApps" | "renameApp" | "startApp" | "stopApp" | "deleteApp" | "rollbackApp"
   >;
   /** HostSnapshot.appsRevision: bumped by host.apps.changed and by every reconnect. */
   readonly revision: () => number;
@@ -159,20 +152,6 @@ export class AppsList {
       // A deleted app never comes back, so removing it cannot undo a newer read.
       const apps = this.#state.apps?.filter((app) => app.appId !== appId) ?? null;
       this.#set({ apps });
-    });
-  }
-  grantApiAccess(appId: AppId, version: number, access: AppApiGrantAccess): Promise<boolean> {
-    return this.#act(appId, "grant-api", async (fence) => {
-      if (!this.#source.client.grantAppApiAccess)
-        throw new Error("This Home does not support Opensteer App API grants yet.");
-      this.#replace(await this.#source.client.grantAppApiAccess(appId, version, access), fence);
-    });
-  }
-  revokeApiAccess(appId: AppId, version?: number): Promise<boolean> {
-    return this.#act(appId, "revoke-api", async (fence) => {
-      if (!this.#source.client.revokeAppApiAccess)
-        throw new Error("This Home does not support Opensteer App API grants yet.");
-      this.#replace(await this.#source.client.revokeAppApiAccess(appId, version), fence);
     });
   }
   rollback(appId: AppId, version: number): Promise<boolean> {

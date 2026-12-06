@@ -379,6 +379,33 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     };
 
     const each = await connect("Selected, one of each family", eachFamily);
+    const publishPage = async (connectionId: string, name: string) =>
+      (
+        await apps.commit({
+          scope: { userId: owner, threadId: null, runId: null, originConnectionId: connectionId },
+          name,
+          publishKey: name,
+          html: { sha256: "c".repeat(64), sizeBytes: 20 },
+        })
+      ).appId;
+    const everythingPlugin = await publishPage(everything.id, "Everything page");
+    const selectedPlugin = await publishPage(each.id, "Selected page");
+    if (eachFamily.scope !== "selected") throw new Error("Expected selected resources");
+    await connections.update(owner, {
+      connectionId: each.id,
+      expectedRevision: 1,
+      grant: {
+        ...eachFamily,
+        resources: [
+          ...eachFamily.resources,
+          {
+            kind: "plugin",
+            target: { kind: "installed", pluginId: selectedPlugin },
+            access: "read-write",
+          },
+        ],
+      },
+    });
     const empty = await connect("Selected, holding nothing", {
       scope: "selected",
       tasks: false,
@@ -429,6 +456,12 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         "tab-group": tabGroup,
         "device-setup": deviceSetup,
         app: reservation.appId,
+        bindablePlugin:
+          connection?.id === everything.id
+            ? everythingPlugin
+            : connection?.id === each.id
+              ? selectedPlugin
+              : reservation.appId,
       } as Record<string, string>;
     };
     const callers: readonly (readonly [string, AgentCaller, Record<string, string>])[] = [
@@ -470,6 +503,8 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       );
     /** The sample retargeted at the caller's own thing of the kind it governs, ids swapped. */
     const retargeted = (type: CommandType, things: Record<string, string>) => {
+      if (type === "plugins.connection.set")
+        return { type, pluginId: things.bindablePlugin, connection: null };
       const sample = samples.get(type)!.command;
       const resource = governed(type, sample);
       let text = JSON.stringify(sample);

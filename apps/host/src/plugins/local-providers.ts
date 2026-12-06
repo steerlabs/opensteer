@@ -92,7 +92,11 @@ interface LocalProvidersOptions {
   >;
   readonly localServers: Pick<LocalServerService, "callTool">;
   readonly managedApps?: Pick<AppService, "managedMcpTools" | "callManagedMcp">;
-  readonly registry?: Pick<import("@opensteer/database").PluginRegistryStore, "componentProviders">;
+  readonly registry?: Pick<
+    import("@opensteer/database").PluginRegistryStore,
+    "componentProviders"
+  > &
+    Partial<Pick<import("@opensteer/database").PluginRegistryStore, "serverBackend">>;
   readonly authority: Pick<PluginAuthority, "caller" | "authorize"> &
     Partial<Pick<PluginAuthority, "session">>;
 }
@@ -446,6 +450,26 @@ export class LocalProviders {
           : entry.tools.map(({ name, readOnly }) => ({ name, readOnly: readOnly === true })),
       };
     });
+  }
+
+  async ownerServerTool(owner: UserId, pluginId: string, version: number, tool: string) {
+    const backend = await this.#options.registry?.serverBackend?.(owner, pluginId);
+    if (backend?.kind !== "local-server" || backend.activeVersion !== version) return undefined;
+    const callable = (
+      await this.#options.store.listCallableTools({ ownerUserId: owner, kind: "person" })
+    ).find((entry) => entry.server.id === backend.legacyId && entry.tool.name === tool);
+    if (!callable) return undefined;
+    return (
+      args: Record<string, unknown>,
+      recordOwnerHandoff: NonNullable<ToolCaller["authorizeAtHandoff"]>,
+      signal: AbortSignal,
+    ) =>
+      this.#options.localServers.callTool(
+        callable,
+        args,
+        { kind: "person", run: null, recordOwnerHandoff },
+        signal,
+      );
   }
 
   #withToolBlockers(

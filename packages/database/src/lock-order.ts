@@ -2,6 +2,7 @@
  * Declared acquisition order, including UPDATE, DELETE and conflict UPDATE.
  * Reusing a held row does not acquire a new lock; new rows in a transaction are private.
  * Acquire multiple existing rows in one ORDER BY primary-key query or ascending IDs.
+ * Within agent_connections, acquire non-plugin rows before plugin rows, each in ID order.
  * Use NO KEY UPDATE for exclusive state fences, SHARE for live-parent checks.
  * FOR UPDATE needs an adjacent deletion/referenced-key reason (source guard enforced).
  * The integration pg-client checker observes actual row identities and this rank list.
@@ -204,7 +205,6 @@ export const databaseLockOrder = [
   "plugin_access",
   "app_kv",
   "plugin_kv",
-  "ui_surfaces",
   "plugin_hosted_deployments",
   "plugin_hosted_cleanup_queue",
   "plugin_hosted_sources",

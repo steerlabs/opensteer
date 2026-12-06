@@ -1367,6 +1367,9 @@ export class MockPlugins {
 
   reads(): Pick<HostApiHandlers, keyof typeof pluginReads> {
     return {
+      "plugins.call": async () => {
+        throw refusal("not_found", "That item is unavailable.");
+      },
       "plugins.page.view": async ({ pluginId }) => {
         await this.#ready();
         const plugin = this.#plugin(pluginId);
@@ -1604,6 +1607,7 @@ export class MockPlugins {
     await this.#ready();
     switch (command.type) {
       case "plugins.publish":
+      case "plugins.connection.set":
       case "plugins.server.start":
       case "plugins.server.stop":
       case "plugins.server.place":

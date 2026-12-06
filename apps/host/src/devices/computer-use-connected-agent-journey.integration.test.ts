@@ -1350,7 +1350,11 @@ integration.sequential("Computer use for a connected agent, through its session"
       expect(lending).toBeGreaterThan(0);
       const reread = across.sent.findIndex(
         (sql, index) =>
-          index > lending && sql.startsWith('select "id", "label", "grant", "grant_revision"'),
+          index > lending &&
+          sql.startsWith(
+            'select "agent_connections"."id", "agent_connections"."label", "agent_connections"."grant", "agent_connections"."grant_revision"',
+          ) &&
+          sql.includes('from "agent_connections" left join "agent_connections" as "parent"'),
       );
       expect(reread).toBeGreaterThan(lending);
       expect(across.sent[reread + 1]).toMatch(/from "deployments"/u);

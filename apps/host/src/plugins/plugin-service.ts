@@ -22,6 +22,7 @@ import {
   operations,
   callbackOperations,
   PluginServiceError,
+  PluginExecutionRefused,
   PluginBrokerError,
   checkPluginOutputSize,
   parseIpcMessage,
@@ -500,7 +501,17 @@ export class PluginService {
         pending.cleanup();
         if (message.type === "error")
           pending.reject(
-            new PluginServiceError(message.error.code, message.error.message, message.error.tag),
+            message.beforeExecution
+              ? new PluginExecutionRefused(
+                  message.error.code,
+                  message.error.message,
+                  message.error.tag,
+                )
+              : new PluginServiceError(
+                  message.error.code,
+                  message.error.message,
+                  message.error.tag,
+                ),
           );
         else pending.resolve(message.result);
       }
@@ -917,6 +928,7 @@ export class PluginService {
     beforeSend?: BeforeSend,
   ): Promise<PluginOutput<K>> {
     signal?.throwIfAborted();
+    const parsedInput = operations[operation].input.parse(input);
     this.#touch();
     const child = await this.#ready(signal);
     if (beforeSend) await beforeSend(this.#engine);
@@ -945,11 +957,10 @@ export class PluginService {
       });
       signal?.addEventListener("abort", abort, { once: true });
       try {
-        const parsed = operations[operation].input.parse(input);
         if (operation === "call" || operation === "execute") {
           const executionId = z
             .object({ executionId: z.string().optional() })
-            .parse(parsed).executionId;
+            .parse(parsedInput).executionId;
           if (executionId && child.connected)
             this.#executionChildren.set(executionId, this.#state.generation);
         }
@@ -958,7 +969,7 @@ export class PluginService {
           id,
           operation,
           context,
-          input: parsed,
+          input: parsedInput,
         });
       } catch (error) {
         this.#pending.delete(id);

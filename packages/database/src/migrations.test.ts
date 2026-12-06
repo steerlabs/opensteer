@@ -5,6 +5,7 @@ import {
   multiMacScreenDriversMigrationName,
   appHostedDeploymentsMigrationName,
   personalCurrentStateMigrationName,
+  pluginConnectionsMigrationName,
   pluginRegistryMigrationName,
   pluginServerCutoverMigrationName,
   pluginHostedVersionsMigrationName,
@@ -144,6 +145,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     uiBuildsMigrationName,
     pluginRegistryMigrationName,
     pluginServerCutoverMigrationName,
+    pluginConnectionsMigrationName,
     pluginHostedVersionsMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).

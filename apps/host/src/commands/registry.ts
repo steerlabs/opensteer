@@ -117,6 +117,7 @@ export function pluginServerCommandHandler(
 ): ActorCommandHandler<CommandType> | undefined {
   if (
     type !== "plugins.publish" &&
+    type !== "plugins.connection.set" &&
     type !== "plugins.server.start" &&
     type !== "plugins.server.stop" &&
     type !== "plugins.server.place" &&
@@ -127,13 +128,17 @@ export function pluginServerCommandHandler(
     return;
   return {
     accepts: "any",
-    run(_actor, command, { authority, context }) {
+    run(actor, command, { authority, context }) {
       if (!plugins)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
       const lifecycle = command as Command<typeof type>;
       return authority
         ? plugins.serverCommand(lifecycle, authority)
-        : plugins.command(lifecycle, context!);
+        : plugins.command(
+            lifecycle,
+            context!,
+            actor.kind === "person" ? actor.proposal : undefined,
+          );
     },
   };
 }

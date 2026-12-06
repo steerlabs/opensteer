@@ -420,7 +420,14 @@ export class PluginAgentStore {
     input: Partial<
       Pick<
         PluginExecutionRecord,
-        "state" | "requestId" | "interactionId" | "handoff" | "result" | "reason"
+        | "state"
+        | "requestId"
+        | "interactionId"
+        | "handoff"
+        | "result"
+        | "reason"
+        | "terminalEvidenceAt"
+        | "contactLostAt"
       >
     >,
     runId?: import("@opensteer/core").RunId | null,

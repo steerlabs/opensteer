@@ -19,6 +19,7 @@ import { LocalMcpServerStore } from "./local-mcp-server-store.js";
 import {
   migrateToLatest,
   migrationProvider,
+  pluginConnectionsMigrationName,
   pluginRegistryMigrationName,
   pluginServerCutoverMigrationName,
   pluginHostedVersionsMigrationName,
@@ -516,6 +517,7 @@ it("preserves app, engine and runner estates and their backend identities across
   const result = await migrateToLatest(database);
   expect(result.results).toEqual([
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   const registry = new PluginRegistryStore(database);
@@ -549,7 +551,7 @@ it("preserves app, engine and runner estates and their backend identities across
     { pageSource: "server", server: { kind: "http", source: "in-place", spec } },
   ]);
   expect(await new AppStore(database).get(home.userId, html)).toMatchObject({
-    version: { version: 1, apiAccess: "read", sha256: sha },
+    version: { version: 1, sha256: sha },
   });
   expect(await database.selectFrom("pluginKv").selectAll().execute()).toMatchObject([
     { pluginId: html, key: "counter", value: { value: 2 }, sizeBytes: 11 },
@@ -1142,6 +1144,7 @@ it("boots with a published app whose active version is absent, projected without
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
@@ -1150,6 +1153,80 @@ it("boots with a published app whose active version is absent, projected without
     activeVersion: null,
   });
   expect(await database.selectFrom("apps").select("id").execute()).toEqual([{ id }]);
+});
+
+it("migrates only approved active app pages to person-owned Supervised connections", async () => {
+  const read = appId();
+  const readWrite = appId();
+  const unapproved = appId();
+  const malformed = appId();
+  const missing = appId();
+  for (const id of [read, readWrite, unapproved, malformed, missing])
+    await legacyApp(id, 2, id === read ? undefined : 2);
+  await sql`insert into app_versions
+    (app_id, version, sha256, size_bytes, api_access, publish_key, created_at)
+    values
+      (${read}, 1, ${sha}, 20, 'read-write', 'read-old', ${archivedAt}),
+      (${read}, 2, ${sha}, 20, 'read', 'read-current', ${publishedAt}),
+      (${readWrite}, 1, ${sha}, 20, null, 'write-old', ${archivedAt}),
+      (${readWrite}, 2, ${sha}, 20, 'read-write', 'write-current', ${publishedAt}),
+      (${unapproved}, 1, ${sha}, 20, 'read', 'unapproved-old', ${archivedAt}),
+      (${unapproved}, 2, ${sha}, 20, null, 'unapproved-current', ${publishedAt}),
+      (${malformed}, 2, null, null, 'read-write', 'malformed-current', ${publishedAt})`.execute(
+    database,
+  );
+  await sql`insert into ui_surfaces (owner_id, slot, app_id) values
+      (${home.userId}, 'home', ${read}), (${home.userId}, 'sidebar', ${readWrite})`.execute(
+    database,
+  );
+
+  await migrateToLatest(database);
+  expect(
+    (
+      await sql<{
+        exists: boolean;
+      }>`select to_regclass('ui_surfaces') is not null as exists`.execute(database)
+    ).rows,
+  ).toEqual([{ exists: false }]);
+  const rows = await database
+    .selectFrom("agentConnections")
+    .select([
+      "pluginId",
+      "pluginVersion",
+      "principalKind",
+      "parentConnectionId",
+      "credential",
+      "grant",
+      "accessMode",
+    ])
+    .where("userId", "=", home.userId)
+    .where("principalKind", "=", "plugin")
+    .execute();
+  expect(rows).toHaveLength(2);
+  expect(rows).toEqual(
+    expect.arrayContaining(
+      [read, readWrite].map((pluginId) => ({
+        pluginId,
+        pluginVersion: 2,
+        principalKind: "plugin",
+        parentConnectionId: null,
+        credential: null,
+        grant: { scope: "everything" },
+        accessMode: "approval-required",
+      })),
+    ),
+  );
+  expect(await new AgentConnectionStore(database).list(home.userId)).toEqual(
+    expect.arrayContaining(
+      [read, readWrite].map((pluginId) =>
+        expect.objectContaining({
+          state: "active",
+          expiresAt: null,
+          plugin: { pluginId, version: 2, parentConnectionId: null },
+        }),
+      ),
+    ),
+  );
 });
 
 it("boots with an active engine version owned by a different principal, projected inactive", async () => {
@@ -1166,6 +1243,7 @@ it("boots with an active engine version owned by a different principal, projecte
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({

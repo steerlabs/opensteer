@@ -16,18 +16,21 @@ import {
 import { local_server_add } from "@opensteer/agent-tools/tools";
 import { fingerprint } from "../mcp/operations.js";
 import {
+  AgentConnectionStore,
+  PluginRegistryStore,
   admitExecution,
   commandNotFoundMessage,
   type AdministrationCommandIdentity,
   type AuthoritySubject,
   type DatabaseSchema,
   type IntegrationPlatformStore,
+  type PluginBindingRequest,
   type PluginStaticPages,
 } from "@opensteer/database";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import type { Command } from "@opensteer/protocol/command-table";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import {
   createIntegrationId,
   pluginDeviceFromManifest,
@@ -49,7 +52,14 @@ const registrationResult = local_server_add.output.required({ server: true });
 interface ServerPublication {
   readonly command: Command;
   readonly authority?: CommandAuthority | undefined;
+  readonly approval?:
+    | {
+        readonly subject: AuthoritySubject;
+        readonly readmit: (transaction: Kysely<DatabaseSchema>) => Promise<void>;
+      }
+    | undefined;
   readonly pages?: PluginStaticPages | undefined;
+  readonly binding?: PluginBindingRequest | undefined;
   readonly expectedPackageId?: string | undefined;
   readonly componentPackageId?: string | undefined;
 }
@@ -157,11 +167,13 @@ export class LocalServerRegistry {
     if (input.folder) {
       const source = await this.#options.localServers.admitPluginSource(
         actor.userId,
-        publication?.authority?.subject ?? actor.subject ?? { kind: "person" },
+        publication?.authority?.subject ??
+          publication?.approval?.subject ??
+          actor.subject ?? { kind: "person" },
       );
       if (source.answer === "not_found")
         throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
-      if (source.answer === "ask")
+      if (source.answer === "ask" && !publication?.approval)
         throw raisedBeforeEffect(refused("forbidden", "This needs the person in Opensteer."));
       let installing = false;
       result = await withFolderPluginPackage({
@@ -385,12 +397,15 @@ export class LocalServerRegistry {
               throw error instanceof Error ? raisedBeforeEffect(error) : error;
             })
         : null;
+    const publication = input.publication;
+    const startAuthority = publication?.authority
+      ? { authority: publication.authority, command: publication.command }
+      : publication?.approval
+        ? { ...publication.approval, command: publication.command }
+        : undefined;
     const runnerStart =
-      input.publication?.authority && runnerId
-        ? localServers.prepareServerStart(input.actorUserId, runnerId, {
-            authority: input.publication.authority,
-            command: input.publication.command,
-          })
+      startAuthority && runnerId
+        ? localServers.prepareServerStart(input.actorUserId, runnerId, startAuthority)
         : undefined;
     let originConnectionId: string | undefined;
     const admitPlacement = async (transaction: Kysely<DatabaseSchema>) => {
@@ -444,6 +459,7 @@ export class LocalServerRegistry {
       },
     };
     const persist = async (scoped: IntegrationPlatformStore) => {
+      let applyBinding: (() => Promise<void>) | undefined;
       const mutation = unchanged
         ? await (async () => {
             if (setupThreadId !== undefined) {
@@ -454,6 +470,36 @@ export class LocalServerRegistry {
           })()
         : await scoped.install({
             beforeInstall: async (transaction) => {
+              const registry = new PluginRegistryStore(transaction);
+              const existing =
+                !publication && updating
+                  ? await registry.packageServer(input.actorUserId, pluginId)
+                  : undefined;
+              const binding =
+                publication?.binding ??
+                (existing
+                  ? {
+                      userId: input.actorUserId,
+                      subject: { kind: "person" } as const,
+                      originConnectionId: null,
+                      pluginId: existing.id,
+                    }
+                  : undefined);
+              if (binding) {
+                const bind = await new AgentConnectionStore(transaction).preparePluginBindingCommit(
+                  transaction,
+                  binding,
+                );
+                if (bind)
+                  applyBinding = async () => {
+                    await sql`set constraints mirror_registry_local_source, mirror_registry_local_secret immediate`.execute(
+                      transaction,
+                    );
+                    const plugin = await registry.packageServer(input.actorUserId, pluginId);
+                    if (!plugin?.activeVersion) throw refused("not_found", commandNotFoundMessage);
+                    await bind(plugin.id, plugin.activeVersion);
+                  };
+              }
               await input.authorize?.();
               await admitPlacement(transaction);
               if (updating)
@@ -499,6 +545,7 @@ export class LocalServerRegistry {
             requestId: input.requestId,
             servers,
           });
+      await applyBinding?.();
       const registration = input.administration
         ? await this.#registrationResult(
             scoped,

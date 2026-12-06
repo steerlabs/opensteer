@@ -488,7 +488,8 @@ describe("the command rule, generated from the table", () => {
       // and placement have agent handlers for held placements. A plugin's cloud publish, its
       // cancel and its removal (`plugins.hosted.*`) count in a and c; a selected grant covering
       // the plugin counts the publish and the cancel, and is asked for the removal (destroy).
-    }).toEqual({ a: 67, b: 19, c: 62, d: 30 });
+      // Connection binding has an agent handler for a plugin in the publisher's lineage.
+    }).toEqual({ a: 68, b: 19, c: 63, d: 31 });
   });
 });
 

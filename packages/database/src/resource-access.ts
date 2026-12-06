@@ -18,6 +18,8 @@ import {
   agentEndedForPersonMessage,
   agentGrantAccess,
   agentGrantAllowsTasks,
+  agentGrantHolds,
+  agentGrantNarrowed,
   agentGrantResourceKey,
   chatEndedMessage,
   connectionModeRefusal,
@@ -58,7 +60,7 @@ import {
 } from "@opensteer/protocol/command-table";
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { BridgeSenders, DatabaseSchema } from "./schema.js";
-import { connectionState } from "./connection-liveness.js";
+import { connectionState, liveMcpParent } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
@@ -89,6 +91,7 @@ export interface AgentConnectionAuthority {
   readonly grantRevision: number;
   readonly consentVersion: number;
   readonly accessMode: ThreadAccessMode;
+  readonly principalKind?: "mcp" | "chat" | "plugin";
   /**
    * Who may speak to a messaging bridge; null for an MCP connection. Work descending from a
    * bridge anyone in its conversation may speak to runs without the person's personal context.
@@ -278,6 +281,29 @@ export function grantAsHeld(grant: AgentGrant, coverage: unknown): AgentGrant {
   };
 }
 
+export function intersectHeldGrants(ceiling: AgentGrant, parent: AgentGrant): AgentGrant {
+  if (parent.scope === "everything") return ceiling;
+  if (ceiling.scope === "everything") return parent;
+  const resources = new Map<string, AgentGrantResource>();
+  for (const resource of [...ceiling.resources, ...parent.resources]) {
+    if (resource.kind === "plugin") {
+      const target = { kind: "plugin", target: resource.target } as const;
+      const access = intersectResourceAccess(
+        agentGrantAccess(ceiling, target),
+        agentGrantAccess(parent, target),
+      );
+      if (access) resources.set(agentGrantResourceKey(resource), { ...resource, access });
+    } else if (agentGrantHolds(ceiling, resource) && agentGrantHolds(parent, resource)) {
+      resources.set(agentGrantResourceKey(resource), resource);
+    }
+  }
+  return {
+    scope: "selected",
+    tasks: ceiling.tasks && parent.tasks,
+    resources: [...resources.values()],
+  };
+}
+
 /**
  * Grants as the Home would hold them for this owner now (`grantAsHeld`), in one statement: what a
  * change of a grant is compared by (`agentGrantNarrowed`), so a covering resource removed or
@@ -428,24 +454,39 @@ async function readConnectionStanding(
   /** The computer the work would run on: whether the lineage holds it, in the same statement. */
   computer?: ComputerTarget,
 ) {
+  const now = new Date();
   const query = database
     .selectFrom("agentConnections")
+    .leftJoin("agentConnections as parent", (join) =>
+      join
+        .onRef("parent.id", "=", "agentConnections.parentConnectionId")
+        .onRef("parent.userId", "=", "agentConnections.userId"),
+    )
     .select([
-      "id",
-      "label",
-      "grant",
-      "grantRevision",
-      "consentVersion",
-      "accessMode",
-      "cleanupMinimumGrantRevision",
-      "cleanupMaximumMode",
-      "bridgeSenders",
-      "bridgeAccountId",
-      connectionState().as("connectionState"),
+      "agentConnections.id",
+      "agentConnections.label",
+      "agentConnections.grant",
+      "agentConnections.grantRevision",
+      "agentConnections.consentVersion",
+      "agentConnections.accessMode",
+      "agentConnections.cleanupMinimumGrantRevision",
+      "agentConnections.cleanupMaximumMode",
+      "agentConnections.bridgeSenders",
+      "agentConnections.bridgeAccountId",
+      "agentConnections.principalKind",
+      "parent.grant as parentGrant",
+      "parent.accessMode as parentMode",
+      "parent.consentVersion as parentConsentVersion",
+      connectionState(now, liveMcpParent(now)).as("connectionState"),
       // What its covering resources cover now, in this same statement (`grantAsHeld`).
       grantCoverage(sql`agent_connections."grant"`, sql`${ownerUserId}::text`).as("coverage"),
+      sql`case when parent.id is not null then ${grantCoverage(sql`parent."grant"`, sql`${ownerUserId}::text`)} end`.as(
+        "parentCoverage",
+      ),
     ])
-    .$if(withCause, (query) => query.select(["cleanupReason", "revokedCause"]))
+    .$if(withCause, (query) =>
+      query.select(["agentConnections.cleanupReason", "agentConnections.revokedCause"]),
+    )
     .$if(browserProfileId !== undefined, (query) =>
       query.select(
         activeOwnedBrowserProfileExists(ownerUserId, browserProfileId!).as("browserProfileActive"),
@@ -453,16 +494,21 @@ async function readConnectionStanding(
     )
     .$if(computer !== undefined, (query) =>
       query.select(
-        lineageHoldsComputer(
+        sql<boolean>`(${lineageHoldsComputer(
           sql`agent_connections."grant"`,
           sql`agent_connections.bridge_senders`,
           computerOf(computer!),
           sql`${ownerUserId}::text`,
-        ).as("holdsComputer"),
+        )} and (parent.id is null or ${lineageHoldsComputer(
+          sql`parent."grant"`,
+          sql`parent.bridge_senders`,
+          computerOf(computer!),
+          sql`${ownerUserId}::text`,
+        )}))`.as("holdsComputer"),
       ),
     )
-    .where("id", "=", agentConnectionId)
-    .where("userId", "=", ownerUserId);
+    .where("agentConnections.id", "=", agentConnectionId)
+    .where("agentConnections.userId", "=", ownerUserId);
   const row = await (lock ? query.forShare("agentConnections") : query).executeTakeFirst();
   if (!row) return undefined;
   const {
@@ -470,12 +516,28 @@ async function readConnectionStanding(
     browserProfileActive,
     holdsComputer,
     coverage,
+    parentGrant,
+    parentCoverage,
+    parentMode,
+    parentConsentVersion,
     ...stored
   } = row as typeof row & { readonly holdsComputer?: boolean };
   // The grant as the Home holds it now: nothing past this reads the stored one (G1, K6).
+  const held = grantAsHeld(AgentGrantSchema.parse(stored.grant), coverage);
   const connection = {
     ...stored,
-    grant: grantAsHeld(AgentGrantSchema.parse(stored.grant), coverage),
+    grant:
+      parentGrant && state === "live"
+        ? intersectHeldGrants(
+            held,
+            grantAsHeld(AgentGrantSchema.parse(parentGrant), parentCoverage),
+          )
+        : held,
+    accessMode: minThreadAccessMode(stored.accessMode, parentMode),
+    consentVersion:
+      parentConsentVersion === null
+        ? stored.consentVersion
+        : Math.min(stored.consentVersion, parentConsentVersion),
   };
   return { connection, state, browserProfileActive, holdsComputer };
 }
@@ -610,6 +672,7 @@ export async function liveAgentConnection(
     grantRevision: row.grantRevision,
     consentVersion: row.consentVersion,
     accessMode: row.accessMode,
+    principalKind: row.principalKind,
     bridgeSenders: row.bridgeSenders,
     cleanupMinimumGrantRevision: row.cleanupMinimumGrantRevision,
     cleanupMaximumMode: row.cleanupMaximumMode,
@@ -1596,6 +1659,29 @@ export function directOperationsAllowed(connection: AgentConnectionAuthority): b
   return connection.consentVersion >= 2;
 }
 
+/** A plugin binding can only carry authority the publishing execution already holds. */
+function canDelegatePlugin(
+  execution: ExecutionAuthority,
+  grant: AgentGrant,
+  mode: ThreadAccessMode,
+): boolean {
+  const connection = execution.agentConnection;
+  return (
+    (!connection ||
+      (connection.principalKind === "mcp" && !agentGrantNarrowed(grant, connection.grant))) &&
+    threadAccessModeAtMost(mode, execution.mode)
+  );
+}
+
+export function assertPluginDelegation(
+  execution: ExecutionAuthority,
+  grant: AgentGrant,
+  mode: ThreadAccessMode,
+): void {
+  if (!canDelegatePlugin(execution, grant, mode))
+    throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+}
+
 /** Whether an admitted execution reaches only what its connection's grant names. */
 export function selectedGrantOf(
   execution: Pick<ExecutionAuthority, "agentConnection">,
@@ -1958,6 +2044,19 @@ export async function admitCommand(
         { ownerUserId: input.ownerUserId, subject: input.subject },
         binding,
       ));
+    if (!principalHoldsCommand(execution, input.command.type))
+      return { execution, reach: outOfReach, unavailable: true };
+    if (
+      (input.command.type === "plugins.publish" ||
+        input.command.type === "plugins.connection.set") &&
+      input.command.connection &&
+      !canDelegatePlugin(
+        execution,
+        input.command.connection.grant,
+        input.command.connection.accessMode,
+      )
+    )
+      return { execution, reach: outOfReach, unavailable: true };
     const reach = await commandReach(
       transaction,
       execution,
@@ -1982,10 +2081,11 @@ export async function admitCommand(
       return { execution, reach: outOfReach };
     return { execution, reach };
   };
-  const { execution, reach } =
+  const { execution, reach, unavailable } =
     database.isTransaction || !connectionId
       ? await admit(database)
       : await withDatabaseTransaction(database, admit);
+  if (unavailable) return { answer: "not_found", face: undefined, execution };
   const connection = execution.agentConnection;
   if (
     (input.command.type === "app.start" ||
@@ -2128,6 +2228,7 @@ export interface CommandHolder {
  * type only if it holds the kind of thing the type governs, as admission reaches it per thing.
  */
 export function commandHolds(type: CommandType, holder: CommandHolder): boolean {
+  if (!principalHoldsCommand(holder.execution, type)) return false;
   const row = commandRow(type) as CommandRow;
   if (holder.anyoneChat && anyoneChatHoldsNo(row)) return false;
   if (
@@ -2161,6 +2262,20 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
     (kind) =>
       !(sessionOnly && (kind === "request" || kind === "agent-session")) &&
       selectedHoldsKind(kind, grant),
+  );
+}
+
+function principalHoldsCommand(
+  execution: ExecutionAuthority | undefined,
+  type: CommandType,
+): boolean {
+  const principal = execution?.agentConnection?.principalKind;
+  if (type === "plugins.connection.set") return principal === undefined || principal === "mcp";
+  return (
+    principal !== "plugin" ||
+    (type !== "connection.authorize" &&
+      type !== "connection.intent.create" &&
+      type !== "connection.token.create")
   );
 }
 
@@ -2306,6 +2421,24 @@ async function commandReach(
   const owner = execution.ownerUserId;
   /** The task this caller works in: what it opens is its own work, and only that. */
   const ownTask = execution.threadId;
+  if (command.type === "plugins.connection.set") {
+    const plugin = await database
+      .selectFrom("pluginRegistryPlugins")
+      .select(["id", "originConnectionId"])
+      .where("id", "=", command.pluginId)
+      .where("ownerId", "=", owner)
+      .where("deleting", "=", false)
+      .where("activeVersion", "is not", null)
+      .executeTakeFirst();
+    if (
+      !plugin ||
+      plugin.originConnectionId !== (connection?.agentConnectionId ?? null) ||
+      connection?.principalKind === "plugin" ||
+      !(await reachesPluginForWrite(database, execution, plugin.id, null))
+    )
+      return outOfReach;
+    return { ...inReach, ownLineage: true };
+  }
   if (command.type === "plugins.publish") {
     const part = command.parts.server;
     const readsHomeFiles =

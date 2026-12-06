@@ -116,6 +116,7 @@ interface CallerScope {
 export class PluginAuthority {
   readonly #scope = new AsyncLocalStorage<CallerScope>();
   readonly #callers = new Map<string, CallerScope>();
+  readonly #ownerCalls = new Map<string, { owner: UserId; pluginId: string; version: string }>();
   readonly options: {
     store: OpensteerStore;
     settings: PluginAgentStore;
@@ -168,9 +169,18 @@ export class PluginAuthority {
     if (scope) scope.caller = caller;
   }
   executionsFor(plugin: string) {
-    return [...this.#callers.values()].flatMap(({ execution, plugins }) =>
-      execution && plugins.has(plugin) ? [execution] : [],
-    );
+    return [
+      ...[...this.#callers.values()].flatMap(({ execution, plugins }) =>
+        execution && plugins.has(plugin) ? [execution] : [],
+      ),
+      ...[...this.#ownerCalls].flatMap(([id, call]) => (call.pluginId === plugin ? [id] : [])),
+    ];
+  }
+  pinOwnerCall(id: string, owner: UserId, pluginId: string, version: string) {
+    this.#ownerCalls.set(id, { owner, pluginId, version });
+  }
+  endOwnerCall(id: string) {
+    this.#ownerCalls.delete(id);
   }
   caller(key: string) {
     return this.#callers.get(key)?.caller;
@@ -283,7 +293,8 @@ export class PluginAuthority {
       scope.plugins.add(input.plugin);
     // The first authorization waits for the engine's execution report. At
     // dispatch we already have that report and only reread committed authority.
-    const owner = handoff ? scope?.caller.userId : await this.options.owner();
+    const pinned = input.execution ? this.#ownerCalls.get(input.execution) : undefined;
+    const owner = handoff ? (scope?.caller.userId ?? pinned?.owner) : await this.options.owner();
     if (!owner) return { allowed: false };
     const settingsStore = handoff ? new PluginAgentStore(handoff) : this.options.settings;
     if (input.operation === "cancel" && input.execution) {
@@ -321,6 +332,19 @@ export class PluginAuthority {
     if (input.plugin && input.write && (grants[input.plugin] ?? "all") !== "all")
       return { allowed: false, grants };
     if (input.caller === pluginOwnerId) {
+      if (pinned) {
+        if (
+          owner !== pinned.owner ||
+          (input.plugin && input.plugin !== pinned.pluginId) ||
+          (input.version && input.version !== pinned.version)
+        )
+          return { allowed: false };
+        const current = await new PluginRegistryStore(settingsStore.database).activeVersion(
+          owner,
+          pinned.pluginId,
+        );
+        if (current?.sandbox?.deploymentId !== pinned.version) return { allowed: false };
+      }
       const access = input.plugin ? (grants[input.plugin] ?? "all") : "all";
       if (
         (input.operation === "background" || input.operation === "webhook") &&

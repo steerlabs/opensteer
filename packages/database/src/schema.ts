@@ -1934,6 +1934,7 @@ export interface PluginRegistryPluginTable {
   latestVersion: Generated<number>;
   activeVersion: number | null;
   activeVersionBase: number | null;
+  activationGeneration: Generated<number>;
   deleting: Generated<boolean>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -1997,7 +1998,6 @@ export interface AppVersionTable {
   sha256: string | null;
   sizeBytes: number | null;
   bundle: JsonColumn<import("@opensteer/core").AppBundleManifest | null>;
-  apiAccess: Generated<import("@opensteer/core").AppApiGrantAccess | null>;
   server: JsonColumn<import("@opensteer/core").AppServerSpec | null>;
   createdByRun: RunId | null;
   publishKey: string;
@@ -2013,7 +2013,12 @@ export interface AgentConnectionTable {
   clientName: string;
   accessMode: ThreadAccessMode;
 
-  /** How this connected agent authenticates over MCP; null for a messaging bridge. */
+  principalKind: ColumnType<"mcp" | "chat" | "plugin", never, never>;
+  pluginId: Generated<string | null>;
+  pluginVersion: Generated<number | null>;
+  pluginActivationGeneration: Generated<number | null>;
+  parentConnectionId: Generated<string | null>;
+  /** How this connected agent authenticates over MCP; internal principals have no credential. */
   credential: Generated<"oauth" | "token" | null>;
   resource: string;
   createdAt: Timestamp;
@@ -2229,7 +2234,9 @@ export interface DatabaseSchema {
     contactLostAt: Generated<Date | null>;
     id: string;
     ownerUserId: UserId;
-    threadId: ThreadId;
+    threadId: ThreadId | null;
+    ownerCallDigest: Generated<string | null>;
+    ownerCallVersion: Generated<number | null>;
     runId: RunId | null;
     occurrenceId: TriggerOccurrenceId | null;
     watchActivationId: import("@opensteer/core").TriggerWatchActivationId | null;
@@ -2311,7 +2318,6 @@ export interface DatabaseSchema {
   apps: AppTable;
   appAccess: AppAccessTable;
   appKv: AppKvTable;
-  uiSurfaces: UiSurfaceTable;
   appServers: AppServerTable;
   appVersions: AppVersionTable;
   pluginRegistryPlugins: PluginRegistryPluginTable;
@@ -2829,12 +2835,6 @@ export interface AppKvTable {
   key: string;
   value: JsonColumn<unknown>;
   sizeBytes: number;
-  updatedAt: Timestamp;
-}
-export interface UiSurfaceTable {
-  ownerId: UserId;
-  slot: import("@opensteer/core").AppUiSlot;
-  appId: import("@opensteer/core").AppId;
   updatedAt: Timestamp;
 }
 export interface AppServerTable {

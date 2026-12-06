@@ -53,14 +53,9 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
       "The app content kind selects HTML or server copy for access controls, not Deployment policy.",
   },
   "apps/host/src/apps/app-service.ts": {
-    counts: { "pinned.source.kind": 1, kind: 1 },
+    counts: { "pinned.source.kind": 1 },
     reason:
-      "The app content kind, and a pinned hosted source's, distinguishes HTML bundles from server apps, not Deployment policy.",
-  },
-  "packages/database/src/app-store.ts": {
-    counts: { kind: 1 },
-    reason:
-      "The app content kind distinguishes HTML bundles from server apps, not Deployment policy.",
+      "A pinned hosted source's kind distinguishes HTML bundles from server apps, not Deployment policy.",
   },
   "apps/mobile/src/markdown/reference-link.tsx": {
     counts: { "navigation.context.kind": 2 },

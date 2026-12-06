@@ -20,7 +20,6 @@ import {
   type App,
   type AppAccessGrantor,
   type AppAccessView,
-  type AppApiGrantAccess,
   type AppBundleManifest,
   type AppHostedKind,
   type AppHostedStage,
@@ -29,11 +28,9 @@ import {
   type AppListItem,
   type AppPublishInput,
   type AppServerSpec,
-  type AppUiSlot,
   type AppVersionSummary,
   type ComputerFolder,
   type RunnerId,
-  type UiSurfaceBinding,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -63,7 +60,6 @@ import {
   replayAdministrationCommand,
   type AppAccessGrant,
   type AppAccessRecord,
-  type AppApiStatus,
   type AppAuthorization,
   type AppKvEntry,
   type AppMcpTool,
@@ -123,7 +119,13 @@ import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 
 /** Who asks: the person from a client, an agent from its Run, or an automation script. */
 export type AppActor =
-  | { readonly kind: "person"; readonly ownerId: UserId }
+  | {
+      readonly kind: "person";
+      readonly ownerId: UserId;
+      readonly originConnectionId?: string | undefined;
+      readonly proposalSubject?: AuthoritySubject | undefined;
+      readonly readmit?: ((database: Kysely<DatabaseSchema>) => Promise<void>) | undefined;
+    }
   | { readonly kind: "run"; readonly claims: RunToolScope }
   | { readonly kind: "program"; readonly caller: ProgramCaller }
   | { readonly kind: "command"; readonly authority: CommandAuthority; readonly command: Command };
@@ -165,6 +167,7 @@ interface PinnedHostedSource {
 }
 
 export interface AppCallLifetime {
+  readonly pluginBinding?: import("@opensteer/database").PluginBindingRequest;
   readonly componentId?: AppId;
   readonly stageServer?: boolean;
   readonly requireStop?: boolean;
@@ -181,16 +184,14 @@ export interface AppCallLifetime {
 
 /**
  * Which client surfaces are invalidated by an app change. Every change refreshes app records
- * (`apps.list` / `apps.get`), while view reloads, tab projections, and UI surface lists are
+ * (`apps.list` / `apps.get`), while view reloads, tab projections are
  * scoped to mutations that can actually change them.
  */
 export interface AppChangeEffect {
-  /** Served app content, version, runtime state, or API access changed: open views should reload. */
+  /** Served app content, version, or runtime state changed: open views should reload. */
   readonly view?: boolean;
   /** Tab-visible app properties (`name`, `kind`, `state`, or deletion) changed. */
   readonly tab?: boolean;
-  /** Bound UI surfaces (`apps.surfaces.list`) may have changed. */
-  readonly surfaces?: boolean;
 }
 
 /**
@@ -205,7 +206,6 @@ export function dispatchAppChange(
         readonly type: "host.apps.changed";
         readonly appIds: AppId[];
         readonly viewAppIds: AppId[];
-        readonly surfacesChanged: boolean;
       },
     ) => void;
     readonly notifyTabs?: ((appIds: AppId[]) => void) | undefined;
@@ -217,12 +217,10 @@ export function dispatchAppChange(
 ): void {
   const view = effect?.view ?? true;
   const tab = effect?.tab ?? true;
-  const surfaces = effect?.surfaces ?? true;
   targets.notifyRealtime(ownerId, {
     type: "host.apps.changed",
     appIds,
     viewAppIds: view ? appIds : [],
-    surfacesChanged: surfaces,
   });
   if (tab) {
     targets.notifyTabs?.(appIds);
@@ -230,11 +228,9 @@ export function dispatchAppChange(
   }
 }
 
-const appMetadataChange: AppChangeEffect = { view: false, tab: false, surfaces: false };
-const appSurfaceChange: AppChangeEffect = { view: false, tab: false, surfaces: true };
-const appRenameChange: AppChangeEffect = { view: false, tab: true, surfaces: true };
-const appApiAccessChange: AppChangeEffect = { view: true, tab: false, surfaces: false };
-const appRuntimeChange: AppChangeEffect = { view: true, tab: true, surfaces: true };
+const appMetadataChange: AppChangeEffect = { view: false, tab: false };
+const appRenameChange: AppChangeEffect = { view: false, tab: true };
+const appRuntimeChange: AppChangeEffect = { view: true, tab: true };
 
 interface AppServiceOptions {
   readonly runnerActivity?: (runnerId: RunnerId) => { asleep: boolean; stopped: boolean };
@@ -383,6 +379,7 @@ export class AppService {
                 runId: null,
                 userId: actor.ownerId,
                 callerKey: `person:${actor.ownerId}`,
+                originConnectionId: actor.originConnectionId,
               };
     const publisher = scope.runId ?? scope.callerKey;
     const publishKey = actor.kind === "run" ? operationKey : `${publisher}:${operationKey}`;
@@ -615,6 +612,7 @@ export class AppService {
           serverGeneration: spec.generation,
           ...(lifetime.stageServer ? { stopAfterPublish: true } : {}),
           ...(serverTools ? { serverTools } : {}),
+          ...(lifetime.pluginBinding ? { pluginBinding: lifetime.pluginBinding } : {}),
         },
         this.#authorize(actor, lifetime, "read-write", placement),
       );
@@ -805,6 +803,7 @@ export class AppService {
           name: input.name,
           publishKey,
           ...pages,
+          ...(lifetime.pluginBinding ? { pluginBinding: lifetime.pluginBinding } : {}),
         },
         this.#authorize(actor, lifetime, "read-write", source),
       )
@@ -1118,6 +1117,15 @@ export class AppService {
    * capability, and the person copies it from the app's Share control.
    */
   async list(actor: AppReader, query?: string, lifetime: AppCallLifetime = {}): Promise<App[]> {
+    if (actor.kind === "connection" && actor.caller.agentConnection?.principalKind === "plugin")
+      return (
+        await this.#options.apps.list(
+          actor.caller.userId,
+          query,
+          undefined,
+          actor.caller.connectionId,
+        )
+      ).map((app) => this.#view(app));
     await this.#admit(actor, lifetime, undefined, "read");
     const apps = (
       await this.#options.apps.list(ownerOf(actor), query, this.#authorize(actor, lifetime, "read"))
@@ -2284,12 +2292,7 @@ export class AppService {
     apps: readonly App[],
   ): Promise<Array<App & { access: AppAccessView }>> {
     const appIds = apps.map((app) => app.appId);
-    const [records, boundSlots] = await Promise.all([
-      this.#options.apps.access(ownerId, appIds),
-      this.#options.apps.boundSlotsByApp
-        ? this.#options.apps.boundSlotsByApp(ownerId, appIds)
-        : Promise.resolve(new Map<AppId, AppUiSlot[]>()),
-    ]);
+    const records = await this.#options.apps.access(ownerId, appIds);
     const hostedAvailable =
       this.#options.hostedApps && apps.length > 0
         ? await this.#options.hostedApps.isAvailable()
@@ -2299,7 +2302,6 @@ export class AppService {
       byApp.set(record.appId, [...(byApp.get(record.appId) ?? []), record]);
     return apps.map((app) => {
       const entries = byApp.get(app.appId) ?? [];
-      const slots = boundSlots.get(app.appId);
       const hostedEntries = entries.flatMap((entry) =>
         entry.externalLink
           ? [
@@ -2317,7 +2319,6 @@ export class AppService {
       );
       return {
         ...app,
-        ...(slots && slots.length > 0 ? { boundSlots: [...slots] } : {}),
         shared: hostedEntries.length > 0,
         access: {
           available: Boolean(app.hosted),
@@ -2337,7 +2338,7 @@ export class AppService {
     for (const listener of this.#bridgeRevocations) listener(appId);
   }
 
-  /** Subscribes to targeted App Bridge revocations (grant revoke, rollback, republish, delete). */
+  /** Subscribes to targeted App Bridge revocations (rollback, republish, delete). */
   onBridgeRevoked(listener: (appId: AppId) => void): () => void {
     this.#bridgeRevocations.add(listener);
     return () => this.#bridgeRevocations.delete(listener);
@@ -2345,35 +2346,6 @@ export class AppService {
 
   async listVersions(ownerId: UserId, appId: string): Promise<AppVersionSummary[]> {
     return this.#options.apps.listVersions(ownerId, appId);
-  }
-
-  async grantApiAccess(
-    ownerId: UserId,
-    appId: string,
-    version: number,
-    access: AppApiGrantAccess,
-  ): Promise<App & { access: AppAccessView }> {
-    const id = parseAppId(appId);
-    await this.#options.apps.grantApiAccess(ownerId, id, version, access);
-    this.#endBridge(id);
-    this.#options.changed(ownerId, [id], appApiAccessChange);
-    return this.read(ownerId, id);
-  }
-
-  async revokeApiAccess(
-    ownerId: UserId,
-    appId: string,
-    version?: number,
-  ): Promise<App & { access: AppAccessView }> {
-    const id = parseAppId(appId);
-    await this.#options.apps.revokeApiAccess(ownerId, id, version);
-    this.#endBridge(id);
-    this.#options.changed(ownerId, [id], appApiAccessChange);
-    return this.read(ownerId, id);
-  }
-
-  async checkApiAccess(ownerId: UserId, appId: string): Promise<AppApiStatus> {
-    return this.#options.apps.checkApiAccess(ownerId, appId);
   }
 
   async prepareRollback(ownerId: UserId, appId: string, version: number, component = true) {
@@ -2420,24 +2392,6 @@ export class AppService {
 
   kvDelete(ownerId: UserId, appId: string, key: string): Promise<boolean> {
     return this.#options.apps.kvDelete(ownerId, appId, key);
-  }
-
-  listSurfaces(ownerId: UserId): Promise<UiSurfaceBinding[]> {
-    return this.#options.apps.listSurfaces(ownerId);
-  }
-
-  async bindSurface(ownerId: UserId, slot: AppUiSlot, appId: string): Promise<UiSurfaceBinding[]> {
-    const { surfaces, affectedAppIds } = await this.#options.apps.bindSurface(ownerId, slot, appId);
-    if (affectedAppIds.length > 0)
-      this.#options.changed(ownerId, [...affectedAppIds], appSurfaceChange);
-    return surfaces;
-  }
-
-  async resetSurface(ownerId: UserId, slot: AppUiSlot): Promise<UiSurfaceBinding[]> {
-    const { surfaces, affectedAppIds } = await this.#options.apps.resetSurface(ownerId, slot);
-    if (affectedAppIds.length > 0)
-      this.#options.changed(ownerId, [...affectedAppIds], appSurfaceChange);
-    return surfaces;
   }
 
   async rename(ownerId: UserId, appId: string, name: string): Promise<App> {
@@ -2555,6 +2509,7 @@ export class AppService {
     })().catch((error: unknown) => {
       throw raisedBeforeEffect(startFailure(error));
     });
+    this.#endBridge(id);
     this.#options.changed(ownerId, [id], appRuntimeChange);
     if (!lifetime.requireStop && !this.#computers.has(record.computerId))
       return this.get(ownerId, id);
@@ -2725,24 +2680,22 @@ export class AppService {
     const app = input.originMode
       ? await this.#options.apps.get(userId, input.appId)
       : await this.authorizeView(input.appId, input.token ?? "");
-    return this.#servePage(input, userId, app);
+    return this.#servePage(input, app);
   }
 
   async componentPageResponse(
     input: Parameters<AppService["response"]>[0],
     userId: UserId,
     appId: string,
+    version: number,
   ) {
-    return this.#servePage(
-      { ...input, appId },
-      userId,
-      await this.#options.apps.get(userId, appId),
-    );
+    const app = await this.#options.apps.get(userId, appId);
+    if (app.version.version !== version) throw unavailable();
+    return this.#servePage({ ...input, appId }, app);
   }
 
   async #servePage(
     input: Parameters<AppService["response"]>[0],
-    userId: UserId,
     app: PublishedApp,
   ): Promise<AppHttpResponse> {
     const bridgeToken =
@@ -2767,7 +2720,11 @@ export class AppService {
       return await requestAppHttp({
         ...input,
         ...(bridgeToken ? { bridgeToken } : {}),
-        connect: (signal) => this.connect(input.appId, userId, signal),
+        connect: async (signal) => {
+          const current = await this.#options.apps.get(app.ownerId, app.id);
+          if (current.version.version !== app.version.version) throw unavailable();
+          return this.#connectPublished(current, signal);
+        },
       });
     } catch (error) {
       if (input.signal.aborted) throw error;
@@ -2799,7 +2756,10 @@ export class AppService {
 
   /** A tunnel to the exact running generation, never a start. */
   async connect(appId: string, userId: UserId, signal: AbortSignal) {
-    const app = await this.#options.apps.get(userId, appId);
+    return this.#connectPublished(await this.#options.apps.get(userId, appId), signal);
+  }
+
+  async #connectPublished(app: PublishedApp, signal: AbortSignal) {
     if (
       !app.version.server ||
       !app.server ||
@@ -2896,6 +2856,7 @@ export class AppService {
     readonly subject: AuthoritySubject;
     readonly connectionId?: string;
     readonly authorize: (tx: Transaction<DatabaseSchema>) => Promise<void>;
+    readonly recordOwnerHandoff?: (tx: Transaction<DatabaseSchema>) => Promise<void>;
     readonly tool: string;
     readonly args: Readonly<Record<string, unknown>>;
     readonly signal: AbortSignal;
@@ -2962,8 +2923,7 @@ export class AppService {
       await session.connect();
       let submitted = false;
       try {
-        const begin = async (tx: Transaction<DatabaseSchema>) => {
-          await checkHandoff(tx);
+        const send = () => {
           submitted = true;
           const sent = session.request((client) =>
             client.callTool({ name: input.tool, arguments: input.args }, undefined, { signal }),
@@ -2971,8 +2931,19 @@ export class AppService {
           void sent.catch(() => undefined);
           return { sent };
         };
+        if (input.recordOwnerHandoff) {
+          const recordOwnerHandoff = input.recordOwnerHandoff;
+          await withPersonalTransaction(apps.database, async (tx) => {
+            await checkHandoff(tx);
+            await recordOwnerHandoff(tx);
+          });
+          return await send().sent;
+        }
         return await (
-          await withPersonalTransaction(apps.database, begin)
+          await withPersonalTransaction(apps.database, async (tx) => {
+            await checkHandoff(tx);
+            return send();
+          })
         ).sent;
       } catch (error) {
         if (!submitted || answeredMcpError(error)) throw error;
@@ -3064,13 +3035,6 @@ export class AppService {
         ? "offline"
         : this.#actualState(app.id, server.generation, server.desiredState, server.lastError);
     const kind = server ? "server" : "html";
-    const approvedVersion = app.approvedVersion ?? null;
-    const access = kind === "server" ? "none" : app.version.apiAccess;
-    const stale =
-      kind === "html" &&
-      access === "none" &&
-      approvedVersion !== null &&
-      approvedVersion !== app.version.version;
     const bundleFileCount = app.version.bundle ? Object.keys(app.version.bundle).length : undefined;
     return {
       appId: app.id,
@@ -3089,11 +3053,6 @@ export class AppService {
       version: app.version.version,
       ...(app.latestVersion !== app.version.version ? { latestVersion: app.latestVersion } : {}),
       ...(bundleFileCount !== undefined ? { bundleFileCount } : {}),
-      apiGrant: {
-        access,
-        approvedVersion,
-        stale,
-      },
       server: server
         ? {
             desiredState: server.desiredState,
@@ -3170,6 +3129,7 @@ export class AppService {
         },
   ): AppAuthorization {
     return async (database) => {
+      if (actor.kind === "person") await actor.readmit?.(database);
       lifetime.signal?.throwIfAborted();
       await lifetime.checkLive?.();
       if (actor.kind === "command") {
@@ -3328,6 +3288,13 @@ export class AppService {
           if (execution.agentConnection && !connection.bootId) throw new ComputerOfflineError();
         } else {
           await this.#authorize(actor, lifetime, "read-write", placement)(tx);
+          if (actor.kind === "person" && actor.proposalSubject) {
+            execution = await admitExecution(tx, {
+              ownerUserId: actor.ownerId,
+              subject: actor.proposalSubject,
+            });
+            if (execution.agentConnection && !connection.bootId) throw new ComputerOfflineError();
+          }
         }
       },
       record: async (
@@ -3661,18 +3628,9 @@ export class AppService {
 export function appListItem(
   app: App & {
     readonly access?: unknown;
-    readonly apiGrant?: unknown;
-    readonly boundSlots?: unknown;
   },
 ): AppListItem {
-  const {
-    server: _server,
-    createdAt: _createdAt,
-    access: _access,
-    apiGrant: _apiGrant,
-    boundSlots: _boundSlots,
-    ...item
-  } = app;
+  const { server: _server, createdAt: _createdAt, access: _access, ...item } = app;
   return item;
 }
 

@@ -1,4 +1,6 @@
 import { commitPersonalMutation } from "./personal-mutation.js";
+import { AgentConnectionStore } from "./agent-connection-store.js";
+import { PluginRegistryStore } from "./plugin-registry-store.js";
 
 import {
   OpensteerError,
@@ -21,7 +23,7 @@ import {
   type IntegrationServerId,
 } from "@opensteer/integration-core/ids";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
-import type { Kysely, Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { replaceServerToolsInTransaction } from "./integration-platform-stores.js";
 import { machineOwnershipIn } from "./machine-ownership.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -305,6 +307,16 @@ export class LocalMcpServerStore {
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     const computers = [...new Set([named.runnerId, runnerId])].sort();
     await commitPersonalMutation(this.#database, async (tx) => {
+      const registry = new PluginRegistryStore(tx);
+      const pluginId = await registry.localServerId(serverId);
+      const bind = pluginId
+        ? await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
+            userId: owner,
+            pluginId,
+            originConnectionId: null,
+            subject: { kind: "person" },
+          })
+        : undefined;
       await options.readmit?.(tx);
       for (const computer of computers) await lockComputer(tx, computer);
       await lockServer(tx, serverId);
@@ -348,6 +360,13 @@ export class LocalMcpServerStore {
         .where("id", "=", serverId)
         .execute();
       await options.start?.record(tx, current.toolGeneration + 1);
+      if (bind && pluginId) {
+        await sql`set constraints mirror_registry_local_source, mirror_registry_local_secret immediate`.execute(
+          tx,
+        );
+        const plugin = await registry.get(owner, pluginId);
+        if (plugin?.activeVersion) await bind(pluginId, plugin.activeVersion);
+      }
     });
   }
 

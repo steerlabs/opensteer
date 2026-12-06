@@ -1,6 +1,13 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { AnySchema, SchemaOutput } from "@modelcontextprotocol/sdk/server/zod-compat.js";
+import type { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { ErrorCode, McpError, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ErrorCode,
+  McpError,
+  type ClientRequest,
+  type Tool,
+} from "@modelcontextprotocol/sdk/types.js";
 import type { CredentialResponseRedactor } from "@opensteer/access/host";
 import { OpensteerError, refused, type Blocked } from "@opensteer/core";
 import type { CallableIntegrationTool } from "@opensteer/database";
@@ -299,13 +306,56 @@ export function sanitizeToolResult<T>(
   return redact(JSON.parse(serialized), true) as T;
 }
 
-/** An MCP server's own error answer, as opposed to a connection that lost it. */
+const mcpErrorAnswers = new WeakSet<McpError>();
+const failedToolAnswers = new WeakSet<RequestOptions>();
+
+/** Mark errors from the protocol request, before Client.callTool validates the tool output. */
+export class ToolMcpClient extends Client {
+  override async callTool(
+    ...[params, resultSchema, options]: Parameters<Client["callTool"]>
+  ): ReturnType<Client["callTool"]> {
+    const callOptions = { ...options };
+    try {
+      return await super.callTool(params, resultSchema, callOptions);
+    } catch (error) {
+      if (error instanceof McpError && failedToolAnswers.has(callOptions))
+        mcpErrorAnswers.add(error);
+      throw error;
+    }
+  }
+
+  override async request<T extends AnySchema>(
+    request: ClientRequest,
+    resultSchema: T,
+    options?: RequestOptions,
+  ): Promise<SchemaOutput<T>> {
+    try {
+      const result = await super.request(request, resultSchema, options);
+      if (
+        request.method === "tools/call" &&
+        options &&
+        result !== null &&
+        typeof result === "object" &&
+        "isError" in result &&
+        result.isError === true
+      )
+        failedToolAnswers.add(options);
+      return result;
+    } catch (error) {
+      if (
+        error instanceof McpError &&
+        error.code !== ErrorCode.ConnectionClosed &&
+        error.code !== ErrorCode.RequestTimeout &&
+        !options?.signal?.aborted
+      )
+        mcpErrorAnswers.add(error);
+      throw error;
+    }
+  }
+}
+
 export function answeredMcpError(error: unknown): error is McpError {
-  return (
-    error instanceof McpError &&
-    error.code !== ErrorCode.ConnectionClosed &&
-    error.code !== ErrorCode.RequestTimeout
-  );
+  return error instanceof McpError && mcpErrorAnswers.has(error);
 }
 
 export const safeMessageOptions = {

@@ -29,6 +29,7 @@ export class PluginPages {
     service: PluginService;
     assertOwner: (user: UserId) => Promise<void>;
     access: (user: UserId, plugin: string) => Promise<"all" | "read-only" | "off">;
+    registry?: Pick<PluginRegistryStore, "get" | "engineVersion">;
     staticPages?: {
       readonly find: PluginRegistryStore["staticPage"];
       readonly respond: AppService["staticPageResponse"];
@@ -50,13 +51,21 @@ export class PluginPages {
   async authorize(user: UserId, plugin: string) {
     await this.options.assertOwner(user);
     if ((await this.options.access(user, plugin)) === "off") throw unavailable();
-    const pages = await this.options.staticPages?.find(user, plugin);
-    if (pages) return { pages };
-    const server = await this.options.serverPages?.find(user, plugin);
-    if (server) return { server };
+    const target = await this.options.registry?.get(user, plugin);
+    const version = target?.activeVersion ?? undefined;
+    if (this.options.registry && version === undefined) throw unavailable();
+    const pages = await this.options.staticPages?.find(user, plugin, version);
+    if (pages) return { pages, version };
+    const server = await this.options.serverPages?.find(user, plugin, version);
+    if (server) return { server, version };
     const entry = await this.options.service.activeEntry(plugin);
     if (!entry?.hasPage) throw unavailable();
-    return undefined;
+    const deployment =
+      version === undefined
+        ? undefined
+        : await this.options.registry?.engineVersion(user, plugin, version);
+    if (version !== undefined && !deployment) throw unavailable();
+    return { version, deployment };
   }
   async view(user: UserId, plugin: string, theme: "light" | "dark") {
     await this.authorize(user, plugin);
@@ -78,8 +87,16 @@ export class PluginPages {
       : (await this.authorizeView(input.appId, input.token ?? "")).user;
     if (!user) throw unavailable();
     const source = await this.authorize(user, input.appId);
-    if (source?.pages) return this.options.staticPages!.respond(input, source.pages);
-    if (source?.server) return this.options.serverPages!.respond(input, user, source.server);
+    const token =
+      source.version === undefined ? undefined : input.mintBridgeToken?.(source.version);
+    if (source.pages) return this.options.staticPages!.respond(input, source.pages, token);
+    if (source.server)
+      return this.options.serverPages!.respond(
+        { ...input, ...(token ? { mintBridgeToken: () => token } : {}) },
+        user,
+        source.server.runtimePluginId,
+        source.server.runtimeVersion,
+      );
     appRequestPath(input.path);
     const headers = input.originMode
       ? appOriginRequestHeaders(input.headers)
@@ -100,6 +117,7 @@ export class PluginPages {
     const raw = await this.options.service.page(
       {
         plugin: input.appId,
+        ...(source.deployment ? { version: source.deployment } : {}),
         request: {
           url: new URL(input.path, input.originMode?.origin ?? "http://plugin-page.internal").href,
           method: input.method,
@@ -138,7 +156,10 @@ export class PluginPages {
         ),
       ).toString("utf8");
       if (input.prefix) html = capabilityDocument(html, input.prefix);
-      html = prepareAppHtml(html, input.theme, !!input.originMode);
+      html = prepareAppHtml(html, input.theme, !!input.originMode, {
+        bridgeAvailable: Boolean(token),
+        ...(token ? { bridgeToken: token } : {}),
+      });
       outgoing["content-length"] = String(Buffer.byteLength(html));
       return { status: raw.status, headers: outgoing, body: Readable.from([html]) };
     }
