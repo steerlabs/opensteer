@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import {
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
@@ -16,10 +16,9 @@ import {
   type ExecutionSelection,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import { useClientConnection, useUiSurfaces } from "@opensteer/client/react";
+import { useClientConnection } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { useShell } from "../app-shell.js";
-import { isSafeModeSearch, SurfaceFrame } from "../apps/surface-frame.js";
 import { composerDraftKeyFor, composerDrafts, homeDraftId } from "../composer-drafts.js";
 import { Composer, type ComposerSubmission } from "../composer.js";
 import { personalReferenceCandidates } from "../composer-reference-picker.js";
@@ -39,19 +38,11 @@ import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
 /** Home: what should your agent do, and the composer that starts it. */
 export function HomeRoute() {
   const { hostClient, snapshot } = useShell();
-  const location = useLocation();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const draftId = params.get("draft") ?? homeDraftId;
   const rawFolderParam = params.get("folder");
   const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
-  const safeMode = isSafeModeSearch(location.search);
-  const bypassHomeSurface =
-    safeMode || params.has("draft") || params.get("compose") === "1" || initialFolder !== null;
-  const surfaces = useUiSurfaces(hostClient, !bypassHomeSurface);
-  const homeBinding = bypassHomeSurface
-    ? undefined
-    : surfaces.surfaces.find((binding) => binding.slot === "home");
   const [suggestion, setSuggestion] = useState<{
     readonly key: number;
     readonly text: string;
@@ -68,7 +59,7 @@ export function HomeRoute() {
   const firstRun =
     !(snapshot.tasks?.entries.some(({ thread }) => !isConnectedAgentTask(thread)) ?? false) &&
     !snapshot.activeTasks.some(({ thread }) => !isConnectedAgentTask(thread));
-  const defaultHome = (
+  return (
     <TasksHome
       agentHome={snapshot.personalSettings?.agentHome.path ?? null}
       computer={selectedComputer}
@@ -90,19 +81,6 @@ export function HomeRoute() {
       onSuggestion={(text) => setSuggestion((current) => ({ key: (current?.key ?? 0) + 1, text }))}
     />
   );
-  if (homeBinding) {
-    return (
-      <SurfaceFrame
-        binding={homeBinding}
-        fallback={defaultHome}
-        hostClient={hostClient}
-        onReset={() => surfaces.reset("home")}
-        resetPending={surfaces.pendingSlot === "home"}
-        slot="home"
-      />
-    );
-  }
-  return defaultHome;
 }
 
 function placeholderFor(

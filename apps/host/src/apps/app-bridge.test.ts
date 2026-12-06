@@ -1,783 +1,339 @@
-import { describe, expect, it, vi } from "vitest";
-import {
-  createId,
-  type AppId,
-  type AuthSessionId,
-  type Message,
-  type PendingRequest,
-  type RunId,
-  type Sequence,
-  type Tab,
-  type TabId,
-  type Thread,
-  type ThreadId,
-} from "@opensteer/core";
-import type { AppApiStatus, AppKvEntry } from "@opensteer/database";
+import { AppIdSchema, createId, OpensteerError } from "@opensteer/core";
+import { AgentConnectionStore, PluginRegistryStore } from "@opensteer/database";
 import { RealtimeHub } from "@opensteer/orchestration";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConnectionCaller } from "../mcp/agent-caller.js";
 import { AppBridgeService, type AppBridgeServiceOptions } from "./app-bridge.js";
 
-function makeFixture(
-  overrides: {
-    readonly access?: "none" | "read" | "read-write";
-    readonly stale?: boolean;
-    readonly activeRunId?: RunId | null;
-    readonly now?: () => number;
-  } = {},
-) {
-  const userId = createId("user");
-  const appId = `app_${crypto.randomUUID()}` as AppId;
-  const sessionId = createId("authSession");
-  const envId = createId("environment");
-  const harnessId = createId("harnessInstance");
-  const approvalThreadId = createId("thread");
-  const fullAccessThreadId = createId("thread");
-  const unlistedThreadId = createId("thread");
-  const tabId = `tab_${crypto.randomUUID()}` as TabId;
-  const createdAt = "2026-12-03T12:00:00.000Z";
+const userId = createId("user");
+const appId = AppIdSchema.parse("app_00000000-0000-4000-8000-000000000001");
+const connectionId = "mcn_00000000-0000-4000-8000-000000000001";
+const taskId = createId("thread");
+const automationId = createId("trigger");
 
-  const makeThread = (
-    id: ThreadId,
-    title: string,
-    accessMode: Thread["accessMode"],
-    extra: Partial<Thread> = {},
-  ): Thread => ({
-    id,
-    title,
-    accessMode,
-    createdBy: userId,
-    environmentId: envId,
-    harnessInstanceId: harnessId,
-    modelSelection: {
-      modelId: "claude-sonnet-4-5",
-      options: {},
-    } as unknown as Thread["modelSelection"],
-    continuationIdentity: null,
-    parentThreadId: null,
-    lineageRootThreadId: id,
-    inputQueuePaused: false,
+function fixture() {
+  let binding = false;
+  const items = new Map<string, { key: string; value: unknown; updatedAt: Date }>();
+  const revoked = new Set<(id: typeof appId) => void>();
+  const at = new Date().toISOString();
+  const extraTask = {
+    id: taskId,
+    title: "Notes",
     listed: true,
-    pendingRequests: 0,
-    purpose: "task" as Thread["purpose"],
-    providerSessionId: null,
+    accessMode: "approval-required",
     status: "idle",
+    createdAt: at,
+    updatedAt: at,
     doneAt: null,
-    doneReason: null,
-    icon: null,
-    color: "blue",
-    createdAt,
-    updatedAt: createdAt,
-    lastVisitedAt: null,
-    latestRunCompletedAt: null,
-    ...extra,
-  });
-
-  const threadsMap = new Map<ThreadId, Thread>([
-    [
-      approvalThreadId,
-      makeThread(approvalThreadId, "LinkedIn draft", "approval-required", { pendingRequests: 1 }),
-    ],
-    [fullAccessThreadId, makeThread(fullAccessThreadId, "Admin deploy", "full-access")],
-    [
-      unlistedThreadId,
-      makeThread(unlistedThreadId, "Internal pass", "full-access", { listed: false }),
-    ],
-  ]);
-
-  let currentAccess: "none" | "read" | "read-write" = overrides.access ?? "read-write";
-  let currentStale = overrides.stale ?? false;
-  const kvStore = new Map<string, AppKvEntry>();
-  const bridgeRevokedListeners = new Set<(id: AppId) => void>();
-
+    pendingRequests: 2,
+    parentTaskId: null,
+    purpose: "task",
+    aiAccountId: createId("harnessInstance"),
+    modelSelection: { providerId: "openai", modelId: "fixture", options: {} },
+    inputQueuePaused: false,
+  };
+  const readTask = vi.fn(async () => ({
+    task: extraTask,
+    items: [],
+    recentRuns: [],
+    recentPlaces: [],
+    hasMore: false,
+    nextCursor: null,
+  }));
+  vi.spyOn(PluginRegistryStore.prototype, "get").mockResolvedValue({
+    name: "Notes",
+    activeVersion: 2,
+    latestVersion: 2,
+    originConnectionId: null,
+  } as Awaited<ReturnType<PluginRegistryStore["get"]>>);
+  vi.spyOn(AgentConnectionStore.prototype, "pluginBinding").mockImplementation(async () =>
+    binding ? { id: connectionId } : undefined,
+  );
+  const caller: ConnectionCaller = {
+    key: `connection:${connectionId}`,
+    kind: "connection",
+    connectionId,
+    userId,
+    accessMode: "approval-required",
+    grant: { scope: "everything" },
+    grantRevision: 1,
+  };
   const realtime = new RealtimeHub();
-  const threadCreate = vi.fn(async (_actor, command) => {
-    const newId = createId("thread");
-    const created = makeThread(
-      newId,
-      command.title,
-      command.accessMode ?? "approval-required",
-      command.folder ? { folder: command.folder } : {},
-    );
-    threadsMap.set(newId, created);
-    return {
-      thread: created,
-      asOfSequence: "1" as Sequence,
-      type: "thread.create" as const,
-      wasDuplicate: false,
-    };
-  });
-  const threadSend = vi.fn(async () => ({}) as never);
-  const threadInterrupt = vi.fn(async () => ({ wasDuplicate: false }));
-  const renameThread = vi.fn(async (input: { threadId: ThreadId; title: string }) => {
-    const current = threadsMap.get(input.threadId)!;
-    const updated = { ...current, title: input.title };
-    threadsMap.set(input.threadId, updated);
-    return { thread: updated, asOfSequence: "2", wasDuplicate: false };
-  });
-  const setThreadDone = vi.fn(async (input: { threadId: ThreadId; done: boolean }) => {
-    const current = threadsMap.get(input.threadId)!;
-    const updated = { ...current, doneAt: input.done ? createdAt : null };
-    threadsMap.set(input.threadId, updated);
-    return { thread: updated, asOfSequence: "3", wasDuplicate: false };
-  });
-  const setThreadIcon = vi.fn(async (input: { threadId: ThreadId; icon: Thread["icon"] }) => {
-    const current = threadsMap.get(input.threadId)!;
-    const updated = { ...current, icon: input.icon };
-    threadsMap.set(input.threadId, updated);
-    return { thread: updated, asOfSequence: "4", wasDuplicate: false };
-  });
-
-  const tabsOpen = vi.fn(async (_actor, target) => ({
-    tab: {
-      tabId,
-      kind: target.kind,
-      title: target.kind === "page" ? "Opened page" : "Opened app",
-      ...(target.kind === "page" ? { url: target.url } : {}),
-      ...(target.kind === "app" ? { appId: target.appId } : {}),
-      groupId: null,
-    } as unknown as Tab,
-  }));
-  const tabsClose = vi.fn(async (_actor, ids: TabId[]) => ({
-    closed: ids,
-    failed: [],
-  }));
-  const tabsOrganize = vi.fn(async () => ({
-    tabs: [
-      {
-        tabId,
-        kind: "page",
-        title: "LinkedIn",
-        url: "https://linkedin.com",
-        groupId: null,
-      } as unknown as Tab,
-    ],
-    groups: [],
-  }));
-
-  const options: AppBridgeServiceOptions = {
-    apps: {
-      checkApiAccess: vi.fn(async (): Promise<AppApiStatus> => ({
-        appId,
-        name: "LinkedIn Room",
-        kind: "html",
-        version: 2,
-        latestVersion: 2,
-        access: currentAccess,
-        approvedVersion: currentAccess === "none" ? (currentStale ? 1 : null) : 2,
-        stale: currentStale,
-      })),
-      list: vi.fn(async () => [
-        {
-          appId,
-          name: "LinkedIn Room",
-          kind: "html" as const,
-          state: "running" as const,
-          version: 2,
-          createdAt,
-          updatedAt: createdAt,
-          access: [
-            { accessId: crypto.randomUUID(), kind: "link", url: "https://secret-share-link" },
-          ],
-          folder: "/secret/path",
-        } as never,
-      ]),
-      kvGet: vi.fn(async (_u, _a, key) => kvStore.get(key) ?? null),
-      kvList: vi.fn(async (_u, _a, prefix) =>
-        [...kvStore.values()].filter((entry) => !prefix || entry.key.startsWith(prefix)),
-      ),
-      kvSet: vi.fn(async (_u, _a, key, value) => {
-        const entry: AppKvEntry = { key, value, updatedAt: new Date(createdAt) };
-        kvStore.set(key, entry);
-        return entry;
-      }),
-      kvDelete: vi.fn(async (_u, _a, key) => kvStore.delete(key)),
-      onBridgeRevoked: (listener) => {
-        bridgeRevokedListeners.add(listener);
-        return () => bridgeRevokedListeners.delete(listener);
-      },
-    },
-    store: {
-      listThreadsForOwner: vi.fn(async () => [...threadsMap.values()]),
-      getThreadForOwner: vi.fn(async (id) => threadsMap.get(id) ?? null),
-      threadMessagePageForOwner: vi.fn(async (input) => {
-        if (!threadsMap.has(input.threadId)) return null;
-        return {
-          messages: [
-            {
-              id: createId("message"),
-              author: { kind: "human", userId },
-              content: [{ type: "text", text: "Draft a launch post" }],
-              createdAt,
-            } as unknown as Message,
-          ],
-          window: { hasMore: false, nextBefore: null },
-        } as never;
-      }),
-      listEnvironmentsForUser: vi.fn(async () => [{ id: envId, name: "Mac" } as never]),
-      listHarnessInstances: vi.fn(async () => [
-        {
-          id: harnessId,
-          environmentId: envId,
-          driverKind: "claude-code",
-          sourceId: "src-1",
-          isDefault: true,
-          enabled: true,
-          removedAt: null,
-        } as never,
-      ]),
-      listHarnessCatalogs: vi.fn(async () => [
-        {
-          harnessInstanceId: harnessId,
-          catalog: {
-            status: "ready",
-            defaultProviderId: "anthropic",
-            defaultModelId: "claude-sonnet-4-5",
-            models: [
+  const agentTools = {
+    pluginCaller: vi.fn(async () => caller),
+    listInternalTools: vi.fn(async () => []),
+    callInternalTool: vi.fn(async (_caller, _refresh, name: string) => {
+      switch (name) {
+        case "opensteer_task_read":
+          return readTask();
+        case "opensteer_task_list":
+          return {
+            tasks: [{ ...extraTask, delegationId: null, taskStatus: null }],
+            hasMore: false,
+            nextCursor: null,
+          };
+        case "opensteer_request_list":
+          return { requests: [], window: { hasMore: false, nextCursor: null } };
+        case "tab_list":
+          return { tabs: [], groups: [], nextCursor: null };
+        case "app_list":
+          return {
+            apps: [
               {
-                providerId: "anthropic",
-                modelId: "claude-sonnet-4-5",
-                displayName: "Sonnet",
-                isDefault: true,
-                options: [],
+                appId,
+                name: "Notes",
+                kind: "html",
+                version: 2,
+                state: "running",
+                folder: "/private",
+                computerId: createId("runner"),
+                taskId,
+                updatedAt: at,
               },
             ],
-          },
-        } as never,
-      ]),
-      getHarnessCatalog: vi.fn(async () => null),
-      getAgentHomeSettings: vi.fn(async () => ({ settings: {} }) as never),
-      requests: {
-        waitingOnUserPage: vi.fn(
-          async () =>
-            ({
-              requests: [
-                {
-                  request: {
-                    id: createId("request"),
-                    originatingThreadId: approvalThreadId,
-                    kind: "approval",
-                    status: "pending",
-                    presentation: { title: "Approve LinkedIn post?" },
-                    createdAt,
-                  } as unknown as PendingRequest,
-                  presentation: null,
-                  assignments: [],
-                  subagent: null,
-                },
-              ],
-              reviewedRevisions: {},
-              window: { hasMore: false, nextBefore: null, totalCount: 1 },
-              pendingRequestsRevision: "1",
-            }) as never,
-        ),
+          };
+        case "opensteer_automation_list":
+          return {
+            automations: [
+              {
+                id: automationId,
+                name: "Reminder",
+                script: "secret",
+                webhookRouteKey: "secret",
+                kind: "webhook",
+                status: "active",
+                createdAt: at,
+                updatedAt: at,
+                createdBy: userId,
+                currentRevisionId: createId("triggerRevision"),
+                nextFireAt: null,
+                pauseReason: null,
+                taskId,
+                taskTitle: "Notes",
+                createdByTaskId: null,
+                latestOccurrence: null,
+                source: { kind: "webhook" },
+                watch: null,
+              },
+            ],
+          };
+        default:
+          return { status: "pending", requestId: createId("request") };
+      }
+    }),
+    callInternalToolResult: vi.fn(async () => ({ content: [] })),
+  };
+  const store = { database: {} } as AppBridgeServiceOptions["store"];
+  const service = new AppBridgeService({
+    store,
+    agentTools,
+    realtime,
+    apps: {
+      kvGet: async (_user, _app, key) => items.get(key) ?? null,
+      kvList: async () => [...items.values()],
+      kvSet: async (_user, _app, key, value) => {
+        const stored = { key, value, updatedAt: new Date() };
+        items.set(key, stored);
+        return stored;
+      },
+      kvDelete: async (_user, _app, key) => items.delete(key),
+      onBridgeRevoked: (callback) => {
+        revoked.add(callback);
+        return () => revoked.delete(callback);
       },
     },
-    threads: {
-      create: threadCreate,
-      sendMessage: threadSend,
-      interrupt: threadInterrupt,
-    },
-    commands: {
-      renameThread: renameThread as never,
-      setThreadDone: setThreadDone as never,
-      setThreadIcon: setThreadIcon as never,
-    },
-    tabs: {
-      list: vi.fn(async () => ({
-        tabs: [
-          {
-            tabId,
-            kind: "page",
-            title: "LinkedIn",
-            url: "https://linkedin.com",
-            groupId: null,
-          } as unknown as Tab,
-        ],
-        groups: [],
-        nextCursor: null,
-      })),
-      open: tabsOpen,
-      close: tabsClose,
-      organize: tabsOrganize,
-    },
-    triggers: {
-      list: vi.fn(async () => [
-        {
-          id: createId("trigger"),
-          name: "Daily LinkedIn digest",
-          kind: "webhook",
-          status: "active",
-          anchorThreadId: approvalThreadId,
-          webhookRouteKey: "whk_super_secret_token",
-          webhook: { scope: "public", url: "https://host/hooks/v1/whk_super_secret_token" },
-          script: "secret script body",
-          createdAt,
-          updatedAt: createdAt,
-        } as never,
-      ]),
-    },
-    realtime,
-    activeRunIdForThread: vi.fn(async () => overrides.activeRunId ?? null),
-    ...(overrides.now ? { now: overrides.now } : {}),
-  };
-
-  const service = new AppBridgeService(options);
+    activeRunIdForThread: async () => createId("run"),
+  });
   return {
     service,
-    store: options.store,
-    userId,
-    appId,
-    sessionId,
-    approvalThreadId,
-    fullAccessThreadId,
-    unlistedThreadId,
-    tabId,
-    realtime,
-    threadCreate,
-    threadSend,
-    threadInterrupt,
-    renameThread,
-    setThreadDone,
-    setThreadIcon,
-    tabsOpen,
-    tabsClose,
-    setAccess: (access: "none" | "read" | "read-write", stale = false) => {
-      currentAccess = access;
-      currentStale = stale;
+    caller,
+    agentTools,
+    readTask,
+    extraTask,
+    enable: () => {
+      binding = true;
     },
-    revokeBridge: (id: AppId = appId) => {
-      for (const listener of bridgeRevokedListeners) listener(id);
+    disconnect: () => {
+      binding = false;
+      for (const end of revoked) end(appId);
     },
+    rpc: (method: string, params?: Record<string, unknown>, calledVersion = 2) =>
+      service.rpc(
+        userId,
+        appId,
+        { method, params, idempotencyKey: "request-1" },
+        { calledVersion },
+      ),
   };
 }
 
-describe("AppBridgeService", () => {
-  it("allows per-app KV in tier none while refusing Host API reads with explicit stale reasons", async () => {
-    const f = makeFixture({ access: "none", stale: false });
-    expect(await f.service.info(f.userId, f.appId, "dark")).toMatchObject({
-      available: true,
-      appId: f.appId,
-      access: "none",
-      stale: false,
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe("the plugin page bridge", () => {
+  it("offers private KV without a connection and keeps unbound Home calls unavailable", async () => {
+    const f = fixture();
+    expect(await f.service.info(userId, appId, "dark", 2)).toMatchObject({
+      connectionAvailable: false,
+      appId,
+      version: 2,
       theme: "dark",
     });
-
-    await f.service.rpc(f.userId, f.appId, {
-      method: "kv.set",
-      params: { key: "room:notes", value: { pinned: true } },
+    expect(await f.rpc("kv.set", { key: "draft", value: 1 })).toMatchObject({
+      entry: { value: 1 },
     });
-    expect(
-      await f.service.rpc(f.userId, f.appId, {
-        method: "kv.get",
-        params: { key: "room:notes" },
-      }),
-    ).toMatchObject({ entry: { key: "room:notes", value: { pinned: true } } });
-
+    expect(await f.rpc("kv.get", { key: "draft" })).toMatchObject({
+      entry: { key: "draft", value: 1 },
+    });
+    expect(await f.rpc("kv.list")).toMatchObject({ entries: [{ key: "draft" }] });
+    expect(await f.rpc("kv.delete", { key: "draft" })).toEqual({ deleted: true });
+    await expect(f.rpc("tasks.list")).rejects.toMatchObject({ code: "not_found" });
+    expect(await f.rpc("tools.list")).toEqual({ tools: [] });
     await expect(
-      f.service.rpc(f.userId, f.appId, { method: "tasks.list", params: {} }),
-    ).rejects.toMatchObject({ code: "forbidden", reason: "app-api-not-granted" });
-
-    f.setAccess("none", true);
-    await expect(
-      f.service.rpc(f.userId, f.appId, { method: "tasks.list", params: {} }),
-    ).rejects.toMatchObject({ code: "forbidden", reason: "app-api-approval-stale" });
+      f.rpc("tools.call", { name: "opensteer_state", input: { area: "settings" } }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(f.agentTools.callInternalToolResult).not.toHaveBeenCalled();
+    await expect(f.rpc("kv.get", { key: "draft" }, 1)).rejects.toMatchObject({
+      reason: "app-version-changed",
+    });
   });
 
-  it("enforces read tier, strips secrets from apps.list and automations.list, and blocks writes", async () => {
-    const f = makeFixture({ access: "read" });
-    const tasks = (await f.service.rpc(f.userId, f.appId, { method: "tasks.list" })) as {
-      tasks: { id: string }[];
-    };
-    expect(tasks.tasks.map((t) => t.id)).toEqual([f.approvalThreadId, f.fullAccessThreadId]);
-
-    const detail = (await f.service.rpc(f.userId, f.appId, {
-      method: "tasks.get",
-      params: { taskId: f.approvalThreadId },
-    })) as { messages: { role: string; text: string }[] };
-    expect(detail.messages).toEqual([
-      expect.objectContaining({ role: "user", text: "Draft a launch post" }),
-    ]);
-
-    const apps = (await f.service.rpc(f.userId, f.appId, { method: "apps.list" })) as {
-      apps: Record<string, unknown>[];
-    };
-    expect(apps.apps[0]).toEqual({
-      appId: f.appId,
-      name: "LinkedIn Room",
-      kind: "html",
-      state: "running",
-      version: 2,
+  it("calls tools as the internal principal and projects old read DTOs without secrets", async () => {
+    const f = fixture();
+    f.enable();
+    expect(await f.service.info(userId, appId, "light", 2)).toMatchObject({
+      connectionAvailable: true,
     });
-    expect(apps.apps[0]).not.toHaveProperty("access");
-    expect(apps.apps[0]).not.toHaveProperty("folder");
-
-    const automations = (await f.service.rpc(f.userId, f.appId, {
-      method: "automations.list",
-    })) as { automations: Record<string, unknown>[] };
-    expect(automations.automations[0]).not.toHaveProperty("webhook");
-    expect(automations.automations[0]).not.toHaveProperty("webhookRouteKey");
-    expect(automations.automations[0]).not.toHaveProperty("script");
-
-    await expect(
-      f.service.rpc(f.userId, f.appId, {
-        method: "tasks.create",
-        params: { message: "Start work" },
-      }),
-    ).rejects.toMatchObject({ code: "forbidden", reason: "app-api-read-write-required" });
+    expect(await f.rpc("tools.list")).toEqual({ tools: [] });
+    expect(f.agentTools.listInternalTools).toHaveBeenCalledWith(f.caller);
+    await f.rpc("tools.call", { name: "opensteer_state", input: { area: "requests" } });
+    expect(f.agentTools.callInternalToolResult).toHaveBeenCalledWith(
+      f.caller,
+      expect.any(Function),
+      "opensteer_state",
+      { area: "requests" },
+      { operationKey: "request-1" },
+    );
+    expect(await f.rpc("tasks.list", { folder: "notes" })).toMatchObject({
+      tasks: [{ id: taskId, pendingRequestCount: 2 }],
+    });
+    expect(f.agentTools.callInternalTool).toHaveBeenCalledWith(
+      f.caller,
+      expect.any(Function),
+      "opensteer_task_list",
+      { limit: 50, done: false, folder: "notes" },
+      { operationKey: "request-1" },
+    );
+    expect(await f.rpc("tasks.get", { taskId })).toMatchObject({
+      task: { id: taskId },
+      messages: [],
+    });
+    expect(await f.rpc("apps.list")).toEqual({
+      apps: [{ appId, name: "Notes", kind: "html", version: 2, state: "running" }],
+    });
+    expect(await f.rpc("automations.list")).toMatchObject({ automations: [{ id: automationId }] });
+    expect(JSON.stringify(await f.rpc("automations.list"))).not.toContain("secret");
   });
 
-  it("prevents privilege escalation on tasks.create, tasks.send, and tasks.update", async () => {
-    const f = makeFixture({ access: "read-write" });
-
-    // tasks.create MUST force approval-required
-    const created = (await f.service.rpc(f.userId, f.appId, {
-      method: "tasks.create",
-      params: { message: "Check LinkedIn mentions" },
-      idempotencyKey: "k1",
-    })) as { task: { accessMode: string } };
-    expect(created.task.accessMode).toBe("approval-required");
-    expect(f.threadCreate).toHaveBeenCalledWith(
-      { kind: "person", userId: f.userId },
-      expect.objectContaining({ accessMode: "approval-required" }),
+  it("uses the command door for legacy writes and preserves draft-only sending to elevated tasks", async () => {
+    const f = fixture();
+    f.enable();
+    const receipt = await f.rpc("tasks.send", { taskId, text: "Send this" });
+    expect(receipt).toMatchObject({ status: "pending" });
+    expect(f.agentTools.callInternalTool).toHaveBeenLastCalledWith(
+      f.caller,
+      expect.any(Function),
+      "opensteer_command",
+      {
+        command: {
+          type: "thread.sendMessage",
+          threadId: taskId,
+          delivery: "queue",
+          content: [{ type: "text", text: "Send this" }],
+          idempotencyKey: expect.any(String),
+        },
+      },
+      { operationKey: "thread.sendMessage:request-1" },
     );
-    expect(f.threadSend).toHaveBeenCalledWith(
-      { kind: "person", userId: f.userId },
-      expect.objectContaining({ delivery: "queue" }),
-    );
-
-    // tasks.send succeeds on approval-required tasks and enforces accessMode/listed inside the DB write lock
-    expect(
-      await f.service.rpc(f.userId, f.appId, {
-        method: "tasks.send",
-        params: { taskId: f.approvalThreadId, text: "Add two bullet points" },
-      }),
-    ).toEqual({ accepted: true });
-    expect(f.threadSend).toHaveBeenLastCalledWith(
-      { kind: "person", userId: f.userId },
-      expect.objectContaining({ threadId: f.approvalThreadId, delivery: "queue" }),
-      undefined,
-      { requireAccessMode: "approval-required", requireListed: true },
-    );
-
-    // Calling rpc or info with a mismatched document version fails closed (prevents unapproved v2 borrowing v1 grant)
-    await expect(
-      f.service.rpc(f.userId, f.appId, { method: "tasks.list", params: {} }, { calledVersion: 99 }),
-    ).rejects.toMatchObject({ code: "forbidden", reason: "app-version-changed" });
-    await expect(f.service.info(f.userId, f.appId, "dark", 99)).resolves.toMatchObject({
-      access: "none",
-      stale: true,
+    expect(await f.rpc("tasks.update", { taskId, title: "New title" })).toMatchObject({
+      status: "pending",
     });
-
-    // tasks.send MUST refuse full-access tasks and direct to ui.draftMessage
+    expect(await f.rpc("tasks.interrupt", { taskId })).toMatchObject({ status: "pending" });
     await expect(
-      f.service.rpc(f.userId, f.appId, {
-        method: "tasks.send",
-        params: { taskId: f.fullAccessThreadId, text: "Run rm -rf" },
-      }),
-    ).rejects.toMatchObject({
-      code: "forbidden",
+      f.rpc("tasks.create", { message: "Start", folder: "../private" }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    f.readTask.mockResolvedValueOnce({
+      ...(await f.readTask()),
+      task: { ...f.extraTask, accessMode: "full-access" },
+    });
+    await expect(f.rpc("tasks.send", { taskId, text: "Try" })).rejects.toMatchObject({
       reason: "task-requires-person-send",
     });
+    for (const method of ["tasks.send", "tasks.update", "tasks.interrupt"]) {
+      f.readTask.mockResolvedValueOnce({
+        ...(await f.readTask()),
+        task: { ...f.extraTask, listed: false },
+      });
+      const params =
+        method === "tasks.send"
+          ? { taskId, text: "Try" }
+          : method === "tasks.update"
+            ? { taskId, title: "Try" }
+            : { taskId };
+      await expect(f.rpc(method, params)).rejects.toMatchObject({ code: "not_found" });
+    }
+  });
 
-    // tasks.update rejects accessMode / execution fields
-    await expect(
-      f.service.rpc(f.userId, f.appId, {
-        method: "tasks.update",
-        params: { taskId: f.approvalThreadId, accessMode: "full-access" },
-      }),
-    ).rejects.toMatchObject({ code: "bad_request" });
-
-    // tasks.update allows title and done
-    const updated = (await f.service.rpc(f.userId, f.appId, {
-      method: "tasks.update",
-      params: { taskId: f.approvalThreadId, title: "Updated", done: true },
-    })) as { task: { title: string; done: boolean } };
-    expect(updated.task).toMatchObject({ title: "Updated", done: true });
-
-    // tabs.open forces guest: true for URLs and refuses non-http schemes
-    await f.service.rpc(f.userId, f.appId, {
-      method: "tabs.open",
-      params: { target: { kind: "url", url: "https://linkedin.com/feed" } },
+  it("coalesces plugin-local KV changes, closes on teardown, and enforces the write rate", async () => {
+    const f = fixture();
+    const signal = new AbortController();
+    const write = vi.fn();
+    const end = vi.fn();
+    await f.service.openEvents({
+      userId,
+      appId,
+      sessionId: createId("authSession"),
+      calledVersion: 2,
+      signal: signal.signal,
+      write,
+      end,
     });
-    expect(f.tabsOpen).toHaveBeenCalledWith(
-      { kind: "person", ownerId: f.userId },
-      { kind: "page", url: "https://linkedin.com/feed", guest: true },
-      expect.any(String),
-    );
+    expect(write).toHaveBeenCalledWith(": connected\n\n");
+    for (let i = 0; i < 30; i++) await f.rpc("kv.set", { key: "counter", value: i });
+    await expect(f.rpc("kv.set", { key: "other", value: "over limit" })).rejects.toMatchObject({
+      code: "resource_exhausted",
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write.mock.lastCall?.[0]).toContain('"kinds":["kv"]');
+    f.disconnect();
+    expect(end).toHaveBeenCalledTimes(1);
     await expect(
-      f.service.rpc(f.userId, f.appId, {
-        method: "tabs.open",
-        params: { target: { kind: "url", url: "javascript:alert(1)" } },
-      }),
-    ).rejects.toMatchObject({ code: "bad_request" });
-
-    // Privileged Host RPCs are never reachable
-    for (const forbiddenMethod of [
-      "settings.set",
-      "request.respond",
-      "app.publish",
-      "app.delete",
-    ]) {
-      await expect(
-        f.service.rpc(f.userId, f.appId, { method: forbiddenMethod, params: {} }),
-      ).rejects.toMatchObject({ code: "bad_request", reason: "unknown-method" });
-    }
-  });
-
-  it("interrupts active runs and returns false when idle", async () => {
-    const runId = createId("run");
-    const active = makeFixture({ access: "read-write", activeRunId: runId });
-    expect(
-      await active.service.rpc(active.userId, active.appId, {
-        method: "tasks.interrupt",
-        params: { taskId: active.approvalThreadId },
-      }),
-    ).toEqual({ interrupted: true });
-    expect(active.threadInterrupt).toHaveBeenCalledWith(
-      { kind: "person", userId: active.userId },
-      expect.objectContaining({ type: "run.interrupt", threadId: active.approvalThreadId, runId }),
-    );
-
-    const idle = makeFixture({ access: "read-write", activeRunId: null });
-    expect(
-      await idle.service.rpc(idle.userId, idle.appId, {
-        method: "tasks.interrupt",
-        params: { taskId: idle.approvalThreadId },
-      }),
-    ).toEqual({ interrupted: false });
-  });
-
-  it("enforces write rate limits per app", async () => {
-    const f = makeFixture({ access: "none", now: () => 1_000_000 });
-    for (let i = 0; i < 30; i++) {
-      await f.service.rpc(f.userId, f.appId, {
-        method: "kv.set",
-        params: { key: `k-${i}`, value: i },
-      });
-    }
-    await expect(
-      f.service.rpc(f.userId, f.appId, {
-        method: "kv.set",
-        params: { key: "k-overflow", value: 31 },
-      }),
-    ).rejects.toMatchObject({ code: "resource_exhausted", reason: "app-write-rate-limit" });
-  });
-
-  it("scopes SSE events to KV in tier none, coalesces Host events in read tier, and aborts immediately on revoke or logout", async () => {
-    vi.useFakeTimers();
-    try {
-      // Tier none: receives kv events only, ignores shell/tab invalidations
-      const noneFixture = makeFixture({ access: "none" });
-      const noneChunks: string[] = [];
-      const noneEnd = vi.fn();
-      const noneAbort = new AbortController();
-      await noneFixture.service.openEvents({
-        userId: noneFixture.userId,
-        appId: noneFixture.appId,
-        sessionId: noneFixture.sessionId,
-        signal: noneAbort.signal,
-        write: (chunk) => noneChunks.push(chunk),
-        end: noneEnd,
-      });
-      noneFixture.realtime.wake("1", new Set(["shell"]));
-      noneFixture.realtime.resourcesChanged(new Set(["tab"]));
-      await vi.advanceTimersByTimeAsync(150);
-      expect(noneChunks.filter((c) => c.startsWith("event:"))).toEqual([]);
-
-      await noneFixture.service.rpc(noneFixture.userId, noneFixture.appId, {
-        method: "kv.set",
-        params: { key: "k", value: 1 },
-      });
-      await vi.advanceTimersByTimeAsync(150);
-      expect(noneChunks.join("")).toContain('"kinds":["kv"]');
-      noneAbort.abort();
-      expect(noneEnd).toHaveBeenCalledTimes(1);
-
-      // Tier read: coalesces tasks/requests/tabs and aborts immediately on revoke & session close
-      const readFixture = makeFixture({ access: "read" });
-      const chunks: string[] = [];
-      const end = vi.fn();
-      const abort = new AbortController();
-      await readFixture.service.openEvents({
-        userId: readFixture.userId,
-        appId: readFixture.appId,
-        sessionId: readFixture.sessionId,
-        signal: abort.signal,
-        write: (chunk) => chunks.push(chunk),
+      f.service.openEvents({
+        userId,
+        appId,
+        sessionId: createId("authSession"),
+        calledVersion: 1,
+        signal: signal.signal,
+        write,
         end,
-      });
-      readFixture.realtime.wake("2", new Set(["shell"]));
-      readFixture.realtime.resourcesChanged(new Set(["tab"]));
-      await vi.advanceTimersByTimeAsync(150);
-      const joined = chunks.join("");
-      expect(joined).toContain("tasks");
-      expect(joined).toContain("requests");
-      expect(joined).toContain("tabs");
-
-      readFixture.revokeBridge();
-      expect(end).toHaveBeenCalledTimes(1);
-
-      // Session close also immediately terminates SSE stream
-      const sessionEnd = vi.fn();
-      await readFixture.service.openEvents({
-        userId: readFixture.userId,
-        appId: readFixture.appId,
-        sessionId: readFixture.sessionId,
-        signal: new AbortController().signal,
-        write: () => undefined,
-        end: sessionEnd,
-      });
-      readFixture.realtime.closeSession(readFixture.sessionId);
-      expect(sessionEnd).toHaveBeenCalledTimes(1);
-
-      // Enforces max 16 concurrent streams per app
-      const controllers = Array.from({ length: 16 }, () => new AbortController());
-      for (const controller of controllers) {
-        await readFixture.service.openEvents({
-          userId: readFixture.userId,
-          appId: readFixture.appId,
-          sessionId: createId("authSession") as AuthSessionId,
-          signal: controller.signal,
-          write: () => undefined,
-          end: () => undefined,
-        });
-      }
-      await expect(
-        readFixture.service.openEvents({
-          userId: readFixture.userId,
-          appId: readFixture.appId,
-          sessionId: createId("authSession") as AuthSessionId,
-          signal: new AbortController().signal,
-          write: () => undefined,
-          end: () => undefined,
-        }),
-      ).rejects.toMatchObject({ code: "resource_exhausted", reason: "app-stream-limit" });
-      for (const controller of controllers) controller.abort();
-    } finally {
-      vi.useRealTimers();
-    }
+      }),
+    ).rejects.toMatchObject({ reason: "app-version-changed" });
+    expect(end).toHaveBeenCalledTimes(1);
   });
 
-  it("exposes task folders, filters tasks.list by folder, and restricts tasks.create folders to Agent home", async () => {
-    const fixture = makeFixture({ access: "read-write" });
-
-    // Creating a task in a relative subfolder inside Agent home succeeds and normalizes the folder.
-    const created = (await fixture.service.rpc(fixture.userId, fixture.appId, {
-      method: "tasks.create",
-      params: { message: "Sort 2026 receipts", folder: "taxes-2026//q1/" },
-    })) as { task: { id: string; folder: string | null } };
-    expect(created.task.folder).toBe("taxes-2026/q1");
-
-    // tasks.list filters cleanly by folder and returns the folder field on summaries.
-    const filtered = (await fixture.service.rpc(fixture.userId, fixture.appId, {
-      method: "tasks.list",
-      params: { folder: "taxes-2026/q1" },
-    })) as { tasks: { id: string; folder: string | null }[] };
-    expect(filtered.tasks).toHaveLength(1);
-    expect(filtered.tasks[0]?.folder).toBe("taxes-2026/q1");
-
-    // Absolute paths outside Agent home and '..' traversal are refused for programmatic tasks.create.
-    await expect(
-      fixture.service.rpc(fixture.userId, fixture.appId, {
-        method: "tasks.create",
-        params: { message: "Escape", folder: "/Users/me/.ssh" },
-      }),
-    ).rejects.toMatchObject({ code: "bad_request" });
-    await expect(
-      fixture.service.rpc(fixture.userId, fixture.appId, {
-        method: "tasks.create",
-        params: { message: "Escape", folder: "../outside" },
-      }),
-    ).rejects.toMatchObject({ code: "bad_request" });
-  });
-
-  it("refuses bridge write methods (tasks.send, tasks.update, tasks.interrupt) on hidden unlisted tasks", async () => {
-    const fixture = makeFixture({ access: "read-write" });
-    for (const request of [
-      { method: "tasks.send", params: { taskId: fixture.unlistedThreadId, text: "hi" } },
-      { method: "tasks.update", params: { taskId: fixture.unlistedThreadId, title: "Renamed" } },
-      { method: "tasks.interrupt", params: { taskId: fixture.unlistedThreadId } },
-    ] as const) {
-      await expect(
-        fixture.service.rpc(fixture.userId, fixture.appId, request),
-      ).rejects.toMatchObject({
-        code: "not_found",
-      });
-    }
-  });
-
-  it("prefers Home over away computers and skips environments with agentsOn disabled", async () => {
-    const fixture = makeFixture({ access: "read-write" });
-    const awayEnvId = createId("environment");
-    const homeEnvId = createId("environment");
-    const offEnvId = createId("environment");
-    const awayHarnessId = createId("harnessInstance");
-    const homeHarnessId = createId("harnessInstance");
-    vi.mocked(fixture.store.listEnvironmentsForUser).mockResolvedValue([
-      { id: offEnvId, kind: "main", name: "Off Home", agentsOn: false } as never,
-      { id: awayEnvId, kind: "local", name: "Away Box", agentsOn: true } as never,
-      { id: homeEnvId, kind: "main", name: "Home Mac", agentsOn: true } as never,
-    ]);
-    vi.mocked(fixture.store.listHarnessInstances).mockImplementation(async (options) => {
-      const envId = options?.environmentIds?.[0];
-      if (envId === awayEnvId) {
-        return [
-          {
-            id: awayHarnessId,
-            environmentId: awayEnvId,
-            driverKind: "claude-code",
-            sourceId: "src-away",
-            isDefault: true,
-            enabled: true,
-            removedAt: null,
-          } as never,
-        ];
-      }
-      if (envId === homeEnvId) {
-        return [
-          {
-            id: homeHarnessId,
-            environmentId: homeEnvId,
-            driverKind: "claude-code",
-            sourceId: "src-home",
-            isDefault: true,
-            enabled: true,
-            removedAt: null,
-          } as never,
-        ];
-      }
-      return [];
-    });
-    vi.mocked(fixture.store.listHarnessCatalogs).mockImplementation(async ([envId]) => [
-      {
-        harnessInstanceId: envId === homeEnvId ? homeHarnessId : awayHarnessId,
-        catalog: {
-          status: "ready",
-          defaultProviderId: "anthropic",
-          defaultModelId: "claude-sonnet-4-5",
-          models: [
-            {
-              providerId: "anthropic",
-              modelId: "claude-sonnet-4-5",
-              displayName: "Sonnet",
-              isDefault: true,
-              options: [],
-            },
-          ],
-        },
-      } as never,
-    ]);
-
-    await fixture.service.rpc(fixture.userId, fixture.appId, {
-      method: "tasks.create",
-      params: { message: "Check home placement", folder: "reports" },
-    });
-    expect(fixture.threadCreate).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        environmentId: homeEnvId,
-        harnessInstanceId: homeHarnessId,
-        folder: "reports",
-      }),
+  it("reports loss of the page principal using the same unavailable result", async () => {
+    const f = fixture();
+    f.enable();
+    f.agentTools.pluginCaller.mockRejectedValueOnce(
+      new OpensteerError({ code: "forbidden", message: "Lineage ended" }),
     );
+    await expect(f.rpc("tasks.list")).rejects.toMatchObject({
+      code: "not_found",
+      message: "That item is unavailable.",
+    });
   });
 });

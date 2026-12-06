@@ -14,7 +14,6 @@ import {
   appFacts,
   appIsServer,
   appIsShared,
-  appNeedsApiApproval,
   appNoticeTitle,
   appOrigin,
   appServerControls,
@@ -46,11 +45,7 @@ import { AreaLink } from "../workspace/area-link.js";
 import { taskPath } from "../workspace/navigation.js";
 import { TaskMark } from "../workspace/task-mark.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
-import {
-  appControlsEntry,
-  AppControlsDialog,
-  useAppControlsAvailable,
-} from "./app-access-controls.js";
+import { AppControlsDialog, useAppControlsAvailable } from "./app-access-controls.js";
 import { AppShareDialog } from "./app-share.js";
 
 /**
@@ -300,8 +295,7 @@ const AppTile = memo(function AppTile({
   const cloud = appCloudStatus(app);
   const run = appServerControls(app);
   const shared = appIsShared(app);
-  const approve = controlsAvailable && appNeedsApiApproval(app);
-  const facts = appFacts(app, { slots: app.boundSlots ?? [], computer, now: new Date(now) });
+  const facts = appFacts(app, { computer, now: new Date(now) });
   const cover = appCover(app, origin?.mark ?? null);
   const paint = markColorPaint[cover.color];
   const show = (kind: AppDialog["kind"]) =>
@@ -321,11 +315,10 @@ const AppTile = memo(function AppTile({
     if (next && next !== app.name) void list.rename(app.appId, next);
     else setName(app.name);
   };
-  const controls = controlsAvailable ? appControlsEntry(app) : null;
   const menu: SurfaceMenuItem[] = [
     { icon: "external-link", label: "Open", disabled: busy || !workspace, onSelect: open },
-    ...(controls
-      ? [{ icon: controls.icon, label: controls.label, onSelect: () => show("controls") }]
+    ...(controlsAvailable
+      ? [{ icon: "sliders" as const, label: "Versions", onSelect: () => show("controls") }]
       : []),
     {
       icon: shared ? "link" : "share",
@@ -430,17 +423,6 @@ const AppTile = memo(function AppTile({
           )}
         </div>
         <div className="app-tile__actions">
-          {approve ? (
-            <button
-              aria-label={`Approve API access for ${app.name}`}
-              className="btn btn--small"
-              onClick={() => show("controls")}
-              type="button"
-            >
-              <Icon name="shield" />
-              Approve API
-            </button>
-          ) : null}
           {run.start && !busy ? (
             <button
               aria-label={`Start ${app.name}`}

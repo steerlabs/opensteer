@@ -819,7 +819,7 @@ describeStore("published app HTML", (it) => {
         })
         .execute();
     await insertSession();
-    const { service, store: apps } = serviceFor(database, f.agentHome);
+    const apps = new AppStore(database);
     const published = await apps.commit({
       scope: runScope(f),
       name: "Session app",
@@ -909,8 +909,8 @@ describeStore("published app HTML", (it) => {
       identity,
       signingKey: Buffer.alloc(32, 5),
       canonicalOrigin: "http://127.0.0.1:1234",
+      pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
       apps: {
-        get: (user, id) => service.get(user, id),
         onRevoked: () => () => undefined,
         connect: async () => {
           throw new Error("Not a server app");
@@ -1047,8 +1047,8 @@ describeStore("published app HTML", (it) => {
       identity,
       signingKey: Buffer.alloc(32, 5),
       canonicalOrigin: home,
+      pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
       apps: {
-        get: (user, id) => service.get(user, id),
         onRevoked: () => () => undefined,
         connect: async () => {
           throw new Error("Not a server app");
@@ -1498,22 +1498,22 @@ describeStore("published app HTML", (it) => {
     const folder = join(f.agentHome.path, "notes");
     await mkdir(folder);
     await writeFile(join(folder, "README.md"), "GET / returns the app ID");
+    const reservedServer = createServer();
+    const reservedPort = await freePort([61_000, 65_535]);
     let service!: AppService;
-    const runner = fakeRunner(f.runnerId, () => service);
+    const runner = fakeRunner(f.runnerId, () => service, { reservedServer });
     const build = () => {
       const apps = new AppStore(appDatabase(database));
       const reserve = apps.reserve.bind(apps);
       apps.reserve = async (...args) => {
         const reserved = await reserve(...args);
         if (reserved.published) return reserved;
-        // Stay inside app_servers' [49152, 65535] check and outside Linux's ephemeral range.
-        const port = await freePort([61_000, 65_535]);
         await database
           .updateTable("appServers")
-          .set({ port })
+          .set({ port: reservedPort })
           .where("appId", "=", reserved.appId)
           .execute();
-        return { ...reserved, port };
+        return { ...reserved, port: reservedPort };
       };
       return serviceFor(database, f.agentHome, { apps, tunnels: new AppTunnelHub(runner.runners) });
     };
@@ -1521,6 +1521,9 @@ describeStore("published app HTML", (it) => {
     service = built.service;
     const person = { kind: "person", ownerId: f.userId } as const;
     try {
+      // Hold the TCP port until the fixture Runner accepts its first successful launch.
+      reservedServer.listen(reservedPort, "127.0.0.1");
+      await once(reservedServer, "listening", { signal: AbortSignal.timeout(2_000) });
       await runner.connect();
       // A failed first start commits no version or card and leaves no reservation.
       runner.failNextStart("App server exited", "listen EADDRNOTAVAIL\nfailure tail");
@@ -1648,6 +1651,7 @@ describeStore("published app HTML", (it) => {
       expect(runner.serving(appId)).toBe(false);
     } finally {
       await runner.disconnect();
+      if (reservedServer.listening) await closeHttpServerNow(reservedServer);
     }
   });
 });
@@ -2457,7 +2461,15 @@ async function text(body: Readable): Promise<string> {
 function fakeRunner(
   computerId: RunnerId,
   service: () => AppService,
-  { intake, tunnel }: { readonly intake?: RequestListener; readonly tunnel?: URL } = {},
+  {
+    intake,
+    tunnel,
+    reservedServer,
+  }: {
+    readonly intake?: RequestListener;
+    readonly tunnel?: URL;
+    readonly reservedServer?: Server;
+  } = {},
 ) {
   const base = RunnerConnectionFenceSchema.parse({
     runnerId: computerId,
@@ -2513,9 +2525,16 @@ function fakeRunner(
     if (running) running.generation = spec.generation;
     else {
       starts.push(spec);
-      const server = createServer(intake ?? ((_request, response) => response.end(spec.appId)));
-      server.listen(tunnel ? 0 : spec.port, "127.0.0.1");
-      await once(server, "listening", { signal: AbortSignal.timeout(2_000) });
+      const address = reservedServer?.address();
+      const server =
+        address && typeof address !== "string" && address.port === spec.port
+          ? reservedServer!
+          : createServer();
+      server.on("request", intake ?? ((_request, response) => response.end(spec.appId)));
+      if (!server.listening) {
+        server.listen(tunnel ? 0 : spec.port, "127.0.0.1");
+        await once(server, "listening", { signal: AbortSignal.timeout(2_000) });
+      }
       servers.set(spec.appId, { server, generation: spec.generation });
     }
     await report(spec.appId, spec.generation, "running");

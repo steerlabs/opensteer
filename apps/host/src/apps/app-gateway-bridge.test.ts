@@ -37,9 +37,7 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
       name: "Room",
       version: 1,
       latestVersion: 1,
-      access: "read" as const,
-      approvedVersion: 1,
-      stale: false,
+      connectionAvailable: true,
       theme,
       userId,
       ...(calledVersion !== undefined ? { calledVersion } : {}),
@@ -73,7 +71,6 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
 
   const gateway = new AppGateway({
     apps: {
-      get: vi.fn(async () => ({}) as never),
       onRevoked: () => () => undefined,
       connect: vi.fn(async () => {
         throw new Error("Should never reach upstream connect");
@@ -95,6 +92,7 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
       openEvents: bridgeOpenEvents,
     },
     identity: { isSessionCurrent: vi.fn(async () => true) },
+    pageActivation: async () => ({ version: 1, generation: 7 }),
     signingKey,
     canonicalOrigin,
     deploymentId: createId("deployment"),
@@ -221,7 +219,7 @@ describe("AppGateway bridge & Service Worker security", () => {
         },
       });
       expect(info.statusCode).toBe(200);
-      expect(info.json()).toMatchObject({ available: true, appId, access: "read" });
+      expect(info.json()).toMatchObject({ available: true, appId, connectionAvailable: true });
 
       // Missing CSRF header refused
       const noCsrf = await f.app.inject({

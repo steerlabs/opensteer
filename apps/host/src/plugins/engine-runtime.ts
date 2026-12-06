@@ -146,6 +146,7 @@ import {
   operations,
   callbackOperations,
   PluginServiceError,
+  PluginExecutionRefused,
   PluginBrokerError,
   executionResultBytes,
   directMcpResultBytes,
@@ -738,12 +739,12 @@ export async function startEngine(
             ? Effect.succeed(result)
             : Effect.fail(
                 result.reason === pluginComputerStoppedReason
-                  ? new PluginServiceError(
+                  ? new PluginExecutionRefused(
                       "unavailable",
                       pluginComputerStoppedMessage,
                       result.reason,
                     )
-                  : new PluginServiceError("forbidden", "Plugin operation is not authorized"),
+                  : new PluginExecutionRefused("forbidden", "Plugin operation is not authorized"),
               ),
         ),
       );
@@ -837,7 +838,7 @@ export async function startEngine(
               Schema.decodeUnknownSync(InteractionId)(result.requestId),
             );
           return update(record, {
-            state: "failed",
+            state: pending ? "failed" : "interrupted",
             interaction: null,
             reason: pluginResultTooLarge,
           });
@@ -1573,7 +1574,7 @@ export async function startEngine(
             const id = executionId ?? randomUUID();
             if (stoppedExecutions.has(id) || executions.has(id))
               return yield* Effect.fail(
-                new PluginServiceError("invalid", "Execution already stopped or running"),
+                new PluginExecutionRefused("invalid", "Execution already stopped or running"),
               );
             const controller = new AbortController();
             const drain = executionId ? Promise.withResolvers<void>() : undefined;

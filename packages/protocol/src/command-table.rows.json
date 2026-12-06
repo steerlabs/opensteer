@@ -2220,6 +2220,40 @@
       }
     },
     {
+      "type": "plugins.connection.set",
+      "family": "plugins",
+      "governs": "a plugin ← `pluginId`",
+      "faces": [
+        {
+          "when": "connection is null",
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        },
+        {
+          "when": "connection supplies a grant and mode",
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "The publisher's live grant and effective mode bound the plugin connection.",
+      "effect": {
+        "where": "database",
+        "why": "agent-connection-store.ts:204 commits the credentialless binding and its command receipt together",
+        "ongoing": false
+      }
+    },
+    {
       "type": "plugins.server.start",
       "family": "plugins",
       "governs": "a server ← `pluginId` and its placement",
@@ -4082,6 +4116,23 @@
     "tab.group.close tabIds": "same class: only the members the card listed close, and a group whose shown members changed is refused; omitted: every member now (tab-store.ts closeGroup)",
     "settings.plugin.enabled.set target.kind": "same class: which kind of thing is turned on or off",
     "settings.plugin.enabled.set enabled": "face: false narrow, true approve",
+    "plugins.connection.set connection.accessMode": "Sets the highest mode the plugin may use.",
+    "plugins.connection.set connection.grant.resources.[].access": "Sets the access level of a named plugin.",
+    "plugins.connection.set connection.grant.resources.[].app.definitionId": "Identifies the approved computer app.",
+    "plugins.connection.set connection.grant.resources.[].app.kind": "Selects the kind of approved computer app.",
+    "plugins.connection.set connection.grant.resources.[].kind": "Selects a resource in the plugin grant.",
+    "plugins.connection.set connection.grant.resources.[].target.kind": "Selects the kind of plugin tool provider.",
+    "plugins.connection.set connection.grant.scope": "Chooses all eligible resources or selected resources.",
+    "plugins.connection.set connection.grant.tasks": "Lends the plugin task authority.",
+    "plugins.publish connection.accessMode": "Sets the highest mode the plugin may use.",
+    "plugins.publish connection.grant.resources.[].access": "Sets the access level of a named plugin.",
+    "plugins.publish connection.grant.resources.[].app.definitionId": "Identifies the approved computer app.",
+    "plugins.publish connection.grant.resources.[].app.kind": "Selects the kind of approved computer app.",
+    "plugins.publish connection.grant.resources.[].kind": "Selects a resource in the plugin grant.",
+    "plugins.publish connection.grant.resources.[].target.kind": "Selects the kind of plugin tool provider.",
+    "plugins.publish connection.grant.scope": "Chooses all eligible resources or selected resources.",
+    "plugins.publish connection.grant.tasks": "Lends the plugin task authority.",
+    "plugins.publish connection": "Binds the page to a separate plugin connection.",
     "plugins.publish pageSource": "Choose the page source when several parts serve pages.",
     "plugins.publish parts.sandbox": "Build a sandbox plugin from Agent home.",
     "plugins.publish parts.pages": "Publish static page files.",

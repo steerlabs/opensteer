@@ -30,6 +30,7 @@ it("reads apps only as the signed-in person", async () => {
     expect(hostApi[name].payload.safeParse({ appId: "wrong" }).success).toBe(false);
     expect(hostApi[name].payload.safeParse({}).success).toBe(false);
   }
+  expect(hostApi).not.toHaveProperty("apps.surface.get");
 });
 it("serves only capability-addressed HTML, with the same opaque-origin sandbox on success and failure", async () => {
   const logs: string[] = [];

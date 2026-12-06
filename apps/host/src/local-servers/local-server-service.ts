@@ -1,7 +1,7 @@
 import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import { readdir, realpath } from "node:fs/promises";
 import { basename } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { randomUUID } from "node:crypto";
 import type { AesGcmSecretVault } from "@opensteer/access/host";
 import { createCredentialResponseRedactor } from "@opensteer/access/host";
@@ -23,10 +23,12 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  admitExecution,
   admitPluginServerCommand,
   admitServerPlacement,
   commandNotFoundMessage,
   recordPluginServerHandoff,
+  type AuthoritySubject,
   type PluginServerHandoff,
   type PluginServerFence,
   type ServerComputerActivity,
@@ -61,6 +63,7 @@ import { LocalMcpSecrets } from "./local-mcp-secrets.js";
 import {
   McpClientPool,
   answeredMcpError,
+  ToolMcpClient,
   McpToolCatalogError,
   connectMcpClient,
   listTools,
@@ -226,7 +229,13 @@ export class LocalServerService {
   prepareServerStart(
     owner: UserId,
     runnerId: RunnerId,
-    command: { readonly authority: CommandAuthority; readonly command: Command },
+    command:
+      | { readonly authority: CommandAuthority; readonly command: Command }
+      | {
+          readonly subject: AuthoritySubject;
+          readonly readmit: (tx: Kysely<DatabaseSchema>) => Promise<void>;
+          readonly command: Command;
+        },
   ) {
     let execution: Awaited<ReturnType<typeof admitPluginServerCommand>>;
     let attemptId: string | null = null;
@@ -234,17 +243,26 @@ export class LocalServerService {
     return {
       attemptId: () => attemptId,
       readmit: async (tx: Kysely<DatabaseSchema>) => {
-        execution = await admitPluginServerCommand(
-          tx,
-          owner,
-          command.authority.subject,
-          command.command,
-        );
+        if ("readmit" in command) {
+          await command.readmit(tx);
+          execution = await admitExecution(tx, { ownerUserId: owner, subject: command.subject });
+        } else {
+          execution = await admitPluginServerCommand(
+            tx,
+            owner,
+            command.authority.subject,
+            command.command,
+          );
+        }
         const deviceId =
           command.command.type === "plugins.publish"
             ? command.command.parts.server?.targetDeviceId
             : undefined;
-        if ((await this.admitComputer(tx, execution, runnerId, deviceId)).answer !== "now")
+        const placement = await this.admitComputer(tx, execution, runnerId, deviceId);
+        if (
+          placement.answer === "not_found" ||
+          (placement.answer === "ask" && !("readmit" in command))
+        )
           throw refused("not_found", commandNotFoundMessage);
         if (
           !fence ||
@@ -773,7 +791,15 @@ export class LocalServerService {
   async callTool(
     callable: CallableIntegrationTool,
     args: Readonly<Record<string, unknown>>,
-    caller: ToolCaller,
+    caller:
+      | ToolCaller
+      | (Pick<ToolCaller, "authorize" | "authorizeAtHandoff" | "elicit"> & {
+          readonly kind: "person";
+          readonly run: null;
+          readonly agentBindingId?: never;
+          readonly threadId?: never;
+          readonly recordOwnerHandoff?: NonNullable<ToolCaller["authorizeAtHandoff"]>;
+        }),
     signal?: AbortSignal,
   ): Promise<LocalToolResponse> {
     const server = await this.#store.localMcp.get(callable.server.id);
@@ -820,7 +846,9 @@ export class LocalServerService {
       const current = (
         await store.listCallableTools({
           ownerUserId: UserIdSchema.parse(callable.grant.ownerUserId),
-          agentBindingId: caller.agentBindingId,
+          ...(caller.agentBindingId
+            ? { agentBindingId: caller.agentBindingId }
+            : { kind: "person" }),
         })
       ).find(
         (candidate) =>
@@ -842,8 +870,11 @@ export class LocalServerService {
           : new Error("Local tool authority changed; the call was not sent.");
       throw admissionError;
     };
+    const recordOwnerHandoff =
+      "recordOwnerHandoff" in caller ? caller.recordOwnerHandoff : undefined;
     const handoff = async (send: () => Promise<void>) => {
       let sending: Promise<void> | undefined;
+      let ownerHandedOff = false;
       try {
         call.signal.throwIfAborted();
         await caller.authorize?.();
@@ -851,13 +882,18 @@ export class LocalServerService {
           await assertCallable(grants);
           await caller.authorizeAtHandoff?.(transaction);
           call.signal.throwIfAborted();
+          if (recordOwnerHandoff) return recordOwnerHandoff(transaction);
           // Start the wire submission under the authority fence. Its transport
           // acknowledgement and the server's work are outside that fence.
           sending = send();
           void sending.catch(() => undefined);
         });
+        if (recordOwnerHandoff) {
+          ownerHandedOff = true;
+          sending = send();
+        }
       } catch (error) {
-        if (!sending) denyAdmission(error);
+        if (!sending && !ownerHandedOff) denyAdmission(error);
         throw error;
       }
       await sending;
@@ -870,6 +906,11 @@ export class LocalServerService {
           await assertCallable(this.#store);
           await caller.authorize?.();
           call.signal.throwIfAborted();
+          if (recordOwnerHandoff)
+            await this.#store.withToolDispatch(async (transaction, grants) => {
+              await assertCallable(grants);
+              await recordOwnerHandoff(transaction);
+            });
         } catch (error) {
           denyAdmission(error);
         }
@@ -907,7 +948,7 @@ export class LocalServerService {
       if (call.timedOut || !call.signal.aborted) upstream.letGo();
       const computer = server?.runnerName ?? "Its computer";
       const closed = upstream.computer?.closeError ?? null;
-      if (integrationToolEffect(callable.tool.annotations) === "write") {
+      if (recordOwnerHandoff || integrationToolEffect(callable.tool.annotations) === "write") {
         return refusal(
           `${computer} did not confirm this${
             closed?.code === "too-large" ? ": its answer was too large to carry" : ""
@@ -1015,7 +1056,7 @@ export class LocalServerService {
     onTransport?: (transport: ComputerMcpTransport) => void,
   ): Promise<Client> {
     const { transport } = server;
-    const client = new Client(
+    const client = new ToolMcpClient(
       { name: "opensteer-integration-host", version: "1.0.0" },
       transport.type === "runner" ? { capabilities: { elicitation: { form: {} } } } : {},
     );

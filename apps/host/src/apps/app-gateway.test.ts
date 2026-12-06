@@ -43,7 +43,10 @@ const cloud = {
   suffix: "cc-1234.apps.example.net",
 } as const;
 
-async function fixture(networked?: { readonly canonical: string; readonly suffix: string }) {
+async function fixture(
+  networked?: { readonly canonical: string; readonly suffix: string },
+  currentPage?: () => Promise<{ version: number; generation: number }>,
+) {
   const seen: { path: string; headers: IncomingHttpHeaders }[] = [];
   const upstream = createServer((req, res) => {
     seen.push({ path: req.url!, headers: req.headers });
@@ -130,13 +133,8 @@ async function fixture(networked?: { readonly canonical: string; readonly suffix
   };
   let member = true;
   const ended = new Set<string>();
-  const get = vi.fn(async () => {
-    if (!member) throw new Error("Membership ended");
-    return {} as never;
-  });
   const revocations = new Set<(appId: string) => void>();
   const apps = {
-    get,
     onRevoked: (listener: (appId: string) => void) => {
       revocations.add(listener);
       return () => revocations.delete(listener);
@@ -169,6 +167,8 @@ async function fixture(networked?: { readonly canonical: string; readonly suffix
       canonicalOrigin: networked?.canonical ?? "http://127.0.0.1:1234",
       deploymentId,
       realOrigins: true,
+      pageActivation: async () =>
+        member ? (currentPage ? await currentPage() : { version: 1, generation: 1 }) : undefined,
       ...(networked ? { appHostSuffix: networked.suffix } : {}),
     });
   const gateway = makeGateway();
@@ -224,7 +224,6 @@ async function fixture(networked?: { readonly canonical: string; readonly suffix
     entry,
     inject,
     seen,
-    get,
     logs,
     ended,
     hostRoute,
@@ -247,6 +246,35 @@ async function fixture(networked?: { readonly canonical: string; readonly suffix
     },
   };
 }
+
+it("ends a versioned owner page at handover and accepts a fresh entry for the next version", async () => {
+  let current = 1;
+  let generation = 1;
+  const f = await fixture(undefined, async () => ({ version: current, generation }));
+  try {
+    const ticket = (version: number) =>
+      new URL(
+        f.gateway.entryUrl(appId, session, "dark", { host: "127.0.0.1:1234" }, "app", version)!,
+      );
+    const entry = ticket(1);
+    const cookie = cookieOf(await f.inject(entry.pathname + entry.search));
+    expect((await f.inject("/", cookie)).statusCode).toBe(200);
+    current = 2;
+    generation = 2;
+    expect((await f.inject("/", cookie)).statusCode).toBe(403);
+    const next = ticket(2);
+    const replacement = cookieOf(await f.inject(next.pathname + next.search));
+    expect((await f.inject("/", replacement)).statusCode).toBe(200);
+    current = 1;
+    generation = 3;
+    expect((await f.inject("/", cookie)).statusCode).toBe(403);
+    const restored = ticket(1);
+    const restoredCookie = cookieOf(await f.inject(restored.pathname + restored.search));
+    expect((await f.inject("/", restoredCookie)).statusCode).toBe(200);
+  } finally {
+    await f.close();
+  }
+});
 function cookieOf(response: { headers: Record<string, unknown> }): string {
   const raw = response.headers["set-cookie"];
   const cookie = (Array.isArray(raw) ? raw : [raw]).find(
@@ -815,7 +843,8 @@ it("upgrades an app's sockets on a suffix Home from its own origin only, never t
 
 it("gives a shared Deployment no real origin, which would hold one person's logins", () => {
   const gateway = new AppGateway({
-    apps: { get: vi.fn(), response: vi.fn(), connect: vi.fn(), onRevoked: vi.fn() },
+    apps: { response: vi.fn(), connect: vi.fn(), onRevoked: vi.fn() },
+    pageActivation: vi.fn(),
     identity: { isSessionCurrent: async () => true },
     signingKey,
     canonicalOrigin: "http://127.0.0.1:1234",
@@ -828,7 +857,8 @@ it("gives a shared Deployment no real origin, which would hold one person's logi
 it("opens no app on a networked Home, which has no address apart from its own", async () => {
   const response = vi.fn();
   const gateway = new AppGateway({
-    apps: { get: vi.fn(), response, connect: vi.fn(), onRevoked: vi.fn() },
+    apps: { response, connect: vi.fn(), onRevoked: vi.fn() },
+    pageActivation: vi.fn(),
     identity: { isSessionCurrent: async () => true },
     signingKey,
     canonicalOrigin: "https://home.example.test",

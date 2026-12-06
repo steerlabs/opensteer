@@ -36,7 +36,14 @@ import {
   type PluginToolView,
   type PluginVersionView,
 } from "@opensteer/protocol";
-import type { PluginAgentStore, PluginRegistryStore } from "@opensteer/database";
+import type {
+  AgentConnectionStore,
+  AuthoritySubject,
+  CommandIdentity,
+  PluginAgentStore,
+  PluginBindingRequest,
+  PluginRegistryStore,
+} from "@opensteer/database";
 import { IntegrationServerIdSchema } from "@opensteer/integration-core/ids";
 import { requireSession } from "../server/rpc-context.js";
 import {
@@ -51,6 +58,7 @@ import {
 import type { PluginService, PluginServiceState } from "./plugin-service.js";
 import { keysetPage } from "./keyset-page.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
+import type { CommandProposal } from "../commands/actor.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 
 type ServerCommand = Extract<
@@ -58,6 +66,7 @@ type ServerCommand = Extract<
   { type: "plugins.server.start" | "plugins.server.stop" }
 >;
 type PublishCommand = Extract<PluginCommand, { type: "plugins.publish" }>;
+type ConnectionCommand = Extract<PluginCommand, { type: "plugins.connection.set" }>;
 type PlaceCommand = Extract<PluginCommand, { type: "plugins.server.place" }>;
 type PageSource = NonNullable<PublishCommand["pageSource"]>;
 type ServerComponent = Awaited<ReturnType<PluginRegistryStore["reserveServerComponent"]>>;
@@ -116,7 +125,8 @@ type Service = Pick<
 
 export interface PluginOwnerApiOptions {
   readonly service: Service;
-  readonly registry?: Pick<PluginRegistryStore, "enginePage">;
+  readonly registry?: Pick<PluginRegistryStore, "enginePage"> &
+    Partial<Pick<PluginRegistryStore, "activeVersion">>;
   readonly published?: {
     readonly registry: Pick<
       PluginRegistryStore,
@@ -146,7 +156,8 @@ export interface PluginOwnerApiOptions {
       | "publish"
       | "place"
       | "preparePages"
-    >;
+    > &
+      Partial<Pick<import("../apps/app-service.js").AppService, "view">>;
     readonly servers: Pick<
       import("../local-servers/local-server-service.js").LocalServerService,
       "requestState" | "place" | "activateVersion" | "prepareVersionActivation"
@@ -170,6 +181,10 @@ export interface PluginOwnerApiOptions {
     origin: () => Promise<string | undefined>;
   };
   readonly settings: Pick<PluginAgentStore, "settings" | "versionAuthors" | "setAccess">;
+  readonly connections?: Pick<AgentConnectionStore, "bindPlugin" | "preparePluginBinding">;
+  readonly bindingChanged?: (owner: UserId) => void;
+  readonly database?: import("kysely").Kysely<import("@opensteer/database").DatabaseSchema>;
+  readonly call?: import("./plugin-executions.js").PluginExecutions["callOwner"];
   /** Fulfils Requests waiting on this link; called after a person-reviewed link commits. */
   readonly accountLinked: (input: {
     owner: UserId;
@@ -313,6 +328,10 @@ const webhookView = (w: z.infer<typeof EngineWebhookSchema>) => ({
  */
 function hostError(error: unknown): never {
   if (error instanceof PluginServiceError) {
+    if (error.tag === "PluginBindingUnavailable")
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
+      );
     const code =
       error.code === "invalid"
         ? "bad_request"
@@ -784,20 +803,59 @@ export class PluginOwnerApi {
   reads(): Pick<HostApiHandlers, keyof typeof pluginReads> {
     const service = this.#options.service;
     return {
+      "plugins.call": async (input, context) => {
+        const session = await this.#owner(context);
+        if (!this.#options.call)
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        return rpcSuccess(await this.#options.call(session.user.id, input, context.signal));
+      },
       "plugins.page.view": async (input, context) => {
         const session = await this.#owner(context);
+        const backend = await this.#options.published?.registry.backend(
+          session.user.id,
+          input.pluginId,
+        );
+        this.#gateway?.requireAppAddress();
+        if (backend?.kind === "app" && this.#options.published?.apps.view) {
+          const view = await this.#options.published.apps.view(
+            session.user.id,
+            backend.legacyId,
+            input.theme,
+          );
+          const entryUrl = this.#gateway?.entryUrl(
+            input.pluginId,
+            session,
+            input.theme,
+            context.headers,
+            "app",
+            view.app.version,
+          );
+          return rpcSuccess({
+            path: view.path,
+            title: view.app.name,
+            ...(entryUrl ? { entryUrl } : {}),
+          });
+        }
         if (!this.pages)
           throw new OpensteerError({ code: "not_found", message: "Plugin pages are unavailable" });
-        this.#gateway?.requireAppAddress();
         const view = await this.pages.view(session.user.id, input.pluginId, input.theme);
+        const plugin = await this.#options.registry?.activeVersion?.(
+          session.user.id,
+          input.pluginId,
+        );
         const entryUrl = this.#gateway?.entryUrl(
           input.pluginId,
           session,
           input.theme,
           context.headers,
           "plugin",
+          plugin?.version,
         );
-        return rpcSuccess({ ...view, ...(entryUrl ? { entryUrl } : {}) });
+        return rpcSuccess({
+          ...view,
+          ...(plugin ? { title: plugin.name } : {}),
+          ...(entryUrl ? { entryUrl } : {}),
+        });
       },
       "plugins.installed.list": async (_input, context) => {
         const session = await this.#owner(context);
@@ -1117,14 +1175,15 @@ export class PluginOwnerApi {
   }
 
   /** `commands.dispatch` for plugin commands; the caller has already parsed the command. */
-  async command(command: PluginCommand, context: HostApiServerContext) {
+  async command(command: PluginCommand, context: HostApiServerContext, proposal?: CommandProposal) {
     const session = await this.#owner(context);
     const key = `${session.user.id}:${command.type}:${command.idempotencyKey}`;
     const existing = this.#recent.get(key);
     if (existing) return existing;
-    const run = () => this.#run(command, session.user.id, session.id);
+    const run = () => this.#run(command, session.user.id, session.id, proposal);
     const versioned =
       command.type === "plugins.publish" ||
+      command.type === "plugins.connection.set" ||
       command.type === "plugins.version.activate" ||
       command.type === "plugins.server.start" ||
       command.type === "plugins.server.stop" ||
@@ -1142,12 +1201,14 @@ export class PluginOwnerApi {
   }
 
   async serverCommand(
-    command: ServerCommand | PublishCommand | PlaceCommand,
+    command: ServerCommand | PublishCommand | PlaceCommand | ConnectionCommand,
     authority: CommandAuthority,
   ) {
     const userId = authority.caller.userId;
     const run = async (): Promise<PluginCommandResult> => {
       if (command.type === "plugins.publish") return this.#publish(command, userId, authority);
+      if (command.type === "plugins.connection.set")
+        return this.#setConnection(userId, command, authority.subject, authority.identity);
       if (command.type === "plugins.server.place") return this.#place(command, userId, authority);
       return this.#serverState(userId, command, authority);
     };
@@ -1155,6 +1216,26 @@ export class PluginOwnerApi {
       command.pluginId ??
       (command.type === "plugins.publish" && publicationKey(command, userId, authority));
     return queueKey ? this.#versions.run(queueKey, run) : run();
+  }
+
+  async #setConnection(
+    userId: UserId,
+    command: ConnectionCommand,
+    subject: AuthoritySubject,
+    identity: CommandIdentity,
+  ) {
+    if (!this.#options.connections)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    await this.#options.connections.bindPlugin({
+      userId,
+      pluginId: command.pluginId,
+      subject,
+      connection: command.connection,
+      identity,
+    });
+    this.#options.bindingChanged?.(userId);
+    this.#options.changed(userId);
+    return { type: command.type } as const;
   }
 
   async #serverState(userId: UserId, command: ServerCommand, authority?: CommandAuthority) {
@@ -1184,15 +1265,62 @@ export class PluginOwnerApi {
     return { type: command.type } as const;
   }
 
-  async #publish(command: PublishCommand, userId: UserId, authority?: CommandAuthority) {
+  async #publish(
+    command: PublishCommand,
+    userId: UserId,
+    authority?: CommandAuthority,
+    proposal?: CommandProposal,
+  ) {
     const runtime = this.#options.published;
     if (!runtime)
       throw raisedBeforeEffect(
         new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
       );
+    const subject = authority?.subject ?? proposal?.subject ?? ({ kind: "person" } as const);
+    const prepared = await this.#options.connections
+      ?.preparePluginBinding({
+        userId,
+        pluginId: command.pluginId,
+        subject,
+        connection: command.connection,
+      })
+      .catch((error: unknown) => {
+        throw error instanceof Error ? raisedBeforeEffect(error) : error;
+      });
+    const origin = prepared?.originConnectionId ?? undefined;
     const { sandbox } = command.parts;
-    if (sandbox) return this.#publishSandbox(command, userId, runtime, sandbox.path, authority);
-    return this.#publishServerOrPages(command, userId, runtime, authority);
+    const binding = prepared
+      ? ({
+          userId,
+          pluginId: command.pluginId,
+          originConnectionId: prepared.originConnectionId,
+          subject,
+          connection: prepared.connection,
+        } satisfies PluginBindingRequest)
+      : undefined;
+    const result = sandbox
+      ? await this.#publishSandbox(
+          command,
+          userId,
+          runtime,
+          sandbox.path,
+          authority,
+          origin,
+          proposal,
+          binding,
+        )
+      : await this.#publishServerOrPages(
+          command,
+          userId,
+          runtime,
+          authority,
+          undefined,
+          origin,
+          proposal,
+          binding,
+        );
+    this.#options.bindingChanged?.(userId);
+    return result;
   }
 
   async #publishServerOrPages(
@@ -1201,6 +1329,9 @@ export class PluginOwnerApi {
     runtime: NonNullable<PluginOwnerApiOptions["published"]>,
     authority?: CommandAuthority,
     component?: ServerComponent,
+    originConnectionId?: string,
+    proposal?: CommandProposal,
+    binding?: PluginBindingRequest,
   ) {
     const { server } = command.parts;
     const pages = component ? undefined : command.parts.pages;
@@ -1254,7 +1385,11 @@ export class PluginOwnerApi {
         {
           authority,
           command,
+          ...(proposal?.subject && proposal.readmit
+            ? { approval: { subject: proposal.subject, readmit: proposal.readmit } }
+            : {}),
           pages: page,
+          binding,
           expectedPackageId: existing?.packageId ?? undefined,
           componentPackageId: component?.backendId,
         },
@@ -1277,7 +1412,15 @@ export class PluginOwnerApi {
         new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
       );
     const result = await runtime.apps.publish(
-      authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
+      authority
+        ? { kind: "command", authority, command }
+        : {
+            kind: "person",
+            ownerId: userId,
+            originConnectionId,
+            proposalSubject: proposal?.subject,
+            readmit: proposal?.readmit,
+          },
       command.idempotencyKey,
       {
         appId: component
@@ -1300,8 +1443,11 @@ export class PluginOwnerApi {
             ...(server?.page === false ? { serverPage: false } : {}),
             ...(pages ? { pages } : {}),
             ...(selectedPage === "pages" ? { staticPageSelected: true } : {}),
+            ...(binding ? { pluginBinding: binding } : {}),
           }
-        : {},
+        : binding
+          ? { pluginBinding: binding }
+          : {},
     );
     this.#options.changed(userId);
     return { type: command.type, pluginId: result.appId, version: result.version };
@@ -1313,6 +1459,9 @@ export class PluginOwnerApi {
     runtime: NonNullable<PluginOwnerApiOptions["published"]>,
     path: string,
     authority?: CommandAuthority,
+    originConnectionId?: string,
+    proposal?: CommandProposal,
+    binding?: PluginBindingRequest,
   ) {
     const { registry, apps } = runtime;
     if (command.pluginId && (await registry.backend(userId, command.pluginId))?.kind !== "engine")
@@ -1338,7 +1487,8 @@ export class PluginOwnerApi {
     ]);
     const pages =
       command.parts.pages && (await this.#prepareStaticPages(apps, command.parts.pages));
-    const lineage = authority && callerLineage(authority.caller);
+    const lineage =
+      originConnectionId ?? (authority && callerLineage(authority.caller)?.agentConnectionId);
     const { key } = source;
     const part = command.parts.server;
     const previousServer =
@@ -1373,6 +1523,8 @@ export class PluginOwnerApi {
           runtime,
           authority,
           component,
+          originConnectionId,
+          proposal,
         );
         server = {
           componentId: component.pluginId,
@@ -1395,16 +1547,25 @@ export class PluginOwnerApi {
               pageSource: pageSource ?? null,
               ...(pages ? { pages } : {}),
               ...(server ? { server } : {}),
-              ...(lineage && !command.pluginId
-                ? { originConnectionId: lineage.agentConnectionId }
+              ...(lineage && !command.pluginId ? { originConnectionId: lineage } : {}),
+              ...(binding
+                ? {
+                    binding: {
+                      userId: binding.userId,
+                      originConnectionId: binding.originConnectionId,
+                      subject: binding.subject,
+                      connection: binding.connection,
+                    },
+                  }
                 : {}),
             },
           },
           owner,
           undefined,
-          authority
+          authority || proposal?.readmit
             ? async () => {
-                await registry.admitPublication(userId, authority.subject, command);
+                if (authority) await registry.admitPublication(userId, authority.subject, command);
+                else if (this.#options.database) await proposal?.readmit?.(this.#options.database);
               }
             : undefined,
         ),
@@ -1610,6 +1771,7 @@ export class PluginOwnerApi {
     command: PluginCommand,
     userId: UserId,
     sessionId: string,
+    proposal?: CommandProposal,
   ): Promise<PluginCommandResult> {
     const { service, settings } = this.#options;
     const creationKey = JSON.stringify([userId, command.type, command.idempotencyKey]);
@@ -1624,7 +1786,16 @@ export class PluginOwnerApi {
       );
     switch (command.type) {
       case "plugins.publish":
-        return this.#publish(command, userId);
+        return this.#publish(command, userId, undefined, proposal);
+      case "plugins.connection.set":
+        return this.#setConnection(userId, command, proposal?.subject ?? { kind: "person" }, {
+          type: command.type,
+          requestedBy: userId,
+          idempotencyKey: command.idempotencyKey,
+          request: { pluginId: command.pluginId, connection: command.connection },
+          authoritySource: { kind: "person" },
+          ...(proposal?.readmit ? { admit: proposal.readmit } : {}),
+        });
       case "plugins.install": {
         const source = command.source;
         const result = await this.#call(

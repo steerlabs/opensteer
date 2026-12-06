@@ -102,7 +102,6 @@ export function NewTaskPane(props: {
   readonly folder?: string | null | undefined;
   readonly hostClient: HostClient;
   /** Clears a custom Home bypass when a person wants to return to their custom Home app. */
-  readonly onBackToHome?: (() => void) | undefined;
   /** Clears the drafted task folder so the task starts in Agent home instead. */
   readonly onClearFolder?: (() => void) | undefined;
   /**
@@ -137,7 +136,6 @@ function NewTask(props: {
   readonly deploymentId: string;
   readonly folder?: string | null | undefined;
   readonly hostClient: HostClient;
-  readonly onBackToHome?: (() => void) | undefined;
   readonly onClearFolder?: (() => void) | undefined;
   readonly onStarted: (threadId: string) => boolean;
   readonly avoidKeyboard: boolean;
@@ -810,16 +808,6 @@ function NewTask(props: {
                 </View>
               ) : null}
             </View>
-          ) : null}
-          {props.onBackToHome ? (
-            <ActionLine
-              line={{
-                key: "back-to-home-surface",
-                text: "Drafting a new task.",
-                tone: "muted",
-                link: { label: "Back to Home", onPress: props.onBackToHome },
-              }}
-            />
           ) : null}
           {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
           {otherStartLine ? <ActionLine line={otherStartLine} /> : null}

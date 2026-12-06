@@ -12,6 +12,7 @@ import {
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
+  PluginRegistryStore,
   requirePersonalOwner,
 } from "../packages/database/src/index.js";
 import { RunPluginsPlanSchema, type HostApiServerContext } from "../packages/protocol/src/index.js";
@@ -914,6 +915,7 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
     apps,
     plugins: pages,
     identity: { isSessionCurrent: async () => true },
+    pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
     signingKey: new Uint8Array(32).fill(8),
     canonicalOrigin: "http://localhost:8799",
     deploymentId: createId("deployment"),

@@ -268,6 +268,7 @@ describe("the connection's actual MCP listing", () => {
       );
       expect(names.has("tab_open")).toBe(false);
       expect(names.has("tab_close")).toBe(false);
+      expect(names.has("plugins.call")).toBe(false);
       expect(tools.every((tool) => tool.outputSchema === undefined)).toBe(true);
       const input = (name: string) => tools.find((tool) => tool.name === name)?.inputSchema;
       const toolsWithReceiptId = tools

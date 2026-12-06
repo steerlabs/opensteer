@@ -3050,6 +3050,11 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         "done": {
           "type": "boolean",
         },
+        "folder": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string",
+        },
         "hasPendingRequests": {
           "type": "boolean",
         },

@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   AgentOperationIdSchema,
+  AppIdSchema,
   AgentSessionIdSchema,
   agentGrantAccess,
   agentOperationGrantTarget,
@@ -19,6 +20,7 @@ import {
 } from "@opensteer/core";
 import {
   PluginAgentStore,
+  PluginRegistryStore,
   findPersonalSettings,
   settleAgentOperation,
   type AgentOperationRow,
@@ -39,9 +41,12 @@ import {
 import { pluginCaller, type PluginAuthority } from "./plugin-authority.js";
 import {
   pluginCallerSubject,
+  pluginOwnerId,
+  type PluginJson,
   type PluginCaller,
   type PluginExecution,
   PluginServiceError,
+  PluginExecutionRefused,
   pluginComputerStoppedReason,
   operations,
 } from "./engine-protocol.js";
@@ -51,6 +56,13 @@ import type { PluginService } from "./plugin-service.js";
 import { localToolPath, pluginNamespace } from "./provider-names.js";
 import { workspaceMcpServers } from "apps/contracts";
 import { sql } from "kysely";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import type { AppService } from "../apps/app-service.js";
+import {
+  answeredMcpError,
+  localToolBlocked,
+  type LocalToolResponse,
+} from "../local-servers/mcp-clients.js";
 
 export const pluginInterruptedReason =
   "Plugin program interrupted. Earlier calls may have taken effect. Check current state with a safe read; never rerun the program blindly.";
@@ -93,23 +105,227 @@ export class PluginExecutions {
     authority: PluginAuthority;
     onError: (error: unknown) => void;
     localName?: (context: PluginCaller, plugin: string) => Promise<string | undefined>;
+    apps?: () => Pick<AppService, "callManagedMcp" | "managedMcpTools">;
+    localServerTool?: import("./local-providers.js").LocalProviders["ownerServerTool"];
   };
   constructor(options: PluginExecutions["options"]) {
     this.options = options;
     this.#changes.setMaxListeners(0);
   }
   report(execution: PluginExecution) {
+    // An owner call settles from its validated reply. Engine reports can arrive before
+    // the reply is encoded or reveal only that a cancelled scope finished draining.
+    if (execution.id.startsWith("owner:")) return;
     this.options.authority.execution(execution.id, execution.caller, true);
     this.#reports = this.#reports
       .then(() => this.#record(execution))
       .catch(this.options.onError)
       .finally(() => {
-        if (terminal.has(execution.state))
+        if (terminal.has(execution.state)) {
           this.options.authority.execution(execution.id, execution.caller, false);
+        }
       });
   }
   settled(): Promise<void> {
     return this.#reports;
+  }
+
+  async callOwner(
+    userId: UserId,
+    input: {
+      readonly pluginId: string;
+      readonly version?: number | undefined;
+      readonly tool: string;
+      readonly input: Record<string, PluginJson>;
+      readonly idempotencyKey: string;
+    },
+    signal?: AbortSignal,
+  ) {
+    const { database } = this.options.store;
+    const missing = () =>
+      new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const digest = (version: number) =>
+      createHash("sha256")
+        .update(canonicalJson([input.pluginId, version, input.tool, input.input]))
+        .digest("hex");
+    const id = `owner:${createHash("sha256")
+      .update(canonicalJson([userId, input.idempotencyKey]))
+      .digest("hex")}`;
+    const receipt = (row: PluginExecutionRecord) => {
+      const version = row.ownerCallVersion;
+      if (
+        version === null ||
+        (input.version !== undefined && input.version !== version) ||
+        row.ownerCallDigest !== digest(version)
+      )
+        throw new OpensteerError({
+          code: "conflict",
+          message: "This call key was used with different inputs.",
+        });
+      return {
+        version,
+        result: {
+          executionId: row.id,
+          status: row.contactLostAt ? "unknown" : row.state,
+          ...(row.result ? { ...row.result } : {}),
+          ...(row.reason ? { reason: row.reason } : {}),
+        },
+      };
+    };
+    const replay = await this.options.records.execution(id);
+    if (replay) return receipt(replay);
+    const target = await new PluginRegistryStore(database).activeVersion(userId, input.pluginId);
+    if (!target || (input.version !== undefined && input.version !== target.version))
+      throw missing();
+    const readmit = async (tx: typeof database) => {
+      if (
+        (await new PluginRegistryStore(tx).activeVersion(userId, input.pluginId))?.version !==
+        target.version
+      )
+        throw missing();
+      signal?.throwIfAborted();
+    };
+    const context = { caller: pluginOwnerId, mode: "automatic" } as const;
+    const path =
+      target.sandbox && target.namespace
+        ? localToolPath(pluginNamespace(target.namespace), input.tool)
+        : undefined;
+    const [sandboxTool] = path
+      ? await this.options.service.resolveTools({ paths: [path] }, context, signal)
+      : [];
+    const sandbox =
+      sandboxTool?.plugin === input.pluginId && sandboxTool.version === target.sandbox?.deploymentId
+        ? sandboxTool
+        : undefined;
+    const apps = this.options.apps?.();
+    const managedId = AppIdSchema.safeParse(target.runtimePluginId).data;
+    const serverTool =
+      !sandbox &&
+      managedId &&
+      apps &&
+      (await apps.managedMcpTools(userId, managedId)).find(
+        (entry) => entry.version === target.runtimeVersion && entry.name === input.tool,
+      );
+    const localTool =
+      !sandbox &&
+      !serverTool &&
+      (await this.options.localServerTool?.(userId, input.pluginId, target.version, input.tool));
+    if (!sandbox && !serverTool && !localTool) throw missing();
+    const submission = new AbortController();
+    const lifetime = signal ? AbortSignal.any([submission.signal, signal]) : submission.signal;
+    const reserved = await commitPersonalMutation(database, async (tx) => {
+      await readmit(tx);
+      const existing = await new PluginAgentStore(tx).execution(id);
+      if (existing) return existing;
+      await new PluginAgentStore(tx).insert({
+        id,
+        ownerUserId: userId,
+        threadId: null,
+        runId: null,
+        occurrenceId: null,
+        watchActivationId: null,
+        ownerCallDigest: digest(target.version),
+        ownerCallVersion: target.version,
+        caller: context.caller,
+        mode: context.mode,
+        connectionId: null,
+        admittedGrantRevision: null,
+        admittedAccessMode: null,
+        engineUnsent: true,
+        state: "running",
+        requestId: null,
+        interactionId: null,
+        handoff: false,
+        result: null,
+        reason: null,
+      });
+      return undefined;
+    });
+    if (reserved) return receipt(reserved);
+    this.#submissions.set(id, submission);
+    const recordSend = async (tx: typeof database, engineProcess: EngineProcess | null) => {
+      await readmit(tx);
+      lifetime.throwIfAborted();
+      const updated = await tx
+        .updateTable("pluginExecutions")
+        .set({ engineProcess, engineUnsent: null })
+        .where("id", "=", id)
+        .where("state", "=", "running")
+        .where("engineUnsent", "=", true)
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirst();
+      if (!updated.numUpdatedRows) throw missing();
+    };
+    try {
+      if (sandbox && path) {
+        this.options.authority.pinOwnerCall(id, userId, input.pluginId, sandbox.version);
+        const engine = await this.options.service.call(
+          { calls: { path, input: input.input }, executionId: id },
+          context,
+          lifetime,
+          (process) => commitPersonalMutation(database, (tx) => recordSend(tx, process)),
+        );
+        await this.#record(engine);
+      } else {
+        const result = localTool
+          ? await localTool(input.input, (tx) => recordSend(tx, null), lifetime)
+          : await apps!.callManagedMcp({
+              appId: managedId!,
+              owner: userId,
+              version: target.runtimeVersion!,
+              subject: { kind: "person" },
+              authorize: readmit,
+              recordOwnerHandoff: (tx) => recordSend(tx, null),
+              args: input.input,
+              tool: input.tool,
+              signal: lifetime,
+            });
+        if ((result as LocalToolResponse)[localToolBlocked]?.code === "outcome_unknown")
+          throw new OperationOutcomeUnknown();
+        const settled = await this.options.records.updateLive(id, {
+          state: result.isError === true ? "failed" : "completed",
+          result: object.parse({ data: result }),
+          reason: null,
+          terminalEvidenceAt: new Date(),
+        });
+        if (!settled)
+          await database
+            .updateTable("pluginExecutions")
+            .set({ terminalEvidenceAt: new Date() })
+            .where("id", "=", id)
+            .where("terminalEvidenceAt", "is", null)
+            .execute();
+      }
+      return receipt((await this.options.records.execution(id))!);
+    } catch (error) {
+      const row = await this.options.records.execution(id);
+      if (row?.terminalEvidenceAt && terminal.has(row.state)) return receipt(row);
+      // A reply-path error after a handoff needs positive evidence of refusal or failure.
+      const lost =
+        row?.engineUnsent === null &&
+        !(error instanceof PluginExecutionRefused) &&
+        !answeredMcpError(error);
+      const now = new Date();
+      const settled = await this.options.records.updateLive(id, {
+        state: lost ? "interrupted" : "failed",
+        result: null,
+        reason: lost ? pluginInterruptedReason : "The plugin call failed.",
+        terminalEvidenceAt: now,
+        contactLostAt: lost ? now : null,
+      });
+      if (!settled)
+        await database
+          .updateTable("pluginExecutions")
+          .set({ terminalEvidenceAt: now, contactLostAt: lost ? now : null })
+          .where("id", "=", id)
+          .where("terminalEvidenceAt", "is", null)
+          .execute();
+      if (lost) return receipt((await this.options.records.execution(id))!);
+      throw error;
+    } finally {
+      this.options.authority.endOwnerCall(id);
+      this.#submissions.delete(id);
+    }
   }
   startWorkspacePayloadRetention(days = 30, startupOwner?: UserId | null): Promise<void> {
     const run = (owner?: UserId) =>
@@ -187,28 +403,45 @@ export class PluginExecutions {
   async #record(execution: PluginExecution, contactLost = false) {
     const row = await this.options.records.execution(execution.id);
     if (!row || row.caller !== execution.caller) return;
-    if ((execution.drained || contactLost) && !row.terminalEvidenceAt) {
-      const now = new Date();
-      await this.options.store.database
-        .updateTable("pluginExecutions")
-        .set({ terminalEvidenceAt: now, contactLostAt: contactLost ? now : null })
-        .where("id", "=", row.id)
-        .where("terminalEvidenceAt", "is", null)
-        .execute();
-    }
-    if (terminal.has(row.state)) return;
+    const answer = execution.result?.execution;
+    const ownerCall = row.ownerCallDigest !== null;
+    const ownerResult = ownerCall && execution.state === "completed";
+    const unconfirmed =
+      contactLost ||
+      (ownerCall && row.engineUnsent === null && terminal.has(execution.state) && !ownerResult) ||
+      (ownerResult && answer?.toolCalls.some(({ outcome }) => outcome === "interrupted"));
+    const failed =
+      ownerResult &&
+      (answer?.ok === false || answer?.toolCalls.some(({ outcome }) => outcome === "failure"));
+    const state = unconfirmed && ownerCall ? "interrupted" : failed ? "failed" : execution.state;
+    const now = new Date();
+    const evidence =
+      (execution.drained || contactLost || (ownerCall && terminal.has(execution.state))) &&
+      !row.terminalEvidenceAt
+        ? { terminalEvidenceAt: now, contactLostAt: unconfirmed ? now : null }
+        : undefined;
     const result =
-      execution.state === "completed" && execution.result
+      execution.state === "completed" && execution.result && !unconfirmed
         ? object.parse({
             data: execution.result,
             ...(execution.targets ? { targets: execution.targets } : {}),
           })
         : null;
-    const updated = await this.options.records.updateLive(execution.id, {
-      state: execution.state,
-      result,
-      reason: execution.reason ?? null,
-    });
+    const updated = terminal.has(row.state)
+      ? undefined
+      : await this.options.records.updateLive(execution.id, {
+          state,
+          result,
+          reason: unconfirmed && ownerCall ? pluginInterruptedReason : (execution.reason ?? null),
+          ...evidence,
+        });
+    if (!updated && evidence)
+      await this.options.store.database
+        .updateTable("pluginExecutions")
+        .set(evidence)
+        .where("id", "=", row.id)
+        .where("terminalEvidenceAt", "is", null)
+        .execute();
     if (!updated) return;
     if (
       ["interrupted", "expired", "cancelled", "failed"].includes(execution.state) &&
@@ -299,7 +532,9 @@ export class PluginExecutions {
     await database
       .updateTable("pluginExecutions")
       .set({ contactLostAt: new Date() })
-      .where("connectionId", "is not", null)
+      .where((eb) =>
+        eb.or([eb("connectionId", "is not", null), eb("ownerCallDigest", "is not", null)]),
+      )
       .where("engineUnsent", "is distinct from", true)
       .where("terminalEvidenceAt", "is", null)
       .where("contactLostAt", "is", null)
@@ -580,7 +815,9 @@ export class PluginExecutions {
             }
           : { subject: { kind: "plugin.input", id: execution.id } }),
       } as RequestPresentation;
-      const previous = row;
+      if (!row.threadId)
+        throw new OpensteerError({ code: "conflict", message: "This plugin call needs input." });
+      const previous = { ...row, threadId: row.threadId };
       try {
         // The Request exists only if the execution is still waiting for this interaction.
         row = await commitPersonalMutation(this.options.store.database, async (transaction) => {

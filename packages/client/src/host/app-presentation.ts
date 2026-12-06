@@ -1,10 +1,4 @@
-import {
-  markColors,
-  type App,
-  type AppUiSlot,
-  type IconName,
-  type MarkColor,
-} from "@opensteer/core";
+import { markColors, type App, type IconName, type MarkColor } from "@opensteer/core";
 import type { AppAction } from "./apps.js";
 import type { HostSnapshot } from "./client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
@@ -96,22 +90,13 @@ export function appIsShared(app: Pick<App, "kind" | "hosted" | "shared">): boole
   return app.shared === true && (!appIsServer(app) || app.hosted != null);
 }
 
-/** A version published since the person last approved the app's API access. */
-export function appNeedsApiApproval(app: Pick<App, "apiGrant">): boolean {
-  return app.apiGrant?.stale === true;
-}
-
-const slotWords: Record<AppUiSlot, string> = { home: "Home", sidebar: "Sidebar" };
-
 /**
- * The facts after an app's status, in order: whether it is shared, where it stands in for part of
- * Opensteer, which computer runs it (worth saying once there is more than one), and when it last
+ * The facts after an app's status, in order: whether it is shared, which computer runs it (worth saying once there is more than one), and when it last
  * changed. Words only: each client draws the status itself.
  */
 export function appFacts(
   app: Pick<App, "kind" | "hosted" | "shared" | "updatedAt">,
   input: {
-    readonly slots: readonly AppUiSlot[];
     readonly computer: string | null;
     readonly now: Date;
   },
@@ -119,7 +104,6 @@ export function appFacts(
   const updated = formatTimeAgo(app.updatedAt, input.now);
   return [
     appIsShared(app) ? "Shared" : null,
-    input.slots.length > 0 ? input.slots.map((slot) => slotWords[slot]).join(" & ") : null,
     input.computer,
     updated ? `Updated ${updated}` : null,
   ].filter((fact): fact is string => fact !== null);

@@ -1,14 +1,6 @@
-import {
-  type App,
-  type AppApiAccess,
-  type AppApiGrantAccess,
-  type AppId,
-  type AppUiSlot,
-  type AppVersionSummary,
-  type UiSurfaceBinding,
-} from "@opensteer/core";
+import { type App, type AppId, type AppVersionSummary } from "@opensteer/core";
 import { prepareAppHtml, type AppTheme } from "@opensteer/shared/appFrame";
-import { HostClientRequestError, type HostSnapshot } from "../host/client.js";
+import { HostClientRequestError } from "../host/client.js";
 
 export const mockLinkedInRoomAppId = "app_10000000-0000-4000-8000-000000000005" as AppId;
 
@@ -17,7 +9,6 @@ interface StoredVersion {
   readonly kind: "html" | "server";
   readonly fileCount: number | null;
   readonly sizeBytes: number | null;
-  apiAccess: AppApiAccess;
   readonly createdAt: string;
 }
 
@@ -165,12 +156,10 @@ function mockHtmlForApp(app: App, version: number): string {
 
 export class MockProgrammableApps {
   readonly #versions = new Map<AppId, StoredVersion[]>();
-  readonly #surfaces = new Map<AppUiSlot, UiSurfaceBinding>();
   readonly #kv = new Map<AppId, Map<string, KvRow>>();
 
   seed(apps: readonly App[], nowIso: string): App[] {
     this.#versions.clear();
-    this.#surfaces.clear();
     this.#kv.clear();
     return apps.map((app) => {
       const count = Math.max(1, app.version);
@@ -181,7 +170,6 @@ export class MockProgrammableApps {
           kind: app.kind,
           fileCount: app.bundleFileCount ?? (app.kind === "html" ? 1 : null),
           sizeBytes: app.kind === "html" ? 2048 + v * 512 : null,
-          apiAccess: "none",
           createdAt: nowIso,
         });
       }
@@ -193,35 +181,15 @@ export class MockProgrammableApps {
   decorate(app: App): App {
     const history = this.#versions.get(app.appId) ?? [];
     const latestVersion = history.length ? Math.max(...history.map((v) => v.version)) : app.version;
-    const active = history.find((v) => v.version === app.version);
-    const approved = history
-      .filter((v) => v.apiAccess !== "none")
-      .sort((a, b) => b.version - a.version)[0];
-    const access: AppApiAccess = app.kind === "html" ? (active?.apiAccess ?? "none") : "none";
-    const approvedVersion = app.kind === "html" ? (approved?.version ?? null) : null;
-    const stale =
-      app.kind === "html" &&
-      access === "none" &&
-      approvedVersion !== null &&
-      approvedVersion !== app.version;
-    const boundSlots: AppUiSlot[] = [];
-    for (const [slot, binding] of this.#surfaces) {
-      if (binding.appId === app.appId) boundSlots.push(slot);
-    }
     return {
       ...app,
       latestVersion,
-      apiGrant: { access, approvedVersion, stale },
-      boundSlots,
     };
   }
 
   onAppDeleted(appId: AppId): void {
     this.#versions.delete(appId);
     this.#kv.delete(appId);
-    for (const [slot, binding] of this.#surfaces) {
-      if (binding.appId === appId) this.#surfaces.delete(slot);
-    }
   }
 
   listVersions(app: App): AppVersionSummary[] {
@@ -233,39 +201,9 @@ export class MockProgrammableApps {
         kind: entry.kind,
         ...(entry.fileCount !== null ? { fileCount: entry.fileCount } : {}),
         sizeBytes: entry.sizeBytes,
-        approvedAccess: entry.apiAccess,
         active: entry.version === app.version,
         createdAt: entry.createdAt,
       }));
-  }
-
-  grantApiAccess(app: App, version: number, access: AppApiGrantAccess, nowIso: string): App {
-    if (app.kind !== "html") {
-      throw new HostClientRequestError({
-        code: "conflict",
-        status: 409,
-        message: "Opensteer API access can only be granted to static HTML apps.",
-      });
-    }
-    const history = this.#versions.get(app.appId) ?? [];
-    const target = history.find((entry) => entry.version === version);
-    if (!target || target.kind !== "html") {
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: `Version ${version} was not found for this app.`,
-      });
-    }
-    target.apiAccess = access;
-    return this.decorate({ ...app, updatedAt: nowIso });
-  }
-
-  revokeApiAccess(app: App, version: number | undefined, nowIso: string): App {
-    const history = this.#versions.get(app.appId) ?? [];
-    for (const entry of history) {
-      if (version === undefined || entry.version === version) entry.apiAccess = "none";
-    }
-    return this.decorate({ ...app, updatedAt: nowIso });
   }
 
   rollback(app: App, version: number, nowIso: string): App {
@@ -295,32 +233,6 @@ export class MockProgrammableApps {
     });
   }
 
-  listSurfaces(): UiSurfaceBinding[] {
-    return [...this.#surfaces.values()];
-  }
-
-  bindSurface(slot: AppUiSlot, app: App, nowIso: string): UiSurfaceBinding[] {
-    if (app.kind !== "html") {
-      throw new HostClientRequestError({
-        code: "conflict",
-        status: 409,
-        message: "Only static HTML apps can be applied to a UI surface.",
-      });
-    }
-    this.#surfaces.set(slot, {
-      slot,
-      appId: app.appId,
-      appName: app.name,
-      updatedAt: nowIso,
-    });
-    return this.listSurfaces();
-  }
-
-  resetSurface(slot: AppUiSlot): UiSurfaceBinding[] {
-    this.#surfaces.delete(slot);
-    return this.listSurfaces();
-  }
-
   viewUrl(app: App, theme: AppTheme): string {
     const html = prepareAppHtml(mockHtmlForApp(app, app.version), theme, false, {
       bridgeAvailable: false,
@@ -334,14 +246,10 @@ export class MockProgrammableApps {
     kind: "info" | "rpc",
     payload: Record<string, unknown>,
     context: {
-      readonly snapshot: Pick<HostSnapshot, "threads" | "tabs" | "waitingRequests">;
-      readonly apps: readonly App[];
       readonly nowIso: string;
-      readonly renameTask?: (taskId: string, title: string) => void;
     },
   ): unknown {
     const decorated = this.decorate(app);
-    const grant = decorated.apiGrant ?? { access: "none", approvedVersion: null, stale: false };
     if (kind === "info") {
       return {
         available: true,
@@ -349,9 +257,7 @@ export class MockProgrammableApps {
         name: decorated.name,
         version: decorated.version,
         latestVersion: decorated.latestVersion ?? decorated.version,
-        access: grant.access,
-        approvedVersion: grant.approvedVersion,
-        stale: grant.stale,
+        connectionAvailable: false,
         theme: "dark",
       };
     }
@@ -382,124 +288,11 @@ export class MockProgrammableApps {
       return { deleted: appKv.delete(key) };
     }
 
-    if (grant.access === "none") {
-      throw new HostClientRequestError({
-        code: "forbidden",
-        status: 403,
-        reason: grant.stale ? "app-api-approval-stale" : "app-api-not-granted",
-        message: grant.stale
-          ? "This version of the app has not been approved for Opensteer API access yet."
-          : "Opensteer API access is off for this app.",
-      });
-    }
-
-    if (method === "tasks.list") {
-      const includeDone = params.includeDone === true;
-      const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
-      const folder = typeof params.folder === "string" ? params.folder.trim() : "";
-      const limit =
-        typeof params.limit === "number" ? Math.min(200, Math.max(1, params.limit)) : 50;
-      const tasks = context.snapshot.threads
-        .filter((t) => t.listed !== false && (includeDone || t.doneAt === null))
-        .filter((t) => !query || t.title.toLowerCase().includes(query))
-        .filter((t) => !folder || t.folder === folder)
-        .slice(0, limit)
-        .map((t) => ({
-          id: t.id,
-          title: t.title,
-          status: t.status,
-          done: t.doneAt !== null,
-          accessMode: t.accessMode,
-          folder: t.folder ?? null,
-          icon: t.icon ?? null,
-          color: t.color ?? "slate",
-          pendingRequestCount: t.pendingRequests,
-          createdAt: t.createdAt,
-          updatedAt: t.updatedAt,
-        }));
-      return { tasks };
-    }
-    if (method === "tabs.list") {
-      const tabs = [...context.snapshot.tabs.rows.values()].map((tab) => ({
-        tabId: tab.tabId,
-        kind: tab.kind,
-        title: tab.title,
-        ...(tab.url ? { url: tab.url } : {}),
-        ...(tab.appId ? { appId: tab.appId } : {}),
-        groupId: tab.groupId ?? null,
-      }));
-      return { tabs, groups: [] };
-    }
-    if (method === "requests.list") {
-      return {
-        requests: context.snapshot.waitingRequests.map((item) => ({
-          id: item.request.id,
-          threadId: item.presentation?.threadId ?? item.request.originatingThreadId,
-          kind: item.request.kind,
-          status: item.request.status,
-          title: item.request.kind,
-          createdAt: item.request.createdAt,
-        })),
-      };
-    }
-    if (method === "apps.list") {
-      return {
-        apps: context.apps.map((item) => ({
-          appId: item.appId,
-          name: item.name,
-          kind: item.kind,
-          state: item.state,
-          version: item.version,
-        })),
-      };
-    }
-    if (method === "automations.list") {
-      return { automations: [] };
-    }
-
-    if (grant.access !== "read-write") {
-      throw new HostClientRequestError({
-        code: "forbidden",
-        status: 403,
-        reason: "app-api-read-write-required",
-        message: "This action requires Read & work API access for this app.",
-      });
-    }
-
-    if (method === "tasks.send") {
-      const taskId = String(params.taskId ?? "");
-      const thread = context.snapshot.threads.find((t) => t.id === taskId);
-      if (!thread) {
-        throw new HostClientRequestError({
-          code: "not_found",
-          status: 404,
-          message: "Task not found.",
-        });
-      }
-      if (thread.accessMode !== "approval-required") {
-        throw new HostClientRequestError({
-          code: "forbidden",
-          status: 403,
-          reason: "task-requires-person-send",
-          message: "Apps can only send directly to approval-required tasks.",
-        });
-      }
-      return { accepted: true };
-    }
-
-    if (
-      method === "tasks.update" &&
-      typeof params.taskId === "string" &&
-      typeof params.title === "string"
-    ) {
-      context.renameTask?.(params.taskId, params.title);
-      return { task: { id: params.taskId, title: params.title } };
-    }
-
+    if (method === "tools.list") return { tools: [] };
     throw new HostClientRequestError({
-      code: "bad_request",
-      status: 400,
-      message: `Unsupported mock app API method: ${method}`,
+      code: "not_found",
+      status: 404,
+      message: "That item is unavailable.",
     });
   }
 }

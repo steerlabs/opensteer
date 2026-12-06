@@ -26,10 +26,11 @@ import {
 } from "@opensteer/core";
 import type { StandardCdpAttemptReconciliation } from "@opensteer/protocol/standard-cdp";
 import type { RunnerAuxiliaryFrameFence, ShellSessionId } from "@opensteer/protocol";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { cancelPending } from "./request-cancellation.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
+import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { publishOperationTasks } from "./agent-session-store.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -39,11 +40,13 @@ import {
   connectionActive,
   connectionState,
   liveConnection,
+  pluginEndedUnrevoked,
 } from "./connection-liveness.js";
 import {
   ConnectionWaiting,
   grantAsHeld,
   grantCoverage,
+  intersectHeldGrants,
   lineageHoldsComputer,
 } from "./resource-access.js";
 
@@ -85,6 +88,7 @@ export type LineageAttempt =
     })
   | ConnectionAttempt<"plugin" | "shared-chrome">
   | ConnectionAttempt<"plugin-server">
+  | ConnectionAttempt<"plugin-connection">
   /** A message to a bridge's chat: written before it is sent, its status is its evidence. */
   | ConnectionAttempt<"chat">
   /** A command acting outside the database (G4): written before it acts, settled after. */
@@ -149,14 +153,20 @@ export async function connectionAttempts(
       readonly recovery: StandardCdpAttemptReconciliation | null;
       readonly grant: unknown;
       readonly coverage: unknown;
+      readonly parentGrant: unknown;
+      readonly parentCoverage: unknown;
       readonly sessionTargets: readonly { target: AgentOperationTarget; effect: string }[] | null;
       readonly shellFence: RunnerAuxiliaryFrameFence | null;
     }
   >`
     with floor as (
-      select *, revoked_at is not null
-        or (bridge_account_id is null and expires_at <= now()) as disconnected
-      from agent_connections where id = ${connectionId}
+      select agent_connections.*, parent.grant as parent_grant,
+        agent_connections.revoked_at is not null
+        or (agent_connections.principal_kind = 'mcp' and agent_connections.expires_at <= now())
+        or ${pluginEndedUnrevoked()} as disconnected
+      from agent_connections
+      left join agent_connections parent on parent.id = agent_connections.parent_connection_id
+      where agent_connections.id = ${connectionId}
     ),
     lineage_runs as (
       select r.* from runs r join floor f on f.id = r.connection_id
@@ -182,9 +192,14 @@ export async function connectionAttempts(
       -- computer its grant still holds (lineageHoldsComputer).
       select t.id from threads t cross join floor f
       where not f.disconnected and (
-        (f.grant->>'scope' = 'everything' and t.origin_connection_id is null) or
+        (f.grant->>'scope' = 'everything'
+          and (f.parent_grant is null or f.parent_grant->>'scope' = 'everything')
+          and t.origin_connection_id is null) or
         t.origin_connection_id = f.id
       ) and ${lineageHoldsComputer(sql`f.grant`, sql`f.bridge_senders`, sql`t.environment_id`, sql`f.user_id`)}
+        and (f.parent_grant is null or (
+          (f.parent_grant->>'scope' = 'everything' or f.parent_grant->>'tasks' = 'true') and
+          ${lineageHoldsComputer(sql`f.parent_grant`, sql`null`, sql`t.environment_id`, sql`f.user_id`)}))
     ),
     cdp_attempts as (
       select c.id, c.witness, b.runner_id
@@ -195,6 +210,14 @@ export async function connectionAttempts(
         and (f.disconnected or (c.witness->>'grantRevision')::integer < f.cleanup_minimum_grant_revision)
     ),
     attempts as (
+      select 'plugin-connection' as kind, child.id, null::double precision as generation,
+        null::text as thread_id, null::text as environment_id, null::text as runner_id,
+        null::text as runner_boot_id, true as handed_off,
+        child.cleanup_completed_at as terminal_evidence_at,
+        child.last_action_uncertain_at as contact_lost_at, null::text as run_id
+      from agent_connections child join floor f on f.id = child.parent_connection_id
+      where f.disconnected and (child.cleanup_completed_at is null or child.last_action_uncertain_at is not null)
+      union all
       select 'run-attempt' as kind, a.id, a.binding_generation as generation,
         a.thread_id, a.environment_id, a.runner_id, a.runner_boot_id, true as handed_off,
         a.terminal_evidence_at, a.contact_lost_at, a.run_id
@@ -379,6 +402,9 @@ export async function connectionAttempts(
       case when kind = 'session' and not floor.disconnected then floor.grant end as grant,
       case when kind = 'session' and not floor.disconnected
         then ${grantCoverage(sql`floor."grant"`, sql`floor.user_id`)} end as coverage,
+      case when kind = 'session' and not floor.disconnected then floor.parent_grant end as parent_grant,
+      case when kind = 'session' and not floor.disconnected and floor.parent_grant is not null
+        then ${grantCoverage(sql`floor.parent_grant`, sql`floor.user_id`)} end as parent_coverage,
       case when kind = 'session' and not floor.disconnected then (
         select jsonb_agg(distinct jsonb_build_object('target', o.target, 'effect', o.effect))
         from agent_operations o where o.session_id = attempts.id and o.state <> 'refused'
@@ -395,6 +421,8 @@ export async function connectionAttempts(
       disconnected,
       grant,
       coverage,
+      parentGrant,
+      parentCoverage,
       sessionTargets,
       recovery,
       shellFence,
@@ -405,7 +433,13 @@ export async function connectionAttempts(
       if (attempt.kind === "shell") return [{ ...attempt, targetFence: shellFence ?? null }];
       if (attempt.kind !== "session" || disconnected) return [attempt];
       // As the Home holds it now: a profile a device still covers was not withdrawn.
-      const currentGrant = grantAsHeld(AgentGrantSchema.parse(grant), coverage);
+      const held = grantAsHeld(AgentGrantSchema.parse(grant), coverage);
+      const currentGrant = parentGrant
+        ? intersectHeldGrants(
+            held,
+            grantAsHeld(AgentGrantSchema.parse(parentGrant), parentCoverage),
+          )
+        : held;
       const withdrawn = sessionTargets?.some(({ target: operationTarget, effect }) => {
         const target = agentOperationGrantTarget(operationTarget);
         if (target.kind === "device") return false;
@@ -419,6 +453,59 @@ export async function connectionAttempts(
 
 export function outstandingAttempts(attempts: readonly LineageAttempt[]) {
   return attempts.filter((attempt) => attempt.terminalEvidenceAt === null);
+}
+
+/** Acquire the parent and its existing children before updating any of their work. */
+export async function lockConnectionFamily(database: Transaction<DatabaseSchema>, id: string) {
+  const connections = database
+    .selectFrom("agentConnections")
+    .select(["id", "userId", "revokedAt", "grantRevision", "accessMode"]);
+  const root = await connections.where("id", "=", id).forNoKeyUpdate().executeTakeFirst();
+  if (!root) return [];
+  // A handover holding the parent can insert a child while the first statement waits.
+  const children = await connections
+    .where("parentConnectionId", "=", id)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  return [root, ...children];
+}
+
+/** Mark an internal binding permanently ended. The normal connection worker stops its work. */
+export async function revokePluginChildren(
+  database: Transaction<DatabaseSchema>,
+  rows: readonly { id: string; userId: UserId; grantRevision: number; revokedAt: Date | null }[],
+  now: Date,
+) {
+  const live = rows.filter((row) => row.revokedAt === null);
+  for (const row of live) {
+    await database
+      .updateTable("agentConnections")
+      .set({
+        revokedAt: now,
+        grantRevision: row.grantRevision + 1,
+        cleanupReason: "revoked",
+        cleanupRequestedAt: now,
+        cleanupCompletedAt: null,
+      })
+      .where("id", "=", row.id)
+      .execute();
+  }
+  for (const row of live) {
+    const threads = await database
+      .selectFrom("threads")
+      .select("id")
+      .where("originConnectionId", "=", row.id)
+      .where("removedAt", "is", null)
+      .orderBy("id")
+      .execute();
+    for (const thread of threads) await publishThreadSummary(database, thread.id);
+    await closeLostConnectionProposals(database, {
+      ownerUserId: row.userId,
+      connectionId: row.id,
+      all: true,
+    });
+  }
 }
 
 /** Expiry and pre-record revocations use the same sorted, per-connection claim. */
@@ -436,6 +523,7 @@ export async function requestExpiredCleanups(
         // A chat ends by what it is (its account, its computer, its grant), read by the one
         // state; no timer ends it.
         chatEndedUnrevoked(now),
+        pluginEndedUnrevoked(now),
       ]),
     )
     .where((eb) => eb.or([eb("cleanupReason", "is", null), eb("cleanupReason", "=", "narrowed")]))
@@ -443,6 +531,7 @@ export async function requestExpiredCleanups(
     .execute();
   for (const candidate of candidates)
     await commitPersonalMutation(database, async (tx) => {
+      const family = await lockConnectionFamily(tx, candidate.id);
       const row = await tx
         .selectFrom("agentConnections")
         .select([
@@ -453,12 +542,18 @@ export async function requestExpiredCleanups(
           "bridgeAccountId",
           "cleanupReason",
           "grantRevision",
+          "userId",
           chatEndedUnrevoked(now).as("accountEnded"),
+          pluginEndedUnrevoked(now).as("pluginEnded"),
         ])
         .where("id", "=", candidate.id)
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!row || (row.cleanupReason && row.cleanupReason !== "narrowed")) return;
+      if (row.pluginEnded) {
+        await revokePluginChildren(tx, [row], now);
+        return;
+      }
       if (row.accountEnded) {
         await tx
           .updateTable("agentConnections")
@@ -498,6 +593,11 @@ export async function requestExpiredCleanups(
         .where("id", "=", row.id)
         .execute();
       await dropConnectionTokens(tx, row.id);
+      await revokePluginChildren(
+        tx,
+        family.filter((child) => child.id !== row.id),
+        now,
+      );
       const originated = await tx
         .selectFrom("threads")
         .select("id")
@@ -516,6 +616,7 @@ export async function openCleanups(database: Kysely<DatabaseSchema>): Promise<st
     .select("id")
     .where("cleanupRequestedAt", "is not", null)
     .where((eb) => eb.or([eb("removedAt", "is", null), eb("cleanupCompletedAt", "is", null)]))
+    .orderBy(sql`parent_connection_id is null`)
     .orderBy("cleanupRequestedAt")
     .orderBy("id")
     .execute();

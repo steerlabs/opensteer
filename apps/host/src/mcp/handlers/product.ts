@@ -158,6 +158,16 @@ const chooseExecutionNext = "See the current choices with opensteer_ai_account_l
 const computerUnavailable = () =>
   new OpensteerError({ code: "not_found", message: "That computer is not available" });
 
+function taskDetail(caller: AgentCaller, thread: Thread) {
+  const { folder, icon, color, listed, ...task } = thread;
+  const plugin = caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
+  return {
+    ...task,
+    ...(plugin ? { folder, icon, color, listed } : {}),
+    link: formatReferenceLink(thread.id, thread.title),
+  };
+}
+
 export class ProductToolHandlers {
   /** Home commands through the one door (rule 2, A3), set by the handler table that has it. */
   #door: CommandTools | undefined;
@@ -598,6 +608,9 @@ export class ProductToolHandlers {
         throw forbidden("Parent task is unavailable");
     }
     const connectionAuthority = connectionAuthorityForLineage(caller);
+    const plugin =
+      caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
+    const folder = input.folder ? normalizeThreadFolder(input.folder) : undefined;
     const page = await this.#store.agentThreadPageForOwner({
       ...(parentThreadId ? { parentThreadId } : {}),
       ...(input.cursor ? { before: input.cursor } : {}),
@@ -606,13 +619,15 @@ export class ProductToolHandlers {
       maxItems: input.limit,
       ownerId: claims.requestedBy,
       ...(input.query ? { query: input.query } : {}),
+      ...(folder ? { folder } : {}),
+      ...(plugin && !parentThreadId ? { listedOnly: true } : {}),
       ...(input.changedSince ? { changedSince: new Date(input.changedSince) } : {}),
       ...(input.done === undefined ? {} : { done: input.done }),
       ...(input.hasPendingRequests === undefined
         ? {}
         : { hasPendingRequests: input.hasPendingRequests }),
       ...(connectionAuthority ? { connectionAuthority } : {}),
-      ...(caller.kind === "connection" ? { omitPendingRequests: true } : {}),
+      ...(caller.kind === "connection" && !plugin ? { omitPendingRequests: true } : {}),
       scope,
       ...(caller.kind === "connection" ? { nativeOnly: true } : {}),
       reader: callerReader(caller),
@@ -625,6 +640,15 @@ export class ProductToolHandlers {
         environmentConnected: this.#isEnvironmentConnected(summary.environmentId),
         environmentId: summary.environmentId,
         id: summary.id,
+        ...(plugin
+          ? {
+              accessMode: summary.accessMode,
+              color: summary.color,
+              createdAt: summary.createdAt,
+              folder: summary.folder ?? undefined,
+              icon: summary.icon ?? undefined,
+            }
+          : {}),
         link: formatReferenceLink(summary.id, summary.title ?? "Task"),
         parentThreadId: summary.parentThreadId,
         pendingRequests: summary.pendingRequests,
@@ -703,11 +727,10 @@ export class ProductToolHandlers {
     );
     const context = {
       thread: {
-        ...thread,
+        ...taskDetail(caller, thread),
         ...(connectionAuthority && recent.pendingRequestCount !== undefined
           ? { pendingRequests: recent.pendingRequestCount }
           : {}),
-        link: formatReferenceLink(thread.id, thread.title),
       },
       recentRuns: recent.runs.map(({ modelSelection, ...run }) => ({
         ...run,
@@ -788,10 +811,7 @@ export class ProductToolHandlers {
     if (!thread) throw missing();
     const { node: subagent, ...activity } = await this.#activity(caller, thread.id, input, node.id);
     return {
-      thread: {
-        ...thread,
-        link: formatReferenceLink(thread.id, thread.title),
-      },
+      thread: taskDetail(caller, thread),
       subagent,
       recentRuns: [],
       recentPlaces: [],

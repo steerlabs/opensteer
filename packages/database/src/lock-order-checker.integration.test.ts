@@ -439,6 +439,36 @@ integration("PostgreSQL global lock order checker", () => {
       await client.query("rollback");
     }
   });
+  it("orders publishers before internal plugin connections and orders child IDs", async () => {
+    await client.query(
+      "create temporary table agent_connections (id text primary key, plugin_id text)",
+    );
+    await client.query(
+      "insert into agent_connections values ('z', null), ('a', 'plugin'), ('b', 'plugin')",
+    );
+    const lock = (id: string) =>
+      client.query("select id from agent_connections where id=$1 for no key update", [id]);
+    await client.query("begin");
+    try {
+      await lock("z");
+      await lock("a");
+      await lock("b");
+    } finally {
+      await client.query("rollback");
+    }
+    for (const [first, second] of [
+      ["a", "z"],
+      ["b", "a"],
+    ] as const) {
+      await client.query("begin");
+      try {
+        await lock(first);
+        await expect(lock(second)).rejects.toThrow(/descending agent_connections IDs/u);
+      } finally {
+        await client.query("rollback");
+      }
+    }
+  });
   it("checks row locks acquired inside installed functions and triggers", async () => {
     await client.query(
       "create function pg_temp.phase3m_lock_deployment() returns void language plpgsql as $$ begin perform id from pg_temp.client_sync_state where id='a' for share; end $$",

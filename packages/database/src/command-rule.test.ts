@@ -485,8 +485,9 @@ describe("the command rule, generated from the table", () => {
       // profile, whose handler admits an agent itself; d is still asked (a new thing, D1). a and
       // c each count sharing an app by link and ending its sharing (`app.access.grant`, `.revoke`),
       // Cloud hosting deploys, cancels and removes shared copies. Server publish, start, stop
-      // and placement have agent handlers for held placements.
-    }).toEqual({ a: 64, b: 19, c: 59, d: 28 });
+      // and placement have agent handlers for held placements. Connection binding has an
+      // agent handler for a plugin in the publisher's lineage.
+    }).toEqual({ a: 65, b: 19, c: 60, d: 29 });
   });
 });
 

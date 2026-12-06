@@ -152,8 +152,6 @@ import {
 import { useToast } from "./toast.js";
 import { presentFailure } from "./use-action.js";
 import { openAppLink } from "./apps/app-links.js";
-import { isSafeModeSearch, SurfaceFrame } from "./apps/surface-frame.js";
-import { useUiSurfaces } from "@opensteer/client/react";
 import { thisComputerRunnerId } from "./this-computer.js";
 
 interface TaskStartDraft {
@@ -1320,37 +1318,7 @@ function ShellSidebar({
   ...props
 }: Omit<SidebarProps, "onNewTab"> & { readonly hostClient: HostClient }) {
   const newTab = useNewTab();
-  const location = useLocation();
-  const safeMode = isSafeModeSearch(location.search);
-  const surfaces = useUiSurfaces(hostClient, !safeMode && !props.collapsed);
-  const sidebarBinding =
-    safeMode || props.collapsed
-      ? undefined
-      : surfaces.surfaces.find((binding) => binding.slot === "sidebar");
-  const defaultSidebar = <Sidebar {...props} hostClient={hostClient} onNewTab={() => newTab()} />;
-  if (sidebarBinding) {
-    const classes = ["sidebar", "sidebar--custom"];
-    if (props.mobileOpen) classes.push("sidebar--open");
-    return (
-      <nav
-        aria-hidden={props.mobile && !props.mobileOpen}
-        aria-label="Main navigation"
-        className={classes.join(" ")}
-        id="app-sidebar"
-        inert={props.mobile && !props.mobileOpen}
-      >
-        <SurfaceFrame
-          binding={sidebarBinding}
-          fallback={defaultSidebar}
-          hostClient={hostClient}
-          onReset={() => surfaces.reset("sidebar")}
-          resetPending={surfaces.pendingSlot === "sidebar"}
-          slot="sidebar"
-        />
-      </nav>
-    );
-  }
-  return defaultSidebar;
+  return <Sidebar {...props} hostClient={hostClient} onNewTab={() => newTab()} />;
 }
 
 /**

@@ -6,12 +6,10 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, relative, sep } from "node:path";
 import {
-  AppApiGrantAccessSchema,
   AppBundleManifestSchema,
   AppIdSchema,
   AppKvKeySchema,
   AppNameSchema,
-  AppUiSlotSchema,
   OpensteerError,
   appAccessLimit,
   appBundleMaxBytes,
@@ -22,8 +20,6 @@ import {
   appKvMaxValueBytes,
   appMaxBytes,
   nonTerminalRunStatuses,
-  type AppApiAccess,
-  type AppApiGrantAccess,
   type AppBundleManifest,
   type AppHostedDeploymentId,
   type AppHostedKind,
@@ -31,7 +27,6 @@ import {
   type AppHostedStatus,
   type AppId,
   type AppServerSpec,
-  type AppUiSlot,
   type AppVersionSummary,
   type ComputerFolder,
   type EnvironmentId,
@@ -39,15 +34,16 @@ import {
   type RunnerId,
   type TabId,
   type ThreadId,
-  type UiSurfaceBinding,
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { withPersonalReadTransaction } from "./personal-transaction.js";
+import { AgentConnectionStore, type PluginBindingRequest } from "./agent-connection-store.js";
+import { withPersonalReadTransaction, withPersonalTransaction } from "./personal-transaction.js";
 import type { DatabaseSchema } from "./schema.js";
 import { administrationCommand, type CommandIdentity } from "./administration-command.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { jsonValue } from "./store-primitives.js";
+import { liveAgentConnection } from "./resource-access.js";
 
 export const appPortFirst = 49_152;
 export const appPortCount = 16_384;
@@ -177,7 +173,6 @@ export interface AppVersionRecord {
   readonly sha256: string | null;
   readonly sizeBytes: number | null;
   readonly bundle: AppBundleManifest | null;
-  readonly apiAccess: AppApiAccess;
   readonly server: AppServerSpec | null;
 }
 export interface AppRecord {
@@ -199,19 +194,8 @@ export interface AppRecord {
   readonly hosted?: AppHostedRecord | null;
   /** Read only by a list: whether a live entry of its access list lets someone else open it. */
   readonly shared?: boolean;
-  /** Highest version with a non-null API grant, if any (computed in the same query). */
-  readonly approvedVersion?: number | null;
 }
-export interface AppApiStatus {
-  readonly appId: AppId;
-  readonly name: string;
-  readonly kind: "html" | "server";
-  readonly version: number;
-  readonly latestVersion: number;
-  readonly access: AppApiAccess;
-  readonly approvedVersion: number | null;
-  readonly stale: boolean;
-}
+
 export interface AppKvEntry {
   readonly key: string;
   readonly value: unknown;
@@ -337,10 +321,21 @@ export class AppStore {
     ownerId: UserId,
     query?: string,
     authorize?: AppAuthorization,
+    connectionId?: string,
   ): Promise<PublishedApp[]> {
     return withPersonalReadTransaction(this.database, async (tx) => {
       await authorize?.(tx);
       await requireOwner(tx, ownerId);
+      const held = connectionId ? await liveAgentConnection(tx, ownerId, connectionId) : undefined;
+      const named =
+        held?.grant.scope === "selected"
+          ? held.grant.resources.flatMap((resource) =>
+              resource.kind === "plugin" && resource.target.kind === "installed"
+                ? [resource.target.pluginId]
+                : [],
+            )
+          : undefined;
+      if (named?.length === 0) return [];
       const pattern = query ? `%${query.replace(/[\\%_]/gu, (c) => `\\${c}`)}%` : undefined;
       const apps = await this.#records(
         tx,
@@ -358,6 +353,7 @@ export class AppStore {
                 ),
               ),
             );
+          if (named) filtered = filtered.where("apps.id", "in", named);
           if (pattern)
             filtered = filtered.where((eb) =>
               eb.or([
@@ -816,6 +812,7 @@ export class AppStore {
       readonly resumeAfterMove?: {
         readonly record?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
       };
+      readonly pluginBinding?: PluginBindingRequest;
     },
     authorize?: AppAuthorization,
   ): Promise<{
@@ -860,6 +857,19 @@ export class AppStore {
         });
     }
     return commitPersonalMutation(this.database, async (tx, mutation) => {
+      const binding =
+        input.pluginBinding ??
+        (input.appId
+          ? {
+              userId: input.scope.userId,
+              pluginId: input.appId,
+              originConnectionId: null,
+              subject: { kind: "person" } as const,
+            }
+          : undefined);
+      const bind = binding
+        ? await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, binding)
+        : undefined;
       await authorize?.(tx);
       const { agentHome } = await authorizeRun(tx, input.scope);
       if (!input.appId && !input.html && !parsedBundle)
@@ -962,7 +972,6 @@ export class AppStore {
           sha256: input.html?.sha256 ?? null,
           sizeBytes: input.html?.sizeBytes ?? input.bundle?.totalBytes ?? null,
           bundle: parsedBundle ? jsonValue(parsedBundle) : null,
-          apiAccess: null,
           server: input.server ?? null,
           createdByRun: input.scope.runId,
           publishKey: input.publishKey,
@@ -1010,9 +1019,9 @@ export class AppStore {
           )
           .execute();
       }
-      // Prune unapproved, inactive version payloads older than the retention window so repeated
+      // Prune inactive version payloads older than the retention window so repeated
       // publishes do not grow disk usage unboundedly while keeping publish_key rows intact for
-      // durable idempotency replays. Always retain the newest N, active_version, and granted versions.
+      // durable idempotency replays. Always retain the newest N and the active version.
       const keepFloor = version - appVersionRetentionLimit + 1;
       if (keepFloor > 1) {
         const prunable = (
@@ -1022,7 +1031,6 @@ export class AppStore {
             .where("appId", "=", app.id)
             .where("version", "<", keepFloor)
             .where("version", "<>", version)
-            .where("apiAccess", "is", null)
             .where("prunedAt", "is", null)
             .orderBy("version")
             // FOR NO KEY UPDATE: clearing pruned app_versions payloads in key order while keeping publish_key.
@@ -1080,6 +1088,12 @@ export class AppStore {
       }
       // Hosting keeps the explicitly shared version. A local publish only clears legacy local links.
       const revokedAccess = await revokeAllAccess(tx, app.id, "local");
+      if (bind) {
+        await sql`set constraints mirror_registry_app, mirror_registry_app_update immediate`.execute(
+          tx,
+        );
+        await bind(app.id, version);
+      }
       if (threadId) {
         const existingCard = await tx
           .selectFrom("transcriptItems")
@@ -1459,24 +1473,6 @@ export class AppStore {
         .set((eb) => ({ desiredState: "stopped", generation: eb("generation", "+", 1) }))
         .where("appId", "=", app.id)
         .execute();
-      // Unbind any UI surface immediately so deleting apps never remain bound (rank: apps -> app_servers -> ui_surfaces -> app_hosted_deployments -> app_hosted_cleanup_queue -> transcript_items).
-      const boundSlots = (
-        await tx
-          .selectFrom("uiSurfaces")
-          .select("slot")
-          .where("ownerId", "=", ownerId)
-          .where("appId", "=", app.id)
-          .orderBy("slot")
-          // FOR UPDATE: deleting ui_surfaces rows for a deleting app in key order.
-          .forUpdate()
-          .execute()
-      ).map((row) => row.slot);
-      if (boundSlots.length > 0)
-        await tx
-          .deleteFrom("uiSurfaces")
-          .where("ownerId", "=", ownerId)
-          .where("slot", "in", boundSlots)
-          .execute();
       const hostedToCleanup = await tx
         .selectFrom("appHostedDeployments")
         .select("appId")
@@ -1566,19 +1562,7 @@ export class AppStore {
       const activeVersion = app.activeVersion;
       const rows = await tx
         .selectFrom("pluginRegistryVersions as version")
-        // Stage 5 drops the app API tier projection.
-        .innerJoin("appVersions as legacy", (join) =>
-          join
-            .onRef("legacy.appId", "=", "version.pluginId")
-            .onRef("legacy.version", "=", "version.version"),
-        )
-        .select([
-          "version.version",
-          "version.pages",
-          "version.server",
-          "legacy.apiAccess",
-          "version.createdAt",
-        ])
+        .select(["version.version", "version.pages", "version.server", "version.createdAt"])
         .where("version.pluginId", "=", app.id)
         .where("version.prunedAt", "is", null)
         .orderBy("version.version", "desc")
@@ -1593,115 +1577,9 @@ export class AppStore {
           sizeBytes: row.pages?.sizeBytes ?? null,
           createdAt: row.createdAt.toISOString(),
           active: row.version === activeVersion,
-          approvedAccess: row.apiAccess ?? "none",
         };
       });
     });
-  }
-
-  /** Grants Opensteer App Bridge API access to one immutable static version of an app. */
-  async grantApiAccess(
-    ownerId: UserId,
-    appId: string,
-    version: number,
-    access: AppApiGrantAccess,
-  ): Promise<PublishedApp> {
-    const id = parseAppId(appId);
-    const parsedAccess = AppApiGrantAccessSchema.parse(access);
-    return commitPersonalMutation(this.database, async (tx) => {
-      const app = await lockApp(tx, ownerId, id);
-      const target = await tx
-        .selectFrom("appVersions")
-        .select(["version", "server", "prunedAt"])
-        .where("appId", "=", app.id)
-        .where("version", "=", version)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!target || target.prunedAt !== null)
-        throw new OpensteerError({ code: "not_found", message: "App version not found" });
-      if (target.server)
-        throw new OpensteerError({
-          code: "conflict",
-          reason: "app-api-server-unsupported",
-          message:
-            "Opensteer API access is only available for static HTML and bundle apps, not mutable server processes.",
-        });
-      await tx
-        .updateTable("appVersions")
-        .set({ apiAccess: parsedAccess })
-        .where("appId", "=", app.id)
-        .where("version", "=", version)
-        .execute();
-      await tx
-        .updateTable("apps")
-        .set({ updatedAt: new Date() })
-        .where("id", "=", app.id)
-        .execute();
-      const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
-      if (!record?.version) throw missing();
-      return { ...record, version: record.version };
-    });
-  }
-
-  /** Revokes Opensteer App Bridge API access for one version or all versions of an app. */
-  async revokeApiAccess(ownerId: UserId, appId: string, version?: number): Promise<PublishedApp> {
-    const id = parseAppId(appId);
-    return commitPersonalMutation(this.database, async (tx) => {
-      const app = await lockApp(tx, ownerId, id);
-      let versionsQuery = tx
-        .selectFrom("appVersions")
-        .select("version")
-        .where("appId", "=", app.id)
-        .where("apiAccess", "is not", null);
-      if (version !== undefined) versionsQuery = versionsQuery.where("version", "=", version);
-      const versions = (await versionsQuery.orderBy("version").forNoKeyUpdate().execute()).map(
-        (row) => row.version,
-      );
-      if (versions.length > 0) {
-        await tx
-          .updateTable("appVersions")
-          .set({ apiAccess: null })
-          .where("appId", "=", app.id)
-          .where("version", "in", versions)
-          .execute();
-        await tx
-          .updateTable("apps")
-          .set({ updatedAt: new Date() })
-          .where("id", "=", app.id)
-          .execute();
-      }
-      const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
-      if (!record?.version) throw missing();
-      return { ...record, version: record.version };
-    });
-  }
-
-  /** Fast live authorization read for the App Bridge on an app's isolated origin. */
-  async checkApiAccess(ownerId: UserId, appId: string): Promise<AppApiStatus> {
-    const id = parseAppId(appId);
-    await requireOwner(this.database, ownerId);
-    const [app] = await this.#records(this.database, (query) =>
-      query.where("apps.id", "=", id).where("apps.ownerId", "=", ownerId),
-    );
-    if (!app?.version || app.deleting) throw missing();
-    const kind = app.version.server ? "server" : "html";
-    const access: AppApiAccess = kind === "server" ? "none" : app.version.apiAccess;
-    const approvedVersion = app.approvedVersion ?? null;
-    const stale =
-      kind === "html" &&
-      access === "none" &&
-      approvedVersion !== null &&
-      approvedVersion !== app.version.version;
-    return {
-      appId: app.id,
-      name: app.name,
-      kind,
-      version: app.version.version,
-      latestVersion: app.latestVersion,
-      access,
-      approvedVersion,
-      stale,
-    };
   }
 
   async validateRollback(ownerId: UserId, appId: AppId, version: number, component: boolean) {
@@ -1764,6 +1642,12 @@ export class AppStore {
   }> {
     const id = parseAppId(appId);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
+      const bind = await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
+        userId: ownerId,
+        pluginId: id,
+        originConnectionId: null,
+        subject: { kind: "person" },
+      });
       const app = await lockApp(tx, ownerId, id);
       await this.#rollbackTarget(tx, app.id, app.computerId, targetVersion, component);
       const pinned = targetVersion !== app.latestVersion;
@@ -1794,6 +1678,12 @@ export class AppStore {
       // Local version rollback never silently deletes or breaks the cloud-shared copy;
       // the owner explicitly updates or removes the cloud copy when ready.
       const revokedAccess = await revokeAllAccess(tx, app.id, "local");
+      if (bind) {
+        await sql`set constraints mirror_registry_app, mirror_registry_app_update immediate`.execute(
+          tx,
+        );
+        await bind(app.id, targetVersion);
+      }
       mutation.bumpResource("tab");
       const [record] = await this.#records(tx, (query) => query.where("apps.id", "=", app.id));
       if (!record?.version) throw missing();
@@ -1809,11 +1699,11 @@ export class AppStore {
   async kvGet(ownerId: UserId, appId: string, key: string): Promise<AppKvEntry | null> {
     const id = parseAppId(appId);
     const parsedKey = AppKvKeySchema.parse(key);
-    await this.get(ownerId, id);
+    await this.#kvOwner(this.database, ownerId, id);
     const row = await this.database
-      .selectFrom("appKv")
+      .selectFrom("pluginKv")
       .select(["key", "value", "updatedAt"])
-      .where("appId", "=", id)
+      .where("pluginId", "=", id)
       .where("key", "=", parsedKey)
       .executeTakeFirst();
     return row ?? null;
@@ -1821,11 +1711,11 @@ export class AppStore {
 
   async kvList(ownerId: UserId, appId: string, prefix?: string): Promise<AppKvEntry[]> {
     const id = parseAppId(appId);
-    await this.get(ownerId, id);
+    await this.#kvOwner(this.database, ownerId, id);
     let query = this.database
-      .selectFrom("appKv")
+      .selectFrom("pluginKv")
       .select(["key", "value", "updatedAt"])
-      .where("appId", "=", id);
+      .where("pluginId", "=", id);
     if (prefix) {
       const escaped = prefix.replace(/[\\%_]/gu, (c) => `\\${c}`);
       query = query.where("key", "like", `${escaped}%`);
@@ -1850,21 +1740,21 @@ export class AppStore {
         code: "bad_request",
         message: `KV value exceeds the ${appKvMaxValueBytes} byte limit`,
       });
-    return withDatabaseTransaction(this.database, async (tx) => {
-      await lockApp(tx, ownerId, id);
+    return withPersonalTransaction(this.database, async (tx) => {
+      await this.#kvOwner(tx, ownerId, id);
       const existing = await tx
-        .selectFrom("appKv")
+        .selectFrom("pluginKv")
         .select(["sizeBytes"])
-        .where("appId", "=", id)
+        .where("pluginId", "=", id)
         .where("key", "=", parsedKey)
         .executeTakeFirst();
       const appStats = await tx
-        .selectFrom("appKv")
+        .selectFrom("pluginKv")
         .select((eb) => [
           eb.fn.countAll<string>().as("count"),
           sql<string>`coalesce(sum(size_bytes), 0)`.as("bytes"),
         ])
-        .where("appId", "=", id)
+        .where("pluginId", "=", id)
         .executeTakeFirstOrThrow();
       const currentCount = Number(appStats.count);
       const currentAppBytes = Number(appStats.bytes);
@@ -1881,10 +1771,10 @@ export class AppStore {
         });
       if (delta > 0) {
         const ownerStats = await tx
-          .selectFrom("appKv")
-          .innerJoin("apps", "apps.id", "appKv.appId")
-          .select(sql<string>`coalesce(sum(app_kv.size_bytes), 0)`.as("bytes"))
-          .where("apps.ownerId", "=", ownerId)
+          .selectFrom("pluginKv")
+          .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "pluginKv.pluginId")
+          .select(sql<string>`coalesce(sum(plugin_kv.size_bytes), 0)`.as("bytes"))
+          .where("plugin.ownerId", "=", ownerId)
           .executeTakeFirstOrThrow();
         if (Number(ownerStats.bytes) + delta > appKvMaxBytesPerOwner)
           throw new OpensteerError({
@@ -1894,16 +1784,16 @@ export class AppStore {
       }
       const now = new Date();
       await tx
-        .insertInto("appKv")
+        .insertInto("pluginKv")
         .values({
-          appId: id,
+          pluginId: id,
           key: parsedKey,
           value: jsonValue(JSON.parse(serialized)),
           sizeBytes,
           updatedAt: now,
         })
         .onConflict((oc) =>
-          oc.columns(["appId", "key"]).doUpdateSet({
+          oc.columns(["pluginId", "key"]).doUpdateSet({
             value: jsonValue(JSON.parse(serialized)),
             sizeBytes,
             updatedAt: now,
@@ -1917,104 +1807,27 @@ export class AppStore {
   async kvDelete(ownerId: UserId, appId: string, key: string): Promise<boolean> {
     const id = parseAppId(appId);
     const parsedKey = AppKvKeySchema.parse(key);
-    return withDatabaseTransaction(this.database, async (tx) => {
-      await lockApp(tx, ownerId, id);
+    return withPersonalTransaction(this.database, async (tx) => {
+      await this.#kvOwner(tx, ownerId, id);
       const deleted = await tx
-        .deleteFrom("appKv")
-        .where("appId", "=", id)
+        .deleteFrom("pluginKv")
+        .where("pluginId", "=", id)
         .where("key", "=", parsedKey)
         .executeTakeFirst();
       return deleted.numDeletedRows > 0n;
     });
   }
 
-  async listSurfaces(ownerId: UserId): Promise<UiSurfaceBinding[]> {
-    return withPersonalReadTransaction(this.database, async (tx) => {
-      await requireOwner(tx, ownerId);
-      const rows = await tx
-        .selectFrom("uiSurfaces")
-        .innerJoin("apps", "apps.id", "uiSurfaces.appId")
-        .select(["uiSurfaces.slot", "uiSurfaces.appId", "apps.name", "uiSurfaces.updatedAt"])
-        .where("uiSurfaces.ownerId", "=", ownerId)
-        .where("apps.ownerId", "=", ownerId)
-        .where("apps.deleting", "=", false)
-        .where("apps.latestVersion", ">", 0)
-        .orderBy("uiSurfaces.slot")
-        .execute();
-      return rows.map((row) => ({
-        slot: row.slot,
-        appId: row.appId,
-        appName: row.name,
-        updatedAt: row.updatedAt.toISOString(),
-      }));
-    });
-  }
-
-  async boundSlotsByApp(
-    ownerId: UserId,
-    appIds: readonly AppId[],
-  ): Promise<ReadonlyMap<AppId, readonly AppUiSlot[]>> {
-    const byApp = new Map<AppId, AppUiSlot[]>();
-    if (!appIds.length) return byApp;
-    const rows = await this.database
-      .selectFrom("uiSurfaces")
-      .select(["appId", "slot"])
-      .where("ownerId", "=", ownerId)
-      .where("appId", "in", appIds)
-      .orderBy("slot")
-      .execute();
-    for (const row of rows) {
-      const existing = byApp.get(row.appId) ?? [];
-      existing.push(row.slot);
-      byApp.set(row.appId, existing);
-    }
-    return byApp;
-  }
-
-  async bindSurface(
-    ownerId: UserId,
-    slot: AppUiSlot,
-    appId: string,
-  ): Promise<{ readonly surfaces: UiSurfaceBinding[]; readonly affectedAppIds: readonly AppId[] }> {
-    const parsedSlot = AppUiSlotSchema.parse(slot);
-    const id = parseAppId(appId);
-    const affected = await commitPersonalMutation(this.database, async (tx) => {
-      const app = await lockApp(tx, ownerId, id);
-      const previous = await tx
-        .selectFrom("uiSurfaces")
-        .select("appId")
-        .where("ownerId", "=", ownerId)
-        .where("slot", "=", parsedSlot)
-        .executeTakeFirst();
-      const now = new Date();
-      await tx
-        .insertInto("uiSurfaces")
-        .values({ ownerId, slot: parsedSlot, appId: app.id, updatedAt: now })
-        .onConflict((oc) =>
-          oc.columns(["ownerId", "slot"]).doUpdateSet({ appId: app.id, updatedAt: now }),
-        )
-        .execute();
-      return [...new Set([app.id, ...(previous ? [previous.appId] : [])])];
-    });
-    return { surfaces: await this.listSurfaces(ownerId), affectedAppIds: affected };
-  }
-
-  async resetSurface(
-    ownerId: UserId,
-    slot: AppUiSlot,
-  ): Promise<{ readonly surfaces: UiSurfaceBinding[]; readonly affectedAppIds: readonly AppId[] }> {
-    const parsedSlot = AppUiSlotSchema.parse(slot);
-    const affected = await commitPersonalMutation(this.database, async (tx) => {
-      await requireOwner(tx, ownerId);
-      const removed = await tx
-        .deleteFrom("uiSurfaces")
-        .where("ownerId", "=", ownerId)
-        .where("slot", "=", parsedSlot)
-        .returning("appId")
-        .executeTakeFirst();
-      return removed ? [removed.appId] : [];
-    });
-    return { surfaces: await this.listSurfaces(ownerId), affectedAppIds: affected };
+  async #kvOwner(database: Kysely<DatabaseSchema>, owner: UserId, pluginId: AppId) {
+    const plugin = await database
+      .selectFrom("pluginRegistryPlugins")
+      .select("id")
+      .where("ownerId", "=", owner)
+      .where("id", "=", pluginId)
+      .where("deleting", "=", false)
+      .where("activeVersion", "is not", null)
+      .executeTakeFirst();
+    if (!plugin) throw missing();
   }
 
   async #records(
@@ -2044,9 +1857,6 @@ export class AppStore {
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         ...(row.shared === undefined ? {} : { shared: row.shared }),
-        ...(row.approvedVersion === undefined
-          ? {}
-          : { approvedVersion: row.approvedVersion === null ? null : Number(row.approvedVersion) }),
         version:
           row.latestVersion > 0
             ? {
@@ -2054,7 +1864,6 @@ export class AppStore {
                 sha256: row.sha256,
                 sizeBytes: row.sizeBytes === null ? null : Number(row.sizeBytes),
                 bundle: row.bundle ?? null,
-                apiAccess: row.apiAccess ?? "none",
                 server: row.server,
               }
             : null,
@@ -2184,17 +1993,11 @@ function appQuery(database: Kysely<DatabaseSchema>, sharedAt?: Date, includeHost
       "appVersions.sha256",
       "appVersions.sizeBytes",
       "appVersions.bundle",
-      "appVersions.apiAccess",
       "appVersions.server",
       "appServers.port",
       "appServers.desiredState",
       "appServers.generation",
       "appServers.lastError",
-      sql<
-        number | null
-      >`(select max(v.version) from app_versions v where v.app_id = apps.id and v.api_access is not null)`.as(
-        "approvedVersion",
-      ),
     ])
     .$if(sharedAt !== undefined, (query) =>
       query.select(

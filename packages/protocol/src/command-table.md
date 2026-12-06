@@ -125,11 +125,12 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf | B |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | — | the person's acknowledgement of evidence; an agent must not clear it |
 
-## Plugins (25)
+## Plugins (26)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `plugins.publish` | a plugin ← its proposed parts | widen-self | now | ask | now | now | A | A held placement can publish in the caller’s own lineage. |
+| `plugins.connection.set` | a plugin ← `pluginId` | narrow / widen-self | now | ask | now | now | A | The publisher's live grant and effective mode bound the plugin connection. |
 | `plugins.server.start` | a server ← `pluginId` and its placement | widen-self | now | ask | now | now | A | Starts an exact registered generation on the held computer. |
 | `plugins.server.place` | a server ← `pluginId`, `version`, `targetDeviceId` | widen-self | now | ask | now | now | A | Fences the old generation and records the retained source on the named computer. |
 | `plugins.server.stop` | a server ← `pluginId` | narrow | now | ask | now | now | A | Stops the generation and waits for Runner evidence when connected. |

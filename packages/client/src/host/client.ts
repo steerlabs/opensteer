@@ -863,8 +863,6 @@ export interface HostSnapshot {
   readonly appsRevision: number;
   /** Bumped on reconnects where notices may have been missed; every mounted app record rereads. */
   readonly appsResyncRevision?: number;
-  /** Bumped when bound UI surfaces (`apps.surfaces.list`) may have changed or on reconnect. */
-  readonly appsSurfacesRevision?: number;
   /** Per-app record revision bumped for every appId in `host.apps.changed`; `useApp` rereads. */
   readonly appRecordVersions?: Readonly<Record<string, number>>;
   /**

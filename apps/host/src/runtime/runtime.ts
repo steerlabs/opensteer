@@ -2635,6 +2635,8 @@ export async function createHostRuntime(
     });
     const providerNames = localProviders;
     pluginExecutions = new PluginExecutions({
+      apps: () => requiredService(apps, "Apps"),
+      localServerTool: (...input) => providerNames.ownerServerTool(...input),
       localName: (context, plugin) => providerNames.name(context, plugin),
       service: pluginService,
       store,
@@ -4059,17 +4061,19 @@ export async function createHostRuntime(
     const pluginRegistry = new PluginRegistryStore(database, runnerActivity);
     const pluginPages = new PluginPages({
       service: pluginService,
+      registry: pluginRegistry,
       assertOwner: (userId) => requirePersonalOwner(database, userId),
       access: async (userId, plugin) =>
         (await pluginAgentStore.settings(userId)).find((row) => row.pluginId === plugin)?.access ??
         "all",
       staticPages: {
-        find: (user, plugin) => pluginRegistry.staticPage(user, plugin),
-        respond: (input, page) => apps.staticPageResponse(input, page),
+        find: (user, plugin, version) => pluginRegistry.staticPage(user, plugin, version),
+        respond: (input, page, token) => apps.staticPageResponse(input, page, token),
       },
       serverPages: {
-        find: (user, plugin) => pluginRegistry.serverPage(user, plugin),
-        respond: (input, user, server) => apps.componentPageResponse(input, user, server),
+        find: (user, plugin, version) => pluginRegistry.serverPage(user, plugin, version),
+        respond: (input, user, server, version) =>
+          apps.componentPageResponse(input, user, server, version),
       },
     });
     const pluginTools = new PluginToolHandlers({
@@ -4093,6 +4097,13 @@ export async function createHostRuntime(
     });
     const pluginOwnerApi = new PluginOwnerApi({
       service: pluginService,
+      database,
+      connections: connectionStore,
+      bindingChanged: (owner) => {
+        realtime.publishConnectionsChanged(owner);
+        connectionMaintenance?.wake();
+      },
+      call: (owner, input, signal) => pluginExecutions!.callOwner(owner, input, signal),
       registry: pluginRegistry,
       published: {
         registry: pluginRegistry,

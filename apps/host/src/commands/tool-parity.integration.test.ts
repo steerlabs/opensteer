@@ -195,6 +195,7 @@ const withoutTool: Readonly<Record<string, string>> = {
   "ui.publish": "the command door publishes interface builds",
   "ui.activate": "the command door activates interface builds",
   "plugins.publish": "the canonical publication command has no legacy tool of the same shape",
+  "plugins.connection.set": "plugin bindings are configured through the command door",
   "plugins.server.start": "legacy app_start uses the app.start alias",
   "plugins.server.place": "only the canonical command moves a server",
   "plugins.server.stop": "legacy app_stop uses the app.stop alias",

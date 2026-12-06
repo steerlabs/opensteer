@@ -41,6 +41,7 @@ import {
 } from "./computer-apps.test-support.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
 import { connectAgent } from "./connected-agent.test-support.js";
+import { traceQueries } from "./trace-queries.test-support.js";
 import {
   acceptCallerRun,
   acknowledgeCommands,
@@ -56,25 +57,6 @@ import {
 const reportPath = process.env.OPENSTEER_HOT_PATH_REPORT;
 const iterations = reportPath ? Number(process.env.OPENSTEER_HOT_PATH_ITERATIONS ?? 31) : 1;
 const warmups = iterations > 1 ? 4 : 0;
-
-function traceQueries(record: (sql: string) => void) {
-  const prototype: { query(...args: unknown[]): unknown } = pg.Client.prototype;
-  const query = prototype.query;
-  return vi.spyOn(prototype, "query").mockImplementation(function (
-    this: pg.Client,
-    ...args: unknown[]
-  ) {
-    const first = args[0];
-    record(
-      typeof first === "string"
-        ? first
-        : first && typeof first === "object" && "text" in first && typeof first.text === "string"
-          ? first.text
-          : "<unknown>",
-    );
-    return Reflect.apply(query, this, args);
-  });
-}
 
 it.skipIf(Boolean(reportPath))(
   "marks a task without an agent session Done within its query budget",
@@ -273,7 +255,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * contexts of its own and is never counted), and every path's statement texts, sorted, must
  * equal those recorded with this same test on the overhaul head before the pool (4910b97d7),
  * adjusted for the removal of the team server and embedder replay sweep, the guard against
- * migrating team databases, and plugin server recovery and canonical grant reads. A statement
+ * migrating team databases, plugin server recovery and canonical grant reads, and plugin
+ * connection ancestry and app access tier removal. A statement
  * added, removed or changed on any of these paths fails it. Two paths pin your own agents' tool calls
  * as rule 7 asks (B9): "Run MCP task read", a native Run's, and "automation program task read",
  * a Trigger program's, each one MCP call over its own open session. To record the fixture again,
