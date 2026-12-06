@@ -1909,9 +1909,9 @@ test("hold handoff wakes the task; a later Run can resume and another task canno
     },
     onError: (e) => errors.push(e),
   });
-  continuations.start();
-  await vi.waitFor(() => expect(queued).toHaveLength(1), { timeout: 2000 });
+  continuations.notify();
   await continuations.close();
+  expect(queued).toHaveLength(1);
   expect(JSON.stringify(queued)).toContain("plugin_resume");
   const other = await run();
   await expect(call(other, "plugin_resume", { executionId: id })).rejects.toThrow("unavailable");
