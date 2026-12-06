@@ -2855,8 +2855,11 @@ export async function createHostRuntime(
             asleepSince,
             identity.connectionGeneration,
           );
+          // The Runner's message lane waits on this hook, so only the record itself is awaited.
           if (asleepSince === null) {
-            await deviceAskReconciler?.reconcileRunner(identity.runnerId);
+            void deviceAskReconciler
+              ?.reconcileRunner(identity.runnerId)
+              .catch(reportMutationFailure);
           }
           if (changed) void runnerChanged(true);
         },
