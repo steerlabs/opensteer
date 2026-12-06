@@ -25,6 +25,7 @@ import {
   withDatabaseTransaction,
 } from "./connection.js";
 import { inheritExecutionClock } from "./personal-transaction.js";
+import { jsonValue } from "./store-primitives.js";
 import type {
   ClientChangeOperation,
   ClientEntityKind,
@@ -545,7 +546,7 @@ class Mutation {
             entityKind: change.entityKind,
             entityId: change.entityId,
             operation: change.operation,
-            payload: change.payload,
+            payload: jsonValue(change.payload),
             createdAt: at,
           })),
         )
@@ -595,7 +596,7 @@ class Mutation {
           prunedThroughSequence: floor,
           retainedChangeCount: count,
           lastCommitAt: this.hasVisibleChange ? at : state.lastCommitAt,
-          resourceRevisions: revisions,
+          resourceRevisions: jsonValue(revisions),
           pendingRequestCount: state.pendingRequestCount + this.#counters.pendingRequestCount,
           needsYouCount: state.needsYouCount + this.#counters.needsYouCount,
           unreadTaskCount: state.unreadTaskCount + this.#counters.unreadTaskCount,

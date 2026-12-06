@@ -6,10 +6,8 @@ import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import type { PluginCaller } from "../../plugins/engine-protocol.js";
 import { z } from "zod";
 import {
-  agentGrantAccess,
   AgentOperationIdSchema,
   agentOperationHoldMs,
-  agentOperationGrantTarget,
   OpensteerError,
   type ThreadAccessMode,
   type ThreadId,
@@ -20,7 +18,11 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { PluginChange, PluginResourceCategory } from "@opensteer/protocol";
-import type { OpensteerStore, PluginAgentStore } from "@opensteer/database";
+import {
+  PluginRegistryStore,
+  type OpensteerStore,
+  type PluginAgentStore,
+} from "@opensteer/database";
 import type { AgentToolHandlers, ToolCall } from "./types.js";
 import { requireRun } from "../operations.js";
 import {
@@ -127,11 +129,11 @@ export class PluginToolHandlers {
     const access = (id: string) => {
       const configured = settings.find((s) => s.pluginId === id)?.access ?? "all";
       if (caller.kind !== "connection" || configured === "off") return configured;
-      const granted = agentGrantAccess(caller.grant, {
-        kind: "plugin",
-        target: pluginGrantTarget(id),
-      });
-      return !granted ? "off" : granted === "read" ? "read-only" : configured;
+      return grantHolds(caller.grant, id, true)
+        ? configured
+        : grantHolds(caller.grant, id, false)
+          ? "read-only"
+          : "off";
     };
     const entries = [
       ...plugins
@@ -457,11 +459,13 @@ export class PluginToolHandlers {
         .where("state", "=", "completed")
         .executeTakeFirst();
       if (!receipt?.targetGeneration) throw unavailable();
-      const receiptTarget = agentOperationGrantTarget(receipt.target);
+      const receiptTarget = receipt.target.grant;
       if (receiptTarget.kind !== "plugin") throw unavailable();
       const originTarget = canonicalJson(receiptTarget.target);
-      const provider = (await providers()).find(
-        (item) => canonicalJson(pluginGrantTarget(item.id)) === originTarget,
+      const provider = (await providers()).find((item) =>
+        receipt.target.serverId
+          ? item.id === `app_server_${receipt.target.serverId}`
+          : canonicalJson(pluginGrantTarget(item.id)) === originTarget,
       );
       if (provider?.version !== receipt.targetGeneration) throw unavailable();
       continuation = { taskId, row };
@@ -474,8 +478,14 @@ export class PluginToolHandlers {
         readOnly: true,
       };
     }
-    const grant = { kind: "plugin", target: pluginGrantTarget(target.plugin) } as const;
     if (!(await holds(target.plugin, !target.readOnly || continuationWrites))) throw unavailable();
+    const serverId = target.plugin.startsWith("app_server_")
+      ? target.plugin.slice("app_server_".length)
+      : undefined;
+    const registry = new PluginRegistryStore(o.store.database);
+    const pluginId = serverId ? await registry.localServerId(serverId) : target.plugin;
+    if (!pluginId) throw unavailable();
+    const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;
     if (continuation) {
       const { taskId } = continuation;
       let { row } = continuation;
@@ -515,7 +525,12 @@ export class PluginToolHandlers {
       operationKey: call.operationKey,
       tool,
       input: call.input,
-      target: { grant, name: target.name.slice(0, 255), device: null },
+      target: {
+        grant,
+        ...(serverId ? { serverId } : {}),
+        name: target.name.slice(0, 255),
+        device: null,
+      },
       targetGeneration: target.version,
       effect: target.readOnly ? "read" : "write",
       calls,

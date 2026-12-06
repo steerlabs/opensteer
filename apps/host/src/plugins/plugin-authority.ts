@@ -571,8 +571,6 @@ function pluginAccess(grant: AgentGrant, plugin: string) {
 }
 
 export function pluginGrantTarget(plugin: string): AgentGrantPluginTarget {
-  if (plugin.startsWith("app_server_"))
-    return { kind: "local-server", serverId: plugin.slice("app_server_".length) };
   if (plugin.startsWith("app_device_"))
     return { kind: "device-account", integrationConnectionId: plugin.slice("app_device_".length) };
   return { kind: "installed", pluginId: plugin };

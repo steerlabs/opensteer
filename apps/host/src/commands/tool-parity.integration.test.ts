@@ -570,10 +570,15 @@ async function setUpParity() {
     const app = async (caller: Caller, desiredState: "running" | "stopped" | null) => {
       const id = `app_${randomUUID()}` as never;
       await host.store.database
-        .insertInto("apps")
+        .insertInto("pluginRegistryPlugins")
         .values({
           id,
-          computerId: appsComputer.runnerId,
+          source: { kind: "app", computerId: appsComputer.runnerId },
+          namespace: null,
+          description: null,
+          originConnectionId: null,
+          activeVersion: 1,
+          activeVersionBase: null,
           ownerId: owner,
           threadId: null,
           runId: null,
@@ -584,9 +589,10 @@ async function setUpParity() {
         .execute();
       if (desiredState)
         await host.store.database
-          .insertInto("appServers")
+          .insertInto("pluginServers")
           .values({
-            appId: id,
+            pluginId: id,
+            version: 1,
             computerId: appsComputer.runnerId,
             port: (appPort += 1),
             desiredState,
@@ -594,13 +600,26 @@ async function setUpParity() {
           })
           .execute();
       await host.store.database
-        .insertInto("appVersions")
+        .insertInto("pluginRegistryVersions")
         .values({
-          appId: id,
+          pluginId: id,
           version: 1,
-          sha256: null,
-          sizeBytes: null,
-          server: { folder: "/parity/app", command: "node app.js" } as never,
+          sandbox: null,
+          pages: null,
+          pageSource: "server",
+          packageDigest: null,
+          packageFormat: null,
+          packageManifest: null,
+          publishCallerKey: null,
+          server: {
+            kind: "http",
+            source: "in-place",
+            page: true,
+            spec: {
+              folder: { computerId: appsComputer.runnerId, path: "/parity/app" },
+              command: "node app.js",
+            },
+          },
           createdByRun: full.runId as never,
           publishKey: id,
         })
@@ -612,10 +631,15 @@ async function setUpParity() {
     const page = async (caller: Caller) => {
       const id = `app_${randomUUID()}` as never;
       await host.store.database
-        .insertInto("apps")
+        .insertInto("pluginRegistryPlugins")
         .values({
           id,
-          computerId: appsComputer.runnerId,
+          source: { kind: "app", computerId: appsComputer.runnerId },
+          namespace: null,
+          description: null,
+          originConnectionId: null,
+          activeVersion: 1,
+          activeVersionBase: null,
           ownerId: owner,
           threadId: null,
           runId: null,
@@ -625,12 +649,17 @@ async function setUpParity() {
         })
         .execute();
       await host.store.database
-        .insertInto("appVersions")
+        .insertInto("pluginRegistryVersions")
         .values({
-          appId: id,
+          pluginId: id,
           version: 1,
-          sha256: "a".repeat(64),
-          sizeBytes: 10,
+          sandbox: null,
+          pages: { sha256: "a".repeat(64), sizeBytes: 10 },
+          pageSource: "pages",
+          packageDigest: null,
+          packageFormat: null,
+          packageManifest: null,
+          publishCallerKey: null,
           server: null,
           createdByRun: full.runId as never,
           publishKey: id,

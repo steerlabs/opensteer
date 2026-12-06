@@ -40,6 +40,7 @@ export {
 } from "./operation-budget.js";
 
 export * from "./resource-access.js";
+export { placedRunnerPlugins } from "./local-mcp-server-store.js";
 export * from "./run-personal-context.js";
 export * from "./command-attempts.js";
 export * from "./plugin-server-attempts.js";

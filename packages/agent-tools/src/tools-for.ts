@@ -105,6 +105,7 @@ export function grantOffersTool(
   grant: AgentGrant | undefined,
   name: AgentToolName,
   accessMode: ThreadAccessMode,
+  coveredPluginAccess?: "read" | "read-write",
 ): boolean {
   if (!grant) return true;
   // A local server is a folder package on the person's computer, running outside any
@@ -118,7 +119,9 @@ export function grantOffersTool(
       : !(family as readonly AgentGrantToolFamily[]).includes("settings");
   if (family === "widen" || family === "owner-context") return false;
   const granted = agentGrantToolFamilies(grant);
-  return family.some((member) => granted.has(member));
+  return family.some(
+    (member) => granted.has(member) || (member === "plugins" && coveredPluginAccess),
+  );
 }
 
 const connectionSurface: ReadonlySet<AgentToolName> = new Set([
@@ -164,6 +167,8 @@ export function toolsFor(caller: {
   readonly accessMode: ThreadAccessMode;
   /** The grant of the connection whose lineage this work is in. */
   readonly grant?: AgentGrant;
+  /** Plugin server parts covered by the connection's live device grant. */
+  readonly coveredPluginAccess?: "read" | "read-write";
   /**
    * False for work without the person's personal context (a chat anyone in the conversation can
    * message): it is offered no automation, whose program would run as the person.
@@ -179,8 +184,13 @@ export function toolsFor(caller: {
         caller.capabilities[tool.capability] === true) &&
       (tool.access !== "settings" || caller.accessMode === "full-access") &&
       (caller.kind === "connection"
-        ? offersConnectionTool(caller.grant, tool.name, caller.accessMode)
-        : grantOffersTool(caller.grant, tool.name, caller.accessMode)),
+        ? offersConnectionTool(
+            caller.grant,
+            tool.name,
+            caller.accessMode,
+            caller.coveredPluginAccess,
+          )
+        : grantOffersTool(caller.grant, tool.name, caller.accessMode, caller.coveredPluginAccess)),
   );
 }
 
@@ -188,13 +198,17 @@ function offersConnectionTool(
   grant: AgentGrant | undefined,
   name: AgentToolName,
   mode: ThreadAccessMode,
+  coveredPluginAccess: "read" | "read-write" | undefined,
 ): boolean {
   // A connection always signs in with its grant; one without reads as holding nothing.
   if (!grant) return false;
   if (grant.scope === "selected") {
     if (name === "plugin_execute")
-      return grant.resources.some(
-        (resource) => resource.kind === "plugin" && resource.access === "read-write",
+      return (
+        coveredPluginAccess === "read-write" ||
+        grant.resources.some(
+          (resource) => resource.kind === "plugin" && resource.access === "read-write",
+        )
       );
     const profile = grant.resources.some(({ kind }) => kind === "browser-profile");
     if (name === "saved_login_request" || name === "card_request") return profile;
@@ -205,5 +219,5 @@ function offersConnectionTool(
         ({ kind }) => kind === "browser-profile" || kind === "chrome-tabs",
       );
   }
-  return grantOffersTool(grant, name, mode);
+  return grantOffersTool(grant, name, mode, coveredPluginAccess);
 }

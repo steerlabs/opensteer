@@ -61,7 +61,7 @@ export const startScheduleWorker = (
     }).pipe(Effect.forkIn(scope));
     yield* Effect.gen(function* () {
       yield* Effect.flatten(ScheduleHostReady);
-      yield* pluginEngine.scheduler.recover(config.runner);
+      yield* pluginEngine.scheduler.recover(config.runner, dispatch);
       yield* tick.pipe(Effect.repeat(Schedule.spaced(config.pollMilliseconds)));
     }).pipe(Effect.forkIn(scope));
     return { wakeWebhookSources: Queue.offer(sourcesChanged, undefined).pipe(Effect.asVoid) };

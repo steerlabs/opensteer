@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { callPluginTool } from "@opensteer/client/plugins";
+import { RequestIdSchema } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { personalWebBuildId } from "@opensteer/protocol";
@@ -14,9 +15,11 @@ import { z } from "zod";
 import { sql } from "kysely";
 import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 import { RunFileRelay } from "../agents/run-file-relay.js";
+import { integrationGateway } from "../computer-apps/computer-apps.test-support.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import {
   connectCallerMachine,
+  dispatchCallerRun,
   startPrivateMachineHost,
   waitForCondition,
 } from "../runtime/private-machine-host.test-support.js";
@@ -51,6 +54,7 @@ const executionReceipt = z.object({ executionId: z.string() });
 integration("an installed plugin's write under a supervised connection", () => {
   const close: (() => Promise<unknown>)[] = [];
   let host: Awaited<ReturnType<typeof startPrivateMachineHost>>;
+  let machine: Awaited<ReturnType<typeof connectCallerMachine>>;
   let pluginId: string;
   beforeAll(async () => {
     const database = await cloneTestDatabase("host");
@@ -96,7 +100,7 @@ integration("an installed plugin's write under a supervised connection", () => {
       agentHomePath: host.agentHome.path,
       helperBinary: testNativeFsHelperBinary,
     }).transport;
-    const machine = await connectCallerMachine(host, {
+    machine = await connectCallerMachine(host, {
       name: "Home computer",
       token: host.hostingRunnerEnrollmentToken,
     });
@@ -131,6 +135,7 @@ const fire = mutation({ input: object({ name: string() }) }, async ({ sql }, { n
 });
 export default defineApp({}, { tools: router({ tick, count, fire }), schedules: {
   personal: userInterval({ hours: 1 }, fire, { name: "personal" }),
+  run: userInterval({ hours: 1 }, fire, { name: "run" }),
   supervised: userInterval({ hours: 1 }, fire, { name: "supervised" }),
   disconnect: userInterval({ hours: 1 }, fire, { name: "disconnect" }),
 } });`,
@@ -761,20 +766,25 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       admittedGrantRevision: null,
       modeCeiling: "full-access",
     });
-    const forceDue = () =>
-      sql`update plugin_engine.plugin_engine_schedules
+    const due = await sql`update plugin_engine.plugin_engine_schedules
       set next_at = (now() at time zone 'UTC') - interval '1 second'
       where app = ${pluginId} and name = 'personal'`.execute(database);
-    await forceDue();
-    await waitForCondition(async () =>
-      Boolean(
-        await database
+    expect(due.numAffectedRows).toBe(1n);
+    await vi.waitFor(
+      async () => {
+        const attempts = await database
           .selectFrom("pluginExecutions")
-          .select("id")
+          .select(["state", "reason"])
           .where("scheduledRunId", "is not", null)
-          .where("state", "=", "completed")
-          .executeTakeFirst(),
-      ),
+          .execute();
+        const engine =
+          await sql`select status, failure from plugin_engine.plugin_engine_scheduled_runs
+        where app = ${pluginId} and name = 'personal'`.execute(database);
+        expect(attempts, JSON.stringify(engine.rows)).toEqual([
+          expect.objectContaining({ state: "completed" }),
+        ]);
+      },
+      { timeout: 15_000 },
     );
     const attempt = await database
       .selectFrom("pluginExecutions")
@@ -791,7 +801,39 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     });
   });
 
-  it("uses the same Request for a Supervised enabler’s schedule and its approved firing", async () => {
+  it("records the enabling Run and its Full access ceiling", async () => {
+    const run = await dispatchCallerRun(host, machine, {
+      key: "schedule-run",
+      title: "Enable schedule",
+    });
+    close.unshift(() => run.complete());
+    const gateway = await integrationGateway(run.integrationTools);
+    close.unshift(() => gateway.close());
+    const result = await gateway.call("opensteer_command", {
+      command: {
+        type: "plugins.schedule.configure",
+        pluginId,
+        schedule: "run",
+        enabled: true,
+        idempotencyKey: randomUUID(),
+      },
+    });
+    expect(result).toMatchObject({ status: "done" });
+    expect(
+      await host.store.database
+        .selectFrom("pluginScheduleAuthority")
+        .selectAll()
+        .where("pluginId", "=", pluginId)
+        .where("scheduleName", "=", "run")
+        .executeTakeFirst(),
+    ).toMatchObject({
+      enablerThreadId: run.threadId,
+      enablerConnectionId: null,
+      modeCeiling: "full-access",
+    });
+  });
+
+  it("asks through a Request and resumes the same Supervised firing", async () => {
     const database = host.store.database;
     const agent = await connectAgent(host, { scope: "everything" }, "approval-required");
     close.unshift(() => agent.close());
@@ -806,7 +848,21 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     const commandRequest = z
       .object({ status: z.literal("pending"), requestId: z.string() })
       .parse(proposed.structuredContent);
-    await answerRequest(commandRequest.requestId, "allow");
+    expect(
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.command.approve",
+          idempotencyKey: randomUUID(),
+          requestId: RequestIdSchema.parse(commandRequest.requestId),
+          expectedRevision: (await host.store.requests.revision(
+            commandRequest.requestId as never,
+          ))!,
+        },
+        { headers: host.ownerHeaders },
+      ),
+    ).toMatchObject({ outcome: { status: "done" } });
     expect(
       await database
         .selectFrom("pluginScheduleAuthority")
@@ -829,7 +885,17 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
         .where("connectionId", "=", agent.id)
         .where("scheduledRunId", "is not", null)
         .executeTakeFirst();
-    await waitForCondition(async () => (await firing())?.state === "waiting");
+    const expectFiring = (state: "waiting" | "completed") =>
+      vi.waitFor(
+        async () => {
+          const engine =
+            await sql`select status, failure from plugin_engine.plugin_engine_scheduled_runs
+        where app = ${pluginId} and name = 'supervised'`.execute(database);
+          expect((await firing())?.state, JSON.stringify(engine.rows)).toBe(state);
+        },
+        { timeout: 15_000 },
+      );
+    await expectFiring("waiting");
     const held = (await firing())!;
     expect(held).toMatchObject({
       handoff: false,
@@ -852,7 +918,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       },
       { headers: host.ownerHeaders },
     );
-    await waitForCondition(async () => (await firing())?.state === "completed");
+    await expectFiring("completed");
     expect(await firing()).toMatchObject({
       id: held.id,
       handoff: true,
@@ -887,7 +953,16 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
         .where("scheduledRunId", "is not", null)
         .executeTakeFirst();
     await waitForCondition(async () => (await firing())?.handoff === true);
-    await new AgentConnectionStore(database).revoke(host.ownerId, agent.id);
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "connection.revoke",
+        connectionId: agent.id,
+        idempotencyKey: randomUUID(),
+      },
+      { headers: host.ownerHeaders },
+    );
     expect(
       await database
         .selectFrom("pluginScheduleAuthority")

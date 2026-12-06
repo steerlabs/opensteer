@@ -1210,7 +1210,6 @@ export const commandTable: CommandTable = {
     family: "plugins",
     scope: "nameable",
     step: "A",
-    stepFor: { connections: "B" },
     faces: two({ class: "widen-self", lineage: true }, { class: "narrow" }),
     face: (c) => (c.enabled ? 0 : 1),
     governsKinds: ["plugin"],

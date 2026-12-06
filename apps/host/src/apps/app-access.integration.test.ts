@@ -657,7 +657,7 @@ it("puts your own agents' sharing through the one door, and refuses it without a
       { headers: host.ownerHeaders },
     );
     expect((await held).isError).not.toBe(true);
-    expect(await host.store.database.selectFrom("appAccess").select("id").execute()).toEqual([]);
+    expect(await host.store.database.selectFrom("pluginAccess").select("id").execute()).toEqual([]);
   } finally {
     for (const done of close) await done();
     await database.drop();
@@ -679,11 +679,16 @@ async function publishPage(
   const appId = `app_${randomUUID()}`;
   const now = new Date();
   await database
-    .insertInto("apps")
+    .insertInto("pluginRegistryPlugins")
     .values({
       id: appId as never,
       ownerId: owner.ownerId,
-      computerId: owner.agentHomeComputerId as never,
+      source: { kind: "app", computerId: owner.agentHomeComputerId },
+      namespace: null,
+      description: null,
+      originConnectionId: null,
+      activeVersion: 1,
+      activeVersionBase: null,
       threadId: null,
       runId: null,
       name,
@@ -694,12 +699,17 @@ async function publishPage(
     })
     .execute();
   await database
-    .insertInto("appVersions")
+    .insertInto("pluginRegistryVersions")
     .values({
-      appId,
+      pluginId: appId,
       version: 1,
-      sha256,
-      sizeBytes: bytes.byteLength,
+      sandbox: null,
+      pages: { sha256, sizeBytes: bytes.byteLength },
+      pageSource: "pages",
+      packageDigest: null,
+      packageFormat: null,
+      packageManifest: null,
+      publishCallerKey: null,
       server: null,
       createdByRun: null,
       publishKey: `publish-${randomUUID()}`,

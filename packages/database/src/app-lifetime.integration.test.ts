@@ -214,7 +214,7 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
       server: { port: reservation.port },
     });
     expect(
-      (await database.selectFrom("appVersions").select("createdByRun").execute()).map(
+      (await database.selectFrom("pluginRegistryVersions").select("createdByRun").execute()).map(
         (row) => row.createdByRun,
       ),
     ).toEqual([null, null, null]);
@@ -251,9 +251,9 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
     expect(removing).toEqual([reservation.appId]);
     expect(
       await database
-        .selectFrom("appServers")
-        .select("appId")
-        .where("appId", "=", reservation.appId)
+        .selectFrom("pluginServers")
+        .select("pluginId")
+        .where("pluginId", "=", reservation.appId)
         .execute(),
     ).toEqual([]);
   } finally {

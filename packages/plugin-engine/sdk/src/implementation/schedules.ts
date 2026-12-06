@@ -546,26 +546,6 @@ export const makeSchedules = (
         tool: declared.tool,
         input: declared.input,
       };
-      const admission = yield* dispatch?.admit(invocation) ?? Effect.succeed("run" as const);
-      if (admission === "decline")
-        return yield* conclude("interrupted", "AccessRevoked", "runtime");
-      if (admission === "wait") {
-        yield* query(() =>
-          db.updateMany("scheduledRuns", {
-            where: (b) =>
-              b.and(
-                b("id", "=", claim.id),
-                b("revision", "=", claim.revision),
-                b("status", "=", "running"),
-              ),
-            set: {
-              status: "awaiting-approval",
-              expiresAt: claim.expiresAt ?? new Date(time.getTime() + 24 * 60 * 60 * 1000),
-            },
-          }),
-        );
-        return;
-      }
       const call = Effect.gen(function* () {
         const response = yield* tools.call({
           app: setting.app,
@@ -582,8 +562,29 @@ export const makeSchedules = (
           response: { action: "accept" },
         });
       });
-      const response = yield* dispatch ? dispatch.execute(invocation, call) : call;
-      yield* complete(claim, response, sources.source);
+      const result = yield* dispatch
+        ? dispatch.execute(invocation, call)
+        : Effect.map(call, (response) => ({ status: "ran" as const, response }));
+      if (result.status === "decline")
+        return yield* conclude("interrupted", "AccessRevoked", "runtime");
+      if (result.status !== "ran") {
+        yield* query(() =>
+          db.updateMany("scheduledRuns", {
+            where: (b) =>
+              b.and(
+                b("id", "=", claim.id),
+                b("revision", "=", claim.revision),
+                b("status", "=", "running"),
+              ),
+            set: {
+              status: "awaiting-approval",
+              expiresAt: claim.expiresAt ?? new Date(time.getTime() + 24 * 60 * 60 * 1000),
+            },
+          }),
+        );
+        return;
+      }
+      yield* complete(claim, result.response, sources.source);
       const final = yield* readRun(claim.id).pipe(
         Effect.catchTag("ScheduleNotFound", () => Effect.succeed(null)),
       );
@@ -851,7 +852,7 @@ export const makeSchedules = (
       }),
     ).pipe(Effect.as(null));
   const dispatcher: ScheduleDispatcher = {
-    recover: (runner) =>
+    recover: (runner, dispatch) =>
       Effect.gen(function* () {
         const rows = yield* query(() =>
           db.findMany("scheduledRuns", {
@@ -859,7 +860,12 @@ export const makeSchedules = (
           }),
         );
         const runs = yield* parse(Schema.Array(StoredScheduledRun), rows);
-        for (const run of runs) yield* finish(run, "interrupted", "RunnerStopped", "runtime");
+        for (const run of runs) {
+          yield* finish(run, "interrupted", "RunnerStopped", "runtime");
+          yield* dispatch?.settled(
+            publicRun({ ...run, status: "interrupted", failure: "RunnerStopped" }),
+          ) ?? Effect.void;
+        }
       }),
     nextWake: Effect.gen(function* () {
       const settings = yield* query(() =>
@@ -968,23 +974,56 @@ export const makeSchedules = (
                 );
                 if (claim === null) return;
                 const sources = observedSources();
+                const conclude = (
+                  status: "failed" | "interrupted",
+                  failure: string,
+                  source: CallFailureSource,
+                ) =>
+                  finish(claim, status, failure, source).pipe(
+                    Effect.andThen(
+                      dispatch?.settled(publicRun({ ...claim, status, failure })) ?? Effect.void,
+                    ),
+                  );
                 yield* Effect.gen(function* () {
                   const settings = yield* readSettings(claim.scheduleId);
                   yield* authorize({ ...settings, phase: "resume" });
-                  const response = yield* tools
+                  const resume = tools
                     .resume({
                       requestId,
                       owner: pending.owner,
                       response: { action: answer },
                     })
                     .pipe(Effect.provideService(CurrentActor, settings.actor ?? undefined));
+                  const result = yield* dispatch && answer === "accept"
+                    ? Effect.flatMap(definition(settings), (tool) =>
+                        dispatch.execute(
+                          {
+                            run: publicRun(claim),
+                            version: tool.version,
+                            tool: tool.tool,
+                            input: tool.input,
+                            approvedLegacyRun: true,
+                          },
+                          resume,
+                        ),
+                      )
+                    : Effect.map(resume, (response) => ({ status: "ran" as const, response }));
+                  if (result.status !== "ran")
+                    return yield* conclude("interrupted", "AccessRevoked", "runtime");
+                  const response = result.response;
                   yield* complete(claim, response, sources.source);
+                  if (dispatch) {
+                    const final = yield* readRun(claim.id).pipe(
+                      Effect.catchTag("ScheduleNotFound", () => Effect.succeed(null)),
+                    );
+                    if (final && terminal(final.status)) yield* dispatch.settled(publicRun(final));
+                  }
                 }).pipe(
                   Effect.withErrorReporting,
                   Effect.catch((error) =>
-                    finish(claim, "failed", diagnostic(error), sources.source(error)),
+                    conclude("failed", diagnostic(error), sources.source(error)),
                   ),
-                  Effect.onInterrupt(() => finish(claim, "interrupted", "Interrupted", "runtime")),
+                  Effect.onInterrupt(() => conclude("interrupted", "Interrupted", "runtime")),
                   Effect.provideService(CallFailureSources, sources.observe),
                   Effect.provideService(InvocationRun, claim.id),
                   Effect.withSpan("schedule.run", {

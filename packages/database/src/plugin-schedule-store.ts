@@ -11,6 +11,7 @@ import {
 } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 import { lockRequestThreads } from "./request-persistence.js";
+import { jsonValue } from "./store-primitives.js";
 
 type Db = Kysely<DatabaseSchema>;
 type Tx = Transaction<DatabaseSchema>;
@@ -88,6 +89,7 @@ export interface ScheduledPluginInvocation {
   readonly deploymentId: string;
   readonly tool: string;
   readonly input: import("zod").JSONType;
+  readonly approvedLegacyRun?: true;
 }
 
 export function scheduledExecutionId(run: string) {
@@ -98,7 +100,6 @@ export function admitPluginSchedule(
   database: Db,
   ownerId: UserId,
   input: ScheduledPluginInvocation,
-  handoff: boolean,
   engineProcess?: NonNullable<
     import("kysely").Selectable<DatabaseSchema["pluginExecutions"]>["engineProcess"]
   >,
@@ -163,7 +164,7 @@ export function admitPluginSchedule(
         .selectAll()
         .where("id", "=", id)
         .executeTakeFirst();
-      const automatic = mode === "full-access" || mode === "auto";
+      const automatic = input.approvedLegacyRun || mode === "full-access" || mode === "auto";
       const revision = execution.agentConnection?.grantRevision ?? null;
       if (
         previous &&
@@ -186,7 +187,6 @@ export function admitPluginSchedule(
       )
         return "decline";
       const now = new Date();
-      if (previous && !handoff) return "run";
       if (previous && request) {
         await tx
           .updateTable("pluginExecutions")
@@ -195,7 +195,7 @@ export function admitPluginSchedule(
             handoff: true,
             engineUnsent: null,
             admittedAccessMode: mode,
-            engineProcess: engineProcess ?? null,
+            engineProcess: engineProcess ? jsonValue(engineProcess) : null,
             updatedAt: now,
           })
           .where("id", "=", id)
@@ -281,7 +281,6 @@ export function admitPluginSchedule(
           .execute();
         return "wait";
       }
-      if (!handoff) return "run";
       await tx
         .insertInto("pluginExecutions")
         .values({
@@ -297,7 +296,7 @@ export function admitPluginSchedule(
           mode: "automatic",
           state: "running",
           engineUnsent: null,
-          engineProcess: engineProcess ?? null,
+          engineProcess: engineProcess ? jsonValue(engineProcess) : null,
           handoff: true,
           requestId: null,
           interactionId: null,
@@ -335,20 +334,21 @@ export async function settlePluginSchedule(
   const row = await database
     .updateTable("pluginExecutions")
     .set(({ eb }) => ({
-      state:
-        outcome === "failed" && !answered
-          ? eb
-              .case()
-              .when("handoff", "=", true)
-              .then("interrupted" as const)
-              .else("failed" as const)
-              .end()
-          : outcome,
+      state: eb
+        .case()
+        .when("contactLostAt", "is not", null)
+        .then("interrupted" as const)
+        .when(eb.and([eb.val(outcome === "failed" && !answered), eb("handoff", "=", true)]))
+        .then("interrupted" as const)
+        .else(outcome)
+        .end(),
       terminalEvidenceAt: now,
-      contactLostAt:
+      contactLostAt: eb.fn.coalesce(
+        "contactLostAt",
         outcome === "completed" || answered
-          ? null
+          ? eb.val(null)
           : eb.case().when("handoff", "=", true).then(now).else(null).end(),
+      ),
       updatedAt: now,
     }))
     .where("scheduledRunId", "=", runId)

@@ -28,11 +28,16 @@ integration("mixed workspace layout", () => {
       updatedAt: new Date().toISOString(),
     };
     await f.database
-      .insertInto("apps")
+      .insertInto("pluginRegistryPlugins")
       .values({
         id: app.appId,
         ownerId: f.ownerId,
-        computerId: f.runnerId,
+        source: { kind: "app", computerId: f.runnerId },
+        namespace: null,
+        description: null,
+        activeVersion: null,
+        activeVersionBase: null,
+        originConnectionId: null,
         name: app.name,
         threadId: null,
         runId: null,

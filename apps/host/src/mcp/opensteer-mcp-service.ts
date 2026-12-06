@@ -43,6 +43,7 @@ import {
   agentOperationGrantTarget,
   agentWithheldNext,
   type AgentAccessChange,
+  type AgentGrant,
   type AgentOperationTarget,
   type Thread,
   type UserId,
@@ -58,6 +59,7 @@ import {
   grantedDeviceApprovals,
   readLiveAgentConnectionRow,
   lineageAllowsPersonalContext,
+  coveredPluginServers,
   reachesTarget,
   type OpensteerStore,
 } from "@opensteer/database";
@@ -728,7 +730,7 @@ export class OpensteerMcpService {
       const passwordsOff = typeof passwords === "function" ? !passwords() : passwords === false;
       // The grant as the Home holds it is part of the key: what a device covers there (a profile
       // or an app approved since) can change at one revision.
-      const cacheKey = `${sessionAuthority(caller)}:${caller.agentConnection?.consentVersion ?? 0}:${passwordsOff ? 0 : 1}:${JSON.stringify(caller.grant)}`;
+      const cacheKey = `${sessionAuthority(caller)}:${caller.agentConnection?.consentVersion ?? 0}:${passwordsOff ? 0 : 1}:${coveredServerAccess(caller.grant) ?? ""}:${JSON.stringify(caller.grant)}`;
       let compiled = this.#connectionToolCache.get(cacheKey);
       if (!compiled) {
         const offered = await this.#toolsFor(caller);
@@ -1397,10 +1399,14 @@ export class OpensteerMcpService {
   }
 
   async #toolsFor(caller: AgentCaller) {
+    const grant =
+      callerLineage(caller)?.grant ?? (caller.kind === "connection" ? caller.grant : undefined);
+    const coveredPluginAccess = coveredServerAccess(grant);
     const offered = toolsFor({
       ...caller,
       // The same grant-derived set a lineage Run's dispatch plan carries.
-      ...(callerLineage(caller) ? { grant: callerLineage(caller)!.grant } : {}),
+      ...(grant ? { grant } : {}),
+      ...(coveredPluginAccess ? { coveredPluginAccess } : {}),
       personalContext:
         caller.kind === "connection" ||
         lineageAllowsPersonalContext(caller.agentConnection ?? null),
@@ -1780,6 +1786,16 @@ const revalidationFrames: ReadonlySet<string> = new Set(["host.connections-chang
 function sessionAuthority(caller: AgentCaller): string {
   const lineage = callerLineage(caller);
   return lineage ? `${lineage.agentConnectionId}:${lineage.revision}:${caller.accessMode}` : "";
+}
+
+function coveredServerAccess(grant: AgentGrant | undefined) {
+  if (!grant) return;
+  const servers = coveredPluginServers(grant);
+  return servers.some(({ access }) => access === "read-write")
+    ? "read-write"
+    : servers.length
+      ? "read"
+      : undefined;
 }
 
 function responseEnded(response: ServerResponse): Promise<void> {

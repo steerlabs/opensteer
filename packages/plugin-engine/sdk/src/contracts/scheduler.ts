@@ -16,18 +16,21 @@ export interface ScheduleInvocation {
   readonly version: VersionId;
   readonly tool: string;
   readonly input: unknown;
+  /** An accepted approval already held in the engine when the Home adopted schedule admission. */
+  readonly approvedLegacyRun?: true;
 }
 
 /** Product-owned admission around the SDK's normal scheduled tool dispatch. */
 export interface ScheduleDispatch {
   readonly decided: (run: ScheduledRun) => Effect.Effect<boolean, StorageError>;
-  readonly admit: (
-    invocation: ScheduleInvocation,
-  ) => Effect.Effect<"run" | "wait" | "decline", StorageError>;
   readonly execute: <A, E, R>(
     invocation: ScheduleInvocation,
     operation: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E | StorageError, R>;
+  ) => Effect.Effect<
+    { readonly status: "ran"; readonly response: A } | { readonly status: "wait" | "decline" },
+    E | StorageError,
+    R
+  >;
   readonly settled: (run: ScheduledRun) => Effect.Effect<void, StorageError>;
 }
 
@@ -44,7 +47,10 @@ export interface ScheduleDispatcher {
       operation: Effect.Effect<void, StorageError>,
     ) => Effect.Effect<void, StorageError>;
   }) => Effect.Effect<void, StorageError>;
-  readonly recover: (runner: string) => Effect.Effect<void, StorageError>;
+  readonly recover: (
+    runner: string,
+    dispatch?: ScheduleDispatch,
+  ) => Effect.Effect<void, StorageError>;
   readonly nextWake: Effect.Effect<Date | null, StorageError>;
 }
 

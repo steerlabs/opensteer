@@ -3,9 +3,30 @@ import { sql, type Kysely } from "kysely";
 export const pluginFinalCutoverMigrationName = "0153_plugin_final_cutover_contract";
 
 export async function applyPluginFinalCutover(database: Kysely<unknown>) {
+  // Older Hosts could still write a server selector after 0150. Move the known selections
+  // before the gate checks for any target that could not be carried forward.
+  await sql.raw(canonicalizeOperationTargets).execute(database);
   await sql.raw(dropGate).execute(database);
   await sql.raw(carryForward).execute(database);
 }
+
+const canonicalizeOperationTargets = `
+with carried as (
+  update agent_operations operation set target =
+    jsonb_set(operation.target, '{grant,target}', jsonb_build_object(
+      'kind', 'installed', 'pluginId', coalesce(component.parent_plugin_id, mapping.plugin_id))) ||
+    jsonb_build_object('serverId', case when mapping.kind = 'app'
+      then coalesce(component.parent_plugin_id, mapping.plugin_id) else mapping.legacy_id end)
+  from plugin_registry_ids mapping
+  left join plugin_server_components component on component.plugin_id = mapping.plugin_id
+  where mapping.kind in ('app', 'local-server')
+    and operation.target->'grant'->'target'->>'kind' = 'local-server'
+    and operation.target->'grant'->'target'->>'serverId' = mapping.legacy_id
+  returning operation.id, operation.target
+)
+update requests request set agent_operation = jsonb_set(request.agent_operation, '{target}', carried.target)
+from carried where request.agent_operation->>'operationId' = carried.id;
+`;
 
 const dropGate = `
 do $$
@@ -18,11 +39,12 @@ begin
   if exists (
     select 1 from apps app
     left join plugin_registry_plugins plugin on plugin.id = app.id
+    left join app_versions active on active.app_id = app.id and active.version =
+      case when app.active_version_base = app.latest_version
+        then coalesce(app.active_version, app.latest_version) else app.latest_version end
     where plugin.id is null
       or (plugin.owner_id, plugin.name, plugin.deleting, plugin.latest_version, plugin.active_version)
-         is distinct from (app.owner_id, app.name, app.deleting, app.latest_version,
-           nullif(case when app.active_version_base = app.latest_version
-             then coalesce(app.active_version, app.latest_version) else app.latest_version end, 0))
+         is distinct from (app.owner_id, app.name, app.deleting, app.latest_version, active.version)
   ) then raise exception 'Plugin cutover: app identity or active version differs'; end if;
 
   if exists (
@@ -74,11 +96,12 @@ begin
   if exists (
     select 1 from plugins package
     left join plugin_versions v on v.id = package.current_version_id and v.plugin_id = package.id
-    where v.id is null or not exists (
+    where (package.current_version_id is not null and v.id is null) or not exists (
       select 1 from plugin_registry_ids mapping
       join plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
-      join plugin_registry_versions item on (item.plugin_id, item.version) = (plugin.id, plugin.active_version)
-      where mapping.package_id = package.id and item.package_digest = v.digest
+      left join plugin_registry_versions item on (item.plugin_id, item.version) = (plugin.id, plugin.active_version)
+      where mapping.package_id = package.id
+        and (package.current_version_id is null or item.package_digest = v.digest)
     )
   ) or exists (
     select 1 from plugin_versions v
@@ -139,6 +162,10 @@ begin
     where component.pending_key is not null or component.restore_version is not null
       or parent.id is null or backing.id is null or parent.owner_id <> backing.owner_id
       or component.owner_id <> parent.owner_id
+      or exists (select 1 from plugin_servers placement where placement.plugin_id = component.plugin_id
+        and placement.desired_state = 'running' and not exists (
+          select 1 from plugin_registry_versions active where active.plugin_id = parent.id
+            and active.version = parent.active_version and active.server_component_id = component.plugin_id))
       or exists (select 1 from plugin_servers placement where placement.plugin_id = parent.id)
       or exists (select 1 from plugin_server_secrets secret where secret.plugin_id = parent.id)
       or exists (select 1 from plugin_access access where access.plugin_id = backing.id)
@@ -180,9 +207,10 @@ begin
 
   if exists (
     select 1 from plugin_server_attempts attempt
-    where attempt.terminal_evidence_at is null and attempt.resource_id like 'isv_%'
+    where attempt.terminal_evidence_at is null
+      and not exists (select 1 from plugin_registry_plugins plugin where plugin.id = attempt.resource_id)
       and not exists (select 1 from plugin_registry_ids mapping
-        where mapping.kind = 'local-server' and mapping.legacy_id = attempt.resource_id)
+        where attempt.resource_id in (mapping.legacy_id, mapping.plugin_id))
   ) then raise exception 'Plugin cutover: open attempt has no canonical resource'; end if;
 
   if exists (
@@ -241,7 +269,9 @@ update plugin_servers placement set runtime_version = legacy.runtime_version,
     on mapping.kind = 'local-server' and mapping.legacy_id = legacy.id
   where placement.plugin_id = mapping.plugin_id;
 
-create trigger plugin_servers_authority_generation after insert or update or delete on plugin_servers
+create trigger plugin_servers_authority_generation after insert or delete on plugin_servers
+  for each statement execute function opensteer_bump_all_integration_authority();
+create trigger plugin_servers_authority_update after update of generation, status, computer_id on plugin_servers
   for each statement execute function opensteer_bump_all_integration_authority();
 create trigger plugin_server_tools_authority_generation after insert or update or delete on plugin_server_tools
   for each statement execute function opensteer_bump_all_integration_authority();
@@ -396,7 +426,9 @@ begin
       )
     order by placement.plugin_id for no key update of placement
   loop
-    update plugin_servers set desired_state = 'stopped', retired = true where plugin_id = plugin_key;
+    update plugin_servers set desired_state = 'stopped', retired = true,
+      runtime_requested = false, runtime_failed = false, runtime_start_key = null,
+      runtime_owner_attempt_id = null where plugin_id = plugin_key;
   end loop;
   return null;
 end $$;
@@ -439,8 +471,11 @@ update plugin_servers placement
 set plugin_id = component.parent_plugin_id, version = parent.active_version
 from plugin_server_components component
 join plugin_registry_plugins parent on parent.id = component.parent_plugin_id
-where placement.plugin_id = component.plugin_id;
+join plugin_registry_versions active on (active.plugin_id, active.version) = (parent.id, parent.active_version)
+where placement.plugin_id = component.plugin_id and active.server_component_id = component.plugin_id;
 
+alter table plugin_server_secrets drop constraint plugin_server_secrets_pkey,
+  add primary key (plugin_id, computer_id, sealed_record_id);
 update plugin_server_secrets secret set plugin_id = component.parent_plugin_id
 from plugin_server_components component where secret.plugin_id = component.plugin_id;
 

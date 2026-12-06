@@ -22,6 +22,7 @@ import {
   dropSpecialistsMigrationName,
   onePluginPerOwnerNameMigrationName,
   pluginPackageFormatMigrationName,
+  pluginFinalCutoverMigrationName,
   MigrationLineageError,
   migrateToLatest,
   migrationProvider,
@@ -77,10 +78,10 @@ async function createOwner() {
 }
 
 /** Every migration that sorts before `name`, as a database last migrated by an older build has. */
-function migrationsBefore(name: string) {
+function migrationsBefore(name: string, options?: Parameters<typeof migrationProvider>[0]) {
   return {
     async getMigrations() {
-      const all = await migrationProvider().getMigrations();
+      const all = await migrationProvider(options).getMigrations();
       return Object.fromEntries(Object.entries(all).filter(([key]) => key < name));
     },
   };
@@ -409,7 +410,7 @@ describe("fresh personal/team lineage", () => {
         plugin("iin_00000000-0000-4000-8000-1000000000bb", "office-light", "2026-11-01T00:00:03Z"),
       ])
       .execute();
-    await migrateToLatest(database);
+    await migrateToLatest(database, migrationsBefore(pluginFinalCutoverMigrationName));
     expect(
       await database.selectFrom("plugins").select(["id", "name"]).orderBy("id").execute(),
     ).toEqual([
@@ -430,6 +431,17 @@ describe("fresh personal/team lineage", () => {
         )
         .execute(),
     ).rejects.toThrow(/plugins_owner_name/u);
+    await migrateToLatest(database);
+    expect(
+      await database.selectFrom("pluginRegistryPlugins").select("name").orderBy("name").execute(),
+    ).toEqual(
+      [
+        "office-light",
+        "office-light-000000bb",
+        "office-light-000000bb-2",
+        "office-light-000000bb-3",
+      ].map((name) => ({ name })),
+    );
     const upgraded = await catalog();
     await sql`drop schema public cascade; create schema public`.execute(database);
     await migrateToLatest(database);
@@ -446,8 +458,11 @@ describe("fresh personal/team lineage", () => {
         '{"name":"office-light"}')`.execute(database);
     await migrateToLatest(database);
     expect(
-      await database.selectFrom("pluginVersions").select(["id", "packageFormat"]).execute(),
-    ).toEqual([{ id: "version-before", packageFormat: null }]);
+      await database
+        .selectFrom("pluginRegistryVersions")
+        .select(["version", "packageDigest", "packageFormat"])
+        .execute(),
+    ).toEqual([{ version: 1, packageDigest: "a".repeat(64), packageFormat: null }]);
   });
   it("drops specialist storage and settings from databases made before specialists were removed", async () => {
     await migrateToLatest(database, migrationsBefore(dropSpecialistsMigrationName));
@@ -741,7 +756,10 @@ describe("fresh personal/team lineage", () => {
       '{"callId":"old-call","tool":{"name":"integration_call","namespace":"opensteer"},"arguments":{},"integration":{"integration":"Gmail"}}' from deployment_event_state`.execute(
       database,
     );
-    await migrateToLatest(database, migrationProvider({ personalCurrentState: false }));
+    await migrateToLatest(
+      database,
+      migrationsBefore(pluginFinalCutoverMigrationName, { personalCurrentState: false }),
+    );
 
     expect(
       (

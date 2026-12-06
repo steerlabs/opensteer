@@ -200,7 +200,8 @@ export class PluginRegistryStore {
         sql<
           string[]
         >`array(select tool.name from plugin_server_tools tool where tool.plugin_id = plugin.id
-          and tool.version = version.version and tool.generation = placement.generation
+          and tool.version = version.version
+          and (version.server->>'kind' = 'http' or tool.generation = placement.generation)
           and tool.status = 'active' order by tool.name)`.as("serverComponentToolNames"),
       ])
       .where("plugin.ownerId", "=", owner)
@@ -242,15 +243,22 @@ export class PluginRegistryStore {
     const rows = await this.database
       .selectFrom("pluginServerTools as tool")
       .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "tool.pluginId")
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "tool.pluginId")
+          .onRef("version.version", "=", "tool.version"),
+      )
       .innerJoin("pluginServers as placement", (join) =>
         join
           .onRef("placement.pluginId", "=", "plugin.id")
-          .onRef("placement.version", "=", "tool.version")
-          .onRef("placement.generation", "=", "tool.generation"),
+          .onRef("placement.version", "=", "tool.version"),
       )
       .select("tool.name")
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
+      .where(
+        sql<boolean>`(version.server->>'kind' = 'http' or tool.generation = placement.generation)`,
+      )
       .where("tool.status", "=", "active")
       .orderBy("tool.name")
       .execute();

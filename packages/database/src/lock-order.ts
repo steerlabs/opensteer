@@ -203,6 +203,7 @@ export const databaseLockOrder = [
   "ui_builds",
   "app_servers",
   "plugin_servers",
+  "plugin_server_secrets",
   "plugin_schedule_authority",
   // Written under its app's row, which serializes grants and revokes.
   "app_access",
@@ -240,6 +241,8 @@ export const databaseLockOrder = [
   "integration_request_details",
   // Tool/skill projections follow complete authority and Request settlement.
   "integration_tools",
+  "plugin_server_tools",
+  "plugin_server_tool_definitions",
   "integration_tool_definitions",
   "integration_skills",
   // Erasure acknowledgements follow profile archival, history cleanup and grant revocation.
@@ -300,9 +303,6 @@ export const databaseLockOrder = [
   "plugin_registry_ids",
   "plugin_registry_version_ids",
   "plugin_server_components",
-  "plugin_server_secrets",
-  "plugin_server_tools",
-  "plugin_server_tool_definitions",
   // Account-service tables are separate physical resources from identically named Host tables.
   "control-plane:auth_accounts",
   "control-plane:auth_jwks",

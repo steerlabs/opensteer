@@ -680,6 +680,9 @@ export class LocalServerRegistry {
       await this.#installationDevices(input.installationId),
       async () => {
         await input.authorize?.();
+        for (const server of await store.localMcp.list(input.installationId))
+          if (server.runnerId)
+            await this.#options.localServers.stopForRemoval(input.actorUserId, server.id);
         const removed = await store.uninstall(input);
         await devices.endSessionsForRemovedApps(removed.removedApps);
         return removed;

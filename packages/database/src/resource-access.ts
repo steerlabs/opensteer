@@ -137,11 +137,12 @@ export function grantCoverage(
   ownerUserId: RawBuilder<unknown>,
 ): RawBuilder<unknown> {
   const phoneScreens = sql`${[...phoneDisplayDefinitionIds]}::text[]`;
-  return sql`(with covering as (
-      select distinct r->>'kind' as kind, r->>'deviceId' as device_id
-      from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
-        then ${grant}->'resources' else '[]'::jsonb end) r
-      where r->>'kind' in ('device', 'device-apps', 'guest-browser')
+  return sql`(with named as (
+      select entry from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
+        then ${grant}->'resources' else '[]'::jsonb end) resource(entry)
+    ), covering as (
+      select distinct entry->>'kind' as kind, entry->>'deviceId' as device_id
+      from named where entry->>'kind' in ('device', 'device-apps', 'guest-browser')
     ), live as (
       select covering.kind, devices.id, devices.kind as device_kind
       from covering join devices on devices.id = covering.device_id
@@ -154,25 +155,21 @@ export function grantCoverage(
       select whole.id, drivers.runner_id from whole join device_drivers drivers
         on drivers.device_id = whole.id and drivers.role = 'self' and drivers.detached_at is null
       join runners on runners.id = drivers.runner_id and runners.revoked_at is null
+    ), reached_servers as (
+      select placement.plugin_id, true as writes
+      from held join plugin_servers placement on placement.computer_id = held.runner_id
+      union all
+      select entry->'target'->>'pluginId', entry->>'access' = 'read-write'
+      from named where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'installed'
     ), server_parts as (
       select plugin.id, coalesce(version.server->>'backendServerId', plugin.id) as transport_id,
-        case when held.id is not null or entry->>'access' = 'read-write' then 'read-write' else 'read' end as access
-      from plugin_registry_plugins plugin
+        case when bool_or(reached.writes) then 'read-write' else 'read' end as access
+      from reached_servers reached join plugin_registry_plugins plugin on plugin.id = reached.plugin_id
       join plugin_servers placement on placement.plugin_id = plugin.id and placement.version = plugin.active_version
       join plugin_registry_versions version on (version.plugin_id, version.version) = (plugin.id, placement.version)
-      left join held on held.runner_id = placement.computer_id
-      left join lateral (
-        select named.entry
-        from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
-          then ${grant}->'resources' else '[]'::jsonb end) named(entry)
-        where named.entry->>'kind' = 'plugin' and named.entry->'target'->>'kind' = 'installed'
-          and named.entry->'target'->>'pluginId' = plugin.id
-        limit 1
-      ) named on true
-      where plugin.owner_id = ${ownerUserId} and not plugin.deleting
-        and not plugin.source ? 'serverPreparation'
-        and (held.id is not null or entry is not null)
+      where plugin.owner_id = ${ownerUserId} and not plugin.deleting and not plugin.source ? 'serverPreparation'
         and (version.server->>'kind' in ('stdio', 'attach') or version.server->'spec'->>'mcpPath' is not null)
+      group by plugin.id, transport_id
     )
     select jsonb_build_object(
       'serverParts', coalesce((select jsonb_agg(jsonb_build_object(

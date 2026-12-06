@@ -9,11 +9,7 @@ import {
   insertComputerAppSetupRequestInTransaction,
 } from "./computer-app-setup.js";
 import { machineOwnershipIn } from "./machine-ownership.js";
-import {
-  LocalMcpServerStore,
-  replaceSecrets,
-  type LocalMcpSecretsUpdate,
-} from "./local-mcp-server-store.js";
+import { LocalMcpServerStore, type LocalMcpSecretsUpdate } from "./local-mcp-server-store.js";
 import type { DatabaseSchema } from "./schema.js";
 
 const waitingSentence = "Waiting for approval on the computer that runs it.";
@@ -160,7 +156,7 @@ export class LegacyMcpLaunchReviews extends LocalMcpServerStore {
         })
         .where("id", "=", server.id)
         .execute();
-      await replaceSecrets(transaction, server.id, input.runnerId, input.secrets, now);
+      await replaceLegacySecrets(transaction, server.id, input.runnerId, input.secrets, now);
       await requestSettlementActor(transaction, input.actorUserId, input.settlementSessionId);
       return { launchDigest: server.launchDigest, serverId: server.id };
     });
@@ -288,5 +284,37 @@ async function setStatus(
     .updateTable("integrationServers")
     .set({ status, statusDetail: detail, updatedAt: now })
     .where("id", "=", serverId)
+    .execute();
+}
+
+/** What was entered for another computer is not kept for this one. */
+async function replaceLegacySecrets(
+  transaction: Transaction<DatabaseSchema>,
+  serverId: IntegrationServerId,
+  runnerId: RunnerId,
+  update: LocalMcpSecretsUpdate,
+  now: Date,
+): Promise<void> {
+  const current = await transaction
+    .selectFrom("integrationServerSecrets")
+    .select(["encryptedPayload", "runnerId"])
+    .where("serverId", "=", serverId)
+    .executeTakeFirst();
+  const next = await update(current?.runnerId === runnerId ? current.encryptedPayload : null);
+  if (next === null) {
+    if (current) {
+      await transaction
+        .deleteFrom("integrationServerSecrets")
+        .where("serverId", "=", serverId)
+        .execute();
+    }
+    return;
+  }
+  await transaction
+    .insertInto("integrationServerSecrets")
+    .values({ encryptedPayload: next, runnerId, serverId, updatedAt: now })
+    .onConflict((conflict) =>
+      conflict.column("serverId").doUpdateSet({ encryptedPayload: next, runnerId, updatedAt: now }),
+    )
     .execute();
 }

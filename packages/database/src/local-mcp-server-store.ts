@@ -315,6 +315,7 @@ export class LocalMcpServerStore {
         : undefined;
       await options.readmit?.(tx);
       for (const computer of computers) await lockComputer(tx, computer);
+      if (pluginId) await lockPlugin(tx, pluginId);
       const placementId = await lockServer(tx, serverId);
       const current = (await records(tx, await serverRows(tx, serverId)))[0];
       const placement = await tx
@@ -431,6 +432,14 @@ export class LocalMcpServerStore {
     const runnerId = named.runnerId;
     await commitPersonalMutation(this.#database, async (tx) => {
       if (runnerId) await lockComputer(tx, runnerId);
+      const pluginId = await new PluginRegistryStore(tx).localServerId(serverId);
+      if (pluginId)
+        await tx
+          .selectFrom("pluginRegistryPlugins")
+          .select("id")
+          .where("id", "=", pluginId)
+          .forUpdate()
+          .executeTakeFirst();
       const placementId = await lockServer(tx, serverId);
       const current = (await records(tx, await serverRows(tx, serverId)))[0];
       if (
@@ -821,6 +830,15 @@ async function lockServer(transaction: Transaction<DatabaseSchema>, serverId: In
   return placement?.pluginId;
 }
 
+async function lockPlugin(transaction: Transaction<DatabaseSchema>, pluginId: string) {
+  await transaction
+    .selectFrom("pluginRegistryPlugins")
+    .select("id")
+    .where("id", "=", pluginId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+}
+
 async function lockedRunning(
   transaction: Transaction<DatabaseSchema>,
   serverId: IntegrationServerId,
@@ -850,19 +868,19 @@ export async function replaceRunnerSecrets(
 ): Promise<void> {
   const current = await transaction
     .selectFrom("pluginServerSecrets")
-    .select(["encryptedPayload", "sealedRecordId"])
+    .select("encryptedPayload")
     .where("pluginId", "=", pluginId)
     .where("computerId", "=", computerId)
+    .where("sealedRecordId", "=", sealedRecordId)
     .executeTakeFirst();
-  const next = await update(
-    current?.sealedRecordId === sealedRecordId ? current.encryptedPayload : null,
-  );
+  const next = await update(current?.encryptedPayload ?? null);
   if (next === null) {
     if (current)
       await transaction
         .deleteFrom("pluginServerSecrets")
         .where("pluginId", "=", pluginId)
         .where("computerId", "=", computerId)
+        .where("sealedRecordId", "=", sealedRecordId)
         .execute();
     return;
   }
@@ -870,43 +888,10 @@ export async function replaceRunnerSecrets(
     .insertInto("pluginServerSecrets")
     .values({ pluginId, computerId, sealedRecordId, encryptedPayload: next, updatedAt: now })
     .onConflict((conflict) =>
-      conflict.columns(["pluginId", "computerId"]).doUpdateSet({
-        sealedRecordId,
+      conflict.columns(["pluginId", "computerId", "sealedRecordId"]).doUpdateSet({
         encryptedPayload: next,
         updatedAt: now,
       }),
-    )
-    .execute();
-}
-
-/** What was entered for another computer is not kept for this one. */
-export async function replaceSecrets(
-  transaction: Transaction<DatabaseSchema>,
-  serverId: IntegrationServerId,
-  runnerId: RunnerId,
-  update: LocalMcpSecretsUpdate,
-  now: Date,
-): Promise<void> {
-  const current = await transaction
-    .selectFrom("integrationServerSecrets")
-    .select(["encryptedPayload", "runnerId"])
-    .where("serverId", "=", serverId)
-    .executeTakeFirst();
-  const next = await update(current?.runnerId === runnerId ? current.encryptedPayload : null);
-  if (next === null) {
-    if (current) {
-      await transaction
-        .deleteFrom("integrationServerSecrets")
-        .where("serverId", "=", serverId)
-        .execute();
-    }
-    return;
-  }
-  await transaction
-    .insertInto("integrationServerSecrets")
-    .values({ encryptedPayload: next, runnerId, serverId, updatedAt: now })
-    .onConflict((conflict) =>
-      conflict.column("serverId").doUpdateSet({ encryptedPayload: next, runnerId, updatedAt: now }),
     )
     .execute();
 }

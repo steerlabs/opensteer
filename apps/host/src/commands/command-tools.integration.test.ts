@@ -1712,7 +1712,9 @@ it("reports a failed plugin build to the person and the connected agent that ask
         ]),
       },
     });
-    expect(await host.store.database.selectFrom("plugins").select("id").execute()).toEqual([]);
+    expect(
+      await host.store.database.selectFrom("pluginRegistryPlugins").select("id").execute(),
+    ).toEqual([]);
     const askAgain = async (name: string) => {
       const result = await client.callTool({
         name: "opensteer_command",

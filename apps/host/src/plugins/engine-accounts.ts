@@ -907,22 +907,26 @@ export function engineAccounts(options: {
                   await query`insert into plugin_server_secrets (plugin_id, computer_id, sealed_record_id, encrypted_payload, updated_at)
                     select ${app.id}, computer_id, sealed_record_id, encrypted_payload, updated_at
                     from plugin_server_secrets where plugin_id = ${server.componentId}
-                    on conflict (plugin_id, computer_id) do update set
-                      sealed_record_id = excluded.sealed_record_id, encrypted_payload = excluded.encrypted_payload,
+                    on conflict (plugin_id, computer_id, sealed_record_id) do update set
+                      encrypted_payload = excluded.encrypted_payload,
                       updated_at = excluded.updated_at`.execute(tx);
                   await tx
                     .updateTable("pluginServerTools")
                     .set({ pluginId: app.id, version: numeric, generation })
                     .where("pluginId", "=", server.componentId)
                     .where("version", "=", server.version)
-                    .where("generation", "=", preparation.generation)
+                    .$if(preparation.server?.kind !== "http", (query) =>
+                      query.where("generation", "=", preparation.generation),
+                    )
                     .execute();
                   await tx
                     .updateTable("pluginServerToolDefinitions")
                     .set({ pluginId: app.id, version: numeric, generation })
                     .where("pluginId", "=", server.componentId)
                     .where("version", "=", server.version)
-                    .where("generation", "=", preparation.generation)
+                    .$if(preparation.server?.kind !== "http", (query) =>
+                      query.where("generation", "=", preparation.generation),
+                    )
                     .execute();
                   await tx
                     .updateTable("pluginRegistryPlugins")

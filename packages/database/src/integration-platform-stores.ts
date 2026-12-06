@@ -949,15 +949,19 @@ export async function installIntegrationInTransaction(
   input: InstallIntegrationInput,
 ): Promise<InstallIntegrationMutation> {
   validateInstallation(input);
-  await lockIntegrationInstallationIdentityInTransaction(transaction, input.installation);
   if (
     input.servers.some((server) => server.transport.type === "runner") ||
     (input.installation.sourceKind === "plugin" &&
       input.servers.length === 0 &&
-      input.installation.pluginId)
+      input.installation.pluginId &&
+      (await packagePlugins(transaction, input.installation.pluginId)
+        .select("plugin.id")
+        .limit(1)
+        .executeTakeFirst()))
   ) {
     return installRunnerIntegration(transaction, input);
   }
+  await lockIntegrationInstallationIdentityInTransaction(transaction, input.installation);
   const current = await transaction
     .selectFrom("integrationInstallations")
     .selectAll()
@@ -1213,6 +1217,15 @@ async function uninstallRunnerIntegration(
     : undefined;
   if (running)
     throw new OpensteerError({ code: "conflict", message: "The server must stop before removal." });
+  const installKey = sql<boolean>`source->'installation'->>'id' = ${installation.id}`;
+  await tx
+    .selectFrom("pluginRegistryPlugins")
+    .select("id")
+    .where(installKey)
+    .where("ownerId", "=", input.actorUserId)
+    .orderBy("id")
+    .forUpdate()
+    .execute();
   if (installation.pluginId && servers.length)
     await tx
       .insertInto("runnerPluginDataRemovals")
@@ -1229,18 +1242,14 @@ async function uninstallRunnerIntegration(
     .set(({ ref }) => ({
       source: sql`${ref("source")} - 'installation'`,
     }))
-    .where(sql<boolean>`source->'installation'->>'id' = ${installation.id}`)
+    .where(installKey)
     .where("ownerId", "=", input.actorUserId)
     .execute();
-  if (servers.length)
-    await tx
-      .deleteFrom("pluginServers")
-      .where(
-        "pluginId",
-        "in",
-        servers.map(({ pluginId }) => pluginId),
-      )
-      .execute();
+  if (servers.length) {
+    const pluginIds = servers.map(({ pluginId }) => pluginId);
+    await tx.deleteFrom("pluginServers").where("pluginId", "in", pluginIds).execute();
+    await tx.deleteFrom("pluginServerSecrets").where("pluginId", "in", pluginIds).execute();
+  }
   await tx
     .insertInto("securityAudit")
     .values({
@@ -1732,11 +1741,33 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
         if (next.length < discoveryInventoryPage) return rows;
       }
     };
-    const [installations, authority, grants] = await Promise.all([
+    const [shared, local, authority, grants] = await Promise.all([
       allInstallations(),
+      provider && !("serverId" in provider)
+        ? []
+        : this.database
+            .selectFrom(placedRunnerPlugins(this.database).as("server"))
+            .select(sql<unknown>`server.source->'installation'`.as("installation"))
+            .where("server.ownerId", "=", input.ownerUserId)
+            .$if(provider !== undefined && "serverId" in provider, (query) =>
+              query.where(
+                "server.id",
+                "=",
+                (provider as { serverId: IntegrationServerId }).serverId,
+              ),
+            )
+            .execute(),
       this.authoritySnapshot(input.ownerUserId),
       this.activeGrants({ ownerUserId: input.ownerUserId }),
     ]);
+    const installations = new Map(shared.map((item) => [item.id, installationFromRow(item)]));
+    const runnerInstallations = new Set<IntegrationInstallationId>();
+    for (const { installation } of local) {
+      const parsed = IntegrationInstallationSchema.safeParse(installation).data;
+      if (!parsed) continue;
+      runnerInstallations.add(parsed.id);
+      if (!installations.has(parsed.id)) installations.set(parsed.id, parsed);
+    }
     const { connections } = authority;
     const requesterAccess = await resolveResourceAccess(this.database, requesterSubject(input));
     const lineageGrant = requesterAccess.execution.agentConnection?.grant;
@@ -1784,11 +1815,10 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
           )
         : null;
     const entries = await Promise.all(
-      installations.map(async (row) => {
-        const installation = installationFromRow(row);
+      [...installations.values()].map(async (installation) => {
         const [servers, allTools] = await Promise.all([
-          this.listServers(row.id),
-          this.listTools(row.id, input.ownerUserId),
+          this.listServers(installation.id),
+          this.listTools(installation.id, input.ownerUserId),
         ]);
         const tools = allTools.filter(({ connectionId }) => visible(connectionId ?? null));
         const serverById = new Map(servers.map((server) => [server.id, server]));
@@ -1810,6 +1840,7 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
           requiredAccess: IntegrationAccess,
         ) => {
           if (!integrationAccessCovers(requesterAccess.runAccess, requiredAccess)) return false;
+          if (connectionId === null && runnerInstallations.has(installation.id)) return true;
           const connection =
             connectionId === null
               ? null

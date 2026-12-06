@@ -146,21 +146,17 @@ integration.sequential("PostgreSQL integration uninstall", () => {
     const serverId = createIntegrationId("server");
     await platform.install({
       actorUserId: fixture.userId,
-      installation: localServerInstallation(installationId),
+      installation: computerRecordsInstallation(installationId),
       requestId: "install-records-for-requests",
       servers: [
         {
-          connectionRequirement: { kind: "none" },
+          connectionRequirement: { kind: "computer", definitionId: "fixture-records" },
           id: serverId,
           name: "default",
           status: "active",
           statusDetail: null,
           catalog: { definitions: {}, tools: [] },
-          transport: {
-            launch: { headers: {}, type: "streamable-http", url: "http://127.0.0.1:8123/mcp" },
-            runnerId: null,
-            type: "runner",
-          },
+          transport: { type: "computer", definitionId: "fixture-records" },
         },
       ],
     });
@@ -280,23 +276,15 @@ integration.sequential("PostgreSQL integration uninstall", () => {
   }) => {
     const { store, platform, database } = storeFixture;
     const fixture = await runningRunFixture(store, "disable-installation-request");
-    const installation = localServerInstallation(createIntegrationId("installation"));
+    const installation = computerRecordsInstallation(createIntegrationId("installation"));
     const server = {
-      connectionRequirement: { kind: "none" as const },
+      connectionRequirement: { kind: "computer" as const, definitionId: "fixture-records" },
       id: createIntegrationId("server"),
       name: "default",
       status: "active" as const,
       statusDetail: null,
       catalog: { definitions: {}, tools: [] },
-      transport: {
-        launch: {
-          headers: {},
-          type: "streamable-http" as const,
-          url: "http://127.0.0.1:8123/mcp",
-        },
-        runnerId: null,
-        type: "runner" as const,
-      },
+      transport: { type: "computer" as const, definitionId: "fixture-records" },
     };
     await platform.install({
       actorUserId: fixture.userId,
@@ -341,21 +329,17 @@ integration.sequential("PostgreSQL integration uninstall", () => {
     const serverId = createIntegrationId("server");
     await platform.install({
       actorUserId: fixture.userId,
-      installation: localServerInstallation(installationId),
+      installation: computerRecordsInstallation(installationId),
       requestId: "install-records-for-requests",
       servers: [
         {
-          connectionRequirement: { kind: "none" },
+          connectionRequirement: { kind: "computer", definitionId: "fixture-records" },
           id: serverId,
           name: "default",
           status: "active",
           statusDetail: null,
           catalog: { definitions: {}, tools: [] },
-          transport: {
-            launch: { headers: {}, type: "streamable-http", url: "http://127.0.0.1:8123/mcp" },
-            runnerId: null,
-            type: "runner",
-          },
+          transport: { type: "computer", definitionId: "fixture-records" },
         },
       ],
     });
@@ -5081,6 +5065,41 @@ function localServerInstallation(
     title: "Records",
     trust: "administrator-approved" as const,
     version: null,
+  };
+}
+
+function computerRecordsInstallation(
+  installationId: ReturnType<typeof createIntegrationId<"installation">>,
+) {
+  const definition = IntegrationDefinitionSchema.parse({
+    adapter: "computer",
+    id: "fixture-records",
+    name: "Records",
+    provider: "fixture",
+    description: "Records for the team",
+    authMethods: [{ id: "computer", kind: "computer", label: "This Mac" }],
+    config: {
+      accessLabels: { read: "Read only", readWrite: "Read and write" },
+      accessSummaries: {
+        read: "Agents can read records.",
+        readWrite: "Agents can read and write records.",
+      },
+      operations: [
+        {
+          description: "Read records",
+          effect: "read",
+          inputSchema: { type: "object" },
+          name: "read_records",
+          outputSchema: { type: "object" },
+          title: "Read records",
+        },
+      ],
+      platforms: ["darwin"],
+    },
+  });
+  return {
+    ...localServerInstallation(installationId),
+    manifest: { definition: integrationDefinitionSummary(definition) },
   };
 }
 

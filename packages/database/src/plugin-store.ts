@@ -212,8 +212,6 @@ export class PluginStore {
       });
     const persist = async (tx: Transaction<DatabaseSchema>) => {
       await requirePersonalOwner(tx, input.actorUserId);
-      await sql`select pg_advisory_xact_lock(hashtextextended(
-        ${JSON.stringify(["plugin-package-name", input.actorUserId, input.name])}, 0))`.execute(tx);
       const existing = await packagePlugins(tx)
         .select("id")
         .where("ownerId", "=", input.actorUserId)
@@ -283,6 +281,19 @@ export class PluginStore {
     transaction?: Transaction<DatabaseSchema>,
   ) {
     const persist = async (tx: Transaction<DatabaseSchema>) => {
+      const owner = transaction ? undefined : (await findPersonalSettings(tx))?.ownerId;
+      const found = owner
+        ? await new PluginRegistryStore(tx).packageServer(owner, input.pluginId)
+        : undefined;
+      const bind =
+        found && owner
+          ? await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
+              userId: owner,
+              pluginId: found.id,
+              originConnectionId: null,
+              subject: { kind: "person" },
+            })
+          : undefined;
       const plugins = await packagePlugins(tx, input.pluginId)
         .selectAll("plugin")
         .orderBy("plugin.id")
@@ -320,6 +331,15 @@ export class PluginStore {
           })
           .where("id", "=", plugin.id)
           .execute();
+        if (!transaction && active?.server) {
+          await tx
+            .updateTable("pluginServers")
+            .set({ version })
+            .where("pluginId", "=", plugin.id)
+            .where("version", "=", active.version)
+            .execute();
+          if (bind && found?.id === plugin.id) await bind(plugin.id, version);
+        }
       }
     };
     return transaction ? persist(transaction) : commitPersonalMutation(this.database, persist);

@@ -219,6 +219,7 @@ const scheduledInvocation = ({
   version,
   tool,
   input,
+  approvedLegacyRun,
 }: ScheduleInvocation): ScheduledPluginInvocation => ({
   id: run.id,
   pluginId: run.app,
@@ -226,6 +227,7 @@ const scheduledInvocation = ({
   deploymentId: version,
   tool,
   input: z.json().parse(input),
+  ...(approvedLegacyRun ? { approvedLegacyRun } : {}),
 });
 
 type Callback = <K extends PluginCallback>(
@@ -531,7 +533,7 @@ export async function startEngine(
             sql.withTransaction,
             Effect.mapError(() => new StorageError()),
           );
-        const admitSchedule = (invocation: ScheduleInvocation, handoff: boolean) =>
+        const admitSchedule = (invocation: ScheduleInvocation) =>
           withScheduleStore(async (database) => {
             const settings = await findPersonalSettings(database);
             if (!settings) return "decline" as const;
@@ -540,7 +542,6 @@ export async function startEngine(
               database,
               settings.ownerId,
               scheduledInvocation(invocation),
-              handoff,
               process
                 ? {
                     launchId: process.launchId,
@@ -554,7 +555,6 @@ export async function startEngine(
         const scheduleDispatch: ScheduleDispatch = {
           decided: (run) =>
             withScheduleStore((database) => scheduleRequestDecided(database, run.id)),
-          admit: (invocation) => admitSchedule(invocation, false),
           execute: (invocation, operation) =>
             Effect.gen(function* () {
               const id = scheduledExecutionId(invocation.run.id);
@@ -562,13 +562,14 @@ export async function startEngine(
               const finished = yield* Deferred.make<void>();
               scheduleWork.set(id, { stop, finished });
               return yield* Effect.gen(function* () {
-                const admission = yield* admitSchedule(invocation, true);
-                if (admission !== "run") return yield* new StorageError();
-                return yield* operation.pipe(
+                const admission = yield* admitSchedule(invocation);
+                if (admission !== "run") return { status: admission };
+                const response = yield* operation.pipe(
                   Effect.raceFirst(
                     Deferred.await(stop).pipe(Effect.andThen(Effect.fail(new StorageError()))),
                   ),
                 );
+                return { status: "ran" as const, response };
               }).pipe(
                 Effect.ensuring(
                   Effect.sync(() => {

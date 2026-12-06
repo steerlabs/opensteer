@@ -145,7 +145,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now | B |  |
 | `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | — | today's `plugin_account_request` |
 | `plugins.account.unlink` | same | narrow | now | ask | now | now | B |  |
-| `plugins.schedule.configure` | a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow | widen-self / narrow | now | ask | now | now | A (c: B, d: B) | Enabling follows the enabler’s lineage. Each firing uses the enabler’s current mode, limited by the mode at configure. Disabling narrows. |
+| `plugins.schedule.configure` | a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow | widen-self / narrow | now | ask | now | now | A | Enabling follows the enabler’s lineage. Each firing uses the enabler’s current mode, limited by the mode at configure. Disabling narrows. |
 | `plugins.schedule.answer` | a scheduled approval | approve / narrow | now/ask | ask | now/ask | now/ask | — | the ask points at the approval itself; review G2: declining a scheduled run narrows (`packages/protocol/src/plugins.ts:607-612`) |
 | `plugins.workflow.start` | a plugin workflow run | widen-self | now | ask | now | now | A (c: B, d: B) | (d): read-write grant; lineage B (`pauth:331`); X11: the workflow run goes on in the plugin engine as the person's, so a connection asks unless that lineage is its own |
 | `plugins.workflow.stop` | same ← `runId` | narrow | now | ask | now | now | A (c: B, d: B) | lineage B |

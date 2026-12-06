@@ -2628,10 +2628,6 @@
       ],
       "step": "A",
       "note": "Enabling follows the enabler’s lineage. Each firing uses the enabler’s current mode, limited by the mode at configure. Disabling narrows.",
-      "stepFor": {
-        "c": "B",
-        "d": "B"
-      },
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1818: persistent work under the enabler’s lineage",
