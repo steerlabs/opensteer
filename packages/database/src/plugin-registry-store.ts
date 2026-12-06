@@ -241,14 +241,15 @@ export class PluginRegistryStore {
           .onRef("version.pluginId", "=", "backend.pluginId")
           .onRef("version.version", "=", "backend.version"),
       )
-      .select(["version.sandbox", "version.pageSource"])
+      .select(
+        sql<boolean | null>`case when version.page_source in ('pages', 'server') then true
+        else (version.sandbox->>'hasPage')::boolean end`.as("hasPage"),
+      )
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", id)
       .where("backend.legacyVersionId", "=", deployment)
       .executeTakeFirst();
-    return row?.pageSource === "pages" || row?.pageSource === "server"
-      ? true
-      : (row?.sandbox?.hasPage ?? undefined);
+    return row?.hasPage ?? undefined;
   }
 
   async staticPage(owner: UserId, id: string) {
