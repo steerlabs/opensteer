@@ -6,12 +6,14 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, vi } from "vitest";
 import { createId, type AppId, type ComputerFolder, type ThreadId } from "@opensteer/core";
-import { AppStore, type DatabaseSchema } from "@opensteer/database";
+import { AgentConnectionStore, AppStore, type DatabaseSchema } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import { RealtimeHub } from "@opensteer/orchestration";
 import { appOriginKey, appOriginShareParameter } from "@opensteer/shared/appFrame";
 import { appBridgeRequestHeader, appBridgeTokenHeader } from "@opensteer/shared/appSdk";
 import type { Kysely } from "kysely";
+import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
+import { AgentCallerResolver } from "../mcp/agent-caller.js";
 import { AppBridgeService } from "./app-bridge.js";
 import { AppGateway } from "./app-gateway.js";
 import { AppService } from "./app-service.js";
@@ -114,7 +116,7 @@ function bridgeTokenOf(html: string): string {
 }
 
 describeStore("programmable apps end-to-end", (it) => {
-  it("publishes static multi-file bundles, serves assets and SPA fallback to the owner while refusing visitors, enforces API grants over HTTP bridge, rolls back, and cleans up surfaces", async ({
+  it("publishes static multi-file bundles, serves assets and SPA fallback to the owner while refusing visitors, enforces plugin bindings over the HTTP bridge and rolls back", async ({
     storeFixture,
   }) => {
     const { database, store, startRunFixture } = storeFixture;
@@ -243,7 +245,6 @@ describeStore("programmable apps end-to-end", (it) => {
         kind: "html",
         version: 1,
         bundleFileCount: 4,
-        apiGrant: { access: "none", approvedVersion: null, stale: false },
       });
 
       // Refuses bundles containing node_modules or root package.json
@@ -276,19 +277,31 @@ describeStore("programmable apps end-to-end", (it) => {
       // Set up real Fastify + AppGateway + AppBridgeService
       const session = testHostApiContext(f.userId).session!;
       const realtime = new RealtimeHub();
+      const connections = new AgentConnectionStore(store.database);
+      const bind = (appId: AppId, version: number) =>
+        connections.bindPlugin({
+          userId: f.userId,
+          pluginId: appId,
+          version,
+          subject: { kind: "person" },
+          connection: { grant: { scope: "everything" }, accessMode: "approval-required" },
+        });
       const bridge = new AppBridgeService({
         apps: service,
         store,
-        threads: {
-          create: vi.fn(),
-          sendMessage: vi.fn(),
-          interrupt: vi.fn(),
-        } as never,
-        commands: {
-          renameThread: vi.fn(),
-          setThreadDone: vi.fn(),
-          setThreadIcon: vi.fn(),
-        } as never,
+        agentTools: new OpensteerMcpService({
+          store,
+          handlers: {},
+          publicUrl: new URL("https://e2e.home.example.net"),
+          callers: new AgentCallerResolver({
+            store,
+            runs: {
+              authenticate: async () => {
+                throw new Error("No Run credential supplied");
+              },
+            },
+          }),
+        }),
         tabs: {
           list: vi.fn(async () => ({ tabs: [], groups: [], nextCursor: null })),
           open: vi.fn(),
@@ -407,10 +420,10 @@ describeStore("programmable apps end-to-end", (it) => {
           },
           payload: JSON.stringify({ method: "tasks.list", params: {} }),
         });
-        expect(blockedTasks.statusCode).toBe(403);
+        expect(blockedTasks.statusCode).toBe(404);
 
         // Approve Read on v2 -> tasks.list returns owner's real PostgreSQL task!
-        await service.grantApiAccess(f.userId, appId, 2, "read");
+        await bind(appId, 2);
         const allowedTasks = await app.inject({
           method: "POST",
           url: "/__opensteer/api/rpc",
@@ -437,7 +450,6 @@ describeStore("programmable apps end-to-end", (it) => {
         expect(rolled).toMatchObject({
           version: 1,
           latestVersion: 2,
-          apiGrant: { access: "none", approvedVersion: 2, stale: true },
         });
         const v1Doc = await app.inject({
           method: "GET",
@@ -479,10 +491,10 @@ describeStore("programmable apps end-to-end", (it) => {
           },
           payload: JSON.stringify({ method: "tasks.list", params: {} }),
         });
-        expect(staleTasks.statusCode).toBe(403);
+        expect(staleTasks.statusCode).toBe(404);
         expect(staleTasks.json()).toMatchObject({
           ok: false,
-          error: { reason: "app-api-approval-stale" },
+          error: { code: "not_found" },
         });
 
         // The Home gateway stays strictly owner-only: unauthenticated share-link attempts are refused.
@@ -493,16 +505,9 @@ describeStore("programmable apps end-to-end", (it) => {
         });
         expect(visitEntry.statusCode).toBe(403);
 
-        // Granting API access to v1 revokes/restarts open bridge SSE streams AND still blocks
-        // stale v2 code from borrowing v1's grant!
-        const bridgeEvents: string[] = [];
-        const unsubBridge = service.onBridgeRevoked((revokedId) => bridgeEvents.push(revokedId));
-        try {
-          await service.grantApiAccess(f.userId, appId, 1, "read");
-          expect(bridgeEvents).toEqual([appId]);
-        } finally {
-          unsubBridge();
-        }
+        await bind(appId, 1);
+        expect(await connections.pluginBinding(f.userId, appId, 1)).toBeDefined();
+        expect(await connections.pluginBinding(f.userId, appId, 2)).toBeUndefined();
 
         // Stale v2 tab trying to borrow v1's read grant is refused with app-version-changed
         const borrowedTasks = await app.inject({
@@ -566,15 +571,8 @@ describeStore("programmable apps end-to-end", (it) => {
         });
         expect(v3Server.version).toBe(3);
 
-        // Bind UI surfaces and confirm delete unbinds them cleanly
-        await service.bindSurface(f.userId, "home", appId);
-        await service.bindSurface(f.userId, "sidebar", appId);
-        expect((await service.listSurfaces(f.userId)).map((s) => s.slot).sort()).toEqual([
-          "home",
-          "sidebar",
-        ]);
         await service.delete({ kind: "person", ownerId: f.userId }, appId);
-        expect(await service.listSurfaces(f.userId)).toEqual([]);
+        await expect(service.get(f.userId, appId)).rejects.toMatchObject({ code: "not_found" });
 
         // Verify readStream helper isn't unused (direct response check)
         expect(await readStream(Readable.from([Buffer.from("ok")]))).toEqual(Buffer.from("ok"));

@@ -331,7 +331,7 @@ describe("an app tab", () => {
       if (app.server) {
         await client.startApp(appId!);
       } else {
-        await client.grantAppApiAccess(appId!, app.version, "read");
+        await client.rollbackApp(appId!, app.version - 1);
       }
     });
     await vi.waitFor(() => expect(viewSpy).toHaveBeenCalledTimes(2), { timeout: 2_000 });

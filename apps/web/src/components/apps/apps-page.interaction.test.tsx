@@ -141,7 +141,7 @@ it("keeps one run control in view: Start beside a stopped server, Stop in its me
   ).toBeNull();
   expect(await menuLabels("Ferry tracker")).toEqual([
     "Open",
-    "Customize",
+    "Versions",
     "Share",
     "Stop server",
     "Rename",
@@ -150,7 +150,7 @@ it("keeps one run control in view: Start beside a stopped server, Stop in its me
   // A page has no server, so neither control.
   expect(await menuLabels("Trip budget")).toEqual([
     "Open",
-    "Customize",
+    "Versions",
     "Share",
     "Rename",
     "Delete",
@@ -246,7 +246,7 @@ it("offers both Start and Stop for a failing server it is still trying to run", 
   ).not.toBeNull();
   expect(await menuLabels("Inventory sync")).toEqual([
     "Open",
-    "Customize",
+    "Versions",
     "Share",
     "Start server",
     "Stop server",
@@ -255,27 +255,13 @@ it("offers both Start and Stop for a failing server it is still trying to run", 
   ]);
 });
 
-it("asks for API approval beside an app whose new version waits, and opens its settings", async () => {
-  const { tile } = await shown(
-    listing({
-      "LinkedIn Room": (app) => ({
-        ...app,
-        apiGrant: { access: "read", approvedVersion: 1, stale: true },
-      }),
-    }),
-  );
+it("opens version history without an API approval control", async () => {
+  const { tile, choose } = await shown();
   expect(tile("Trip budget")?.querySelector('button[aria-label^="Approve API"]')).toBeNull();
-  await act(async () =>
-    tile("LinkedIn Room")!
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="Approve API access for LinkedIn Room"]',
-      )!
-      .click(),
-  );
+  expect(tile("LinkedIn Room")?.querySelector('button[aria-label^="Approve API"]')).toBeNull();
+  await choose("LinkedIn Room", "Versions");
   await vi.waitFor(() =>
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "Opensteer API access",
-    ),
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Versions"),
   );
 });
 

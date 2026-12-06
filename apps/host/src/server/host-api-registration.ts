@@ -89,6 +89,7 @@ export const hostApiScopes = {
   "plugins.skills.list": "session",
   "plugins.versions.list": "session",
   "plugins.page.view": "session",
+  "plugins.call": "mutation",
   "plugins.catalog.list": "session",
   "plugins.catalog.get": "session",
   "plugins.icons.get": "session",
@@ -141,12 +142,7 @@ export const hostApiScopes = {
   "triggers.get": "session",
   "triggers.list": "session",
   "apps.versions": "session",
-  "apps.api.grant": "mutation",
-  "apps.api.revoke": "mutation",
   "apps.rollback": "mutation",
-  "apps.surfaces.list": "session",
-  "apps.surface.bind": "mutation",
-  "apps.surface.reset": "mutation",
   "apps.hosted.logs": "session",
 } satisfies Record<keyof typeof hostApi, HostApiScope>;
 

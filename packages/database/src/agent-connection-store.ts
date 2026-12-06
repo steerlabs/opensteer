@@ -5,6 +5,7 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { publishThreadSummary } from "./thread-status.js";
 import {
   AgentGrantSchema,
+  AppIdSchema,
   agentGrantAllowsTasks,
   chatAddRefusals,
   chatConsentRefusal,
@@ -53,10 +54,20 @@ import { databaseOperation } from "./operation-budget.js";
 import {
   connectionAttempts,
   latestConnectionUncertainty,
+  lockConnectionFamily,
   outstandingAttempts,
+  revokePluginChildren,
 } from "./connection-disconnect.js";
 import { jsonValue } from "./store-primitives.js";
-import { connectionGrantsAsHeld, grantAsHeld, grantCoverage } from "./resource-access.js";
+import { administrationCommand, type CommandIdentity } from "./administration-command.js";
+import {
+  admitExecution,
+  assertPluginDelegation,
+  connectionGrantsAsHeld,
+  grantAsHeld,
+  grantCoverage,
+  type AuthoritySubject,
+} from "./resource-access.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { closeObsoleteAgentOperationRequests } from "./agent-session-store.js";
 import {
@@ -66,6 +77,7 @@ import {
   bridgeStoredExpiry,
   connectionActive,
   expiresByTime,
+  pluginEndedUnrevoked,
 } from "./connection-liveness.js";
 import type { BridgeEndedBy, BridgeSenders } from "./schema.js";
 import {
@@ -120,6 +132,158 @@ export class AgentConnectionStore {
   /** Refuses anyone but the personal owner, who alone approves and manages agents. */
   requireOwner(userId: UserId): Promise<void> {
     return requirePersonalOwner(this.database, userId);
+  }
+  pluginBinding(userId: UserId, pluginId: string, version: number) {
+    return this.database
+      .selectFrom("agentConnections")
+      .select("id")
+      .where("userId", "=", userId)
+      .where("pluginId", "=", pluginId)
+      .where("pluginVersion", "=", version)
+      .where("revokedAt", "is", null)
+      .executeTakeFirst();
+  }
+
+  async preparePluginBinding(input: {
+    readonly userId: UserId;
+    readonly pluginId?: string | undefined;
+    readonly subject: AuthoritySubject;
+    readonly connection?:
+      | { readonly grant: AgentGrant; readonly accessMode: AgentConnection["accessMode"] }
+      | null
+      | undefined;
+  }) {
+    const execution = await admitExecution(this.database, {
+      ownerUserId: input.userId,
+      subject: input.subject,
+    });
+    const originConnectionId = execution.agentConnection?.agentConnectionId ?? null;
+    const registry = new PluginRegistryStore(this.database);
+    const plugin = input.pluginId ? await registry.get(input.userId, input.pluginId) : undefined;
+    if (input.connection && plugin && plugin.originConnectionId !== originConnectionId)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const inherited =
+      input.connection === undefined &&
+      plugin?.activeVersion &&
+      plugin.originConnectionId === originConnectionId
+        ? await this.database
+            .selectFrom("agentConnections")
+            .select(["grant", "accessMode"])
+            .where("pluginId", "=", plugin.id)
+            .where("pluginVersion", "=", plugin.activeVersion)
+            .where("userId", "=", input.userId)
+            .where(
+              "parentConnectionId",
+              originConnectionId === null ? "is" : "=",
+              originConnectionId,
+            )
+            .where("revokedAt", "is", null)
+            .executeTakeFirst()
+        : undefined;
+    const chosen = input.connection ?? inherited;
+    if (!chosen)
+      return { originConnectionId, connection: input.connection === null ? null : undefined };
+    const grant = await registry.canonicalGrant(AgentGrantSchema.parse(chosen.grant));
+    assertConnectionMode("agent", chosen.accessMode);
+    assertPluginDelegation(execution, grant, chosen.accessMode);
+    await assertGrantable(this.database, input.userId, grant);
+    return { originConnectionId, connection: { grant, accessMode: chosen.accessMode } };
+  }
+
+  async bindPlugin(input: {
+    readonly userId: UserId;
+    readonly pluginId: string;
+    readonly version?: number;
+    readonly subject: AuthoritySubject;
+    readonly connection: {
+      readonly grant: AgentGrant;
+      readonly accessMode: AgentConnection["accessMode"];
+    } | null;
+    readonly identity?: CommandIdentity;
+  }): Promise<void> {
+    await commitPersonalMutation(this.database, (tx) =>
+      administrationCommand(tx, input.identity, async () => {
+        const registry = new PluginRegistryStore(tx);
+        const plugin = await registry.get(input.userId, input.pluginId);
+        if (
+          !plugin?.activeVersion ||
+          (input.version !== undefined && plugin.activeVersion !== input.version)
+        )
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        const version = plugin.activeVersion;
+        const family = await tx
+          .selectFrom("agentConnections")
+          .selectAll()
+          .where((eb) =>
+            eb.or([
+              eb.and([
+                eb("userId", "=", input.userId),
+                eb("pluginId", "=", plugin.id),
+                eb("revokedAt", "is", null),
+              ]),
+              ...(plugin.originConnectionId ? [eb("id", "=", plugin.originConnectionId)] : []),
+            ]),
+          )
+          .orderBy("id")
+          .forNoKeyUpdate()
+          .execute();
+        const existing = family.filter((row) => row.pluginId === plugin.id);
+        const execution = await admitExecution(tx, {
+          ownerUserId: input.userId,
+          subject: input.subject,
+        });
+        const parentConnectionId = execution.agentConnection?.agentConnectionId ?? null;
+        if (
+          (input.connection || execution.actor !== "person") &&
+          parentConnectionId !== plugin.originConnectionId
+        )
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        const now = this.now();
+        if (!input.connection) {
+          await revokePluginChildren(tx, existing, now);
+          return;
+        }
+        const { accessMode } = input.connection;
+        const grant = await registry.canonicalGrant(AgentGrantSchema.parse(input.connection.grant));
+        assertConnectionMode("agent", accessMode);
+        assertPluginDelegation(execution, grant, accessMode);
+        await assertGrantable(tx, input.userId, grant);
+        const current = existing.find(
+          (row) =>
+            row.pluginVersion === version &&
+            row.parentConnectionId === parentConnectionId &&
+            row.accessMode === accessMode &&
+            isDeepStrictEqual(row.grant, grant),
+        );
+        await revokePluginChildren(
+          tx,
+          existing.filter((row) => row.id !== current?.id),
+          now,
+        );
+        if (current) return;
+        await tx
+          .insertInto("agentConnections")
+          .values({
+            id: `mcn_${randomUUID()}`,
+            userId: input.userId,
+            label: outsideName(plugin.name, 120) || "Plugin",
+            clientName: "Plugin",
+            resource: "opensteer:plugin",
+            createdAt: now,
+            connectedAt: now,
+            expiresAt: bridgeStoredExpiry,
+            lastUsedAt: null,
+            revokedAt: null,
+            grant: jsonValue(grant),
+            consentVersion: 2,
+            pluginId: plugin.id,
+            pluginVersion: version,
+            parentConnectionId,
+            accessMode,
+          })
+          .execute();
+      }),
+    );
   }
   /** A client that sent a grant made its consent on the grant screen (`consentVersion` 2). */
   async create(input: {
@@ -425,6 +589,7 @@ export class AgentConnectionStore {
           select 1 from agent_connections
           where (cleanup_requested_at is not null and cleanup_completed_at is null)
             or (removed_at is null and ${chatEndedUnrevoked(this.now())})
+            or ${pluginEndedUnrevoked(this.now())}
         ))
       ) as next
     `.execute(this.database);
@@ -442,7 +607,7 @@ export class AgentConnectionStore {
         .selectFrom("agentConnections")
         .select("id")
         .where("id", "=", connectionId)
-        .where("bridgeAccountId", "is", null)
+        .where("principalKind", "=", "mcp")
         .where("connectedAt", "is", null)
         .where("revokedAt", "is", null)
         .where("expiresAt", ">", now)
@@ -483,6 +648,7 @@ export class AgentConnectionStore {
     if (!found) return { kind: "invalid" };
     return commitPersonalMutation(this.database, async (tx) => {
       const now = this.now();
+      const family = await lockConnectionFamily(tx, found.connectionId);
       // The connection first, then its tokens, as revoking and every refresh lock them.
       const connection = await tx
         .selectFrom("agentConnections")
@@ -497,7 +663,7 @@ export class AgentConnectionStore {
           "resource",
         ])
         .where("id", "=", found.connectionId)
-        .where("bridgeAccountId", "is", null)
+        .where("credential", "=", "oauth")
         .forNoKeyUpdate()
         .executeTakeFirst();
       const tokens = await tx
@@ -540,9 +706,16 @@ export class AgentConnectionStore {
         )
           return (await bound()) ? ({ kind: "retried" } as const) : ({ kind: "invalid" } as const);
         // Reuse means the token was copied, whoever presents it: the connection ends either way.
-        await revokeHeldConnection(tx, connection.userId, connection, now, {
-          cause: "token-reuse",
-        });
+        await revokeHeldConnection(
+          tx,
+          connection.userId,
+          connection,
+          now,
+          {
+            cause: "token-reuse",
+          },
+          family,
+        );
         return { kind: "reused", userId: connection.userId, connectionId: connection.id } as const;
       }
       if (!(await bound())) return { kind: "invalid" } as const;
@@ -611,7 +784,7 @@ export class AgentConnectionStore {
             ),
         ),
       )
-      .where("bridgeAccountId", "is", null)
+      .where("principalKind", "=", "mcp")
       .where("revokedAt", "is", null)
       .where("connectedAt", "is not", null)
       .where("expiresAt", ">", now)
@@ -685,7 +858,10 @@ export class AgentConnectionStore {
         // A chat reads as what it is: live is active, waiting is paused, ended is stopping until
         // nothing in its lineage is outstanding, then stopped. It never reads as active once it
         // is not live.
-        const active = chat ? chatState === "live" : connectionActive(row, now);
+        const active =
+          chat || row.principalKind === "plugin"
+            ? chatState === "live"
+            : connectionActive(row, now);
         if (chat && chatState === "waiting") return view(row, "paused");
         if (active && row.cleanupRequestedAt === null) return view(row, "active");
         const attempts = await connectionAttempts(this.database, row.id);
@@ -730,15 +906,36 @@ export class AgentConnectionStore {
     input: AgentConnectionEdit,
   ): Promise<{ readonly connection: AgentConnection; readonly narrowed: boolean }> {
     return commitPersonalMutation(this.database, async (tx) => {
+      const family = await lockConnectionFamily(tx, input.connectionId);
       const { changed, ...result } = await this.#writeUpdate(tx, userId, input);
       if (changed) {
-        await closeObsoleteAgentOperationRequests(tx, [input.connectionId], this.now());
+        const children = family.filter(
+          (row) => row.id !== input.connectionId && row.revokedAt === null,
+        );
+        const now = this.now();
+        for (const child of children) {
+          await tx
+            .updateTable("agentConnections")
+            .set({
+              grantRevision: child.grantRevision + 1,
+              ...(result.narrowed
+                ? {
+                    cleanupReason: "narrowed" as const,
+                    cleanupRequestedAt: now,
+                    cleanupMinimumGrantRevision: child.grantRevision + 1,
+                    cleanupMaximumMode: result.connection.accessMode,
+                    cleanupCompletedAt: null,
+                  }
+                : {}),
+            })
+            .where("id", "=", child.id)
+            .execute();
+        }
+        const affected = [input.connectionId, ...children.map((child) => child.id)];
+        await closeObsoleteAgentOperationRequests(tx, affected, now);
         // Its proposals it may no longer ask for close with the change (D5).
-        await closeLostConnectionProposals(tx, {
-          ownerUserId: userId,
-          connectionId: input.connectionId,
-          all: false,
-        });
+        for (const connectionId of affected)
+          await closeLostConnectionProposals(tx, { ownerUserId: userId, connectionId, all: false });
       }
       return result;
     });
@@ -757,7 +954,7 @@ export class AgentConnectionStore {
     // A chat that ended is edited no more; a paused one may be.
     if (
       !found ||
-      (found.bridgeAccountId !== null
+      (found.principalKind !== "mcp"
         ? found.revokedAt !== null || found.connectionState === "ended"
         : !connectionActive(found, this.now()))
     )
@@ -794,6 +991,12 @@ export class AgentConnectionStore {
     const [held, next] = await connectionGrantsAsHeld(tx, userId, [current.grant, grant]);
     const narrowed =
       agentGrantNarrowed(held!, next!) || !threadAccessModeAtMost(current.accessMode, accessMode);
+    if (
+      current.principalKind === "plugin" &&
+      (agentGrantNarrowed(grant, current.grant) ||
+        !threadAccessModeAtMost(accessMode, current.accessMode))
+    )
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     const changed = !isDeepStrictEqual(current.grant, grant) || current.accessMode !== accessMode;
     const row = await tx
       .updateTable("agentConnections")
@@ -848,18 +1051,20 @@ export class AgentConnectionStore {
   ): Promise<boolean> {
     return commitPersonalMutation(this.database, async (tx) => {
       await requirePersonalOwner(tx, userId);
-      const row = await tx
-        .selectFrom("agentConnections")
-        .select(["id", "revokedAt", "grantRevision"])
-        .where("id", "=", id)
-        .where("userId", "=", userId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
+      const family = await lockConnectionFamily(tx, id);
+      const row = family.find((member) => member.id === id && member.userId === userId);
       if (!row || row.revokedAt !== null) return false;
-      await revokeHeldConnection(tx, userId, row, this.now(), {
-        cause: "person",
-        ...(options.endedBy ? { endedBy: options.endedBy } : {}),
-      });
+      await revokeHeldConnection(
+        tx,
+        userId,
+        row,
+        this.now(),
+        {
+          cause: "person",
+          ...(options.endedBy ? { endedBy: options.endedBy } : {}),
+        },
+        family,
+      );
       return true;
     });
   }
@@ -1055,6 +1260,7 @@ async function revokeHeldConnection(
   row: { readonly id: string; readonly grantRevision: number },
   now: Date,
   options: { readonly cause: "person" | "token-reuse"; readonly endedBy?: BridgeEndedBy },
+  family: Awaited<ReturnType<typeof lockConnectionFamily>>,
 ): Promise<void> {
   await tx
     .updateTable("agentConnections")
@@ -1076,6 +1282,11 @@ async function revokeHeldConnection(
     .where("id", "=", row.id)
     .execute();
   await dropConnectionTokens(tx, row.id);
+  await revokePluginChildren(
+    tx,
+    family.filter((child) => child.id !== row.id),
+    now,
+  );
   const originated = await tx
     .selectFrom("threads")
     .select("id")
@@ -1142,7 +1353,16 @@ function connectionView(
     ...(row.connectedAt ? { connectedAt: row.connectedAt.toISOString() } : {}),
     lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
     // A bridge does not expire; what its row stores there is never shown.
-    expiresAt: row.bridgeAccountId === null ? row.expiresAt.toISOString() : null,
+    expiresAt: row.bridgeAccountId === null && !row.pluginId ? row.expiresAt.toISOString() : null,
+    ...(row.pluginId && row.pluginVersion !== null
+      ? {
+          plugin: {
+            pluginId: AppIdSchema.parse(row.pluginId),
+            version: row.pluginVersion,
+            parentConnectionId: row.parentConnectionId,
+          },
+        }
+      : {}),
     ...(row.bridgeAccountId !== null && row.bridgeSenders !== null
       ? {
           bridge: {

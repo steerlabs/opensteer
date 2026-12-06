@@ -33,6 +33,7 @@ const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describ
 integration("an installed plugin's write under a supervised connection", () => {
   const close: (() => Promise<unknown>)[] = [];
   let host: Awaited<ReturnType<typeof startPrivateMachineHost>>;
+  let pluginId: string;
   beforeAll(async () => {
     const database = await cloneTestDatabase("host");
     close.unshift(async () => database.drop?.());
@@ -67,9 +68,10 @@ export default defineApp({}, { tools: router({ tick }) });`,
     const installed = (await host.runtime.plugins.install(
       { kind: "files", name: "Ticker", files },
       { caller: "personal", mode: "automatic" } as never,
-    )) as { status: string };
+    )) as { status: string; plugin?: { id: string } };
     if (installed.status !== "installed")
       throw new Error(`The plugin did not build: ${JSON.stringify(installed)}`);
+    pluginId = installed.plugin!.id;
   }, 300_000);
   afterAll(async () => {
     for (const step of close) await step().catch(() => undefined);
@@ -103,6 +105,33 @@ export default defineApp({}, { tools: router({ tick }) });`,
       },
       { headers: host.ownerHeaders },
     );
+
+  it("executes an owner's exact-version call through the durable tool path", async () => {
+    const input = {
+      pluginId,
+      version: 1,
+      tool: "tick",
+      input: { source: "owner" },
+      idempotencyKey: randomUUID(),
+    };
+    const call = () =>
+      testRpcData(host.origin, "plugins.call", input, { headers: host.ownerHeaders });
+    const result = await call();
+    expect(result.version).toBe(1);
+    expect(JSON.stringify(result.result)).toContain("ticked owner");
+    expect(await call()).toEqual(result);
+    const rows = await host.store.database
+      .selectFrom("pluginExecutions")
+      .selectAll()
+      .where("ownerCallDigest", "is not", null)
+      .execute();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      state: "completed",
+      threadId: null,
+      terminalEvidenceAt: expect.any(Date),
+    });
+  });
 
   it("offers it, asks the person once, runs it once when allowed and not at all when refused", async () => {
     const agent = await connectAgent(host, { scope: "everything" }, "approval-required");

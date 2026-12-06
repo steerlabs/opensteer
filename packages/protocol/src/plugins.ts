@@ -1,10 +1,12 @@
 import { z } from "zod";
 import {
+  AgentGrantSchema,
   AppMcpPathSchema,
   AppNameSchema,
   AppServerPrepareSchema,
   DeviceIdSchema,
   IsoDateTimeSchema,
+  ThreadAccessModeSchema,
 } from "@opensteer/core";
 import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
 
@@ -451,9 +453,23 @@ export const PluginWebhookSetupViewSchema = z.object({
 export type PluginWebhookSetupView = z.infer<typeof PluginWebhookSetupViewSchema>;
 
 export const pluginReads = {
+  "plugins.call": {
+    input: z.strictObject({
+      pluginId: PluginIdSchema,
+      version: z.number().int().positive().optional(),
+      tool: z.string().min(1).max(240),
+      input: jsonObject,
+      idempotencyKey,
+    }),
+    output: z.object({ version: z.number().int().positive(), result: json }),
+  },
   "plugins.page.view": {
     input: z.strictObject({ pluginId: PluginIdSchema, theme: z.enum(["light", "dark"]) }),
-    output: z.object({ path: z.string().min(1).max(4096), entryUrl: z.url().max(4096).optional() }),
+    output: z.object({
+      path: z.string().min(1).max(4096),
+      entryUrl: z.url().max(4096).optional(),
+      title: name.optional(),
+    }),
   },
   "plugins.installed.list": { input: z.strictObject({}), output: PluginsInstalledViewSchema },
   "plugins.installed.page": {
@@ -615,6 +631,18 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     name: AppNameSchema,
     parts: pluginPublishParts,
     pageSource: z.enum(["sandbox", "pages", "server"]).optional(),
+    connection: z
+      .strictObject({ grant: AgentGrantSchema, accessMode: ThreadAccessModeSchema })
+      .nullable()
+      .optional(),
+  }),
+  z.strictObject({
+    type: z.literal("plugins.connection.set"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    connection: z
+      .strictObject({ grant: AgentGrantSchema, accessMode: ThreadAccessModeSchema })
+      .nullable(),
   }),
   z.strictObject({
     type: z.literal("plugins.install"),
@@ -752,6 +780,7 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
     ]),
   }),
   z.object({ type: z.literal("plugins.version.activate") }),
+  z.object({ type: z.literal("plugins.connection.set") }),
   z.object({ type: z.literal("plugins.remove") }),
   z.object({ type: z.literal("plugins.server.start") }),
   z.object({ type: z.literal("plugins.server.stop") }),

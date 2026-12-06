@@ -50,10 +50,15 @@ import {
 export { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { applyPluginRegistry, pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 import {
+  applyPluginConnections,
+  pluginConnectionsMigrationName,
+} from "./plugin-connections-migration.js";
+import {
   applyPluginServerCutover,
   pluginServerCutoverMigrationName,
 } from "./plugin-server-cutover-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
+export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
@@ -1340,6 +1345,7 @@ export function migrationProvider(options?: {
               },
               [pluginRegistryMigrationName]: { up: applyPluginRegistry },
               [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
+              [pluginConnectionsMigrationName]: { up: applyPluginConnections },
             }
           : {}),
       };

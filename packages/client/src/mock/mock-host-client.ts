@@ -2670,20 +2670,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         );
       return rpcSuccess({ versions: client.programmableApps.listVersions(app) });
     },
-    "apps.api.grant": async ({ appId, version, access }) => {
-      try {
-        return rpcSuccess(client.grantAppApiAccessMock(appId, version, access));
-      } catch (error) {
-        return mockRefusal(error);
-      }
-    },
-    "apps.api.revoke": async ({ appId, version }) => {
-      try {
-        return rpcSuccess(client.revokeAppApiAccessMock(appId, version));
-      } catch (error) {
-        return mockRefusal(error);
-      }
-    },
     "apps.rollback": async ({ appId, version }) => {
       try {
         return rpcSuccess(client.rollbackAppMock(appId, version));
@@ -2691,17 +2677,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         return mockRefusal(error);
       }
     },
-    "apps.surfaces.list": async () =>
-      rpcSuccess({ surfaces: client.programmableApps.listSurfaces() }),
-    "apps.surface.bind": async ({ slot, appId }) => {
-      try {
-        return rpcSuccess({ surfaces: client.bindUiSurfaceMock(slot, appId) });
-      } catch (error) {
-        return mockRefusal(error);
-      }
-    },
-    "apps.surface.reset": async ({ slot }) =>
-      rpcSuccess({ surfaces: client.resetUiSurfaceMock(slot) }),
     "apps.hosted.logs": async ({ appId }) => {
       const app = client.apps.find((value) => value.appId === appId);
       if (!app?.hosted) {
@@ -4331,12 +4306,7 @@ export class MockHostClient implements HostClient {
   readonly shareApp: TabsClient["shareApp"];
   readonly unshareApp: TabsClient["unshareApp"];
   readonly listAppVersions: NonNullable<TabsClient["listAppVersions"]>;
-  readonly grantAppApiAccess: NonNullable<TabsClient["grantAppApiAccess"]>;
-  readonly revokeAppApiAccess: NonNullable<TabsClient["revokeAppApiAccess"]>;
   readonly rollbackApp: NonNullable<TabsClient["rollbackApp"]>;
-  readonly listUiSurfaces: NonNullable<TabsClient["listUiSurfaces"]>;
-  readonly bindUiSurface: NonNullable<TabsClient["bindUiSurface"]>;
-  readonly resetUiSurface: NonNullable<TabsClient["resetUiSurface"]>;
   readonly deployHostedApp: TabsClient["deployHostedApp"];
   readonly cancelHostedApp: TabsClient["cancelHostedApp"];
   readonly removeHostedApp: TabsClient["removeHostedApp"];
@@ -4545,20 +4515,8 @@ export class MockHostClient implements HostClient {
       getApp: async (appId) => unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App,
       listAppVersions: async (appId) =>
         unwrapRpcResult(await this.rpc["apps.versions"]({ appId })).versions,
-      grantAppApiAccess: async (appId, version, access) =>
-        unwrapRpcResult(await this.rpc["apps.api.grant"]({ appId, version, access })) as App,
-      revokeAppApiAccess: async (appId, version) =>
-        unwrapRpcResult(
-          await this.rpc["apps.api.revoke"](version === undefined ? { appId } : { appId, version }),
-        ) as App,
       rollbackApp: async (appId, version) =>
         unwrapRpcResult(await this.rpc["apps.rollback"]({ appId, version })) as App,
-      listUiSurfaces: async () =>
-        unwrapRpcResult(await this.rpc["apps.surfaces.list"]({})).surfaces,
-      bindUiSurface: async (slot, appId) =>
-        unwrapRpcResult(await this.rpc["apps.surface.bind"]({ slot, appId })).surfaces,
-      resetUiSurface: async (slot) =>
-        unwrapRpcResult(await this.rpc["apps.surface.reset"]({ slot })).surfaces,
       getHostedAppLogs: async (appId) =>
         unwrapRpcResult(await this.rpc["apps.hosted.logs"]({ appId })),
       activated: (tab, viewer, wake) => {
@@ -4590,12 +4548,7 @@ export class MockHostClient implements HostClient {
     this.shareApp = tabs.shareApp;
     this.unshareApp = tabs.unshareApp;
     this.listAppVersions = tabs.listAppVersions!;
-    this.grantAppApiAccess = tabs.grantAppApiAccess!;
-    this.revokeAppApiAccess = tabs.revokeAppApiAccess!;
     this.rollbackApp = tabs.rollbackApp!;
-    this.listUiSurfaces = tabs.listUiSurfaces!;
-    this.bindUiSurface = tabs.bindUiSurface!;
-    this.resetUiSurface = tabs.resetUiSurface!;
     this.deployHostedApp = tabs.deployHostedApp;
     this.cancelHostedApp = tabs.cancelHostedApp;
     this.removeHostedApp = tabs.removeHostedApp;
@@ -5143,8 +5096,6 @@ export class MockHostClient implements HostClient {
       });
     }
     return this.#state.programmableApps.handleBridge(app, kind, payload, {
-      snapshot: this.#state.publishedSnapshot(),
-      apps: this.#state.apps,
       nowIso: new Date().toISOString(),
     });
   }
@@ -6527,11 +6478,9 @@ class MockHostState {
   appsChanged(options?: {
     readonly appIds?: readonly App["appId"][];
     readonly viewAppIds?: readonly App["appId"][];
-    readonly surfacesChanged?: boolean;
   }): void {
     const appIds = options?.appIds;
     const viewIds = options?.viewAppIds ?? [];
-    const surfacesChanged = options?.surfacesChanged ?? true;
     const appRecordVersions = { ...this.snapshot.appRecordVersions };
     if (appIds) {
       for (const appId of appIds) {
@@ -6548,7 +6497,6 @@ class MockHostState {
       ...this.snapshot,
       appsRevision: this.snapshot.appsRevision + 1,
       appsResyncRevision: (this.snapshot.appsResyncRevision ?? 0) + (appIds ? 0 : 1),
-      appsSurfacesRevision: (this.snapshot.appsSurfacesRevision ?? 0) + (surfacesChanged ? 1 : 0),
       appRecordVersions,
       ...(appVersions ? { appVersions } : {}),
     };
@@ -6566,15 +6514,11 @@ class MockHostState {
         message: "This app is no longer published.",
       });
     const at = this.now().toISOString();
-    const put = (
-      next: App,
-      effect: { readonly view?: boolean; readonly surfaces?: boolean } = {},
-    ) => {
+    const put = (next: App, effect: { readonly view?: boolean } = {}) => {
       this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
       this.appsChanged({
         appIds: [next.appId],
         viewAppIds: effect.view ? [next.appId] : [],
-        surfacesChanged: effect.surfaces ?? false,
       });
       return next;
     };
@@ -6584,7 +6528,7 @@ class MockHostState {
           type: command.type,
           app: put(
             { ...app, name: outsideName(command.name, 160) || "App", updatedAt: at },
-            { view: false, surfaces: true },
+            { view: false },
           ),
         };
       case "app.start":
@@ -6611,7 +6555,7 @@ class MockHostState {
                 lastError: null,
               },
             },
-            { view: true, surfaces: true },
+            { view: true },
           ),
         };
       }
@@ -6619,7 +6563,7 @@ class MockHostState {
         this.apps = this.apps.filter((held) => held.appId !== app.appId);
         this.programmableApps.onAppDeleted(app.appId);
         this.tabCatalog.removeApp(app.appId);
-        this.appsChanged({ appIds: [app.appId], viewAppIds: [app.appId], surfacesChanged: true });
+        this.appsChanged({ appIds: [app.appId], viewAppIds: [app.appId] });
         return { type: command.type, appId: app.appId, deleted: true };
       case "app.access.grant": {
         if (app.server && !app.hosted)
@@ -7994,45 +7938,6 @@ class MockHostState {
   readonly programmableApps = new MockProgrammableApps();
   #appAccessCount = 0;
 
-  grantAppApiAccessMock(
-    appId: App["appId"],
-    version: number,
-    access: import("@opensteer/core").AppApiGrantAccess,
-  ): App {
-    this.#requireOwner();
-    const app = this.apps.find((entry) => entry.appId === appId);
-    if (!app)
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: "This app is no longer published.",
-      });
-    const next = this.programmableApps.grantApiAccess(
-      app,
-      version,
-      access,
-      this.now().toISOString(),
-    );
-    this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
-    this.appsChanged({ appIds: [appId], viewAppIds: [appId], surfacesChanged: false });
-    return next;
-  }
-
-  revokeAppApiAccessMock(appId: App["appId"], version?: number): App {
-    this.#requireOwner();
-    const app = this.apps.find((entry) => entry.appId === appId);
-    if (!app)
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: "This app is no longer published.",
-      });
-    const next = this.programmableApps.revokeApiAccess(app, version, this.now().toISOString());
-    this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
-    this.appsChanged({ appIds: [appId], viewAppIds: [appId], surfacesChanged: false });
-    return next;
-  }
-
   rollbackAppMock(appId: App["appId"], version: number): App {
     this.#requireOwner();
     const app = this.apps.find((entry) => entry.appId === appId);
@@ -8044,42 +7949,10 @@ class MockHostState {
       });
     const next = this.programmableApps.rollback(app, version, this.now().toISOString());
     this.apps = this.apps.map((held) => (held.appId === next.appId ? next : held));
-    this.appsChanged({ appIds: [appId], viewAppIds: [appId], surfacesChanged: true });
+    this.appsChanged({ appIds: [appId], viewAppIds: [appId] });
     return next;
   }
 
-  bindUiSurfaceMock(
-    slot: import("@opensteer/core").AppUiSlot,
-    appId: App["appId"],
-  ): import("@opensteer/core").UiSurfaceBinding[] {
-    this.#requireOwner();
-    const app = this.apps.find((entry) => entry.appId === appId);
-    if (!app)
-      throw new HostClientRequestError({
-        code: "not_found",
-        status: 404,
-        message: "This app is no longer published.",
-      });
-    const previous = this.programmableApps.listSurfaces().find((b) => b.slot === slot)?.appId;
-    const surfaces = this.programmableApps.bindSurface(slot, app, this.now().toISOString());
-    const affected = previous && previous !== appId ? [previous, appId] : [appId];
-    this.appsChanged({ appIds: affected, viewAppIds: [], surfacesChanged: true });
-    return surfaces;
-  }
-
-  resetUiSurfaceMock(
-    slot: import("@opensteer/core").AppUiSlot,
-  ): import("@opensteer/core").UiSurfaceBinding[] {
-    this.#requireOwner();
-    const previous = this.programmableApps.listSurfaces().find((b) => b.slot === slot)?.appId;
-    const surfaces = this.programmableApps.resetSurface(slot);
-    this.appsChanged({
-      appIds: previous ? [previous] : [],
-      viewAppIds: [],
-      surfacesChanged: true,
-    });
-    return surfaces;
-  }
   publishedSnapshot(): PublicHostSnapshot {
     if (!this.#published) this.publishBrowser();
     return this.#published!;
@@ -16137,7 +16010,6 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     tabs,
     appsRevision: 0,
     appsResyncRevision: 0,
-    appsSurfacesRevision: 0,
     appRecordVersions: {},
     appVersions: {},
     assignments: {},

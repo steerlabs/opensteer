@@ -632,19 +632,8 @@ export class HttpHostClient {
     getApp: async (appId) => unwrapRpcResult(await this.rpc["apps.get"]({ appId })) as App,
     listAppVersions: async (appId) =>
       unwrapRpcResult(await this.rpc["apps.versions"]({ appId })).versions,
-    grantAppApiAccess: async (appId, version, access) =>
-      unwrapRpcResult(await this.rpc["apps.api.grant"]({ appId, version, access })) as App,
-    revokeAppApiAccess: async (appId, version) =>
-      unwrapRpcResult(
-        await this.rpc["apps.api.revoke"](version === undefined ? { appId } : { appId, version }),
-      ) as App,
     rollbackApp: async (appId, version) =>
       unwrapRpcResult(await this.rpc["apps.rollback"]({ appId, version })) as App,
-    listUiSurfaces: async () => unwrapRpcResult(await this.rpc["apps.surfaces.list"]({})).surfaces,
-    bindUiSurface: async (slot, appId) =>
-      unwrapRpcResult(await this.rpc["apps.surface.bind"]({ slot, appId })).surfaces,
-    resetUiSurface: async (slot) =>
-      unwrapRpcResult(await this.rpc["apps.surface.reset"]({ slot })).surfaces,
     getHostedAppLogs: async (appId) =>
       unwrapRpcResult(await this.rpc["apps.hosted.logs"]({ appId })),
     activated: (tab, viewer, wake) => {
@@ -683,12 +672,7 @@ export class HttpHostClient {
   readonly shareApp = this.#tabsClient.shareApp;
   readonly unshareApp = this.#tabsClient.unshareApp;
   readonly listAppVersions = this.#tabsClient.listAppVersions!;
-  readonly grantAppApiAccess = this.#tabsClient.grantAppApiAccess!;
-  readonly revokeAppApiAccess = this.#tabsClient.revokeAppApiAccess!;
   readonly rollbackApp = this.#tabsClient.rollbackApp!;
-  readonly listUiSurfaces = this.#tabsClient.listUiSurfaces!;
-  readonly bindUiSurface = this.#tabsClient.bindUiSurface!;
-  readonly resetUiSurface = this.#tabsClient.resetUiSurface!;
   readonly deployHostedApp = this.#tabsClient.deployHostedApp;
   readonly cancelHostedApp = this.#tabsClient.cancelHostedApp;
   readonly removeHostedApp = this.#tabsClient.removeHostedApp;
@@ -1386,16 +1370,13 @@ export class HttpHostClient {
   }
 
   async viewApp(appId: string, theme: "light" | "dark", signal?: AbortSignal) {
-    const view = unwrapRpcResult(
-      await this.rpc["apps.view"]({ appId, theme }, signal ? { signal } : undefined),
-    );
-    return { title: view.app.name, url: view.entryUrl ?? this.#url(view.path) };
+    return this.viewPluginPage(appId, theme, signal);
   }
   async viewPluginPage(pluginId: string, theme: "light" | "dark", signal?: AbortSignal) {
     const view = unwrapRpcResult(
       await this.rpc["plugins.page.view"]({ pluginId, theme }, signal ? { signal } : undefined),
     );
-    return { title: pluginId, url: view.entryUrl ?? this.#url(view.path) };
+    return { title: view.title ?? pluginId, url: view.entryUrl ?? this.#url(view.path) };
   }
 
   async getAttachment(attachmentId: string): Promise<Attachment> {
@@ -5224,8 +5205,7 @@ export class HttpHostClient {
 
   /**
    * The Host's notices are not replayed. After a gap, the notice-fed app directory (`appsRevision`:
-   * `AppsList`), per-app records (`appsResyncRevision`: `useApp`), and bound UI surfaces
-   * (`appsSurfacesRevision`: `useUiSurfaces`) count as changed, so each mounted reader reads once.
+   * `AppsList`) and per-app records (`appsResyncRevision`: `useApp`) each read again.
    * Every other notice-fed reader already rereads on reattach on its own, and is not touched here
    * so one reattach costs one read: schedules, automations and connected agents are `ClientRead`s,
    * which reread on the connection's new ready revision; an open app view re-keys on its
@@ -5240,7 +5220,6 @@ export class HttpHostClient {
       ...this.#snapshot,
       appsRevision: this.#snapshot.appsRevision + 1,
       appsResyncRevision: (this.#snapshot.appsResyncRevision ?? 0) + 1,
-      appsSurfacesRevision: (this.#snapshot.appsSurfacesRevision ?? 0) + 1,
     });
   }
 
@@ -5296,12 +5275,9 @@ export class HttpHostClient {
           }
           appVersions = nextViewVersions;
         }
-        const surfacesChanged = message.surfacesChanged ?? true;
         this.#update({
           ...this.#snapshot,
           appsRevision: this.#snapshot.appsRevision + 1,
-          appsSurfacesRevision:
-            (this.#snapshot.appsSurfacesRevision ?? 0) + (surfacesChanged ? 1 : 0),
           appRecordVersions,
           ...(appVersions ? { appVersions } : {}),
         });
@@ -5675,7 +5651,6 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     tabs,
     appsRevision: 0,
     appsResyncRevision: 0,
-    appsSurfacesRevision: 0,
     appRecordVersions: {},
     appVersions: {},
     personalSettings: null,

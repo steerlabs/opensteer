@@ -62,12 +62,7 @@ export function createHostApiHandlers(
     | "apps.list"
     | "apps.get"
     | "apps.versions"
-    | "apps.api.grant"
-    | "apps.api.revoke"
     | "apps.rollback"
-    | "apps.surfaces.list"
-    | "apps.surface.bind"
-    | "apps.surface.reset"
     | "apps.hosted.logs"
     | "tabs.get"
     | "tabs.state"
@@ -247,6 +242,7 @@ function pluginsUnavailable(): ReturnType<PluginOwnerApi["reads"]> {
     throw new OpensteerError({ code: "not_found", message: "Plugins are unavailable." });
   };
   return {
+    "plugins.call": refuse,
     "plugins.installed.list": refuse,
     "plugins.installed.page": refuse,
     "plugins.local.get": refuse,

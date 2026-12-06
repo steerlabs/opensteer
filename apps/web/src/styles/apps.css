@@ -624,13 +624,6 @@ a.app-tile__origin:hover {
   color: var(--text);
 }
 
-.app-controls__slots {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-}
-
-.app-controls__slot-row,
 .app-controls__version-row {
   display: flex;
   align-items: center;
@@ -642,7 +635,6 @@ a.app-tile__origin:hover {
   background: var(--fill-quiet);
 }
 
-.app-controls__slot-info,
 .app-controls__version-meta {
   display: flex;
   flex-direction: column;
@@ -650,7 +642,6 @@ a.app-tile__origin:hover {
   min-width: 0;
 }
 
-.app-controls__slot-name,
 .app-controls__version-title {
   font-size: var(--text-md);
   font-weight: var(--weight-medium);
@@ -663,73 +654,6 @@ a.app-tile__origin:hover {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-/* Custom UI surfaces (Home & Sidebar) inside Trusted Chrome */
-.surface-host {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-}
-
-.surface-chrome {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-8);
-  min-height: calc(var(--control-height) + var(--space-8));
-  padding: var(--space-4) var(--space-10);
-  border-bottom: 1px solid var(--line);
-  background: var(--fill-plate);
-  font-size: var(--text-sm);
-}
-
-.surface-chrome__name {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-  min-width: 0;
-  color: var(--muted);
-  font-weight: var(--weight-medium);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.surface-chrome__actions {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-4);
-}
-
-.surface-host__body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
-.surface-host__body > .app-frame--fill {
-  flex: 1;
-  min-height: 0;
-}
-
-.surface-host__recovery {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--space-8);
-}
-
-.sidebar--custom {
-  padding: 0;
-  overflow: hidden;
 }
 
 .task-folder-bar {

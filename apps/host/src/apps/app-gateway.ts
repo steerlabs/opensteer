@@ -60,6 +60,7 @@ const identitySchema = z.strictObject({
   userId: UserIdSchema,
   sessionId: AuthSessionIdSchema,
   theme: z.enum(["light", "dark"]),
+  version: z.number().int().positive().optional(),
   expiry: z.number().int(),
 });
 type AppIdentity = z.infer<typeof identitySchema>;
@@ -67,6 +68,8 @@ const bridgeTokenSchema = z.strictObject({
   appId: AppIdSchema,
   userId: UserIdSchema,
   sessionId: AuthSessionIdSchema,
+  origin: z.string(),
+  theme: z.enum(["light", "dark"]),
   version: z.number().int().min(1),
   expiry: z.number().int(),
 });
@@ -222,6 +225,7 @@ interface AppGatewayOptions {
   bridge?: Pick<AppBridgeService, "info" | "rpc" | "openEvents">;
   identity: Pick<IdentityService, "isSessionCurrent">;
   plugins?: Pick<import("../plugins/plugin-pages.js").PluginPages, "authorize" | "response">;
+  pageVersion?: (owner: UserId, pluginId: string) => Promise<number | undefined>;
   signingKey: Uint8Array;
   canonicalOrigin: string;
   /** This Home's own Deployment id, used to admit its custom desktop UI origin as a frame ancestor. */
@@ -276,6 +280,7 @@ export class AppGateway {
     theme: AppTheme,
     headers: Readonly<Record<string, string | readonly string[] | undefined>>,
     kind: "app" | "plugin" = "app",
+    version?: number,
   ): string | undefined {
     if (!this.#options.realOrigins) return undefined;
     const canonical = new URL(this.#options.canonicalOrigin);
@@ -316,6 +321,7 @@ export class AppGateway {
         userId: session.user.id,
         sessionId: session.id,
         theme,
+        ...(version !== undefined ? { version } : {}),
         expiry: now + cookieLifetime,
       },
       expiry: now + 60_000,
@@ -659,8 +665,7 @@ export class AppGateway {
       input.reply.end(input.method === "HEAD" ? undefined : text);
     };
 
-    // Never expose the bridge to plugin pages or Hosts without a bridge configured.
-    if (input.identity.kind !== "app" || !this.#options.bridge) {
+    if (!this.#options.bridge) {
       sendJson(404, { ok: false, error: { code: "not_found", message: "Not found" } });
       return;
     }
@@ -709,7 +714,7 @@ export class AppGateway {
         if (rawHeader !== undefined) {
           const verified = this.#verifyBridgeToken(
             typeof rawHeader === "string" ? rawHeader : undefined,
-            { appId, userId: ownerId, sessionId: input.identity.sessionId },
+            input.identity,
           );
           if (!verified) {
             sendJson(403, {
@@ -746,11 +751,10 @@ export class AppGateway {
           return;
         }
         const rawToken = input.request.headers[appBridgeTokenHeader];
-        const token = this.#verifyBridgeToken(typeof rawToken === "string" ? rawToken : undefined, {
-          appId,
-          userId: ownerId,
-          sessionId: input.identity.sessionId,
-        });
+        const token = this.#verifyBridgeToken(
+          typeof rawToken === "string" ? rawToken : undefined,
+          input.identity,
+        );
         if (!token) {
           sendJson(403, {
             ok: false,
@@ -772,7 +776,10 @@ export class AppGateway {
         }
         const body = await readBoundedJsonBody(input.request, appBridgeRpcMaxBytes);
         if (input.controller.signal.aborted) return;
-        const result = await bridge.rpc(ownerId, appId, body, { calledVersion: token.version });
+        const result = await bridge.rpc(ownerId, appId, body, {
+          calledVersion: token.version,
+          signal: input.controller.signal,
+        });
         if (input.controller.signal.aborted) return;
         sendJson(200, { ok: true, result });
         return;
@@ -791,11 +798,7 @@ export class AppGateway {
         queryStart >= 0
           ? new URLSearchParams((input.request.url ?? "").slice(queryStart + 1)).get("token")
           : null;
-      const eventToken = this.#verifyBridgeToken(eventTokenParam ?? undefined, {
-        appId,
-        userId: ownerId,
-        sessionId: input.identity.sessionId,
-      });
+      const eventToken = this.#verifyBridgeToken(eventTokenParam ?? undefined, input.identity);
       if (!eventToken) {
         sendJson(403, {
           ok: false,
@@ -937,16 +940,6 @@ export class AppGateway {
       readonly signal: AbortSignal;
     },
   ): Promise<AppHttpResponse> {
-    if (identity.kind === "plugin") {
-      if (!this.#options.plugins) throw new Error("App target is unavailable");
-      return this.#options.plugins.response({
-        ...input,
-        appId: identity.appId,
-        userId: admitted.userId,
-        theme: identity.theme,
-        prefix: "",
-      });
-    }
     const mintBridgeToken =
       this.#options.bridge && this.#isBridgeDocumentLoad(input.method, input.headers)
         ? (version: number) =>
@@ -954,11 +947,15 @@ export class AppGateway {
               appId: identity.appId,
               userId: admitted.userId,
               sessionId: identity.sessionId,
+              origin: identity.origin,
+              theme: identity.theme,
               version,
               expiry: identity.expiry,
             })
         : undefined;
-    return this.#options.apps.response({
+    const service = identity.kind === "plugin" ? this.#options.plugins : this.#options.apps;
+    if (!service) throw new Error("App target is unavailable");
+    return service.response({
       ...input,
       appId: identity.appId,
       userId: admitted.userId,
@@ -973,7 +970,7 @@ export class AppGateway {
   }
   #verifyBridgeToken(
     raw: string | undefined,
-    expected: Pick<AppBridgeToken, "appId" | "userId" | "sessionId">,
+    expected: Pick<AppBridgeToken, "appId" | "userId" | "sessionId" | "origin" | "theme">,
   ): AppBridgeToken | undefined {
     if (!raw || raw.length > 4_096) return undefined;
     const [payload, signature, extra] = raw.split(".");
@@ -992,7 +989,9 @@ export class AppGateway {
       if (
         parsed.data.appId !== expected.appId ||
         parsed.data.userId !== expected.userId ||
-        parsed.data.sessionId !== expected.sessionId
+        parsed.data.sessionId !== expected.sessionId ||
+        parsed.data.origin !== expected.origin ||
+        parsed.data.theme !== expected.theme
       ) {
         return undefined;
       }
@@ -1027,6 +1026,11 @@ export class AppGateway {
     if (identity.expiry <= Date.now()) throw new Error("App session ended");
     if (!(await this.#options.identity.isSessionCurrent(identity.sessionId, identity.userId)))
       throw new Error("App session ended");
+    if (this.#options.pageVersion) {
+      const active = await this.#options.pageVersion(identity.userId, identity.appId);
+      if (active === undefined || (identity.version !== undefined && active !== identity.version))
+        throw new Error("App page version ended");
+    }
     if (identity.kind === "plugin") {
       if (!this.#options.plugins) throw new Error("Plugin pages unavailable");
       await this.#options.plugins.authorize(identity.userId, identity.appId);

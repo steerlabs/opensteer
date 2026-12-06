@@ -25,7 +25,6 @@ function fixture(app: PublishedApp) {
     deleting: async () => [],
     // No one else may open it: its access list is empty.
     access: async () => [],
-    boundSlotsByApp: async () => new Map(),
   };
   const connectionId = `rcn_${crypto.randomUUID()}` as RunnerConnectionId;
   const sync = vi.fn(async () => ({ ok: true }));
@@ -80,7 +79,6 @@ function serverApp(desiredState: "running" | "stopped" = "running"): PublishedAp
       sha256: null,
       sizeBytes: null,
       bundle: null,
-      apiAccess: "none",
       server: { folder: { computerId, path: "/fixture/home/notes" }, command: "node s.js" },
     },
     server: { port: 51_000, desiredState, generation: 1, lastError: null },
@@ -213,7 +211,6 @@ it("serves stored HTML with origin bootstrap while keeping the capability docume
       sha256,
       sizeBytes: bytes.length,
       bundle: null,
-      apiAccess: "none",
       server: null,
     },
     server: null,
@@ -270,12 +267,7 @@ it("scopes change effects per mutation and suppresses duplicate unchanged runner
     runtimeSet: async () => [],
     deleting: async () => [],
     access: async () => [],
-    boundSlotsByApp: async () => new Map(),
     rename: vi.fn(async () => undefined),
-    bindSurface: vi.fn(async () => ({ surfaces: [], affectedAppIds: [app.id] })),
-    resetSurface: vi.fn(async () => ({ surfaces: [], affectedAppIds: [app.id] })),
-    grantApiAccess: vi.fn(async () => undefined),
-    revokeApiAccess: vi.fn(async () => undefined),
     validateRollback: vi.fn(async () => app),
     rollback: vi.fn(async () => ({
       app,
@@ -309,42 +301,12 @@ it("scopes change effects per mutation and suppresses duplicate unchanged runner
   expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
     view: false,
     tab: true,
-    surfaces: true,
-  });
-
-  await service.bindSurface(app.ownerId, "home", app.id);
-  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
-    view: false,
-    tab: false,
-    surfaces: true,
-  });
-
-  await service.resetSurface(app.ownerId, "home");
-  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
-    view: false,
-    tab: false,
-    surfaces: true,
-  });
-
-  await service.grantApiAccess(app.ownerId, app.id, 1, "read");
-  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
-    view: true,
-    tab: false,
-    surfaces: false,
-  });
-
-  await service.revokeApiAccess(app.ownerId, app.id);
-  expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
-    view: true,
-    tab: false,
-    surfaces: false,
   });
 
   await service.rollback(app.ownerId, app.id, 1);
   expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
     view: true,
     tab: true,
-    surfaces: true,
   });
 
   await service.onRunnerConnected(app.computerId);
@@ -358,7 +320,6 @@ it("scopes change effects per mutation and suppresses duplicate unchanged runner
   expect(changed).toHaveBeenLastCalledWith(app.ownerId, [app.id], {
     view: true,
     tab: true,
-    surfaces: true,
   });
 
   // Duplicate identical running report for the same connection and generation is a no-op.
@@ -388,23 +349,21 @@ it("maps AppChangeEffect into host.apps.changed and tab notifications via dispat
   const targets = { notifyRealtime, notifyTabs, announceTabResource };
 
   // Metadata-only change skips view reloads, surface refetches, and tab projections.
-  dispatchAppChange(targets, ownerId, [appId], { view: false, tab: false, surfaces: false });
+  dispatchAppChange(targets, ownerId, [appId], { view: false, tab: false });
   expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
     type: "host.apps.changed",
     appIds: [appId],
     viewAppIds: [],
-    surfacesChanged: false,
   });
   expect(notifyTabs).not.toHaveBeenCalled();
   expect(announceTabResource).not.toHaveBeenCalled();
 
   // Rename updates tabs and surfaces without reloading open app views.
-  dispatchAppChange(targets, ownerId, [appId], { view: false, tab: true, surfaces: true });
+  dispatchAppChange(targets, ownerId, [appId], { view: false, tab: true });
   expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
     type: "host.apps.changed",
     appIds: [appId],
     viewAppIds: [],
-    surfacesChanged: true,
   });
   expect(notifyTabs).toHaveBeenCalledTimes(1);
   expect(announceTabResource).toHaveBeenCalledTimes(1);
@@ -415,7 +374,6 @@ it("maps AppChangeEffect into host.apps.changed and tab notifications via dispat
     type: "host.apps.changed",
     appIds: [appId],
     viewAppIds: [appId],
-    surfacesChanged: true,
   });
   expect(notifyTabs).toHaveBeenCalledTimes(2);
   expect(announceTabResource).toHaveBeenCalledTimes(2);

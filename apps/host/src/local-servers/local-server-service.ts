@@ -710,7 +710,11 @@ export class LocalServerService {
   async callTool(
     callable: CallableIntegrationTool,
     args: Readonly<Record<string, unknown>>,
-    caller: ToolCaller,
+    caller: Omit<
+      Pick<ToolCaller, "run" | "elicit" | "agentBindingId" | "authorize" | "authorizeAtHandoff">,
+      "agentBindingId"
+    > &
+      Partial<Pick<ToolCaller, "agentBindingId" | "threadId">>,
     signal?: AbortSignal,
   ): Promise<LocalToolResponse> {
     const server = await this.#store.localMcp.get(callable.server.id);
@@ -757,7 +761,9 @@ export class LocalServerService {
       const current = (
         await store.listCallableTools({
           ownerUserId: UserIdSchema.parse(callable.grant.ownerUserId),
-          agentBindingId: caller.agentBindingId,
+          ...(caller.agentBindingId
+            ? { agentBindingId: caller.agentBindingId }
+            : { kind: "person" }),
         })
       ).find(
         (candidate) =>

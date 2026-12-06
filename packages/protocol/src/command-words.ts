@@ -99,6 +99,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "connection.intent.create": "Start connecting an agent",
   "connection.token.create": "Create an access token for an agent",
   "plugins.publish": "Publish a plugin",
+  "plugins.connection.set": "Change a plugin's connection",
   "plugins.install": "Install a plugin",
   "plugins.version.activate": "Switch a plugin's version",
   "plugins.remove": "Remove a plugin",

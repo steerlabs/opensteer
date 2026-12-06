@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  agentGrantAllowsTasks,
   AppIdSchema,
   AppKvKeySchema,
   IconNameSchema,
@@ -10,34 +11,42 @@ import {
   ThreadFolderSchema,
   ThreadIdSchema,
   normalizeThreadFolder,
-  catalogDefaultCandidate,
-  catalogDefaultModelSelection,
-  excludedBackgroundAccounts,
   type AppId,
   type AuthSessionId,
-  type EnvironmentId,
-  type HarnessInstanceId,
   type Message,
-  type ModelSelection,
-  type PendingRequest,
+  type Request,
   type RunId,
   type Tab,
   type Thread,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import { personTaskReader, type OpensteerStore } from "@opensteer/database";
-import type { CommandService, RealtimeHub, RunnerRegistry } from "@opensteer/orchestration";
-import { TabOrganizeInputSchema, type HostToClientMessage } from "@opensteer/protocol";
+import {
+  AgentConnectionStore,
+  PluginRegistryStore,
+  connectionRequests,
+  requestFromRow,
+  withDatabaseTransaction,
+  type OpensteerStore,
+} from "@opensteer/database";
+import type { ConnectionCaller } from "../mcp/agent-caller.js";
+import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
+import type { HostApiCommand } from "@opensteer/protocol";
+import type { RealtimeHub } from "@opensteer/orchestration";
+import {
+  TabCommandResultSchema,
+  TabOrganizeInputSchema,
+  type HostToClientMessage,
+} from "@opensteer/protocol";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { AppTheme } from "@opensteer/shared/appFrame";
 import { z } from "zod";
 import type { TabService } from "../tabs/tab-service.js";
-import type { ThreadService } from "../threads/thread-service.js";
 import type { TriggerService } from "../triggers/trigger-service.js";
 import type { AppService } from "./app-service.js";
 
 export type AppBridgeEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv";
+type WithoutKey<T> = T extends unknown ? Omit<T, "idempotencyKey"> : never;
 
 export interface AppBridgeInfo {
   readonly available: true;
@@ -45,40 +54,31 @@ export interface AppBridgeInfo {
   readonly name: string;
   readonly version: number;
   readonly latestVersion: number;
-  readonly access: "none" | "read" | "read-write";
-  readonly approvedVersion: number | null;
-  readonly stale: boolean;
+  readonly connectionAvailable: boolean;
   readonly theme: AppTheme;
 }
 
 export interface AppBridgeServiceOptions {
   readonly apps: Pick<
     AppService,
-    "checkApiAccess" | "list" | "kvGet" | "kvList" | "kvSet" | "kvDelete" | "onBridgeRevoked"
+    "list" | "kvGet" | "kvList" | "kvSet" | "kvDelete" | "onBridgeRevoked"
   >;
   readonly store: Pick<
     OpensteerStore,
-    | "listThreadsForOwner"
-    | "getThreadForOwner"
-    | "threadMessagePageForOwner"
-    | "listEnvironmentsForUser"
-    | "listHarnessInstances"
-    | "listHarnessCatalogs"
-    | "getHarnessCatalog"
-    | "getAgentHomeSettings"
+    "listThreadsForOwner" | "readTask" | "threadMessagePageForOwner"
   > & {
-    readonly database?: OpensteerStore["database"];
-    readonly requests: Pick<OpensteerStore["requests"], "waitingOnUserPage">;
+    readonly database: OpensteerStore["database"];
   };
-  readonly threads: Pick<ThreadService, "create" | "sendMessage" | "interrupt">;
-  readonly commands: Pick<CommandService, "renameThread" | "setThreadDone" | "setThreadIcon">;
-  readonly tabs: Pick<TabService, "list" | "open" | "close" | "organize">;
+  readonly agentTools: Pick<
+    OpensteerMcpService,
+    "pluginCaller" | "listInternalTools" | "callInternalTool" | "callInternalToolResult"
+  >;
+  readonly tabs: Pick<TabService, "list">;
   readonly triggers: Pick<TriggerService, "list">;
   readonly realtime: Pick<
     RealtimeHub,
     "observe" | "observeScopes" | "observeResources" | "onSessionClosed"
   >;
-  readonly runners?: Pick<RunnerRegistry, "isAvailable" | "canRunHarness">;
   readonly activeRunIdForThread?: (threadId: ThreadId) => Promise<RunId | null>;
   readonly now?: () => number;
 }
@@ -201,26 +201,26 @@ const kvListParamsSchema = z.strictObject({
   prefix: z.string().max(128).optional(),
 });
 
-type MethodTier = "none" | "read" | "read-write";
-
-const methodMetadata: Readonly<Record<string, { tier: MethodTier; write: boolean }>> = {
-  "kv.get": { tier: "none", write: false },
-  "kv.list": { tier: "none", write: false },
-  "kv.set": { tier: "none", write: true },
-  "kv.delete": { tier: "none", write: true },
-  "tasks.list": { tier: "read", write: false },
-  "tasks.get": { tier: "read", write: false },
-  "requests.list": { tier: "read", write: false },
-  "tabs.list": { tier: "read", write: false },
-  "apps.list": { tier: "read", write: false },
-  "automations.list": { tier: "read", write: false },
-  "tasks.create": { tier: "read-write", write: true },
-  "tasks.send": { tier: "read-write", write: true },
-  "tasks.update": { tier: "read-write", write: true },
-  "tasks.interrupt": { tier: "read-write", write: true },
-  "tabs.open": { tier: "read-write", write: true },
-  "tabs.close": { tier: "read-write", write: true },
-  "tabs.organize": { tier: "read-write", write: true },
+const methodMetadata: Readonly<Record<string, { write: boolean }>> = {
+  "tools.list": { write: false },
+  "tools.call": { write: true },
+  "kv.get": { write: false },
+  "kv.list": { write: false },
+  "kv.set": { write: true },
+  "kv.delete": { write: true },
+  "tasks.list": { write: false },
+  "tasks.get": { write: false },
+  "requests.list": { write: false },
+  "tabs.list": { write: false },
+  "apps.list": { write: false },
+  "automations.list": { write: false },
+  "tasks.create": { write: true },
+  "tasks.send": { write: true },
+  "tasks.update": { write: true },
+  "tasks.interrupt": { write: true },
+  "tabs.open": { write: true },
+  "tabs.close": { write: true },
+  "tabs.organize": { write: true },
 };
 
 function summarizeTask(thread: Thread) {
@@ -256,7 +256,7 @@ function summarizeMessage(message: Message) {
   };
 }
 
-function summarizeRequestTitle(request: PendingRequest): string {
+function summarizeRequestTitle(request: Request): string {
   const presentation = request.presentation as {
     readonly title?: string;
     readonly question?: string;
@@ -309,12 +309,10 @@ function mapRealtimeNotice(notice: HostToClientMessage): AppBridgeEventKind[] {
 export class AppBridgeService {
   readonly #apps: AppBridgeServiceOptions["apps"];
   readonly #store: AppBridgeServiceOptions["store"];
-  readonly #threads: AppBridgeServiceOptions["threads"];
-  readonly #commands: AppBridgeServiceOptions["commands"];
+  readonly #agentTools: AppBridgeServiceOptions["agentTools"];
   readonly #tabs: AppBridgeServiceOptions["tabs"];
   readonly #triggers: AppBridgeServiceOptions["triggers"];
   readonly #realtime: AppBridgeServiceOptions["realtime"];
-  readonly #runners: AppBridgeServiceOptions["runners"];
   readonly #activeRunIdForThread: NonNullable<AppBridgeServiceOptions["activeRunIdForThread"]>;
   readonly #now: () => number;
 
@@ -327,17 +325,14 @@ export class AppBridgeService {
   constructor(options: AppBridgeServiceOptions) {
     this.#apps = options.apps;
     this.#store = options.store;
-    this.#threads = options.threads;
-    this.#commands = options.commands;
+    this.#agentTools = options.agentTools;
     this.#tabs = options.tabs;
     this.#triggers = options.triggers;
     this.#realtime = options.realtime;
-    this.#runners = options.runners;
     this.#now = options.now ?? (() => Date.now());
     this.#activeRunIdForThread =
       options.activeRunIdForThread ??
       (async (threadId) => {
-        if (!options.store.database) return null;
         const row = await options.store.database
           .selectFrom("runs")
           .select("id")
@@ -355,26 +350,52 @@ export class AppBridgeService {
     theme: AppTheme,
     calledVersion?: number,
   ): Promise<AppBridgeInfo> {
-    const status = await this.#apps.checkApiAccess(userId, appId);
-    const versionMismatch = calledVersion !== undefined && calledVersion !== status.version;
+    const plugin = await this.#active(userId, appId, calledVersion);
     return {
       available: true,
-      appId: status.appId,
-      name: status.name,
-      version: status.version,
-      latestVersion: status.latestVersion,
-      access: versionMismatch ? "none" : status.access,
-      approvedVersion: status.approvedVersion,
-      stale: versionMismatch || status.stale,
+      appId,
+      name: plugin.name,
+      version: plugin.version,
+      latestVersion: plugin.latestVersion,
+      connectionAvailable: Boolean(await this.#caller(userId, appId, plugin.version)),
       theme,
     };
+  }
+
+  async #active(userId: UserId, appId: AppId, calledVersion?: number) {
+    const plugin = await new PluginRegistryStore(this.#store.database).get(userId, appId);
+    if (!plugin?.activeVersion) throw unavailable();
+    if (calledVersion !== undefined && calledVersion !== plugin.activeVersion)
+      throw new OpensteerError({
+        code: "forbidden",
+        reason: "app-version-changed",
+        message: "This app version is no longer active. Reload the app.",
+      });
+    return { ...plugin, version: plugin.activeVersion };
+  }
+
+  async #caller(userId: UserId, appId: AppId, version: number) {
+    const binding = await new AgentConnectionStore(this.#store.database).pluginBinding(
+      userId,
+      appId,
+      version,
+    );
+    if (!binding) return undefined;
+    return this.#agentTools.pluginCaller(userId, binding.id).catch((error: unknown) => {
+      if (
+        error instanceof OpensteerError &&
+        (error.code === "forbidden" || error.code === "not_found")
+      )
+        return undefined;
+      throw error;
+    });
   }
 
   async rpc(
     userId: UserId,
     appId: AppId,
     body: unknown,
-    options?: { readonly calledVersion?: number },
+    options?: { readonly calledVersion?: number; readonly signal?: AbortSignal },
   ): Promise<unknown> {
     const envelope = parseOrBadRequest(rpcEnvelopeSchema, body);
     const meta = methodMetadata[envelope.method];
@@ -397,36 +418,21 @@ export class AppBridgeService {
     }
     this.#inFlight.set(appId, current + 1);
     try {
-      // Check access OUTSIDE any task/tab transaction so apps and threads locks never overlap.
-      const status = await this.#apps.checkApiAccess(userId, appId);
-      if (options?.calledVersion !== undefined && options.calledVersion !== status.version) {
-        throw new OpensteerError({
-          code: "forbidden",
-          reason: "app-version-changed",
-          message: "This app version is no longer active. Reload the app.",
-        });
-      }
-      if (meta.tier === "read" && status.access === "none") {
-        throw new OpensteerError({
-          code: "forbidden",
-          reason: status.stale ? "app-api-approval-stale" : "app-api-not-granted",
-          message: status.stale
-            ? "This version of the app has not been approved for Opensteer API access yet."
-            : "Opensteer API access is off for this app.",
-        });
-      }
-      if (meta.tier === "read-write" && status.access !== "read-write") {
-        throw new OpensteerError({
-          code: "forbidden",
-          reason: status.stale ? "app-api-approval-stale" : "app-api-read-write-required",
-          message: status.stale
-            ? "This version of the app needs Read & work approval before making changes."
-            : "This action requires Read & work API access for this app.",
-        });
-      }
-      const params = envelope.params ?? {};
-      const key = envelope.idempotencyKey ?? randomUUID();
-      return await this.#dispatch(userId, appId, envelope.method, params, key);
+      const plugin = await this.#active(userId, appId, options?.calledVersion);
+      const caller = envelope.method.startsWith("kv.")
+        ? undefined
+        : await this.#caller(userId, appId, plugin.version);
+      if (envelope.method === "tools.list" && !caller) return { tools: [] };
+      if (!caller && !envelope.method.startsWith("kv.")) throw unavailable();
+      return await this.#dispatch(
+        userId,
+        appId,
+        envelope.method,
+        envelope.params ?? {},
+        envelope.idempotencyKey ?? randomUUID(),
+        caller,
+        options?.signal,
+      );
     } finally {
       const remaining = (this.#inFlight.get(appId) ?? 1) - 1;
       if (remaining <= 0) this.#inFlight.delete(appId);
@@ -443,14 +449,8 @@ export class AppBridgeService {
     readonly write: (chunk: string) => void;
     readonly end: () => void;
   }): Promise<void> {
-    const status = await this.#apps.checkApiAccess(input.userId, input.appId);
-    if (input.calledVersion !== undefined && input.calledVersion !== status.version) {
-      throw new OpensteerError({
-        code: "forbidden",
-        reason: "app-version-changed",
-        message: "This app version is no longer active. Reload the app.",
-      });
-    }
+    const plugin = await this.#active(input.userId, input.appId, input.calledVersion);
+    const caller = await this.#caller(input.userId, input.appId, plugin.version);
     const streams = this.#streams.get(input.appId) ?? new Set<AbortController>();
     if (streams.size >= maxConcurrentStreamsPerApp) {
       throw new OpensteerError({
@@ -485,12 +485,21 @@ export class AppBridgeService {
       input.end();
     };
 
-    const flush = () => {
+    const flush = async () => {
       coalesceTimer = null;
       if (closed || pending.size === 0) return;
       const kinds = [...pending];
       pending.clear();
       try {
+        if (
+          caller &&
+          (await this.#caller(input.userId, input.appId, plugin.version))?.connectionId !==
+            caller.connectionId
+        ) {
+          close();
+          return;
+        }
+        if (closed) return;
         input.write(
           `event: changed\ndata: ${JSON.stringify({ kinds, at: new Date(this.#now()).toISOString() })}\n\n`,
         );
@@ -503,7 +512,7 @@ export class AppBridgeService {
       if (closed || kinds.length === 0) return;
       for (const kind of kinds) pending.add(kind);
       if (!coalesceTimer) {
-        coalesceTimer = setTimeout(flush, sseCoalesceMs);
+        coalesceTimer = setTimeout(() => void flush(), sseCoalesceMs);
         coalesceTimer.unref();
       }
     };
@@ -540,23 +549,75 @@ export class AppBridgeService {
       }
     });
 
-    // Only subscribe to Host-wide data invalidations when API access is granted (prevents timing side-channels).
-    if (status.access !== "none") {
+    if (caller) {
+      // Broad notices are only a wake-up. Emit after this binding's own projection changes.
+      const methods = {
+        tasks: "tasks.list",
+        requests: "requests.list",
+        tabs: "tabs.list",
+        apps: "apps.list",
+        automations: "automations.list",
+      } as const;
+      const snapshots = new Map<AppBridgeEventKind, string>();
+      const queued = new Set<AppBridgeEventKind>();
+      let checking = false;
+      const check = async () => {
+        try {
+          checking = true;
+          while (queued.size > 0 && !closed) {
+            const kinds = [...queued];
+            queued.clear();
+            const active = await this.#caller(input.userId, input.appId, plugin.version);
+            if (!active || active.connectionId !== caller.connectionId) {
+              close();
+              return;
+            }
+            for (const kind of kinds) {
+              if (kind === "kv") continue;
+              const value = await this.#dispatch(
+                input.userId,
+                input.appId,
+                methods[kind],
+                {},
+                "",
+                active,
+              ).catch((error: unknown) => {
+                if (
+                  error instanceof OpensteerError &&
+                  (error.code === "not_found" || error.code === "forbidden")
+                )
+                  return null;
+                throw error;
+              });
+              const snapshot = JSON.stringify(value);
+              const prior = snapshots.get(kind);
+              snapshots.set(kind, snapshot);
+              if (prior !== undefined && snapshot !== prior) emit([kind]);
+            }
+          }
+        } catch {
+          close();
+        } finally {
+          checking = false;
+        }
+      };
+      const wake = (kinds: readonly AppBridgeEventKind[]) => {
+        if (closed) return;
+        for (const kind of kinds) queued.add(kind);
+        if (!checking) void check();
+      };
       unsubs.push(
-        this.#realtime.observeScopes(["shell", "deployment"], () => {
-          emit(["tasks", "requests"]);
-        }),
+        this.#realtime.observeScopes(["shell", "deployment"], () => wake(["tasks", "requests"])),
+        this.#realtime.observeResources((kinds) => wake(mapResourceKinds(kinds))),
+        this.#realtime.observe((notice) =>
+          wake(
+            notice.type === "host.connections-changed"
+              ? ["tasks", "tabs", "requests", "apps", "automations"]
+              : mapRealtimeNotice(notice),
+          ),
+        ),
       );
-      unsubs.push(
-        this.#realtime.observeResources((kinds) => {
-          emit(mapResourceKinds(kinds));
-        }),
-      );
-      unsubs.push(
-        this.#realtime.observe((notice) => {
-          emit(mapRealtimeNotice(notice));
-        }),
-      );
+      wake(["tasks", "requests", "tabs", "apps", "automations"]);
     }
 
     try {
@@ -600,91 +661,51 @@ export class AppBridgeService {
     map.set(appId, timestamps);
   }
 
-  async #resolveDefaultPlacement(
-    userId: UserId,
-    options?: { readonly requireHome?: boolean },
-  ): Promise<{
-    readonly environmentId: EnvironmentId;
-    readonly harnessInstanceId: HarnessInstanceId;
-    readonly modelSelection: ModelSelection;
-  }> {
-    const [environments, { settings }] = await Promise.all([
-      this.#store.listEnvironmentsForUser(userId, 50),
-      this.#store.getAgentHomeSettings(userId),
-    ]);
-    const eligible = environments.filter(
-      (env) =>
-        env.agentsOn !== false &&
-        (!options?.requireHome || env.kind === "main" || env.kind === undefined),
-    );
-    const ordered = [...eligible].sort((left, right) => {
-      const leftHome = left.kind === "main" ? 0 : 1;
-      const rightHome = right.kind === "main" ? 0 : 1;
-      if (leftHome !== rightHome) return leftHome - rightHome;
-      const leftAvailable = this.#runners ? (this.#runners.isAvailable(left.id) ? 0 : 1) : 0;
-      const rightAvailable = this.#runners ? (this.#runners.isAvailable(right.id) ? 0 : 1) : 0;
-      return leftAvailable - rightAvailable;
-    });
-    const excluded = excludedBackgroundAccounts(settings);
-    for (const env of ordered) {
-      const [harnesses, catalogs] = await Promise.all([
-        this.#store.listHarnessInstances({ environmentIds: [env.id] }),
-        this.#store.listHarnessCatalogs([env.id]),
-      ]);
-      const chosen = catalogDefaultCandidate({
-        accounts: harnesses.map((harness) => ({
-          harnessInstanceId: harness.id,
-          isDefault: harness.isDefault,
-          sourceId: harness.sourceId,
-          enabled: harness.enabled,
-          removed: harness.removedAt !== null,
-          available: this.#runners
-            ? this.#runners.isAvailable(env.id) &&
-              this.#runners.canRunHarness(env.id, harness.driverKind)
-            : true,
-          catalog:
-            catalogs.find((record) => record.harnessInstanceId === harness.id)?.catalog ?? null,
-        })),
-        excludedAccounts: excluded,
-        canRun: () => ({ ok: true }),
-      });
-      if (chosen) {
-        return {
-          environmentId: env.id,
-          harnessInstanceId: chosen.account.harnessInstanceId,
-          modelSelection: chosen.modelSelection,
-        };
-      }
-      const fallbackHarness =
-        harnesses.find((harness) => harness.enabled && !harness.removedAt && harness.isDefault) ??
-        harnesses.find((harness) => harness.enabled && !harness.removedAt);
-      if (fallbackHarness) {
-        const modelSelection = catalogDefaultModelSelection(
-          await this.#store.getHarnessCatalog(env.id, fallbackHarness.id),
-        );
-        if (modelSelection) {
-          return {
-            environmentId: env.id,
-            harnessInstanceId: fallbackHarness.id,
-            modelSelection,
-          };
-        }
-      }
-    }
-    throw new OpensteerError({
-      code: "conflict",
-      reason: "no-default-engine",
-      message: "No connected AI engine is ready to start a new task.",
-    });
-  }
-
   async #dispatch(
     userId: UserId,
     appId: AppId,
     method: string,
     rawParams: Record<string, unknown>,
     idempotencyKey: string,
+    caller?: ConnectionCaller,
+    signal?: AbortSignal,
   ): Promise<unknown> {
+    const resolveCaller = () => {
+      if (!caller) throw unavailable();
+      return this.#agentTools.pluginCaller(userId, caller.connectionId);
+    };
+    const tool = (name: string, args: unknown, key = idempotencyKey) =>
+      this.#agentTools.callInternalTool(caller!, resolveCaller, name, args, {
+        operationKey: key,
+        ...(signal ? { signal } : {}),
+      });
+    const command = async (command: WithoutKey<HostApiCommand>, suffix = command.type) =>
+      tool(
+        "opensteer_command",
+        {
+          command: {
+            ...command,
+            idempotencyKey: createHash("sha256")
+              .update(JSON.stringify([caller?.connectionId, idempotencyKey, suffix]))
+              .digest("hex"),
+          },
+        },
+        suffix + ":" + idempotencyKey,
+      );
+    const readTask = async (taskId: ThreadId) => {
+      if (!caller || !agentGrantAllowsTasks(caller.grant)) throw unavailable();
+      const thread = await this.#store.readTask({ kind: "connection" }, taskId, userId, {
+        ...(caller.grant.scope === "selected" ? { lineageConnectionId: caller.connectionId } : {}),
+        connectionAuthority: {
+          kind: "connection",
+          userId,
+          connectionId: caller.connectionId,
+          accessMode: caller.accessMode,
+        },
+      });
+      if (!thread?.listed) throw unavailable();
+      return thread;
+    };
     switch (method) {
       case "kv.get": {
         const { key } = parseOrBadRequest(kvGetParamsSchema, rawParams);
@@ -706,269 +727,233 @@ export class AppBridgeService {
         if (deleted) this.#notifyKv(appId);
         return { deleted };
       }
+      case "tools.list": {
+        parseOrBadRequest(z.strictObject({}), rawParams);
+        return { tools: await this.#agentTools.listInternalTools(caller!) };
+      }
+      case "tools.call": {
+        const { name, input } = parseOrBadRequest(
+          z.strictObject({
+            name: z.string().min(1).max(128),
+            input: z.record(z.string(), z.unknown()),
+          }),
+          rawParams,
+        );
+        return this.#agentTools.callInternalToolResult(caller!, resolveCaller, name, input, {
+          operationKey: idempotencyKey,
+          ...(signal ? { signal } : {}),
+        });
+      }
       case "tasks.list": {
         const {
           limit = 50,
-          includeDone = false,
+          includeDone,
           query,
           folder,
         } = parseOrBadRequest(tasksListParamsSchema, rawParams);
-        const needle = query?.trim().toLowerCase();
         const normalizedFolder = folder ? normalizeThreadFolder(folder) : null;
-        const threads = await this.#store.listThreadsForOwner(userId, 500);
-        const filtered = threads
-          .filter((thread) => thread.listed)
-          .filter((thread) => includeDone || thread.doneAt === null)
-          .filter((thread) => !needle || thread.title.toLowerCase().includes(needle))
-          .filter(
-            (thread) =>
-              !normalizedFolder ||
-              (thread.folder ? normalizeThreadFolder(thread.folder) === normalizedFolder : false),
-          )
-          .slice(0, limit);
-        return { tasks: filtered.map(summarizeTask) };
+        if (!caller || !agentGrantAllowsTasks(caller.grant)) throw unavailable();
+        const threads = await this.#store.listThreadsForOwner(userId, limit, {
+          authority: {
+            kind: "connection",
+            userId,
+            connectionId: caller.connectionId,
+            accessMode: caller.accessMode,
+          },
+          ...(includeDone ? {} : { openOnly: true }),
+          ...(query ? { query } : {}),
+          ...(normalizedFolder ? { folder: normalizedFolder } : {}),
+        });
+        return { tasks: threads.map(summarizeTask) };
       }
       case "tasks.get": {
         const { taskId, limit = 50 } = parseOrBadRequest(tasksGetParamsSchema, rawParams);
-        const [thread, page] = await Promise.all([
-          this.#store.getThreadForOwner(taskId, userId),
-          this.#store.threadMessagePageForOwner({
-            threadId: taskId,
-            ownerId: userId,
-            maxItems: limit,
-          }),
-        ]);
-        if (!thread || !thread.listed || !page) {
-          throw new OpensteerError({ code: "not_found", message: "Task not found." });
-        }
-        return {
-          task: summarizeTask(thread),
-          messages: page.messages.map(summarizeMessage),
-        };
+        const thread = await readTask(taskId);
+        const page = await this.#store.threadMessagePageForOwner({
+          threadId: taskId,
+          ownerId: userId,
+          maxItems: limit,
+        });
+        if (!page) throw unavailable();
+        return { task: summarizeTask(thread), messages: page.messages.map(summarizeMessage) };
       }
       case "requests.list": {
         const { taskId, limit = 50 } = parseOrBadRequest(requestsListParamsSchema, rawParams);
-        const page = await this.#store.requests.waitingOnUserPage({ userId, limit });
-        const filtered = page.requests.filter(
-          (item) =>
-            !taskId ||
-            item.request.originatingThreadId === taskId ||
-            item.presentation?.threadId === taskId,
+        if (!caller || !agentGrantAllowsTasks(caller.grant)) throw unavailable();
+        if (taskId) await readTask(taskId);
+        const requests = await withDatabaseTransaction(this.#store.database, async (tx) =>
+          (
+            await connectionRequests(tx, {
+              kind: "connection",
+              userId,
+              connectionId: caller.connectionId,
+              accessMode: caller.accessMode,
+            })
+          )
+            .where("status", "=", "pending")
+            .$if(taskId !== undefined, (query) => query.where("originatingThreadId", "=", taskId!))
+            .orderBy("createdAt", "desc")
+            .orderBy("id", "desc")
+            .limit(limit)
+            .execute(),
         );
         return {
-          requests: filtered.map((item) => ({
-            id: item.request.id,
-            threadId: item.presentation?.threadId ?? item.request.originatingThreadId,
-            kind: item.request.kind,
-            status: item.request.status,
-            title: summarizeRequestTitle(item.request),
-            createdAt: item.request.createdAt,
-          })),
+          requests: requests.map((row) => {
+            const request = requestFromRow(row);
+            return {
+              id: request.id,
+              threadId: request.originatingThreadId,
+              kind: request.kind,
+              status: request.status,
+              title: summarizeRequestTitle(request),
+              createdAt: request.createdAt,
+            };
+          }),
         };
       }
       case "tabs.list": {
         const { kind } = parseOrBadRequest(tabsListParamsSchema, rawParams);
-        const listed = await this.#tabs.list(
-          { kind: "person", ownerId: userId },
+        const { tabs, groups } = await this.#tabs.list(
+          { kind: "connection", caller: caller! },
           kind ? { kind } : {},
         );
-        return {
-          tabs: listed.tabs.map(summarizeTab),
-          groups: listed.groups,
-        };
+        return { tabs: tabs.map(summarizeTab), groups };
       }
       case "apps.list": {
         const { query } = parseOrBadRequest(appsListParamsSchema, rawParams);
-        const listed = await this.#apps.list({ kind: "person", ownerId: userId }, query);
-        // Never expose share-link access entries or host folder paths to apps.
+        const listed = await this.#apps.list({ kind: "connection", caller: caller! }, query);
         return {
-          apps: listed.map((item) => ({
-            appId: item.appId,
-            name: item.name,
-            kind: item.kind,
-            state: item.state,
-            version: item.version,
+          apps: listed.map(({ appId, name, kind, state, version }) => ({
+            appId,
+            name,
+            kind,
+            state,
+            version,
           })),
         };
       }
       case "automations.list": {
         const { limit = 50 } = parseOrBadRequest(automationsListParamsSchema, rawParams);
-        const listed = await this.#triggers.list(userId, { reader: personTaskReader, limit });
-        // Strip webhook route secrets and scripts; return safe metadata only.
+        if (!caller || !agentGrantAllowsTasks(caller.grant)) throw unavailable();
+        const listed = await this.#triggers.list(userId, {
+          reader: { kind: "connection" },
+          limit,
+          ...(caller.grant.scope === "selected" ? { originConnectionId: caller.connectionId } : {}),
+        });
         return {
-          automations: listed.map((item) => ({
-            id: item.id,
-            name: item.name,
-            kind: item.kind,
-            status: item.status,
-            anchorThreadId: item.anchorThreadId,
-            createdAt: item.createdAt,
-            updatedAt: item.updatedAt,
-          })),
+          automations: listed.map(
+            ({ id, name, kind, status, anchorThreadId, createdAt, updatedAt }) => ({
+              id,
+              name,
+              kind,
+              status,
+              anchorThreadId,
+              createdAt,
+              updatedAt,
+            }),
+          ),
         };
       }
       case "tasks.create": {
         const { message, title, folder } = parseOrBadRequest(tasksCreateParamsSchema, rawParams);
-        const normalizedFolder = folder ? normalizeThreadFolder(folder) : null;
-        const placement = await this.#resolveDefaultPlacement(userId, {
-          requireHome: Boolean(normalizedFolder),
+        const created = await tool("opensteer_task_create", {
+          message,
+          ...(title ? { title } : {}),
+          ...(folder ? { folder } : {}),
         });
-        const initialTitle =
-          title ?? (message.split(/\r?\n/u, 1)[0]?.trim().slice(0, 240) || "New task");
-        // Security invariant: apps can NEVER create full-access or auto tasks.
-        const created = await this.#threads.create(
-          { kind: "person", userId },
-          {
-            type: "thread.create",
-            environmentId: placement.environmentId,
-            harnessInstanceId: placement.harnessInstanceId,
-            modelSelection: placement.modelSelection,
-            accessMode: "approval-required",
-            ...(normalizedFolder ? { folder: normalizedFolder } : {}),
-            title: initialTitle,
-            ...(title ? {} : { generateTitle: true as const }),
-            idempotencyKey: `app-bridge:${appId}:create:${idempotencyKey}`,
-          },
-        );
-        await this.#threads.sendMessage(
-          { kind: "person", userId },
-          {
-            type: "thread.sendMessage",
-            threadId: created.thread.id,
-            content: [{ type: "text", text: message }],
-            delivery: "queue",
-            idempotencyKey: `app-bridge:${appId}:create-msg:${idempotencyKey}`,
-          },
-        );
-        return { task: summarizeTask(created.thread) };
+        const taskId = z.object({ threadId: ThreadIdSchema }).safeParse(created).data?.threadId;
+        return taskId ? { task: summarizeTask(await readTask(taskId)) } : created;
       }
       case "tasks.send": {
         const { taskId, text } = parseOrBadRequest(tasksSendParamsSchema, rawParams);
-        const thread = await this.#store.getThreadForOwner(taskId, userId);
-        if (!thread || !thread.listed) {
-          throw new OpensteerError({ code: "not_found", message: "Task not found." });
-        }
-        // Security invariant: prevent prompt injection into higher-privilege tasks.
-        if (thread.accessMode !== "approval-required") {
+        const thread = await readTask(taskId);
+        if (thread.accessMode !== "approval-required")
           throw new OpensteerError({
             code: "forbidden",
             reason: "task-requires-person-send",
-            message:
-              "Apps can only send directly to approval-required tasks. Ask the person to review and send this message.",
+            message: "This task needs the person to send the message.",
             next: "Use window.opensteer.ui.draftMessage({ taskId, text }) to prefill Opensteer's composer.",
           });
-        }
-        await this.#threads.sendMessage(
-          { kind: "person", userId },
-          {
-            type: "thread.sendMessage",
-            threadId: thread.id,
-            content: [{ type: "text", text }],
-            delivery: "queue",
-            idempotencyKey: `app-bridge:${appId}:send:${idempotencyKey}`,
-          },
-          undefined,
-          { requireAccessMode: "approval-required", requireListed: true },
-        );
-        return { accepted: true };
+        const sent = await command({
+          type: "thread.sendMessage",
+          threadId: taskId,
+          delivery: "queue",
+          content: [{ type: "text", text }],
+        });
+        return typeof sent !== "string" && sent.status === "done" ? { accepted: true } : sent;
       }
       case "tasks.update": {
         const { taskId, title, done, icon } = parseOrBadRequest(tasksUpdateParamsSchema, rawParams);
-        let thread = await this.#store.getThreadForOwner(taskId, userId);
-        if (!thread || !thread.listed) {
-          throw new OpensteerError({ code: "not_found", message: "Task not found." });
+        await readTask(taskId);
+        const updates = [
+          ...(title === undefined
+            ? []
+            : [{ type: "thread.rename", threadId: taskId, title } as const]),
+          ...(done === undefined
+            ? []
+            : [{ type: "thread.done.set", threadId: taskId, done } as const]),
+          ...(icon === undefined
+            ? []
+            : [{ type: "thread.icon.set", threadId: taskId, icon } as const]),
+        ];
+        for (const update of updates) {
+          const result = await command(update);
+          if (typeof result === "string" || result.status !== "done") return result;
         }
-        if (title !== undefined) {
-          thread = (
-            await this.#commands.renameThread({
-              threadId: taskId,
-              title,
-              requestedBy: userId,
-              idempotencyKey: `app-bridge:${appId}:rename:${idempotencyKey}`,
-            })
-          ).thread;
-        }
-        if (done !== undefined) {
-          thread = (
-            await this.#commands.setThreadDone({
-              threadId: taskId,
-              done,
-              requestedBy: userId,
-              idempotencyKey: `app-bridge:${appId}:done:${idempotencyKey}`,
-            })
-          ).thread;
-        }
-        if (icon !== undefined) {
-          thread = (
-            await this.#commands.setThreadIcon({
-              threadId: taskId,
-              icon,
-              requestedBy: userId,
-              idempotencyKey: `app-bridge:${appId}:icon:${idempotencyKey}`,
-            })
-          ).thread;
-        }
-        return { task: summarizeTask(thread) };
+        return { task: summarizeTask(await readTask(taskId)) };
       }
       case "tasks.interrupt": {
         const { taskId } = parseOrBadRequest(tasksInterruptParamsSchema, rawParams);
-        const thread = await this.#store.getThreadForOwner(taskId, userId);
-        if (!thread || !thread.listed) {
-          throw new OpensteerError({ code: "not_found", message: "Task not found." });
-        }
+        await readTask(taskId);
         const runId = await this.#activeRunIdForThread(taskId);
         if (!runId) return { interrupted: false };
-        await this.#threads.interrupt(
-          { kind: "person", userId },
-          {
-            type: "run.interrupt",
-            threadId: taskId,
-            runId,
-            idempotencyKey: `app-bridge:${appId}:interrupt:${idempotencyKey}`,
-          },
-        );
-        return { interrupted: true };
+        const result = await command({ type: "run.interrupt", threadId: taskId, runId });
+        return typeof result !== "string" && result.status === "done"
+          ? { interrupted: true }
+          : result;
       }
       case "tabs.open": {
         const { target } = parseOrBadRequest(tabsOpenParamsSchema, rawParams);
-        const tabTarget =
-          target.kind === "app"
-            ? ({ kind: "app", appId: target.appId } as const)
-            : ({ kind: "page", url: target.url, guest: true } as const);
-        const { tab } = await this.#tabs.open(
-          { kind: "person", ownerId: userId },
-          tabTarget,
-          `app-bridge:${appId}:tab-open:${idempotencyKey}`,
-        );
-        return { tab: summarizeTab(tab) };
+        const reply = await command({
+          type: "tab.open",
+          target:
+            target.kind === "app"
+              ? { kind: "app", appId: target.appId }
+              : { kind: "page", url: target.url, guest: true },
+        });
+        const result = parseTabCommandReply(reply);
+        return result?.type === "tab.open" ? { tab: summarizeTab(result.tab) } : reply;
       }
       case "tabs.close": {
         const { tabIds } = parseOrBadRequest(tabsCloseParamsSchema, rawParams);
-        const result = await this.#tabs.close(
-          { kind: "person", ownerId: userId },
-          [...tabIds],
-          `app-bridge:${appId}:tab-close:${idempotencyKey}`,
-        );
-        return { closed: result.closed.length };
+        const reply = await command({ type: "tab.close", tabIds: [...tabIds] });
+        const result = parseTabCommandReply(reply);
+        return result?.type === "tab.close" ? { closed: result.closed.length } : reply;
       }
       case "tabs.organize": {
         const parsed = parseOrBadRequest(TabOrganizeInputSchema, rawParams);
-        const result = await this.#tabs.organize(
-          { kind: "person", ownerId: userId },
-          parsed,
-          `app-bridge:${appId}:tab-organize:${idempotencyKey}`,
-        );
-        return {
-          tabs: result.tabs.map(summarizeTab),
-          groups: result.groups,
-        };
+        const reply = await command({ type: "tab.organize", ...parsed });
+        const result = parseTabCommandReply(reply);
+        return result?.type === "tab.organize"
+          ? {
+              tabs: result.tabs.map(summarizeTab),
+              groups: result.layout.items.flatMap((item) =>
+                item.kind === "group" ? [item.group] : [],
+              ),
+            }
+          : reply;
       }
       default:
-        throw new OpensteerError({
-          code: "bad_request",
-          reason: "unknown-method",
-          message: `Unknown app API method: ${method}`,
-        });
+        throw unavailable();
     }
   }
+}
+
+function parseTabCommandReply(reply: unknown) {
+  return z.object({ status: z.literal("done"), result: TabCommandResultSchema }).safeParse(reply)
+    .data?.result;
+}
+
+function unavailable() {
+  return new OpensteerError({ code: "not_found", message: "That item is unavailable." });
 }

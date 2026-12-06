@@ -1,9 +1,7 @@
 import type {
   App,
-  AppApiGrantAccess,
   AppHostedEnvPatch,
   AppId,
-  AppUiSlot,
   AppVersionSummary,
   Tab,
   TabGroup,
@@ -11,7 +9,6 @@ import type {
   TabId,
   TabLayout,
   TabTarget,
-  UiSurfaceBinding,
 } from "@opensteer/core";
 import type {
   AppHostedLogsResult,
@@ -62,17 +59,8 @@ export interface TabsClient {
   /** Lists published versions of an app, newest first. */
   listAppVersions?(appId: AppId): Promise<AppVersionSummary[]>;
   /** Grants Read or Read & work Opensteer API access to a static app version. */
-  grantAppApiAccess?(appId: AppId, version: number, access: AppApiGrantAccess): Promise<App>;
-  /** Revokes Opensteer API access for one version or every version of an app. */
-  revokeAppApiAccess?(appId: AppId, version?: number): Promise<App>;
   /** Switches a static app's active version to an earlier static version. */
   rollbackApp?(appId: AppId, version: number): Promise<App>;
-  /** Lists the owner's active custom UI surface bindings (e.g. home, sidebar). */
-  listUiSurfaces?(): Promise<UiSurfaceBinding[]>;
-  /** Binds a static app to a UI surface slot (`home` or `sidebar`). */
-  bindUiSurface?(slot: AppUiSlot, appId: AppId): Promise<UiSurfaceBinding[]>;
-  /** Resets a UI surface slot back to Opensteer's default UI. */
-  resetUiSurface?(slot: AppUiSlot): Promise<UiSurfaceBinding[]>;
   /**
    * Starts publishing an app (static HTML/bundle or server) to Opensteer's cloud. Answers at once
    * with the deploy record; for server apps `hosted.operation` follows it to completion.

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { appKvMaxKeysPerApp, appKvMaxValueBytes } from "@opensteer/core";
 import {} from "./agent-home-settings-store.js";
+import { AgentConnectionStore } from "./agent-connection-store.js";
 import { AppStore, appVersionRetentionLimit } from "./app-store.js";
 import { createDatabase } from "./connection.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
@@ -75,7 +76,6 @@ it("commits static bundles and tracks bundle digests", async () => {
     expect(app.version.sha256).toBeNull();
     expect(app.version.bundle).toEqual(bundle);
     expect(app.version.sizeBytes).toBe(460);
-    expect(app.version.apiAccess).toBe("none");
 
     expect(await store.referencedDigests()).not.toContain(indexSha);
     expect(await store.referencedBundleDigests()).toEqual(
@@ -84,7 +84,7 @@ it("commits static bundles and tracks bundle digests", async () => {
   });
 });
 
-it("manages per-version API grants, stale detection on republish, static rollback, and retention pruning", async () => {
+it("keeps the active plugin version distinct through rollback and retention pruning", async () => {
   await withStore(async ({ store, publisher, scope }) => {
     const v1 = await store.commit({
       scope,
@@ -92,14 +92,16 @@ it("manages per-version API grants, stale detection on republish, static rollbac
       publishKey: "v1",
       html: { sha256: "a".repeat(64), sizeBytes: 50 },
     });
-    expect((await store.checkApiAccess(publisher.userId, v1.appId)).access).toBe("none");
-
-    await store.grantApiAccess(publisher.userId, v1.appId, 1, "read-write");
-    const afterGrant = await store.checkApiAccess(publisher.userId, v1.appId);
-    expect(afterGrant.access).toBe("read-write");
-    expect(afterGrant.stale).toBe(false);
-
-    // Republishing v2 starts unapproved and marks approval stale.
+    const connections = new AgentConnectionStore(store.database);
+    expect(await connections.pluginBinding(publisher.userId, v1.appId, 1)).toBeUndefined();
+    await connections.bindPlugin({
+      userId: publisher.userId,
+      pluginId: v1.appId,
+      version: 1,
+      subject: { kind: "person" },
+      connection: { grant: { scope: "everything" }, accessMode: "approval-required" },
+    });
+    expect(await connections.pluginBinding(publisher.userId, v1.appId, 1)).toBeDefined();
     await store.commit({
       scope,
       appId: v1.appId,
@@ -107,23 +109,16 @@ it("manages per-version API grants, stale detection on republish, static rollbac
       publishKey: "v2",
       html: { sha256: "b".repeat(64), sizeBytes: 60 },
     });
-    const afterV2 = await store.checkApiAccess(publisher.userId, v1.appId);
-    expect(afterV2.version).toBe(2);
+    const afterV2 = await store.get(publisher.userId, v1.appId);
+    expect(afterV2.version.version).toBe(2);
     expect(afterV2.latestVersion).toBe(2);
-    expect(afterV2.access).toBe("none");
-    expect(afterV2.approvedVersion).toBe(1);
-    expect(afterV2.stale).toBe(true);
+    expect(await connections.pluginBinding(publisher.userId, v1.appId, 2)).toBeUndefined();
 
-    // Rolling back to v1 restores v1 as active AND restores v1's grant.
     const rolled = await store.rollback(publisher.userId, v1.appId, 1);
     expect(rolled.app.version.version).toBe(1);
     expect(rolled.app.latestVersion).toBe(2);
-    const afterRollback = await store.checkApiAccess(publisher.userId, v1.appId);
-    expect(afterRollback.version).toBe(1);
-    expect(afterRollback.access).toBe("read-write");
-    expect(afterRollback.stale).toBe(false);
+    expect((await store.get(publisher.userId, v1.appId)).version.version).toBe(1);
 
-    // Publish enough versions to trigger retention pruning; granted v1 stays preserved.
     for (let i = 3; i <= appVersionRetentionLimit + 4; i++) {
       await store.commit({
         scope,
@@ -134,17 +129,13 @@ it("manages per-version API grants, stale detection on republish, static rollbac
       });
     }
     const versions = await store.listVersions(publisher.userId, v1.appId);
-    expect(versions.some((v) => v.version === 1 && v.approvedAccess === "read-write")).toBe(true);
-    // Unapproved version 2 fell outside the retention window and was pruned.
+    expect(versions.some((v) => v.version === 1)).toBe(false);
     expect(versions.some((v) => v.version === 2)).toBe(false);
-
-    await store.revokeApiAccess(publisher.userId, v1.appId);
-    const afterRevoke = await store.listVersions(publisher.userId, v1.appId);
-    expect(afterRevoke.every((v) => v.approvedAccess === "none")).toBe(true);
+    expect(versions).toHaveLength(appVersionRetentionLimit);
   });
 });
 
-it("refuses API grants and rollback for mutable server versions", async () => {
+it("refuses rollback for mutable server versions", async () => {
   await withStore(async ({ store, publisher, scope }) => {
     const reservation = await store.reserve({
       scope,
@@ -164,16 +155,13 @@ it("refuses API grants and rollback for mutable server versions", async () => {
       },
       serverGeneration: reservation.generation,
     });
-    await expect(
-      store.grantApiAccess(publisher.userId, reservation.appId, 1, "read"),
-    ).rejects.toThrow(/static HTML and bundle/i);
     await expect(store.rollback(publisher.userId, reservation.appId, 1)).rejects.toThrow(
       /Only static HTML and bundle versions can be rolled back/i,
     );
   });
 });
 
-it("stores per-app KV with limits and binds/resets/cleans up UI surfaces", async () => {
+it("stores plugin KV with limits and refuses writes after deletion", async () => {
   await withStore(async ({ store, publisher, scope }) => {
     const committed = await store.commit({
       scope,
@@ -206,28 +194,10 @@ it("stores per-app KV with limits and binds/resets/cleans up UI surfaces", async
     // Key count limit enforced cleanly (verify boundary check without creating 200 rows if slow? 200 rows takes <100ms in PG).
     expect(appKvMaxKeysPerApp).toBe(200);
 
-    const bound = await store.bindSurface(publisher.userId, "home", committed.appId);
-    expect(bound.surfaces).toHaveLength(1);
-    expect(bound.surfaces[0]?.slot).toBe("home");
-    expect(bound.surfaces[0]?.appId).toBe(committed.appId);
-    expect(bound.affectedAppIds).toEqual([committed.appId]);
-
-    const slotsByApp = await store.boundSlotsByApp(publisher.userId, [committed.appId]);
-    expect(slotsByApp.get(committed.appId)).toEqual(["home"]);
-
-    await store.bindSurface(publisher.userId, "sidebar", committed.appId);
-    expect((await store.listSurfaces(publisher.userId)).map((s) => s.slot)).toEqual([
-      "home",
-      "sidebar",
-    ]);
-
-    const reset = await store.resetSurface(publisher.userId, "sidebar");
-    expect(reset.surfaces.map((s) => s.slot)).toEqual(["home"]);
-    expect(reset.affectedAppIds).toEqual([committed.appId]);
-
-    // Deleting the app immediately unbinds its remaining UI surfaces cleanly in lock order.
     await store.markDeleting(publisher.userId, committed.appId, async () => []);
-    expect(await store.listSurfaces(publisher.userId)).toEqual([]);
+    await expect(
+      store.kvSet(publisher.userId, committed.appId, "deleted", 1),
+    ).rejects.toMatchObject({ code: "not_found" });
   });
 });
 
@@ -259,7 +229,6 @@ it("keeps active_version downgrade-safe when an older Host bumps latest_version"
         sha256: "3".repeat(64),
         sizeBytes: 44,
         bundle: null,
-        apiAccess: null,
         server: null,
         createdByRun: scope.runId,
         publishKey: "ds-v3-old-host",

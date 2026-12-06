@@ -5,7 +5,6 @@ import {
   appCover,
   appFacts,
   appIsShared,
-  appNeedsApiApproval,
   appOrigin,
   appServerControls,
   appStatus,
@@ -99,25 +98,15 @@ describe("app presentation", () => {
     expect(cloud({ live, failure })?.label).toBe("Cloud update failed");
   });
 
-  it("lists the facts after the status: shared, where it stands in, its computer, when it changed", () => {
+  it("lists the facts after the status: shared, its computer, when it changed", () => {
     expect(
       appFacts(app({ shared: true, updatedAt: "2026-12-04T10:00:00.000Z" }), {
-        slots: ["home", "sidebar"],
         computer: "Mac mini",
         now,
       }),
-    ).toEqual(["Shared", "Home & Sidebar", "Mac mini", "Updated 2h ago"]);
-    expect(appFacts(app(), { slots: [], computer: null, now })).toEqual(["Updated just now"]);
-    expect(appFacts(app({ updatedAt: "not a time" }), { slots: [], computer: null, now })).toEqual(
-      [],
-    );
-  });
-
-  it("asks for API approval only once a newer version waits for it", () => {
-    expect(appNeedsApiApproval(app())).toBe(false);
-    const grant = { access: "read" as const, approvedVersion: 1, stale: true };
-    expect(appNeedsApiApproval(app({ apiGrant: grant }))).toBe(true);
-    expect(appNeedsApiApproval(app({ apiGrant: { ...grant, stale: false } }))).toBe(false);
+    ).toEqual(["Shared", "Mac mini", "Updated 2h ago"]);
+    expect(appFacts(app(), { computer: null, now })).toEqual(["Updated just now"]);
+    expect(appFacts(app({ updatedAt: "not a time" }), { computer: null, now })).toEqual([]);
   });
 
   it("filters by what runs or is shared and by name, keeping the list's order", () => {

@@ -3,13 +3,7 @@ import { hostInternalRoutePaths } from "../server/internal-routes.js";
 import { unversionedRoute } from "../server/unversioned-route.js";
 import { appTunnelMaxFrameBytes } from "@opensteer/protocol";
 import { appCorsHeaders } from "./app-proxy.js";
-import {
-  AppIdSchema,
-  type AppApiGrantAccess,
-  type AppId,
-  type AppUiSlot,
-  type UserId,
-} from "@opensteer/core";
+import { AppIdSchema, type AppId, type UserId } from "@opensteer/core";
 import {
   rpcSuccess,
   type AppCommand,
@@ -30,20 +24,7 @@ import type { AppGateway } from "./app-gateway.js";
 import type { AppService } from "./app-service.js";
 
 export function createAppHandlers(
-  apps: Pick<
-    AppService,
-    | "read"
-    | "list"
-    | "view"
-    | "hostedLogs"
-    | "listVersions"
-    | "grantApiAccess"
-    | "revokeApiAccess"
-    | "rollback"
-    | "listSurfaces"
-    | "bindSurface"
-    | "resetSurface"
-  >,
+  apps: Pick<AppService, "read" | "list" | "view" | "hostedLogs" | "listVersions" | "rollback">,
   gateway?: Pick<AppGateway, "entryUrl" | "requireAppAddress">,
 ) {
   return {
@@ -67,54 +48,25 @@ export function createAppHandlers(
       const session = requireSession(context);
       gateway?.requireAppAddress();
       const view = await apps.view(session.user.id, input.appId, input.theme);
-      const entryUrl = gateway?.entryUrl(input.appId, session, input.theme, context.headers);
+      const entryUrl = gateway?.entryUrl(
+        input.appId,
+        session,
+        input.theme,
+        context.headers,
+        "app",
+        view.app.version,
+      );
       return rpcSuccess({ ...view, ...(entryUrl ? { entryUrl } : {}) });
     },
     "apps.versions": async (input: { appId: AppId }, context: HostApiServerContext) =>
       rpcSuccess({
         versions: await apps.listVersions(requireSession(context).user.id, input.appId),
       }),
-    "apps.api.grant": async (
-      input: { appId: AppId; version: number; access: AppApiGrantAccess },
-      context: HostApiServerContext,
-    ) =>
-      rpcSuccess(
-        await apps.grantApiAccess(
-          requireSession(context).user.id,
-          input.appId,
-          input.version,
-          input.access,
-        ),
-      ),
-    "apps.api.revoke": async (
-      input: { appId: AppId; version?: number | undefined },
-      context: HostApiServerContext,
-    ) =>
-      rpcSuccess(
-        await apps.revokeApiAccess(requireSession(context).user.id, input.appId, input.version),
-      ),
     "apps.rollback": async (
       input: { appId: AppId; version: number },
       context: HostApiServerContext,
     ) =>
       rpcSuccess(await apps.rollback(requireSession(context).user.id, input.appId, input.version)),
-    "apps.surfaces.list": async (_input: Record<string, never>, context: HostApiServerContext) =>
-      rpcSuccess({
-        surfaces: await apps.listSurfaces(requireSession(context).user.id),
-      }),
-    "apps.surface.bind": async (
-      input: { slot: AppUiSlot; appId: AppId },
-      context: HostApiServerContext,
-    ) => {
-      const userId = requireSession(context).user.id;
-      await apps.bindSurface(userId, input.slot, input.appId);
-      return rpcSuccess({ surfaces: await apps.listSurfaces(userId) });
-    },
-    "apps.surface.reset": async (input: { slot: AppUiSlot }, context: HostApiServerContext) => {
-      const userId = requireSession(context).user.id;
-      await apps.resetSurface(userId, input.slot);
-      return rpcSuccess({ surfaces: await apps.listSurfaces(userId) });
-    },
   };
 }
 

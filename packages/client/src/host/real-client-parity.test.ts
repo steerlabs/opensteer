@@ -228,7 +228,7 @@ it("moves only the published app's version, so an open app view rereads", async 
   const other = "app_00000000-0000-4000-8000-000000000002";
   const before = client.getSnapshot().appVersions ?? {};
   const [socket] = host.sockets;
-  // Older Hosts omit viewAppIds/surfacesChanged: clients still reload the named app's view.
+  // Older Hosts omit viewAppIds: clients still reload the named app's view.
   socket!.deliver({ type: "host.apps.changed", appIds: [published] } as never);
   await vi.waitFor(() =>
     expect(client.getSnapshot().appVersions?.[published]).toBe((before[published] ?? 0) + 1),
@@ -243,12 +243,11 @@ it("keeps open app views and UI surfaces untouched on metadata-only host.apps.ch
   const [socket] = host.sockets;
   const before = client.getSnapshot();
 
-  // Hosted deploy progress / share-link updates carry viewAppIds: [] and surfacesChanged: false.
+  // Hosted deploy progress / share-link updates carry viewAppIds: [].
   socket!.deliver({
     type: "host.apps.changed",
     appIds: [appId],
     viewAppIds: [],
-    surfacesChanged: false,
   } as never);
   await vi.waitFor(() =>
     expect(client.getSnapshot().appRecordVersions?.[appId]).toBe(
@@ -259,14 +258,12 @@ it("keeps open app views and UI surfaces untouched on metadata-only host.apps.ch
   expect(afterMetadata.appsRevision).toBe(before.appsRevision + 1);
   expect(afterMetadata.appRecordVersions?.[otherId]).toBeUndefined();
   expect(afterMetadata.appVersions?.[appId]).toBe(before.appVersions?.[appId]);
-  expect(afterMetadata.appsSurfacesRevision).toBe(before.appsSurfacesRevision);
 
   // Content/runtime updates name the app in viewAppIds and bump its view version.
   socket!.deliver({
     type: "host.apps.changed",
     appIds: [appId],
     viewAppIds: [appId],
-    surfacesChanged: true,
   } as never);
   await vi.waitFor(() =>
     expect(client.getSnapshot().appVersions?.[appId]).toBe((before.appVersions?.[appId] ?? 0) + 1),
@@ -275,10 +272,8 @@ it("keeps open app views and UI surfaces untouched on metadata-only host.apps.ch
   expect(afterView.appRecordVersions?.[appId]).toBe(
     (afterMetadata.appRecordVersions?.[appId] ?? 0) + 1,
   );
-  expect(afterView.appsSurfacesRevision).toBe((before.appsSurfacesRevision ?? 0) + 1);
 
-  // Reconnect after a notice gap bumps appsRevision, appsResyncRevision, and appsSurfacesRevision
-  // so mounted useApp and useUiSurfaces hooks resync cleanly.
+  // Reconnect after a notice gap resyncs the app list and open reads.
   const beforeReconnect = client.getSnapshot();
   socket!.close();
   await vi.waitFor(() =>
@@ -288,7 +283,6 @@ it("keeps open app views and UI surfaces untouched on metadata-only host.apps.ch
   );
   const afterReconnect = client.getSnapshot();
   expect(afterReconnect.appsRevision).toBeGreaterThan(beforeReconnect.appsRevision);
-  expect(afterReconnect.appsSurfacesRevision).toBe((beforeReconnect.appsSurfacesRevision ?? 0) + 1);
 });
 
 it("a warm start from cache claims no resource it does not hold, reads each once beside the attach", async () => {

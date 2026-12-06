@@ -204,7 +204,6 @@ export const databaseLockOrder = [
   "plugin_access",
   "app_kv",
   "plugin_kv",
-  "ui_surfaces",
   "app_hosted_deployments",
   "plugin_hosted_deployments",
   "app_hosted_cleanup_queue",

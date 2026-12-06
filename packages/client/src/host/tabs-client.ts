@@ -1,14 +1,4 @@
-import type {
-  App,
-  AppApiGrantAccess,
-  AppHostedEnvPatch,
-  AppId,
-  AppUiSlot,
-  AppVersionSummary,
-  Tab,
-  TabId,
-  UiSurfaceBinding,
-} from "@opensteer/core";
+import type { App, AppHostedEnvPatch, AppId, AppVersionSummary, Tab, TabId } from "@opensteer/core";
 import type {
   AppCommand,
   AppCommandResult,
@@ -36,12 +26,7 @@ export interface TabsClientPort {
   listApps(query?: string): Promise<App[]>;
   getApp(appId: AppId): Promise<App>;
   listAppVersions?(appId: AppId): Promise<AppVersionSummary[]>;
-  grantAppApiAccess?(appId: AppId, version: number, access: AppApiGrantAccess): Promise<App>;
-  revokeAppApiAccess?(appId: AppId, version?: number): Promise<App>;
   rollbackApp?(appId: AppId, version: number): Promise<App>;
-  listUiSurfaces?(): Promise<UiSurfaceBinding[]>;
-  bindUiSurface?(slot: AppUiSlot, appId: AppId): Promise<UiSurfaceBinding[]>;
-  resetUiSurface?(slot: AppUiSlot): Promise<UiSurfaceBinding[]>;
   getHostedAppLogs?(appId: AppId): Promise<AppHostedLogsResult>;
   readonly store: TabStore;
   /** The page session the Host bound for this device's view of a tab. */
@@ -157,27 +142,8 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     ...(port.listAppVersions
       ? { listAppVersions: (appId: AppId) => port.listAppVersions!(appId) }
       : {}),
-    ...(port.grantAppApiAccess
-      ? {
-          grantAppApiAccess: (appId: AppId, version: number, access: AppApiGrantAccess) =>
-            port.grantAppApiAccess!(appId, version, access),
-        }
-      : {}),
-    ...(port.revokeAppApiAccess
-      ? {
-          revokeAppApiAccess: (appId: AppId, version?: number) =>
-            port.revokeAppApiAccess!(appId, version),
-        }
-      : {}),
     ...(port.rollbackApp
       ? { rollbackApp: (appId: AppId, version: number) => port.rollbackApp!(appId, version) }
-      : {}),
-    ...(port.listUiSurfaces ? { listUiSurfaces: () => port.listUiSurfaces!() } : {}),
-    ...(port.bindUiSurface
-      ? { bindUiSurface: (slot: AppUiSlot, appId: AppId) => port.bindUiSurface!(slot, appId) }
-      : {}),
-    ...(port.resetUiSurface
-      ? { resetUiSurface: (slot: AppUiSlot) => port.resetUiSurface!(slot) }
       : {}),
     async deployHostedApp(
       appId: AppId,

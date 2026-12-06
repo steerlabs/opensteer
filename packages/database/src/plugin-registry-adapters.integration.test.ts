@@ -552,12 +552,6 @@ it("writes nothing for a legacy update that changes no projected column", async 
   const before = await registrySnapshot();
 
   await database.updateTable("apps").set({ name: "Notes" }).where("id", "=", appId).execute();
-  await database
-    .updateTable("appVersions")
-    .set({ apiAccess: "read" })
-    .where("appId", "=", appId)
-    .where("version", "=", 1)
-    .execute();
   await sql`update app_versions set sha256 = sha256 where app_id = ${appId}`.execute(database);
   await sql`update app_access set last_used_at = last_used_at where id = ${granted.accessId}`.execute(
     database,

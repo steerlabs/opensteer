@@ -37,9 +37,7 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
       name: "Room",
       version: 1,
       latestVersion: 1,
-      access: "read" as const,
-      approvedVersion: 1,
-      stale: false,
+      connectionAvailable: true,
       theme,
       userId,
       ...(calledVersion !== undefined ? { calledVersion } : {}),
@@ -221,7 +219,7 @@ describe("AppGateway bridge & Service Worker security", () => {
         },
       });
       expect(info.statusCode).toBe(200);
-      expect(info.json()).toMatchObject({ available: true, appId, access: "read" });
+      expect(info.json()).toMatchObject({ available: true, appId, connectionAvailable: true });
 
       // Missing CSRF header refused
       const noCsrf = await f.app.inject({

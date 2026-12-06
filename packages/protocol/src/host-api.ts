@@ -50,12 +50,7 @@ import {
   AppsListResultSchema,
   AppsVersionsInputSchema,
   AppsVersionsResultSchema,
-  AppApiGrantInputSchema,
-  AppApiRevokeInputSchema,
   AppRollbackInputSchema,
-  UiSurfacesListResultSchema,
-  UiSurfaceBindInputSchema,
-  UiSurfaceResetInputSchema,
 } from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
@@ -1936,6 +1931,11 @@ const hostApiGroup3 = defineRpc({
     pluginReads["plugins.page.view"].input,
     pluginReads["plugins.page.view"].output,
   ),
+  "plugins.call": declaration(
+    "POST",
+    pluginReads["plugins.call"].input,
+    pluginReads["plugins.call"].output,
+  ),
   "plugins.get": declaration(
     "GET",
     pluginReads["plugins.get"].input,
@@ -2484,12 +2484,7 @@ const workspaceHostApi = defineRpc({
   "apps.list": declaration("GET", AppsListInputSchema, AppsListResultSchema),
   "apps.get": declaration("GET", z.strictObject({ appId: AppIdSchema }), AppViewSchema),
   "apps.versions": declaration("GET", AppsVersionsInputSchema, AppsVersionsResultSchema),
-  "apps.api.grant": declaration("POST", AppApiGrantInputSchema, AppViewSchema),
-  "apps.api.revoke": declaration("POST", AppApiRevokeInputSchema, AppViewSchema),
   "apps.rollback": declaration("POST", AppRollbackInputSchema, AppViewSchema),
-  "apps.surfaces.list": declaration("GET", z.strictObject({}), UiSurfacesListResultSchema),
-  "apps.surface.bind": declaration("POST", UiSurfaceBindInputSchema, UiSurfacesListResultSchema),
-  "apps.surface.reset": declaration("POST", UiSurfaceResetInputSchema, UiSurfacesListResultSchema),
   "ui.get": declaration("GET", emptyInputSchema, UiStateSchema),
   "apps.hosted.logs": declaration(
     "GET",

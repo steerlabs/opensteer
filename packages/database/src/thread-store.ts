@@ -151,7 +151,8 @@ import {
   moveThreadInputInTransaction,
   readThreadInputQueue,
 } from "./thread-inbox.js";
-import { lineagePersonalContext } from "./resource-access.js";
+import { connectionTaskReadScope, lineagePersonalContext } from "./resource-access.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 import { personTaskReader, readerSees, type TaskReader } from "./task-reader.js";
 import {
   projectThreadState,
@@ -601,21 +602,46 @@ export async function listThreadsForOwner(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
   limit = 10_000,
+  options?: {
+    readonly authority: Extract<ThreadCallerAuthority, { kind: "connection" }>;
+    readonly openOnly?: true;
+    readonly query?: string;
+    readonly folder?: string;
+  },
 ): Promise<readonly Thread[]> {
-  await requirePersonalOwner(database, ownerId);
-  const rows = await database
-    .selectFrom("threads")
-    .selectAll("threads")
-    .select([
-      threadPendingRequestsSelection,
-      threadVisitSelection,
-      threadProviderSessionSelection,
-      threadContinuationIdentitySelection,
-    ])
-    .orderBy("threads.updatedAt", "desc")
-    .limit(boundedLimit(limit, 10_000))
-    .execute();
-  return threadsFromRows(rows);
+  const read = async (db: Kysely<DatabaseSchema>) => {
+    await requirePersonalOwner(db, ownerId);
+    const scope = options && (await connectionTaskReadScope(db, options.authority));
+    let query = db
+      .selectFrom("threads")
+      .selectAll("threads")
+      .select([
+        options ? sql<number>`0`.as("pendingRequests") : threadPendingRequestsSelection,
+        threadVisitSelection,
+        threadProviderSessionSelection,
+        threadContinuationIdentitySelection,
+      ])
+      .orderBy("threads.updatedAt", "desc")
+      .limit(boundedLimit(limit, 10_000));
+    if (options) {
+      query = query
+        .where("threads.createdBy", "=", ownerId)
+        .where(sidebarTaskSql())
+        .where("threads.removedAt", "is", null);
+      if (scope === "selected")
+        query = query.where("threads.originConnectionId", "=", options.authority.connectionId);
+      if (options.openOnly) query = query.where("threads.doneAt", "is", null);
+      if (options.folder) query = query.where("threads.folder", "=", options.folder);
+      if (options.query?.trim())
+        query = query.where(
+          "threads.title",
+          "ilike",
+          `%${options.query.trim().replace(/[\\%_]/gu, "\\$&")}%`,
+        );
+    }
+    return threadsFromRows(await query.execute());
+  };
+  return options ? withPersonalReadTransaction(database, read) : read(database);
 }
 export async function ownerThreadPageForOwner(
   database: Kysely<DatabaseSchema>,
@@ -1191,11 +1217,14 @@ export async function readTask(
     readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   } = {},
 ): Promise<Thread | null> {
-  const { lineageConnectionId, nativeOnly, writableBy, connectionAuthority } = options;
+  const { nativeOnly, writableBy, connectionAuthority } = options;
   return withPersonalReadTransaction(database, async (tx) => {
     await requirePersonalOwner(tx, ownerId);
+    const scope = connectionAuthority && (await connectionTaskReadScope(tx, connectionAuthority));
+    const lineageConnectionId =
+      scope === "selected" ? connectionAuthority!.connectionId : options.lineageConnectionId;
     const visibleRequests = connectionAuthority
-      ? await connectionRequests(tx, connectionAuthority, { ownerVerified: true })
+      ? await connectionRequests(tx, connectionAuthority, { ownerVerified: true, scope: scope! })
       : undefined;
     const row = await tx
       .selectFrom("threads")

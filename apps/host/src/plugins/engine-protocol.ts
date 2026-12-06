@@ -553,7 +553,10 @@ export const operations = {
     input: z.strictObject({ plugin: id, subscription: id, request: raw }),
     output: RawResponseSchema,
   },
-  page: { input: z.strictObject({ plugin: id, request: raw }), output: RawResponseSchema },
+  page: {
+    input: z.strictObject({ plugin: id, version: id.optional(), request: raw }),
+    output: RawResponseSchema,
+  },
 } as const;
 export type PluginOperation = keyof typeof operations;
 export type PluginInput<K extends PluginOperation> = z.infer<(typeof operations)[K]["input"]>;

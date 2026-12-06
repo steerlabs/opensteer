@@ -295,7 +295,8 @@ export class OpensteerMcpService {
   >();
   readonly #detachObserve: (() => void) | undefined;
   readonly options: {
-    readonly callers: Pick<AgentCallerResolver, "authenticate">;
+    readonly callers: Pick<AgentCallerResolver, "authenticate"> &
+      Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
     readonly requestHold?: Pick<RequestHold, "admit" | "wait">;
     readonly pluginExecutions?: Pick<PluginExecutions, "hold"> &
@@ -317,7 +318,8 @@ export class OpensteerMcpService {
     readonly onToolError?: (error: unknown, tool: string) => void;
   };
   constructor(options: {
-    readonly callers: Pick<AgentCallerResolver, "authenticate">;
+    readonly callers: Pick<AgentCallerResolver, "authenticate"> &
+      Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
     readonly requestHold?: Pick<RequestHold, "admit" | "wait">;
     readonly pluginExecutions?: Pick<PluginExecutions, "hold"> &
@@ -823,6 +825,66 @@ export class OpensteerMcpService {
       readonly keyed?: (key: string) => void;
     },
   ) {
+    return this.#callToolResult(
+      name,
+      args,
+      bearer ? identity : { operationKey: identity.operationKey },
+      () => {
+        if (!bearer) throw new Error("MCP authorization is missing");
+        return this.options.callers.authenticate(bearer);
+      },
+    );
+  }
+
+  pluginCaller(userId: UserId, connectionId: string) {
+    if (!this.options.callers.plugin) throw unknownTool();
+    return this.options.callers.plugin(userId, connectionId);
+  }
+
+  async listInternalTools(caller: AgentCaller) {
+    return (await this.#toolsFor(caller)).map((tool) => ({
+      name: tool.name,
+      title: tool.title,
+      description:
+        caller.kind === "connection"
+          ? connectionToolDescription(tool, caller.grant)
+          : tool.description,
+      inputSchema:
+        caller.kind === "connection"
+          ? advertisedToolInputSchema({
+              input: tool.input,
+              advertisedInputSchema: connectionToolSchema(tool, caller.grant),
+            })
+          : advertisedToolInputSchema(tool),
+    }));
+  }
+
+  callInternalToolResult(
+    caller: AgentCaller,
+    resolveCaller: () => Promise<AgentCaller>,
+    name: string,
+    args: unknown,
+    identity: { readonly operationKey: string; readonly signal?: AbortSignal },
+  ) {
+    return this.#callToolResult(name, args, { ...identity, caller }, resolveCaller);
+  }
+
+  callInternalTool(
+    caller: AgentCaller,
+    resolveCaller: () => Promise<AgentCaller>,
+    name: string,
+    args: unknown,
+    identity: { readonly operationKey: string; readonly signal?: AbortSignal },
+  ) {
+    return this.#callTool(resolveCaller, name, args, { ...identity, caller });
+  }
+
+  async #callToolResult(
+    name: string,
+    args: unknown,
+    identity: Parameters<OpensteerMcpService["callToolResult"]>[3],
+    resolveCaller: () => Promise<AgentCaller>,
+  ) {
     let tool = toolNamed(name);
     const present =
       name === "plugin_call" || name === "plugin_resume"
@@ -832,9 +894,7 @@ export class OpensteerMcpService {
     const signal = identity.signal ?? new AbortController().signal;
     let failureCaller: AgentCaller | undefined;
     try {
-      const token = bearer;
-      if (!token) throw new Error("MCP authorization is missing");
-      const currentCaller = identity.caller ?? (await this.options.callers.authenticate(token));
+      const currentCaller = identity.caller ?? (await resolveCaller());
       failureCaller = currentCaller;
       tool = toolNamed(name, currentCaller);
       const pluginHold =
@@ -856,7 +916,7 @@ export class OpensteerMcpService {
             }
           : null;
       const answered = await abortableToolResult(
-        this.callTool(token, name, args, {
+        this.#callTool(resolveCaller, name, args, {
           caller: currentCaller,
           operationKey: identity.operationKey,
           signal,
@@ -990,9 +1050,21 @@ export class OpensteerMcpService {
       readonly keyed?: (key: string) => void;
     },
   ): Promise<Record<string, unknown> | string> {
+    return this.#callTool(
+      identity.resolveCaller ?? (() => this.options.callers.authenticate(bearer)),
+      name,
+      value,
+      identity,
+    );
+  }
+
+  async #callTool(
+    authenticate: () => Promise<AgentCaller>,
+    name: string,
+    value: unknown,
+    identity: Parameters<OpensteerMcpService["callTool"]>[3],
+  ): Promise<Record<string, unknown> | string> {
     if (!toolNamed(name) && name !== "discover") throw unknownTool();
-    const authenticate = () =>
-      identity.resolveCaller ? identity.resolveCaller() : this.options.callers.authenticate(bearer);
     let caller = identity.caller ?? (await authenticate());
     const found = toolNamed(name, caller);
     if (!found) throw unknownTool();

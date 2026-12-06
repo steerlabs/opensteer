@@ -6,6 +6,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
+import { liveConnection } from "./connection-liveness.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
   admitExecution,
@@ -181,7 +182,7 @@ export class PluginRegistryStore {
       .execute();
   }
 
-  async serverPage(owner: UserId, pluginId: string) {
+  async serverPage(owner: UserId, pluginId: string, pinnedVersion?: number) {
     const row = await this.database
       .selectFrom("pluginActiveServerLinks as link")
       .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "link.pluginId")
@@ -190,13 +191,14 @@ export class PluginRegistryStore {
           .onRef("version.pluginId", "=", "link.pluginId")
           .onRef("version.version", "=", "link.version"),
       )
-      .select("link.runtimePluginId")
+      .select(["link.runtimePluginId", "link.runtimeVersion"])
       .where("plugin.ownerId", "=", owner)
       .where("link.pluginId", "=", pluginId)
+      .$if(pinnedVersion !== undefined, (query) => query.where("link.version", "=", pinnedVersion!))
       .where("version.serverComponentId", "is not", null)
       .where("version.pageSource", "=", "server")
       .executeTakeFirst();
-    return row?.runtimePluginId;
+    return row;
   }
 
   componentBackend(owner: UserId, componentId: string) {
@@ -331,6 +333,46 @@ export class PluginRegistryStore {
       .executeTakeFirst();
   }
 
+  activeVersion(owner: UserId, id: string) {
+    return this.database
+      .selectFrom("pluginRegistryPlugins as plugin")
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .leftJoin("pluginActiveServerLinks as link", (join) =>
+        join.onRef("link.pluginId", "=", "plugin.id").onRef("link.version", "=", "version.version"),
+      )
+      .select([
+        "plugin.originConnectionId",
+        "plugin.name",
+        "plugin.namespace",
+        "version.version",
+        "version.sandbox",
+        "link.runtimePluginId",
+        "link.runtimeVersion",
+      ])
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.id", "=", id)
+      .where("plugin.deleting", "=", false)
+      .where("version.prunedAt", "is", null)
+      .where((eb) =>
+        eb.or([
+          eb("plugin.originConnectionId", "is", null),
+          eb.exists(
+            eb
+              .selectFrom("agentConnections")
+              .select("agentConnections.id")
+              .whereRef("agentConnections.id", "=", "plugin.originConnectionId")
+              .whereRef("agentConnections.userId", "=", "plugin.ownerId")
+              .where(liveConnection()),
+          ),
+        ]),
+      )
+      .executeTakeFirst();
+  }
+
   async enginePage(owner: UserId, id: string, deployment: string): Promise<boolean | undefined> {
     const row = await this.database
       .selectFrom("pluginRegistryVersionIds as backend")
@@ -351,7 +393,7 @@ export class PluginRegistryStore {
     return row?.hasPage ?? undefined;
   }
 
-  async staticPage(owner: UserId, id: string) {
+  async staticPage(owner: UserId, id: string, pinnedVersion?: number) {
     const row = await this.database
       .selectFrom("pluginRegistryPlugins as plugin")
       .innerJoin("pluginRegistryVersions as version", (join) =>
@@ -362,6 +404,9 @@ export class PluginRegistryStore {
       .select("version.pages")
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", id)
+      .$if(pinnedVersion !== undefined, (query) =>
+        query.where("version.version", "=", pinnedVersion!),
+      )
       .where("plugin.deleting", "=", false)
       .where("version.pageSource", "=", "pages")
       .where((eb) =>

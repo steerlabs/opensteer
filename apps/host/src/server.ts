@@ -49,7 +49,12 @@ import {
   signOutDeviceSession,
 } from "./administration/device-removal.js";
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
-import { requirePersonalOwner, needsYouPage, personTaskReader } from "@opensteer/database";
+import {
+  requirePersonalOwner,
+  needsYouPage,
+  personTaskReader,
+  PluginRegistryStore,
+} from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -645,18 +650,19 @@ export async function createHostServer(
   const appBridge = new AppBridgeService({
     apps: dependencies.apps,
     store: dependencies.store,
-    threads: threadService,
-    commands: dependencies.commands,
+    agentTools: dependencies.agentTools,
     tabs: dependencies.tabs,
     triggers: dependencies.triggers.service,
     realtime: dependencies.realtime,
-    runners: dependencies.runners,
   });
   const appGateway = new AppGateway({
     apps: dependencies.apps,
     bridge: appBridge,
     ...(dependencies.plugins?.pages ? { plugins: dependencies.plugins.pages } : {}),
     identity: dependencies.authenticator.identity,
+    pageVersion: async (owner, pluginId) =>
+      (await new PluginRegistryStore(dependencies.store.database).activeVersion(owner, pluginId))
+        ?.version,
     signingKey: dependencies.appOriginSigningKey,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
     deploymentId: dependencies.discovery.document.deploymentId,
@@ -1926,12 +1932,7 @@ export async function createHostServer(
     | "apps.get"
     | "apps.view"
     | "apps.versions"
-    | "apps.api.grant"
-    | "apps.api.revoke"
     | "apps.rollback"
-    | "apps.surfaces.list"
-    | "apps.surface.bind"
-    | "apps.surface.reset"
     | "attachment.get"
     | "attachment.upload"
     | "attachment.content"
