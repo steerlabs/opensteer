@@ -20,6 +20,7 @@ import {
   HostedAppKeySchema,
   hostedAppShareLink,
   hostPublishTokenPath,
+  type HostedAppOperationStatus,
   type HostedAppSummary,
 } from "@opensteer/control-plane-protocol";
 import { AgentConnectionStore, type DatabaseSchema } from "@opensteer/database";
@@ -74,6 +75,8 @@ const throughProxy = {
 
 function createFakeCloudPublishingFetch(): typeof fetch {
   const apps = new Map<string, HostedAppSummary>();
+  /** Each attempt by the Home's operation ID, as the service records it: these go live at once. */
+  const operations = new Map<string, HostedAppOperationStatus>();
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const method = (init?.method ?? "GET").toUpperCase();
@@ -118,6 +121,12 @@ function createFakeCloudPublishingFetch(): typeof fetch {
     if (!appMatch) return json({ error: { code: "not_found", message: "Not found" } }, 404);
     const appId = decodeURIComponent(appMatch[1]!);
     const sub = appMatch[2] ?? "";
+
+    if (!sub && method === "GET") {
+      const existing = apps.get(appId);
+      if (!existing) return json({ error: { code: "not_found", message: "Missing app" } }, 404);
+      return json({ hostedApp: existing });
+    }
 
     if (!sub && method === "PUT") {
       const body = JSON.parse(String(init?.body ?? "{}")) as {
@@ -165,13 +174,40 @@ function createFakeCloudPublishingFetch(): typeof fetch {
         ...existing,
         kind: metadata.kind,
         status: "live",
-        live: { sourceVersion: metadata.sourceVersion, deployedAt: now },
+        live: {
+          sourceVersion: metadata.sourceVersion,
+          deployedAt: now,
+          ...(metadata.operationId ? { operationId: metadata.operationId } : {}),
+          sourceSha256: metadata.sourceSha256,
+        },
         operation: null,
         failure: null,
         updatedAt: now,
       };
       apps.set(appId, updated);
+      if (metadata.operationId)
+        operations.set(`${appId}/${metadata.operationId}`, {
+          operationId: metadata.operationId,
+          state: "succeeded",
+          terminal: true,
+          live: true,
+          kind: metadata.kind,
+          sourceVersion: metadata.sourceVersion,
+          sourceSha256: metadata.sourceSha256,
+          cancelling: false,
+          failure: null,
+          createdAt: now,
+          finishedAt: now,
+        });
       return json({ hostedApp: updated });
+    }
+
+    const operationMatch = /^operations\/([^/]+)$/u.exec(sub);
+    if (operationMatch && method === "GET") {
+      const operation = operations.get(`${appId}/${decodeURIComponent(operationMatch[1]!)}`);
+      if (!operation)
+        return json({ error: { code: "not_found", message: "Unknown operation" } }, 404);
+      return json({ operation });
     }
 
     if (sub === "access" && method === "POST") {

@@ -494,6 +494,9 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         targetDeviceId: deviceId,
         version: 1,
       },
+      "plugins.hosted.deploy": { type: "plugins.hosted.deploy", pluginId: reservation.appId },
+      "plugins.hosted.cancel": { type: "plugins.hosted.cancel", pluginId: reservation.appId },
+      "plugins.hosted.remove": { type: "plugins.hosted.remove", pluginId: reservation.appId },
       "tab.open": {
         type: "tab.open",
         target: { kind: "page", url: "about:blank", profileId: profile.id },
