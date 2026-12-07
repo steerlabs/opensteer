@@ -571,7 +571,9 @@ export class ServerMcp {
         const check = () => this.#options.validateHandoff(attempt);
         const { descriptor } = server;
         const secrets = await this.#options.secrets(server);
-        this.#inputs.register(client, Object.values(secrets));
+        // Only a session that declared it takes the server's questions: the client refuses the
+        // handler without the capability.
+        if (persistent) this.#inputs.register(client, Object.values(secrets));
         if (descriptor.kind === "start") {
           if (!descriptor.spec.mcpPath) throw refused("not_found", commandNotFoundMessage);
           const spec = await this.#options.runtimeSpec(server);
