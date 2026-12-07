@@ -149,7 +149,6 @@ describe("control-plane protocol", () => {
 
   it("bounds Account catalogs", () => {
     const deployment = {
-      access: "owner" as const,
       generation: 1,
       reachability: "canonical" as const,
       id: createId("deployment"),
@@ -175,7 +174,6 @@ describe("control-plane protocol", () => {
     const response = ListAccountDeploymentsResponseSchema.parse({
       deployments: [
         {
-          access: "owner",
           authority: {
             canonicalOrigin: "https://historical.example",
             deploymentId,
@@ -402,7 +400,6 @@ describe("control-plane protocol", () => {
       signature: "A".repeat(86),
     } as const;
     const common = {
-      access: "owner",
       generation: 1,
       reachability: "routed",
       id: deploymentId,
@@ -465,7 +462,6 @@ describe("control-plane protocol", () => {
       true,
     );
     const canonical = {
-      access: "owner",
       authorityEnvelope,
       canonicalOrigin: authority.canonicalOrigin,
       generation: 1,
