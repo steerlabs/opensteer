@@ -263,6 +263,8 @@ export interface DeviceCapabilitiesView {
   readonly allowed: readonly DeviceAllowedRow[];
   /** "Not yet: Calendar, Photos (agents ask first)", or null when nothing is left to ask for. */
   readonly notYet: string | null;
+  /** What the person still sets up on the device itself, such as an iPhone's Screen, and how. */
+  readonly setUp: readonly { readonly id: string; readonly name: string; readonly detail: string }[];
   /** The main computer's one line about Files and Run commands, or null elsewhere. */
   readonly protectedLine: string | null;
   /** The Devices list's line under the device. */
@@ -307,11 +309,19 @@ export function deviceCapabilitiesView(machine: MachineSummary): DeviceCapabilit
             : null,
       protected: entry.protected === true,
     }));
-  const notYet = current.filter((entry) => !entry.allowed).map((entry) => entry.name);
+  const needsSetUp = (entry: (typeof current)[number]) =>
+    !entry.allowed && entry.reason?.kind === "setup-required";
+  const setUp = current
+    .filter(needsSetUp)
+    .map((entry) => ({ id: entry.id, name: entry.name, detail: entry.detail ?? "Not set up yet" }));
+  const notYet = current
+    .filter((entry) => !entry.allowed && !needsSetUp(entry))
+    .map((entry) => entry.name);
   const usable = useOn ? allowed.map((row) => row.name) : [];
   return {
     use: home || !machine.access ? null : { label: `Let agents use this ${noun}`, on: useOn },
     allowed,
+    setUp,
     notYet: notYet.length > 0 ? `Not yet: ${notYet.join(", ")} (agents ask first)` : null,
     protectedLine: entries.some((entry) => entry.protected)
       ? `Files and Run commands on the main computer are only for agents with full access.`
