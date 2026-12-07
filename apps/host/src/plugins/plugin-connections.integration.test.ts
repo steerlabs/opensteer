@@ -3,8 +3,7 @@ import { sql } from "kysely";
 import { expect } from "vitest";
 import {
   AgentConnectionStore,
-  AppStore,
-  PluginRegistryStore,
+  PluginStore,
   admitCommand,
   admitExecution,
   directOperationsAllowed,
@@ -12,13 +11,15 @@ import {
   type AuthoritySubject,
 } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
-import type { AgentGrant } from "@opensteer/core";
+import type { AgentGrant, UserId } from "@opensteer/core";
 import {
   AgentSessionService,
   OperationOutcomeUnknown,
 } from "../agent-sessions/agent-session-service.js";
 import { AgentCallerResolver } from "../mcp/agent-caller.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
+import { PluginCatalogue } from "./plugin-catalogue.js";
+import { PagePlugins } from "./plugin-publish.test-support.js";
 
 const everything = { scope: "everything" } as const;
 const tasksOnly = { scope: "selected", tasks: true, resources: [] } as const;
@@ -43,7 +44,7 @@ describeStore("plugin connections", (test) => {
       await connections.connect(parent.id, { accessHash: randomUUID() });
       const subject: AuthoritySubject = { kind: "connection", agentConnectionId: parent.id };
 
-      const app = await new AppStore(database).commit({
+      const app = await new PagePlugins(database).commit({
         scope: {
           userId: f.userId,
           threadId: null,
@@ -163,7 +164,7 @@ describeStore("plugin connections", (test) => {
     const { database, startRunFixture } = storeFixture;
     const f = await startRunFixture("plugin-version-handover");
     const connections = new AgentConnectionStore(database);
-    const apps = new AppStore(database);
+    const apps = new PagePlugins(database);
     const scope = { userId: f.userId, threadId: f.thread.id, runId: f.run.id };
     const v1 = await apps.commit({
       scope,
@@ -229,9 +230,17 @@ describeStore("plugin connections", (test) => {
   test("an Off plugin refuses page admission for every page source", async ({ storeFixture }) => {
     const { database, startRunFixture } = storeFixture;
     const { userId } = await startRunFixture("off-plugin-page");
-    const registry = new PluginRegistryStore(database);
+    // The one page check the gateway, tabs and the owner's view all make.
+    const registry = {
+      pageActivation: (owner: UserId, pluginId: string) =>
+        new PluginCatalogue({
+          plugins: new PluginStore(database),
+          server: { online: () => true, observed: () => undefined },
+          hosting: { detail: async () => ({ share: null, hosted: null }) },
+        }).page(owner, pluginId),
+    };
     for (const pageSource of ["pages", "server", "sandbox"] as const) {
-      const app = await new AppStore(database).commit({
+      const app = await new PagePlugins(database).commit({
         scope: { userId, threadId: null, runId: null },
         name: `Page from ${pageSource}`,
         publishKey: randomUUID(),
@@ -244,7 +253,7 @@ describeStore("plugin connections", (test) => {
             pageSource,
             ...(pageSource === "sandbox"
               ? { sandbox: sql`'{"deploymentId":"fixture","hasPage":true}'::jsonb`, pages: null }
-              : { server: sql`'{"kind":"http","page":true}'::jsonb`, pages: null }),
+              : { server: sql`'{"kind":"start"}'::jsonb`, pages: null }),
           })
           .where("pluginId", "=", app.appId)
           .where("version", "=", app.version)
@@ -263,7 +272,7 @@ describeStore("plugin connections", (test) => {
           versionAuthors: sql`'{}'::jsonb`,
         })
         .execute();
-      await expect(registry.pageActivation(userId, app.appId)).resolves.toBeUndefined();
+      await expect(registry.pageActivation(userId, app.appId)).resolves.toBeNull();
     }
   });
 
@@ -274,7 +283,7 @@ describeStore("plugin connections", (test) => {
       const { database, store, startRunFixture } = storeFixture;
       const { userId } = await startRunFixture("plugin-handover-race");
       const connections = new AgentConnectionStore(database);
-      const apps = new AppStore(database);
+      const apps = new PagePlugins(database);
       const parent = await connections.create({
         userId,
         label: "Publisher",
@@ -336,9 +345,10 @@ describeStore("plugin connections", (test) => {
       });
       void handover.catch(staged.reject);
       const { childId, pid } = await staged.promise;
+      // The activation replaces the version the handover is making active.
       const contender =
         racing === "activation"
-          ? apps.rollback(userId, first.appId, second.version)
+          ? apps.rollback(userId, first.appId, second.version, first.version)
           : connections.revoke(userId, parent.id);
       void contender.catch(() => {});
       try {
@@ -366,7 +376,7 @@ describeStore("plugin connections", (test) => {
       const replacement = bindings.find(({ id }) => id === childId);
       expect(replacement?.revokedAt).toBeInstanceOf(Date);
       if (racing === "activation") {
-        const registry = await new PluginRegistryStore(database).get(userId, first.appId);
+        const registry = await new PluginStore(database).get(userId, first.appId);
         const live = bindings.filter(({ revokedAt }) => revokedAt === null);
         expect(live).toEqual([
           expect.objectContaining({
@@ -409,7 +419,7 @@ describeStore("plugin connections", (test) => {
       grant: everything,
     });
     await connections.connect(parent.id, { accessHash: randomUUID() });
-    const appStore = new AppStore(database);
+    const appStore = new PagePlugins(database);
     const subject = { kind: "connection", agentConnectionId: parent.id } as const;
     const scope = {
       userId,
@@ -480,7 +490,7 @@ describeStore("plugin connections", (test) => {
         grant: everything,
       });
       await connections.connect(parent.id, { accessHash: randomUUID() });
-      const app = await new AppStore(database).commit({
+      const app = await new PagePlugins(database).commit({
         scope: { userId, threadId: null, runId: null, originConnectionId: parent.id },
         name: "Publisher page",
         publishKey: randomUUID(),

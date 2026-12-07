@@ -15,7 +15,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { createHttpHostApiClient } from "@opensteer/client/host-api";
 import { AgentSessionService } from "../agent-sessions/agent-session-service.js";
-import { AppService } from "../apps/app-service.js";
+import { ServerPart } from "../plugins/parts/server-part.js";
 import {
   CommandService,
   ExecutionCoordinator,
@@ -291,17 +291,19 @@ it.skipIf(Boolean(reportPath))(
         return traceBackground(() => refresh.call(this));
       });
     close.unshift(() => refreshing.mockRestore());
-    const onRunnerConnected = AppService.prototype.onRunnerConnected;
-    const connecting = vi
-      .spyOn(AppService.prototype, "onRunnerConnected")
-      .mockImplementation(function (this: AppService, computerId) {
-        return traceBackground(() => onRunnerConnected.call(this, computerId));
-      });
+    // What a computer's arrival and departure start for its plugin servers.
+    const reconcileServers = ServerPart.prototype.reconcile;
+    const connecting = vi.spyOn(ServerPart.prototype, "reconcile").mockImplementation(function (
+      this: ServerPart,
+      computerId,
+    ) {
+      return traceBackground(() => reconcileServers.call(this, computerId));
+    });
     close.unshift(() => connecting.mockRestore());
-    const onRunnerDisconnected = AppService.prototype.onRunnerDisconnected;
+    const onRunnerDisconnected = ServerPart.prototype.onRunnerDisconnected;
     const disconnecting = vi
-      .spyOn(AppService.prototype, "onRunnerDisconnected")
-      .mockImplementation(function (this: AppService, computerId, connectionId) {
+      .spyOn(ServerPart.prototype, "onRunnerDisconnected")
+      .mockImplementation(function (this: ServerPart, computerId, connectionId) {
         return traceBackground(() => onRunnerDisconnected.call(this, computerId, connectionId));
       });
     close.unshift(() => disconnecting.mockRestore());

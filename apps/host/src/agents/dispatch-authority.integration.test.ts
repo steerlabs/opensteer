@@ -28,7 +28,7 @@ import { createChannelId, type ChannelConversationId } from "@opensteer/channel-
 import { expect, vi } from "vitest";
 import {
   packageStillGranted,
-  PluginPackageService,
+  ServerSources,
   type PluginPackagesTokenService,
 } from "../plugins/parts/server-source.js";
 import {
@@ -2041,25 +2041,30 @@ describeStore("a connected agent's authority at the send", (it) => {
         },
       });
       const run = await queuedRun(storeFixture, await createTask(agent, f, "package-withdrawn"));
-      const service = new PluginPackageService({
+      const service = new ServerSources({
         snapshotDirectory: root,
-        tokens: {
-          authenticate: async () => ({
-            pluginDigests: digests,
-            requestedBy: f.userId,
-            runId: run.id,
-          }),
-        } as unknown as PluginPackagesTokenService,
-        stillGranted: packageStillGranted({ store, installed: async () => installed }),
+        runner: { tokens: {} as never, publicUrl: new URL("http://127.0.0.1") },
+        canFetchSnapshot: async () => false,
+        runs: {
+          tokens: {
+            authenticate: async () => ({
+              pluginDigests: digests,
+              requestedBy: f.userId,
+              runId: run.id,
+            }),
+          } as unknown as PluginPackagesTokenService,
+          stillGranted: packageStillGranted({ store, installed: async () => installed }),
+        },
       });
-      for (const digest of digests) expect(await service.snapshot("run", digest)).toHaveLength(1);
+      for (const digest of digests)
+        expect(await service.snapshotForRun("run", digest)).toHaveLength(1);
       await new AgentConnectionStore(database).update(f.userId, {
         connectionId: agent.id,
         expectedRevision: 1,
         grant: { scope: "selected", tasks: true, resources: [plugin(pluginA.pluginId)] },
       });
-      expect(await service.snapshot("run", digestA)).toHaveLength(1);
-      await expect(service.snapshot("run", digestB)).rejects.toMatchObject({
+      expect(await service.snapshotForRun("run", digestA)).toHaveLength(1);
+      await expect(service.snapshotForRun("run", digestB)).rejects.toMatchObject({
         code: "forbidden",
         message: "Package is not pinned to this Run",
       });

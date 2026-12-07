@@ -1,4 +1,6 @@
 import { existsSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
@@ -1384,6 +1386,35 @@ describe("RunnerRuntime", () => {
       await runtime.close();
       await rm(temporaryRoot, { force: true, recursive: true });
     }
+  });
+
+  it("creates the voice directory during construction and allows immediate removal after close", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-voice-startup-"));
+    const privateStateDirectory = join(root, "private");
+    const voiceDirectory = join(privateStateDirectory, "voice");
+    const pending = Promise.withResolvers<void>();
+    const originalMkdir = fsPromises.mkdir;
+    const asyncMkdir = vi.spyOn(fsPromises, "mkdir").mockImplementation(async (path, options) => {
+      if (path === voiceDirectory) await pending.promise;
+      return originalMkdir(path, options);
+    });
+    syncBuiltinESMExports();
+    let runtime: RunnerRuntime | undefined;
+    try {
+      runtime = configuredRuntime({
+        environmentId: createId("environment"),
+        privateStateDirectory,
+        registry: new HarnessRegistry(),
+      });
+      expect(existsSync(voiceDirectory)).toBe(true);
+    } finally {
+      pending.resolve();
+      asyncMkdir.mockRestore();
+      syncBuiltinESMExports();
+      await runtime?.close();
+      await rm(root, { recursive: true, force: true });
+    }
+    expect(existsSync(privateStateDirectory)).toBe(false);
   });
 
   it("keeps native preparation alive across catalog callers and inspects only after it is ready", async () => {

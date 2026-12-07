@@ -120,6 +120,7 @@ import {
   findPersonalSettings,
   scheduleRequestsDecided,
   settlePluginSchedule,
+  personalDeploymentOwner,
   personalSettings,
   reportAgentHomeSettings,
   reportAgentHomeSkills,
@@ -464,6 +465,8 @@ export interface PersonalHostRuntime {
   /** Device data apps on computers, with their approvals. */
   readonly devices: DeviceService;
   readonly plugins: PluginService;
+  /** Agent home's files, read and written through the hosting computer. */
+  readonly files: AgentHomeFiles;
   readonly pluginOAuth: PluginOAuthService;
   readonly pluginAgentSettings: PluginAgentStore;
   readonly pluginRequests: PluginExecutions;
@@ -4129,7 +4132,11 @@ export async function createHostRuntime(
       onError: (error) => app.log.warn({ err: error }, "Plugin follow-up failed"),
     });
     // Drafts and removals a dead Host left behind, and the page files nothing names any more.
-    await publisher.collectGarbage((await personalSettings(database)).ownerId);
+    // It finishes before the Home takes a command, so it never meets a publish in flight; it
+    // asks only who owns the Home, never for its hosting computer, and no failure stops the boot.
+    await personalDeploymentOwner(database)
+      .then((owner) => publisher.collectGarbage(owner))
+      .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
     const pluginTools = new PluginToolHandlers({
       service: pluginService,
       localProviders: providerNames,
@@ -4906,6 +4913,7 @@ export async function createHostRuntime(
       deployment,
       store,
       plugins: pluginService,
+      files,
       pluginAgentSettings: pluginAgentStore,
       pluginRequests: pluginExecutions,
       pluginTools,

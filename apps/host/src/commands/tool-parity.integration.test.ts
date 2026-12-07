@@ -27,9 +27,9 @@ import type { AgentCaller } from "../mcp/agent-caller.js";
 import { ThreadService } from "../threads/thread-service.js";
 import { TriggerService } from "../triggers/trigger-service.js";
 import { TabService } from "../tabs/tab-service.js";
-import { AppService } from "../apps/app-service.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { startBrowserRuntime } from "../browser/browser-runtime.test-support.js";
+import { publishSandbox } from "../plugins/plugin-publish.test-support.js";
 import { agentCommandAdmission, agentCommandScope, dispatchCommand } from "./dispatch.js";
 import type { CommandRegistry } from "./registry.js";
 import { sql } from "kysely";
@@ -719,15 +719,15 @@ export default defineApp({}, { tools: router({ tick }),
     ];
     const versionNumbers = new Map<string, number>();
     const installed = async (name: string, revision = 1, plugin?: string) => {
-      const result = (await plugins.install(
-        { kind: "files", name, files: featureFiles(revision), ...(plugin ? { plugin } : {}) },
-        personally,
-      )) as { status: string; plugin?: { id: string }; version?: { id: string } };
-      if (result.status !== "installed")
-        throw new Error(`A parity plugin did not build: ${JSON.stringify(result)}`);
-      // Each install here is its plugin's next version: its number is the revision.
-      versionNumbers.set(result.version!.id, revision);
-      return { pluginId: result.plugin!.id, versionId: result.version!.id };
+      const published = await publishSandbox(host, {
+        name,
+        folder: `parity-${randomUUID()}`,
+        files: featureFiles(revision),
+        ...(plugin ? { pluginId: plugin } : {}),
+      });
+      // The engine names a version by its deployment; an agent names it by its number.
+      versionNumbers.set(published.deploymentId, published.version);
+      return { pluginId: published.pluginId, versionId: published.deploymentId };
     };
     const featured = await installed("Parity features");
     const firstVersion = await installed("Parity versions", 1);
@@ -1035,10 +1035,18 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "plugins.version.activate",
         tool: "opensteer_plugin_activate",
+        // The person puts the second version back, so each caller's activation is a change.
         before: () =>
-          plugins.activate(
-            { plugin: secondVersion.pluginId, version: secondVersion.versionId },
-            personally,
+          testRpcData(
+            host.origin,
+            "commands.dispatch",
+            {
+              type: "plugins.version.activate",
+              idempotencyKey: randomUUID(),
+              pluginId: secondVersion.pluginId,
+              version: 2,
+            },
+            { headers: host.ownerHeaders },
           ),
         // An agent names the version by its number: the first install is version 1.
         args: () => ({ pluginId: firstVersion.pluginId, version: 1 }),
@@ -1746,11 +1754,6 @@ export default defineApp({}, { tools: router({ tick }),
       const i = input as { threadId: string; done: boolean };
       return { type: "thread.done.set", threadId: i.threadId, done: i.done };
     });
-    for (const method of ["start", "stop", "delete"])
-      intercept(AppService.prototype, method, ([, appId]) => ({
-        type: `app.${method}`,
-        appId,
-      }));
     // The Home's plugin service holds its operations as fields: they are caught on the instance.
     intercept(plugins, "install", ([input]) => {
       const i = input as { kind: string; id?: string };

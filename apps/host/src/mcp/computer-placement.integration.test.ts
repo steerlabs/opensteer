@@ -13,9 +13,7 @@ import {
   admitCommand,
   admitServerPlacement,
   AgentConnectionStore,
-  AppStore,
   commandHolds,
-  IntegrationPlatformStore,
   OpensteerStore,
   personalComputerGrant,
 } from "@opensteer/database";
@@ -54,6 +52,7 @@ import {
 } from "./connection-caller.test-support.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import { seedDeviceApproval } from "./device-approvals.test-support.js";
+import { seedServerPlugin } from "../plugins/plugin-publish.test-support.js";
 import { AdministrationToolHandlers } from "./handlers/administration.js";
 import { CommandTools } from "./handlers/commands.js";
 import { ProductToolHandlers } from "./handlers/product.js";
@@ -214,22 +213,14 @@ describeStore("computerId placement and live facts", (it) => {
       })
       .where("id", "=", remote.deviceId)
       .execute();
-    const apps = new AppStore(database);
-    const scope = { userId: home.userId, threadId: null, runId: null };
-    const reserved = await apps.reserve({
-      scope,
-      creationKey: "source-app",
-      name: "Source app",
-      computerId: home.runnerId,
-    });
-    await apps.commit({
-      scope,
-      appId: reserved.appId,
-      name: "Source app",
-      publishKey: "source-app",
-      serverGeneration: reserved.generation,
-      server: { folder: home.agentHome, command: "serve" },
-    });
+    const reserved = {
+      appId: await seedServerPlugin(database, {
+        ownerId: home.userId,
+        runnerId: home.runnerId,
+        name: "Source app",
+        descriptor: { kind: "start", spec: { folder: home.agentHome, command: "serve" } },
+      }),
+    };
     const ownDevice: AgentGrant = {
       scope: "selected",
       tasks: false,
@@ -288,15 +279,6 @@ describeStore("computerId placement and live facts", (it) => {
       "not_found",
     );
     expect((await decision(installed, publish)).answer).toBe("ask");
-    await new IntegrationPlatformStore(database).plugins.install({
-      id: createIntegrationId("installation"),
-      name: "private-package",
-      actorUserId: home.userId,
-      source: { kind: "directory" },
-      digest: "a".repeat(64),
-      packageFormat: "opensteer.plugin-package/2",
-      manifest: { name: "private-package", version: "1.0", skills: [] },
-    });
     const byName = (name: string) => ({
       type: "plugins.publish" as const,
       idempotencyKey: name,
@@ -309,7 +291,9 @@ describeStore("computerId placement and live facts", (it) => {
         },
       },
     });
-    expect((await decision(deviceOnly, byName("private-package"))).answer).toBe("not_found");
+    // A publish that names no plugin makes a new one, whatever it is called: the name of a
+    // plugin this caller cannot see reads exactly as a name nobody has used.
+    expect((await decision(deviceOnly, byName("Source app"))).answer).toBe("now");
     expect((await decision(deviceOnly, byName("new-package"))).answer).toBe("now");
     const pages = { ...publish, parts: { pages: { path: "index.html", bundle: false } } };
     expect((await decision(everything, { ...pages, pluginId: missing })).answer).toBe("not_found");

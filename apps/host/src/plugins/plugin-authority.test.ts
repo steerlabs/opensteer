@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createId } from "@opensteer/core";
-import {
-  PluginRegistryStore,
-  type OpensteerStore,
-  type PluginAgentStore,
-} from "@opensteer/database";
+import { PluginStore, type OpensteerStore, type PluginAgentStore } from "@opensteer/database";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { PluginAuthority, pluginCaller } from "./plugin-authority.js";
 import { PluginExecutions } from "./plugin-executions.js";
 
 beforeEach(() => {
-  vi.spyOn(PluginRegistryStore.prototype, "componentProviders").mockResolvedValue([]);
+  // No plugin has a server: no provider name stands for another plugin.
+  vi.spyOn(PluginStore.prototype, "inventoryPage").mockResolvedValue({
+    items: [],
+    nextCursor: null,
+  });
 });
 
 afterEach(() => {

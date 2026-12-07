@@ -59,13 +59,13 @@ const administrationTypes = [
   "integration.disconnect",
   "integration.grant.revoke",
 ] as const satisfies readonly CommandType[];
-/** What the administration service refused every agent before the table existed. */
-const refusedToEveryAgent = new Set<CommandType>([
-  "viewer.name.update",
-  "settings.idleCompaction.set",
-  "iphone.screen.attach",
-  "iphone.screen.detach",
-]);
+/**
+ * What every agent asks about even at Full access: the person's name and pairing a phone's screen
+ * are their identity. The administration service once refused two more, idle compaction (a
+ * preference) and detaching a phone's screen (a narrowing); the command rule alone decides now,
+ * and both run.
+ */
+const refusedToEveryAgent = new Set<CommandType>(["viewer.name.update", "iphone.screen.attach"]);
 
 /** A real profile of the fixture's person, made in each test's setup. */
 let profileId = createId("browserProfile");
@@ -120,6 +120,9 @@ async function ownQuestion(
 }
 function personViewOnly(type: CommandType): boolean {
   return commandTable[type].faces.every((face) => face.class === "person-view");
+}
+function identityOnly(type: CommandType): boolean {
+  return commandTable[type].faces.every((face) => face.class === "identity");
 }
 /** Every field a row reads to tell its face or what it governs. */
 function sample(type: CommandType): Command & { readonly idempotencyKey: string } {
@@ -220,7 +223,8 @@ describeStore("one admission for Home commands", (it) => {
         })
       ).answer;
     const run = `run:${f.run.id}`;
-    // Before: Full access, and for a connection's work `everything`; minus four per-type refusals.
+    const namedBySelected = (type: CommandType) => type === "browser.profile.rename";
+    // Full access, and for a connection's work `everything`; minus the identity rows.
     const allowedBefore = (type: CommandType) => !refusedToEveryAgent.has(type);
     for (const type of administrationTypes) {
       expect([type, await answer(run, type)]).toEqual([type, allowedBefore(type) ? "now" : "ask"]);
@@ -230,7 +234,11 @@ describeStore("one admission for Home commands", (it) => {
         otherConnection(type) ? "not_found" : allowedBefore(type) ? "now" : "ask",
       ]);
       expect([type, await answer(`connection:${supervised.id}`, type)]).not.toContainEqual("now");
-      expect([type, await answer(`connection:${selected.id}`, type)]).not.toContainEqual("now");
+      // A selected grant changes only what it names: here its one profile, renamed now.
+      if (namedBySelected(type))
+        expect([type, await answer(`connection:${selected.id}`, type)]).toEqual([type, "now"]);
+      else
+        expect([type, await answer(`connection:${selected.id}`, type)]).not.toContainEqual("now");
     }
     await workFor(everything.id);
     for (const type of administrationTypes)
@@ -239,7 +247,9 @@ describeStore("one admission for Home commands", (it) => {
         otherConnection(type) ? "not_found" : allowedBefore(type) ? "now" : "ask",
       ]);
     await workFor(selected.id);
-    for (const type of administrationTypes) expect(await answer(run, type)).not.toBe("now");
+    for (const type of administrationTypes)
+      if (namedBySelected(type)) expect([type, await answer(run, type)]).toEqual([type, "now"]);
+      else expect([type, await answer(run, type)]).not.toContainEqual("now");
     await workFor(null);
     await setMode("auto");
     for (const type of administrationTypes) expect(await answer(run, type)).not.toBe("now");
@@ -262,8 +272,8 @@ describeStore("one admission for Home commands", (it) => {
         command,
       });
     const self = `connection:${selected.id}`;
-    // Its own profile: it may ask (a rename waits for its family's handler).
-    expect(await admit(self, sample("browser.profile.rename"))).toMatchObject({ answer: "ask" });
+    // Its own profile: at Full access it renames it now.
+    expect(await admit(self, sample("browser.profile.rename"))).toMatchObject({ answer: "now" });
     // Another profile, the Home's engines, another connection: not there at all.
     for (const command of [
       { ...sample("browser.profile.rename"), profileId: createId("browserProfile") },
@@ -275,7 +285,7 @@ describeStore("one admission for Home commands", (it) => {
         command.type,
         "not_found",
       ]);
-    // `everything` sees no other connection either; its own it may end (once its handler takes it).
+    // `everything` sees no other connection either; its own it ends now, which only narrows.
     const wide = `connection:${other.id}`;
     expect(
       (await admit(wide, { ...sample("connection.revoke"), connectionId: selected.id } as Command))
@@ -284,7 +294,7 @@ describeStore("one admission for Home commands", (it) => {
     expect(
       (await admit(wide, { ...sample("connection.revoke"), connectionId: other.id } as Command))
         .answer,
-    ).toBe("ask");
+    ).toBe("now");
   });
 
   it("never lets a connected agent's lineage take a task to a mode the agent may not hold", async ({
@@ -412,7 +422,9 @@ describeStore("one admission for Home commands", (it) => {
         const inReach = await admission(key, onTask(type, inside));
         const outOfReach = await admission(key, onTask(type, outside));
         const absent = await admission(key, onTask(type, missing));
-        if (personViewOnly(type)) expect(inReach.answer, type).toBe("not_found");
+        // The person's view, and for a selected grant their identity, is not there even inside.
+        if (personViewOnly(type) || (connection === selected && identityOnly(type)))
+          expect(inReach.answer, type).toBe("not_found");
         else expect(inReach.answer, `${type} inside`).not.toBe("not_found");
         expect(outOfReach, `${type} outside`).toEqual(nf);
         expect(JSON.stringify(outOfReach), `${type} outside = missing`).toBe(
@@ -498,8 +510,8 @@ describeStore("one admission for Home commands", (it) => {
         threadId: session.threadId,
         agentSessionId: session.id,
       }) as unknown as Command;
-    // Its own session is in reach; its handler is the person's in this step, so it asks.
-    expect(await admit(self, stop(own.session))).toBe("ask");
+    // Its own session is in reach, and stopping it only narrows: it runs now.
+    expect(await admit(self, stop(own.session))).toBe("now");
     expect(await admit(self, stop(theirs.session))).toBe("not_found");
   });
 
@@ -832,11 +844,12 @@ describeStore("one admission for Home commands", (it) => {
       }),
     ).toBe("ask");
     // D4: cancelling a setup reaches it where it is stored, under the same key as answering it.
+    // Its own task's setup, at Full access: cancelling it only narrows, so it runs now.
     await setMode("full-access");
     const setupId = await deviceSetup(f.threadId);
     expect(
       await admit(run, { type: "integration.computer.setup.cancel", requestId: setupId }),
-    ).toBe("ask");
+    ).toBe("now");
     expect(
       await admit(run, { type: "integration.computer.setup.cancel", requestId: randomUUID() }),
     ).toBe("not_found");

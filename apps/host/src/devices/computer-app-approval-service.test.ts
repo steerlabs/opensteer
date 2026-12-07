@@ -62,10 +62,6 @@ function fixture(pending = request, compatibilityReason: string | null = null) {
     getDeviceComputerUsePolicy: vi.fn(async () => ({ appApproval: "ask" })),
     getDeviceComputerAppSetupRequest: vi.fn(async () => pending),
     listInstallations: vi.fn(async () => []),
-    localMcp: {
-      approve: vi.fn(async () => ({ launchDigest: "launch", serverId: "ims_server" })),
-      decline: vi.fn(),
-    },
     setDeviceComputerConnection: vi.fn(),
     setDeviceComputerUsePolicy: vi.fn(),
     cancelDeviceComputerAppSetup: vi.fn(async () => ({ requestEvents: [] })),
@@ -230,8 +226,9 @@ describe("owner-session computer app approvals", () => {
         code: "conflict",
         reason: computerAppApprovalChangedReason,
       });
-      expect(store.localMcp.approve).not.toHaveBeenCalled();
-      expect(store.localMcp.decline).not.toHaveBeenCalled();
+      // Nothing is settled for it: the review is neither granted nor cancelled.
+      expect(store.setDeviceComputerConnection).not.toHaveBeenCalled();
+      expect(store.cancelDeviceComputerAppSetup).not.toHaveBeenCalled();
     },
   );
   it("passes the owner session into the automatic-policy transaction", async () => {
