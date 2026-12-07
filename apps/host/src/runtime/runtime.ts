@@ -30,7 +30,7 @@ import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
 import { harnessUsageLimitFailureCode, isLoopbackHostname } from "@opensteer/core";
-import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
+import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PluginChange } from "@opensteer/protocol";
 import { resolvePublicAddress } from "@opensteer/access";
 import { PluginPages } from "../plugins/plugin-pages.js";
@@ -839,18 +839,16 @@ export async function createHostRuntime(
       listHarnessCatalogs: store.listHarnessCatalogs.bind(store),
     };
     const pluginSettings = new PluginSettingsStore(database);
-    const pluginsChanged = (_owner?: UserId, change?: PluginChange) => {
+    const notices = createPluginChangeNotices({
+      send: (owner, message) => realtime.sendToUsers([owner], message),
       // A plugin's tab shows its page: a change to the plugin is a change to its tab.
-      if (!change?.categories) tabs?.pluginsChanged(change?.pluginIds ?? []);
-      announceResources(
-        ...(change?.categories?.map((category) => pluginCategoryResources[category]) ?? ["plugin"]),
-      );
-    };
-    const notices = createPluginChangeNotices(
-      (target) => pluginSettings.affectedViewers(target),
-      () => pluginsChanged(),
-    );
+      tabs: (pluginIds) => tabs?.pluginsChanged(pluginIds),
+      announce: announceResources,
+      viewers: (target) => pluginSettings.affectedViewers(target),
+    });
     pluginChangeNotices = notices;
+    const pluginsChanged = (owner?: UserId, change: PluginChange = {}) =>
+      owner ? notices.pluginChanged(owner, change) : notices.notify({}, change);
     const connectionStore = new AgentConnectionStore(database);
     const directory = agentDirectoryFor(
       config.personalAccountIssuer ?? config.managedHome?.accountOrigin,
