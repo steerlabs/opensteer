@@ -121,6 +121,7 @@ services:
       OPENSTEER_HOST_PRIVATE_KEY_PATH: /var/lib/opensteer/keys/host-private.pem
       OPENSTEER_HOST_PUBLIC_KEY_PATH: /var/lib/opensteer/keys/host-public.pem
       OPENSTEER_AGENT_HOME: /workspaces
+      OPENSTEER_POSTGRES_BIN_DIR: /usr/lib/postgresql/18/bin
     secrets:
       [
         database_url,
@@ -133,6 +134,7 @@ services:
       ]
     volumes:
       - host-data:/var/lib/opensteer
+      - agent-home:/workspaces
       - postgres-socket:/var/run/postgresql:ro
     ports:
       - "${OPENSTEER_HOME_BIND_IP:-0.0.0.0}:${OPENSTEER_HOME_HTTP_PORT:-80}:80"
