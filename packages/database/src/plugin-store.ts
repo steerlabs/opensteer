@@ -460,6 +460,7 @@ async function updateCards(
   version: number,
   threadId?: ThreadId | null,
   runId?: RunId | null,
+  publishingThreadId?: ThreadId | null,
 ) {
   const cards = await tx
     .selectFrom("transcriptItems")
@@ -470,7 +471,7 @@ async function updateCards(
     .execute();
   const view = transcriptPreview({ title: name, version });
   for (const card of cards) {
-    const move = card.threadId === threadId;
+    const move = card.threadId === publishingThreadId;
     await publishThreadCard(
       tx,
       mutation,
@@ -720,6 +721,7 @@ export class PluginStore {
           version,
           input.threadId ?? plugin.threadId,
           input.runId ?? plugin.runId,
+          input.threadId,
         );
       const receipt = {
         pluginId: plugin.id,
@@ -1002,7 +1004,7 @@ export class PluginStore {
         select 1 from plugin_owner_settings setting
         where setting.owner_user_id = plugin.owner_id and not setting.enabled
           and setting.target->>'kind' = 'plugin'
-          and setting.target->>'pluginId' in (plugin.id, plugin.source->>'packageId')
+          and setting.target->>'pluginId' = plugin.id
       )`,
       )
       .orderBy("plugin.id")

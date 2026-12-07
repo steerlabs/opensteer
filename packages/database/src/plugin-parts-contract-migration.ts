@@ -137,6 +137,39 @@ update plugins plugin set source = (source - 'kind' - 'serverPreparation' - 'ins
     ) then 'catalog' else 'files' end
     else 'files' end);
 
+-- A package switch used the package ID for every retained installation of that package.
+-- Carry it to each canonical plugin. If both keys exist, keep the narrower switch.
+with mapped as (
+  select distinct setting.owner_user_id, setting.target_key, plugin.id
+  from plugin_owner_settings setting
+  join plugins plugin on plugin.owner_id = setting.owner_user_id
+    and plugin.source->>'packageId' = setting.target->>'pluginId'
+  where setting.target->>'kind' = 'plugin'
+    and not exists (
+      select 1 from plugins canonical where canonical.owner_id = setting.owner_user_id
+        and canonical.id = setting.target->>'pluginId'
+    )
+    and exists (
+      select 1 from plugin_versions version where version.plugin_id = plugin.id
+        and version.package_manifest is not null
+    )
+), old_keys as (
+  select distinct owner_user_id, target_key from mapped
+), previous as (
+  delete from plugin_owner_settings setting using old_keys
+  where (setting.owner_user_id, setting.target_key) = (old_keys.owner_user_id, old_keys.target_key)
+  returning setting.*
+)
+insert into plugin_owner_settings (owner_user_id, target_key, target, enabled, revision)
+select previous.owner_user_id, '["plugin",' || to_json(mapped.id)::text || ']',
+  jsonb_set(previous.target, '{pluginId}', to_jsonb(mapped.id)),
+  previous.enabled, previous.revision
+from previous join mapped using (owner_user_id, target_key)
+order by previous.owner_user_id, mapped.id
+on conflict (owner_user_id, target_key) do update set
+  enabled = plugin_owner_settings.enabled and excluded.enabled,
+  revision = greatest(plugin_owner_settings.revision, excluded.revision);
+
 -- Existing author maps use engine deployment IDs. Keep the old entries alongside catalogue
 -- version numbers so activating a retained version restores the author it had when published.
 with author_map as (
@@ -200,22 +233,26 @@ begin
   end if;
 
   for placement_row in
-    select placement.plugin_id,
-      bool_or(target.kind = 'active') as retire_active, bool_or(target.kind = 'staged') as fence_stage
+    select placement.plugin_id, affected.retire_active, affected.fence_stage
     from plugin_servers placement join plugins plugin on plugin.id = placement.plugin_id
-    cross join lateral (values ('active', case when not placement.retired then placement.computer_id end),
-      ('staged', placement.staged->>'computerId')) target(kind, computer_id)
-    where (target.computer_id = runner_key or (device_key is not null and exists (
-      select 1 from device_drivers driver where driver.runner_id = target.computer_id
-        and driver.device_id = device_key and driver.role = 'self'
-    ))) and not exists (
-      select 1 from runners runner join device_drivers driver on driver.runner_id = runner.id
-      join devices device on device.id = driver.device_id
-      where runner.id = target.computer_id and runner.revoked_at is null and driver.role = 'self'
-        and driver.detached_at is null and device.removed_at is null
-        and (device.owner_kind = 'deployment' or device.owner_user_id = plugin.owner_id)
-    )
-    group by placement.plugin_id order by placement.plugin_id
+    cross join lateral (
+      select bool_or(target.kind = 'active') as retire_active,
+        bool_or(target.kind = 'staged') as fence_stage
+      from (values ('active', case when not placement.retired then placement.computer_id end),
+        ('staged', placement.staged->>'computerId')) target(kind, computer_id)
+      where (target.computer_id = runner_key or (device_key is not null and exists (
+        select 1 from device_drivers driver where driver.runner_id = target.computer_id
+          and driver.device_id = device_key and driver.role = 'self'
+      ))) and not exists (
+        select 1 from runners runner join device_drivers driver on driver.runner_id = runner.id
+        join devices device on device.id = driver.device_id
+        where runner.id = target.computer_id and runner.revoked_at is null and driver.role = 'self'
+          and driver.detached_at is null and device.removed_at is null
+          and (device.owner_kind = 'deployment' or device.owner_user_id = plugin.owner_id)
+      )
+    ) affected
+    where affected.retire_active or affected.fence_stage
+    order by placement.plugin_id for no key update of placement
   loop
     update plugin_servers set
       desired_state = case when placement_row.retire_active then 'stopped' else desired_state end,

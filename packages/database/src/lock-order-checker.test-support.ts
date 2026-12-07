@@ -640,13 +640,17 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
         orderedDeferredTables.add("plugin_server_tools");
       }
       if (
-        (procedure === "registry_recheck_runner_placement" ||
-          procedure === "plugin_recheck_runner_placement") &&
-        /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set desired_state = 'stopped', retired = true(?:,\s*runtime_requested = false, runtime_failed = false, runtime_start_key = null,\s*runtime_owner_attempt_id = null)? where plugin_id = plugin_key;/u.test(
-          byName.get(procedure) ?? "",
-        )
-      )
-        orderedDeferredTables.add("plugin_servers");
+        procedure === "registry_recheck_runner_placement" ||
+        procedure === "plugin_recheck_runner_placement"
+      ) {
+        const cursor = byName.get(procedure) ?? "";
+        const legacy =
+          /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set desired_state = 'stopped', retired = true(?:,\s*runtime_requested = false, runtime_failed = false, runtime_start_key = null,\s*runtime_owner_attempt_id = null)? where plugin_id = plugin_key;/u;
+        const activeOrStaged =
+          /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set[\s\S]*?where plugin_id = placement_row\.plugin_id;/u;
+        if (legacy.test(cursor) || activeOrStaged.test(cursor))
+          orderedDeferredTables.add("plugin_servers");
+      }
       // This cursor is the generation-row ordering contract in migration 0078.
       // Check the installed body so a changed implementation cannot retain the ordering claim.
       if (procedure === "opensteer_flush_integration_authority") {

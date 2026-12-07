@@ -21,6 +21,7 @@ import {
   listAgentOperations,
 } from "./agent-session-store.js";
 import { PluginStore } from "./plugin-store.js";
+import { PluginServerStore } from "./plugin-server-store.js";
 import { publishTestPlugin } from "./plugin-publication.test-support.js";
 import { BrowserSourceStore } from "./browser-source-store.js";
 import { createBrowserProfile } from "./browser-session-store.js";
@@ -901,59 +902,40 @@ describeStore("a name from outside enters the Home clean", (it) => {
   it("keeps MCP tool titles clean without changing machine names", async ({ storeFixture }) => {
     const { database } = storeFixture;
     const { userId, runnerId } = await storeFixture.createRunFixture("outside-tool-titles");
-    const platform = new IntegrationPlatformStore(database);
-    const installationId = createIntegrationId("installation");
-    const serverId = createIntegrationId("server");
+    const servers = new PluginServerStore(database);
+    const { pluginId } = await publishTestPlugin(database, {
+      ownerId: userId,
+      computerId: runnerId,
+      publishKey: "outside-tool-titles",
+      name: "Outside tools",
+      pageSource: null,
+      server: {
+        kind: "launch",
+        launch: { args: [], command: "node", cwd: "/tmp", env: {}, type: "stdio" },
+      },
+    });
+    const { generation } = (await servers.get(userId, pluginId))!;
     for (const [index, title] of forged.entries()) {
       const name = "test\u200DTool";
-      await platform.install({
-        actorUserId: userId,
-        installation: {
-          description: "",
-          id: installationId,
-          manifest: {},
-          name: "outside-tool-titles",
-          provenance: {},
-          sourceKind: "plugin",
-          status: "active",
-          title: "Outside tools",
-          trust: "administrator-approved",
-          version: null,
-        },
-        requestId: `outside-tool-${index}`,
-        servers: [
-          {
-            catalog: {
-              definitions: {},
-              tools: [
-                {
-                  annotations: { title },
-                  connectionId: null,
-                  description: "",
-                  id: createIntegrationId("tool"),
-                  inputSchema: { type: "object" },
-                  name,
-                  outputSchema: null,
-                  status: "active",
-                  title,
-                },
-              ],
+      expect(
+        await servers.finishStart(pluginId, generation, {
+          tools: [
+            {
+              annotations: { title },
+              connectionId: null,
+              description: "",
+              id: createIntegrationId("tool"),
+              inputSchema: { type: "object" },
+              name,
+              outputSchema: null,
+              status: "active",
+              title,
             },
-            connectionRequirement: { kind: "none" },
-            id: serverId,
-            name: "outside-server",
-            status: "active",
-            statusDetail: null,
-            transport: {
-              launch: { args: [], command: "node", cwd: "/tmp", env: {}, type: "stdio" },
-              runnerId,
-              type: "runner",
-            },
-          },
-        ],
-      });
+          ],
+        }),
+      ).toBe(true);
       const cleanTitle = cleanedForMax(index, 160);
-      const [tool] = await platform.listTools(installationId);
+      const [tool] = await servers.tools(userId, pluginId);
       expect(tool).toMatchObject({ name, title: cleanTitle, annotations: { title: cleanTitle } });
     }
   });

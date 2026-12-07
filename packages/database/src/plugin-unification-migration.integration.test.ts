@@ -19,6 +19,7 @@ import {
   pluginServerCutoverMigrationName,
   pluginHostedVersionsMigrationName,
   pluginFinalCutoverMigrationName,
+  pluginPartsContractMigrationName,
 } from "./migrations.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
 import { PluginStore } from "./plugin-store.js";
@@ -1412,6 +1413,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginFinalCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: "0154_plugin_access_off_or_all", direction: "Up", status: "Success" },
+    { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -1870,6 +1872,7 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     on conflict (owner_user_id, plugin_id) do update set access = 'read-only'`.execute(database);
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: "0154_plugin_access_off_or_all", direction: "Up", status: "Success" },
+    { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database

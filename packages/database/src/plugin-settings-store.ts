@@ -101,8 +101,7 @@ export class PluginSettingsStore {
             .onRef("version.pluginId", "=", "plugin.id")
             .onRef("version.version", "=", "plugin.activeVersion"),
         )
-        .select(["plugin.name", "plugin.source"])
-        .select(sql<string>`coalesce(plugin.source->>'packageId', plugin.id)`.as("id"))
+        .select(["plugin.id", "plugin.name", "plugin.source"])
         .select(sql<Readonly<Record<string, unknown>>>`version.package_manifest`.as("manifest"))
         .where("plugin.ownerId", "=", owner)
         .where("plugin.deleting", "=", false)
