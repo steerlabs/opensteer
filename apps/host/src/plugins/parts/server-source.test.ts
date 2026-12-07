@@ -1,10 +1,16 @@
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pluginSnapshotDigest, readPluginSnapshot } from "@opensteer/agent-plugins";
 import { RunnerIdSchema } from "@opensteer/core";
 import { createAppArchive, extractAppArchive } from "@opensteer/shared/appArchive";
 import { describe, expect, it } from "vitest";
 import {
   serverFolderRelativeSegments,
   collectAppSources,
+  ServerSources,
   type ServerSnapshotInput,
+  type ServerSourceOptions,
 } from "./server-source.js";
 
 function fakeHomeFiles(
@@ -133,6 +139,56 @@ describe("app-snapshot", () => {
     const extracted = extractAppArchive(snapshot.archive);
     expect(extracted.find((entry) => entry.path === "bin/start")?.mode).toBe(0o755);
     expect(extracted.find((entry) => entry.path === "README.md")?.mode).toBe(0o644);
+  });
+});
+
+describe("Run package authorization", () => {
+  /** The Run's side of the package store, for a Run whose token pins `pluginDigests`. */
+  const pinned = (snapshotDirectory: string, pluginDigests: readonly string[]) =>
+    new ServerSources({
+      snapshotDirectory,
+      runner: {} as ServerSourceOptions["runner"],
+      canFetchSnapshot: async () => false,
+      runs: {
+        tokens: { authenticate: async () => ({ pluginDigests }) } as unknown as NonNullable<
+          ServerSourceOptions["runs"]
+        >["tokens"],
+        stillGranted: async () => true,
+      },
+    });
+
+  it("refuses any digest outside the frozen pinned set, including an empty set", async () => {
+    const digest = "a".repeat(64);
+    for (const pluginDigests of [[], ["b".repeat(64)]])
+      await expect(
+        pinned("/unused", pluginDigests).snapshotForRun("token", digest),
+      ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("serves the pinned immutable whole package, retaining sibling files and file modes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "server-source-"));
+    try {
+      const source = join(root, "source");
+      await mkdir(source);
+      await writeFile(join(source, "sibling.sh"), "echo sibling", { mode: 0o700 });
+      const digest = pluginSnapshotDigest(await readPluginSnapshot(source));
+      await rename(source, join(root, digest));
+      const service = pinned(root, [digest]);
+      expect(await service.snapshotForRun("run", digest)).toEqual([
+        {
+          path: "sibling.sh",
+          mode: 0o700,
+          content: Buffer.from("echo sibling").toString("base64"),
+        },
+      ]);
+      // A package altered after it was stored is never delivered as the digest it no longer is.
+      await writeFile(join(root, digest, "sibling.sh"), "echo altered", { mode: 0o700 });
+      await expect(service.snapshotForRun("run", digest)).rejects.toThrow(
+        "do not match its digest",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
