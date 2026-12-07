@@ -38,6 +38,7 @@ function facts(overrides: Partial<MainComputerFacts> = {}): MainComputerFacts {
     marks: null,
     online: true,
     ownedElsewhere: [],
+    ownedHere: false,
     refused: false,
     ...overrides,
   };
@@ -139,6 +140,19 @@ describe("the next step for the computer that hosts Opensteer", () => {
     });
   });
 
+  it("does nothing while a Sign out is still being finished, whoever is signed in", () => {
+    const signingOut = marks({
+      owner: ada,
+      parked: { issuer: ada.issuer, signingOut: true, subject: ada.subject },
+    });
+    for (const at of [
+      facts({ marks: signingOut, localReady: false }),
+      facts({ marks: signingOut, link: linkOf("linked", ada) }),
+      facts({ account: bea, marks: signingOut }),
+    ])
+      expect(nextMainComputerStep(at, "off")).toEqual({ kind: "idle", why: "signing-out" });
+  });
+
   it("decides from what it last saw while the Host doesn't answer, never linking blind", () => {
     const unavailable = linkOf("unavailable");
     expect(nextMainComputerStep(facts({ link: unavailable }), null)).toEqual({
@@ -219,24 +233,60 @@ describe("what the entry screens read", () => {
     ).toBe(false);
   });
 
-  it("with unreadable marks: stopped while signed out, started once an account signs in, then the Host decides", () => {
+  describe("with unreadable marks, it starts only on the account's own list naming it", () => {
     const unreadable = {
       marks: "unreadable" as const,
       localReady: false,
       link: linkOf("unavailable"),
     };
-    expect(mainComputerStanding(facts({ ...unreadable, account: null })).here).toBe("parked");
-    expect(nextMainComputerStep(facts({ ...unreadable, account: null }), null)).toEqual({
-      kind: "idle",
-      why: "signed-out",
+    const elsewhere = [{ deploymentId: "dep_cloud", name: "Cloud" }];
+
+    it("signed out: stopped, like one Sign out stopped", () => {
+      const signedOut = facts({ ...unreadable, account: null, accountKnown: false });
+      expect(mainComputerStanding(signedOut).here).toBe("parked");
+      expect(nextMainComputerStep(signedOut, null)).toEqual({ kind: "idle", why: "signed-out" });
     });
-    expect(nextMainComputerStep(facts(unreadable), null)).toEqual({ kind: "resume" });
-    expect(mainComputerStanding(facts(unreadable)).here).toBe("unknown");
-    // Its Host says it is another account's: that is what the screens show.
-    expect(
-      mainComputerStanding(facts({ ...unreadable, account: bea, link: linkOf("linked", ada) }))
-        .here,
-    ).toBe("other-account");
+
+    it("signed in, the list not known yet: still stopped, and only the list is asked for", () => {
+      const unknown = facts({ ...unreadable, accountKnown: false, ownedHere: false });
+      expect(mainComputerStanding(unknown).here).toBe("parked");
+      expect(nextMainComputerStep(unknown, null)).toEqual({ kind: "idle", why: "account-unknown" });
+      // Even a stale "owned here" says nothing while the list is unknown.
+      const stale = facts({ ...unreadable, accountKnown: false, ownedHere: true });
+      expect(nextMainComputerStep(stale, null)).toEqual({ kind: "idle", why: "account-unknown" });
+      expect(mainComputerStanding(stale).here).toBe("parked");
+    });
+
+    it("signed in, the list names it as the account's: the account's main computer, started", () => {
+      const ownedHere = facts({ ...unreadable, ownedHere: true });
+      expect(mainComputerStanding(ownedHere).here).toBe("main");
+      expect(nextMainComputerStep(ownedHere, null)).toEqual({ kind: "resume" });
+    });
+
+    it("signed in, the list names the account's elsewhere and not this one: as if retired", () => {
+      const replaced = facts({ ...unreadable, ownedElsewhere: elsewhere, ownedHere: false });
+      expect(mainComputerStanding(replaced)).toMatchObject({
+        elsewhere: { deploymentId: "dep_cloud", name: "Cloud" },
+        here: "none",
+      });
+      expect(nextMainComputerStep(replaced, null)).toEqual({ kind: "idle", why: "nothing-here" });
+    });
+
+    it("signed in, the list names none of the account's: another account's, whose unknown", () => {
+      const theirs = facts({ ...unreadable, ownedHere: false });
+      expect(mainComputerStanding(theirs)).toMatchObject({
+        here: "other-account",
+        ownerEmail: null,
+      });
+      expect(nextMainComputerStep(theirs, null)).toEqual({ kind: "idle", why: "other-account" });
+      // Its Host answering doesn't decide it either: it is not the account's list.
+      const answered = facts({ ...unreadable, link: linkOf("linked", ada), localReady: true });
+      expect(mainComputerStanding(answered).here).toBe("other-account");
+      expect(nextMainComputerStep(answered, "connect")).toEqual({
+        kind: "idle",
+        why: "other-account",
+      });
+    });
   });
 });
 
@@ -527,8 +577,13 @@ describe("the reconciler", () => {
     expect(mac.timers).toEqual([]);
   });
 
-  it("starts an Opensteer whose marks can't be read once an account signs in, and writes them anew", async () => {
-    const mac = world({ link: linkOf("unavailable"), localReady: false, marks: "unreadable" });
+  it("starts an Opensteer whose marks can't be read once the account's list names it, and writes them anew", async () => {
+    const mac = world({
+      link: linkOf("unavailable"),
+      localReady: false,
+      marks: "unreadable",
+      ownedHere: true,
+    });
     mac.ports.resume.mockImplementationOnce(async () => {
       mac.calls.push("resume");
       mac.set({

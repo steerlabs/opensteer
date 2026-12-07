@@ -264,6 +264,12 @@ export class DeploymentAccessService {
   /** The account, and this Mac's Opensteer, a link was refused for: never asked again. */
   #refusedFor: string | null = null;
   #mainComputer: MainComputerReconciler | null = null;
+  /**
+   * The reconciler suspension held from launch while a Sign out that didn't finish is still
+   * pending; released only once it is settled one way or the other.
+   */
+  #interruptedSignOut: (() => void) | null = null;
+  #finishingSignOut: Promise<void> | null = null;
 
   constructor(
     ports: DeploymentAccessPorts,
@@ -296,7 +302,8 @@ export class DeploymentAccessService {
           },
           recordOwner: async (owner, current) => {
             const local = this.#local;
-            if (!local || !current()) return;
+            // Unreadable marks are replaced only by a start the account's list backs.
+            if (!local || !current() || this.#marks === "unreadable") return;
             await this.#writeMarks({
               ...this.#currentMarks(local.deploymentId),
               owner: { email: owner.email, issuer: owner.issuer, subject: owner.subject },
@@ -330,6 +337,10 @@ export class DeploymentAccessService {
         const started = this.#signInStarted;
         if (this.#account.status !== "authorizing") this.#signInStarted = false;
         if (!sameSignedInAccount(previous, this.#account)) void this.#mainComputer?.reset();
+        // A Sign out left pending at launch, while who was signed in was unknown, is finished
+        // when the account's state next says.
+        if (this.#interruptedSignOut && this.#initialized)
+          void this.#finishInterruptedSignOut(started);
         if (this.#account.status === "signed-in" && !sameSignedInAccount(previous, this.#account)) {
           const who = accountIdentity(this.#account);
           // The place left waiting for this sign-in reopens with it; any other
@@ -417,10 +428,9 @@ export class DeploymentAccessService {
     ]);
     this.#account = accountState(account);
     // A Sign out that didn't finish before this launch is finished first, before any pass of
-    // the reconciler could start what it stopped.
-    const interrupted = this.#signOutInterrupted()
-      ? await this.#mainComputer?.suspend()
-      : undefined;
+    // the reconciler could start what it stopped: its suspension is held until it is settled.
+    if (this.#signOutInterrupted() && this.#mainComputer)
+      this.#interruptedSignOut = await this.#mainComputer.suspend();
     if (initialCatalogRead > this.#catalogAppliedRead) {
       this.#catalogAppliedRead = initialCatalogRead;
       this.#catalog = catalogResult.catalog;
@@ -437,7 +447,7 @@ export class DeploymentAccessService {
       }
       this.#publish();
     });
-    if (interrupted) await this.#finishInterruptedSignOut(interrupted);
+    await this.#finishInterruptedSignOut(false);
     void this.#mainComputer?.nudge();
     if (this.#account.status === "signed-in") await this.#refreshDirectory("required", "startup");
     if (this.#selectedDeployment()?.source === "account") {
@@ -834,15 +844,33 @@ export class DeploymentAccessService {
    * Mac's Opensteer and the account's sign-out): finish it, as the person asked. Opensteer is
    * already stopped (launch doesn't start a parked one); if the account is still signed in as
    * the one that parked it, it is signed out now, with the reconciler suspended throughout.
+   *
+   * It settles only on a definite answer: signed out, signed in as another account, or signed
+   * in as the one that parked it and signed out here (a sign-out that fails leaves it signed in,
+   * and Opensteer runs again, as in Sign out). While the account's state is neither signed in
+   * nor signed out (a locked keychain, a read that failed, a sign-in on its way), the one that
+   * parked it may still be signed in: the flag and the suspension are kept, and the account's
+   * next state finishes it. A sign-in the person makes here meanwhile is theirs to keep: it
+   * drops the flag without signing out, and that account starts it as after any Sign out.
    */
-  async #finishInterruptedSignOut(release: () => void): Promise<void> {
+  #finishInterruptedSignOut(signedInHere: boolean): Promise<void> {
+    this.#finishingSignOut ??= this.#finishInterruptedSignOutOnce(signedInHere).finally(() => {
+      this.#finishingSignOut = null;
+    });
+    return this.#finishingSignOut;
+  }
+
+  async #finishInterruptedSignOutOnce(signedInHere: boolean): Promise<void> {
+    const release = this.#interruptedSignOut;
+    if (!release) return;
     const local = this.#local;
+    const parked = local ? this.#currentMarks(local.deploymentId).parked : null;
+    const status = this.#account.status;
+    if (local && parked?.signingOut && status !== "signed-in" && status !== "signed-out") return;
     try {
-      if (!local) return;
-      const parked = this.#currentMarks(local.deploymentId).parked;
-      if (!parked?.signingOut) return;
+      if (!local || !parked?.signingOut) return;
       const who = accountIdentity(this.#account);
-      if (who && sameIdentity(who, parked)) {
+      if (who && sameIdentity(who, parked) && !signedInHere) {
         await this.#exclusive({ kind: "sign-out-of-app" }, (operationId) =>
           this.#accountOperationTurn(operationId, () => this.#ports.account.signOut()),
         ).catch((error: unknown) =>
@@ -851,6 +879,7 @@ export class DeploymentAccessService {
       }
       await this.#settleSignOutMark(local.deploymentId);
     } finally {
+      this.#interruptedSignOut = null;
       release();
     }
   }
@@ -889,6 +918,7 @@ export class DeploymentAccessService {
     )
       throw new DeploymentAccessRefusal(homeGoneSentence(this.#nameOf(deploymentId)));
     const local = standing.here === "unlinked" ? this.#local : null;
+    const who = accountIdentity(this.#account);
     const deployment = this.#catalog.deployments.find(({ id }) => id === deploymentId);
     const openable =
       deployment !== undefined &&
@@ -897,6 +927,17 @@ export class DeploymentAccessService {
     // Opened first: a failure here throws with this Mac's own Opensteer untouched.
     if (openable) await this.#select(deploymentId);
     if (local) {
+      // Opening it took a while: retire nothing unless the account, this Mac's Opensteer and its
+      // standing are still the ones checked above. Another account, or none, never retires it.
+      const now = accountIdentity(this.#account);
+      if (
+        !who ||
+        !now ||
+        !sameIdentity(who, now) ||
+        this.#local?.deploymentId !== local.deploymentId ||
+        mainComputerStanding(this.#mainComputerFacts()).here !== "unlinked"
+      )
+        throw operationUnavailable("addThisMac");
       // Marked before it stops, so a crash partway still never starts it again.
       await this.#writeMarks({ ...this.#currentMarks(local.deploymentId), retired: true });
       await port.park();
@@ -1782,10 +1823,26 @@ export class DeploymentAccessService {
             .map(({ deploymentId, name }) => ({ deploymentId, name })),
         ]
       : [];
+    const accountKnown = this.#accountListKnown(who);
+    // Read from the same list as `ownedElsewhere`, and only once it is known for this account:
+    // the evidence that starts this Mac's Opensteer when its marks can't be read.
+    const ownedHere =
+      who !== null &&
+      local !== null &&
+      accountKnown &&
+      (this.#catalog.deployments.some(
+        (deployment) =>
+          deployment.id === local.deploymentId &&
+          deployment.accountAccess === "owner" &&
+          (!deployment.accountOwner || sameIdentity(deployment.accountOwner, who)),
+      ) ||
+        this.#unavailable.some(
+          (entry) => entry.accountAccess === "owner" && entry.deploymentId === local.deploymentId,
+        ));
     const refusalKey = this.#refusalKey();
     return {
       account: who ? { email: this.#account.email ?? null, ...who } : null,
-      accountKnown: this.#accountListKnown(who),
+      accountKnown,
       link: this.#personalLink,
       local,
       localReady:
@@ -1795,6 +1852,7 @@ export class DeploymentAccessService {
       marks: this.#marks,
       online: this.#ports.places.online(),
       ownedElsewhere,
+      ownedHere,
       refused: refusalKey !== null && refusalKey === this.#refusedFor,
     };
   }
@@ -1823,7 +1881,8 @@ export class DeploymentAccessService {
     const port = this.#ports.mainComputer;
     const local = this.#local;
     const who = accountIdentity(this.#account);
-    if (!port || !local || !who) return null;
+    // Unreadable marks mean it was never started here: nothing to stop, and the file stays.
+    if (!port || !local || !who || this.#marks === "unreadable") return null;
     if (mainComputerStanding(this.#mainComputerFacts()).here !== "main") return null;
     // Marked before it stops, so a quit or crash partway still comes back stopped, waiting
     // for this account, never running as nobody's; and marked as signing out, so the launch
@@ -1845,13 +1904,24 @@ export class DeploymentAccessService {
 
   /**
    * The account that Sign out stopped this Mac's Opensteer for signed in again: start it. Also
-   * what an account signing in does for one whose marks can't be read: fresh, valid marks are
-   * written (not parked, not retired), and its Host, once it answers, says whose it is.
+   * what the account does for one whose marks can't be read once its own known list names it as
+   * the account's: fresh marks recording that account as its owner replace the unreadable file.
+   * Without that evidence the file is left as it is and nothing starts.
    */
   async #resumeParked(): Promise<void> {
     const local = this.#local;
     if (!local) return;
-    await this.#writeMarks({ ...this.#currentMarks(local.deploymentId), parked: null });
+    if (this.#marks === "unreadable") {
+      const facts = this.#mainComputerFacts();
+      if (!facts.account || !facts.ownedHere) return;
+      const { email, issuer, subject } = facts.account;
+      await this.#writeMarks({
+        ...emptyMarks(local.deploymentId),
+        owner: { email, issuer, subject },
+      });
+    } else {
+      await this.#writeMarks({ ...this.#currentMarks(local.deploymentId), parked: null });
+    }
     if (this.#catalog.selectedDeploymentId === local.deploymentId) {
       this.#pendingAttachmentDeploymentId = local.deploymentId;
       this.#interactiveAttachment = false;

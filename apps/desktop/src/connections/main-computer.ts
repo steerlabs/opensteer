@@ -48,8 +48,8 @@ export type MainComputerMarks = z.infer<typeof MarksSchema>;
 /**
  * What the marks file says: the marks, `null` when there is no file (a Mac from before marks
  * existed, which starts as it always did), or `"unreadable"` when a file exists but can't be
- * read or parsed. Unreadable is not "no marks": it may have said parked or retired, so its
- * standing is unknown until an account signs in and the Host's own link says whose it is.
+ * read or parsed. Unreadable is not "no marks": it may have said parked or retired, so it stays
+ * stopped until the signed-in account's own list says whose it is.
  */
 export type StoredMainComputerMarks = MainComputerMarks | null | "unreadable";
 
@@ -60,8 +60,8 @@ export function emptyMarks(deploymentId: string): MainComputerMarks {
 /**
  * Whether this Mac starts its own Opensteer at launch, as every launch did before: not one that
  * Sign out stopped (its account starts it again by signing in), never one replaced by the
- * account's Opensteer elsewhere, and not one whose marks can't be read (an account signing in
- * starts it, and its Host then says whose it is).
+ * account's Opensteer elsewhere, and not one whose marks can't be read (only an account whose
+ * own list names it starts it).
  */
 export function resumesAtLaunch(
   deploymentId: string | null,
@@ -150,6 +150,11 @@ export interface MainComputerFacts {
     readonly name: string;
     readonly lastUsedAt?: string | null | undefined;
   }[];
+  /**
+   * That same list names this Mac's own Opensteer as one the account owns. False while the list
+   * is unknown: it is the evidence that starts one whose marks can't be read.
+   */
+  readonly ownedHere: boolean;
   /** Linking this Mac's Opensteer was refused because the account already has its one. */
   readonly refused: boolean;
 }
@@ -189,13 +194,23 @@ function marksUnreadable(facts: MainComputerFacts): boolean {
 
 type Here = DesktopMainComputerStanding["here"];
 
+/**
+ * Where this Mac stands. Unreadable marks may have said parked, retired, or another account's,
+ * so only the signed-in account's own known list decides: it stays stopped ("parked") signed
+ * out or while that list is unknown; it is the account's ("main") when the list names it; it is
+ * as if retired ("none") when the list names the account's Opensteer elsewhere instead; and it
+ * is another account's, whose unknown, otherwise. Its Host's link never decides it: the Host
+ * isn't started to ask, and it isn't the account's list.
+ */
 function hereOf(facts: MainComputerFacts): Here {
   const local = facts.local;
   const marks = currentMarks(facts);
   if (!local || marks?.retired) return "none";
-  // Unreadable marks may have said parked: signed out, it stays stopped like one Sign out
-  // stopped (signing in starts it); signed in, the Host's own link decides below.
-  if (marksUnreadable(facts) && !facts.account) return "parked";
+  if (marksUnreadable(facts)) {
+    if (!facts.account || !facts.accountKnown) return "parked";
+    if (facts.ownedHere) return "main";
+    return facts.ownedElsewhere.length > 0 ? "none" : "other-account";
+  }
   if (marks?.parked) {
     if (!facts.account) return "parked";
     return sameAccount(marks.parked, facts.account) ? "main" : "other-account";
@@ -274,7 +289,9 @@ export type MainComputerStep =
   | { readonly kind: "converged" }
   /**
    * Start the Opensteer Sign out stopped, for the account that stopped it; or, when its marks
-   * can't be read, start it with fresh marks so its Host can say whose it is.
+   * can't be read and the signed-in account's known list names it as the account's, write fresh
+   * marks recording that account as its owner and start it. Nothing else replaces unreadable
+   * marks: without that evidence it stays stopped and the file is left as it is.
    */
   | { readonly kind: "resume" }
   /** Make this Mac's Opensteer the account's: the account has none yet. */
@@ -290,7 +307,8 @@ export type MainComputerStep =
  * The one decision: what, if anything, this Mac needs next for "signed in on the computer that
  * hosts Opensteer" to mean "it is the account's Opensteer and reachable". It never starts an
  * Opensteer that doesn't exist, never links one while the account's list is unknown or names
- * the account's Opensteer elsewhere, and never links again after the account refused.
+ * the account's Opensteer elsewhere, never links again after the account refused, and does
+ * nothing at all while a Sign out is still being finished (`parked.signingOut`).
  */
 export function nextMainComputerStep(
   facts: MainComputerFacts,
@@ -298,10 +316,17 @@ export function nextMainComputerStep(
 ): MainComputerStep {
   const account = facts.account;
   if (!account) return { kind: "idle", why: "signed-out" };
-  const here = hereOf(facts);
   const marks = currentMarks(facts);
+  // A Sign out the person asked for is not over yet: starting anything would undo it.
+  if (marks?.parked?.signingOut) return { kind: "idle", why: "signing-out" };
+  const here = hereOf(facts);
   if (here === "none") return { kind: "idle", why: "nothing-here" };
-  if (marksUnreadable(facts)) return { kind: "resume" };
+  if (marksUnreadable(facts)) {
+    if (here === "main") return { kind: "resume" };
+    return here === "parked"
+      ? { kind: "idle", why: "account-unknown" }
+      : { kind: "idle", why: "other-account" };
+  }
   if (here === "other-account") return { kind: "idle", why: "other-account" };
   if (marks?.parked) return { kind: "resume" };
   if (!facts.localReady) return { kind: "idle", why: "starting" };
