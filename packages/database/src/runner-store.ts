@@ -3,6 +3,7 @@ import { computerConnectionDeviceId } from "./integration-connections.js";
 import {
   lockDeviceRemovalInTransaction,
   clearRemovedDeviceStopsInTransaction,
+  revokeDeviceBrowserSourcesInTransaction,
 } from "./device-removal-store.js";
 import {
   DeviceFactsSchema,
@@ -36,6 +37,7 @@ import { type IntegrationConnectionId } from "@opensteer/channel-core";
 import {
   type AuthSessionId,
   type BrowserProfileId,
+  type BrowserSourceId,
   type EnvironmentId,
   type RequestId,
   type RunId,
@@ -973,6 +975,10 @@ export async function revokeRunner(
   }[];
   readonly cancelledRequestIds: readonly RequestId[];
   readonly closedBrowserSessions: readonly BrowserSessionId[];
+  readonly revokedBrowserSources: readonly {
+    readonly id: BrowserSourceId;
+    readonly ownerId: UserId;
+  }[];
 
   readonly revokedComputerConnectionIds: readonly IntegrationConnectionId[];
 }> {
@@ -1097,6 +1103,7 @@ export async function revokeRunner(
         deletedBrowserProfiles: [],
         cancelledRequestIds: [],
         closedBrowserSessions: [],
+        revokedBrowserSources: [],
 
         revokedComputerConnectionIds: [],
       };
@@ -1204,7 +1211,14 @@ export async function revokeRunner(
           profileIds,
           revokedAt,
         );
-        if (deletedBrowserProfiles.length) mutation.bumpResource("browser-profile");
+        const revokedBrowserSources = await revokeDeviceBrowserSourcesInTransaction(
+          transaction,
+          deviceEffects.removedDeviceIds,
+          revokedAt,
+        );
+        if (deletedBrowserProfiles.length || revokedBrowserSources.length) {
+          mutation.bumpResource("browser-profile");
+        }
 
         await clearRemovedDeviceStopsInTransaction(transaction, deviceEffects.removedDeviceIds);
         await recheck(transaction);
@@ -1527,6 +1541,7 @@ export async function revokeRunner(
             ...cancelledDeviceRequestIds,
           ],
           closedBrowserSessions,
+          revokedBrowserSources,
           revokedComputerConnectionIds: revokedComputerConnections.connectionIds,
         };
       }))(personalTransaction);

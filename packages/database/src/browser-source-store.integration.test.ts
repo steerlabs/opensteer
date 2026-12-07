@@ -5,10 +5,12 @@ import {
   createPersonalRunFixturePort,
 } from "./personal-run-fixture.test-support.js";
 import { sql } from "kysely";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { it as baseIt, describe, expect } from "vitest";
 import { BrowserSourceStore } from "./browser-source-store.js";
 import { createDatabase } from "./connection.js";
+import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
+import { personalComputerGrant } from "./runner-store.js";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
@@ -636,5 +638,101 @@ integration.sequential("browser sign-in authority", () => {
     const requestId = randomUUID();
     expect(await admit(requestId)).toEqual({ actionClass: "browser.sign-in", wasDuplicate: false });
     expect(await admit(requestId)).toEqual({ actionClass: "browser.sign-in", wasDuplicate: true });
+  });
+
+  it("binds paired browser sources to device_id and revokes them and pending pairings when the device is removed", async ({
+    storeFixture,
+  }) => {
+    const { database, fixture, sources, store } = storeFixture;
+    const scope = await fixture();
+    await database
+      .insertInto("personalRemoteAccess")
+      .values({
+        singletonKey: "personal",
+        mode: "private",
+        generation: 1,
+        routeOrigin: "https://devices.invalid",
+        updatedAt: new Date(),
+      })
+      .onConflict((c) => c.column("singletonKey").doUpdateSet({ mode: "private" }))
+      .execute();
+    const keys = generateKeyPairSync("ed25519");
+    const publicKeyPem = keys.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const runnerId = createId("runner");
+    const enrollmentId = `ren_${randomUUID()}`;
+    await store.createRunnerEnrollment({
+      allowedModules: personalComputerGrant,
+      createdBy: scope.ownerId,
+      expiresAt: new Date(Date.now() + 600_000),
+      id: enrollmentId,
+      idempotencyKey: enrollmentId,
+      name: "Device Mac",
+      preparedIdentity: { runnerId, publicKeyPem },
+      requestFingerprint: enrollmentId,
+      runnerKind: "local",
+      tokenHash: `sha256:${enrollmentId}`,
+    });
+    await store.enrollRunnerConnection({
+      descriptor: testRunnerDescriptor({
+        environmentId: createId("environment"),
+        modules: { integrations: { platform: "darwin" } },
+        name: "Device Mac",
+        runnerId,
+        runnerKind: "local",
+      }),
+      enrollmentTokenHash: `sha256:${enrollmentId}`,
+      publicKeyFingerprint: `sha256:${createHash("sha256").update(publicKeyPem).digest("base64url")}`,
+      publicKeyPem,
+    });
+    const deviceId = await store.requireSelfDeviceId(runnerId);
+    const consumedCodeHash = createHash("sha256").update("device-bound-code").digest("hex");
+    const pendingCodeHash = createHash("sha256").update("device-pending-code").digest("hex");
+    const tokenHash = createHash("sha256").update("device-bound-token").digest("hex");
+
+    await sources.createPairing({
+      canonicalOrigin: "http://127.0.0.1:4310",
+      codeHash: consumedCodeHash,
+      deviceId,
+      expiresAt: new Date(Date.now() + 60_000),
+      ownerId: scope.ownerId,
+      remoteGeneration: null,
+      remoteOrigin: null,
+    });
+    await sources.createPairing({
+      canonicalOrigin: "http://127.0.0.1:4310",
+      codeHash: pendingCodeHash,
+      deviceId,
+      expiresAt: new Date(Date.now() + 60_000),
+      ownerId: scope.ownerId,
+      remoteGeneration: null,
+      remoteOrigin: null,
+    });
+
+    const paired = await sources.consumePairing({
+      codeHash: consumedCodeHash,
+      name: "Chrome on Device Mac",
+      origin: "http://127.0.0.1:4310",
+      replaces: null,
+      routeGeneration: null,
+      tokenHash,
+    });
+    expect(paired.deviceId).toBe(deviceId);
+
+    const removed = await store.removeDevice(deviceId, scope.ownerId);
+    expect(removed.revokedBrowserSources).toEqual([{ id: paired.id, ownerId: scope.ownerId }]);
+    expect(await sources.authenticate(tokenHash)).toBeNull();
+    // Unbound sources on other devices stay active.
+    expect(await sources.get(scope.source.id, scope.ownerId)).not.toBeNull();
+    // Unconsumed pairings for the removed device can no longer be redeemed.
+    await expect(
+      sources.consumePairing({
+        codeHash: pendingCodeHash,
+        name: "Chrome Late",
+        origin: "http://127.0.0.1:4310",
+        replaces: null,
+        routeGeneration: null,
+        tokenHash: createHash("sha256").update("late-token").digest("hex"),
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
   });
 });

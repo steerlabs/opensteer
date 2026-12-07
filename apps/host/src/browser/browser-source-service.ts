@@ -202,12 +202,17 @@ export class BrowserSourceService {
   readonly #drains = new Map<UserId, Promise<void>>();
   readonly #calls = new Map<string, number[]>();
   readonly #heartbeat: ReturnType<typeof setInterval>;
-  readonly #pairingDevice: ((ownerId: UserId) => Promise<DeviceId | undefined>) | undefined;
+  readonly #pairingDevice:
+    | ((ownerId: UserId, requestedDeviceId?: DeviceId | null) => Promise<DeviceId | undefined>)
+    | undefined;
   readonly #refusesSite: (site: string) => Promise<boolean>;
   #closed = false;
 
   constructor(options: {
-    readonly pairingDevice?: (ownerId: UserId) => Promise<DeviceId | undefined>;
+    readonly pairingDevice?: (
+      ownerId: UserId,
+      requestedDeviceId?: DeviceId | null,
+    ) => Promise<DeviceId | undefined>;
     readonly deploymentId: DeploymentId;
     readonly store: BrowserSourceStore;
     readonly requests: SignInRequests;
@@ -257,11 +262,12 @@ export class BrowserSourceService {
     readonly ownerId: UserId;
     readonly route: PersonalHostAccessRouteEnvelope | null;
     readonly replaceSourceId?: BrowserSourceId | null;
+    readonly deviceId?: DeviceId | null;
   }): Promise<{ readonly code: string; readonly expiresAt: string; readonly pairingId: string }> {
     const code = randomBytes(32).toString("base64url");
     const pairingId = randomUUID();
     const expiresAt = new Date(this.#now() + pairingLifetimeMs);
-    const deviceId = await this.#pairingDevice?.(input.ownerId);
+    const deviceId = await this.#pairingDevice?.(input.ownerId, input.deviceId ?? null);
     await this.#store.createPairing({
       ...(deviceId ? { deviceId } : {}),
       codeHash: digest(code),
@@ -598,6 +604,15 @@ export class BrowserSourceService {
       this.#endConnections(input.sourceId, input.ownerId);
     }
     return revoked;
+  }
+
+  /** Ends live sockets for sources already revoked in the database (e.g. device removal). */
+  disconnectSources(
+    sources: readonly { readonly id: BrowserSourceId; readonly ownerId: UserId }[],
+  ): void {
+    for (const source of sources) {
+      this.#endConnections(source.id, source.ownerId);
+    }
   }
 
   /** Stops future sign-ins to the site; browsers already signed in stay signed in. */

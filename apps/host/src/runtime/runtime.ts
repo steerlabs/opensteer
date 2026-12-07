@@ -34,6 +34,7 @@ import {
   harnessUsageLimitFailureCode,
   isLoopbackHostname,
   minThreadAccessMode,
+  RunnerIdSchema,
   TabIdSchema,
 } from "@opensteer/core";
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
@@ -1709,7 +1710,27 @@ export async function createHostRuntime(
         : passwordSignIns.validateLease(input),
     );
     const browserSources = new BrowserSourceService({
-      pairingDevice: async (ownerId) => {
+      pairingDevice: async (ownerId, requestedDeviceId) => {
+        if (requestedDeviceId) {
+          const direct = await store.getDevice(requestedDeviceId);
+          const resolved =
+            direct ??
+            (RunnerIdSchema.safeParse(requestedDeviceId).success
+              ? await store
+                  .getSelfDeviceId(RunnerIdSchema.parse(requestedDeviceId))
+                  .then((id) => (id ? store.getDevice(id) : null))
+              : null);
+          const personal = await initializePersonal();
+          const owned =
+            resolved !== null &&
+            resolved.removedAt === null &&
+            ((resolved.ownerKind === "user" && resolved.ownerUserId === ownerId) ||
+              (resolved.ownerKind === "deployment" && personal?.options.ownerId === ownerId));
+          if (!owned) {
+            throw new OpensteerError({ code: "not_found", message: "Device not found." });
+          }
+          return resolved.id;
+        }
         if (!isLoopbackHostname(config.canonicalOrigin.hostname)) return undefined;
         const personal = await initializePersonal();
         return personal?.options.ownerId === ownerId
