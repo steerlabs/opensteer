@@ -321,12 +321,9 @@ describe("the Devices screen", () => {
   });
 
   it("keeps cut words out of devicesCopy and every produced screen row", () => {
-    // Ids explicitly deferred to a later phase (none currently contain the cut words below).
-    const deferredIds: ReadonlySet<DevicesCopyId> = new Set(["home.remoteAccess"]);
-    const cutWords = /\bHome\b|Server|Agent Phone|\bpair/i;
+    const cutWords = /\bHome\b|Server|Agent Phone|\bpair|remote access|\blink\b/i;
     const copyViolations: string[] = [];
     for (const [id, value] of Object.entries(devicesCopy) as [DevicesCopyId, string][]) {
-      if (deferredIds.has(id)) continue;
       // Strip `{placeholder}` tokens so only user-visible words are scanned.
       if (cutWords.test(value.replace(/\{\w+\}/gu, ""))) copyViolations.push(`${id}: ${value}`);
     }
