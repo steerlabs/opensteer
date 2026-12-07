@@ -8,6 +8,7 @@ import {
   AppIdSchema,
   OpensteerError,
   hostedAppMaxFailureMessageBytes,
+  isRaisedBeforeEffect,
   raisedBeforeEffect,
   type AppAccessGrantor,
   type AppAccessView,
@@ -328,20 +329,27 @@ export class PluginHosting {
       try {
         registered = await hostedApps.register(app.id, app.name, pinned.source.kind);
       } catch (error) {
-        // Nothing under this operation ID left the Home: it ends here, never sent.
+        if (isRaisedBeforeEffect(error)) {
+          // Refused before anything was kept: the attempt ends here, never sent.
+          await this.#hosting.settleHostedAttempt({
+            pluginId: app.id,
+            attemptId: operationId,
+            outcome: "cancelled",
+          });
+          throw error;
+        }
+        // The cloud may have kept the registration. The attempt ends with its outcome unknown
+        // and is never sent again; a draft the cloud kept becomes this plugin's cloud copy now,
+        // or on its next publish, which registers the same record, or goes with its removal.
         await this.#hosting.settleHostedAttempt({
           pluginId: app.id,
           attemptId: operationId,
-          outcome: "cancelled",
+          outcome: "contact-lost",
         });
-        throw error instanceof OpensteerError
-          ? raisedBeforeEffect(error)
-          : raisedBeforeEffect(
-              new OpensteerError({
-                code: "internal",
-                message: "Opensteer's cloud is unavailable.",
-              }),
-            );
+        await this.#adoptDraft(ownerId, app.id).catch(() => undefined);
+        throw outcomeUnknown(
+          "Opensteer lost contact with its cloud while registering the publish. Nothing was shipped; publish again.",
+        );
       }
       const operation = {
         stage: "uploading" as const,
@@ -378,6 +386,14 @@ export class PluginHosting {
       if (!attempt) throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
       return this.#hostedAnswer(ownerId, app.id, attempt, { shipped: true });
     });
+  }
+
+  /** Writes the cloud's record of a plugin that has no cloud copy here, when the cloud has one. */
+  async #adoptDraft(ownerId: UserId, appId: AppId): Promise<void> {
+    if ((await this.#plugins.get(ownerId, appId))?.hosted) return;
+    const draft = await this.#options.hostedApps!.get(appId);
+    await this.#hosting.upsertHostedDeployment(ownerId, appId, hostedRecord(draft));
+    this.#options.changed(ownerId, appId);
   }
 
   /**
