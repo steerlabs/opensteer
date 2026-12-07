@@ -178,6 +178,12 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
       stdio: "pipe",
       timeout: 120_000,
     });
+    // Warm up the newly built Mach-O binary so macOS does not stall the first native messaging call.
+    try {
+      execFileSync(nativeHostBinary, [], { stdio: "pipe", timeout: 30_000 });
+    } catch {
+      // Expected: missing caller origin argument exits non-zero.
+    }
     execFileSync("pnpm", ["--filter", "@opensteer/browser-extension", "build"], {
       cwd: repositoryRoot,
       stdio: "pipe",
@@ -666,11 +672,17 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
     });
     const parentRun = { token: parentMessage.command.context.runToken };
     const signIn = async (sessionId: string, target: string) => {
-      const response = await callMcpTool(hostOrigin, parentRun.token, "chrome_cookies_request", {
-        reason: "The account page shows the user signed out.",
-        tabId: sessionId === sessionOne ? viewerOne.surfaceId : viewerTwo.surfaceId,
-        site: target,
-      });
+      const response = await callMcpTool(
+        hostOrigin,
+        parentRun.token,
+        "chrome_cookies_request",
+        {
+          reason: "The account page shows the user signed out.",
+          tabId: sessionId === sessionOne ? viewerOne.surfaceId : viewerTwo.surfaceId,
+          site: target,
+        },
+        { timeoutMs: 45_000 },
+      );
       if (response.isError)
         throw new Error(`chrome_cookies_request failed: ${JSON.stringify(response.content)}`);
       const result = chrome_cookies_request.output.parse(response.structuredContent);
