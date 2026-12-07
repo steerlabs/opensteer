@@ -2,12 +2,17 @@ import Fastify from "fastify";
 import { Readable, Writable } from "node:stream";
 import { appFrameContentSecurityPolicy } from "@opensteer/shared/appFrame";
 import { expect, it, vi } from "vitest";
-import type { PluginPages } from "../plugins/plugin-pages.js";
-import type { AppService } from "./app-service.js";
-import { registerAppRoutes } from "./app-routes.js";
+import { createId } from "@opensteer/core";
+import { registerPluginPageRoutes, type PluginPages } from "./plugin-page-gateway.js";
+import type { PluginTunnel } from "./plugin-tunnel.js";
 
 const appId = "app_11111111-1111-4111-8111-111111111111";
-const tunnels = {} as AppService;
+const tunnels = {} as PluginTunnel;
+// What the capability token resolves to: the viewer and the activation of the page they see.
+const view = {
+  user: createId("user"),
+  page: { name: "App", source: "server", state: "running", version: 1, generation: 1 },
+} as const;
 it("serves only capability-addressed HTML, with the same opaque-origin sandbox on success and failure", async () => {
   const logs: string[] = [];
   const stream = new Writable({
@@ -23,15 +28,22 @@ it("serves only capability-addressed HTML, with the same opaque-origin sandbox o
     headers: {},
     body: Readable.from([await content()]),
   }));
-  registerAppRoutes(server, tunnels, { response: serve } as unknown as PluginPages);
+  const authorizeView = vi.fn(async () => view);
+  registerPluginPageRoutes(server, tunnels, {
+    authorizeView,
+    respond: serve,
+  } as unknown as PluginPages);
   try {
     const response = await server.inject({
       method: "GET",
       url: `/v1/plugin-pages/${appId}/dark/${"a".repeat(43)}/`,
     });
     expect(response.statusCode).toBe(200);
+    expect(authorizeView).toHaveBeenCalledWith(appId, "a".repeat(43));
     expect(serve).toHaveBeenCalledWith(
-      expect.objectContaining({ appId, token: "a".repeat(43), theme: "dark", path: "/" }),
+      view.user,
+      view.page,
+      expect.objectContaining({ pluginId: appId, theme: "dark", path: "/" }),
     );
     expect(response.headers["content-security-policy"]).toContain(
       "sandbox allow-scripts allow-popups",
@@ -62,13 +74,16 @@ it("serves only capability-addressed HTML, with the same opaque-origin sandbox o
 
 it("authorizes CORS preflight without starting a server and supports opaque-origin JSON requests", async () => {
   const server = Fastify();
-  const authorizeView = vi.fn(async () => ({ version: { server: {} } }));
+  const authorizeView = vi.fn(async () => view);
   const response = vi.fn(async () => ({
     status: 201,
     headers: { "content-type": "application/json", "access-control-allow-origin": "*" },
     body: (await import("node:stream")).Readable.from(['{"ok":true}']),
   }));
-  registerAppRoutes(server, tunnels, { authorizeView, response } as unknown as PluginPages);
+  registerPluginPageRoutes(server, tunnels, {
+    authorizeView,
+    respond: response,
+  } as unknown as PluginPages);
   const url = `/v1/plugin-pages/${appId}/dark/${"a".repeat(43)}/api/`;
   try {
     const preflight = await server.inject({
@@ -100,6 +115,8 @@ it("authorizes CORS preflight without starting a server and supports opaque-orig
     expect(post.statusCode).toBe(201);
     expect(post.json()).toEqual({ ok: true });
     expect(response).toHaveBeenCalledWith(
+      view.user,
+      view.page,
       expect.objectContaining({ method: "POST", path: "/api/", body: expect.anything() }),
     );
   } finally {
@@ -123,8 +140,9 @@ it.each([
     server.addHook("onRequest", async (request) => {
       delete request.headers.host;
     });
-  registerAppRoutes(server, tunnels, {
-    response: async () => ({
+  registerPluginPageRoutes(server, tunnels, {
+    authorizeView: async () => view,
+    respond: async () => ({
       status: 200,
       headers: { "Content-Security-Policy": appFrameContentSecurityPolicy },
       body: Readable.from(["app"]),

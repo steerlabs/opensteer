@@ -11,7 +11,7 @@ import {
   appBridgeTokenHeader,
 } from "@opensteer/shared/appSdk";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
-import { AppGateway } from "./app-gateway.js";
+import { PluginPageGateway } from "./plugin-page-gateway.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
 
 const appId = "app_11111111-1111-4111-8111-111111111111" as AppId;
@@ -69,18 +69,21 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
   const hostHeader = suffix ? `${key}.${suffix}` : authority;
   const expectedOrigin = suffix ? `https://${key}.${suffix}` : origin;
 
-  const gateway = new AppGateway({
-    apps: {
-      onRevoked: () => () => undefined,
+  const gateway = new PluginPageGateway({
+    pages: {
+      page: async () => ({
+        name: "App",
+        source: "pages",
+        state: "running",
+        version: 1,
+        generation: 7,
+      }),
       connect: vi.fn(async () => {
         throw new Error("Should never reach upstream connect");
       }),
-    },
-    plugins: {
-      response: vi.fn(async (input) => {
+      respond: vi.fn(async (_user, _page, input) => {
         upstreamCalls.push(input.path);
-        const token = input.mintBridgeToken?.(1);
-        if (token) mintedTokens.push(token);
+        if (input.bridgeToken) mintedTokens.push(input.bridgeToken);
         return {
           status: 200,
           headers: { "content-type": "text/html; charset=utf-8" },
@@ -94,7 +97,6 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
       openEvents: bridgeOpenEvents,
     },
     identity: { isSessionCurrent: vi.fn(async () => true) },
-    pageActivation: async () => ({ version: 1, generation: 7 }),
     signingKey,
     canonicalOrigin,
     deploymentId: createId("deployment"),
@@ -155,7 +157,7 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
   };
 }
 
-describe("AppGateway bridge & Service Worker security", () => {
+describe("PluginPageGateway bridge & Service Worker security", () => {
   it("blocks Service-Worker script requests with 403 on every app route", async () => {
     const f = await createBridgeGatewayFixture();
     try {

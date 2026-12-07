@@ -11,14 +11,14 @@ import { desktopHomeUiOrigin } from "@opensteer/protocol/desktop";
 import { appOriginHeader, appOriginKey } from "@opensteer/shared/appFrame";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { AppGateway, hasAppAuthority } from "./app-gateway.js";
+import { PluginPageGateway, hasAppAuthority, type PluginPages } from "./plugin-page-gateway.js";
 import {
   appGatewayCookieName,
   requestAppHttp,
   appRequestBodyMaxBytes,
   appOriginCookies,
   appOriginSetCookie,
-} from "./app-proxy.js";
+} from "./plugin-tunnel.js";
 import { registerResponseCompression } from "../server/response-compression.js";
 import { rejectDuplicateCredentialHeaders } from "../identity/request-credential-headers.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
@@ -133,15 +133,20 @@ async function fixture(
   };
   let member = true;
   const ended = new Set<string>();
-  const revocations = new Set<(appId: string) => void>();
-  const apps = {
-    onRevoked: (listener: (appId: string) => void) => {
-      revocations.add(listener);
-      return () => revocations.delete(listener);
-    },
-    connect: async (_appId: string, _userId: string, signal: AbortSignal) => dial(signal),
-    response: (input: Parameters<import("./app-service.js").AppService["response"]>[0]) =>
-      requestAppHttp({ ...input, connect: dial }),
+  const gateways = new Set<PluginPageGateway>();
+  // The page of a plugin whose server part is running, answered through the real tunnel request.
+  const pages: Pick<PluginPages, "page" | "respond" | "connect"> = {
+    page: async () =>
+      member
+        ? {
+            name: "App",
+            source: "server",
+            state: "running",
+            ...(currentPage ? await currentPage() : { version: 1, generation: 1 }),
+          }
+        : null,
+    connect: async (_user, _plugin, _page, signal) => dial(signal),
+    respond: (_user, _page, input) => requestAppHttp({ ...input, connect: dial }),
   };
   const logs: string[] = [];
   const app = Fastify({
@@ -159,20 +164,19 @@ async function fixture(
         hasAppAuthority(req.headers, { realOrigins: true, appHostSuffix: networked?.suffix }),
     }),
   });
-  const makeGateway = () =>
-    new AppGateway({
-      apps,
-      plugins: apps,
+  const makeGateway = () => {
+    const made = new PluginPageGateway({
+      pages,
       identity: { isSessionCurrent: async (sessionId) => !ended.has(sessionId) },
       signingKey,
       canonicalOrigin: networked?.canonical ?? "http://127.0.0.1:1234",
       deploymentId,
       realOrigins: true,
-      pageBacking: async () => "app" as const,
-      pageActivation: async () =>
-        member ? (currentPage ? await currentPage() : { version: 1, generation: 1 }) : undefined,
       ...(networked ? { appHostSuffix: networked.suffix } : {}),
     });
+    gateways.add(made);
+    return made;
+  };
   const gateway = makeGateway();
   gateway.installHttp(app);
   app.addHook("onRequest", rejectDuplicateCredentialHeaders);
@@ -237,7 +241,7 @@ async function fixture(
       member = false;
     },
     revoke: (id: string) => {
-      for (const listener of revocations) listener(id);
+      for (const made of gateways) made.revoke(id);
     },
     inheritedUpgrades: () => inheritedUpgrades,
     close: async () => {
@@ -843,10 +847,8 @@ it("upgrades an app's sockets on a suffix Home from its own origin only, never t
 });
 
 it("gives a shared Deployment no real origin, which would hold one person's logins", () => {
-  const gateway = new AppGateway({
-    apps: { connect: vi.fn(), onRevoked: vi.fn() },
-    plugins: { response: vi.fn() },
-    pageActivation: vi.fn(),
+  const gateway = new PluginPageGateway({
+    pages: { page: vi.fn(), respond: vi.fn(), connect: vi.fn() },
     identity: { isSessionCurrent: async () => true },
     signingKey,
     canonicalOrigin: "http://127.0.0.1:1234",
@@ -858,10 +860,8 @@ it("gives a shared Deployment no real origin, which would hold one person's logi
 
 it("opens no app on a networked Home, which has no address apart from its own", async () => {
   const response = vi.fn();
-  const gateway = new AppGateway({
-    apps: { connect: vi.fn(), onRevoked: vi.fn() },
-    plugins: { response },
-    pageActivation: vi.fn(),
+  const gateway = new PluginPageGateway({
+    pages: { page: vi.fn(), respond: response, connect: vi.fn() },
     identity: { isSessionCurrent: async () => true },
     signingKey,
     canonicalOrigin: "https://home.example.test",

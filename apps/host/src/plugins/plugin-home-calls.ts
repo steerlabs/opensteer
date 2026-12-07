@@ -92,20 +92,17 @@ export class PluginHomeCalls {
   }
 
   async call(owner: UserId, input: HomeCallInput, signal?: AbortSignal): Promise<HomeCallResult> {
-    const active = await new PluginStore(this.#options.database).get(owner, input.plugin);
     // Only the active version calls anything; a version being replaced has lost the Home. The
-    // person turned the plugin Off: nothing of it reaches the Home.
-    const version = active?.activeVersion;
-    if (!active || !version || active.version?.sandbox?.deploymentId !== input.deployment)
-      return refused();
-    if (active.access === "off") return refused();
+    // read skips a plugin the person turned Off: nothing of it reaches the Home.
+    const active = await new PluginStore(this.#options.database).activeSandbox(owner, input.plugin);
+    if (!active || active.deploymentId !== input.deployment) return refused();
     const execution =
       input.execution === undefined ? undefined : await this.#execution(owner, input.execution);
     if (execution === null) return refused();
     const binding = {
       userId: owner,
       pluginId: input.plugin,
-      version,
+      version: active.version,
       generation: active.activationGeneration,
     };
     const operationKey = homeOperationKey(input);
@@ -145,7 +142,7 @@ export class PluginHomeCalls {
             input.name ?? "",
             toolInput(input.input),
             {
-              version,
+              version: active.version,
               generation: active.activationGeneration,
               ...identity,
             },
