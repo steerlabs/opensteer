@@ -307,7 +307,8 @@ export type MainComputerStep =
  * The one decision: what, if anything, this Mac needs next for "signed in on the computer that
  * hosts Opensteer" to mean "it is the account's Opensteer and reachable". It never starts an
  * Opensteer that doesn't exist, never links one while the account's list is unknown or names
- * the account's Opensteer elsewhere, and never links again after the account refused.
+ * the account's Opensteer elsewhere, never links again after the account refused, and does
+ * nothing at all while a Sign out is still being finished (`parked.signingOut`).
  */
 export function nextMainComputerStep(
   facts: MainComputerFacts,
@@ -315,8 +316,10 @@ export function nextMainComputerStep(
 ): MainComputerStep {
   const account = facts.account;
   if (!account) return { kind: "idle", why: "signed-out" };
-  const here = hereOf(facts);
   const marks = currentMarks(facts);
+  // A Sign out the person asked for is not over yet: starting anything would undo it.
+  if (marks?.parked?.signingOut) return { kind: "idle", why: "signing-out" };
+  const here = hereOf(facts);
   if (here === "none") return { kind: "idle", why: "nothing-here" };
   if (marksUnreadable(facts)) {
     if (here === "main") return { kind: "resume" };

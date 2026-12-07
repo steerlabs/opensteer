@@ -264,6 +264,12 @@ export class DeploymentAccessService {
   /** The account, and this Mac's Opensteer, a link was refused for: never asked again. */
   #refusedFor: string | null = null;
   #mainComputer: MainComputerReconciler | null = null;
+  /**
+   * The reconciler suspension held from launch while a Sign out that didn't finish is still
+   * pending; released only once it is settled one way or the other.
+   */
+  #interruptedSignOut: (() => void) | null = null;
+  #finishingSignOut: Promise<void> | null = null;
 
   constructor(
     ports: DeploymentAccessPorts,
@@ -331,6 +337,10 @@ export class DeploymentAccessService {
         const started = this.#signInStarted;
         if (this.#account.status !== "authorizing") this.#signInStarted = false;
         if (!sameSignedInAccount(previous, this.#account)) void this.#mainComputer?.reset();
+        // A Sign out left pending at launch, while who was signed in was unknown, is finished
+        // when the account's state next says.
+        if (this.#interruptedSignOut && this.#initialized)
+          void this.#finishInterruptedSignOut(started);
         if (this.#account.status === "signed-in" && !sameSignedInAccount(previous, this.#account)) {
           const who = accountIdentity(this.#account);
           // The place left waiting for this sign-in reopens with it; any other
@@ -418,10 +428,9 @@ export class DeploymentAccessService {
     ]);
     this.#account = accountState(account);
     // A Sign out that didn't finish before this launch is finished first, before any pass of
-    // the reconciler could start what it stopped.
-    const interrupted = this.#signOutInterrupted()
-      ? await this.#mainComputer?.suspend()
-      : undefined;
+    // the reconciler could start what it stopped: its suspension is held until it is settled.
+    if (this.#signOutInterrupted() && this.#mainComputer)
+      this.#interruptedSignOut = await this.#mainComputer.suspend();
     if (initialCatalogRead > this.#catalogAppliedRead) {
       this.#catalogAppliedRead = initialCatalogRead;
       this.#catalog = catalogResult.catalog;
@@ -438,7 +447,7 @@ export class DeploymentAccessService {
       }
       this.#publish();
     });
-    if (interrupted) await this.#finishInterruptedSignOut(interrupted);
+    await this.#finishInterruptedSignOut(false);
     void this.#mainComputer?.nudge();
     if (this.#account.status === "signed-in") await this.#refreshDirectory("required", "startup");
     if (this.#selectedDeployment()?.source === "account") {
@@ -835,15 +844,33 @@ export class DeploymentAccessService {
    * Mac's Opensteer and the account's sign-out): finish it, as the person asked. Opensteer is
    * already stopped (launch doesn't start a parked one); if the account is still signed in as
    * the one that parked it, it is signed out now, with the reconciler suspended throughout.
+   *
+   * It settles only on a definite answer: signed out, signed in as another account, or signed
+   * in as the one that parked it and signed out here (a sign-out that fails leaves it signed in,
+   * and Opensteer runs again, as in Sign out). While the account's state is neither signed in
+   * nor signed out (a locked keychain, a read that failed, a sign-in on its way), the one that
+   * parked it may still be signed in: the flag and the suspension are kept, and the account's
+   * next state finishes it. A sign-in the person makes here meanwhile is theirs to keep: it
+   * drops the flag without signing out, and that account starts it as after any Sign out.
    */
-  async #finishInterruptedSignOut(release: () => void): Promise<void> {
+  #finishInterruptedSignOut(signedInHere: boolean): Promise<void> {
+    this.#finishingSignOut ??= this.#finishInterruptedSignOutOnce(signedInHere).finally(() => {
+      this.#finishingSignOut = null;
+    });
+    return this.#finishingSignOut;
+  }
+
+  async #finishInterruptedSignOutOnce(signedInHere: boolean): Promise<void> {
+    const release = this.#interruptedSignOut;
+    if (!release) return;
     const local = this.#local;
+    const parked = local ? this.#currentMarks(local.deploymentId).parked : null;
+    const status = this.#account.status;
+    if (local && parked?.signingOut && status !== "signed-in" && status !== "signed-out") return;
     try {
-      if (!local) return;
-      const parked = this.#currentMarks(local.deploymentId).parked;
-      if (!parked?.signingOut) return;
+      if (!local || !parked?.signingOut) return;
       const who = accountIdentity(this.#account);
-      if (who && sameIdentity(who, parked)) {
+      if (who && sameIdentity(who, parked) && !signedInHere) {
         await this.#exclusive({ kind: "sign-out-of-app" }, (operationId) =>
           this.#accountOperationTurn(operationId, () => this.#ports.account.signOut()),
         ).catch((error: unknown) =>
@@ -852,6 +879,7 @@ export class DeploymentAccessService {
       }
       await this.#settleSignOutMark(local.deploymentId);
     } finally {
+      this.#interruptedSignOut = null;
       release();
     }
   }

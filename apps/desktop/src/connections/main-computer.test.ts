@@ -140,6 +140,19 @@ describe("the next step for the computer that hosts Opensteer", () => {
     });
   });
 
+  it("does nothing while a Sign out is still being finished, whoever is signed in", () => {
+    const signingOut = marks({
+      owner: ada,
+      parked: { issuer: ada.issuer, signingOut: true, subject: ada.subject },
+    });
+    for (const at of [
+      facts({ marks: signingOut, localReady: false }),
+      facts({ marks: signingOut, link: linkOf("linked", ada) }),
+      facts({ account: bea, marks: signingOut }),
+    ])
+      expect(nextMainComputerStep(at, "off")).toEqual({ kind: "idle", why: "signing-out" });
+  });
+
   it("decides from what it last saw while the Host doesn't answer, never linking blind", () => {
     const unavailable = linkOf("unavailable");
     expect(nextMainComputerStep(facts({ link: unavailable }), null)).toEqual({

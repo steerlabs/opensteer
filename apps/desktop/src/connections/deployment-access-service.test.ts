@@ -3660,6 +3660,87 @@ describe("the main computer", () => {
     });
   });
 
+  describe("a Sign out interrupted, with the account's state unknown at launch", () => {
+    const signedOutState = (): DesktopAccountAuthState => ({
+      account: { available: true, detail: null, identity: null, status: "signed-out" },
+      schemaVersion: 2,
+    });
+
+    /** Launched after a crash mid Sign out, with the keychain locked: who is signed in is unknown. */
+    async function launchedLocked() {
+      const here = readyPersonalStatus.deploymentId;
+      const mac = mainComputer({
+        link: "linked",
+        marks: marksFor(here, {
+          owner: { email: null, ...ada },
+          parked: { ...ada, signingOut: true },
+        }),
+        personal: { ...personalStatus, deploymentId: here },
+        reach: "connect",
+      });
+      mac.fixture.currentState.mockRejectedValue(new Error("The login keychain is locked."));
+      await mac.start();
+      return mac;
+    }
+
+    async function settled(mac: Awaited<ReturnType<typeof launchedLocked>>) {
+      await settle();
+      await mac.service.mainComputerSettled();
+      await settle();
+      await mac.service.mainComputerSettled();
+    }
+
+    it("signs nothing out, keeps the sign-out pending, and starts nothing", async () => {
+      const mac = await launchedLocked();
+      expect(mac.fixture.signOut).not.toHaveBeenCalled();
+      expect(mac.marks()?.parked).toEqual({ ...ada, signingOut: true });
+      expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
+      mac.service.dispose();
+    });
+
+    it("finishes it once the keychain says the account that parked it is signed in", async () => {
+      const mac = await launchedLocked();
+      mac.fixture.emitAccount(signedInAccount(ada));
+      await settled(mac);
+      expect(mac.fixture.signOut).toHaveBeenCalledTimes(1);
+      expect(mac.marks()?.parked).toEqual(ada);
+      expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
+      mac.service.dispose();
+    });
+
+    it("drops it once the account is known to be signed out, still stopped", async () => {
+      const mac = await launchedLocked();
+      mac.fixture.emitAccount(signedOutState());
+      await settled(mac);
+      expect(mac.fixture.signOut).not.toHaveBeenCalled();
+      expect(mac.marks()?.parked).toEqual(ada);
+      expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
+      mac.service.dispose();
+    });
+
+    it("drops it for a different account, keeping it parked for the one that parked it", async () => {
+      const mac = await launchedLocked();
+      mac.fixture.emitAccount(signedInAccount(bea));
+      await settled(mac);
+      expect(mac.fixture.signOut).not.toHaveBeenCalled();
+      expect(mac.marks()?.parked).toEqual(ada);
+      expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
+      expect(mac.service.snapshot().mainComputer?.here).toBe("other-account");
+      mac.service.dispose();
+    });
+
+    it("never undoes a sign-in the person makes here afterwards: that account starts it", async () => {
+      const mac = await launchedLocked();
+      await mac.service.signIn();
+      mac.fixture.emitAccount(signedInAccount(ada));
+      await settled(mac);
+      expect(mac.fixture.signOut).not.toHaveBeenCalled();
+      expect(mac.fixture.ports.personal.start).toHaveBeenCalledTimes(1);
+      expect(mac.marks()?.parked).toBeNull();
+      mac.service.dispose();
+    });
+  });
+
   describe("Add this Mac", () => {
     const owned = (overrides: Parameters<typeof deployment>[0] = {}) =>
       deployment({
