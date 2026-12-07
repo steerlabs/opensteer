@@ -385,6 +385,18 @@ it("stops a removed plugin's server on its computer while its cloud copy cannot 
   });
   // The plugin stays hidden until the cloud confirms.
   expect(await pluginRows(f, server.pluginId)).toEqual([{ deleting: true }]);
+
+  // The next sweep tries again, says why it could not finish, and leaves the row for the one after.
+  const errors: unknown[] = [];
+  const sweeping = publisherOver(f, f.part, {
+    removed: async () => {
+      throw cloud;
+    },
+    errors,
+  });
+  await sweeping.collectGarbage(f.home.userId);
+  expect(errors).toEqual([cloud]);
+  expect(await pluginRows(f, server.pluginId)).toEqual([{ deleting: true }]);
 });
 
 it("finishes at the next start a removal the Home died in: the server stops, its data is queued, and the row goes", async (test) => {
