@@ -1,17 +1,19 @@
 import { Readable } from "node:stream";
 import { z } from "zod";
-import type { IntegrationPlatformStore, OpensteerStore } from "@opensteer/database";
-import { type RunnerId, RunnerIdSchema } from "@opensteer/core";
+import type { IntegrationPlatformStore } from "@opensteer/database";
+import { OpensteerError, RunnerIdSchema, type RunnerId } from "@opensteer/core";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import type { IntegrationServerId } from "@opensteer/integration-core/ids";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { SignedTokenClaimsSchema, type SignedTokenService } from "../identity/host-keys.js";
 import { join } from "node:path";
 import { readVerifiedPluginSnapshot } from "@opensteer/agent-plugins";
-import { agentGrantAccess, OpensteerError } from "@opensteer/core";
-import type { RunCapabilityTokenService } from "../agents/run-capability.js";
-
-export type PluginPackagesTokenService = RunCapabilityTokenService<"opensteer-plugin-packages">;
+const runnerSyncLifetimeSeconds = 15 * 60;
+const runnerSyncClaims = SignedTokenClaimsSchema.extend({
+  aud: z.literal("opensteer-plugin-sync"),
+  runnerId: RunnerIdSchema,
+  runnerBootId: z.string().min(1).max(255),
+});
 const computerClaims = SignedTokenClaimsSchema.extend({
   aud: z.literal("computer-plugin-package"),
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
@@ -19,62 +21,36 @@ const computerClaims = SignedTokenClaimsSchema.extend({
   runnerId: RunnerIdSchema,
   launchDigest: z.string(),
 });
-type PackageScope = Awaited<ReturnType<PluginPackagesTokenService["authenticate"]>>;
-/**
- * A Run's package download under its connection's current grant: the Run must still be admitted,
- * and a selected grant must still reach the installed plugin that has this digest.
- */
-export function packageStillGranted(options: {
-  readonly store: Pick<OpensteerStore, "admitExecution">;
-  readonly installed: (
-    ownerUserId: PackageScope["requestedBy"],
-  ) => Promise<readonly { readonly id: string; readonly digest: string }[]>;
-}) {
-  return async (scope: PackageScope, digest: string): Promise<boolean> => {
-    const execution = await options.store
-      .admitExecution({
-        ownerUserId: scope.requestedBy,
-        subject: { kind: "binding", bindingId: `run:${scope.runId}` },
-      })
-      .catch(() => null);
-    if (!execution) return false;
-    const grant = execution.agentConnection?.grant;
-    if (grant?.scope !== "selected") return true;
-    return (await options.installed(scope.requestedBy)).some(
-      (plugin) =>
-        plugin.digest === digest &&
-        agentGrantAccess(grant, {
-          kind: "plugin",
-          target: { kind: "installed", pluginId: plugin.id },
-        }) !== null,
-    );
-  };
-}
 export class PluginPackageService {
-  readonly #computer:
-    { tokens: SignedTokenService; store: IntegrationPlatformStore; publicUrl: URL } | undefined;
+  readonly #computer: { tokens: SignedTokenService; store: IntegrationPlatformStore } | undefined;
   readonly #directory: string;
-  readonly #tokens: PluginPackagesTokenService;
-  readonly #stillGranted: (scope: PackageScope, digest: string) => Promise<boolean>;
+  readonly #tokens: SignedTokenService;
+  readonly #runnerConnected: (runnerId: RunnerId, runnerBootId: string) => boolean;
+  readonly #pluginVersions: () => Promise<readonly { readonly digest: string }[]>;
   constructor(options: {
     snapshotDirectory: string;
-    tokens: PluginPackagesTokenService;
-    computer?: { tokens: SignedTokenService; store: IntegrationPlatformStore; publicUrl: URL };
-    /** Whether the Run may still read this package under its connection's current grant. */
-    stillGranted?: (scope: PackageScope, digest: string) => Promise<boolean>;
+    tokens: SignedTokenService;
+    computer?: { tokens: SignedTokenService; store: IntegrationPlatformStore };
+    runnerConnected: (runnerId: RunnerId, runnerBootId: string) => boolean;
+    pluginVersions: () => Promise<readonly { readonly digest: string }[]>;
   }) {
     this.#computer = options.computer;
     this.#directory = options.snapshotDirectory;
     this.#tokens = options.tokens;
-    this.#stillGranted = options.stillGranted ?? (async () => true);
+    this.#runnerConnected = options.runnerConnected;
+    this.#pluginVersions = options.pluginVersions;
+  }
+  issueRunnerSyncToken(runnerId: RunnerId, runnerBootId: string) {
+    const token = this.#tokens.issue(
+      { aud: "opensteer-plugin-sync", runnerId, runnerBootId },
+      runnerSyncLifetimeSeconds,
+    );
+    const { exp } = this.#tokens.verify(token, runnerSyncClaims);
+    return { token, tokenExpiresAt: new Date(exp * 1_000).toISOString() };
   }
   computerSource(serverId: IntegrationServerId, runnerId: RunnerId, launch: LocalMcpLaunch) {
     if (!this.#computer || !launch.packageDigest) return undefined;
     return {
-      url: new URL(
-        `/internal/v1/computer-plugin-packages/${launch.packageDigest}`,
-        this.#computer.publicUrl,
-      ).toString(),
       token: this.#computer.tokens.issue(
         {
           aud: "computer-plugin-package",
@@ -129,14 +105,19 @@ export class PluginPackageService {
     );
   }
   async snapshot(token: string, digest: string) {
-    const scope = await this.#tokens.authenticate(token);
-    if (
-      !/^[a-f0-9]{64}$/u.test(digest) ||
-      !scope.pluginDigests?.includes(digest) ||
-      !(await this.#stillGranted(scope, digest))
-    ) {
-      throw new OpensteerError({ code: "forbidden", message: "Package is not pinned to this Run" });
+    try {
+      const { runnerId, runnerBootId } = this.#tokens.verify(token, runnerSyncClaims);
+      if (
+        /^[a-f0-9]{64}$/u.test(digest) &&
+        this.#runnerConnected(runnerId, runnerBootId) &&
+        (await this.#pluginVersions()).some((version) => version.digest === digest)
+      ) {
+        const files = await this.#files(digest);
+        if (this.#runnerConnected(runnerId, runnerBootId)) return files;
+      }
+    } catch {
+      // The same response covers invalid credentials and unavailable packages.
     }
-    return this.#files(digest);
+    throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
   }
 }

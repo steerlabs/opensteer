@@ -14,7 +14,8 @@ import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { AttachmentService, RunAttachmentsTokenService } from "./attachment-service.js";
+import { RunToolTokenService } from "../agents/run-tool-tokens.js";
+import { AttachmentService } from "./attachment-service.js";
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
 integration.sequential("Host attachment originals", () => {
@@ -33,7 +34,7 @@ integration.sequential("Host attachment originals", () => {
     service = new AttachmentService({
       dataDirectory: directory,
       store: attachments,
-      runTokens: new RunAttachmentsTokenService({
+      runTokens: new RunToolTokenService({
         authorizer: store,
         tokens: {} as never,
       }),

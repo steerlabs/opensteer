@@ -15,12 +15,30 @@ const config = z
 const under = (file: string, input: string) => file === input || file.startsWith(`${input}/`);
 
 // The `changes` job selects native Mac tasks from this committed list, so a script
-// that gains an import must also widen what selects its task.
+// that gains an import must also widen what selects its task. Moving, adding or removing
+// a module those scripts reach (native-windows reaches much of the Host) changes it.
 it("lists exactly what each native Mac task's node scripts import", async () => {
+  const committed = z
+    .record(z.string(), z.array(z.string()))
+    .parse(JSON.parse(readFileSync(nativeInputsPath, "utf8")));
+  const current = await nativeInputs();
+  const changes = [...new Set([...Object.keys(committed), ...Object.keys(current)])]
+    .sort()
+    .flatMap((task) => {
+      const listed = new Set(committed[task] ?? []);
+      const reached = new Set(current[task] ?? []);
+      return [
+        ...[...reached].filter((file) => !listed.has(file)).map((file) => `${task}: + ${file}`),
+        ...[...listed].filter((file) => !reached.has(file)).map((file) => `${task}: - ${file}`),
+      ];
+    });
   expect(
-    JSON.parse(readFileSync(nativeInputsPath, "utf8")),
-    "regenerate with: pnpm exec tsx scripts/ci-native-inputs.ts",
-  ).toEqual(await nativeInputs());
+    changes,
+    `${path.relative(root, nativeInputsPath)} is out of date. Regenerate it and commit the result:\n` +
+      "  pnpm exec tsx scripts/ci-native-inputs.ts\n" +
+      "Lines to add (+) and remove (-), by task",
+  ).toEqual([]);
+  expect(committed).toEqual(current);
 });
 
 // Swift tests compare themselves with TypeScript and fixtures across the language

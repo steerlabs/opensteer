@@ -18,19 +18,7 @@ import {
 } from "@opensteer/core";
 import type { AttachmentStore, AttachmentRow } from "@opensteer/database";
 import sharp from "sharp";
-import { RunCapabilityTokenService } from "../agents/run-capability.js";
-export class RunAttachmentsTokenService extends RunCapabilityTokenService<"opensteer-run-attachments"> {
-  constructor(options: {
-    readonly authorizer: ConstructorParameters<typeof RunCapabilityTokenService>[0]["authorizer"];
-    readonly lifetimeSeconds?: number;
-    readonly tokens: ConstructorParameters<typeof RunCapabilityTokenService>[0]["tokens"];
-  }) {
-    super({
-      ...options,
-      audience: "opensteer-run-attachments",
-    });
-  }
-}
+import type { RunToolTokenService } from "../agents/run-tool-tokens.js";
 function attachmentView(row: AttachmentRow): Attachment {
   return AttachmentSchema.parse({
     id: row.id,
@@ -49,7 +37,7 @@ function attachmentView(row: AttachmentRow): Attachment {
     expiresAt: row.expiresAt.toISOString(),
   });
 }
-function readyView(row: AttachmentRow): ReadyAttachment {
+export function readyAttachmentView(row: AttachmentRow): ReadyAttachment {
   return ReadyAttachmentSchema.parse(attachmentView(row));
 }
 function unavailable(): OpensteerError {
@@ -63,11 +51,11 @@ function unavailable(): OpensteerError {
 export class AttachmentService {
   readonly #directory: string;
   readonly #store: AttachmentStore;
-  readonly #runTokens: RunAttachmentsTokenService;
+  readonly #runTokens: Pick<RunToolTokenService, "authenticate">;
   constructor(input: {
     readonly dataDirectory: string;
     readonly store: AttachmentStore;
-    readonly runTokens: RunAttachmentsTokenService;
+    readonly runTokens: Pick<RunToolTokenService, "authenticate">;
   }) {
     this.#directory = join(input.dataDirectory, "attachments");
     this.#store = input.store;
@@ -283,7 +271,7 @@ export class AttachmentService {
       threadId: claims.threadId,
     });
     return {
-      attachments: rows.map(readyView),
+      attachments: rows.map(readyAttachmentView),
       nextCursor: rows.length === 100 ? rows[99]!.id : null,
     };
   }

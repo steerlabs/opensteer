@@ -1,4 +1,4 @@
-export const taskWorkMigrationName = "0150_task_work_awaited_commands_and_outstanding_edges";
+export const taskWorkMigrationName = "0151_task_work_awaited_commands_and_outstanding_edges";
 
 /**
  * A background command holds its task's completion only while the agent awaits it, and a Run in

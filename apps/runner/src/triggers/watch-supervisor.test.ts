@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import {
   ignoreForeignTestRequest,
   probeTestServer,
@@ -43,12 +44,13 @@ describe("WatchSupervisor", () => {
         ignoreForeignTestRequest(
           request,
           response,
-          (path) => path === "/mcp" || path.startsWith("/internal/v1/triggers/revisions/"),
+          (path) =>
+            path === "/internal/v1/mcp" || path.startsWith("/internal/v1/triggers/revisions/"),
         )
       )
         return;
       response.setHeader("content-type", "application/json");
-      if (request.url === "/mcp") {
+      if (request.url === "/internal/v1/mcp") {
         toolAuthorizations.push(request.headers.authorization ?? "");
         request.resume();
         response.end("{}");
@@ -63,7 +65,6 @@ describe("WatchSupervisor", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected TCP test server");
     await probeTestServer(server);
-    const baseUrl = `http://127.0.0.1:${address.port}/mcp`;
     const messages: RunnerOperationalReport[] = [];
     const sink: RunnerMessageSink = {
       async send(message) {
@@ -104,7 +105,10 @@ describe("WatchSupervisor", () => {
       planLaunch: async () => (launch) => launch,
       privateStateDirectory: join(root, "private"),
       terminate: async () => "proven",
-      transport: { mode: "development" },
+      hostTransport: createHostTransport({
+        mode: "development",
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+      }),
       agentHome,
     });
     const command = (
@@ -127,7 +131,7 @@ describe("WatchSupervisor", () => {
               anchorThreadId,
               capabilities: {
                 browserCdp: null,
-                mcp: { expiresAt, token: controlToken, url: baseUrl },
+                mcp: { expiresAt, token: controlToken },
               },
               executionGeneration,
               revisionId,
@@ -276,12 +280,13 @@ describe("WatchSupervisor", () => {
         ignoreForeignTestRequest(
           request,
           response,
-          (path) => path === "/mcp" || path.startsWith("/internal/v1/triggers/revisions/"),
+          (path) =>
+            path === "/internal/v1/mcp" || path.startsWith("/internal/v1/triggers/revisions/"),
         )
       )
         return;
       response.setHeader("content-type", "application/json");
-      if (request.url === "/mcp") {
+      if (request.url === "/internal/v1/mcp") {
         toolAuthorizations.push(String(request.headers.authorization ?? ""));
         request.resume();
         response.end("{}");
@@ -292,7 +297,6 @@ describe("WatchSupervisor", () => {
     await new Promise<void>((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected TCP server");
-    const mcpUrl = `http://127.0.0.1:${address.port}/mcp`;
     const environmentId = createId("environment");
     const activationId = createId("triggerWatchActivation");
     const anchorThreadId = createId("thread");
@@ -311,7 +315,6 @@ describe("WatchSupervisor", () => {
           mcp: {
             expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
             token: "renewed-watch-token",
-            url: mcpUrl,
           },
         };
       },
@@ -327,7 +330,10 @@ describe("WatchSupervisor", () => {
       planLaunch: async () => (launch) => launch,
       privateStateDirectory: join(root, "private"),
       terminate: async () => "proven",
-      transport: { mode: "development" },
+      hostTransport: createHostTransport({
+        mode: "development",
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+      }),
     });
     try {
       await supervisor.reconcile(
@@ -348,7 +354,6 @@ describe("WatchSupervisor", () => {
                 mcp: {
                   expiresAt: new Date(Date.now() + 1_500).toISOString(),
                   token: "initial-expiring-token",
-                  url: mcpUrl,
                 },
               },
               executionGeneration: 1,
@@ -725,7 +730,10 @@ setInterval(() => {
       privateStateDirectory: join(root, "private"),
       restartBackoffMs,
       terminate: async () => "proven",
-      transport: { mode: "development" },
+      hostTransport: createHostTransport({
+        mode: "development",
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+      }),
       agentHome: {
         prepare: async () => ({ instructions: undefined, path: workspace }),
         folder: async ({ path }) => path,
@@ -749,7 +757,6 @@ setInterval(() => {
             mcp: {
               expiresAt: new Date(Date.now() + 60_000).toISOString(),
               token: "control-token",
-              url: `http://127.0.0.1:${address.port}/mcp`,
             },
           },
           executionGeneration: 1,
@@ -847,7 +854,6 @@ async function watchHarness(
   const revisionId = createId("triggerRevision");
   const triggerId = createId("trigger");
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
-  const baseUrl = `http://127.0.0.1:${address.port}/mcp`;
   const messages: RunnerOperationalReport[] = [];
   const sink: RunnerMessageSink = {
     async send(message) {
@@ -866,7 +872,10 @@ async function watchHarness(
     privateStateDirectory: join(root, "private"),
     ...(restartBackoffMs ? { restartBackoffMs } : {}),
     terminate,
-    transport: { mode: "development" },
+    hostTransport: createHostTransport({
+      mode: "development",
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
     agentHome,
   });
   const command = (
@@ -885,7 +894,7 @@ async function watchHarness(
         anchorThreadId,
         capabilities: {
           browserCdp: null,
-          mcp: { expiresAt, token: "control-token", url: baseUrl },
+          mcp: { expiresAt, token: "control-token" },
         },
         executionGeneration,
         revisionId,

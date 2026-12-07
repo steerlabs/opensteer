@@ -1,3 +1,4 @@
+import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import { BoundedInboxOverflowError } from "@opensteer/shared/boundedAsyncInbox";
 import {
   ignoreForeignTestRequest,
@@ -16,6 +17,7 @@ import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { openRunnerAuxiliaryStream, type OpenedAuxiliaryStream } from "./auxiliary-stream.js";
+import { createHostTransport } from "./host-transport.js";
 
 const servers: ReturnType<typeof createServer>[] = [];
 const sockets = new Set<Socket>();
@@ -92,6 +94,46 @@ describe("openRunnerAuxiliaryStream", () => {
       }
     },
   );
+
+  it("routes upgrades through HostTransport with apiVersionHeaders, Origin stripped, and no permessage-deflate", async () => {
+    const upgradeHeaders = Promise.withResolvers<import("node:http").IncomingHttpHeaders>();
+    const server = createServer((_request, response) => {
+      response.writeHead(404).end();
+    });
+    server.on("upgrade", (request, transport) => {
+      transport.on("error", () => transport.destroy());
+      upgradeHeaders.resolve(request.headers);
+      transport.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Test server did not bind TCP");
+    const hostOrigin = new URL(`http://127.0.0.1:${address.port}`);
+    const hostTransport = createHostTransport({ hostOrigin, mode: "development" });
+    await expect(
+      openRunnerAuxiliaryStream({
+        bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+        headers: { Origin: "https://evil.example", "x-custom": "aux" },
+        hostOrigin,
+        hostTransport,
+        mode: "development",
+        module: "shell",
+        onFrame: async () => undefined,
+        privateKey: generateKeyPairSync("ed25519").privateKey,
+        runnerId: createId("runner"),
+        signal: new AbortController().signal,
+        ticket: "aaaa.bbbb.cccc",
+      }),
+    ).rejects.toThrow("Unexpected server response: 403");
+    const headers = await upgradeHeaders.promise;
+    expect(headers.origin).toBeUndefined();
+    expect(headers["x-custom"]).toBe("aux");
+    expect(headers["sec-websocket-extensions"]).toBeUndefined();
+    for (const [key, value] of Object.entries(apiVersionHeaders())) {
+      expect(headers[key.toLowerCase()]).toBe(value);
+    }
+  });
 
   it("preserves negotiated profile preparation on the bundled Runner stream", async () => {
     const modern = await openTestStream({ leaseMs: 60_000, browser: true });

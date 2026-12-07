@@ -8,6 +8,7 @@ import {
   type AppRuntimeSpec,
   type RunnerConnectionId,
 } from "../packages/protocol/src/index.js";
+import { createHostTransport } from "../packages/runner-client/src/index.js";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { expect, it } from "vitest";
@@ -62,7 +63,7 @@ it("pipes HTTP POST and incremental SSE over one-use WebSocket tickets, fences r
       usedTicket = request.ticket;
       if (replaceBeforeDial) connectionId = `rcn_${crypto.randomUUID()}` as RunnerConnectionId;
       const tunnel = await openAppTunnel(
-        { hostUrl: origin, mode: "development", controlCaPath: undefined },
+        createHostTransport({ hostOrigin: origin, mode: "development" }),
         request.ticket,
         address.port,
         lifetime.signal,

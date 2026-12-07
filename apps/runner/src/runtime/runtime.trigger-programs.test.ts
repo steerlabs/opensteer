@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -180,9 +181,10 @@ function runtimeFixture(input: { readonly maxConcurrentTriggerPrograms: number }
       listDrivers: () => [],
       state: () => ({ definition: { runtimeRevision: 1 }, status: "available" }),
     } as never,
-    plugins: async () => {
-      throw new Error("A blocked Workspace preparation must not materialize plugin skills");
-    },
+    hostTransport: createHostTransport({
+      mode: "development",
+      hostOrigin: new URL("https://host.example"),
+    }),
     maxConcurrentTriggerPrograms: input.maxConcurrentTriggerPrograms,
     dataDirectory: dirname(privateStateDirectory),
     privateStateDirectory,

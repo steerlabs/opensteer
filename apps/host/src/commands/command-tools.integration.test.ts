@@ -1307,13 +1307,6 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
-    "POST /internal/v1/egress",
-    {
-      kind: "not a Home command",
-      why: "a Run’s outbound network request through the Home’s egress proxy",
-    },
-  ],
-  [
     "POST /maintenance/v1/desktop-update",
     {
       kind: "not a Home command",

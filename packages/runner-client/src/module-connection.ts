@@ -21,10 +21,10 @@ import {
   parseInboundAuxiliaryFrame,
   type InboundAuxiliaryFrame,
 } from "./fenced-dispatch.js";
+import { createHostTransport, type HostTransport } from "./host-transport.js";
 import type { FileRunnerIdentityStore, RunnerIdentity } from "./identity.js";
 import { runnerEnrollmentCredential, runnerIdentityProof } from "./proof.js";
 import { SocketFrameQueue } from "./socket-frame-queue.js";
-import { runnerWebSocketTransport } from "./transport.js";
 
 const defaultMaxPrimaryPayloadBytes = 4 * 1024 * 1024;
 const defaultMaxAuxiliaryPayloadBytes = 8 * 1024 * 1024 + 16 * 1024;
@@ -57,11 +57,11 @@ export interface RunnerModuleStream {
 
 export interface RunnerModuleConnectionOptions {
   readonly bootId: RunnerBootId;
-  readonly controlCaPath?: string | undefined;
   readonly descriptor: (identity: RunnerIdentity) => RunnerDescriptor;
   readonly enrollmentToken?: string | undefined;
   readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly hostOrigin: URL;
+  readonly hostTransport?: HostTransport | undefined;
   readonly identity: RunnerIdentity;
   readonly identityStore: Pick<FileRunnerIdentityStore, "acceptHostConnection">;
   readonly logger: RunnerModuleLogger;
@@ -86,6 +86,7 @@ export interface RunnerModuleConnectionOptions {
  */
 export class RunnerModuleConnection {
   readonly #options: RunnerModuleConnectionOptions;
+  readonly #hostTransport: HostTransport;
   readonly #primaryFence = new RunnerConnectionFenceLedger();
   readonly #auxiliaryFence = new RunnerAuxiliaryFenceLedger();
   #identity: RunnerIdentity;
@@ -93,6 +94,12 @@ export class RunnerModuleConnection {
 
   constructor(options: RunnerModuleConnectionOptions) {
     this.#options = options;
+    this.#hostTransport =
+      options.hostTransport ??
+      createHostTransport({
+        hostOrigin: options.hostOrigin,
+        mode: options.mode,
+      });
     this.#identity = options.identity;
     this.#enrolled = options.identity.lastConnectionGeneration > 0;
   }
@@ -180,21 +187,9 @@ export class RunnerModuleConnection {
     if (signal.aborted) {
       throw new Error("Runner connection aborted");
     }
-    const transport = await runnerWebSocketTransport(
-      {
-        ...(this.#options.controlCaPath ? { controlCaPath: this.#options.controlCaPath } : {}),
-        hostOrigin: this.#options.hostOrigin,
-        mode: this.#options.mode,
-      },
-      path,
-    );
-    const socket = new WebSocket(transport.url, {
-      ...(transport.ca ? { ca: transport.ca } : {}),
-      followRedirects: false,
-      headers: this.#options.headers,
+    const socket = this.#hostTransport.webSocket(path, {
+      ...(this.#options.headers ? { headers: this.#options.headers } : {}),
       maxPayload,
-      perMessageDeflate: false,
-      rejectUnauthorized: true,
     });
     const frames = new SocketFrameQueue(socket, {
       closeMessage: "Runner socket closed during the handshake",

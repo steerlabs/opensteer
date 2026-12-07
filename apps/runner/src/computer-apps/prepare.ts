@@ -5,6 +5,7 @@ import {
   macOwnerViewVersion,
   type RunnerIntegrationsModule,
 } from "@opensteer/protocol";
+import type { HostTransport } from "@opensteer/runner-client";
 import { IphoneScreenDriver } from "./iphone-screen-driver.js";
 import { ComputerUseHandler } from "./computer-use-handler.js";
 import { LocalMcpServers } from "./local-mcp-servers.js";
@@ -40,6 +41,7 @@ export async function prepareIntegrationsModule(options: {
   /** Runner state root; obsolete local consent caches are removed at startup. */
   readonly dataDirectory: string;
   readonly phoneScreens?: PhoneScreenDriver;
+  readonly hostTransport?: HostTransport;
   readonly helperBinary?: string;
   readonly platform: NodeJS.Platform;
 }): Promise<PreparedIntegrationsModule | undefined> {
@@ -100,6 +102,7 @@ export async function prepareIntegrationsModule(options: {
     ...(phoneScreens ? { phoneScreens } : {}),
     ...(computerUse ? { computerUse } : {}),
     localMcp: new LocalMcpServers({
+      ...(options.hostTransport ? { hostTransport: options.hostTransport } : {}),
       stateDirectory: path.join(options.dataDirectory, "private", "harness-state"),
     }),
     descriptor: {

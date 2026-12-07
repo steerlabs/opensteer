@@ -11,10 +11,14 @@ const guarded = new WeakSet<TestContext["task"]>();
 const databaseFiles = new WeakSet<TestContext["task"]["file"]>();
 type CleanupContext = Pick<TestContext, "task" | "signal" | "onTestFinished">;
 
-/** beforeAll can own a database without a current test. */
+/**
+ * A database owned by a test (its body, beforeEach or fixture) is dropped when that test
+ * finishes, so only that test's late body can reach it. One owned outside a test (beforeAll)
+ * outlives each test, so every later test in its file is guarded.
+ */
 export function ownTestDatabaseFile(context?: CleanupContext): void {
-  databaseFiles.add(context?.task.file ?? TestRunner.getCurrentSuite().file);
   if (context) guardTestCleanup(context);
+  else databaseFiles.add(TestRunner.getCurrentSuite().file);
 }
 
 export function guardOwnedDatabaseTest(context: CleanupContext): void {

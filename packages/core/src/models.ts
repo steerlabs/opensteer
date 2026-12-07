@@ -204,6 +204,8 @@ export const RunnerCapabilitySchema = z.enum([
   "thread-folders-v1",
   // Accepts `host.ui-theme.set` and reports `themeState` in `runner.settings.report`.
   "ui-themes-v1",
+  // Syncs pinned plugin packages off the Run path via `host.plugins.sync` / `runner.plugins.sync-request`.
+  "plugin-sync-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 

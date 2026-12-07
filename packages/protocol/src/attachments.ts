@@ -1,4 +1,4 @@
-import { AttachmentIdSchema, attachmentMaxBytes } from "@opensteer/core";
+import { AttachmentIdSchema, ReadyAttachmentSchema, attachmentMaxBytes } from "@opensteer/core";
 import { z } from "zod";
 
 /**
@@ -22,7 +22,10 @@ export const AttachmentContentSchema = z.object({
   metadata: AttachmentContentMetadataSchema,
 });
 
+export const runAttachmentInventoryMaxEntries = 100;
 export const RunAttachmentPlanSchema = z.strictObject({
-  token: z.string().min(1).max(32_768),
+  inventory: z.array(ReadyAttachmentSchema).max(runAttachmentInventoryMaxEntries),
+  /** Whether the inventory contains every attachment admitted to this Run. */
+  complete: z.boolean(),
 });
 export type RunAttachmentPlan = z.infer<typeof RunAttachmentPlanSchema>;

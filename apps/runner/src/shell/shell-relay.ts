@@ -1,12 +1,12 @@
-import type { RunnerConfig } from "@opensteer/config";
 import {
   ShellConnectErrorSchema,
   ShellRelayRequestSchema,
   ShellRelayResponseSchema,
+  hostInternalRoutePaths,
   shellDataMessageMaxBytes,
   shellDataQueueMaxBytes,
 } from "@opensteer/protocol";
-import { runnerWebSocketTransport } from "@opensteer/runner-client";
+import type { HostTransport } from "@opensteer/runner-client";
 import { setPrivateFileMode } from "@opensteer/shared/privateFiles";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
@@ -43,7 +43,7 @@ export class ShellRelay {
   readonly #socketPath: string;
   readonly #sockets = new Set<Socket>();
   readonly #webSockets = new Set<WebSocket>();
-  readonly #transport: Pick<RunnerConfig, "controlCaPath" | "hostUrl" | "mode">;
+  readonly #hostTransport: HostTransport;
   readonly #validationTarget: string | undefined;
   readonly #drainWaiters: (() => void)[] = [];
   #binding: ShellRelayBinding | undefined;
@@ -53,13 +53,13 @@ export class ShellRelay {
   #closed = false;
 
   constructor(options: {
+    readonly hostTransport: HostTransport;
     readonly socketPath: string;
-    readonly transport: Pick<RunnerConfig, "controlCaPath" | "hostUrl" | "mode">;
     /** The setup probe's target, answered here once whether or not a Run holds the relay. */
     readonly validationTarget: string | undefined;
   }) {
     this.#socketPath = options.socketPath;
-    this.#transport = options.transport;
+    this.#hostTransport = options.hostTransport;
     this.#validationTarget = options.validationTarget;
     this.#server = createServer((socket) => this.#accept(socket));
   }
@@ -171,34 +171,20 @@ export class ShellRelay {
       refuse(socket, unlistedSentence);
       return;
     }
-    const transport = await runnerWebSocketTransport(
-      {
-        ...(this.#transport.controlCaPath ? { controlCaPath: this.#transport.controlCaPath } : {}),
-        hostOrigin: this.#transport.hostUrl,
-        mode: this.#transport.mode,
-      },
-      "/internal/v1/shell/connect",
-    );
-    // Reading the control CA yields; the Run may have let go meanwhile, and
-    // the next one's token must never open a connection accepted under this one.
     if (this.#holder(generation) !== binding || socket.destroyed) {
       refuse(socket, noRunSentence);
       return;
     }
-    transport.url.searchParams.set("target", target);
+    const path = `${hostInternalRoutePaths.shellConnect}?target=${encodeURIComponent(target)}`;
     let answered = false;
     let pumps: RelayPumpHandle[] = [];
     const stopPumps = () => {
       for (const pump of pumps) pump.stop();
       pumps = [];
     };
-    const upstream = new WebSocket(transport.url, {
-      ...(transport.ca ? { ca: transport.ca } : {}),
-      followRedirects: false,
+    const upstream = this.#hostTransport.webSocket(path, {
       headers: { authorization: `Bearer ${binding.credentials.agentTools}` },
       maxPayload: shellDataMessageMaxBytes,
-      perMessageDeflate: false,
-      rejectUnauthorized: true,
     });
     this.#webSockets.add(upstream);
     upstream.once("close", () => {

@@ -21,7 +21,7 @@ import {
   type RunnerHomeFileData,
   type RunFileTransfer,
 } from "@opensteer/protocol";
-import type { RunnerTransportPolicy } from "@opensteer/runner-client";
+import type { HostTransport } from "@opensteer/runner-client";
 import { isNetworkPath } from "@opensteer/shared/fileHref";
 import {
   NativeFsHelper,
@@ -29,8 +29,11 @@ import {
   type NativeDirectoryIdentity,
 } from "@opensteer/shared/files/native-fs-helper";
 import { attachmentFileName } from "../attachments/attachment-cache.js";
-import { runnerFileRequest } from "../attachments/host-http.js";
-import { AgentInstructionsError, readAgentHomeInstructions } from "./agent-home.js";
+import {
+  AgentInstructionsError,
+  agentInstructionsErrorMessage,
+  readAgentHomeInstructions,
+} from "./agent-home.js";
 
 const outputImageFilenamePattern = /^[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp|avif|svg)$/u;
 
@@ -142,7 +145,7 @@ export interface HomeFilesTransferClient {
 }
 
 export function createHttpHomeFilesTransferClient(
-  transport: RunnerTransportPolicy,
+  hostTransport: HostTransport,
   proof?: (
     binding: RunFileTransferBinding,
     id: string,
@@ -162,30 +165,26 @@ export function createHttpHomeFilesTransferClient(
   };
   return {
     async upload(transfer, file, signal, binding) {
-      const response = await runnerFileRequest(
-        transport,
-        runFileTransferPath(transfer.id),
-        {
+      const response = await hostTransport.request(runFileTransferPath(transfer.id), {
+        headers: {
           ...headers(transfer, binding, "PUT"),
           "content-type": runFileTransferContentType,
           "content-length": String(file.size),
           [runFileNameHeader]: encodeURIComponent(file.name),
         },
         signal,
-        boundedStream(file.body, file.size, signal),
-      );
+        upload: boundedStream(file.body, file.size, signal),
+      });
       response.destroy();
       if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
         throw new HomeFilesError("unavailable", "File transfer upload failed");
       }
     },
     async download(transfer, maxBytes, signal, binding) {
-      const response = await runnerFileRequest(
-        transport,
-        runFileTransferPath(transfer.id),
-        headers(transfer, binding, "GET"),
+      const response = await hostTransport.request(runFileTransferPath(transfer.id), {
+        headers: headers(transfer, binding, "GET"),
         signal,
-      );
+      });
       try {
         if (response.statusCode !== 200) {
           throw new HomeFilesError("unavailable", "File transfer download failed");
@@ -230,7 +229,7 @@ export class HomeFilesHandler {
   constructor(options: {
     readonly dataDirectory: string;
     readonly helperBinary: string;
-    readonly transport?: RunnerTransportPolicy;
+    readonly hostTransport?: HostTransport;
     readonly transfers?: HomeFilesTransferClient;
     readonly homeDirectory?: string;
     readonly agentHomePath?: string;
@@ -240,7 +239,9 @@ export class HomeFilesHandler {
     this.#agentHomePath = options.agentHomePath;
     this.#transfers =
       options.transfers ??
-      (options.transport ? createHttpHomeFilesTransferClient(options.transport) : undefined);
+      (options.hostTransport
+        ? createHttpHomeFilesTransferClient(options.hostTransport)
+        : undefined);
     this.#helper = new NativeFsHelper({
       binary: options.helperBinary,
       rootPolicy: "managed-local",
@@ -303,10 +304,7 @@ export class HomeFilesHandler {
       return { kind: "instructions", text: read?.text ?? null };
     } catch (error) {
       signal.throwIfAborted();
-      const message =
-        error instanceof Error && error.message
-          ? error.message.slice(0, 500)
-          : "Agent home instructions could not be read";
+      const message = agentInstructionsErrorMessage(error);
       if (error instanceof AgentInstructionsError && error.reason === "changed")
         throw new HomeFilesError("revision_mismatch", message);
       if (error instanceof AgentInstructionsError && error.reason === "too-large")

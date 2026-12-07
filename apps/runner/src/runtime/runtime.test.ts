@@ -1,7 +1,13 @@
+import { pluginSnapshotDigest } from "@opensteer/agent-plugins";
+import * as pluginCache from "../skills/plugin-cache.js";
+import { fetchPluginPackage, prunePluginCache } from "../skills/plugin-cache.js";
+import { createHostTransport, HostTransportError } from "@opensteer/runner-client";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
+import { BrowserCdpRelay } from "../browser/browser-cdp-relay.js";
+import { harnessLaunchValidationHook } from "../shell/machine-access-setup.js";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { RunFileError, RunFiles } from "../attachments/run-files.js";
 import { agentTools, appHostingGuide } from "@opensteer/agent-tools";
@@ -140,12 +146,6 @@ const testPersonalDeploymentShape = {
 const testServerDeploymentShape = {
   kind: "personal" as const,
 } as const;
-const noPlugins = async () => ({
-  cleanup: async () => undefined,
-  digest: "none",
-  directories: [],
-  skills: [],
-});
 const projectContinuationIdentity = providerContinuationIdentityProjector(
   generateKeyPairSync("ed25519").privateKey,
 );
@@ -191,15 +191,15 @@ describe("RunnerRuntime", () => {
       const registry = new HarnessRegistry();
       registry.registerDriver(driver);
       const environmentId = createId("environment");
-      const runtime = configuredRuntime({ environmentId, registry });
+      const runtime = configuredRuntime({
+        environmentId,
+        registry,
+        hostTransport: createHostTransport({
+          mode: "development",
+          hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+        }),
+      });
       const command = executeCommand(environmentId);
-      command.context = {
-        ...command.context,
-        agentTools: {
-          ...command.context.agentTools,
-          url: `http://127.0.0.1:${address.port}/internal/v1/mcp`,
-        },
-      };
       const messages: RunnerOperationalReport[] = [];
       const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
       try {
@@ -683,7 +683,7 @@ describe("RunnerRuntime", () => {
       await vi.waitFor(() => expect(driver.context?.voiceCall).toBeDefined(), { timeout: 2000 });
       const call = driver.context!.voiceCall!;
       expect(await call.offer).toBe("private-offer");
-      expect(driver.context?.agentTools.token).not.toBe(execute.context.agentTools.token);
+      expect(driver.context?.agentTools.token).not.toBe(execute.context.runToken);
       expect(driver.context?.threadStateDirectory).toContain(`call-${execute.context.runId}`);
       call.answer("private-answer");
       expect(await relay).toEqual({ ok: true, answer: "private-answer" });
@@ -888,18 +888,15 @@ describe("RunnerRuntime", () => {
     const registry = new HarnessRegistry();
     registry.registerDriver(driver);
     const environmentId = createId("environment");
-    const runtime = configuredRuntime({ environmentId, registry });
-    const base = executeCommand(environmentId);
-    const execute = {
-      ...base,
-      context: {
-        ...base.context,
-        agentTools: {
-          ...base.context.agentTools,
-          url: `http://127.0.0.1:${address.port}/internal/v1/mcp`,
-        },
-      },
-    };
+    const runtime = configuredRuntime({
+      environmentId,
+      registry,
+      hostTransport: createHostTransport({
+        mode: "development",
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+      }),
+    });
+    const execute = executeCommand(environmentId);
     const sink: RunnerMessageSink = { send: async () => undefined };
     try {
       await probeTestServer(host);
@@ -908,7 +905,7 @@ describe("RunnerRuntime", () => {
       await waitUntil(() => driver.contexts.length === 1);
       const context = driver.context!;
       expect(context.agentTools.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[\w-]+\/agent-tools$/u);
-      expect(context.agentTools.token).not.toBe(execute.context.agentTools.token);
+      expect(context.agentTools.token).not.toBe(execute.context.runToken);
 
       const stream = await fetch(context.agentTools.url, {
         headers: {
@@ -918,7 +915,7 @@ describe("RunnerRuntime", () => {
       });
       const reader = stream.body!.getReader();
       await reader.read();
-      expect(seenAuthorization).toEqual([`Bearer ${execute.context.agentTools.token}`]);
+      expect(seenAuthorization).toEqual([`Bearer ${execute.context.runToken}`]);
 
       await runtime.handleCommand(
         {
@@ -1008,7 +1005,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId: createId("environment"),
       harnesses: registry,
-      plugins: noPlugins,
       dataDirectory: temporaryRoot,
       privateStateDirectory: join(temporaryRoot, "private"),
       projectContinuationIdentity,
@@ -1120,7 +1116,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId: createId("environment"),
       harnesses: registry,
-      plugins: noPlugins,
       dataDirectory: temporaryRoot,
       privateStateDirectory: join(temporaryRoot, "private"),
       projectContinuationIdentity,
@@ -4222,7 +4217,6 @@ describe("RunnerRuntime", () => {
     let executions = 0;
     const runtime = runtimeWithLeaseGrants({
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
       bootId: "boot-trigger-test",
       browserHarnessExecutable: testBrowserHarnessExecutable,
       deploymentShape: testDeploymentShape,
@@ -4309,7 +4303,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId,
       harnesses: registry,
-      plugins: noPlugins,
       dataDirectory: dirname(testPrivateStateRoot),
       privateStateDirectory: testPrivateStateRoot,
       containment,
@@ -4458,7 +4451,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId,
       harnesses: registry,
-      plugins: noPlugins,
       dataDirectory: dirname(testPrivateStateRoot),
       privateStateDirectory: testPrivateStateRoot,
       scriptExecutor: {
@@ -4575,7 +4567,6 @@ describe("RunnerRuntime", () => {
         nativeFsHelperBinary: testNativeFsHelperBinary,
         nodeExecutable: process.execPath,
         agentSkills: testAgentSkills,
-        plugins: noPlugins,
         bootId: "boot-test",
         ...(options.earlierBootsContained !== undefined
           ? { earlierBootsContained: options.earlierBootsContained }
@@ -4764,7 +4755,6 @@ describe("RunnerRuntime", () => {
         nativeFsHelperBinary: testNativeFsHelperBinary,
         nodeExecutable: process.execPath,
         agentSkills: testAgentSkills,
-        plugins: noPlugins,
         bootId: "boot-test",
         browserHarnessExecutable: testBrowserHarnessExecutable,
         deploymentShape: testDeploymentShape,
@@ -4879,7 +4869,6 @@ describe("RunnerRuntime", () => {
         nativeFsHelperBinary: testNativeFsHelperBinary,
         nodeExecutable: process.execPath,
         agentSkills: testAgentSkills,
-        plugins: noPlugins,
         bootId: "boot-test",
         browserHarnessExecutable: testBrowserHarnessExecutable,
         deploymentShape: testDeploymentShape,
@@ -4999,7 +4988,6 @@ describe("RunnerRuntime", () => {
         nativeFsHelperBinary: testNativeFsHelperBinary,
         nodeExecutable: process.execPath,
         agentSkills: testAgentSkills,
-        plugins: noPlugins,
         bootId: "boot-test",
         browserHarnessExecutable: testBrowserHarnessExecutable,
         deploymentShape: testDeploymentShape,
@@ -5118,7 +5106,6 @@ describe("RunnerRuntime", () => {
         nativeFsHelperBinary: testNativeFsHelperBinary,
         nodeExecutable: process.execPath,
         agentSkills: testAgentSkills,
-        plugins: noPlugins,
         bootId: "boot-test",
         browserHarnessExecutable: testBrowserHarnessExecutable,
         deploymentShape: testDeploymentShape,
@@ -5650,7 +5637,6 @@ describe("RunnerRuntime", () => {
                 mcp: {
                   expiresAt: new Date(Date.now() + 60_000).toISOString(),
                   token: "mcp-1",
-                  url: "https://host.example/internal/v1/mcp",
                 },
               },
               executionGeneration: 1,
@@ -5669,7 +5655,6 @@ describe("RunnerRuntime", () => {
                 mcp: {
                   expiresAt: new Date(Date.now() + 60_000).toISOString(),
                   token: "mcp-2",
-                  url: "https://host.example/internal/v1/mcp",
                 },
               },
               executionGeneration: 1,
@@ -5733,7 +5718,6 @@ describe("RunnerRuntime", () => {
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
       bootId: "boot-test",
       browserHarnessExecutable: testBrowserHarnessExecutable,
       deploymentShape: testDeploymentShape,
@@ -5779,7 +5763,6 @@ describe("RunnerRuntime", () => {
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
       bootId: "boot-test",
       browserHarnessExecutable: testBrowserHarnessExecutable,
       deploymentShape: testDeploymentShape,
@@ -6014,7 +5997,6 @@ describe("RunnerRuntime", () => {
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
       bootId: "boot-claude-test",
       browserHarnessExecutable: testBrowserHarnessExecutable,
       deploymentShape: testDeploymentShape,
@@ -6070,12 +6052,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId,
       harnesses: registry,
-      plugins: async () => ({
-        cleanup: async () => undefined,
-        digest: "none",
-        directories: [],
-        skills: [],
-      }),
       logger: { error: () => undefined, info: () => undefined },
       dataDirectory: dirname(stateRoot),
       privateStateDirectory: stateRoot,
@@ -6122,11 +6098,34 @@ describe("RunnerRuntime", () => {
     await writeWorkspaceSkill(workspacePath, "release-notes");
     await writeWorkspaceSkill(workspacePath, "research");
     await writeWorkspaceSkill(workspacePath, "opensteer:tasks");
-    const driver = new FakeHarnessDriver("test-driver", () => new FakeHarnessSession());
+    class SkillMutatingSession extends FakeHarnessSession {
+      override async execute(turn: HarnessRunInput): Promise<void> {
+        // A known file mutation during execution must appear in the settled scan.
+        await writeWorkspaceSkill(workspacePath, "after-run");
+        await super.execute(turn);
+      }
+    }
+    const driver = new FakeHarnessDriver("test-driver", () => new SkillMutatingSession());
     const registry = new HarnessRegistry();
     registry.registerDriver(driver);
     const environmentId = createId("environment");
     const logged: string[] = [];
+    const files = ["helper", "research"].map((name) => ({
+      path: `skills/${name}/SKILL.md`,
+      mode: 0o644,
+      bytes: Buffer.from(name),
+    }));
+    const pluginDigest = pluginSnapshotDigest(files);
+    const pluginRoot = await fetchPluginPackage({
+      stateDirectory: stateRoot,
+      digest: pluginDigest,
+      fetchSnapshot: async () =>
+        files.map(({ path, mode, bytes }) => ({
+          path,
+          mode,
+          content: bytes.toString("base64"),
+        })),
+    });
     const runtime = runtimeWithLeaseGrants({
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
@@ -6136,25 +6135,6 @@ describe("RunnerRuntime", () => {
       deploymentShape: testDeploymentShape,
       environmentId,
       harnesses: registry,
-      plugins: async () => ({
-        cleanup: async () => undefined,
-        digest: "example",
-        directories: ["/state/plugin-cache/example"],
-        skills: [
-          {
-            plugin: "example",
-            localName: "research",
-            fullName: "example:research",
-            path: "/state/plugin-cache/example/research",
-          },
-          {
-            plugin: "example",
-            localName: "helper",
-            fullName: "example:helper",
-            path: "/state/plugin-cache/example/helper",
-          },
-        ],
-      }),
       logger: {
         error: () => undefined,
         info: (message) => void logged.push(message),
@@ -6173,8 +6153,6 @@ describe("RunnerRuntime", () => {
     const reports: string[][] = [];
     runtime.observeAgentHomeSkills(async (_generation, scan) => {
       reports.push(scan?.metadata.map((skill) => skill.fullName) ?? []);
-      // A known file mutation after preparation must appear in the settled scan.
-      if (reports.length === 1) await writeWorkspaceSkill(workspacePath, "after-run");
     });
     const sink: RunnerMessageSink = { send: async () => undefined };
     try {
@@ -6183,6 +6161,9 @@ describe("RunnerRuntime", () => {
         kind: "agent-home",
         folder: { ...homeFolder(command), path: workspacePath },
       };
+      command.context.plugins.versions = [
+        { digest: pluginDigest, name: "example", pluginId: "example" },
+      ];
       if (disabled)
         command.context.plugins.skillPolicy = {
           revision: 1,
@@ -6253,15 +6234,15 @@ describe("RunnerRuntime", () => {
           },
           {
             plugin: "example",
-            localName: "research",
-            fullName: "example:research",
-            path: "/state/plugin-cache/example/research",
+            localName: "helper",
+            fullName: "example:helper",
+            path: join(pluginRoot, "skills", "helper"),
           },
           {
             plugin: "example",
-            localName: "helper",
-            fullName: "example:helper",
-            path: "/state/plugin-cache/example/helper",
+            localName: "research",
+            fullName: "example:research",
+            path: join(pluginRoot, "skills", "research"),
           },
           {
             plugin: null,
@@ -8240,9 +8221,13 @@ describe("RunnerRuntime", () => {
         deploymentShape: testPersonalDeploymentShape,
         environmentId,
         mode: "production",
+        hostTransport: createHostTransport({
+          mode: "production",
+          hostOrigin: new URL("http://127.0.0.1:4310"),
+        }),
         registry,
       });
-      const base = executeCommand(environmentId, "test-driver", "http://127.0.0.1:4310");
+      const base = executeCommand(environmentId, "test-driver");
       const command = RunnerCommandSchema.parse({
         ...base,
         context: {
@@ -8288,7 +8273,6 @@ describe("RunnerRuntime", () => {
           environmentId,
           machineAccess: {
             helperBinary: testNativeFsHelperBinary,
-            hostUrl: new URL("http://127.0.0.1:4310"),
           },
           privateStateDirectory,
           registry,
@@ -8829,7 +8813,10 @@ describe("harness process environment", () => {
       );
       expect(startupFailedEvent).toMatchObject({
         event: {
-          data: { message: "Engine start-up failed via http://[REDACTED]@proxy.invalid:8080" },
+          data: {
+            message:
+              "Starting AI engine: Engine start-up failed via http://[REDACTED]@proxy.invalid:8080",
+          },
           type: "run.failed",
         },
       });
@@ -9599,7 +9586,6 @@ function homeFolder(command: { readonly workspace: RunWorkspace }): ComputerFold
 function executeCommand(
   environmentId: ReturnType<typeof createId<"environment">>,
   driverKind = "test-driver",
-  hostOrigin = "https://host.example",
 ): Extract<RunnerCommand, { type: "run.execute" }> {
   return RunnerCommandSchema.parse({
     workspace: {
@@ -9625,27 +9611,15 @@ function executeCommand(
           "opensteer:tasks",
           "opensteer:automations",
         ],
-        token: "opaque-agent-tools-token",
-        url: "https://host.example/internal/v1/mcp",
       },
-      browserCdp: {
-        url: `${hostOrigin}/internal/v1/browser-cdp`,
-      },
+      runToken: "opaque-agent-tools-token",
 
       plugins: {
         versions: [],
-        token: "plugin-cache-token",
-        url: "https://host.example/internal/v1/plugin-cache",
       },
       bindingGeneration: 3,
       executionLeaseMs: 90_000,
 
-      egress: {
-        maxRequestBytes: 8 * 1024 * 1024,
-        maxResponseBytes: 8 * 1024 * 1024,
-        relayToken: "opaque-relay-token",
-        relayUrl: "https://host.example/internal/v1/egress/relay",
-      },
       environmentId,
       harness: {
         config: {},
@@ -9720,7 +9694,7 @@ function triggerCommand(
       },
       executionGeneration: 1,
 
-      mcp: { token: "trigger-mcp-token", url: "https://host.example/internal/v1/mcp" },
+      mcp: { token: "trigger-mcp-token" },
       occurrenceId,
       revisionId,
       script: {
@@ -9963,12 +9937,16 @@ function grantRuntimeLease(
 }
 
 function runtimeWithLeaseGrants(
-  options: ConstructorParameters<typeof RunnerRuntime>[0],
+  options: Omit<ConstructorParameters<typeof RunnerRuntime>[0], "hostTransport"> &
+    Partial<Pick<ConstructorParameters<typeof RunnerRuntime>[0], "hostTransport">>,
   grantLeases = true,
 ): RunnerRuntime {
   const runtime = new RunnerRuntime({
     journalShutdownDrainMs: 0,
     ...options,
+    hostTransport:
+      options.hostTransport ??
+      createHostTransport({ mode: "development", hostOrigin: new URL("https://host.example") }),
     // These harness sessions and program executors run in memory; native inventory has its own tests.
     containment:
       options.containment ??
@@ -10002,6 +9980,8 @@ type JournalRuntimeOptions = Pick<
 function configuredRuntime(
   input: JournalRuntimeOptions & {
     readonly attachmentCache?: AttachmentCache;
+    readonly hostTransport?: ConstructorParameters<typeof RunnerRuntime>[0]["hostTransport"];
+    readonly pluginSync?: ConstructorParameters<typeof RunnerRuntime>[0]["pluginSync"];
     readonly containment?: ConstructorParameters<typeof RunnerRuntime>[0]["containment"];
     readonly manualLeaseGrants?: boolean;
     readonly deploymentShape?: ConstructorParameters<typeof RunnerRuntime>[0]["deploymentShape"];
@@ -10025,10 +10005,11 @@ function configuredRuntime(
   return runtimeWithLeaseGrants(
     {
       ...(input.attachmentCache ? { attachmentCache: input.attachmentCache } : {}),
+      ...(input.hostTransport ? { hostTransport: input.hostTransport } : {}),
+      ...(input.pluginSync ? { pluginSync: input.pluginSync } : {}),
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
       bootId: "boot-control-test",
       browserHarnessExecutable: testBrowserHarnessExecutable,
       deploymentShape: input.deploymentShape ?? testDeploymentShape,
@@ -10115,11 +10096,10 @@ function journalHostSession(
 ): AgentsWorkSession {
   return new AgentsWorkSession({
     agents: { runtime },
-    appTransport: {
-      controlCaPath: undefined,
-      hostUrl: new URL("http://localhost"),
+    hostTransport: createHostTransport({
+      hostOrigin: new URL("http://localhost"),
       mode: "development",
-    },
+    }),
     environmentId: () => environmentId,
     fail: (reason) => {
       throw new Error(reason);
@@ -10187,6 +10167,7 @@ it("invalidates warm engines when the pinned package set changes, regardless of 
     providerSessionReference: null,
     skills: undefined,
     homeSkillsDigest: "",
+    pluginsDigest: "[]",
     workspacePath: "/workspace",
     writableRoots: ["/workspace"],
   };
@@ -10224,11 +10205,303 @@ it("stops app servers on primary connection loss and Runner shutdown", async () 
   expect(stopAll).toHaveBeenCalledTimes(2);
 });
 
+it("starts a Run with a missing plugin and names it in the engine's notice", async () => {
+  const registry = new HarnessRegistry();
+  const driver = new FakeHarnessDriver("test-driver", () => new FakeHarnessSession());
+  registry.registerDriver(driver);
+  const environmentId = createId("environment");
+  const command = executeCommand(environmentId);
+  const digest = "f".repeat(64);
+  command.context.plugins.versions = [{ digest, pluginId: "missing", name: "research" }];
+  const ensure = vi.fn();
+  const fetch = vi.fn();
+  const runtime = configuredRuntime({
+    environmentId,
+    registry,
+    hostTransport: {
+      ...createHostTransport({ mode: "development", hostOrigin: new URL("https://host.example") }),
+      fetch,
+    },
+    pluginSync: { apply: vi.fn(), ensure, close: vi.fn(async () => undefined) },
+  });
+  try {
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async () => undefined });
+    await waitUntil(() => runtime.activeRunIds().length === 0);
+    expect(ensure).toHaveBeenCalledExactlyOnceWith(digest);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(driver.context?.machineAccessNotice).toContain(
+      "\n\nPlugins still downloading to this computer and unavailable in this Run: research. Their skills and files will be available in a later Run.",
+    );
+    expect(driver.context?.skills?.skills.some((skill) => skill.plugin === "research")).toBe(false);
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("retains a plugin through the Run and its idle warm engine until disposal", async () => {
+  const stateDirectory = await mkdtemp(join(tmpdir(), "runtime-warm-plugin-"));
+  const file = { path: "data.txt", mode: 0o600, bytes: Buffer.from("plugin") };
+  const digest = pluginSnapshotDigest([file]);
+  const directory = await fetchPluginPackage({
+    stateDirectory,
+    digest,
+    fetchSnapshot: async () => [
+      { path: file.path, mode: file.mode, content: file.bytes.toString("base64") },
+    ],
+  });
+  const entered = deferred<void>();
+  const finish = deferred<void>();
+  class WarmSession extends FakeHarnessSession {
+    readonly engineProcess = "shared";
+    async releaseForReuse() {
+      return true;
+    }
+    override async execute(turn: HarnessRunInput) {
+      entered.resolve();
+      await finish.promise;
+      await super.execute(turn);
+    }
+  }
+  const session = new WarmSession();
+  const stop = vi.spyOn(session, "stop");
+  const driver = new FakeHarnessDriver("test-driver", () => session);
+  const create = driver.create.bind(driver);
+  driver.create = async (input) => {
+    const adapter = await create(input);
+    return { ...adapter, capabilities: { ...adapter.capabilities, warmReuse: true } };
+  };
+  const registry = new HarnessRegistry();
+  registry.registerDriver(driver);
+  const environmentId = createId("environment");
+  const command = executeCommand(environmentId);
+  command.context.plugins.versions = [{ pluginId: "p", name: "plugin", digest }];
+  const runtime = configuredRuntime({
+    containment: new ExecutionContainment({
+      bootId: "boot-plugin-test",
+      dataDirectory: stateDirectory,
+      listProcesses: async () => [],
+    }),
+    environmentId,
+    privateStateDirectory: stateDirectory,
+    registry,
+  });
+  const afterRetention = Date.now() + 31 * 24 * 60 * 60 * 1000;
+  try {
+    try {
+      await reconcile(registry, command);
+      await runtime.handleCommand(command, { send: async () => undefined });
+      await withTimeout(entered.promise, 2_000, {
+        timeoutError: () => new Error("The engine did not start"),
+      });
+      await prunePluginCache(stateDirectory, afterRetention);
+      expect(await readFile(join(directory, file.path))).toEqual(file.bytes);
+      finish.resolve();
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(stop).not.toHaveBeenCalled();
+      await prunePluginCache(stateDirectory, afterRetention);
+      expect(await readFile(join(directory, file.path))).toEqual(file.bytes);
+    } finally {
+      finish.resolve();
+      await runtime.close();
+    }
+    expect(stop).toHaveBeenCalledTimes(1);
+    await prunePluginCache(stateDirectory, afterRetention);
+    await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(stateDirectory, { recursive: true, force: true });
+  }
+});
+
+it("reports the pre-start step and classified Host failure without exposing the Run token", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runtime-pre-start-"));
+  const hostTransport = createHostTransport({
+    mode: "development",
+    hostOrigin: new URL("https://host.example"),
+  });
+  const environmentId = createId("environment");
+  const { command, route } = commandWithRequiredAttachment(environmentId);
+  const messages: RunnerOperationalReport[] = [];
+  const errorLog = vi.fn();
+  const request = vi.fn(async () => {
+    throw new HostTransportError({
+      kind: "unreachable",
+      code: "ECONNREFUSED",
+      method: "GET",
+      origin: hostTransport.origin.origin,
+      route,
+    });
+  });
+  const cache = new AttachmentCache({
+    root: join(root, "cache"),
+    hostTransport: { ...hostTransport, request },
+  });
+  const registry = new HarnessRegistry();
+  const driver = new FakeHarnessDriver("test-driver", () => new FakeHarnessSession());
+  Object.defineProperty(driver, "capabilities", {
+    value: { ...fakeHarnessCapabilities, messageAttachments: {} },
+  });
+  registry.registerDriver(driver);
+  const runtime = configuredRuntime({
+    environmentId,
+    registry,
+    attachmentCache: cache,
+    logger: { error: errorLog, info: vi.fn() },
+  });
+  try {
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async (message) => void messages.push(message) });
+    await waitUntil(() => hasEvent(messages, "run.failed"));
+    const detail = `Host https://host.example could not be reached for GET ${route} (ECONNREFUSED); nothing was sent.`;
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        event: expect.objectContaining({
+          type: "run.failed",
+          data: expect.objectContaining({
+            message: `Preparing attachments: ${detail}`,
+            retryable: false,
+          }),
+        }),
+      }),
+    );
+    expect(driver.context).toBeUndefined();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      route,
+      expect.objectContaining({
+        headers: { authorization: `Bearer ${command.context.runToken}` },
+      }),
+    );
+    expect(errorLog).toHaveBeenCalledWith(
+      "Run preparation failed",
+      expect.objectContaining({
+        step: "Preparing attachments",
+        kind: "unreachable",
+        code: "ECONNREFUSED",
+        method: "GET",
+        route,
+        detail,
+        runId: command.context.runId,
+      }),
+    );
+    expect(JSON.stringify([messages, errorLog.mock.calls])).not.toContain(command.context.runToken);
+  } finally {
+    await runtime.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("aborts a stalled attachment when plugin preparation fails and reports the original step", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runtime-preparation-abort-"));
+  const environmentId = createId("environment");
+  const { command, route } = commandWithRequiredAttachment(environmentId);
+  const downloading = deferred<AbortSignal>();
+  const draining = deferred<void>();
+  const finishDownload = deferred<void>();
+  const cache = new AttachmentCache({
+    root: join(root, "cache"),
+    hostTransport: {
+      ...createHostTransport({ mode: "development", hostOrigin: new URL("https://host.example") }),
+      request: async (path, options) => {
+        expect(path).toBe(route);
+        const signal = options!.signal!;
+        downloading.resolve(signal);
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        draining.resolve();
+        await finishDownload.promise;
+        signal.throwIfAborted();
+        throw new Error("Expected attachment download to be canceled");
+      },
+    },
+  });
+  vi.spyOn(pluginCache, "resolveCachedRunPlugins").mockImplementationOnce(async () => {
+    await downloading.promise;
+    throw new Error("Plugin preparation could not read the cache");
+  });
+  const registry = new HarnessRegistry();
+  const driver = new FakeHarnessDriver("test-driver");
+  Object.defineProperty(driver, "capabilities", {
+    value: { ...fakeHarnessCapabilities, messageAttachments: {} },
+  });
+  registry.registerDriver(driver);
+  const runtime = configuredRuntime({
+    environmentId,
+    registry,
+    attachmentCache: cache,
+    privateStateDirectory: join(root, "state"),
+  });
+  const messages: RunnerOperationalReport[] = [];
+  const failure = "Preparing plugins: Plugin preparation could not read the cache";
+  try {
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async (message) => void messages.push(message) });
+    await withTimeout(draining.promise, 2_000, {
+      timeoutError: () => new Error("The stalled attachment was not canceled"),
+    });
+    expect((await downloading.promise).reason).toMatchObject({ message: failure });
+    expect(hasEvent(messages, "run.failed")).toBe(false);
+    finishDownload.resolve();
+    await waitUntil(() => runtime.activeRunIds().length === 0);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        event: expect.objectContaining({
+          type: "run.failed",
+          data: expect.objectContaining({ message: failure }),
+        }),
+      }),
+    );
+    expect(await readdir(await cache.directory(command.context.threadId))).toEqual([]);
+    expect(driver.context).toBeUndefined();
+  } finally {
+    finishDownload.resolve();
+    await runtime.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+function commandWithRequiredAttachment(environmentId: ReturnType<typeof createId<"environment">>) {
+  const attachmentId = createId("attachment");
+  const command = executeCommand(environmentId);
+  const message = command.inputs[0]!;
+  message.content.push({
+    type: "artifact",
+    artifactId: attachmentId,
+    mediaType: "text/plain",
+    name: "report.txt",
+  });
+  command.context.attachments = {
+    complete: true,
+    inventory: [
+      {
+        id: attachmentId,
+        threadId: command.context.threadId,
+        messageId: message.messageId,
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date().toISOString(),
+        width: null,
+        height: null,
+        uploaderId: command.context.requestedBy,
+        mediaType: "text/plain",
+        name: "report.txt",
+        state: "ready",
+        kind: "file",
+        sizeBytes: 1,
+        sha256: "a".repeat(64),
+      },
+    ],
+  };
+  return { command, route: `/v1/runner/attachments/${attachmentId}/content` };
+}
+
 it("creates the attachment directory before launch and drains file work before Run cleanup", async () => {
   const root = await mkdtemp(join(tmpdir(), "runtime-files-"));
   const cache = new AttachmentCache({
     root: join(root, "cache"),
-    transport: { mode: "development", hostOrigin: new URL("http://localhost") },
+    hostTransport: createHostTransport({
+      mode: "development",
+      hostOrigin: new URL("http://localhost"),
+    }),
   });
   const registry = new HarnessRegistry();
   const session = new HeldHarnessSession();
@@ -10295,7 +10568,10 @@ it.each([false, true])(
     await writeFile(join(agentHome, "AGENTS.md"), "the person's own instructions");
     const cache = new AttachmentCache({
       root: join(root, "cache"),
-      transport: { mode: "development", hostOrigin: new URL("http://localhost") },
+      hostTransport: createHostTransport({
+        mode: "development",
+        hostOrigin: new URL("http://localhost"),
+      }),
     });
     const registry = new HarnessRegistry();
     const driver = new FakeHarnessDriver("claude", () => new HeldHarnessSession());
@@ -10322,7 +10598,10 @@ it.each([false, true])(
     const files = new RunFiles({
       dataDirectory: join(root, "private"),
       helperBinary: testNativeFsHelperBinary,
-      transport: { mode: "development", hostOrigin: new URL("http://localhost") },
+      hostTransport: createHostTransport({
+        mode: "development",
+        hostOrigin: new URL("http://localhost"),
+      }),
     });
     await reconcile(registry, command);
     try {
@@ -10833,7 +11112,7 @@ it("keeps ordinary failures visible with NO_PROXY=* and suppresses short-secret 
           expect(failed.event.data.message).not.toContain("Runner operation failed");
           expect(failed.event.data.message).toContain("credential");
         } else {
-          expect(failed.event.data.message).toBe(probe.errorText);
+          expect(failed.event.data.message).toBe(`Starting AI engine: ${probe.errorText}`);
         }
       }
     } finally {
@@ -11122,7 +11401,6 @@ it("seeds memory pass prompts on Agent home attach, preserves edits, and re-seed
     mode: "development",
     nativeFsHelperBinary: testNativeFsHelperBinary,
     nodeExecutable: process.execPath,
-    plugins: noPlugins,
     privateStateDirectory: privateDir,
     projectContinuationIdentity,
   });
@@ -11161,6 +11439,393 @@ it("seeds memory pass prompts on Agent home attach, preserves edits, and re-seed
     await runtime.observeAgentHomeSettings(async () => undefined, home);
     expect(await readFile(join(homePath, "memory/prompts/light.md"), "utf8")).toBe(bundledLight);
   } finally {
+    await runtime.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+it.skipIf(process.platform === "win32")(
+  "runs independent preparation and startup steps concurrently",
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-runtime-concurrency-")));
+    const workspacePath = join(root, "workspace");
+    const privateStateDirectory = join(root, "private");
+    await mkdir(workspacePath, { recursive: true });
+    await mkdir(privateStateDirectory, { recursive: true });
+    await writeWorkspaceSkill(workspacePath, "parallel-skill");
+
+    const attachmentEntered = deferred<void>();
+    const releaseAttachment = deferred<void>();
+    const pluginMissingNoticed = deferred<void>();
+    const homeSkillsObserved = deferred<void>();
+
+    const attachmentCache = new AttachmentCache({
+      root: join(root, "attachments"),
+      hostTransport: createHostTransport({
+        hostOrigin: new URL("http://127.0.0.1:4310"),
+        mode: "development",
+      }),
+    });
+    const originalPrepare = attachmentCache.prepare.bind(attachmentCache);
+    vi.spyOn(attachmentCache, "prepare").mockImplementation(async (input) => {
+      attachmentEntered.resolve();
+      await withTimeout(releaseAttachment.promise, 5_000, {
+        timeoutError: () => new Error("Attachment preparation barrier timed out"),
+      });
+      return originalPrepare(input);
+    });
+
+    const cdpEntered = deferred<void>();
+    const proxyEntered = deferred<void>();
+    const machineAccessEntered = deferred<void>();
+    const releaseStartup = deferred<void>();
+    const originalCdpStart = BrowserCdpRelay.prototype.start;
+    const originalProxyStart = CredentialProxy.prototype.start;
+    const cdpStartSpy = vi
+      .spyOn(BrowserCdpRelay.prototype, "start")
+      .mockImplementation(async function (this: BrowserCdpRelay) {
+        cdpEntered.resolve();
+        await withTimeout(releaseStartup.promise, 5_000, {
+          timeoutError: () => new Error("CDP startup barrier timed out"),
+        });
+        return originalCdpStart.call(this);
+      });
+    const proxyStartSpy = vi
+      .spyOn(CredentialProxy.prototype, "start")
+      .mockImplementation(async function (this: CredentialProxy) {
+        proxyEntered.resolve();
+        await withTimeout(releaseStartup.promise, 5_000, {
+          timeoutError: () => new Error("Proxy startup barrier timed out"),
+        });
+        return originalProxyStart.call(this);
+      });
+
+    const driver = new FakeHarnessDriver("antigravity");
+    Object.defineProperty(driver, "capabilities", {
+      value: { ...fakeHarnessCapabilities, messageAttachments: {} },
+    });
+    const registry = new HarnessRegistry();
+    registry.registerDriver(driver);
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({
+      attachmentCache,
+      environmentId,
+      machineAccess: {
+        helperBinary: testNativeFsHelperBinary,
+        validationHook: {
+          execute: async (command) => {
+            machineAccessEntered.resolve();
+            await withTimeout(releaseStartup.promise, 5_000, {
+              timeoutError: () => new Error("Machine access startup barrier timed out"),
+            });
+            return harnessLaunchValidationHook.execute(command);
+          },
+        },
+      },
+      pluginSync: {
+        apply: () => undefined,
+        close: async () => undefined,
+        ensure: () => pluginMissingNoticed.resolve(),
+      },
+      privateStateDirectory,
+      registry,
+      workspacePrepare: async () => ({ instructions: undefined, path: workspacePath }),
+    });
+    runtime.observeAgentHomeSkills(async () => {
+      homeSkillsObserved.resolve();
+    });
+
+    try {
+      const base = executeCommand(environmentId, "antigravity");
+      const command = RunnerCommandSchema.parse({
+        ...base,
+        workspace: {
+          kind: "agent-home",
+          folder: { ...homeFolder(base), path: workspacePath },
+        },
+        context: {
+          ...base.context,
+          attachments: { complete: true, inventory: [] },
+          machineAccess: {
+            callerMachineName: "Tim's MacBook Pro",
+            machines: [
+              {
+                alias: "office-mac",
+                commands: true,
+                forwarding: true,
+                fullDiskAccess: true,
+                hostPublicKey:
+                  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+                lastSeenAt: new Date().toISOString(),
+                name: "Office Mac",
+                platform: "darwin",
+                runnerId: createId("runner"),
+                shares: [],
+                status: "online",
+              },
+            ],
+            omittedMachines: 0,
+          },
+          plugins: {
+            versions: [{ digest: "a".repeat(64), name: "uncached-plugin", pluginId: "uncached" }],
+          },
+        },
+      }) as Extract<RunnerCommand, { type: "run.execute" }>;
+      await reconcile(registry, command);
+      const messages: RunnerOperationalReport[] = [];
+      await expect(
+        runtime.handleCommand(command, {
+          send: async (message) => void messages.push(message),
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      // Preparation concurrency: plugin resolution and home-skills scan finish while
+      // attachment preparation is still blocked at its barrier.
+      await withTimeout(attachmentEntered.promise, 5_000, {
+        timeoutError: () => new Error("Attachment prepare never entered"),
+      });
+      await withTimeout(
+        Promise.all([pluginMissingNoticed.promise, homeSkillsObserved.promise]),
+        5_000,
+        {
+          timeoutError: () =>
+            new Error(
+              "Plugin resolution and home skills scan did not run concurrently with attachments",
+            ),
+        },
+      );
+      releaseAttachment.resolve();
+
+      // Startup concurrency: CDP relay, credential proxy, and machine-access setup all enter
+      // before any of them resolves.
+      await withTimeout(
+        Promise.all([cdpEntered.promise, proxyEntered.promise, machineAccessEntered.promise]),
+        5_000,
+        {
+          timeoutError: () =>
+            new Error(
+              "Browser relay, credential proxy, and machine access setup did not start concurrently",
+            ),
+        },
+      );
+      releaseStartup.resolve();
+
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(hasEvent(messages, "run.completed")).toBe(true);
+    } finally {
+      releaseAttachment.resolve();
+      releaseStartup.resolve();
+      cdpStartSpy.mockRestore();
+      proxyStartSpy.mockRestore();
+      await runtime.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "tears down already-started relays and machine access when a concurrent startup branch rejects",
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-runtime-partial-fail-")));
+    const workspacePath = join(root, "workspace");
+    const privateStateDirectory = join(root, "private");
+    await mkdir(workspacePath, { recursive: true });
+    await mkdir(privateStateDirectory, { recursive: true });
+
+    let startedCdpUrl: string | undefined;
+    let startedMachineAccessDir: string | undefined;
+    const cdpStarted = deferred<void>();
+    const machineAccessProbed = deferred<void>();
+    const originalCdpStart = BrowserCdpRelay.prototype.start;
+    const cdpStartSpy = vi
+      .spyOn(BrowserCdpRelay.prototype, "start")
+      .mockImplementation(async function (this: BrowserCdpRelay) {
+        const url = await originalCdpStart.call(this);
+        startedCdpUrl = url;
+        cdpStarted.resolve();
+        return url;
+      });
+    const cdpCloseSpy = vi.spyOn(BrowserCdpRelay.prototype, "close");
+    const proxyStartSpy = vi
+      .spyOn(CredentialProxy.prototype, "start")
+      .mockImplementation(async () => {
+        await withTimeout(Promise.all([cdpStarted.promise, machineAccessProbed.promise]), 3_000, {
+          timeoutError: () =>
+            new Error("Sibling startup branches did not start before simulated failure"),
+        });
+        throw new Error("Simulated credential proxy bind failure");
+      });
+
+    const driver = new FakeHarnessDriver("antigravity");
+    const registry = new HarnessRegistry();
+    registry.registerDriver(driver);
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({
+      environmentId,
+      machineAccess: {
+        helperBinary: testNativeFsHelperBinary,
+        validationHook: {
+          execute: async (command) => {
+            const firstPathEntry = command.environment.PATH?.split(":")[0];
+            if (firstPathEntry) startedMachineAccessDir = dirname(firstPathEntry);
+            try {
+              const result = await harnessLaunchValidationHook.execute(command);
+              if (command.arguments.includes("ssh-proxy")) machineAccessProbed.resolve();
+              return result;
+            } catch (error) {
+              machineAccessProbed.resolve();
+              throw error;
+            }
+          },
+        },
+      },
+      privateStateDirectory,
+      registry,
+      workspacePrepare: async () => ({ instructions: undefined, path: workspacePath }),
+    });
+
+    try {
+      const base = executeCommand(environmentId, "antigravity");
+      const command = RunnerCommandSchema.parse({
+        ...base,
+        context: {
+          ...base.context,
+          machineAccess: {
+            callerMachineName: "Tim's MacBook Pro",
+            machines: [
+              {
+                alias: "office-mac",
+                commands: true,
+                forwarding: true,
+                fullDiskAccess: true,
+                hostPublicKey:
+                  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+                lastSeenAt: new Date().toISOString(),
+                name: "Office Mac",
+                platform: "darwin",
+                runnerId: createId("runner"),
+                shares: [],
+                status: "online",
+              },
+            ],
+            omittedMachines: 0,
+          },
+        },
+      }) as Extract<RunnerCommand, { type: "run.execute" }>;
+      await reconcile(registry, command);
+      const messages: RunnerOperationalReport[] = [];
+      await runtime.handleCommand(command, {
+        send: async (message) => void messages.push(message),
+      });
+
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(messages).toContainEqual(
+        expect.objectContaining({
+          event: expect.objectContaining({
+            type: "run.failed",
+            data: expect.objectContaining({
+              message: expect.stringContaining(
+                "Starting local proxy: Simulated credential proxy bind failure",
+              ),
+            }),
+          }),
+        }),
+      );
+      expect(cdpCloseSpy).toHaveBeenCalled();
+      expect(startedCdpUrl).toBeTruthy();
+      expect(startedMachineAccessDir).toBeTruthy();
+      // The machine-access launch directory created by the sibling branch was cleaned up.
+      expect(existsSync(startedMachineAccessDir!)).toBe(false);
+    } finally {
+      cdpStartSpy.mockRestore();
+      cdpCloseSpy.mockRestore();
+      proxyStartSpy.mockRestore();
+      await runtime.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  },
+);
+
+it("does not block Run startup on hanging or rejecting skill and settings observers", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-runtime-observers-")));
+  const workspacePath = join(root, "workspace");
+  const privateStateDirectory = join(root, "private");
+  await mkdir(workspacePath, { recursive: true });
+  await mkdir(privateStateDirectory, { recursive: true });
+  await writeWorkspaceSkill(workspacePath, "observed-skill");
+
+  const driver = new FakeHarnessDriver("antigravity");
+  const registry = new HarnessRegistry();
+  registry.registerDriver(driver);
+  const environmentId = createId("environment");
+  const errors: string[] = [];
+  const runtime = configuredRuntime({
+    environmentId,
+    logger: {
+      error: (message) => void errors.push(message),
+      info: () => undefined,
+    },
+    privateStateDirectory,
+    registry,
+    workspacePrepare: async () => ({ instructions: undefined, path: workspacePath }),
+  });
+
+  const holdObservers = deferred<void>();
+  let skillCalls = 0;
+  let settingsCalls = 0;
+  runtime.observeAgentHomeSkills(async () => {
+    skillCalls += 1;
+    await withTimeout(holdObservers.promise, 10_000, {
+      timeoutError: () => new Error("Held skill observer timed out"),
+    });
+  });
+  await runtime.observeAgentHomeSettings(async () => {
+    settingsCalls += 1;
+    await withTimeout(holdObservers.promise, 10_000, {
+      timeoutError: () => new Error("Held settings observer timed out"),
+    });
+  });
+
+  try {
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = {
+      send: async (message) => void messages.push(message),
+    };
+    const runWithHome = async () => {
+      const before = messages.length;
+      const base = executeCommand(environmentId, "antigravity");
+      const command = RunnerCommandSchema.parse({
+        ...base,
+        workspace: {
+          kind: "agent-home",
+          folder: { ...homeFolder(base), path: workspacePath },
+        },
+      }) as Extract<RunnerCommand, { type: "run.execute" }>;
+      await reconcile(registry, command);
+      await runtime.handleCommand(command, sink);
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      return messages.slice(before);
+    };
+
+    // Both observers remain pending throughout the entire Run, yet startup and completion proceed.
+    const firstMessages = await runWithHome();
+    expect(hasEvent(firstMessages, "run.completed")).toBe(true);
+    expect(skillCalls).toBeGreaterThanOrEqual(1);
+    expect(settingsCalls).toBeGreaterThanOrEqual(1);
+    holdObservers.resolve();
+
+    // Rejecting observers are caught safely and logged without failing the Run.
+    runtime.observeAgentHomeSkills(async () => {
+      throw new Error("skill observer boom");
+    });
+    await runtime.observeAgentHomeSettings(async () => {
+      throw new Error("settings observer boom");
+    });
+    const secondMessages = await runWithHome();
+    expect(hasEvent(secondMessages, "run.completed")).toBe(true);
+    await waitUntil(() => errors.includes("Failed to report Agent home skills"));
+  } finally {
+    holdObservers.resolve();
     await runtime.close();
     await rm(root, { force: true, recursive: true });
   }

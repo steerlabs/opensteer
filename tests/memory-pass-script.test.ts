@@ -1,5 +1,6 @@
 import type { HarnessProcessLaunch } from "../packages/harness/src/index.js";
 import { createId } from "../packages/core/src/ids.js";
+import { createHostTransport } from "../packages/runner-client/src/index.js";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -99,15 +100,16 @@ describe("memoryPassScript real execution (AA1)", () => {
     await mkdir(join(workspacePath, ".opensteer"), { mode: 0o700, recursive: true });
     const mcp = await makeStandInMcpServer();
     const endpoints = await startProgramEndpoints({
-      capabilities: () => ({
-        browserCdp: null,
-        mcp: {
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          token: "host-tok",
-          url: mcp.url,
-        },
+      browserCdp: false,
+      hostTransport: createHostTransport({
+        hostOrigin: new URL("/", mcp.url),
+        mode: "development",
       }),
-      transport: { mode: "development" },
+      mode: "trigger",
+      resolveBrowserToken: () => {
+        throw new Error("Browser CDP token unused in memory-pass-script test");
+      },
+      resolveMcpToken: () => "host-tok",
     });
     const executor = new AutomationScriptExecutor({
       cli: installOpensteerCli(join(privateDirectory, "opensteer-cli")),

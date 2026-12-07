@@ -63,6 +63,7 @@ import {
   type RunnerAuxiliaryChallenge,
   type RunnerConnectionFence,
   type RunnerDescriptor,
+  runExecuteRequiredCapabilities,
 } from "@opensteer/protocol";
 import {
   canonicalRunnerPublicKeyPem,
@@ -189,7 +190,7 @@ integration("Host vertical slice", () => {
     const config = testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9"));
     runtime = await createHostRuntime(config, {});
     await runtime.listen();
-    const origin = config.runtimeOrigin.origin;
+    const origin = config.canonicalOrigin.origin;
     await initializeOwnerSession(origin);
 
     const unauthorized = await testRpcRequest(origin, "personal.shell.get", {});
@@ -516,7 +517,7 @@ integration("Host vertical slice", () => {
     await expect(findPersonalSettings(store.database)).resolves.toBeNull();
 
     await host.listen();
-    await initializeOwnerSession(config.runtimeOrigin.origin);
+    await initializeOwnerSession(config.canonicalOrigin.origin);
     accountCaller = await attachHostingComputer(host, config, ownerSessionHeaders!);
     const { ownerId } = await vi.waitFor(() => personalSettings(store.database));
     const { threadId } = await createPersonalRunFixturePort(store).createTask({
@@ -576,7 +577,7 @@ integration("Host vertical slice", () => {
     const config = testHostConfig(port, dataDirectory, new URL("http://127.0.0.1:9"));
     runtime = await createHostRuntime(config);
     await runtime.listen();
-    const origin = config.runtimeOrigin.origin;
+    const origin = config.canonicalOrigin.origin;
     await initializeOwnerSession(origin);
     const descriptor = agentsRunnerDescriptor({
       bootId: `rbt_${randomUUID()}`,
@@ -2044,7 +2045,7 @@ integration("Host vertical slice", () => {
     const config = testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9"));
     runtime = await createHostRuntime(config);
     await runtime.listen();
-    const origin = config.runtimeOrigin.origin;
+    const origin = config.canonicalOrigin.origin;
     await initializeOwnerSession(origin);
 
     accountCaller = await attachHostingComputer(runtime, config, ownerSessionHeaders!, true);
@@ -2280,7 +2281,6 @@ integration("Host vertical slice", () => {
       exposure: "loopback",
       personalAccountIssuer: accountIssuer,
       canonicalOrigin: new URL(`http://localhost:${hostPort}`),
-      runtimeOrigin: new URL(`http://localhost:${hostPort}`),
       deploymentShape: { kind: "personal" },
       personal: { environmentId: ownerEnvironmentId, agentHome: join(dataDirectory, "home") },
     };
@@ -2289,7 +2289,7 @@ integration("Host vertical slice", () => {
       personalAccountGrantFetch,
     });
     await runtime.listen();
-    const origin = config.runtimeOrigin.origin;
+    const origin = config.canonicalOrigin.origin;
     const bootstrapUrl = `http://127.0.0.1:${hostPort}/v1/local-bootstrap`;
     const localSupervisorHeaders = {
       authorization: `Bearer ${"personal-owner-claim".padEnd(32, "x")}`,
@@ -3328,7 +3328,6 @@ integration("Host vertical slice", () => {
       exposure: "loopback",
       personalAccountIssuer: accountIssuer,
       canonicalOrigin: new URL(`http://localhost:${hostPort}`),
-      runtimeOrigin: new URL(`http://localhost:${hostPort}`),
       deploymentShape: { kind: "personal" },
       personal: { environmentId: ownerEnvironmentId, agentHome: join(dataDirectory, "home") },
     };
@@ -3337,7 +3336,7 @@ integration("Host vertical slice", () => {
       personalAccountGrantFetch: accountFetch,
     });
     await runtime.listen();
-    const origin = config.runtimeOrigin.origin;
+    const origin = config.canonicalOrigin.origin;
     const claimed = await fetch(`${origin}/v1/rpc/auth.setup.claim`, {
       body: JSON.stringify({
         kind: "local-machine-owner",
@@ -3612,7 +3611,7 @@ integration("Host vertical slice", () => {
     runtime = await createHostRuntime(config);
     await runtime.listen();
 
-    const response = await fetch(`${config.runtimeOrigin.origin}/v1/local-bootstrap`);
+    const response = await fetch(`${config.canonicalOrigin.origin}/v1/local-bootstrap`);
     expect(response.status).toBe(404);
   });
 });
@@ -3647,7 +3646,7 @@ async function attachHostingComputer(
   ownerHeaders: Record<string, string>,
   remoteAccess = false,
 ) {
-  const local = await jsonFetch(`${config.runtimeOrigin.origin}/v1/local-bootstrap`, {
+  const local = await jsonFetch(`${config.canonicalOrigin.origin}/v1/local-bootstrap`, {
     headers: {
       authorization: `Bearer ${config.identity.localOwnerClaimToken}`,
       [hostApiVersionHeader]: String(hostApiVersion),
@@ -3667,7 +3666,7 @@ async function attachHostingComputer(
       store: runtime.store,
       config,
       hostPort: config.port,
-      origin: config.runtimeOrigin,
+      origin: config.canonicalOrigin,
       ownerId,
       ownerHeaders,
       hostingComputerId: computerId,
@@ -3948,14 +3947,8 @@ function agentsRunnerDescriptor(input: {
     capabilities: [
       ...new Set([
         ...(input.capabilities ?? []),
-        "native-session-continuation-v1",
-        "assignments-v1",
-        "steer-answer-v1",
+        ...runExecuteRequiredCapabilities,
         "browser-page-input-v1",
-        "thread-state-v1",
-        "requester-time-zone-v1",
-        "agent-tools-plan-v1",
-        "execution-plane-v2",
         "run-events-v2",
       ]),
     ],

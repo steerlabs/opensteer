@@ -827,7 +827,6 @@ integration("agent-to-agent messaging round trip", () => {
     const f = await createMessagingFixture();
     const claims = claimsByToken.get(f.tokenA)!;
     const mcp = new OpensteerMcpService({
-      publicUrl: new URL("http://localhost"),
       store: store,
       handlers: service.service.options.handlers,
       callers: new AgentCallerResolver({

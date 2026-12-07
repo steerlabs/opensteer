@@ -17,10 +17,6 @@ import { SignedTokenClaimsSchema, type SignedTokenService } from "../identity/ho
 // Each use is authorized against the renewable live execution binding.
 export const runCapabilityLifetimeSeconds = 24 * 60 * 60;
 export const RunCapabilityScopeSchema = z.strictObject({
-  pluginDigests: z
-    .array(z.string().regex(/^[a-f0-9]{64}$/u))
-    .max(128)
-    .optional(),
   bindingGeneration: z.number().int().positive(),
   environmentId: EnvironmentIdSchema,
   // Tokens issued before grants existed name none; their Run's grant is found

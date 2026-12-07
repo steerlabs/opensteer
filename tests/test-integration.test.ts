@@ -136,6 +136,16 @@ describe("integration-test launcher", () => {
       vitestArguments: ["-t", "x"],
     });
     expect(() => integrationTestArguments(["--config"])).toThrow("--config needs");
+    expect(integrationTestArguments(["--help"])).toEqual({ help: true, vitestArguments: [] });
+    expect(integrationTestArguments(["--", "--preflight", "-h"])).toEqual({
+      preflight: true,
+      help: true,
+      vitestArguments: [],
+    });
+    // A test name is Vitest's, not a request for the launcher's help.
+    expect(integrationTestArguments(["--", "tests/scripts-help.test.ts", "-t", "--help"])).toEqual({
+      vitestArguments: ["tests/scripts-help.test.ts", "-t", "--help"],
+    });
   });
 
   it("uses an explicit database pair without invoking Docker", async () => {

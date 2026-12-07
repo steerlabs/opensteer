@@ -28,7 +28,6 @@ export async function measureMcpContext(
     },
   );
   const service = new OpensteerMcpService({
-    publicUrl: new URL("http://localhost"),
     handlers: unavailable as never,
     ...(options?.connectionPasswords === undefined
       ? {}

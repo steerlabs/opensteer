@@ -122,7 +122,6 @@ async function mcp(
     callers: { authenticate: async () => native },
     handlers: handlers as AgentToolHandlers,
     store: dependencies.store,
-    publicUrl: new URL("http://127.0.0.1"),
   });
   return {
     connection,

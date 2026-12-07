@@ -218,7 +218,6 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
           },
         },
         store: f.store,
-        publicUrl: new URL("https://host.test"),
       });
       try {
         const options = { operationKey: "unavailable-list" };

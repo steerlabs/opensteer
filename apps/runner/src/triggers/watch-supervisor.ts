@@ -8,7 +8,8 @@ import {
 import { delay } from "@opensteer/shared/delay";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { safeMessage } from "@opensteer/shared/safeMessage";
-import type { RunnerConfig } from "@opensteer/config";
+import { hostInternalRoutePaths, hostRoute } from "@opensteer/protocol";
+import type { HostTransport } from "@opensteer/runner-client";
 import {
   assertAutomationSecretsWithinBounds,
   automationSecretEnvName,
@@ -105,7 +106,7 @@ export interface WatchSupervisorOptions {
   readonly terminate: (
     executionId: string,
   ) => Promise<import("../runtime/execution-containment.js").TerminationProof>;
-  readonly transport: Pick<RunnerConfig, "mode">;
+  readonly hostTransport: HostTransport;
   readonly agentHome: AgentHomeAccess;
 }
 
@@ -127,7 +128,7 @@ export class WatchSupervisor {
   readonly #onStopped: WatchSupervisorOptions["onStopped"];
   readonly #restartBackoffMs: (restartCount: number) => number;
   readonly #terminate: WatchSupervisorOptions["terminate"];
-  readonly #transport: WatchSupervisorOptions["transport"];
+  readonly #hostTransport: HostTransport;
   readonly #executionRoot: string;
   readonly #privateRoot: string;
   readonly #watches = new Map<TriggerWatchActivationId, ActiveWatch>();
@@ -148,7 +149,7 @@ export class WatchSupervisor {
     this.#restartBackoffMs = options.restartBackoffMs ?? watchRestartBackoffMs;
     this.#terminate = options.terminate;
     this.#onStopped = options.onStopped;
-    this.#transport = options.transport;
+    this.#hostTransport = options.hostTransport;
     this.#privateRoot = resolve(options.privateStateDirectory, "watches");
     this.#executionRoot = join(this.#privateRoot, "executions", randomUUID());
     this.#agentHome = options.agentHome;
@@ -518,16 +519,13 @@ export class WatchSupervisor {
         return loaded;
       }
     }
-    const url = new URL(
-      `/internal/v1/triggers/revisions/${active.desired.revisionId}/script`,
-      active.desired.capabilities.mcp.url,
-    );
-    const response = await fetch(url, {
+    const path = hostRoute(hostInternalRoutePaths.triggerRevisionScript, {
+      revisionId: active.desired.revisionId,
+    });
+    const response = await this.#hostTransport.fetch(path, {
       headers: { authorization: `Bearer ${active.desired.capabilities.mcp.token}` },
-      redirect: "error",
       signal: active.abort.signal,
     });
-    if (!response.ok) throw new Error(`Watch script fetch failed (${response.status})`);
     const loaded = WatchScriptResponseSchema.parse(
       await readBoundedJson(response, {
         expectedContentType: "application/json",
@@ -555,10 +553,11 @@ export class WatchSupervisor {
   async #ensureEndpoints(active: ActiveWatch): Promise<void> {
     await securePrivateDirectory(active.executionDirectory);
     active.endpoints ??= await startProgramEndpoints({
-      capabilities: () => active.desired.capabilities,
+      browserCdp: active.desired.capabilities.browserCdp !== null,
+      mode: "watch",
       resolveBrowserToken: () => this.#freshBrowserToken(active),
       resolveMcpToken: () => this.#freshMcpToken(active),
-      transport: this.#transport,
+      hostTransport: this.#hostTransport,
     });
   }
 

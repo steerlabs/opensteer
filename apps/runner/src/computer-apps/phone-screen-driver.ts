@@ -18,7 +18,7 @@ import type {
   PhoneDisplayInstalledAppsResult,
   RunnerAuxiliaryFrameFence,
 } from "@opensteer/protocol";
-import type { RunnerTransportPolicy } from "@opensteer/runner-client";
+import type { HostTransport } from "@opensteer/runner-client";
 
 type ScreenFrame<Frame> = Frame extends object
   ? Omit<Frame, keyof RunnerAuxiliaryFrameFence | "module"> & DeviceDriverTarget
@@ -74,7 +74,7 @@ export interface PhoneScreenDriver {
   connect(options: {
     readonly fence: RunnerAuxiliaryFrameFence;
     readonly emit: (event: PhoneScreenDriverEvent) => Promise<void>;
-    readonly transport?: RunnerTransportPolicy;
+    readonly hostTransport?: HostTransport;
   }): PhoneScreenDriverConnection;
   /** Invalidate every connection and finish releasing the driver's resources. */
   shutdown(): Promise<void> | void;

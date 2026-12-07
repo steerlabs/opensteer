@@ -77,12 +77,7 @@ import { ComputerAppPlatformSchema } from "@opensteer/integration-core/computer-
 import { TriggerExecutionOutputSchema, TriggerScriptEventSchema } from "@opensteer/triggers/models";
 import { AutomationScriptSchema } from "@opensteer/triggers/script";
 import { z } from "zod";
-import { RunEgressPlanSchema } from "./access.js";
-import {
-  RunAgentToolsPlanSchema,
-  RunBrowserCdpPlanSchema,
-  RunPluginsPlanSchema,
-} from "./run-plans.js";
+import { PinnedPluginSchema, RunAgentToolsPlanSchema, RunPluginsPlanSchema } from "./run-plans.js";
 import { RunAttachmentPlanSchema } from "./attachments.js";
 import { BrowserEngineSchema } from "./browser-profile-storage.js";
 import { CorrelationIdSchema, ProtocolErrorSchema } from "./common.js";
@@ -173,10 +168,9 @@ export const RunExecutionContextSchema = z.strictObject({
   /** Scoped to files already admitted to this provider session and this frozen Run. */
   attachments: RunAttachmentPlanSchema.optional(),
   agentTools: RunAgentToolsPlanSchema,
-  browserCdp: RunBrowserCdpPlanSchema,
+  runToken: capabilityTokenSchema,
   plugins: RunPluginsPlanSchema,
   bindingGeneration: z.number().int().positive(),
-  egress: RunEgressPlanSchema,
   environmentId: EnvironmentIdSchema,
   /**
    * How long the Run survives without a renewal from the Host. The Runner
@@ -185,8 +179,8 @@ export const RunExecutionContextSchema = z.strictObject({
    */
   executionLeaseMs: executionLeaseMsSchema,
   /**
-   * When to ask for fresh capability tokens, from a Host that answers
-   * `runner.grants.refresh`. Absent, the Run keeps the tokens it was given.
+   * When to ask for a fresh Run token, from a Host that answers
+   * `runner.grants.refresh`. Absent, the Run keeps the token it was given.
    */
   credentialRefreshAfterMs: z.number().int().min(1_000).max(86_400_000).optional(),
   /**
@@ -336,8 +330,7 @@ const ExecuteRunSchema = runnerCommandBase.extend({
 });
 
 export const TriggerCapabilityPlanSchema = z.strictObject({
-  token: z.string().min(1).max(4_096),
-  url: z.url(),
+  token: capabilityTokenSchema,
 });
 
 export const WatchCapabilityPlanSchema = TriggerCapabilityPlanSchema.extend({
@@ -1355,6 +1348,51 @@ export const agentSessionGuardsCapability = "agent-session-guards-v1" as const;
 export const threadFoldersCapability = "thread-folders-v1" as const;
 /** A Runner that accepts `host.ui-theme.set` and reports `themeState` in `runner.settings.report`. */
 export const uiThemesCapability = "ui-themes-v1" as const;
+/** A Runner that can warm its plugin cache outside of a Run. */
+export const pluginSyncCapability = "plugin-sync-v1" as const;
+
+export const runExecuteRequiredCapabilities = [
+  "execution-plane-v2",
+  "native-session-continuation-v1",
+  "assignments-v1",
+  "thread-state-v1",
+  "agent-tools-plan-v1",
+  "settings-plugin-policy-v1",
+  "message-origin-v1",
+  "steer-answer-v1",
+  threadFoldersCapability,
+  pluginSyncCapability,
+] as const satisfies readonly z.infer<typeof RunnerCapabilitySchema>[];
+
+export const hostPluginsSyncMaxVersionsPerChunk = 128;
+
+export const HostPluginsSyncSchema = z
+  .strictObject({
+    ...fencedMessageBase,
+    type: z.literal("host.plugins.sync"),
+    manifestId: z.string().min(1).max(128),
+    chunkIndex: z.number().int().nonnegative().max(1023),
+    chunkCount: z.number().int().positive().max(1024),
+    versions: z.array(PinnedPluginSchema).max(hostPluginsSyncMaxVersionsPerChunk),
+    token: capabilityTokenSchema,
+    tokenExpiresAt: IsoDateTimeSchema,
+  })
+  .superRefine((value, context) => {
+    if (value.chunkIndex >= value.chunkCount) {
+      context.addIssue({
+        code: "custom",
+        message: "chunkIndex must be less than chunkCount",
+        path: ["chunkIndex"],
+      });
+    }
+  });
+export type HostPluginsSync = z.infer<typeof HostPluginsSyncSchema>;
+
+export const RunnerPluginsSyncRequestSchema = z.strictObject({
+  ...fencedMessageBase,
+  type: z.literal("runner.plugins.sync-request"),
+});
+export type RunnerPluginsSyncRequest = z.infer<typeof RunnerPluginsSyncRequestSchema>;
 
 /** The person stopped agents on this computer; nothing new starts until they resume. */
 export const RunnerAgentsStoppedSchema = z.strictObject({
@@ -2065,15 +2103,31 @@ export const LiveMachineFactsSchema = RunnerMachineFactsSchema.extend({
 });
 export type LiveMachineFacts = z.infer<typeof LiveMachineFactsSchema>;
 
+export const RunnerAgentInstructionsReportSchema = z.strictObject({
+  ...fencedMessageBase,
+  type: z.literal("runner.agent-instructions.report"),
+  environmentId: EnvironmentIdSchema,
+  readSequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  readAt: IsoDateTimeSchema,
+  result: z.discriminatedUnion("status", [
+    z.strictObject({ status: z.literal("present"), text: AgentInstructionsTextSchema }),
+    z.strictObject({ status: z.literal("missing") }),
+    z.strictObject({ status: z.literal("unusable"), message: z.string().min(1).max(500) }),
+  ]),
+});
+export type RunnerAgentInstructionsReport = z.infer<typeof RunnerAgentInstructionsReportSchema>;
+
 export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
   RunnerBackgroundTextResultSchema,
   RunnerSkillMetadataReportSchema,
   RunnerSettingsReportSchema,
+  RunnerAgentInstructionsReportSchema,
   RunnerSetUiThemeResultSchema,
   RunnerAgentHomeReportSchema,
   RunnerAppResultSchema,
   RunnerAppStateSchema,
   RunnerAppsSyncResultSchema,
+  RunnerPluginsSyncRequestSchema,
   RunnerRunFileResultSchema,
   RunnerHomeFileResultSchema,
   RunnerOutputImagePublishSchema,
@@ -2112,7 +2166,7 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
     requestId: RunnerAuxiliaryRequestIdSchema,
     type: z.literal("runner.auxiliary.ticket-request"),
   }),
-  /** Fresh capability tokens for a Run this connection holds, while its grant stands. */
+  /** A fresh token for a Run this connection holds, while its grant stands. */
   z.strictObject({
     ...fencedMessageBase,
     requestId: RunnerAuxiliaryRequestIdSchema,
@@ -2350,6 +2404,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
   HostBackgroundTextSchema,
   RunnerChallengeSchema,
   HostAppsSyncSchema,
+  HostPluginsSyncSchema,
   ...HostAppRequestSchema.options,
   ...HostRunFileRequestSchema.options,
   ...HostHomeFileRequestSchema.options,
@@ -2398,7 +2453,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
   /**
    * The answer to `runner.grants.refresh`. `refused` is final: the Run's grant
    * has ended. `unavailable` says only that the Host could not decide now, so
-   * the Runner keeps its tokens and asks again.
+   * the Runner keeps its token and asks again.
    */
   z.strictObject({
     ...fencedMessageBase,
@@ -2406,8 +2461,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     result: z.discriminatedUnion("status", [
       z.strictObject({
         credentials: z.strictObject({
-          agentTools: capabilityTokenSchema,
-          attachments: capabilityTokenSchema.optional(),
+          run: capabilityTokenSchema,
         }),
         status: z.literal("issued"),
       }),

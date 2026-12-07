@@ -5,7 +5,6 @@ import {
   AesGcmCredentialVault,
   AesGcmSecretVault,
   createCredentialResponseRedactor,
-  HostEgressGateway,
   StaticEncryptionKeyProvider,
 } from "./index.js";
 import { isPublicIp } from "./public-network.js";
@@ -80,52 +79,6 @@ describe("credential response redactor", () => {
     expect(output).not.toContain(secret);
     expect(output).not.toContain(encodeURIComponent(secret));
     expect(output).not.toContain(Buffer.from(secret).toString("base64"));
-  });
-});
-
-describe("Host egress gateway", () => {
-  it("blocks loopback and private-network SSRF targets", async () => {
-    const gateway = new HostEgressGateway();
-    await expect(
-      gateway.forward({
-        bodyBase64: "",
-        headers: {},
-        method: "GET",
-        url: "http://127.0.0.1/latest/meta-data",
-      }),
-    ).rejects.toMatchObject({ code: "forbidden" });
-  });
-
-  it("never forwards a legacy credential handle", async () => {
-    const gateway = new HostEgressGateway();
-    await expect(
-      gateway.forward({
-        bodyBase64: "",
-        headers: { authorization: "Bearer os_secret_abcdefghijklmnopqrstuv" },
-        method: "GET",
-        url: "https://example.com/",
-      }),
-    ).rejects.toMatchObject({ code: "forbidden" });
-  });
-
-  it("rejects ambiguous base64 and tunnel methods before opening a connection", async () => {
-    const gateway = new HostEgressGateway();
-    await expect(
-      gateway.forward({
-        bodyBase64: "not base64",
-        headers: {},
-        method: "POST",
-        url: "https://example.com",
-      }),
-    ).rejects.toMatchObject({ code: "forbidden" });
-    await expect(
-      gateway.forward({
-        bodyBase64: "",
-        headers: {},
-        method: "CONNECT",
-        url: "https://example.com",
-      }),
-    ).rejects.toMatchObject({ code: "forbidden" });
   });
 });
 

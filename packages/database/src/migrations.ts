@@ -54,6 +54,10 @@ import {
   retiredHarnessConfigMigrationName,
 } from "./retired-harness-config-migration.js";
 export { retiredHarnessConfigMigrationName } from "./retired-harness-config-migration.js";
+import {
+  agentHomeInstructionsMigrationName,
+  applyAgentHomeInstructions,
+} from "./agent-home-instructions-migration.js";
 import { TASK_WORK_SQL, taskWorkMigrationName } from "./task-work-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
@@ -1344,6 +1348,7 @@ export function migrationProvider(options?: {
                   await sql.raw(RETIRED_HARNESS_CONFIG_SQL).execute(database);
                 },
               },
+              [agentHomeInstructionsMigrationName]: { up: applyAgentHomeInstructions },
               [taskWorkMigrationName]: {
                 async up(database) {
                   await sql.raw(TASK_WORK_SQL).execute(database);

@@ -2368,8 +2368,6 @@ describeStore("connection grants and lineage", (it) => {
       },
       runners: { identityForEnvironment: () => identity, reconcileWatches },
       browser: { hasBrowserProfiles: async () => false },
-      browserCdpUrl: "wss://host.test",
-      mcpUrl: "https://host.test",
       controlTokens: { issue },
       watchBrowserTokens: { issue },
       onChanged: () => undefined,

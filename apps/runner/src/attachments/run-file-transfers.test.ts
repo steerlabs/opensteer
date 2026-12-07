@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { Readable } from "node:stream";
@@ -35,7 +36,10 @@ it("streams uploads and downloads with transfer authority, name and declared siz
   const files = new RunFiles({
     dataDirectory: root,
     helperBinary: process.execPath,
-    transport: { mode: "development", hostOrigin: new URL(`http://127.0.0.1:${address.port}`) },
+    hostTransport: createHostTransport({
+      mode: "development",
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
   });
   const transfer = { id: "one", token: "transfer-token" };
   const controller = new AbortController();

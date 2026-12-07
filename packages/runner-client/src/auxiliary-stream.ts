@@ -13,9 +13,9 @@ import {
   parseInboundAuxiliaryFrame,
   type InboundAuxiliaryFrame,
 } from "./fenced-dispatch.js";
+import { createHostTransport, type HostTransport } from "./host-transport.js";
 import type { RunnerModuleStream } from "./module-connection.js";
 import { SocketFrameQueue } from "./socket-frame-queue.js";
-import { runnerWebSocketTransport } from "./transport.js";
 
 const defaultMaxAuxiliaryPayloadBytes = 8 * 1024 * 1024 + 16 * 1024;
 const handshakeTimeoutMs = 15_000;
@@ -37,9 +37,9 @@ export interface OpenedAuxiliaryStream {
  */
 export async function openRunnerAuxiliaryStream(options: {
   readonly bootId: RunnerBootId;
-  readonly controlCaPath?: string | undefined;
   readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly hostOrigin: URL;
+  readonly hostTransport?: HostTransport | undefined;
   readonly maxPayloadBytes?: number;
   readonly module: RunnerAuxiliaryModule;
   readonly mode: RuntimeMode;
@@ -51,21 +51,15 @@ export async function openRunnerAuxiliaryStream(options: {
   readonly signal: AbortSignal;
   readonly ticket: string;
 }): Promise<OpenedAuxiliaryStream> {
-  const transport = await runnerWebSocketTransport(
-    {
-      ...(options.controlCaPath ? { controlCaPath: options.controlCaPath } : {}),
+  const hostTransport =
+    options.hostTransport ??
+    createHostTransport({
       hostOrigin: options.hostOrigin,
       mode: options.mode,
-    },
-    `/internal/v1/runners/auxiliary/${options.module}`,
-  );
-  const socket = new WebSocket(transport.url, {
-    ...(transport.ca ? { ca: transport.ca } : {}),
-    followRedirects: false,
-    ...(options.headers ? { headers: { ...options.headers } } : {}),
+    });
+  const socket = hostTransport.webSocket(`/internal/v1/runners/auxiliary/${options.module}`, {
+    ...(options.headers ? { headers: options.headers } : {}),
     maxPayload: options.maxPayloadBytes ?? defaultMaxAuxiliaryPayloadBytes,
-    perMessageDeflate: false,
-    rejectUnauthorized: true,
   });
   // Closing a CONNECTING socket emits an error asynchronously, after abort has
   // removed the temporary handshake listeners. Keep an owner for that event;

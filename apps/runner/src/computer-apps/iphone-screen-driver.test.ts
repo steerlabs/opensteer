@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import type { RunnerTransportPolicy } from "@opensteer/runner-client";
+import { createHostTransport, type RunnerTransportPolicy } from "@opensteer/runner-client";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ComputerViewIdSchema, createId } from "@opensteer/core";
@@ -226,7 +226,7 @@ function fixture(transport?: RunnerTransportPolicy) {
   const events: PhoneScreenDriverEvent[] = [];
   const connection = driver.connect({
     fence: { runnerId: createId("runner") } as RunnerAuxiliaryFrameFence,
-    ...(transport ? { transport } : {}),
+    ...(transport ? { hostTransport: createHostTransport(transport) } : {}),
     emit: async (event) => {
       events.push(event);
     },

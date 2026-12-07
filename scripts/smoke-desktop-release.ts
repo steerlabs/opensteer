@@ -21,11 +21,6 @@ import {
   probeObserverPython,
   resolveObserverPython,
 } from "./smoke-desktop-release-python.js";
-import {
-  assertEphemeralRunner,
-  personalSelectionReady,
-  personalSetupIntent,
-} from "./smoke-desktop-release-profile.js";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(
@@ -33,6 +28,10 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   );
   process.exit(0);
 }
+
+// Imported after the help check: it reaches the protocol and client packages.
+const { assertEphemeralRunner, personalSelectionReady, personalSetupIntent } =
+  await import("./smoke-desktop-release-profile.js");
 
 const { values } = parseArgs({
   options: {

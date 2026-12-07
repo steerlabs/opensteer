@@ -23,7 +23,7 @@ describe("Runner control frame bounds for automation scripts (AA14.6)", () => {
         },
         context: {
           anchorThreadId: "thr_00000000-0000-4000-8000-000000000001",
-          browserCdp: { token: "t".repeat(512), url: "wss://home.example/internal/v1/trigger-cdp" },
+          browserCdp: { token: "t".repeat(512) },
           event: {
             id: "toc_00000000-0000-4000-8000-000000000001",
             payload: null,
@@ -46,7 +46,7 @@ describe("Runner control frame bounds for automation scripts (AA14.6)", () => {
             },
           },
           executionGeneration: 1,
-          mcp: { token: "m".repeat(512), url: "https://home.example/mcp" },
+          mcp: { token: "m".repeat(512) },
           occurrenceId: "toc_00000000-0000-4000-8000-000000000001",
           script: { interpreter: ["/usr/bin/env", "node"], text: worstCaseScript },
           secrets: worstCaseSecrets,

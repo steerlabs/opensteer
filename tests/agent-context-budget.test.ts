@@ -118,8 +118,6 @@ it("matches the caller-visible MCP context byte budget", async () => {
   // production listTools entries its engine is told to enable.
   for (const [name, run] of Object.entries(runPlans)) {
     const plan = agentToolsPlanForRun({
-      url: "http://localhost/mcp",
-      token: "budget",
       purpose: "task",
       ...run,
     });
@@ -147,8 +145,6 @@ it("matches the caller-visible MCP context byte budget", async () => {
     expect(plan.skills.includes("opensteer:computer-use")).toBe(run.capabilities.computerUse);
   }
   const deferredProxyPlan = agentToolsPlanForRun({
-    url: "http://localhost/mcp",
-    token: "budget",
     purpose: "task",
     ...runPlans["full-access"],
     toolExposure: "deferred-proxy",

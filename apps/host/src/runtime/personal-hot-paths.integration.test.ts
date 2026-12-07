@@ -76,6 +76,56 @@ function traceQueries(record: (sql: string) => void) {
 }
 
 it.skipIf(Boolean(reportPath))(
+  "refreshes a connected Run within its original capabilities after the owner widens its grant",
+  async () => {
+    const database = await cloneTestDatabase("host");
+    const close: (() => Promise<unknown>)[] = [() => database.drop()];
+    try {
+      const host = await startPrivateMachineHost(database.url, { logger: false });
+      close.unshift(() => host.close());
+      const runner = await connectCallerMachine(host, {
+        name: "Capability refresh",
+        token: host.hostingRunnerEnrollmentToken,
+      });
+      close.unshift(() => runner.close());
+      const agent = await connectAgent(host, { scope: "selected", tasks: true, resources: [] });
+      close.unshift(() => agent.close());
+      const executing = waitForExecute(runner.primary.socket);
+      void executing.catch(() => undefined);
+      const created = await agent.call("opensteer_task_create", {
+        title: "Maintain the Run tool ceiling",
+        message: "Work on it",
+        operationKey: "refresh-capability-ceiling",
+      });
+      expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
+      const run = await acceptCallerRun(host, runner, await executing);
+      const readCapabilities = () =>
+        JSON.parse(Buffer.from(run.toolsToken.split(".")[1]!, "base64url").toString()).capabilities;
+      const original = readCapabilities();
+      expect(original).toEqual({ apps: false, computerUse: false, pages: false, tabs: true });
+      expect(await run.refreshCredentials()).toBe("issued");
+      expect(readCapabilities()).toEqual(original);
+
+      const { grantRevision } = await host.store.database
+        .selectFrom("agentConnections")
+        .select("grantRevision")
+        .where("id", "=", agent.id)
+        .executeTakeFirstOrThrow();
+      await new AgentConnectionStore(host.store.database).update(host.ownerId, {
+        connectionId: agent.id,
+        expectedRevision: grantRevision,
+        grant: { scope: "everything" },
+      });
+      expect(await run.refreshCredentials()).toBe("issued");
+      expect(readCapabilities()).toEqual(original);
+      await run.complete();
+    } finally {
+      for (const step of close) await step();
+    }
+  },
+);
+
+it.skipIf(Boolean(reportPath))(
   "marks a task without an agent session Done within its query budget",
   async () => {
     const database = await cloneTestDatabase("host");

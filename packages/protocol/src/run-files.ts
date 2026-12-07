@@ -1,5 +1,6 @@
 import { RunIdSchema } from "@opensteer/core";
 import { z } from "zod";
+import { hostRoute, runnerFileRoutePaths } from "./host-routes.js";
 import { RunnerConnectionFenceSchema, type RunnerConnectionFence } from "./runner-identity.js";
 
 /**
@@ -16,7 +17,7 @@ export const runFileTransferContentType = "application/x-opensteer-run-file";
 /** The file's name, percent-encoded, on an upload and on the download that relays it. */
 export const runFileNameHeader = "x-opensteer-file-name";
 export const runFileTransferPath = (id: string): string =>
-  `/v1/runner/file-transfers/${encodeURIComponent(id)}`;
+  hostRoute(runnerFileRoutePaths.fileTransfer, { id });
 
 export const RunFileTransferSchema = z.strictObject({
   id: z.uuid(),

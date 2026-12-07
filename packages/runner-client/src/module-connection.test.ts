@@ -1,4 +1,5 @@
 import { createId } from "@opensteer/core";
+import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import {
   HostToRunnerMessageSchema,
   RunnerAuxiliaryStreamIdSchema,
@@ -17,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { moduleReadiness } from "./fence-ledger.js";
+import { createHostTransport } from "./host-transport.js";
 import { RunnerModuleConnection, type RunnerModuleStream } from "./module-connection.js";
 
 const stopping: (() => Promise<void>)[] = [];
@@ -463,6 +465,50 @@ describe("RunnerModuleConnection", () => {
       }
     },
   );
+
+  it("routes primary and auxiliary upgrades through HostTransport with apiVersionHeaders and Origin stripped", async () => {
+    const seenHeaders: import("node:http").IncomingHttpHeaders[] = [];
+    const host = createServer((_request, response) => {
+      response.writeHead(404).end();
+    });
+    const received = Promise.withResolvers<void>();
+    host.on("upgrade", (request, socket) => {
+      socket.on("error", () => socket.destroy());
+      seenHeaders.push(request.headers);
+      socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+      received.resolve();
+    });
+    await new Promise<void>((resolve) => host.listen(0, "127.0.0.1", resolve));
+    const address = host.address() as AddressInfo;
+    const hostOrigin = new URL(`http://127.0.0.1:${address.port}`);
+    const hostTransport = createHostTransport({ hostOrigin, mode: "development" });
+    const connection = moduleConnection(hostOrigin, {
+      headers: { Origin: "https://evil.example", "x-module": "yes" },
+      hostTransport,
+      logger: { error: () => undefined, info: () => undefined },
+      onStream: () => undefined,
+      onStreamClosed: () => undefined,
+    });
+    const stop = new AbortController();
+    const run = connection.run(stop.signal);
+    stopping.push(async () => {
+      stop.abort();
+      await run;
+      host.closeAllConnections();
+      await new Promise<void>((resolve) => host.close(() => resolve()));
+    });
+    await received.promise;
+    stop.abort();
+    await run;
+    expect(seenHeaders.length).toBeGreaterThanOrEqual(1);
+    const [headers] = seenHeaders;
+    expect(headers!.origin).toBeUndefined();
+    expect(headers!["x-module"]).toBe("yes");
+    expect(headers!["sec-websocket-extensions"]).toBeUndefined();
+    for (const [key, value] of Object.entries(apiVersionHeaders())) {
+      expect(headers![key.toLowerCase()]).toBe(value);
+    }
+  });
 });
 
 function moduleConnection(
@@ -471,7 +517,12 @@ function moduleConnection(
     ConstructorParameters<typeof RunnerModuleConnection>[0],
     "logger" | "onStream" | "onStreamClosed"
   > &
-    Partial<Pick<ConstructorParameters<typeof RunnerModuleConnection>[0], "onStreamFrame">>,
+    Partial<
+      Pick<
+        ConstructorParameters<typeof RunnerModuleConnection>[0],
+        "headers" | "hostTransport" | "onStreamFrame"
+      >
+    >,
   module: "browser" | "integrations" = "browser",
 ): RunnerModuleConnection {
   const pair = generateKeyPairSync("ed25519");

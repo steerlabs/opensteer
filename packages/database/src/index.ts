@@ -110,6 +110,10 @@ export {
   setApprovedUiThemeCssRevision,
   type AgentHomeSettingsState,
 } from "./agent-home-settings-store.js";
+export {
+  readAgentHomeInstructions,
+  reportAgentHomeInstructions,
+} from "./agent-home-instructions-store.js";
 
 export * from "./personal-settings-store.js";
 export * from "./personal-transaction.js";

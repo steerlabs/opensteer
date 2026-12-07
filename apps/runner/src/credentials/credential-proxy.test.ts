@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import {
   ignoreForeignTestRequest,
   probeTestServer,
@@ -94,9 +95,9 @@ describe("credential proxy", () => {
       ...(maxCalls ? { maxCalls } : {}),
       maxBodyBytes: 1_024,
       routes: {
-        "agent-tools": { token: () => token.current, upstream: `${origin}/internal/v1/mcp` },
+        "agent-tools": { token: () => token.current },
       },
-      transport: { mode: "development" },
+      hostTransport: createHostTransport({ mode: "development", hostOrigin: new URL(origin) }),
     });
     proxies.push(proxy);
     return { proxy, ...(await proxy.start()) };
@@ -320,10 +321,9 @@ describe("credential proxy", () => {
             calls += 1;
             return `renewed-${calls}`;
           },
-          upstream: `${host.origin}/internal/v1/mcp`,
         },
       },
-      transport: { mode: "development" },
+      hostTransport: createHostTransport({ mode: "development", hostOrigin: new URL(host.origin) }),
     });
     proxies.push(proxy);
     const { secret, urls } = await proxy.start();
@@ -409,7 +409,7 @@ describe("credential proxy", () => {
     });
 
     expect(closed.settled).toBe("closed");
-    expect(waitingCall).toBe(403);
+    expect(waitingCall).toBe(502);
     expect(everyConnectionClosed).toBe(true);
     expect(listenerRefused).toBe(true);
   }, 30_000);
@@ -444,9 +444,12 @@ describe("credential proxy", () => {
   it("stops listening when it is closed while still starting", async () => {
     const proxy = new CredentialProxy({
       routes: {
-        "agent-tools": { token: () => "host-token", upstream: "http://127.0.0.1:9/mcp" },
+        "agent-tools": { token: () => "host-token", path: "/mcp" },
       },
-      transport: { mode: "development" },
+      hostTransport: createHostTransport({
+        mode: "development",
+        hostOrigin: new URL("http://127.0.0.1:9"),
+      }),
     });
     proxies.push(proxy);
     const starting = settleWithin(proxy.start());
@@ -499,5 +502,202 @@ describe("credential proxy", () => {
     expect(await call()).toBe(503);
     for (const release of held) release();
     expect(await Promise.all([first, second])).toEqual([200, 200]);
+  });
+
+  it("reports unreachable as not reached, but preserves outcome_unknown on POST replyLost and gateway failures", async () => {
+    // 1. Unreachable (closed loopback port -> definite non-delivery)
+    const closedProbe = createServer();
+    closedProbe.listen(0, "127.0.0.1");
+    await once(closedProbe, "listening");
+    const closedAddr = closedProbe.address();
+    if (!closedAddr || typeof closedAddr === "string") throw new Error("No closed probe address");
+    await new Promise<void>((resolve, reject) =>
+      closedProbe.close((error) => (error ? reject(error) : resolve())),
+    );
+    const closed = await proxyFor(`http://127.0.0.1:${closedAddr.port}`, { current: "host-token" });
+    const unreachableResponse = await fetch(closed.urls["agent-tools"], {
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+      headers: { authorization: `Bearer ${closed.secret}`, "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(unreachableResponse.status).toBe(502);
+    const unreachableBody = (await unreachableResponse.json()) as {
+      error: { code: number; message: string; data?: { code?: string } };
+    };
+    expect(unreachableBody.error.message).toBe("The Host could not be reached.");
+    expect(unreachableBody.error.data).toBeUndefined();
+
+    // 2. replyLost on POST (Host accepts request then drops socket before replying)
+    const dropHost = await upstream((request) => {
+      request.socket.destroy();
+    });
+    const dropProxy = await proxyFor(dropHost.origin, { current: "host-token" });
+    const replyLostResponse = await fetch(dropProxy.urls["agent-tools"], {
+      body: '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+      headers: { authorization: `Bearer ${dropProxy.secret}`, "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(replyLostResponse.status).toBe(502);
+    const replyLostBody = (await replyLostResponse.json()) as {
+      error: { code: number; message: string; data?: { code?: string } };
+    };
+    expect(replyLostBody.error.data?.code).toBe("outcome_unknown");
+    expect(replyLostBody.error.message).toMatch(
+      /connection was lost.*may have already taken effect/iu,
+    );
+    expect(replyLostBody.error.message).not.toContain("could not be reached");
+
+    // 3. Gateway failure (502, 503, 504, 530) on POST -> outcome_unknown, never "could not be reached"
+    for (const status of [502, 503, 504, 530]) {
+      const gwHost = await upstream((_request, response) => {
+        response.writeHead(status, { "content-type": "text/plain" });
+        response.end("bad gateway");
+      });
+      const gwProxy = await proxyFor(gwHost.origin, { current: "host-token" });
+      const gwResponse = await fetch(gwProxy.urls["agent-tools"], {
+        body: '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+        headers: { authorization: `Bearer ${gwProxy.secret}`, "content-type": "application/json" },
+        method: "POST",
+      });
+      expect(gwResponse.status, `gateway ${status}`).toBe(502);
+      const gwBody = (await gwResponse.json()) as {
+        error: { code: number; message: string; data?: { code?: string } };
+      };
+      expect(gwBody.error.data?.code, `gateway ${status}`).toBe("outcome_unknown");
+      expect(gwBody.error.message, `gateway ${status}`).toMatch(
+        /gateway failed.*may have already taken effect/iu,
+      );
+      expect(gwBody.error.message, `gateway ${status}`).not.toContain("could not be reached");
+    }
+  });
+
+  it("translates HTTP 421 at the loopback boundary so built-in fetch never replays a POST", async () => {
+    let receipts = 0;
+    const host = await upstream((_request, response) => {
+      receipts += 1;
+      if (receipts === 1) {
+        response.writeHead(421, { "content-type": "text/plain" });
+        response.end("misdirected");
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end('{"jsonrpc":"2.0","id":1,"result":{"replayed":true}}');
+    });
+    const { secret, urls } = await proxyFor(host.origin, { current: "host-token" });
+    const response = await fetch(urls["agent-tools"], {
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+      headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(response.status).toBe(502);
+    const body = (await response.json()) as {
+      error: { code: number; message: string; data?: { code?: string } };
+    };
+    expect(body.error.data?.code).toBe("outcome_unknown");
+    expect(body.error.message).toMatch(/421.*may have already taken effect/iu);
+    expect(receipts).toBe(1);
+    expect(host.seen).toHaveLength(1);
+  });
+
+  it("preserves outcome_unknown when revoked, suspended, or redirected after forwarding a POST", async () => {
+    for (const action of ["revoke", "suspend"] as const) {
+      let releaseHost: (() => void) | undefined;
+      const arrived = Promise.withResolvers<void>();
+      const host = await upstream((_request, response) => {
+        arrived.resolve();
+        releaseHost = () => response.end("{}");
+      });
+      const { proxy, secret, urls } = await proxyFor(host.origin, { current: "host-token" });
+      const pending = fetch(urls["agent-tools"], {
+        body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+        method: "POST",
+      });
+      await arrived.promise;
+      if (action === "revoke") proxy.revoke();
+      else proxy.suspend();
+      const response = await pending;
+      releaseHost?.();
+      expect(response.status, action).toBe(502);
+      const body = (await response.json()) as {
+        error: { code: number; message: string; data?: { code?: string } };
+      };
+      expect(body.error.data?.code, action).toBe("outcome_unknown");
+      expect(body.error.message, action).toMatch(/may have already taken effect/iu);
+    }
+
+    const redirectHost = await upstream((_request, response) => {
+      response.writeHead(303, { location: "https://elsewhere.example/next" });
+      response.end();
+    });
+    const redirected = await proxyFor(redirectHost.origin, { current: "host-token" });
+    const redirectResponse = await fetch(redirected.urls["agent-tools"], {
+      body: '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+      headers: {
+        authorization: `Bearer ${redirected.secret}`,
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+    expect(redirectResponse.status).toBe(502);
+    const redirectBody = (await redirectResponse.json()) as {
+      error: { code: number; message: string; data?: { code?: string } };
+    };
+    expect(redirectBody.error.data?.code).toBe("outcome_unknown");
+    expect(redirectBody.error.message).toMatch(/redirect.*may have already taken effect/iu);
+    expect(redirectBody.error.message).not.toContain("could not be reached");
+  });
+
+  it("keeps outcome_unknown across immediate suspend/resume and breaks revoked streamed POST mutations", async () => {
+    // 1. Suspend + immediate resume while a POST is in flight on the Host
+    let releaseSuspended: (() => void) | undefined;
+    const arrived = Promise.withResolvers<void>();
+    const suspendHost = await upstream((_request, response) => {
+      arrived.resolve();
+      releaseSuspended = () => response.end("{}");
+    });
+    const suspended = await proxyFor(suspendHost.origin, { current: "host-token" });
+    const pending = fetch(suspended.urls["agent-tools"], {
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+      headers: {
+        authorization: `Bearer ${suspended.secret}`,
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+    await arrived.promise;
+    suspended.proxy.suspend();
+    suspended.proxy.resume();
+    const suspendResponse = await pending;
+    releaseSuspended?.();
+    expect(suspendResponse.status).toBe(502);
+    const suspendBody = (await suspendResponse.json()) as {
+      error: { code: number; message: string; data?: { code?: string } };
+    };
+    expect(suspendBody.error.data?.code).toBe("outcome_unknown");
+    expect(suspendBody.error.message).not.toContain("could not be reached");
+
+    // 2. Revoking an open HTTP 200 SSE POST stream breaks the stream instead of ending cleanly
+    const streamStarted = Promise.withResolvers<void>();
+    const streamHost = await upstream((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(": keepalive\n\n");
+      streamStarted.resolve();
+    });
+    const streamed = await proxyFor(streamHost.origin, { current: "host-token" });
+    const streamResponse = await fetch(streamed.urls["agent-tools"], {
+      body: '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+      headers: {
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${streamed.secret}`,
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+    expect(streamResponse.status).toBe(200);
+    await streamStarted.promise;
+    const reading = streamResponse.text();
+    streamed.proxy.revoke();
+    await expect(reading).rejects.toThrow();
   });
 });

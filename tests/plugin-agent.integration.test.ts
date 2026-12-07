@@ -282,7 +282,6 @@ function createPluginMcp() {
   return new OpensteerMcpService({
     callers: { authenticate: async () => current },
     store,
-    publicUrl: new URL("http://127.0.0.1"),
     handlers: {
       ...lookups,
       discover: (c) => {

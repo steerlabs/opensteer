@@ -3120,6 +3120,9 @@ importers:
       '@opensteer/core':
         specifier: workspace:*
         version: link:../core
+      '@opensteer/deployment-authority':
+        specifier: workspace:*
+        version: link:../deployment-authority
       '@opensteer/media':
         specifier: workspace:*
         version: link:../media

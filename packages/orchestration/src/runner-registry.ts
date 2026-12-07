@@ -27,6 +27,9 @@ import type {
 import { createId, OpensteerError, placeInputFailure } from "@opensteer/core";
 import {
   agentHomeFilesCapability,
+  hostPluginsSyncMaxVersionsPerChunk,
+  pluginSyncCapability,
+  type HostPluginsSync,
   attemptStopStateCapability,
   runnerDeviceFactsCapability,
   runnerPowerStateCapability,
@@ -281,6 +284,10 @@ export interface RunnerRegistryHooks {
     identity: RunnerIdentity,
     report: import("@opensteer/protocol").RunnerSettingsReport,
   ): Promise<void>;
+  onAgentInstructionsReport?(
+    identity: RunnerIdentity,
+    report: import("@opensteer/protocol").RunnerAgentInstructionsReport,
+  ): Promise<void>;
   onAgentHomeReport?(
     identity: RunnerIdentity,
     report: RunnerAgentHomeReport,
@@ -304,6 +311,7 @@ export interface RunnerRegistryHooks {
    * neither delays nor can refuse the connection.
    */
   onRegistered?(identity: RunnerIdentity): Promise<void>;
+  onPluginsSyncRequest?(identity: RunnerIdentity): Promise<void> | void;
   /**
    * Renews the leases of the Runs a heartbeat names and returns the ones it
    * renewed; the Runner is told only after the renewal is durable.
@@ -498,6 +506,7 @@ interface RunnerConnection {
   };
   identity: RunnerIdentity;
   readonly peer: RunnerPeer;
+  pluginSyncTail: Promise<void>;
   readonly pendingAcks: Map<string, PendingAck>;
   readonly pendingCatalogs: Map<string, PendingCatalog>;
   readonly pendingHarnessAuthentications: Map<string, PendingHarnessAuthentication>;
@@ -847,6 +856,7 @@ export class RunnerRegistry {
       reconciliationTail: Promise.resolve(),
       revokedRunIds: new Set(),
       peer,
+      pluginSyncTail: Promise.resolve(),
       pendingAcks: new Map(),
       pendingCatalogs: new Map(),
       pendingHarnessAuthentications: new Map(),
@@ -969,6 +979,56 @@ export class RunnerRegistry {
   identityForRunner(runnerId: RunnerId): RunnerIdentity | undefined {
     return this.#byRunner.get(runnerId)?.identity;
   }
+  pluginSyncIdentity(runnerId: RunnerId): RunnerIdentity | undefined {
+    const connection = this.#byRunner.get(runnerId);
+    if (
+      connection &&
+      connection.leaseExpiresAt > this.#now() &&
+      this.isCurrentConnection(connection.identity) &&
+      connection.identity.modules.agents &&
+      connection.identity.capabilities.includes(pluginSyncCapability)
+    ) {
+      return connection.identity;
+    }
+    return undefined;
+  }
+
+  pluginSyncRunners(): readonly RunnerIdentity[] {
+    return [...this.#byRunner.keys()].flatMap((runnerId) => {
+      const identity = this.pluginSyncIdentity(runnerId);
+      return identity ? [identity] : [];
+    });
+  }
+
+  async sendPluginsSync(
+    runnerId: RunnerId,
+    payload: Pick<HostPluginsSync, "manifestId" | "versions" | "token" | "tokenExpiresAt">,
+  ): Promise<void> {
+    const identity = this.pluginSyncIdentity(runnerId);
+    const connection = this.#byRunner.get(runnerId);
+    if (!identity || !connection) return;
+    const { versions, ...manifest } = payload;
+    const chunkSize = hostPluginsSyncMaxVersionsPerChunk;
+    const chunkCount = Math.max(1, Math.ceil(versions.length / chunkSize));
+    // Wait for each write and keep manifests in snapshot order on this connection.
+    const writing = connection.pluginSyncTail.then(async () => {
+      for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+        if (this.pluginSyncIdentity(runnerId)?.connectionId !== identity.connectionId) return;
+        const start = chunkIndex * chunkSize;
+        await connection.peer.send({
+          ...manifest,
+          ...identity.fence,
+          type: "host.plugins.sync",
+          chunkIndex,
+          chunkCount,
+          versions: versions.slice(start, start + chunkSize),
+        });
+      }
+    });
+    connection.pluginSyncTail = writing.catch(() => undefined);
+    await writing;
+  }
+
   isAvailable(environmentId: EnvironmentId): boolean {
     return this.#byEnvironment.has(environmentId);
   }
@@ -2861,6 +2921,13 @@ export class RunnerRegistry {
       case "runner.settings.report":
         await this.#runHook(() => this.#hooks.onSettingsReport?.(connection.identity, message));
         break;
+      case "runner.agent-instructions.report":
+        if (connection.identity.environmentIds.includes(message.environmentId)) {
+          await this.#runHook(() =>
+            this.#hooks.onAgentInstructionsReport?.(connection.identity, message),
+          );
+        }
+        break;
       case "runner.agent-home.report":
         if (
           !connection.agentHomeReady &&
@@ -2925,6 +2992,11 @@ export class RunnerRegistry {
             type: "host.auxiliary.ticket",
           });
         });
+        break;
+      case "runner.plugins.sync-request":
+        if (this.pluginSyncIdentity(connection.identity.runnerId)) {
+          await this.#runHook(() => this.#hooks.onPluginsSyncRequest?.(connection.identity));
+        }
         break;
       case "runner.grants.refresh":
         await this.#runHook(async () => {
@@ -3027,12 +3099,7 @@ export class RunnerRegistry {
           connection.sleepAnnouncedAtMs = this.#now();
           if (firstAnnouncement) {
             this.#hooks.onSleepAnnounced?.(connection.identity);
-            if (this.#hooks.onSleepRecorded) {
-              const asleepDate = new Date(connection.sleepAnnouncedAtMs);
-              void this.#runHook(() =>
-                this.#hooks.onSleepRecorded?.(connection.identity, asleepDate),
-              );
-            }
+            await this.#recordSleep(connection, new Date(connection.sleepAnnouncedAtMs));
           }
         }
         break;
@@ -3061,9 +3128,9 @@ export class RunnerRegistry {
           this.#now() - connection.sleepAnnouncedAtMs > sleepAnnouncementHeartbeatClearMs
         ) {
           connection.sleepAnnouncedAtMs = undefined;
-          if (this.#hooks.onSleepRecorded) {
-            void this.#runHook(() => this.#hooks.onSleepRecorded?.(connection.identity, null));
-          }
+          // Before the renewal answers this heartbeat: once the Runner has it, the awake it
+          // proved is what is recorded, and a connection lost after it reads as offline.
+          await this.#recordSleep(connection, null);
         }
         // A heartbeat is a bounded point-in-time observation, not execution
         // authority. Retaining every identifier a faulty Runner ever reported
@@ -3914,6 +3981,17 @@ export class RunnerRegistry {
         retryMs = Math.min(retryMs * 2, 1_000);
       }
     }
+  }
+  /**
+   * Records a sleep announcement, or its clearing, on the connection's message lane: the next
+   * message is handled only after it, so two records of one connection land in the order they
+   * were decided. Best effort, as the in-memory state stays the live answer.
+   */
+  async #recordSleep(connection: RunnerConnection, asleepSince: Date | null): Promise<void> {
+    if (!this.#hooks.onSleepRecorded) return;
+    await this.#runHook(() =>
+      this.#hooks.onSleepRecorded?.(connection.identity, asleepSince),
+    ).catch(() => undefined);
   }
   #runHook<T>(invoke: () => Promise<T> | T): Promise<T> {
     const operation = Promise.resolve().then(invoke);

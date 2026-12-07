@@ -560,15 +560,20 @@ function stillRunning(directory: string): string[] {
 /**
  * `--preflight` first stops at the first failure without proving anything.
  * `--config <file>` selects another database-backed suite; everything after it
- * (and after a `--` separator pnpm may leave in place) goes to Vitest.
+ * (and after a `--` separator pnpm may leave in place) goes to Vitest. `--help` counts
+ * only among these options: in `-- file -t "--help"` it is a Vitest test name.
  */
-export function integrationTestArguments(
-  arguments_: readonly string[],
-): Pick<IntegrationLaunchOptions, "config" | "preflight" | "vitestArguments"> {
+export function integrationTestArguments(arguments_: readonly string[]): Pick<
+  IntegrationLaunchOptions,
+  "config" | "preflight" | "vitestArguments"
+> & {
+  readonly help?: true;
+} {
   let rest = arguments_[0] === "--" ? arguments_.slice(1) : arguments_;
-  const flags: { preflight?: true } = {};
+  const flags: { preflight?: true; help?: true } = {};
   for (;;) {
     if (rest[0] === "--preflight") flags.preflight = true;
+    else if (rest[0] === "--help" || rest[0] === "-h") flags.help = true;
     else break;
     rest = rest.slice(1);
   }
@@ -703,11 +708,11 @@ Environment:
 const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(entry).href) {
   const arguments_ = process.argv.slice(2);
-  if (arguments_.includes("--help") || arguments_.includes("-h")) {
+  const { help, ...launch } = integrationTestArguments(arguments_);
+  if (help) {
     process.stdout.write(integrationUsage);
     process.exit(0);
   }
-  const launch = integrationTestArguments(arguments_);
   const options = {
     purpose: ["pnpm", process.env.npm_lifecycle_event ?? "test:integration", ...arguments_].join(
       " ",
