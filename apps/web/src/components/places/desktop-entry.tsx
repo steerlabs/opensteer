@@ -16,6 +16,7 @@ import { OptionRow } from "../option-row.js";
 import { desktopFirstScreenWords } from "./desktop-first-screen-words.js";
 import { PlaceList } from "./place-list.js";
 import { switcherTitle } from "./place-menu.js";
+import { SignedInAs } from "./main-computer-entry.js";
 import { PlaceAccountFooter, SignOutDialog } from "./place-account.js";
 import {
   SetupSteps,
@@ -371,7 +372,7 @@ function DesktopWhere({
       ) : null}
     </>
   );
-  const eyebrow = account.email ? `Signed in as ${account.email}` : undefined;
+  const eyebrow = account.email ? <SignedInAs email={account.email} /> : undefined;
 
   if (snapshot.directoryFailure !== null) {
     return (
@@ -469,7 +470,7 @@ function DesktopWhere({
             disabled={!offer?.plan || !portalOrigin}
             icon="cloud"
             onClick={openCheckout}
-            title="An Opensteer Cloud Computer"
+            title="A Cloud Computer"
           />
           <p className="desktop-entry__note">
             This is your main computer. Changing it later isn’t available yet.
@@ -524,9 +525,9 @@ export function DesktopChooser({
         "This Mac will become one of your devices. You’ll choose what it shares next."
       }
       eyebrow={
-        account.status === "signed-in" && account.email
-          ? `Signed in as ${account.email}`
-          : undefined
+        account.status === "signed-in" && account.email ? (
+          <SignedInAs email={account.email} />
+        ) : undefined
       }
       live
       title={title}

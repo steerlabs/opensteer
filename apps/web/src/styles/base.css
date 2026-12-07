@@ -554,6 +554,14 @@ textarea.text-input {
   text-transform: uppercase;
 }
 
+/* A value inside an eyebrow, like an email address: it keeps its own case and spacing, and
+   breaks anywhere instead of overflowing. */
+.eyebrow__value {
+  letter-spacing: 0;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+
 /* Above a page or first-run title, where the eyebrow carries the accent. */
 .eyebrow--accent {
   color: var(--ember-dim);
