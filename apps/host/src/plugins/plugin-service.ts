@@ -977,14 +977,19 @@ export class PluginService {
     context: PluginCaller,
     signal?: AbortSignal,
     beforeSend?: BeforeSend,
+    readyOnly = false,
   ): Promise<PluginOutput<K>> {
     signal?.throwIfAborted();
     const parsedInput = operations[operation].input.parse(input);
     this.#touch();
-    const child = await this.#ready(signal);
+    const child = readyOnly
+      ? this.#state.status === "ready" && !this.#stopping
+        ? this.#child
+        : undefined
+      : await this.#ready(signal);
     if (beforeSend) await beforeSend(this.#engine);
     signal?.throwIfAborted();
-    if (!child.connected || this.#child !== child)
+    if (!child?.connected || this.#child !== child)
       throw new PluginServiceError(
         "unavailable",
         "Plugin engine changed before the request was sent",
@@ -1117,6 +1122,24 @@ export class PluginService {
   readonly icons = this.#method("icons");
   readonly list = this.#method("list", "apps");
   readonly installed = this.#method("installed", "apps");
+  /** An inventory may use account status from a running engine without waking it. */
+  async installedIfReady(
+    input: PluginInput<"installed">,
+    context: PluginCaller,
+    signal?: AbortSignal,
+  ): Promise<PluginOutput<"installed">> {
+    if (this.#state.status !== "ready") return [];
+    return this.#request("installed", input, context, signal, undefined, true).catch(
+      (error: unknown) => {
+        if (
+          error instanceof PluginServiceError &&
+          (error.code === "unavailable" || error.code === "interrupted")
+        )
+          return [];
+        throw error;
+      },
+    );
+  }
   readonly detail = this.#method("detail");
   readonly install = this.#method("install");
   readonly export = this.#method("export");

@@ -37,7 +37,7 @@ describe("engine Home calls", () => {
     const again = await Effect.runPromise(
       homeInvocation(false).pipe(Effect.provideService(InvocationStep, "wfr_1:step-a")),
     );
-    expect(step).toEqual({ invocation: "workflow:wfr_1:step-a" });
+    expect(step).toEqual({ invocation: "workflow:wfr_1:step-a", workflowRun: "wfr_1" });
     expect(again).toEqual(step);
     const scheduled = await Effect.runPromise(
       homeInvocation(false).pipe(Effect.provideService(InvocationRun, "run_1")),

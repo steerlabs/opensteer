@@ -26,7 +26,7 @@ it("pages an agent's plugin list once over every entry while names change betwee
     authority: { admit: () => ({ caller: "agent:test", mode: "automatic" }) },
     settings: { settings: async () => [] },
     // Device data apps are not registry plugins: the registry's inventory holds none of them.
-    owner: () => ({ agentInventory: async () => [], agentVersions: async () => [] }),
+    owner: () => ({ agentInventory: async () => [] }),
   } as unknown as PluginToolHandlers["options"]);
   const caller = { kind: "run", userId: "usr_test", key: "run:test" } as unknown as AgentCaller;
   const list = (cursor?: string) =>

@@ -1022,15 +1022,12 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       namespace: null,
       sandbox: false,
       version: 1,
-      hasPage: false,
+      hasPage: row.id === shownPlugin,
       server: { computerId: f.runnerId, state: "running" },
     }));
     const owner = {
-      agentInventory: async (
-        _userId: string,
-        visible: (pluginId: string, provider: string | null) => boolean,
-      ) => inventory.filter((row) => visible(row.id, row.provider)),
-      agentVersions: async () => [{ version: 1, active: true }],
+      agentInventory: async (_userId: string, visible: (pluginId: string) => boolean) =>
+        inventory.filter((row) => visible(row.id)),
       engineVersion: async () => undefined,
     };
     const grant: AgentGrant = {
@@ -1088,7 +1085,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       nextCursor: null,
     });
     expect(names(discovered, [hidden, "Hidden server", "hidden-server"])).toEqual([]);
-    expect(listInstalled).toHaveBeenCalledOnce();
+    expect(listInstalled).not.toHaveBeenCalled();
     const [held] = await connectionGrantsAsHeld(storeFixture.database, f.userId, [grant]);
     const listed = await plugins.list({
       caller: {
@@ -1113,6 +1110,32 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     // the registered servers are the plugins.
     expect(listed.plugins).toEqual([expect.objectContaining({ name: "Shown server" })]);
     expect(names(listed.plugins, [hidden, "Hidden server"])).toEqual([]);
+
+    const deviceId = (await storeFixture.store.getSelfDeviceId(f.runnerId))!;
+    const [computerGrant] = await connectionGrantsAsHeld(storeFixture.database, f.userId, [
+      {
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "device", deviceId }],
+      },
+    ]);
+    const computerOnly = selectedCaller(f.userId, agent.id, computerGrant!);
+    const onlyServer = await plugins.list({
+      caller: computerOnly,
+      input: {},
+      operationKey: "server-part",
+    });
+    expect.soft(onlyServer.plugins).toEqual([]);
+    expect
+      .soft(onlyServer.local)
+      .toEqual([expect.objectContaining({ id: `app_server_${shown}`, name: "Shown server" })]);
+    expect(
+      await plugins.list({
+        caller: computerOnly,
+        input: { pluginId: shown },
+        operationKey: "server-part-detail",
+      }),
+    ).toEqual({ plugins: [], local: [], cursor: null });
   });
 
   it("plugin listApps: only granted plugins and local servers, with no blocked markers for the rest", async ({

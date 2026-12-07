@@ -1,5 +1,6 @@
 import {
   configurePluginSchedule,
+  recordWorkflowRun,
   scheduledExecutionId,
   workflowStarterRefusedMessage,
   findPersonalSettings,
@@ -88,6 +89,7 @@ import {
   SourceFiles,
   publicFileKey,
   CurrentActor,
+  InvocationStep,
   ToolApprovalTtlMs,
   RepositoryHost,
   WorkflowHost,
@@ -345,7 +347,7 @@ export async function startEngine(
             engineHomeCall(
               home,
               { app, build },
-              { invocation: `workflow:${run}:${step}` },
+              { invocation: `workflow:${run}:${step}`, workflowRun: run },
               seq,
               command,
             ),
@@ -486,13 +488,11 @@ export async function startEngine(
           );
         /**
          * The owner's standing for background work. With a workflow run, the Home also admits it
-         * under whoever started it (recording the start of one plugin code makes inside a call or
-         * a schedule firing); a starter whose access changed refuses it, never as credentials.
+         * under its recorded starter. A change in that authority has its own refusal.
          */
         const standing = (plugin: string, refusal?: () => Error, run?: string) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
-            const execution = request?.execution ?? (yield* CurrentScheduledExecution);
             const { allowed, reason } = yield* callback("authorize", {
               caller: config.owner,
               mode: "automatic",
@@ -501,7 +501,7 @@ export async function startEngine(
                   ? "personWorkflow"
                   : "background",
               plugin,
-              ...(run ? { workflowRun: run, ...(execution ? { execution } : {}) } : {}),
+              ...(run ? { workflowRun: run } : {}),
             });
             if (allowed) return;
             return yield* Effect.fail(
@@ -521,18 +521,40 @@ export async function startEngine(
         const beforeResourceWrite = (
           plugin: string,
           action: "deploy" | "activate" | "schedule" | "workflow",
+          workflow?: { readonly run: string; readonly key: string; readonly inherited: boolean },
         ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
+            const step = yield* InvocationStep;
+            const workflowRun = step?.split(":", 1)[0];
             if (request && request.context.caller !== config.owner) {
-              return yield* check({
+              yield* check({
                 ...request.context,
                 operation: request.operation,
-                ...(action === "workflow" ? { write: true } : {}),
+                ...(action === "workflow" ? { write: true, execution: request.execution } : {}),
                 ...(action !== "deploy" || request.plugin ? { plugin } : {}),
               });
+            } else if (action === "workflow") {
+              yield* standing(plugin, undefined, workflowRun);
             }
-            if (action === "workflow") yield* standing(plugin);
+            if (!workflow) return;
+            const scheduled = yield* CurrentScheduledExecution;
+            const executionId = request?.execution ?? scheduled;
+            yield* engineHomeTransaction(sql, async (database) => {
+              const settings = await findPersonalSettings(database);
+              if (!settings) throw new StorageError();
+              await recordWorkflowRun(database, settings.ownerId, {
+                pluginId: plugin,
+                runId: workflow.run,
+                ...(workflow.inherited ? {} : { startKey: workflow.key }),
+                ...(executionId ? { executionId } : {}),
+                ...(workflowRun ? { workflowRun } : {}),
+                personal:
+                  !scheduled &&
+                  !workflowRun &&
+                  (!request || request.context.caller === config.owner),
+              });
+            });
           }).pipe(Effect.orDie);
         const nativeRuntime = toEffectRuntime(local.runtime, blobs);
         const dispatch = <A, E, R>(
@@ -1077,6 +1099,7 @@ export async function startEngine(
           pluginId: z.string().optional(),
           plugin: z.string().optional(),
           execution: z.string().optional(),
+          executionId: z.string().optional(),
           publication: z
             .object({ commit: z.object({ pluginId: z.string(), nextVersion: z.number() }) })
             .optional(),
@@ -1107,7 +1130,13 @@ export async function startEngine(
             );
           return yield* composed.setAgentWorkStopped(operations.agentWork.input.parse(raw).stopped);
         }
-        const permission = yield* authorize(context, authorityOperation, plugin, fields.execution);
+        const id = fields.executionId;
+        const permission = yield* authorize(
+          context,
+          authorityOperation,
+          plugin,
+          fields.execution ?? (id?.startsWith("owner:") ? id : undefined),
+        );
         switch (operation) {
           case "health":
             return { pid: process.pid, rss: process.memoryUsage().rss, startupMs };
@@ -1947,7 +1976,7 @@ export async function startEngine(
             if (
               operation === "cancel" &&
               input.execution.startsWith("schedule:") &&
-              context.caller === config.owner
+              (context.caller === config.owner || context.caller === input.execution)
             ) {
               const pending = composed.scheduleWork.get(input.execution);
               if (pending) {

@@ -116,9 +116,11 @@ inventory. Stage 5 lands on `feat/thin-platform` as one versioned change: one Ho
 7. **Transport frames keep their names.** Runner and Agent Phone frames (`host.app.*`,
    `host.integrations.mcp.*`, and so on) are transport, not adapters. They are not renamed, so the
    Android codec stays untouched. Only a field that served a removed adapter is removed.
-8. **Naming.** Settings → Plugins lists every plugin. The Apps page lists plugins with a page,
-   from the same catalogue. Device-data tools sit under Devices. The user-facing words remain open
-   for the person to decide; nothing internal depends on them.
+8. **Naming (decided by the person).** "Plugin" is the one user-facing noun. Settings → Plugins lists
+   and manages every plugin. The Apps page is a launcher that lists the plugins with a page; an app
+   card opens the page and links to the same plugin in Settings → Plugins, with no separate app
+   settings or removal path. Device-data tools sit under Devices. Agent guides say that an app is a
+   plugin with a page, so a request to build an app publishes a plugin with pages.
 9. **Workstreams.** Three branches, merging in order onto `thin/plugins-stage5`, then one merge
    into `feat/thin-platform` after the full suites pass.
    - **WS1 (database):** the database, the stores, authority and Disconnect, the `local-server`

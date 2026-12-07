@@ -799,6 +799,7 @@ export const callbackOperations = {
       plugin: id,
       deployment: id,
       execution: id.optional(),
+      workflowRun: id.optional(),
       invocation: z.string().min(1).max(400),
       seq: z.number().int().nonnegative(),
       method: z.enum(["tools.call", "home.tools.list", "home.tools.call"]),

@@ -1976,6 +1976,8 @@ export interface CommandAdmission {
   readonly reason?: CommandAskReason;
   /** Null for the person, who is admitted by the session and reads nothing. */
   readonly execution: ExecutionAuthority | null;
+  /** The exact attempt or run a reader can stop in its own lineage. */
+  readonly ownStopId?: string;
 }
 
 /** The store's own view of what a two-faced command does, reported inside its transaction. */
@@ -2076,6 +2078,8 @@ export async function admitCommand(
       ));
     if (!principalHoldsCommand(execution, input.command.type))
       return { execution, reach: outOfReach, unavailable: true };
+    const governed = (row.governs as (command: Command) => CommandResource)(input.command);
+    const reach = await commandReach(transaction, execution, row, governed, input.command, face);
     if (
       (input.command.type === "plugins.publish" ||
         input.command.type === "plugins.connection.set") &&
@@ -2087,17 +2091,17 @@ export async function admitCommand(
       )
     )
       return { execution, reach: outOfReach, unavailable: true };
-    const governed = (row.governs as (command: Command) => CommandResource)(input.command);
-    // A plugin the person turned Off refuses every agent command about it, as its tools do; only
-    // the switch itself is the rule's to decide.
+    // A plugin the person turned Off refuses agent commands about it, except deciding the switch
+    // itself or stopping a reader's own work.
     if (
+      reach.reach &&
+      reach.ownStopId === undefined &&
       governed.kind === "plugin" &&
       governed.id !== null &&
       input.command.type !== "plugins.access.set" &&
       !(await pluginOn(transaction, input.ownerUserId, governed.id))
     )
       return { execution, reach: outOfReach, pluginOff: true };
-    const reach = await commandReach(transaction, execution, row, governed, input.command);
     // A connected agent's lineage starts work on a computer other than the Home's own only where
     // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
     // that starts or steers work in a task or automation there. A command that only takes
@@ -2169,6 +2173,8 @@ export async function admitCommand(
   // The same holding rule the listing reads, where it is admitted (and readmitted at the effect).
   if (connection && !lineageAllowsPersonalContext(connection) && anyoneChatHoldsNo(row))
     return { answer: "not_found", face: undefined, execution };
+  if (reach.ownStopId !== undefined)
+    return { answer: "now", face, execution, ownStopId: reach.ownStopId };
   const scope = effectiveGrantScope(execution);
   const caller: CommandRuleCaller = {
     connection: scope ? { grant: scope } : null,
@@ -2404,6 +2410,8 @@ interface CommandReach {
   readonly taskMode?: ThreadAccessMode;
   /** The governed thing's lineage is the caller's own; undefined where it has none. */
   readonly ownLineage?: boolean;
+  /** The in-lineage work a reader can stop without changing the plugin's standing state. */
+  readonly ownStopId?: string;
   /** The face the stored state shows, where the Home read it while finding the thing. */
   readonly face?: number;
   /** The governed task's environment, read where it is in reach. */
@@ -2426,6 +2434,36 @@ function commandCallerKey(execution: ExecutionAuthority): string | null {
   return null;
 }
 
+/** Read the lineage of the work being stopped, which can differ from the plugin's origin. */
+async function ownPluginStop(
+  database: Kysely<DatabaseSchema>,
+  command: Command,
+  connectionId: string,
+): Promise<string | undefined> {
+  if (command.type === "plugins.hosted.cancel" && command.removeIfNeverLive !== true) {
+    const attempt = await database
+      .selectFrom("pluginServerAttempts")
+      .select("id")
+      .where("backend", "=", "hosted")
+      .where("resourceId", "=", command.pluginId)
+      .where("connectionId", "=", connectionId)
+      .where("terminalEvidenceAt", "is", null)
+      .executeTakeFirst();
+    return attempt?.id;
+  }
+  if (command.type === "plugins.workflow.stop") {
+    const run = await database
+      .selectFrom("pluginWorkflowAuthority")
+      .select("runId")
+      .where("pluginId", "=", command.pluginId)
+      .where("runId", "=", command.runId)
+      .where("starterConnectionId", "=", connectionId)
+      .executeTakeFirst();
+    return run?.runId ?? undefined;
+  }
+  return undefined;
+}
+
 /**
  * Whether the governed thing exists and is within this agent's reach, and whether a task row's
  * task is its own work. A task is reached in its lineage (a connection's own, or the person's
@@ -2442,6 +2480,7 @@ async function commandReach(
   row: CommandRow,
   resource: CommandResource,
   command: Command,
+  face: number | undefined,
 ): Promise<CommandReach> {
   const connection = execution.agentConnection;
   const scope = effectiveGrantScope(execution);
@@ -2457,6 +2496,23 @@ async function commandReach(
     !(await namesPlugin(database, owner, resource.id, command.type === "plugins.access.set"))
   )
     return outOfReach;
+  const target = grantTargetOf(resource);
+  const namedAccess = target && authorizeTarget(execution, target);
+  if (
+    namedAccess === "read" &&
+    row.faces.some(
+      ({ class: effect, also }, index) =>
+        (face === undefined || index === face) && (effect !== "read" || also !== undefined),
+    )
+  ) {
+    const shape = face === undefined ? undefined : row.faces[face];
+    if (connection && shape?.class === "narrow" && shape.also === undefined) {
+      const ownStopId = await ownPluginStop(database, command, connection.agentConnectionId);
+      if (ownStopId !== undefined) return { ...inReach, ownLineage: true, ownStopId };
+    }
+    const name = resource.kind === "plugin" ? "This plugin" : "This item";
+    throw forbidden(`${name} is shared for reading only.`);
+  }
   if (command.type === "plugins.connection.set") {
     const plugin = await database
       .selectFrom("plugins")
@@ -2515,27 +2571,12 @@ async function commandReach(
       ownLineage: plugin.originConnectionId === (connection?.agentConnectionId ?? null),
     };
   }
-  // Renaming a plugin or sharing its page changes it, ending a share too: a grant that only
-  // reads the plugin holds none of them, and reads them like a plugin it does not name.
-  if (
-    selected &&
-    (command.type === "plugins.rename" ||
-      command.type === "plugins.share.grant" ||
-      command.type === "plugins.share.revoke") &&
-    authorizeTarget(execution, {
-      kind: "plugin",
-      target: { kind: "installed", pluginId: command.pluginId },
-    }) !== "read-write"
-  )
-    return outOfReach;
   if (
     command.type === "plugins.hosted.deploy" ||
     command.type === "plugins.hosted.cancel" ||
     command.type === "plugins.hosted.remove"
   ) {
-    // Deploying or removing the cloud copy writes the plugin. Lineage decides whether the
-    // `lineage` face asks. Cancelling narrows: its own lineage still in its grant may cancel,
-    // as may a grant that writes the plugin.
+    // The cloud copy requires write access to the plugin. Lineage decides whether the face asks.
     const plugin = await database
       .selectFrom("plugins as plugin")
       .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
@@ -2558,16 +2599,7 @@ async function commandReach(
       plugin.id,
       plugin.computerId ?? null,
     );
-    // Its own lineage counts only while the grant still reaches the plugin: a grant narrowed away
-    // from it leaves it outside, as not there.
-    const ownInGrant =
-      ownLineage &&
-      authorizeTarget(execution, {
-        kind: "plugin",
-        target: { kind: "installed", pluginId: plugin.id },
-      }) !== null;
-    if (command.type === "plugins.hosted.cancel" ? !ownInGrant && !writes : !writes)
-      return outOfReach;
+    if (!writes) return outOfReach;
     if (command.type === "plugins.hosted.deploy") {
       // The first cloud publish of a version that runs in place reads its folder in Agent home:
       // the Files switch, standing and grant decide, exactly as for a publish.
@@ -2985,8 +3017,7 @@ async function commandReach(
     }
     default: {
       // A new thing (no id yet) has nothing to be outside of; an existing one is named or not.
-      const reach =
-        row.scope === "new" && resource.id === null ? true : granted(grantTargetOf(resource));
+      const reach = !selected || (row.scope === "new" && resource.id === null) || !!namedAccess;
       if (!reach) return outOfReach;
       return resource.task === undefined ? inReach : task(resource.task);
     }

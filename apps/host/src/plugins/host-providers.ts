@@ -14,6 +14,7 @@ import type { ServerPart } from "./parts/server-part.js";
 import type { DeviceId, UserId } from "@opensteer/core";
 import {
   commandNotFoundMessage,
+  type AuthoritySubject,
   type IntegrationPlatformStore,
   type IntegrationRequester,
   pluginListLimit,
@@ -270,7 +271,12 @@ export class HostProviders {
 
   async #serverProviders(caller: AgentCaller, id?: string) {
     const { serverStore, plugins, servers } = this.#options;
-    const { items } = await plugins.inventoryPage(caller.userId, { limit: pluginListLimit });
+    // One provider is read by its ID, never found in a listing, which is capped.
+    const serverProviderId = id?.startsWith("app_server_") ? id.slice("app_server_".length) : id;
+    const { items } = await plugins.inventoryPage(caller.userId, {
+      limit: pluginListLimit,
+      ...(serverProviderId !== undefined ? { serverProviderId } : {}),
+    });
     const entries = items.filter(
       (item) =>
         item.server &&
@@ -475,7 +481,13 @@ export class HostProviders {
     });
   }
 
-  async ownerServerTool(owner: UserId, pluginId: string, version: number, tool: string) {
+  async ownerServerTool(
+    owner: UserId,
+    pluginId: string,
+    version: number,
+    tool: string,
+    subject: AuthoritySubject = { kind: "person" },
+  ) {
     const { servers, serverStore } = this.#options;
     const row = (await serverStore.tools(owner, pluginId)).find(
       (entry) => entry.version === version && entry.name === tool,
@@ -496,7 +508,7 @@ export class HostProviders {
           name: tool,
           arguments: args,
           signal,
-          subject: { kind: "person" },
+          subject,
           authorize,
           recordOwnerHandoff,
           effect: readOnly ? "read" : "write",

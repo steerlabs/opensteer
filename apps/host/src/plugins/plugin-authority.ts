@@ -11,6 +11,7 @@ import {
   type AgentGrant,
   type AgentGrantPluginTarget,
   type UserId,
+  type ThreadId,
   type ThreadAccessMode,
   threadAccessModeAtMost,
 } from "@opensteer/core";
@@ -26,9 +27,15 @@ import {
   type DatabaseSchema,
   liveConnection,
   admitWorkflowStep,
-  recordWorkflowStartFromExecution,
+  admitExecution,
+  authorizeTarget,
+  currentTaskMode,
+  pluginOn,
+  commandNotFoundMessage,
+  type AuthoritySubject,
+  type PluginExecutionRecord,
 } from "@opensteer/database";
-import type { Transaction } from "kysely";
+import type { Kysely, Transaction } from "kysely";
 import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
 import type { DirectOperationContext } from "../agent-sessions/agent-session-service.js";
 import {
@@ -118,10 +125,36 @@ interface CallerScope {
   plugins: Set<string>;
 }
 
+type Db = Kysely<DatabaseSchema>;
+type InvocationOrigin =
+  | { readonly kind: "execution" | "schedule"; readonly id: string }
+  | { readonly kind: "workflow"; readonly id: string };
+
+export interface PluginInvocationAuthority {
+  readonly context: PluginCaller;
+  readonly subject: AuthoritySubject;
+  readonly origin: InvocationOrigin;
+  readonly threadId: ThreadId | null;
+  readonly connectionId: string | null;
+  readonly grantRevision: number | null;
+  readonly accessMode: ThreadAccessMode;
+  readonly write: boolean;
+}
+const invocationMissing = () =>
+  new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+
 export class PluginAuthority {
   readonly #scope = new AsyncLocalStorage<CallerScope>();
   readonly #callers = new Map<string, CallerScope>();
-  readonly #ownerCalls = new Map<string, { owner: UserId; pluginId: string; version: string }>();
+  readonly #ownerCalls = new Map<
+    string,
+    {
+      owner: UserId;
+      pluginId: string;
+      version: string;
+      principal?: PluginInvocationAuthority;
+    }
+  >();
   readonly options: {
     store: OpensteerStore;
     settings: PluginAgentStore;
@@ -181,8 +214,143 @@ export class PluginAuthority {
       ...[...this.#ownerCalls].flatMap(([id, call]) => (call.pluginId === plugin ? [id] : [])),
     ];
   }
-  pinOwnerCall(id: string, owner: UserId, pluginId: string, version: string) {
-    this.#ownerCalls.set(id, { owner, pluginId, version });
+  pinOwnerCall(
+    id: string,
+    owner: UserId,
+    pluginId: string,
+    version: string,
+    principal?: PluginInvocationAuthority,
+  ) {
+    this.#ownerCalls.set(id, { owner, pluginId, version, ...(principal ? { principal } : {}) });
+  }
+
+  /** The caller a sandbox invocation already runs under. An own call inherits its parent's cut. */
+  async invocation(
+    owner: UserId,
+    pluginId: string,
+    source: { execution?: PluginExecutionRecord; executionId?: string; workflowRun?: string },
+  ): Promise<PluginInvocationAuthority | undefined> {
+    const row = source.execution;
+    if (row) {
+      const pinned = this.#ownerCalls.get(row.id);
+      if (pinned) return pinned.principal;
+      if (row.caller === pluginOwnerId) return undefined;
+      const scope = this.#callers.get(row.caller);
+      const bindingId = scope?.session?.operation.bindingId ?? scope?.caller.key;
+      if (!row.admittedAccessMode || (!bindingId && !row.scheduledRunId)) throw invocationMissing();
+      return {
+        context: { caller: row.caller, mode: row.mode },
+        subject: bindingId
+          ? { kind: "binding", bindingId }
+          : row.connectionId
+            ? { kind: "connection", agentConnectionId: row.connectionId }
+            : { kind: "person" },
+        origin: { kind: row.scheduledRunId ? "schedule" : "execution", id: row.id },
+        threadId: row.threadId,
+        connectionId: row.connectionId,
+        grantRevision: row.admittedGrantRevision,
+        accessMode: row.admittedAccessMode,
+        write: scope?.session?.write ?? true,
+      };
+    }
+    if (source.executionId) {
+      const transient = this.#ownerCalls.get(source.executionId);
+      if (transient?.owner !== owner || transient.pluginId !== pluginId || transient.principal)
+        throw invocationMissing();
+      return undefined;
+    }
+    if (!source.workflowRun) return undefined;
+    const starter = await admitWorkflowStep(
+      this.options.store.database,
+      owner,
+      pluginId,
+      source.workflowRun,
+    );
+    if (!starter) throw invocationMissing();
+    const { execution, threadId, mode } = starter;
+    if (!execution.agentConnection && !threadId) return undefined;
+    return {
+      context: { caller: `workflow:${source.workflowRun}`, mode: "automatic" },
+      subject: execution.subject,
+      origin: { kind: "workflow", id: source.workflowRun },
+      threadId,
+      connectionId: execution.agentConnection?.agentConnectionId ?? null,
+      grantRevision: execution.agentConnection?.grantRevision ?? null,
+      accessMode: mode,
+      write: true,
+    };
+  }
+
+  /** Every inherited call is readmitted for its own effect, including immediately at handoff. */
+  async admitOwnTool(
+    owner: UserId,
+    plugin: string,
+    principal: PluginInvocationAuthority,
+    write: boolean,
+    database: Db = this.options.store.database,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if ((write && !principal.write) || this.options.computerStopped?.()) throw invocationMissing();
+    if (database.isTransaction && principal.connectionId) {
+      await database
+        .selectFrom("agentConnections")
+        .select("id")
+        .where("id", "=", principal.connectionId)
+        .forShare()
+        .executeTakeFirst();
+    }
+    if (!(await pluginOn(database, owner, plugin))) throw invocationMissing();
+    const { origin } = principal;
+    if (origin.kind !== "workflow") {
+      const running = await database
+        .selectFrom("pluginExecutions")
+        .select("id")
+        .where("id", "=", origin.id)
+        .where("ownerUserId", "=", owner)
+        .where("state", "=", "running")
+        .where("engineUnsent", "is", null)
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirst();
+      if (!running) throw invocationMissing();
+    }
+    const current =
+      origin.kind === "workflow"
+        ? (await admitWorkflowStep(database, owner, plugin, origin.id))?.execution
+        : await admitExecution(database, { ownerUserId: owner, subject: principal.subject }).catch(
+            (error: unknown) => {
+              if (
+                error instanceof OpensteerError &&
+                ["forbidden", "not_found"].includes(error.code)
+              )
+                return null;
+              throw error;
+            },
+          );
+    const access =
+      current &&
+      authorizeTarget(current, { kind: "plugin", target: { kind: "installed", pluginId: plugin } });
+    if (
+      !current ||
+      !access ||
+      (write && access !== "read-write") ||
+      (current.agentConnection?.grantRevision ?? null) !== principal.grantRevision ||
+      !threadAccessModeAtMost(principal.accessMode, current.mode)
+    )
+      throw invocationMissing();
+    if (origin.kind === "schedule" && principal.threadId) {
+      const taskMode = await currentTaskMode(database, owner, principal.threadId);
+      if (taskMode && !threadAccessModeAtMost(principal.accessMode, taskMode))
+        throw invocationMissing();
+    }
+    if (origin.kind === "execution") {
+      const permission = await this.authorize(
+        { ...principal.context, operation: "call", plugin, execution: origin.id, write },
+        signal,
+        database.isTransaction ? (database as Transaction<DatabaseSchema>) : undefined,
+      );
+      if (!permission.allowed) throw invocationMissing();
+    }
+    signal?.throwIfAborted();
   }
   endOwnerCall(id: string) {
     this.#ownerCalls.delete(id);
@@ -302,6 +470,43 @@ export class PluginAuthority {
     const owner = handoff ? (scope?.caller.userId ?? pinned?.owner) : await this.options.owner();
     if (!owner) return { allowed: false };
     const settingsStore = handoff ? new PluginAgentStore(handoff) : this.options.settings;
+    if (pinned?.principal && input.operation !== "cancel") {
+      const { principal, pluginId, version } = pinned;
+      if (
+        input.caller !== principal.context.caller ||
+        input.mode !== principal.context.mode ||
+        (input.plugin && input.plugin !== pluginId) ||
+        (input.version && input.version !== version) ||
+        (!discovery.has(input.operation) && !execution.has(input.operation))
+      )
+        return { allowed: false };
+      try {
+        await this.admitOwnTool(
+          owner,
+          pluginId,
+          principal,
+          input.write === true,
+          settingsStore.database,
+          signal,
+        );
+        if (
+          (await new PluginStore(settingsStore.database).activeSandbox(owner, pluginId))
+            ?.deploymentId !== version
+        )
+          return { allowed: false };
+        return {
+          allowed: true,
+          visible: [pluginId],
+          pinnedVersion: version,
+          grants: { [pluginId]: principal.write ? "all" : "read-only" },
+          ...(principal.connectionId ? { connected: true as const } : {}),
+        };
+      } catch (error) {
+        if (error instanceof OpensteerError && error.code === "not_found")
+          return { allowed: false };
+        throw error;
+      }
+    }
     if (input.operation === "cancel" && input.execution) {
       const execution = await settingsStore.execution(input.execution);
       return { allowed: execution?.ownerUserId === owner && execution.caller === input.caller };
@@ -366,18 +571,9 @@ export class PluginAuthority {
       )
         return { allowed: false, reason: pluginComputerStoppedReason };
       if (input.workflowRun && input.plugin) {
-        // A run plugin code starts inside an agent's call or a schedule's firing runs under that
-        // execution's admission; every step is admitted under its starter as they stand now.
-        const database = settingsStore.database;
-        if (input.execution)
-          await recordWorkflowStartFromExecution(
-            database,
-            owner,
-            input.plugin,
-            input.workflowRun,
-            input.execution,
-          );
-        if ((await admitWorkflowStep(database, owner, input.plugin, input.workflowRun)) !== "run")
+        if (
+          !(await admitWorkflowStep(settingsStore.database, owner, input.plugin, input.workflowRun))
+        )
           return { allowed: false, reason: "starter_changed" };
       }
       return {

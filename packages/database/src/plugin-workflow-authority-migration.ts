@@ -3,11 +3,8 @@ import { sql, type Kysely } from "kysely";
 export const pluginWorkflowAuthorityMigrationName = "0156_plugin_workflow_authority";
 
 /**
- * Who started each agent-started workflow run, so every step is admitted under the starter as it
- * stands now (`admitWorkflowStep`), as a schedule's firing is under its enabler. A run started
- * through the command door is recorded by the start's key before the engine makes the run, and
- * bound to the run at its first check; one plugin code starts inside a call is recorded from that
- * call's execution. The person's own starts have no row and run as today. Nothing existing moves.
+ * Saves each workflow's starter for step admission. Existing runs have no recorded starter,
+ * and recovery refuses a step whose starter cannot be established.
  */
 export async function applyPluginWorkflowAuthority(database: Kysely<unknown>): Promise<void> {
   await sql.raw(table).execute(database);

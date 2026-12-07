@@ -420,6 +420,13 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
             (error: { code?: string }) =>
               error instanceof OperationOutcomeUnknown ? "unknown" : (error.code ?? "error"),
           ),
+        updateGrant: (grant: AgentGrant) =>
+          connections.update(ownerId, {
+            connectionId: connection.id,
+            expectedRevision: caller.grantRevision,
+            grant,
+            accessMode: "approval-required",
+          }),
         /** Sends a publish and answers its attempt's operation ID. */
         async publish(command: Parameters<typeof dispatchCommand>[1]) {
           const outcome = await dispatchCommand(caller, command, door);
@@ -1176,18 +1183,19 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const sentSince = (from: number) =>
         h.traffic.slice(from).filter((line) => !line.startsWith("GET"));
 
-      // register() refused: nothing went out under the operation, and a replay says it failed.
+      // register() unanswered: the cloud may have kept it, so the attempt ends unknown, and a
+      // replay says so again without sending anything.
       h.setHook(({ method, path }) => {
         if (method === "PUT" && path === `/v1/apps/${pluginId}`)
           throw new TypeError("fetch failed");
       });
-      const refused = randomUUID();
-      await expect(deploy(refused)).rejects.toBeInstanceOf(Error);
+      const unanswered = randomUUID();
+      await expect(deploy(unanswered)).rejects.toMatchObject({ reason: "outcome_unknown" });
       h.setHook(undefined);
       let from = h.traffic.length;
-      await expect(deploy(refused)).rejects.toMatchObject({
+      await expect(deploy(unanswered)).rejects.toMatchObject({
         code: "conflict",
-        message: "The cloud publish did not go live.",
+        reason: "outcome_unknown",
       });
       expect(sentSince(from)).toEqual([]);
 
@@ -1202,7 +1210,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       await expect(deploy(failed)).rejects.toMatchObject({ code: "conflict" });
       expect(sentSince(from)).toEqual([]);
       expect((await h.attempts(pluginId)).map((attempt) => attempt.outcome)).toEqual([
-        "cancelled",
+        null,
         "cancelled",
       ]);
 
@@ -1492,27 +1500,23 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       expect(await narrowed.answer(remove("narrowed-remove"))).toBe("not_found");
 
       // Read-only: its own lineage does not make it a writer.
-      const reader = await h.agent({
+      const readGrant = {
         scope: "selected",
         tasks: false,
         resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
-      });
+      } satisfies AgentGrant;
+      const reader = await h.agent(readGrant);
       await reader.owns(pluginId);
-      expect(await reader.answer(deploy("reader"))).toBe("not_found");
-      expect(await reader.answer(remove("reader-remove"))).toBe("not_found");
+      expect(await reader.answer(deploy("reader"))).toBe("forbidden");
+      expect(await reader.answer(remove("reader-remove"))).toBe("forbidden");
+      expect(await reader.answer(cancel("reader-cancel"))).toBe("forbidden");
       // Nothing reached the cloud, and the publish is still in flight.
       expect(h.traffic.slice(before)).toEqual([]);
       expect(await h.attempts(pluginId)).toMatchObject([
         { id: inFlight.operationId, terminalEvidenceAt: null },
       ]);
 
-      // Cancelling only narrows: its own lineage still in its grant may, even reading only.
-      expect(await reader.answer(cancel("reader-cancel"))).toBe("done");
-      upload.release();
-      h.setHook(undefined);
-      expect((await h.settledAttempt(inFlight.operationId)).outcome).toBe("cancelled");
-
-      // A grant that writes the plugin publishes it.
+      // Its own lineage can cancel and publish when it holds write access.
       const writer = await h.agent({
         scope: "selected",
         tasks: false,
@@ -1521,9 +1525,35 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         ],
       });
       await writer.owns(pluginId);
+      expect(await writer.answer(cancel("writer-cancel"))).toBe("done");
+      upload.release();
+      h.setHook(undefined);
+      expect((await h.settledAttempt(inFlight.operationId)).outcome).toBe("cancelled");
       // Its first pin reads Agent home, which a selected grant never reaches; the version the
       // person pinned above ships again without it.
-      expect(await writer.answer({ ...deploy("writer"), version: 1 })).toBe("done");
+      const ownUpload = gate();
+      h.setHook(async ({ path }) => {
+        if (path !== "upload") return;
+        ownUpload.arrive();
+        await ownUpload.opened;
+      });
+      try {
+        const ownAttempt = await writer.publish({ ...deploy("writer"), version: 1 });
+        await ownUpload.reached;
+        expect((await writer.updateGrant(readGrant)).narrowed).toBe(true);
+        expect(
+          await writer.answer({ ...cancel("reader-remove-draft"), removeIfNeverLive: true }),
+        ).toBe("forbidden");
+        expect(await writer.answer(cancel("reader-cancel-own"))).toBe("done");
+        expect(await h.settledAttempt(ownAttempt.operationId)).toMatchObject({
+          connectionId: writer.id,
+          outcome: "cancelled",
+        });
+        expect(await h.cloud(pluginId)).not.toBeNull();
+      } finally {
+        ownUpload.release();
+        h.setHook(undefined);
+      }
     } finally {
       await h.close();
     }
@@ -1596,6 +1626,78 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       await h.restart();
       expect(h.traffic.filter((line) => line.endsWith("/deploy"))).toEqual([]);
       expect((await h.cloud(pluginId))?.live ?? null).toBeNull();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("settles a registration whose answer was lost as unknown, never sends it again, and adopts or removes the draft the cloud kept", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const registrations = (pluginId: string) =>
+        h.traffic.filter((line) => line === `PUT /v1/apps/${pluginId}`);
+      const shipped = () =>
+        h.traffic.filter((line) => line === "PUT upload" || line.endsWith("/deploy"));
+      const hostedRow = async (pluginId: string) =>
+        (await h.plugins.get(h.ownerId, pluginId))?.hosted ?? null;
+
+      // The cloud commits the registration and its answer never reaches the Home.
+      const { pluginId } = await h.serverPlugin("Drafted", { "server.py": "print('draft')\n" });
+      const agent = await h.agent();
+      await agent.owns(pluginId);
+      h.setHook(({ method, path }) =>
+        method === "PUT" && path === `/v1/apps/${pluginId}` ? "cut-answer" : undefined,
+      );
+      const deploy = {
+        type: "plugins.hosted.deploy",
+        idempotencyKey: "drafted",
+        pluginId,
+      } as const;
+      expect(await agent.answer(deploy)).toBe("unknown");
+      h.setHook(undefined);
+      const draft = await h.cloud(pluginId);
+      expect(draft).toMatchObject({ live: null });
+      // The attempt row is the record: ended with its outcome unknown, and nothing shipped.
+      expect(await h.attempts(pluginId)).toMatchObject([
+        { outcome: null, terminalEvidenceAt: expect.any(Date) },
+      ]);
+      expect(shipped()).toEqual([]);
+      // The draft the cloud kept is this plugin's cloud copy now.
+      expect(await hostedRow(pluginId)).toMatchObject({
+        deploymentId: draft!.hostedAppId,
+        operation: null,
+      });
+      // Asked again, the same publish answers the same and is never sent again.
+      expect(await agent.answer(deploy)).toBe("unknown");
+      expect(registrations(pluginId)).toHaveLength(1);
+      // The next publish ships into that same cloud record.
+      const next = await agent.publish({ ...deploy, idempotencyKey: "drafted-again" });
+      expect((await h.settledAttempt(next.operationId)).outcome).toBe("live");
+      expect((await h.cloud(pluginId))?.hostedAppId).toBe(draft!.hostedAppId);
+
+      // The cloud cannot be read either: the Home holds no copy, and removing the plugin removes
+      // the draft the cloud kept.
+      const { pluginId: other } = await h.serverPlugin("Orphan", { "server.py": "print('o')\n" });
+      const person = { kind: "person", ownerId: h.ownerId } as const;
+      h.setHook(({ path }) => (path.startsWith(`/v1/apps/${other}`) ? "cut-answer" : undefined));
+      await expect(
+        h.hosting.deploy(person, {
+          type: "plugins.hosted.deploy",
+          idempotencyKey: randomUUID(),
+          pluginId: other,
+        }),
+      ).rejects.toMatchObject({ reason: "outcome_unknown" });
+      h.setHook(undefined);
+      expect(await h.attempts(other)).toMatchObject([
+        { outcome: null, terminalEvidenceAt: expect.any(Date) },
+      ]);
+      expect(await hostedRow(other)).toBeNull();
+      expect(await h.cloud(other)).not.toBeNull();
+      await h.remove(other);
+      expect(await h.cloud(other)).toBeNull();
+      expect(shipped().filter((line) => line.includes(other))).toEqual([]);
     } finally {
       await h.close();
     }

@@ -150,6 +150,8 @@ export interface PluginInventoryInput {
   readonly cursor?: PluginInventoryCursor;
   readonly limit: number;
   readonly pluginIds?: readonly string[];
+  /** The plugin whose active server part this provider ID names: its transport ID or plugin ID. */
+  readonly serverProviderId?: string;
 }
 
 export interface PluginInventoryPage {
@@ -953,6 +955,11 @@ export class PluginStore {
       );
     if (input.pluginIds)
       query = query.where(sql<boolean>`plugin.id = any(${input.pluginIds}::text[])`);
+    if (input.serverProviderId !== undefined)
+      query = query.where(
+        sql<boolean>`version.server is not null
+          and coalesce(version.server->>'transportId', version.plugin_id) = ${input.serverProviderId}`,
+      );
     const rows = await query
       .orderBy(sql`lower(plugin.name)`)
       .orderBy("plugin.id")
@@ -1008,6 +1015,34 @@ export class PluginStore {
         author: stored.author,
       };
     });
+  }
+
+  /** The visible page's kept version summaries, with the total before the per-plugin limit. */
+  async versionSummaries(owner: UserId, pluginIds: readonly string[], max: number) {
+    if (pluginIds.length === 0) return [];
+    const ranked = this.database
+      .selectFrom("pluginVersions as version")
+      .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
+      .select(["version.pluginId", "version.version"])
+      .select([
+        sql<boolean>`version.version = plugin.active_version`.as("active"),
+        sql<number>`count(*) over (partition by version.plugin_id)::integer`.as("count"),
+        sql<number>`row_number() over (partition by version.plugin_id order by version.version desc)`.as(
+          "rank",
+        ),
+      ])
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .where("plugin.activeVersion", "is not", null)
+      .where("plugin.id", "in", pluginIds)
+      .where("version.prunedAt", "is", null)
+      .as("ranked");
+    return this.database
+      .selectFrom(ranked)
+      .select(["pluginId", "version", "active", "count"])
+      .where("rank", "<=", max)
+      .orderBy("version", "desc")
+      .execute();
   }
 
   async versions(

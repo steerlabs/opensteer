@@ -199,6 +199,7 @@ export interface ResourceLifecycle {
   readonly beforeResourceWrite?: (
     app: AppId,
     operation: "deploy" | "activate" | "schedule" | "workflow",
+    workflow?: { readonly run: string; readonly key: string; readonly inherited: boolean },
   ) => Effect.Effect<void, StorageError>;
   /** Validate host requirements against the retained build before it activates or migrates data. */
   readonly validateDeployment?: (

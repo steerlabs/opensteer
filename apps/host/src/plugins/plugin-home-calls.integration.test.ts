@@ -99,6 +99,8 @@ const slow = mutation({ input: object({ key: string() }) }, (ctx, { key }) =>
 const ownRead = query({ input: object({}) }, (ctx) => answer(() => ctx.opensteer.tools.call("count", {})));
 const ownWrite = query({ input: object({}) }, (ctx) =>
   answer(() => ctx.opensteer.tools.call("signal", { count: 0 })));
+const nestedWrite = query({ input: object({}) }, (ctx) =>
+  answer(() => ctx.opensteer.tools.call("ownWrite", {})));
 const ownWriteFromWrite = mutation({ input: object({}) }, (ctx) =>
   answer(() => ctx.opensteer.tools.call("signal", { count: 0 })));
 const flow = workflow({ input: object({ title: string() }) }, async (ctx, { title }) =>
@@ -125,13 +127,24 @@ const stepFlow = workflow({ input: object({ title: string() }) }, async (ctx, { 
     return "done";
   });
 });
+const ownFlow = workflow({ input: object({ title: string() }) }, async (ctx) =>
+  ctx.step.do("read", { retries: { limit: 0, delay: "1 second" } }, async (step) => {
+    const result = await step.opensteer.tools.call("nestedWrite", {});
+    if (!JSON.stringify(result).includes("That item is unavailable.")) {
+      throw new Error("Expected the workflow's nested query to refuse the mutation");
+    }
+    return "refused";
+  }));
 const start = mutation({ input: object({ title: string(), workflow: string() }) }, async (ctx, { title, workflow }) =>
   (await ctx.workflows.start({ workflow: workflow || "flow", input: { title }, key: title })).id);
+const cascade = workflow({ input: object({ title: string() }) }, async (ctx, { title }) =>
+  ctx.step.runMutation("start", start, { title: title + " child", workflow: "ownFlow" }));
 export default defineApp({}, {
-  tools: router({ home, tools, signal, count, own, linger, start, asking, nap, slow, ownRead, ownWrite, ownWriteFromWrite }),
-  workflows: { flow, stepFlow },
+  tools: router({ home, tools, signal, count, own, linger, start, asking, nap, slow, ownRead, ownWrite, nestedWrite, ownWriteFromWrite }),
+  workflows: { flow, stepFlow, ownFlow, cascade },
   schedules: {
     asked: userInterval({ hours: 1 }, asking, { key: "scheduled-ask" }),
+    nested: userInterval({ hours: 1 }, ownWriteFromWrite, {}),
   },
 });`;
 
@@ -598,7 +611,110 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(write).toContain("That item is unavailable.");
     // Under a read-write grant a write tool's call may write; a read tool's call still may not.
     expect(await callAs("read-write", "ownWriteFromWrite")).not.toContain("failed");
+    for (const access of ["read", "read-write"] as const) {
+      const nested = await callAs(access, "nestedWrite");
+      expect.soft(nested).toContain("not_found");
+      expect.soft(nested).toContain("That item is unavailable.");
+    }
     expect(await callAs("read-write", "ownWrite")).toContain('\\"code\\":\\"not_found\\"');
+  });
+
+  it("keeps an agent's authority on own-tool calls from its schedules and workflow steps", async () => {
+    const agent = await connectAgent(host, {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId }, access: "read-write" },
+      ],
+    });
+    try {
+      const db = host.store.database;
+      const configured = await agent.call("opensteer_command", {
+        command: {
+          type: "plugins.schedule.configure",
+          pluginId,
+          schedule: "nested",
+          enabled: true,
+          idempotencyKey: randomUUID(),
+        },
+      });
+      expect(configured.structuredContent).toMatchObject({ status: "done" });
+      await sql`update plugin_engine.plugin_engine_schedules set next_at = (now() at time zone 'UTC') - interval '1 second'
+        where app = ${pluginId} and name = 'nested'`.execute(db);
+      const firing = await vi.waitFor(
+        async () => {
+          const row = await db
+            .selectFrom("pluginExecutions")
+            .select(["caller", "mode"])
+            .where("connectionId", "=", agent.id)
+            .where("scheduledRunId", "is not", null)
+            .where("state", "=", "completed")
+            .executeTakeFirstOrThrow();
+          return row;
+        },
+        { timeout: 15_000 },
+      );
+      expect.soft(firing.caller).not.toBe("personal");
+      expect
+        .soft(
+          await db
+            .selectFrom("pluginExecutions")
+            .select(["caller", "mode", "connectionId"])
+            .where("ownerCallVersion", "is not", null)
+            .where("connectionId", "=", agent.id)
+            .execute(),
+        )
+        .toContainEqual({ ...firing, connectionId: agent.id });
+
+      const found = await agent.call("discover", { query: "Caller" });
+      const { items } = found.structuredContent as { items: { id: string; name: string }[] };
+      const item = items.find(({ name }) => name === "Caller")!;
+      const title = randomUUID();
+      const started = await agent.call("plugin_call", {
+        calls: { path: `${item.id}.start`, input: { title, workflow: "cascade" } },
+        operationKey: randomUUID(),
+      });
+      expect(started.structuredContent).toMatchObject({ status: "completed" });
+      const child = await vi.waitFor(
+        async () => {
+          const listed = await testRpcData(
+            host.origin,
+            "plugins.workflow.runs",
+            { pluginId, workflow: "ownFlow" },
+            owner(),
+          );
+          expect(listed.runs).toHaveLength(1);
+          return listed.runs[0]!;
+        },
+        { timeout: 15_000 },
+      );
+      expect(
+        await db
+          .selectFrom("pluginWorkflowAuthority")
+          .select("starterConnectionId")
+          .where("runId", "=", child.id)
+          .executeTakeFirst(),
+      ).toEqual({ starterConnectionId: agent.id });
+      const run = await vi.waitFor(
+        async () => {
+          const listed = await testRpcData(
+            host.origin,
+            "plugins.workflow.runs",
+            { pluginId, workflow: "ownFlow" },
+            owner(),
+          );
+          const result = listed.runs.find(
+            ({ status }) => status === "complete" || status === "errored",
+          );
+          expect(result).toBeDefined();
+          return result!;
+        },
+        { timeout: 15_000 },
+      );
+      expect(run).toMatchObject({ status: "complete", failure: null });
+    } finally {
+      await agent.close();
+    }
   });
 
   it(

@@ -137,7 +137,7 @@ export interface PluginOwnerApiOptions {
   readonly changed: (owner: UserId, change?: PluginChange) => void;
   /** A published version has a page: counted, anonymously, as the `app_publish` feature. */
   readonly pagePublished?: () => void;
-  /** Records who an agent's workflow start runs under, by its key, before the engine makes it. */
+  /** Records who a workflow start runs under, by its key, before the engine makes it. */
   readonly recordWorkflowStart?: (
     owner: UserId,
     subject: CommandAuthority["subject"],
@@ -199,7 +199,7 @@ export class PluginOwnerApi {
   /** Every plugin an agent may see, as its list shows it: the inventory cut to `visible`. */
   agentInventory(
     userId: UserId,
-    visible: (pluginId: string, provider: string | null) => boolean,
+    visible: (pluginId: string) => boolean,
     filter: PluginsInstalledFilter = {},
   ) {
     return agentInventory(this.#options.catalogue, userId, visible, filter);
@@ -209,12 +209,6 @@ export class PluginOwnerApi {
   async engineVersion(userId: UserId, pluginId: string, version: number) {
     const plugin = await this.#options.plugins.get(userId, pluginId, version);
     return plugin?.version?.sandbox?.deploymentId;
-  }
-
-  /** One plugin's kept versions as an agent reads them, newest first. */
-  async agentVersions(userId: UserId, pluginId: string) {
-    const { items } = await this.#options.catalogue.versions(userId, pluginId, { max: 10_000 });
-    return items.map(({ version, active }) => ({ version, active }));
   }
 
   /** One plugin with everything its screen shows; outside the owner's plugins, not found. */
@@ -683,9 +677,12 @@ export class PluginOwnerApi {
         return { type: command.type };
       case "plugins.workflow.start": {
         const key = workflowStartKey(userId, command);
-        // An agent's start, admitted now or approved by the person, runs under that agent.
-        if (subject)
-          await this.#options.recordWorkflowStart?.(userId, subject, command.pluginId, key);
+        await this.#options.recordWorkflowStart?.(
+          userId,
+          subject ?? { kind: "person" },
+          command.pluginId,
+          key,
+        );
         const run = EngineWorkflowRunSchema.parse(
           await manage("workflowRuns.start", {
             app: command.pluginId,

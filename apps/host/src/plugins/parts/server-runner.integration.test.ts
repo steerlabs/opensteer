@@ -4,8 +4,10 @@ import { once } from "node:events";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { hostApiVersion } from "@opensteer/deployment-authority";
+import { PluginStore, pluginListLimit } from "@opensteer/database";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
+import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { z } from "zod";
@@ -195,6 +197,78 @@ it("publishes and disconnects all server variants and preserves data until remov
     outcome.structuredContent,
   );
   expect(await readFile(join(oldData, "writes.txt"), "utf8")).toBe("wrote\n");
+
+  // The exact-provider admission must still find a resolved tool even if its plugin
+  // no longer fits in a broad inventory. Fill that inventory after resolving the real tool.
+  const supervised = await connectAgent(
+    host,
+    {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId: held }, access: "read-write" },
+      ],
+    },
+    "approval-required",
+  );
+  const engine = host.runtime.plugins;
+  const resolveTools = engine.resolveTools.bind(engine);
+  const ready = Promise.withResolvers<void>();
+  // Propagate fixture failures directly instead of letting MCP wrap them as internal errors.
+  void ready.promise.catch(() => undefined);
+  const resolve = vi.spyOn(engine, "resolveTools").mockImplementationOnce(async (...args) => {
+    try {
+      const tools = await resolveTools(...args);
+      expect(tools[0]).toMatchObject({ plugin: `app_server_${held}`, readOnly: false });
+      await sql`
+      with copies as (
+        insert into plugins
+        select (jsonb_populate_record(null::plugins, to_jsonb(plugin) || jsonb_build_object(
+          'id', 'fixture-capped-' || n, 'name', 'Earlier ' || n,
+          'namespace', 'fixture-capped-' || n,
+          'creation_key', null, 'active_version', null))).*
+        from plugins plugin, generate_series(1, ${pluginListLimit}) n
+        where plugin.id = ${held}
+        returning id
+      )
+      insert into plugin_versions
+      select (jsonb_populate_record(null::plugin_versions, to_jsonb(saved) || jsonb_build_object(
+        'plugin_id', copies.id, 'publish_caller_key', null, 'publish_key', null))).*
+      from plugin_versions saved, copies
+      where saved.plugin_id = ${held} and saved.version = 1
+    `.execute(db);
+      await db
+        .updateTable("plugins")
+        .set({ activeVersion: 1 })
+        .where("id", "like", "fixture-capped-%")
+        .execute();
+      const inventory = await new PluginStore(db).inventoryPage(host.ownerId, {
+        limit: pluginListLimit,
+      });
+      expect(inventory.items.some(({ id }) => id === held)).toBe(false);
+      ready.resolve();
+      return tools;
+    } catch (error) {
+      ready.reject(error);
+      throw error;
+    }
+  });
+  try {
+    const response = await supervised.call("plugin_call", {
+      calls: lostWrite.calls,
+      operationKey: "server-beyond-inventory",
+    });
+    expect(resolve).toHaveBeenCalledOnce();
+    await ready.promise;
+    expect(response.structuredContent).toMatchObject({
+      status: "pending",
+      requestId: expect.any(String),
+    });
+  } finally {
+    resolve.mockRestore();
+    await db.deleteFrom("plugins").where("id", "like", "fixture-capped-%").execute();
+    await supervised.close();
+  }
 
   const ended = await host.api["commands.dispatch"]({
     type: "connection.revoke",
@@ -473,4 +547,27 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
     }),
   ).toEqual(relayed);
   expect(await writes()).toBe(3);
+
+  const connectionAttempts = () =>
+    db
+      .selectFrom("pluginServerAttempts")
+      .select(["id", "connectionId", "admittedGrantRevision", "admittedAccessMode"])
+      .where("resourceId", "=", pluginId)
+      .where("backend", "=", "http-mcp")
+      .where("connectionId", "=", agent.id)
+      .execute();
+  const before = new Set((await connectionAttempts()).map(({ id }) => id));
+  const connected = await agent.call("plugin_call", {
+    calls: { path: `${namespace}.relay`, input: {} },
+    operationKey: "connected-relay",
+  });
+  expect(connected.structuredContent).toMatchObject({ status: "completed" });
+  expect(await writes()).toBe(4);
+  expect((await connectionAttempts()).filter(({ id }) => !before.has(id))).toEqual([
+    expect.objectContaining({
+      connectionId: agent.id,
+      admittedGrantRevision: 1,
+      admittedAccessMode: "full-access",
+    }),
+  ]);
 }, 240_000);
