@@ -813,7 +813,6 @@ export function isPluginCommand(command: { type: string }): command is PluginCom
   return command.type.startsWith("plugins.");
 }
 
-/** The person's commands that wait their turn on the plugin they change. */
 /** Commands that can replace or end a plugin's own connection (its binding). */
 const bindsPlugin: ReadonlySet<string> = new Set([
   "plugins.publish",
@@ -824,6 +823,7 @@ const bindsPlugin: ReadonlySet<string> = new Set([
   "plugins.remove",
 ]);
 
+/** The person's commands that wait their turn on the plugin they change. */
 const queuedForPerson: ReadonlySet<string> = new Set([
   "plugins.publish",
   "plugins.connection.set",
