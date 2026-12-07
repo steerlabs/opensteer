@@ -436,7 +436,7 @@ export class PluginOwnerApi {
             app: command.pluginId,
             name: command.schedule,
             enabled: command.enabled,
-            enabler: { ...subject },
+            enabler: z.json().parse(subject),
             key,
           },
         },

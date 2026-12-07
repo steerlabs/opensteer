@@ -40,6 +40,7 @@ import {
   HarnessInstanceCatalogSchema,
   type HarnessInstanceCatalog,
   type RunnerCommand,
+  runExecuteRequiredCapabilities,
 } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
@@ -1473,6 +1474,66 @@ integration("personal task delegation lifecycle", () => {
       resultRunId: third.runId,
     });
   });
+  it("delivers a durable Host Request response to the woken result Run", async () => {
+    const fixture = await createFixture();
+    const task = await delegate(fixture.token, { message: "Check file access", title: "Files" });
+    const worker = await activateRun(fixture, (await readToolRecords(store, task)).run!.id);
+    const phase = (phase: "background" | "turn") =>
+      commit(worker, (scope) => ({
+        ...scope,
+        type: "run.phase",
+        data: { phase, ...(phase === "background" ? { holdsCompletion: false } : {}) },
+      }));
+    await reply(worker, "The first turn is done.");
+    await phase("background");
+    await drainReturns();
+    expect(await assignmentRow(task.delegationId)).toMatchObject({
+      status: "completed",
+      resultStatus: "delivered",
+      resultRunId: worker.runId,
+    });
+
+    await phase("turn");
+    const { request } = await openDurableRequest(fixture, worker);
+    await declineRequest(fixture, request.id);
+    await phase("background");
+    await drainContinuations();
+    await expect(
+      database
+        .selectFrom("requestContinuations")
+        .select("status")
+        .where("requestId", "=", request.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "queued" });
+    const input = await database
+      .selectFrom("threadInputs")
+      .select(["runId", "messageId", "steerCommandId"])
+      .where("threadId", "=", worker.threadId)
+      .where(sql<string>`authority_source->>'referenceId'`, "=", request.id)
+      .executeTakeFirstOrThrow();
+    expect(input.runId).toBe(worker.runId);
+    const claim = await store.claimCommand(
+      input.steerCommandId!,
+      "request-continuation-dispatcher",
+    );
+    expect(claim?.command.status).toBe("dispatched");
+    expect(claim?.terminalFailure).toBeUndefined();
+    const dispatched = await store.loadSteerDispatchInput(input.steerCommandId!);
+    expect(messageText(dispatched.message.content)).toContain(request.id);
+    expect(messageText(dispatched.message.content)).toContain("declined");
+    await commit(worker, (scope) => ({
+      ...scope,
+      type: "message.injected",
+      data: { messageId: input.messageId },
+    }));
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", input.messageId)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "delivered" });
+  });
   it("waits for its own children's results and never takes a child's reply as its own", async () => {
     const fixture = await createFixture();
     const parent = await delegate(fixture.token, {
@@ -2518,7 +2579,6 @@ integration("personal task delegation lifecycle", () => {
     if (!address || typeof address === "string") throw new Error("MCP server did not bind");
     const url = new URL(`http://127.0.0.1:${address.port}/internal/v1/mcp`);
     service = new OpensteerMcpService({
-      publicUrl: url,
       store: store,
       handlers: controlService.service.options.handlers,
       callers: new AgentCallerResolver({
@@ -2941,9 +3001,6 @@ integration("personal task delegation lifecycle", () => {
     return new HostCommandDispatcher({
       readAgentInstructions: async () => null,
       executionLeaseMs: 90_000,
-      attachmentRunTokens: {
-        issue,
-      } as never,
       attachments: {
         listForRun: async () => [],
       },
@@ -2951,18 +3008,8 @@ integration("personal task delegation lifecycle", () => {
         issue,
       } as never,
       browser: {} as never,
-      egress: {
-        issue: () => ({
-          allowedHosts: [],
-          token: "test-egress",
-        }),
-      } as never,
       pluginVersions: async () => [],
-      pluginsTokens: {
-        issue,
-      } as never,
 
-      publicUrl: new URL("https://delegation.opensteer.test"),
       requestResponseVault: {} as never,
       runners: {
         supportsMessageAttachments: () => false,
@@ -2973,20 +3020,15 @@ integration("personal task delegation lifecycle", () => {
         identityForEnvironment: () => ({
           bootId: "rbt-lent",
           capabilities: [
-            "native-session-continuation-v1",
-            "assignments-v1",
-            "steer-answer-v1",
+            ...runExecuteRequiredCapabilities,
             "browser-page-input-v1",
             ...(nativePlaces ? ["native-place-input-v1"] : []),
-            "thread-state-v1",
-            "requester-time-zone-v1",
-            "execution-plane-v2",
-            "agent-tools-plan-v1",
           ],
           name: "Lent Mac",
           modules: { agents: { computerTool: 1 } },
           runnerId,
         }),
+        isRunnerConnected: () => true,
         connectionGenerationFor: () => 1,
         inspectHarnesses: async (
           _environmentId: EnvironmentId,

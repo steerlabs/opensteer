@@ -13,7 +13,6 @@
  */
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { verifyServed } from "./served.ts";
 
 const usage = `Usage:
   pnpm catalog:verify --feed <index.json URL> --manifest <manifest.json>
@@ -49,6 +48,8 @@ const concurrency = Number(values.concurrency);
 if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32)
   throw new Error("--concurrency takes a whole number from 1 to 32");
 const started = performance.now();
+// Imported after the help check, which then needs none of the engine.
+const { verifyServed } = await import("./served.ts");
 const report = await verifyServed({
   feedUrl: values.feed,
   manifest: new Uint8Array(await readFile(values.manifest)),

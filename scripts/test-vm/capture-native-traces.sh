@@ -1,4 +1,13 @@
 #!/bin/bash
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/test-vm/capture-native-traces.sh" \
+        "Captures native browser traces from the disposable Mac VM."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 [[ "$PWD" == */opensteer-job/src/apps/desktop ]] || { echo 'Run only through pnpm test:vm' >&2; exit 1; }
 out="${OPENSTEER_NATIVE_TRACE_EVIDENCE_DIR:-$HOME/opensteer-job/artifacts/viewer-native-traces}"

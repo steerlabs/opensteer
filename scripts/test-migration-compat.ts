@@ -107,8 +107,15 @@ async function main(): Promise<void> {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm test:migration-compat [VITEST_ARGS...]\nProvisions disposable PostgreSQL and runs migration compatibility tests with the given Vitest arguments.",
+    );
+    process.exit(0);
+  }
   main().catch((error: unknown) => {
     console.error(error);
     process.exitCode = 1;
   });
+}

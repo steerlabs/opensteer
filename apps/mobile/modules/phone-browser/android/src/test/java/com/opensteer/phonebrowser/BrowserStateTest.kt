@@ -46,4 +46,38 @@ class BrowserStateTest {
     assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("foreign" to "old")) }
     assertThrows(BrowserFailure::class.java) { TargetMarkers.match("fresh", mapOf("first" to "fresh", "second" to "fresh")) }
   }
+
+  @Test fun epochGateSerializesAdoptWithExecute() {
+    val gate = EpochGate()
+    val entered = java.util.concurrent.CountDownLatch(1)
+    val allowFinish = java.util.concurrent.CountDownLatch(1)
+    val observedDuringExecute = java.util.concurrent.atomic.AtomicInteger(-1)
+    val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    val execThread = Thread {
+      gate.execute(0) {
+        entered.countDown()
+        assertTrue(allowFinish.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        observedDuringExecute.set(gate.epoch)
+        order.add("execute-done")
+      }
+    }
+    execThread.start()
+    assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+    val adoptThread = Thread {
+      gate.adopt(1)
+      order.add("adopt-done")
+    }
+    adoptThread.start()
+    Thread.sleep(50)
+    allowFinish.countDown()
+    execThread.join(2000)
+    adoptThread.join(2000)
+
+    assertEquals(0, observedDuringExecute.get())
+    assertEquals(listOf("execute-done", "adopt-done"), order)
+    assertEquals(1, gate.epoch)
+    assertEquals("stale-epoch", assertThrows(BrowserFailure::class.java) { gate.execute(0) {} }.reason)
+  }
 }

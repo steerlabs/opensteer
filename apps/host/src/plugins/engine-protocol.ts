@@ -581,6 +581,7 @@ export type PluginOperation = keyof typeof operations;
 export type PluginInput<K extends PluginOperation> = z.infer<(typeof operations)[K]["input"]>;
 export type PluginOutput<K extends PluginOperation> = z.infer<(typeof operations)[K]["output"]>;
 export const pluginComputerStoppedReason = "computer_stopped";
+export const pluginTargetUnavailableReason = "plugin-target-unavailable";
 export const pluginComputerStoppedMessage =
   "Agent work is stopped on the computer hosting this Home.";
 
@@ -598,7 +599,9 @@ export const AuthorizationSchema = z.strictObject({
 export type PluginAuthorization = z.infer<typeof AuthorizationSchema>;
 export const AuthorizationResultSchema = z.strictObject({
   allowed: z.boolean(),
-  reason: z.enum(["computer_stopped", "starter_changed"]).optional(),
+  reason: z
+    .enum([pluginComputerStoppedReason, pluginTargetUnavailableReason, "starter_changed"])
+    .optional(),
   grants: z.record(z.string(), z.enum(["all", "read-only", "off"])).optional(),
   /** For a connection's selected grant: the only apps it may learn exist. */
   visible: z.array(z.string()).optional(),

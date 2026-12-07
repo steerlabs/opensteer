@@ -40,6 +40,22 @@ import { readImageDimensions } from "./frame.js";
 
 export type TabStreamState = "idle" | "starting" | "live" | "failed";
 
+export type TabStreamDiagnostic =
+  | {
+      readonly event: "browser.stream.retry-scheduled";
+      readonly stream: number;
+      readonly surfaceId: BrowserSurfaceId;
+      readonly attempt: number;
+      readonly delayMs: number;
+      readonly reason: string;
+    }
+  | {
+      readonly event: "browser.stream.recovered";
+      readonly stream: number;
+      readonly surfaceId: BrowserSurfaceId;
+      readonly afterAttempts: number;
+    };
+
 export interface TabStreamBudget {
   readonly maxLongSide: number;
   readonly maxBitrateBps: number;
@@ -66,6 +82,7 @@ export interface TabStreamOptions {
    */
   readonly dialogOpen?: () => boolean;
   readonly sink?: TabStreamSink;
+  readonly onDiagnostic?: (diagnostic: TabStreamDiagnostic) => void;
   readonly onPageScale?: (scale: number) => void;
   readonly onClosed?: () => void;
   readonly minGeneration?: number;
@@ -142,6 +159,7 @@ export class TabStream {
   readonly #dialogOpen: () => boolean;
   readonly #subscribeLedger: (listener: () => void) => () => void;
   readonly #sink: TabStreamSink | undefined;
+  readonly #onDiagnostic: ((diagnostic: TabStreamDiagnostic) => void) | undefined;
   readonly #onPageScale: ((scale: number) => void) | undefined;
   readonly #onClosed: (() => void) | undefined;
   readonly #retryBaseMs: number;
@@ -158,6 +176,7 @@ export class TabStream {
   #reconciling = false;
   #reconcileQueued = false;
   #attempts = 0;
+  #lastFailureReason: string | null = null;
   #retryTimer: ReturnType<typeof setTimeout> | null = null;
   #unsubLedger: (() => void) | null = null;
   #unsubCapture: (() => void) | null = null;
@@ -182,6 +201,7 @@ export class TabStream {
     this.#dialogOpen = options.dialogOpen ?? (() => false);
     this.#subscribeLedger = options.subscribeLedger;
     this.#sink = options.sink;
+    this.#onDiagnostic = options.onDiagnostic;
     this.#onPageScale = options.onPageScale;
     this.#onClosed = options.onClosed;
     this.#sessionGen =
@@ -329,8 +349,21 @@ export class TabStream {
       if (this.#closed || this.#sessionGen !== startGen) return;
       this.#pictureOwed = owed;
       // Backoff grows until a session delivers, so one that never can is not restarted at full rate.
-      if (!owed) this.#attempts = 0;
+      let recoveredAfterAttempts = 0;
+      if (!owed) {
+        recoveredAfterAttempts = this.#attempts;
+        this.#attempts = 0;
+        this.#lastFailureReason = null;
+      }
       this.#syncPicture();
+      if (recoveredAfterAttempts > 0) {
+        this.#emitDiagnostic({
+          event: "browser.stream.recovered",
+          stream: this.stream,
+          surfaceId: this.surfaceId,
+          afterAttempts: recoveredAfterAttempts,
+        });
+      }
     };
 
     try {
@@ -546,16 +579,38 @@ export class TabStream {
     return sameMediaConfig(this.#lastConfig, readPageMediaConfig(binding, this.#readViewport()));
   }
 
-  #scheduleRetry(_reason: string): void {
+  #emitDiagnostic(diagnostic: TabStreamDiagnostic): void {
+    if (!this.#onDiagnostic) return;
+    try {
+      this.#onDiagnostic(diagnostic);
+    } catch {
+      // Diagnostic observers must never break stream reconciliation.
+    }
+  }
+
+  #scheduleRetry(reason: string): void {
     if (this.#closed || this.#retryTimer !== null) return;
     this.#state = "failed";
     const delay = Math.min(this.#retryMaxMs, this.#retryBaseMs * 2 ** Math.min(this.#attempts, 5));
-    this.#attempts += 1;
+    const attempt = this.#attempts + 1;
+    this.#attempts = attempt;
+    const reasonChanged = this.#lastFailureReason !== reason;
+    this.#lastFailureReason = reason;
     this.#retryTimer = setTimeout(() => {
       this.#retryTimer = null;
       if (!this.#closed) this.reconcile();
     }, delay);
     this.#retryTimer.unref?.();
+    if (attempt === 1 || (attempt & (attempt - 1)) === 0 || reasonChanged) {
+      this.#emitDiagnostic({
+        event: "browser.stream.retry-scheduled",
+        stream: this.stream,
+        surfaceId: this.surfaceId,
+        attempt,
+        delayMs: delay,
+        reason,
+      });
+    }
   }
 }
 
@@ -564,6 +619,14 @@ interface JpegPicture {
   readonly width: number;
   readonly height: number;
 }
+
+/**
+ * Chromium encodes each cast frame on its thread pool, so a frame can arrive after one painted
+ * later than it. Those reorders are milliseconds apart. The frame's `timestamp` is wall-clock
+ * seconds, so a frame stamped a whole second before the newest means that clock moved back,
+ * and the frame is taken as current.
+ */
+const castReorderWindowSeconds = 1;
 
 function sameRaster(a: PageMediaConfig, b: PageMediaConfig): boolean {
   return (
@@ -606,6 +669,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
   #releaseRender: (() => void) | null = null;
   /** The last picture sent; it shows the page as it is now unless one is `#owed`. */
   #last: JpegPicture | null = null;
+  /** When Chromium painted the newest cast frame sent, in its metadata's seconds. */
+  #newestPaint: number | null = null;
   #owed = true;
   readonly #onFrame: (params: unknown) => void;
 
@@ -811,9 +876,27 @@ class CdpJpegMediaDriver implements PageMediaSession {
     const p = rawParams as {
       data?: unknown;
       sessionId?: unknown;
-      metadata?: { deviceWidth?: unknown; deviceHeight?: unknown; pageScaleFactor?: unknown };
+      metadata?: {
+        deviceWidth?: unknown;
+        deviceHeight?: unknown;
+        pageScaleFactor?: unknown;
+        timestamp?: unknown;
+      };
     };
     if (typeof p.data !== "string" || typeof p.sessionId !== "number") return;
+    const skip = (sessionId: number) =>
+      void this.#cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
+    const paintedAt =
+      typeof p.metadata?.timestamp === "number" && Number.isFinite(p.metadata.timestamp)
+        ? p.metadata.timestamp
+        : null;
+    if (paintedAt !== null && this.#newestPaint !== null) {
+      const behind = this.#newestPaint - paintedAt;
+      // An older paint delivered late: sending it would picture a page that has since painted as
+      // it was, until it paints again, and a still page never does. Its acknowledgement still
+      // frees the cast.
+      if (behind > 0 && behind < castReorderWindowSeconds) return skip(p.sessionId);
+    }
     if (
       typeof p.metadata?.pageScaleFactor === "number" &&
       Number.isFinite(p.metadata.pageScaleFactor) &&
@@ -822,12 +905,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
       this.#onPageScale?.(p.metadata.pageScaleFactor);
     }
     const buffer = Buffer.from(p.data, "base64");
-    if (buffer.byteLength === 0) {
-      void this.#cdp
-        .send("Page.screencastFrameAck", { sessionId: p.sessionId })
-        .catch(() => undefined);
-      return;
-    }
+    if (buffer.byteLength === 0) return skip(p.sessionId);
+    if (paintedAt !== null) this.#newestPaint = paintedAt;
 
     const sequence = this.#send(this.#keep(buffer, p.metadata));
     this.#pendingAckSessionId = p.sessionId;

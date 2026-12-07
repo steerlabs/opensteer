@@ -19,6 +19,13 @@ export interface Epoch {
   readonly epoch: number;
 }
 
+export type PhoneLifecyclePhase = "active" | "interrupted" | "background";
+
+export interface PhoneLifecycleState {
+  readonly phase: PhoneLifecyclePhase;
+  readonly seq: number;
+}
+
 export interface NativeTabRef extends Epoch {
   readonly sessionId: string;
   readonly tabId: string;
@@ -50,6 +57,7 @@ export interface NativeQualification {
   readonly platform: "ios" | "android";
   readonly runtimeId: string;
   readonly storageInstanceId: string;
+  readonly epoch?: number;
   readonly browser: boolean;
   readonly sharedControl: boolean;
   readonly agentActions: boolean;
@@ -117,7 +125,16 @@ export type PhoneBrowserNativeEvent =
       readonly event: BrowserActionEvent;
     })
   | (Epoch & { readonly type: "memoryPressure"; readonly level: "warning" | "critical" })
-  | (Epoch & { readonly type: "rendererGone"; readonly tabs: readonly NativeTabRef[] });
+  | (Epoch & {
+      readonly type: "rendererGone";
+      readonly tabs: readonly NativeTabRef[];
+      readonly reloading?: boolean;
+    })
+  | {
+      readonly type: "lifecycle";
+      readonly phase: PhoneLifecyclePhase;
+      readonly seq: number;
+    };
 
 export interface PhoneBrowserNativePort extends Pick<
   ManagerPort,
@@ -135,6 +152,8 @@ export interface PhoneBrowserNativePort extends Pick<
     input: Epoch & { deploymentId: string; runnerId: string },
   ): Promise<NativeQualification>;
   fence(reason: string): number;
+  currentEpoch?(): number;
+  currentLifecycle?(): PhoneLifecycleState | null;
   setForeground(input: Epoch & { active: boolean }): Promise<void>;
   onEvent(listener: (event: PhoneBrowserNativeEvent) => Promise<void>): () => void;
   ensureProfile(
@@ -160,6 +179,7 @@ export interface PhoneBrowserNativePort extends Pick<
       storeHandle: string | null;
       state: "live" | "retained";
       restoreFrom?: { readonly sessionId: string; readonly generation: number };
+      readonly adoptLive?: boolean;
       viewport: { width: number; height: number };
       url?: string;
       navigationId?: string;
@@ -185,6 +205,7 @@ export interface PhoneBrowserNativePort extends Pick<
       url?: string;
       ignoreCache?: boolean;
       navigationId?: string;
+      readonly channelId?: string;
     },
   ): Promise<void>;
   respondDialog(
@@ -192,6 +213,7 @@ export interface PhoneBrowserNativePort extends Pick<
       dialogId: string;
       accept: boolean;
       promptText?: string;
+      readonly channelId?: string;
     },
   ): Promise<void>;
   respondUpload(
@@ -229,6 +251,16 @@ export interface PhoneBrowserNativePort extends Pick<
       clip?: { x: number; y: number; width: number; height: number };
     },
   ): Promise<string>;
+  /** Lightweight local tab thumbnail snapshot (JPEG base64) for Tabs grid write-through. */
+  capturePreview?(
+    input: Epoch & {
+      surfaceId: string;
+      maxWidth: number;
+      quality: number;
+      readonly expectedGeneration?: number;
+      readonly expectedDocumentId?: string;
+    },
+  ): Promise<{ base64: string; width: number; height: number } | null>;
   stageChunk(
     input: Epoch & {
       sessionId: string;

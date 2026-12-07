@@ -1,7 +1,7 @@
 import { AgentConnectionIdentityAtConsentSchema } from "@opensteer/control-plane-protocol";
-import type { IconName, MarkColor, ThreadId, UserId } from "@opensteer/core";
+import type { IconName, MarkColor, TaskWork, ThreadId, UserId } from "@opensteer/core";
 import type { DurablePersonalResourceKind } from "@opensteer/protocol/resources";
-import { utf8Prefix } from "@opensteer/core";
+import { taskWorkIsIdle, utf8Prefix } from "@opensteer/core";
 import {
   PersonalDetailSnapshotSchema,
   PersonalShellSnapshotSchema,
@@ -30,6 +30,8 @@ import {
   type TaskExternalWork,
 } from "./personal-task-store.js";
 
+import { readTaskWork } from "./task-work.js";
+
 type Tx = PersonalMutationTransaction;
 type SyncState = Awaited<ReturnType<typeof authorizedSyncState>>;
 type Task = Awaited<ReturnType<ReturnType<typeof currentTasks>["executeTakeFirstOrThrow"]>>;
@@ -45,9 +47,11 @@ function encodeTaskBoundary(
 
 export function taskView(
   task: Task,
+  work: TaskWork | undefined,
 ): PersonalShellTask & { readonly icon: IconName | null; readonly color: MarkColor } {
   return {
     id: task.id,
+    ...(work && !taskWorkIsIdle(work) ? { work } : {}),
     ...(!task.externalWork && task.originConnectionId !== null
       ? { originConnectionId: task.originConnectionId }
       : {}),
@@ -95,7 +99,7 @@ export async function buildPersonalShellSnapshot(
     deploymentId: state.deploymentId,
     viewerId,
     epoch: state.epoch,
-    tasks: window.tasks.map(taskView),
+    tasks: window.tasks.map((task) => taskView(task, task.work)),
     recentTaskIds: window.recent,
     activeTaskIds: window.active,
     activeNextBefore: encodeTaskBoundary(window.activeNextBefore, "active"),
@@ -142,7 +146,12 @@ export async function endedOriginForThread(
 }
 
 /** A task's detail value: its row and full Thread view, return hint included. */
-export async function detailThreadValue(tx: Tx, viewerId: UserId, threadId: ThreadId) {
+export async function detailThreadValue(
+  tx: Tx,
+  viewerId: UserId,
+  threadId: ThreadId,
+  work?: TaskWork,
+) {
   // One read of the row serves both the task fields and the thread value derived from it.
   const row = await tx
     .selectFrom("threads")
@@ -158,7 +167,9 @@ export async function detailThreadValue(tx: Tx, viewerId: UserId, threadId: Thre
   const view = row && (await taskPageThreadsFromRows(tx, [row])).get(row.id);
   const endedOrigin =
     row && view ? await endedOriginForThread(tx, viewerId, row.originConnectionId) : null;
-  return row && view ? { ...taskView(row), thread: view, endedOrigin } : undefined;
+  if (!row || !view) return undefined;
+  const currentWork = work ?? (await readTaskWork(tx, [threadId])).get(threadId);
+  return { ...taskView(row, currentWork), thread: view, endedOrigin };
 }
 
 /**

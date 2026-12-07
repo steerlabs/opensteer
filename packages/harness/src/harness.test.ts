@@ -10,7 +10,6 @@ import { z } from "zod";
 import { describe, expect, it, vi } from "vitest";
 import {
   BoundedEventStream,
-  EventBufferOverflowError,
   HarnessRegistry,
   LiveSessionDirectory,
   parseGeneratedThreadName,
@@ -32,12 +31,54 @@ describe("bounded harness events", () => {
     expect((await stream[Symbol.asyncIterator]().next()).value).toBe("done");
   });
 
-  it("fails the stream instead of dropping a must-deliver event", () => {
-    const stream = new BoundedEventStream<string>({ maxBytes: 10, maxItems: 1 });
-    stream.publish("one", { delivery: "must-deliver" });
-    expect(() => stream.publish("two", { delivery: "must-deliver" })).toThrow(
-      EventBufferOverflowError,
-    );
+  it("evicts disposable events and drains durable events past both limits in order", async () => {
+    const stream = new BoundedEventStream<string>({
+      maxBytes: 8,
+      maxItems: 2,
+      sizeOf: (value) => value.length,
+    });
+    expect(stream.publish("live", { delivery: "disposable" })).toBe(true);
+    expect(stream.publish("one", { delivery: "must-deliver" })).toBe(true);
+    expect(stream.publish("oversized", { delivery: "must-deliver" })).toBe(true);
+    expect(stream.publish("drop", { delivery: "disposable" })).toBe(false);
+    expect(stream.publish("three", { delivery: "must-deliver" })).toBe(true);
+    expect(stream.bufferedItems).toBe(3);
+    expect(stream.bufferedBytes).toBe(17);
+    const consumer = stream[Symbol.asyncIterator]();
+    for (const value of ["one", "oversized", "three"]) {
+      expect(await consumer.next()).toEqual({ done: false, value });
+    }
+    expect(stream.bufferedItems).toBe(0);
+    expect(stream.bufferedBytes).toBe(0);
+    expect(stream.publish("later", { delivery: "disposable" })).toBe(true);
+    expect((await consumer.next()).value).toBe("later");
+    stream.close();
+    expect((await consumer.next()).done).toBe(true);
+  });
+
+  it("evicts only the oldest disposable events after the reader has advanced", async () => {
+    const stream = new BoundedEventStream<string>({
+      maxBytes: 16,
+      maxItems: 6,
+      sizeOf: (value) => value.length,
+    });
+    stream.publish("seen", { delivery: "must-deliver" });
+    stream.publish("aaa", { delivery: "disposable" });
+    stream.publish("d1", { delivery: "must-deliver" });
+    stream.publish("bb", { delivery: "disposable" });
+    stream.publish("d2", { delivery: "must-deliver" });
+    stream.publish("x", { delivery: "disposable" });
+    const consumer = stream[Symbol.asyncIterator]();
+    expect((await consumer.next()).value).toBe("seen");
+
+    stream.publish("durable-big", { delivery: "must-deliver" });
+    expect(stream.bufferedItems).toBe(4);
+    expect(stream.bufferedBytes).toBe(16);
+    stream.close();
+    for (const value of ["d1", "d2", "x", "durable-big"]) {
+      expect(await consumer.next()).toEqual({ done: false, value });
+    }
+    expect((await consumer.next()).done).toBe(true);
   });
 
   it("gives every durable event a driver may emit a wire variant the Runner can forward", () => {

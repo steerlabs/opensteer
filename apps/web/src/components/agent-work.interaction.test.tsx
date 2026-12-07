@@ -117,9 +117,6 @@ describe("a task a connected agent works itself", () => {
           ".thread .composer-dock [contenteditable], .thread .composer-dock textarea",
         ),
       ).toBeNull();
-      expect(
-        document.querySelector('section.agents-section button[aria-label="Stop Claude"]'),
-      ).not.toBeNull();
       const dispatch = vi.spyOn(real!, "dispatch");
       await act(async () => stop!.click());
       expect(dispatch).toHaveBeenCalledWith(
@@ -222,7 +219,7 @@ describe("a task a connected agent works itself", () => {
     expect(outcomes().filter((label) => label === "Failed")).toHaveLength(failedBefore + 1);
   });
 
-  it("shows a Mac app by the name the person approved where they watch, the trusted name elsewhere", async () => {
+  it("shows a Mac app by the name the person approved where they watch", async () => {
     // The tester's case: Safari approved from the Mac's own picker, with no grant naming it, so the
     // Home's trusted name for the operation's target is the bare bundle id.
     const deviceId = "dev_00000000-0000-4000-8000-0000000000d1";
@@ -300,10 +297,6 @@ describe("a task a connected agent works itself", () => {
       [...document.querySelectorAll(".session-op__action")].map((row) => row.textContent ?? "");
     await vi.waitFor(() => expect(rows()).toContain("Use Safari on Managed’s Virtual Machine"));
     expect(rows().join("\n")).not.toContain("com.apple.Safari");
-    // Inline Connected agents section, where the person sees what each agent is working in.
-    const inline = () => document.querySelector("section.agents-section")?.textContent ?? "";
-    await vi.waitFor(() => expect(inline()).toContain("Safari · Managed’s Virtual Machine"));
-    expect(inline()).not.toContain("com.apple.Safari");
   });
 
   it("says the agent is idle, keeping Stop, once the Home says nothing of its open session runs", async () => {
@@ -425,7 +418,6 @@ describe("a task a connected agent works itself", () => {
     expect(
       document.querySelector(".side-section--tasks .is-open, .side-section--tasks .is-filled"),
     ).toBeNull();
-    expect(document.querySelector(".agents-now")).not.toBeNull();
   });
 
   it("still finds a connected agent's own task by title through sidebar search", async () => {
@@ -590,17 +582,19 @@ describe("a direct operation that needs the person", () => {
     );
   });
 
-  it("keeps a verified agent's Request in the badge and opens it by name from Needs you", async () => {
+  it("keeps a verified agent's Request above Tasks and opens it by name from Needs you", async () => {
     await mount("/", { mock: mockConnectedAgents("seeded") });
-    const badge = () => document.querySelector<HTMLButtonElement>('[title="Open Needs you"]')!;
+    const strip = () => document.querySelector<HTMLButtonElement>(".side-needs-strip")!;
     const originalCount = client.getSnapshot().needsYou!.count;
     await act(async () => client.mockAgentWork({ livePanel: "needs-you" }));
     const id = mockAgentWorkThreads.waiting;
     expect(document.querySelector(`.side-section--tasks [data-thread-id="${id}"]`)).toBeNull();
-    expect(badge().getAttribute("aria-label")).toBe(
-      `${originalCount + 1} need you. Open Needs you`,
+    expect(strip().getAttribute("aria-label")).toBe(
+      originalCount === 0
+        ? "Needs you: Claude · Run a script in Travel?"
+        : `${originalCount + 1} need you. Open Needs you`,
     );
-    await act(async () => badge().click());
+    await act(async () => strip().click());
     const review = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Claude · Run a script in Travel?"]',
     );
@@ -624,9 +618,7 @@ describe("a direct operation that needs the person", () => {
         return source;
       },
     });
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[title="Open Needs you"]')!.click(),
-    );
+    await act(async () => document.querySelector<HTMLButtonElement>(".side-needs-strip")!.click());
     expect(
       document.querySelector(
         'button[aria-label="Claude · Sign in to TAP Air Portugal in the Travel tab, then tap Done."]',
@@ -662,9 +654,7 @@ describe("a direct operation that needs the person", () => {
     const saysLabel = card.querySelector(".operation-request__says-label")!;
     expect(saysLabel.textContent).toBe("“Opensteer” says:");
     expect(saysLabel.querySelector("bdi.outside-name")?.textContent).toBe("Opensteer");
-    await act(async () =>
-      (document.querySelector('[title="Open Needs you"]') as HTMLButtonElement).click(),
-    );
+    await act(async () => document.querySelector<HTMLButtonElement>(".side-needs-strip")!.click());
     await vi.waitFor(() =>
       expect(document.body.textContent).toContain("“Opensteer”: Run a script in Shopping?"),
     );

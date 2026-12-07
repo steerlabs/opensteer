@@ -22,6 +22,7 @@ import { conversationSurfaces, type SurfaceItem } from "./surfaces.js";
 import { formatRelativeTime } from "./thread-list-model.js";
 import { isThreadUnread } from "./thread-unread.js";
 import { providerRetryLabel } from "./provider-retry.js";
+import { taskWorkView, type TaskWorkView } from "./task-work-view.js";
 
 /**
  * What a task is doing, in the order a reader has to care. `idle`: a connected agent's session
@@ -42,6 +43,9 @@ export interface TaskRow {
   readonly failureCode?: string | null;
   /** What is happening, in words: what it needs, where it works, why it stopped, what it said. */
   readonly line: string;
+  /** Live work supplies a second line and a count of live subagents and working tasks. */
+  readonly workLine?: string | null;
+  readonly badge?: number;
   /** Where a working task is acting, as briefly as a person would say it: a site, an app or a phone. */
   readonly place: string | null;
   /** Something arrived this reader has not opened. */
@@ -126,6 +130,9 @@ export interface TaskListOptions {
    */
   readonly previous?: Pick<TaskList, "ready"> | null | undefined;
 }
+
+// The tab store belongs to the client and stays the same across its snapshot publications.
+const taskRows = new WeakMap<TaskListSource["tabs"], ReadonlyMap<string, TaskRow>>();
 
 export function taskList(snapshot: TaskListSource, options: TaskListOptions = {}): TaskList {
   return arrange(
@@ -224,8 +231,11 @@ export const taskDoneConfirmation =
   "This stops its work and the tasks it handed out, and pauses its schedules. Automations running in their own tasks keep going.";
 
 /** Work that marking the task Done would stop, which a person confirms first. */
-export function taskUnderWay(thread: Pick<ThreadSummary, "doneAt" | "status">): boolean {
-  return thread.doneAt === null && (thread.status === "running" || thread.status === "waiting");
+export function taskUnderWay(thread: Pick<ThreadSummary, "doneAt" | "status" | "work">): boolean {
+  return (
+    thread.doneAt === null &&
+    (thread.status === "running" || thread.status === "waiting" || taskWorkView(thread).stoppable)
+  );
 }
 
 function arrange(
@@ -250,17 +260,23 @@ function arrange(
   const ready: TaskRow[] = [];
   const done: TaskRow[] = [];
   const { openThreadId, previous } = options;
+  const previousRows = taskRows.get(snapshot.tabs);
+  const nextRows = new Map<string, TaskRow>();
   const holdOpen =
     openThreadId != null &&
     previous?.ready.some(({ threadId, done }) => done && threadId === openThreadId) === true;
   for (const entry of entries) {
-    const row = rowOf(snapshot, entry, asks.get(entry.thread.id) ?? []);
+    const next = rowOf(snapshot, entry, asks.get(entry.thread.id) ?? []);
+    const held = previousRows?.get(next.threadId);
+    const row = held && sameTaskRow(held, next) ? held : next;
+    nextRows.set(row.threadId, row);
     if (options.personTasksOnly && row.connectedAgentTask) continue;
     if (row.done)
       (row.unread || (holdOpen && row.threadId === openThreadId) ? ready : done).push(row);
     else if (row.stopped) ready.push(row);
     else working.push(row);
   }
+  taskRows.set(snapshot.tabs, nextRows);
   // `sort` mutates the fresh arrays above, which Hermes needs because it
   // lacks the change-by-copy array methods.
   working.sort(
@@ -321,15 +337,17 @@ function rowOf(
     : (thread.originConnectionId ?? held.originConnectionId);
   // A connected agent's open session is a lease: its task works only while the Home says so.
   const session = held.externalWork ?? thread.externalWork;
+  const work = taskWorkView(thread);
   const tone =
     thread.pendingRequests > 0 || asks.length > 0
       ? "needs-you"
-      : connectedAgentTask &&
+      : !work.outstanding &&
+          connectedAgentTask &&
           thread.status === "running" &&
           session?.status === "active" &&
           !sessionActing(sessionLiveWork(snapshot.agentLiveWork, thread.id, session.sessionId))
         ? "idle"
-        : taskTone(thread);
+        : taskTone(thread, work);
   const failureCode = entry.failureCode ?? thread.failureCode ?? null;
   const done = thread.doneAt !== null;
   const stopped = tone === "finished" || tone === "failed";
@@ -349,10 +367,12 @@ function rowOf(
     ...(failureCode ? { failureCode } : {}),
     line:
       tone === "waiting"
-        ? (taskWaitingReason(snapshot, thread.id)?.label ?? "Waiting")
+        ? (taskWaitingReason(snapshot, thread.id)?.label ?? work.line ?? "Waiting")
         : tone === "needs-you" && asks.length === 0
           ? "Needs you"
-          : taskLine(entry, tone, asks, surface),
+          : taskLine(entry, tone, asks, surface, work),
+    workLine: work.line,
+    badge: work.badge,
     place: surface === null ? null : placeName(surface),
     done,
     doneAt: thread.doneAt,
@@ -389,16 +409,14 @@ function placeName(surface: SurfaceItem): string | null {
   }
 }
 
-/**
- * From the Host's status alone. A person's Stop pauses the queue, but the task
- * it stopped is settled like a finished one: what the queue still holds waits
- * in the conversation, behind its Resume.
- */
-function taskTone(thread: ThreadSummary): Exclude<TaskTone, "needs-you"> {
-  if (thread.status === "running") return "working";
+function taskTone(thread: ThreadSummary, work: TaskWorkView): Exclude<TaskTone, "needs-you"> {
+  if (work.tone === "working") return "working";
   if (thread.status === "waiting") return "waiting";
   if (thread.status === "failed") return "failed";
-  return "finished";
+  // Unawaited commands can leave the Run active while the task is idle.
+  if (work.outstanding && work.stoppable) return "idle";
+  if (thread.status === "running") return "working";
+  return work.outstanding ? "waiting" : "finished";
 }
 
 function taskLine(
@@ -406,7 +424,9 @@ function taskLine(
   tone: TaskTone,
   asks: readonly WaitingRequest[],
   surface: SurfaceItem | null,
+  work: TaskWorkView,
 ): string {
+  if (tone !== "needs-you" && work.line !== null) return work.line;
   switch (tone) {
     case "needs-you": {
       const [first] = asks;
@@ -476,10 +496,7 @@ function stateWord(tone: TaskTone, failureCode?: string | null): string | null {
   }
 }
 
-/**
- * Rows are rebuilt from the task list on every change a list hears, so
- * identity says nothing; a row redraws only when something it shows does.
- */
+/** Whether a row still shows the same Task state. */
 export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
   return (
     left.threadId === right.threadId &&
@@ -491,6 +508,8 @@ export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
     left.tone === right.tone &&
     (left.failureCode ?? null) === (right.failureCode ?? null) &&
     left.line === right.line &&
+    left.workLine === right.workLine &&
+    left.badge === right.badge &&
     left.place === right.place &&
     left.unread === right.unread &&
     left.stopped === right.stopped &&

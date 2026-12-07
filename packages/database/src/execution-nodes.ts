@@ -39,6 +39,7 @@ export async function startExecutionNode(
     .insertInto("executionNodes")
     .values({
       attemptId: input.attemptId,
+      awaited: node.awaited ?? false,
       stopSupported: node.stopSupported ?? false,
       endedAt: null,
       effort: node.effort ?? null,
@@ -60,7 +61,7 @@ export async function startExecutionNode(
       title: outsideName(node.title, 240) || "Subagent",
     })
     .execute();
-  await publishExecutionNode(transaction, node.nodeId);
+  await publishExecutionNode(transaction, node.nodeId, true);
 }
 
 export async function updateExecutionNode(
@@ -106,6 +107,7 @@ export async function updateExecutionNode(
   await transaction
     .updateTable("executionNodes")
     .set({
+      ...(update.awaited === undefined ? {} : { awaited: update.awaited }),
       ...(update.effort === undefined ? {} : { effort: update.effort }),
       ...(update.stopSupported === undefined ? {} : { stopSupported: update.stopSupported }),
       ...(update.parentNodeId === undefined ? {} : { parentNodeId: update.parentNodeId }),
@@ -158,7 +160,7 @@ export async function completeExecutionNode(
     .where("id", "=", completion.nodeId)
     .where("status", "=", "running")
     .executeTakeFirst();
-  if (ended.numUpdatedRows > 0n) await publishExecutionNode(transaction, completion.nodeId);
+  if (ended.numUpdatedRows > 0n) await publishExecutionNode(transaction, completion.nodeId, true);
 }
 
 /**
@@ -195,12 +197,13 @@ export async function endLiveExecutionNodes(
       live.map(({ id }) => id),
     )
     .execute();
-  for (const { id } of live) await publishExecutionNode(transaction, id);
+  for (const { id } of live) await publishExecutionNode(transaction, id, true);
 }
 
 export async function publishExecutionNode(
   transaction: Transaction<DatabaseSchema>,
   id: ExecutionNodeId,
+  workChanged = false,
 ) {
   if (isOfflineSettlement(transaction)) return;
   await commitPersonalMutation(transaction, async (tx, mutation) => {
@@ -211,6 +214,8 @@ export async function publishExecutionNode(
       .select("runs.threadId")
       .where("executionNodes.id", "=", id)
       .executeTakeFirstOrThrow();
+    if (workChanged && (row.kind === "subagent" || row.kind === "task"))
+      mutation.ownWorkChanged(row.threadId);
     mutation.react({
       type: "nodeProgressPlacement",
       runId: row.runId,

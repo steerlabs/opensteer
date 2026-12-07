@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import { readVerticalRunTools } from "../agents/vertical-stack.test-support.js";
 import type { VerticalTurn } from "../agents/vertical-stack.test-support.js";
 import { forkRunnerChild, type RunnerCrashOptions } from "../agents/runner-child.test-support.js";
@@ -295,6 +296,8 @@ export async function startPersonalRuntime(input: {
     const containment = new ExecutionContainment({ bootId, dataDirectory: config.dataDirectory });
     const earlierBoots = await containment.reapEarlierBoots();
     lifetime.signal.throwIfAborted();
+    const transport = createHostTransport({ hostOrigin: config.hostUrl, mode: config.mode });
+    const hostTransport = vertical?.wrapHostTransport?.(transport) ?? transport;
     runner = new RunnerRuntime({
       containment,
       ...(vertical?.executionClock ? { executionClock: vertical.executionClock } : {}),
@@ -309,7 +312,7 @@ export async function startPersonalRuntime(input: {
       agentSkills: await loadAgentSkillBundle(resolve("apps/runner/agent-skills")),
       attachmentCache: new AttachmentCache({
         root: join(directory, "attachments"),
-        transport: { hostOrigin: origin, mode: "development" },
+        hostTransport,
       }),
       browserHarnessExecutable:
         vertical?.browserHarnessExecutable ??
@@ -317,12 +320,7 @@ export async function startPersonalRuntime(input: {
       deploymentShape: { kind: "personal" },
       harnesses: registry,
       modelServerHome: vertical?.modelServerHome ?? directory,
-      plugins: async () => ({
-        cleanup: async () => {},
-        digest: "none",
-        directories: [],
-        skills: [],
-      }),
+      hostTransport,
       maxConcurrentTriggerPrograms: 1,
       mode: "development",
       nativeFsHelperBinary: resolve("apps/runner/native-fs-helper/opensteer-native-fs-test"),

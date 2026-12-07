@@ -13,7 +13,6 @@ import { PluginChangeSchema, PluginEngineStateViewSchema } from "./plugins.js";
 
 import {
   AgentLiveWorkSchema,
-  ConnectedAgentActivitySchema,
   DeploymentIdSchema,
   DeploymentResumeCursorSchema,
 } from "@opensteer/core";
@@ -43,7 +42,7 @@ import { AgentConnectionIdSchema } from "./agent-connections.js";
 
 import { ProtocolErrorSchema, type RealtimeFrameDiagnostic } from "./common.js";
 import { ComputerUseSessionIdSchema, computerUseMaxSessionApps } from "./computer-use.js";
-import { PersonalTaskExternalWorkSchema } from "./personal-sync.js";
+import { PersonalTaskExternalWorkSchema, TaskWorkViewSchema } from "./personal-sync.js";
 import { ShellCloseReasonSchema, ShellSessionSummarySchema } from "./shell.js";
 
 const clientMessageBase = {} as const;
@@ -208,6 +207,7 @@ export const TaskEntryViewSchema = z.object({
   runQueued: z.boolean().optional(),
   /** Active provider retry on the task's executing Run, when retrying. */
   retry: RunRetryViewSchema.nullable().optional(),
+  work: TaskWorkViewSchema.optional(),
 });
 export type TaskEntryView = z.infer<typeof TaskEntryViewSchema>;
 
@@ -220,6 +220,7 @@ export function taskPageEntryView({
   externalWork,
   runQueued,
   retry,
+  work,
 }: Omit<TaskEntryView, "externalWork" | "originConnectionId"> & {
   externalWork?: TaskEntryView["externalWork"] | null;
   originConnectionId?: string | null | undefined;
@@ -231,6 +232,7 @@ export function taskPageEntryView({
     lastReply: lastReply?.slice(0, taskLineMaxLength) ?? null,
     ...(runQueued === undefined ? {} : { runQueued }),
     ...(retry === undefined ? {} : { retry }),
+    ...(work === undefined ? {} : { work }),
   };
 }
 
@@ -372,13 +374,6 @@ export const HostToClientMessageSchema = z.discriminatedUnion("type", [
     ...clientMessageBase,
     ...AgentLiveWorkSchema.shape,
     type: z.literal("host.agent-working-in"),
-  }),
-  // Witnessed MCP activity across all connected-agent tools (tasks, commands, discovery, direct
-  // work), for the Home's owner only: each notice is the connection's whole recent activity.
-  z.object({
-    ...clientMessageBase,
-    ...ConnectedAgentActivitySchema.shape,
-    type: z.literal("host.connected-agent-activity"),
   }),
   // The computers list changed — a Runner connected or disconnected, a computer
   // was added, renamed, or removed, or an access policy was written. It names

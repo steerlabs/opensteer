@@ -1,3 +1,4 @@
+import type { HostTransport } from "@opensteer/runner-client";
 import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
 import type { Kysely, Selectable } from "kysely";
 import type { DatabaseSchema } from "@opensteer/database";
@@ -230,14 +231,9 @@ export interface VerticalStackOptions {
   readonly browserActivityClock?: import("@opensteer/shared/clock").Clock;
   /** How this Runner's Runs reach other computers; without it they reach none. */
   readonly machineAccess?: RunnerRuntimeOptions["machineAccess"];
-  /**
-   * Where people, phones and Runs reach this Host when it is not where it
-   * listens, such as a TLS front door in front of it. It is the canonical and
-   * the runtime origin both: the signed-in person's requests name it, a phone
-   * pairs with it, and the Runner's tool URLs are minted from it. The Host
-   * itself stays bound to loopback, where the stack's clients and Runner
-   * connection dial it.
-   */
+  /** Intercepts the in-process Runner's Host requests for network tests. */
+  readonly wrapHostTransport?: (transport: HostTransport) => HostTransport;
+  /** The canonical origin advertised to people and phones, including TLS front doors. */
   readonly publicOrigin?: URL;
 }
 

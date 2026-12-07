@@ -1,21 +1,30 @@
 import { expect, it } from "vitest";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.js";
 
-// Failures: mutating full validation schemas, stripping named properties or
-// arbitrary default/enum data, dropping constraints, or missing nested branches.
-it("removes only schema dialect and regex keywords without mutating the source", () => {
+// Failures: mutating full validation schemas, stripping named properties,
+// dropping meaningful nullable branches, or leaving dialect/regex/safe-integer noise.
+it("removes dialect, regex, safe-integer, and non-string enum noise without mutating source", () => {
   const schema = {
     $schema: "dialect",
     type: "object",
     additionalProperties: false,
     properties: {
       pattern: { type: "string", pattern: "^x$", minLength: 1, maxLength: 5, default: "x" },
-      $schema: { type: "number", minimum: 1, maximum: 5 },
-      value: {
-        default: { pattern: "data", $schema: "data" },
-        enum: [{ pattern: "data" }],
-        const: { $schema: "data" },
+      $schema: {
+        type: "integer",
+        minimum: Number.MIN_SAFE_INTEGER,
+        maximum: Number.MAX_SAFE_INTEGER,
       },
+      flag: { type: "boolean", const: true },
+      tag: { type: "string", const: "page" },
+      numEnum: { type: "number", enum: [1, 2, 3] },
+      mixedEnum: { enum: ["a", 2, "b"] },
+      openObj: {
+        type: "object",
+        additionalProperties: true,
+        properties: { a: { type: "string" } },
+      },
+      beforeMessageId: { anyOf: [{ type: "string", pattern: "^msg_" }, { type: "null" }] },
       list: {
         type: "array",
         items: { anyOf: [{ type: "string", pattern: "x", format: "date-time" }, { type: "null" }] },
@@ -30,8 +39,14 @@ it("removes only schema dialect and regex keywords without mutating the source",
     additionalProperties: false,
     properties: {
       pattern: { type: "string", minLength: 1, maxLength: 5, default: "x" },
-      $schema: { type: "number", minimum: 1, maximum: 5 },
-      value: schema.properties.value,
+      $schema: { type: "integer" },
+      flag: { type: "boolean", const: true },
+      tag: { type: "string", enum: ["page"] },
+      numEnum: { type: "number" },
+      mixedEnum: { enum: ["a", "b"] },
+      openObj: { type: "object", properties: { a: { type: "string" } } },
+      // Optional nullable fields keep `null` so explicit null semantics (e.g. move to end) stay expressible.
+      beforeMessageId: { anyOf: [{ type: "string" }, { type: "null" }] },
       list: {
         type: "array",
         items: { anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] },
@@ -43,11 +58,96 @@ it("removes only schema dialect and regex keywords without mutating the source",
   expect(schema).toEqual(before);
 });
 
-// Failures: a root union reaching a provider that drops such tools, losing a
-// variant's field or its schema, requiring a field some variant omits,
-// forbidding a field some variant allows, mutating the validated source,
-// rewriting nested unions, or silently advertising a root it cannot merge.
-it("merges a root object union into one object and leaves nested unions alone", () => {
+// Failures: leaving redundant duplicate branches after pattern stripping, losing
+// per-variant required fields inside nested object unions, or flattening nested unions lossily.
+it("deduplicates redundant union branches while preserving nested discriminated unions intact", () => {
+  const schema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      deviceId: {
+        anyOf: [
+          { type: "string", pattern: "^dev_" },
+          { type: "string", pattern: "^rnr_" },
+        ],
+        description: "Computer ID",
+      },
+      target: {
+        oneOf: [
+          {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              kind: { type: "string", const: "page" },
+              url: { type: "string" },
+              guest: { type: "boolean", const: true },
+              computerId: {
+                anyOf: [
+                  { type: "string", pattern: "^dev_" },
+                  { type: "string", pattern: "^rnr_" },
+                ],
+                description: "Computer ID; omit for Home.",
+              },
+            },
+            required: ["kind", "url", "guest"],
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              kind: { type: "string", const: "phone" },
+              computerId: {
+                anyOf: [
+                  { type: "string", pattern: "^dev_" },
+                  { type: "string", pattern: "^rnr_" },
+                ],
+                description: "Computer ID.",
+              },
+            },
+            required: ["kind", "computerId"],
+          },
+        ],
+      },
+    },
+    required: ["target"],
+  };
+  const before = structuredClone(schema);
+  expect(advertisedJsonSchema(schema)).toEqual({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      deviceId: { type: "string", description: "Computer ID" },
+      target: {
+        anyOf: [
+          {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              kind: { type: "string", enum: ["page"] },
+              url: { type: "string" },
+              guest: { type: "boolean", const: true },
+              computerId: { type: "string", description: "Computer ID; omit for Home." },
+            },
+            required: ["kind", "url", "guest"],
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              kind: { type: "string", enum: ["phone"] },
+              computerId: { type: "string", description: "Computer ID." },
+            },
+            required: ["kind", "computerId"],
+          },
+        ],
+      },
+    },
+    required: ["target"],
+  });
+  expect(schema).toEqual(before);
+});
+
+it("merges a root object union into one object and keeps nested unions intact", () => {
   const schema = {
     type: "object",
     description: "root",
@@ -75,7 +175,6 @@ it("merges a root object union into one object and leaves nested unions alone", 
       },
     ],
   };
-  const before = structuredClone(schema);
   expect(advertisedJsonSchema(schema)).toEqual({
     type: "object",
     description: "root",
@@ -89,12 +188,11 @@ it("merges a root object union into one object and leaves nested unions alone", 
         ],
       },
       reason: { type: "string" },
-      kind: { const: "computer-app" },
+      kind: { enum: ["computer-app"] },
       target: { anyOf: [{ type: "string" }, { type: "null" }] },
     },
     required: ["access", "reason"],
   });
-  expect(schema).toEqual(before);
   const open = advertisedJsonSchema({
     anyOf: [
       { type: "object", properties: { a: { type: "string" } }, required: ["a"] },

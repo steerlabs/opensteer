@@ -18,6 +18,8 @@ import {
   surrogateSafeCut,
   threadTitleRequestMaxLength,
   type ThreadExecutionBinding,
+  type ThreadAccessMode,
+  type HarnessId,
   type Message,
   type Run,
   type Thread,
@@ -1226,6 +1228,73 @@ export async function runCapabilityScope(
     runnerBootId: row.runnerBootId,
     runnerId: row.runnerId,
     threadId: row.threadId,
+  };
+}
+
+/**
+ * Capability scope plus the Run facts needed to re-issue identical Run MCP tool claims on
+ * credential refresh (`driverKind`, effective `accessMode`, and `personalContext`).
+ */
+export async function runToolRefreshScope(
+  database: Kysely<DatabaseSchema>,
+  runId: RunId,
+): Promise<{
+  readonly scope: {
+    readonly bindingGeneration: number;
+    readonly environmentId: EnvironmentId;
+    readonly grantId: GrantId;
+    readonly requestedBy: UserId;
+    readonly runId: RunId;
+    readonly runnerBootId: string;
+    readonly runnerId: RunnerId;
+    readonly threadId: ThreadId;
+  };
+  readonly accessMode: ThreadAccessMode;
+  readonly driverKind?: HarnessId;
+  readonly personalContext: boolean;
+} | null> {
+  const row = await database
+    .selectFrom("runs")
+    .innerJoin("grants", (join) =>
+      join
+        .onRef("grants.runId", "=", "runs.id")
+        .onRef("grants.bindingGeneration", "=", "runs.bindingGeneration")
+        .on("grants.status", "=", "active"),
+    )
+    .leftJoin("harnessInstances", "harnessInstances.id", "runs.harnessInstanceId")
+    .leftJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
+    .select([
+      "grants.bindingGeneration",
+      "grants.id as grantId",
+      "grants.runnerBootId",
+      "grants.runnerId",
+      "harnessInstances.driverKind",
+      "providerSessions.personalContext",
+      "runs.accessMode",
+      "runs.admittedAccessMode",
+      "runs.environmentId",
+      "runs.requestedBy",
+      "runs.threadId",
+    ])
+    .where("runs.id", "=", runId)
+    .where("runs.finishIntent", "is", null)
+    .where("runs.status", "in", ["starting", "running", "waiting"])
+    .executeTakeFirst();
+  if (!row) return null;
+  return {
+    scope: {
+      bindingGeneration: row.bindingGeneration,
+      environmentId: row.environmentId,
+      grantId: row.grantId,
+      requestedBy: row.requestedBy,
+      runId,
+      runnerBootId: row.runnerBootId,
+      runnerId: row.runnerId,
+      threadId: row.threadId,
+    },
+    accessMode: row.admittedAccessMode ?? row.accessMode,
+    ...(row.driverKind ? { driverKind: row.driverKind } : {}),
+    personalContext: row.personalContext ?? true,
   };
 }
 

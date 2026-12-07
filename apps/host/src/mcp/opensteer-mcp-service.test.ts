@@ -13,6 +13,7 @@ import {
 } from "@opensteer/core";
 import { MANAGED_MEMORY_WAKE_SKIPPED } from "@opensteer/triggers";
 import { createServer, type Server } from "node:http";
+import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentCaller, RunCaller } from "./agent-caller.js";
 import type { AgentToolHandlers } from "./handlers/types.js";
@@ -20,7 +21,9 @@ import { RequestHold } from "./request-hold.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 import { operationArgumentDigest } from "../agent-sessions/agent-session-service.js";
 import { ProductToolHandlers } from "./handlers/product.js";
-import { ConnectedAgentActivityTracker } from "./connected-agent-activity.js";
+import { connectionCredentialPrefix } from "./connections/connection-authenticator.js";
+import { mcpLegacyResourcePath, mcpResourcePath } from "./connections/connection-oauth.js";
+import { registerConnectionRoutes } from "./connections/connection-routes.js";
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -156,7 +159,6 @@ function fixture() {
 
       getAssignmentForOwner: async () => null,
     },
-    publicUrl: new URL("http://127.0.0.1"),
     onToolError: vi.fn(),
   };
   const configuredOptions = {
@@ -203,13 +205,17 @@ async function httpFixture(
       const text = Buffer.concat(chunks).toString();
       const token = request.headers.authorization?.slice(7) ?? "";
       const body = text ? JSON.parse(text) : undefined;
-      await service.handle(
-        request,
-        response,
-        body,
-        token,
-        token.startsWith("connection") ? service.options.publicUrl.origin : undefined,
-      );
+      if (token.startsWith("connection")) {
+        const caller = await service.options.callers.authenticate(token).catch(() => null);
+        if (caller?.kind !== "connection") {
+          response.writeHead(401).end();
+          return;
+        }
+        Object.assign(request, {
+          auth: { token, extra: { caller, connectionOrigin: url.origin } },
+        });
+      }
+      await service.handle(request, response, body, token);
     })().catch((error: unknown) =>
       response.destroy(error instanceof Error ? error : new Error("MCP test failed")),
     );
@@ -230,7 +236,6 @@ async function httpFixture(
     ...f.options,
     ...(database ? { store: { ...f.options.store, database: database as never } } : {}),
     ...overrides,
-    publicUrl: url,
   });
   return { ...f, service, url };
 }
@@ -893,7 +898,6 @@ describe("Opensteer MCP spine", () => {
       // Frames that follow no change to a connection's row re-check nothing: what an agent is
       // doing, its own task create, Requests, notices, and what a device holds.
       for (const type of [
-        "host.connected-agent-activity",
         "host.agent-working-in",
         "host.tasks-changed",
         "host.requests-changed",
@@ -1775,60 +1779,145 @@ describe("Opensteer MCP spine", () => {
       await f.service.close();
     }
   });
-  it("refuses a bad Host or Origin and expired credentials", async () => {
+  it("refuses browser Origin on Run routes while allowing any Host, and validates Host and Origin for connections", async () => {
     const f = fixture();
-    for (const [headers, status] of [
-      [{ host: "evil.test" }, 403],
-      [{ host: "127.0.0.1", origin: "https://evil.test" }, 403],
-      [{ host: "127.0.0.1" }, 401],
+    const caller = f.callers.get("connection")!;
+    for (const [headers, connectionOrigin, status] of [
+      [{ host: "evil.test" }, undefined, 401],
+      [{ host: "connect-xyz.opensteerconnect.com" }, undefined, 401],
+      [{ host: "127.0.0.1", origin: "https://evil.test" }, undefined, 403],
+      [{ host: "127.0.0.1", origin: "http://127.0.0.1" }, undefined, 403],
+      [{ host: "127.0.0.1", origin: "" }, undefined, 403],
+      [{ host: "127.0.0.1", origin: "null" }, undefined, 403],
+      [{ host: "evil.test" }, "http://127.0.0.1", 403],
+      [{ host: "127.0.0.1", origin: "https://evil.test" }, "http://127.0.0.1", 403],
+      [{ host: "127.0.0.1", origin: "" }, "http://127.0.0.1", 403],
+      [{ host: "127.0.0.1", origin: "http://127.0.0.1" }, "http://127.0.0.1", 400],
+      [{ host: "127.0.0.1" }, "http://127.0.0.1", 400],
     ] as const) {
+      const token = connectionOrigin ? "connection" : "expired";
       const response = { once: vi.fn(), statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
       await f.service.handle(
-        { headers, method: "POST" } as never,
+        {
+          headers,
+          method: "POST",
+          ...(connectionOrigin ? { auth: { token, extra: { caller, connectionOrigin } } } : {}),
+        } as never,
         response as never,
         {},
-        "expired",
+        token,
       );
       expect(response.statusCode).toBe(status);
     }
+    await f.service.close();
   });
   it("uses the caller already authenticated by the resource route", async () => {
     const f = fixture();
     const caller = f.callers.get("connection")!;
     const response = { once: vi.fn(), statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
     await f.service.handle(
-      { headers: { host: "127.0.0.1" }, method: "POST", auth: { extra: { caller } } } as never,
+      {
+        headers: { host: "127.0.0.1" },
+        method: "POST",
+        auth: { token: "connection", extra: { caller, connectionOrigin: "http://127.0.0.1" } },
+      } as never,
       response as never,
       {},
       "connection",
-      f.options.publicUrl.origin,
     );
     expect(response.statusCode).toBe(400);
     expect(f.options.callers.authenticate).not.toHaveBeenCalled();
     await f.service.close();
   });
-  it("keeps connection credentials and Run credentials on their own routes", async () => {
+  it("rejects connected-agent bearers without a matching caller and origin from the route", async () => {
     const f = fixture();
-    const route = "https://connect.example";
-    for (const [token, host, connectionOrigin, status] of [
-      ["connection", "127.0.0.1", undefined, 403],
-      ["run", "connect.example", route, 403],
-      ["expired", "connect.example", route, 401],
-    ] as const) {
+    const token = `${connectionCredentialPrefix}${"a".repeat(43)}`;
+    const caller = f.callers.get("connection")!;
+    f.callers.set(token, caller);
+    const connectionOrigin = "https://connect.example";
+    try {
+      for (const auth of [
+        undefined,
+        { token, extra: { connectionOrigin } },
+        { token, extra: { caller } },
+        { token: "other-token", extra: { caller, connectionOrigin } },
+      ]) {
+        const response = { once: vi.fn(), statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
+        await f.service.handle(
+          { headers: { host: "connect.example" }, method: "POST", auth } as never,
+          response as never,
+          {},
+          token,
+        );
+        expect(response.statusCode).toBe(403);
+      }
+      expect(f.options.callers.authenticate).not.toHaveBeenCalled();
+
       const response = { once: vi.fn(), statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
       await f.service.handle(
-        { headers: { host }, method: "POST" } as never,
+        { headers: { host: "connect.example" }, method: "POST" } as never,
         response as never,
         {},
-        token,
-        connectionOrigin,
+        "connection",
       );
-      expect(response.statusCode).toBe(status);
-      if (status === 401)
-        expect(response.setHeader).toHaveBeenCalledWith(
-          "www-authenticate",
-          `Bearer resource_metadata="${route}/.well-known/oauth-protected-resource/mcp"`,
-        );
+      expect(f.options.callers.authenticate).toHaveBeenCalledWith("connection");
+      expect(response.statusCode).toBe(403);
+    } finally {
+      await f.service.close();
+    }
+  });
+
+  it("checks the local or remote resource on every matched MCP route spelling", async () => {
+    const f = fixture();
+    const app = Fastify({
+      routerOptions: { ignoreDuplicateSlashes: true, ignoreTrailingSlash: true },
+    });
+    const caller = f.callers.get("connection")!;
+    const token = `${connectionCredentialPrefix}${"a".repeat(43)}`;
+    f.callers.set(token, caller);
+    const authenticate = vi.fn(async (_token: string, route: string) => {
+      if (route !== "local") throw new Error("Credential is local only");
+      return { ...caller, consentVersion: 2 };
+    });
+    try {
+      registerConnectionRoutes(app, {
+        canonicalOrigin: "http://connect.example",
+        loopbackOriginAliases: true,
+        oauth: {
+          authenticator: { authenticate },
+          attempts: { record: vi.fn() },
+          close: vi.fn(),
+        } as never,
+      });
+      for (const route of [mcpLegacyResourcePath, mcpResourcePath]) {
+        app.post(route, async (request, reply) => {
+          reply.hijack();
+          await f.service.handle(request.raw, reply.raw, request.body, token);
+        });
+      }
+      for (const url of ["/internal/v1/mcp/", "//internal/v1/mcp", "/mcp/", "//mcp"]) {
+        const request = { method: "POST", url, payload: {} } as const;
+        const authorization = `Bearer ${token}`;
+        const refused = await app.inject({
+          ...request,
+          headers: { host: "connect.example", authorization },
+        });
+        expect(refused.statusCode, url).toBe(401);
+        expect(authenticate).toHaveBeenLastCalledWith(token, "remote");
+        const local = await app.inject({
+          ...request,
+          headers: { host: "127.0.0.1", authorization },
+        });
+        expect(local.statusCode, url).toBe(400);
+        expect(local.json()).toMatchObject({
+          error: { message: "A valid MCP initialization request is required" },
+        });
+        expect(authenticate).toHaveBeenLastCalledWith(token, "local");
+      }
+      expect(f.options.callers.authenticate).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+      await f.service.close();
     }
   });
 });
@@ -1979,57 +2068,6 @@ describe("stateless connected-agent calls", () => {
       await Promise.all([...pending, ...seventhCalls]);
     } finally {
       held.release();
-      await f.service.close();
-    }
-  });
-
-  it("tells activity a failed call tried, never that it did, and a refused call nothing at all", async () => {
-    const f = fixture();
-    const notices: import("@opensteer/core").ConnectedAgentActivity[] = [];
-    const tracker = new ConnectedAgentActivityTracker((_owner, notice) => notices.push(notice), {
-      coalesceMs: 0,
-    });
-    const service = new OpensteerMcpService({ ...f.options, connectedAgentActivity: tracker });
-    const caller = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
-    const owner = caller.userId;
-    const summary = () =>
-      tracker.current(owner)[0]?.items.find(({ key }) => key === `task:${f.thread.id}`);
-    try {
-      f.handlers.opensteer_task_wait = async () => {
-        throw new OpensteerError({ code: "conflict", message: "Not now" });
-      };
-      const failed = await service.callToolResult(
-        "connection",
-        "opensteer_task_wait",
-        { taskId: f.thread.id },
-        { operationKey: "failed" },
-      );
-      expect(failed).toMatchObject({ isError: true });
-      expect(summary()).toMatchObject({ inFlight: false, summary: "Tried to check a task" });
-
-      f.handlers.opensteer_task_wait = async () =>
-        ({ status: "running", items: [], hasMore: false }) as never;
-      await service.callToolResult(
-        "connection",
-        "opensteer_task_wait",
-        { taskId: f.thread.id },
-        { operationKey: "done" },
-      );
-      expect(summary()).toMatchObject({ inFlight: false, summary: "Checked a task" });
-
-      // Refused before it ran (a task outside what the store gives this owner): never begun.
-      tracker.clear();
-      const outside = createId("thread");
-      await service.callToolResult(
-        "connection",
-        "opensteer_task_wait",
-        { taskId: outside },
-        { operationKey: "outside" },
-      );
-      expect(tracker.current(owner)).toEqual([]);
-    } finally {
-      tracker.clear();
-      await service.close();
       await f.service.close();
     }
   });

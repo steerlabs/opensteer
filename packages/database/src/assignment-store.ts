@@ -1,10 +1,11 @@
 import { isOfflineSettlement, personalTransactionDatabase } from "./personal-transaction.js";
-import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
+import { commitPersonalMutation, markDelegationTaskWorkChanged } from "./personal-mutation.js";
 import { publishThreadCard } from "./message-visibility.js";
 import { transcriptPreview } from "./transcript-store.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
 import { assignmentWasCancelled } from "./execution-authority.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
+import { persistRunnerControlCommand } from "./command-store.js";
 import { connectionRequests } from "./request-agent-response.js";
 import type { ThreadCallerAuthority } from "./thread-caller.js";
 
@@ -24,7 +25,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
-import type { CommandRow, DatabaseSchema, DelegationTable } from "./schema.js";
+import type { CommandRow, DatabaseSchema, DelegationTable, RunRow } from "./schema.js";
 import {
   idempotencyConflict,
   jsonValue,
@@ -38,6 +39,11 @@ import { cancelPending } from "./request-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import { runReply } from "./run-reply.js";
+import {
+  outstandingDelegation,
+  reachableDelegation,
+  runHoldsCompletion,
+} from "./work-predicates.js";
 const assignmentResultPreviewMaxBytes = 8 * 1_024;
 const truncatedReplyNote = "\n\n[Reply truncated. The full reply is in the task.]";
 interface AssignmentSummaryOptions {
@@ -334,26 +340,45 @@ export async function assignmentActivityEventsForRun(
   if (run?.assignmentId) await touchAssignment(transaction, run.assignmentId);
 }
 
-/**
- * A Run may open a Request only while the work it serves is open. The share
- * lock orders this against cancellation, which takes an exclusive row lock
- * before it cancels the tree's pending Requests.
- */
-export async function runAssignmentAcceptsRequests(
+/** An unawaited command can end the Assignment while its Run can still take turns. */
+export async function assignmentAcceptsRunWork(
+  database: Kysely<DatabaseSchema>,
+  source: {
+    readonly assignmentId: AssignmentId;
+    readonly assignmentStatus: DelegationTable["status"];
+    readonly resultRunId: RunId | null;
+    readonly runId: RunId;
+    readonly runStatus: RunRow["status"];
+  },
+): Promise<boolean> {
+  return (
+    (source.assignmentStatus === "open" ||
+      (source.assignmentStatus === "completed" &&
+        source.resultRunId === source.runId &&
+        nonTerminalRunStatuses.some((status) => status === source.runStatus))) &&
+    !(await assignmentWasCancelled(database, source.assignmentId))
+  );
+}
+
+/** Order new work against cancellation, which locks the Assignment before draining its tree. */
+export async function runAssignmentAcceptsWork(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
 ): Promise<boolean> {
-  const assignment = await transaction
+  const source = await transaction
     .selectFrom("runs")
     .innerJoin("delegations", "delegations.id", "runs.assignmentId")
-    .select(["delegations.id", "delegations.status"])
+    .select([
+      "delegations.id as assignmentId",
+      "delegations.status as assignmentStatus",
+      "delegations.resultRunId",
+      "runs.id as runId",
+      "runs.status as runStatus",
+    ])
     .where("runs.id", "=", runId)
     .forShare("delegations")
     .executeTakeFirst();
-  return (
-    !assignment ||
-    (assignment.status === "open" && !(await assignmentWasCancelled(transaction, assignment.id)))
-  );
+  return !source || (await assignmentAcceptsRunWork(transaction, source));
 }
 export const assignmentClosedToRequestsMessage =
   "This task is no longer open, so it cannot ask for anything new";
@@ -413,15 +438,7 @@ export async function threadOrAssignmentHasPendingWork(
         "=",
         "assignmentId" in scope ? scope.assignmentId : scope.threadId,
       )
-      .where((expression) =>
-        expression.or([
-          expression("status", "=", "open"),
-          expression.and([
-            expression("status", "in", ["completed", "failed"]),
-            expression("resultStatus", "=", "pending"),
-          ]),
-        ]),
-      )
+      .where(outstandingDelegation())
       .limit(1)
       .executeTakeFirst(),
     transaction
@@ -433,6 +450,8 @@ export async function threadOrAssignmentHasPendingWork(
         "assignmentId" in scope ? scope.assignmentId : scope.threadId,
       )
       .where("status", "in", nonTerminalRunStatuses)
+      // A Run whose only work left is commands nobody awaits no longer holds completion.
+      .where(runHoldsCompletion())
       .limit(1)
       .executeTakeFirst(),
   ]);
@@ -534,6 +553,7 @@ export async function settleAssignmentAfterRun(
     .where("status", "=", "open")
     .returningAll()
     .executeTakeFirstOrThrow();
+  markDelegationTaskWorkChanged(transaction, finished);
   await publishAssignmentSummaries(transaction, finished, true);
 }
 export interface AssignmentMutationResult {
@@ -605,28 +625,25 @@ async function requireCancelScope(
   }
 }
 
-/**
- * The worker Threads of an open Assignment and of every open Assignment below
- * it: the Threads cancelling it changes. Read before admission, so commands for
- * those Threads are ordered against the cancellation.
- */
+function cancellableAssignmentTree(assignmentId: AssignmentId) {
+  return sql<{ id: AssignmentId; childThreadId: ThreadId }>`
+    with recursive tree as (
+      select id, child_thread_id from delegations where id = ${assignmentId} and status = 'open'
+      union
+      select child.id, child.child_thread_id from delegations child
+        join tree on child.parent_assignment_id = tree.id
+        where ${reachableDelegation("child")}
+    ) select id, child_thread_id as "childThreadId" from tree
+  `;
+}
+
+/** The worker Threads affected by cancellation, read before command admission. */
 export async function assignmentTreeThreadIds(
   database: Kysely<DatabaseSchema>,
   assignmentId: AssignmentId,
 ): Promise<readonly ThreadId[]> {
-  const result = await sql<{
-    childThreadId: ThreadId;
-  }>`
-    with recursive tree as (
-      select id, child_thread_id from public.delegations
-        where id = ${assignmentId} and status = 'open'
-      union all
-      select child.id, child.child_thread_id from public.delegations as child
-        join tree on child.parent_assignment_id = tree.id
-        where child.status = 'open'
-    ) select distinct child_thread_id as "childThreadId" from tree order by 1
-  `.execute(database);
-  return result.rows.map(({ childThreadId }) => childThreadId);
+  const { rows } = await cancellableAssignmentTree(assignmentId).execute(database);
+  return [...new Set(rows.map(({ childThreadId }) => childThreadId))].sort();
 }
 export async function cancelAssignmentInTransaction(
   transaction: Transaction<DatabaseSchema>,
@@ -678,13 +695,26 @@ export async function cancelAssignmentInTransaction(
     };
   }
   const now = new Date();
+  const { rows: tree } = await cancellableAssignmentTree(input.assignmentId).execute(transaction);
+  if (!tree.length)
+    throw new OpensteerError({ code: "conflict", message: "Delegation is already finished" });
+  const ids = tree.map(({ id }) => id);
+  await transaction
+    .selectFrom("delegations")
+    .select("id")
+    .where("id", "in", ids)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
   const [target] = await cancelAssignmentRowsInTransaction(transaction, [input.assignmentId], now);
   if (!target)
     throw new OpensteerError({ code: "conflict", message: "Delegation is already finished" });
+  // Fence the tree now, then drain in batches even if a result Run ends in the meantime.
   await transaction
     .updateTable("delegations")
     .set({ cancellationRootId: target.id })
-    .where("id", "=", target.id)
+    .where("id", "in", ids)
+    .where((eb) => eb.or([eb("id", "=", target.id), eb("cancellationRootId", "is", null)]))
     .execute();
   await publishAssignmentSummaries(transaction, target, true);
   await transaction
@@ -735,30 +765,9 @@ export async function drainAssignmentCancellation(
         .executeTakeFirst();
       if (!assignment?.cancellationRootId) return null;
       const now = new Date();
-      const children = await tx
-        .selectFrom("delegations")
-        .select("id")
-        .where("parentAssignmentId", "=", assignment.id)
-        .where(sql<boolean>`status = 'open'`)
-        .orderBy("id")
-        .limit(16)
-        .execute();
-      if (children.length) {
-        const rows = await cancelAssignmentRowsInTransaction(
-          tx,
-          children.map(({ id }) => id),
-          now,
-        );
-        await tx
-          .updateTable("delegations")
-          .set({ cancellationRootId: assignment.cancellationRootId })
-          .where(
-            "id",
-            "in",
-            rows.map(({ id }) => id),
-          )
-          .execute();
-        for (const child of rows) await publishAssignmentSummaries(tx, child, true);
+      if (assignment.status === "open") {
+        const [cancelled] = await cancelAssignmentRowsInTransaction(tx, [assignment.id], now);
+        if (cancelled) await publishAssignmentSummaries(tx, cancelled, true);
         return {};
       }
 
@@ -853,29 +862,24 @@ export async function drainAssignmentCancellation(
         });
         return {};
       }
-      const command = await tx
-        .insertInto("commands")
-        .values({
-          actorPrincipalId: await principalIdForUser(tx, run.requestedBy),
-          authoritySource: jsonValue({
-            assignmentId: assignment.cancellationRootId,
-            kind: "assignment-cancel",
-          }),
-          dispatcherId: null,
-          environmentId: run.environmentId,
-          id: createId("command"),
-          idempotencyKey: `assignment-cancel:${assignment.cancellationRootId}:${run.id}`,
-          lastError: null,
-          payload: jsonValue({ runId: run.id, threadId: run.threadId, type: "run.interrupt" }),
-          requestedBy: run.requestedBy,
-          runId: run.id,
-          status: "pending",
-          threadId: run.threadId,
-          type: "run.interrupt",
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      await wakeExecutionCommands(tx);
+      const command = await persistRunnerControlCommand(tx, {
+        actorPrincipalId: await principalIdForUser(tx, run.requestedBy),
+        authoritySource: jsonValue({
+          assignmentId: assignment.cancellationRootId,
+          kind: "assignment-cancel",
+        }),
+        dispatcherId: null,
+        environmentId: run.environmentId,
+        id: createId("command"),
+        idempotencyKey: `assignment-cancel:${assignment.cancellationRootId}:${run.id}`,
+        lastError: null,
+        payload: jsonValue({ runId: run.id, threadId: run.threadId, type: "run.interrupt" }),
+        requestedBy: run.requestedBy,
+        runId: run.id,
+        status: "pending",
+        threadId: run.threadId,
+        type: "run.interrupt",
+      });
       const grants = await revokeRunGrants(tx, [run.id], "assignment-cancelled");
       return { command, grants };
     });
@@ -893,7 +897,7 @@ export async function cancelAssignmentRowsInTransaction(
   now: Date,
 ) {
   if (!ids.length) return [];
-  return await transaction
+  const cancelled = await transaction
     .updateTable("delegations")
     .set((expression) => ({
       finishedAt: now,
@@ -907,4 +911,6 @@ export async function cancelAssignmentRowsInTransaction(
     .where("status", "=", "open")
     .returningAll()
     .execute();
+  for (const edge of cancelled) markDelegationTaskWorkChanged(transaction, edge);
+  return cancelled;
 }

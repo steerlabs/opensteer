@@ -13,7 +13,7 @@ describe("development Web boundary", () => {
     expect(localWebBindAddress).toBe("127.0.0.1");
   });
 
-  it("proxies every authenticated runtime capability carried in a Run plan", () => {
+  it("proxies the local runtime routes", () => {
     expect(localHostProxyRoutes).toMatchObject({
       "/internal/v1/browser-cdp": { ws: true },
       "/internal/v1/computer-use/display": { ws: true },
@@ -24,6 +24,7 @@ describe("development Web boundary", () => {
       "/internal/v1/trigger-cdp": { ws: true },
     });
     expect(localHostProxyRoutes["/v1"]).toMatchObject({ ws: true });
+    expect(localHostProxyRoutes).not.toHaveProperty("/internal/v1/egress");
     expect(localHostProxyRoutes).not.toHaveProperty("/internal/v1/mount-grants/exchange");
     expect(localHostProxyRoutes).not.toHaveProperty("/internal/v1/channel-runtime");
     expect(localHostProxyRoutes).not.toHaveProperty("/internal/v1/devices/connect");

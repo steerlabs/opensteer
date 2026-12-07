@@ -544,13 +544,13 @@ it("boots unclaimed, is claimed once through its setup link, and enrolls its com
 
     // Forwarded headers count only from the proxy on this computer's loopback interface.
     const mcp = "/internal/v1/mcp";
-    const fromProxy = await host.app.inject({ method: "POST", url: mcp, headers: throughProxy });
+    const fromProxy = await host.app.inject({ method: "POST", url: mcp, headers: withoutOrigin });
     expect(fromProxy.statusCode).toBe(401);
     expect(fromProxy.headers["www-authenticate"]).toContain(home);
     const fromElsewhere = await host.app.inject({
       method: "POST",
       url: mcp,
-      headers: throughProxy,
+      headers: withoutOrigin,
       remoteAddress: "203.0.113.9",
     });
     expect(fromElsewhere.statusCode).toBe(403);

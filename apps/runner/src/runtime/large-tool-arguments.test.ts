@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import { agentTools } from "@opensteer/agent-tools";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -61,25 +62,15 @@ it("records a successful Codex command with large inline arguments without faili
         toolsRevision: "test-tools-v1",
         instructions: "Host Opensteer instructions",
         skills: ["opensteer:tasks"],
-        token: "test-tools",
-        url: "https://host.example/internal/v1/mcp",
       },
-      browserCdp: { url: "https://host.example/internal/v1/browser-cdp" },
+      runToken: "opaque-agent-tools-token",
 
       plugins: {
         versions: [],
-        token: "test-skills",
-        url: "https://host.example/internal/v1/plugin-cache",
       },
       bindingGeneration: 1,
       executionLeaseMs: 90_000,
 
-      egress: {
-        maxRequestBytes: 8 * 1024 * 1024,
-        maxResponseBytes: 8 * 1024 * 1024,
-        relayToken: "test-relay",
-        relayUrl: "https://host.example/internal/v1/egress/relay",
-      },
       environmentId,
       harness: {
         config: {},
@@ -144,11 +135,9 @@ it("records a successful Codex command with large inline arguments without faili
         "opensteer:automations": skillPath("automations"),
       },
     },
-    plugins: async () => ({
-      cleanup: async () => undefined,
-      digest: "none",
-      directories: [],
-      skills: [],
+    hostTransport: createHostTransport({
+      mode: "development",
+      hostOrigin: new URL("https://host.example"),
     }),
     bootId: "large-tool-arguments-test",
     browserHarnessExecutable: "/unused/browser-harness",
@@ -180,7 +169,18 @@ it("records a successful Codex command with large inline arguments without faili
     expect(catalogs, JSON.stringify(catalogs)).toMatchObject([{ status: "ready" }]);
     expect(
       await runtime.handleCommand(command, {
-        send: async (message) => void messages.push(message),
+        send: async (message) => {
+          messages.push(message);
+          if (message.type === "runner.event") {
+            runtime.acknowledge([
+              {
+                runId: message.event.runId,
+                throughOrdinal: message.event.ordinal,
+                sessionBound: true,
+              },
+            ]);
+          }
+        },
       }),
     ).toEqual({ status: "accepted" });
     runtime.renewLeases({

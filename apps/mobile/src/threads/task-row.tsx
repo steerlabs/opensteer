@@ -41,12 +41,11 @@ import { AppText } from "../ui/primitives.js";
 import { TaskMark } from "../ui/task-mark.js";
 import { useReducedMotion } from "react-native-reanimated";
 import { Symbol } from "../ui/symbol.js";
-import { useShowsLive } from "../ui/connection-live.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { RowSubtitle, type ActionLineValue } from "../ui/action-line.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
 import { ExternalAgentMark } from "../screens/external-agent-mark.js";
-import { useSessionRow } from "../thread/agent-session-hooks.js";
+import type { sessionRowOf } from "../thread/agent-session-model.js";
 
 /**
  * One of the reader's tasks, as the sidebar, search and Done
@@ -73,6 +72,12 @@ export interface TaskRowProps {
   readonly ask?: string | null;
   /** The reader has an unsent reply here. */
   readonly drafted?: boolean;
+  readonly hostClient: HostClient | null;
+  readonly live: boolean;
+  readonly onPressIn?: ((threadId: string) => void) | undefined;
+  /** Content width of the list holding this row. */
+  readonly rowWidth?: number | undefined;
+  readonly session?: ReturnType<typeof sessionRowOf> | undefined;
   readonly onOpen: (threadId: string) => void;
   readonly onSetDone: (row: TaskRow, done: boolean) => void;
   readonly row: TaskRow;
@@ -90,14 +95,15 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const needsYou = row.tone === "needs-you";
   // The native menu sizes itself to what it holds, so a row inside it is
   // given the width the list gave the row.
-  const [width, setWidth] = useState<number | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
+  const width = props.rowWidth ?? measuredWidth;
   const inMenu = move !== null && width !== null;
   // Done or Reopen from a menu or a swipe answers here, in the second line's place.
-  const line = useTaskDoneLine(row.threadId);
+  const line = useTaskDoneLine(props.hostClient, row.threadId);
   // A connected agent's own task wears the agent's mark and says what it is using.
-  const session = useSessionRow(useSelectedHostClient(), row.threadId);
+  const session = props.session ?? null;
   const ask = props.ask ?? null;
-  const said = ask ?? (session ? phoneSentence(session.lineParts) : null);
+  const said = ask ?? row.workLine ?? (session ? phoneSentence(session.lineParts) : null);
   const subtitle = line === null ? said : line;
   const startedBy = props.origin ? phoneSentence(props.origin) : null;
 
@@ -121,6 +127,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
         move !== null && Platform.OS === "android" ? () => menu.current?.show() : undefined
       }
       onPress={() => props.onOpen(row.threadId)}
+      onPressIn={props.onPressIn === undefined ? undefined : () => props.onPressIn?.(row.threadId)}
       style={({ pressed }) => [
         styles.row,
         inMenu && { width },
@@ -186,6 +193,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
       <TaskRowState
         asked={ask !== null && line === null}
         drafted={props.drafted === true}
+        live={props.live}
         row={row}
         shelf={props.shelf}
         time={time}
@@ -194,30 +202,31 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   );
 
   if (move === null) return content;
-  return (
-    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
-      {inMenu ? (
-        <MenuView
-          actions={[
-            {
-              id: "move",
-              image: move.done ? "checkmark" : "arrow.uturn.backward",
-              title: move.label,
-            },
-          ]}
-          colorScheme="dark"
-          onPressAction={({ nativeEvent }) => {
-            if (nativeEvent.event === "move") props.onSetDone(row, move.done);
-          }}
-          ref={menu}
-          shouldOpenOnLongPress
-        >
-          {content}
-        </MenuView>
-      ) : (
-        content
-      )}
-    </View>
+  const wrapped = inMenu ? (
+    <MenuView
+      actions={[
+        {
+          id: "move",
+          image: move.done ? "checkmark" : "arrow.uturn.backward",
+          title: move.label,
+        },
+      ]}
+      colorScheme="dark"
+      onPressAction={({ nativeEvent }) => {
+        if (nativeEvent.event === "move") props.onSetDone(row, move.done);
+      }}
+      ref={menu}
+      shouldOpenOnLongPress
+    >
+      {content}
+    </MenuView>
+  ) : (
+    content
+  );
+  return props.rowWidth === undefined ? (
+    <View onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)}>{wrapped}</View>
+  ) : (
+    wrapped
   );
 }, sameTaskRowProps);
 
@@ -229,16 +238,15 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
  * width.
  */
 export function TaskRowState(
-  props: Pick<TaskRowProps, "drafted" | "row" | "shelf" | "time"> & {
+  props: Pick<TaskRowProps, "drafted" | "live" | "row" | "shelf" | "time"> & {
     /** The row draws the amber ask under its title. */
     readonly asked?: boolean;
   },
 ): ReactNode {
-  const { row, shelf, time } = props;
+  const { live, row, shelf, time } = props;
   const drafted = props.drafted === true;
   const reducedMotion = useReducedMotion();
   // Once the pill says the connection is interrupted, "working" holds still.
-  const live = useShowsLive(useSelectedHostClient()?.connection ?? null);
   const tone =
     row.tone === "needs-you" ? (
       props.asked === true ? (
@@ -265,9 +273,17 @@ export function TaskRowState(
     ) : null;
   const when =
     time !== null && (row.tone === "finished" || shelf === "done") ? <Time text={time} /> : null;
-  if (tone === null && !drafted && !row.unread && when === null) return null;
+  if (tone === null && !drafted && !row.unread && when === null && !row.badge) return null;
   return (
     <View style={styles.state}>
+      {row.badge ? (
+        <View accessible={false} style={styles.workCount}>
+          <Symbol name="person.2" size={12} tint={color.muted} />
+          <AppText role="caption" tone="muted">
+            {row.badge}
+          </AppText>
+        </View>
+      ) : null}
       {tone}
       {drafted ? <DraftPen /> : null}
       {row.unread ? <UnreadDot /> : null}
@@ -332,21 +348,33 @@ function Time(props: { readonly text: string }): ReactNode {
   );
 }
 
-/**
- * Rows are rebuilt from the task list on every change the drawer or list
- * hears, so identity says nothing; a row redraws only when its own words do.
- */
 function sameTaskRowProps(left: TaskRowProps, right: TaskRowProps): boolean {
   return (
     left.drafted === right.drafted &&
     left.ask === right.ask &&
     left.origin === right.origin &&
+    left.hostClient === right.hostClient &&
+    (left.row.tone !== "working" || left.live === right.live) &&
     left.onOpen === right.onOpen &&
+    left.onPressIn === right.onPressIn &&
     left.onSetDone === right.onSetDone &&
     left.selected === right.selected &&
     left.shelf === right.shelf &&
     left.time === right.time &&
-    sameTaskRow(left.row, right.row)
+    left.rowWidth === right.rowWidth &&
+    sameSessionRow(left.session, right.session) &&
+    (left.row === right.row || sameTaskRow(left.row, right.row))
+  );
+}
+
+function sameSessionRow(left: TaskRowProps["session"], right: TaskRowProps["session"]): boolean {
+  return (
+    left === right ||
+    (left != null &&
+      right != null &&
+      left.agent.initial === right.agent.initial &&
+      left.agent.providerId === right.agent.providerId &&
+      phoneSentence(left.lineParts) === phoneSentence(right.lineParts))
   );
 }
 
@@ -372,8 +400,10 @@ export function taskDoneKey(threadId: string, done: boolean): string {
 }
 
 /** What the last Done or Reopen of this task came to, while it is worth saying. */
-export function useTaskDoneLine(threadId: string): ActionLineValue | null {
-  const hostClient = useSelectedHostClient();
+export function useTaskDoneLine(
+  hostClient: HostClient | null,
+  threadId: string,
+): ActionLineValue | null {
   const marking = useScreenAction(hostClient, taskDoneKey(threadId, true), taskDoneSpec(true));
   const reopening = useScreenAction(hostClient, taskDoneKey(threadId, false), taskDoneSpec(false));
   return marking.line ?? reopening.line;
@@ -407,7 +437,7 @@ export function runTaskDone(
 
 /** A task's last Done or Reopen outcome, as a row's second line; nothing once it worked. */
 export function TaskDoneLine(props: { readonly threadId: string }): ReactNode {
-  const line = useTaskDoneLine(props.threadId);
+  const line = useTaskDoneLine(useSelectedHostClient(), props.threadId);
   return line === null ? null : <RowSubtitle line={line} subtitle={null} />;
 }
 
@@ -454,6 +484,7 @@ const styles = StyleSheet.create({
   ask: { color: color.amber },
   grow: { flex: 1, minWidth: 0 },
   state: { alignItems: "center", flexDirection: "row", gap: space[8], flexShrink: 0 },
+  workCount: { alignItems: "center", flexDirection: "row", gap: space[4] },
   needsYou: {
     ...material.attention,
     marginVertical: space[2],

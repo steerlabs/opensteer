@@ -59,30 +59,30 @@ export function WorkspaceLayout({
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   const [beside, setBeside] = useState<HTMLElement | null>(null);
   const setToastPlacement = useToastPlacement();
-  const [width, setWidth] = useState<number | null>(null);
-  const [dockPreference, setDockPreference, commitDockPreference] = usePersistedPaneSize(
-    dockWidthKey,
-    dockWidthRange,
-  );
+  // The widest the dock can be beside the middle's floor. Only this is kept, not the width it
+  // comes from, so a sidebar dragged beside the workspace renders it only where the limit moves.
+  const [dockMax, setDockMax] = useState(dockWidthRange.max);
+  const [dockPreference, commitDockPreference] = usePersistedPaneSize(dockWidthKey, dockWidthRange);
   const keyboardInset = useVisualViewportKeyboardInset();
 
   useLayoutEffect(() => {
     const element = layoutRef.current;
     if (!element) return;
-    const measure = () => setWidth(Math.round(element.getBoundingClientRect().width));
+    const measure = () => {
+      const width = Math.round(element.getBoundingClientRect().width);
+      setDockMax(
+        Math.max(
+          dockWidthRange.min,
+          Math.min(dockWidthRange.max, width - middleFloor - cardGutter),
+        ),
+      );
+    };
     const stopResize = observeResize([element], measure);
     measure();
     return stopResize;
   }, []);
 
   const docked = work && !phone;
-  const dockMax =
-    width === null
-      ? dockWidthRange.max
-      : Math.max(
-          dockWidthRange.min,
-          Math.min(dockWidthRange.max, width - middleFloor - cardGutter),
-        );
   const dockWidth = Math.min(dockPreference, dockMax);
   const conversationHidden = docked && !dock.open;
   const [slotOpen, setSlotOpen] = useState(dock.open);
@@ -155,6 +155,11 @@ export function WorkspaceLayout({
     };
   }, [dock.open, docked, layout, nativeLayer.live]);
   useLayoutEffect(() => () => layout.set("settled"), [layout]);
+  // Open, the conversation stands at the width kept, even when a drag put it away squeezed and it
+  // comes back before its slot closed.
+  useLayoutEffect(() => {
+    if (dock.open) layoutRef.current?.style.setProperty("--dock-width", `${dockWidth}px`);
+  }, [dock.open, dockWidth]);
   useLayoutEffect(() => {
     const inToolbar = phone || !dock.open;
     const element = inToolbar ? toolbar : conversationRef.current;
@@ -179,7 +184,8 @@ export function WorkspaceLayout({
       ref={layoutRef}
       style={
         {
-          "--dock-width": `${dockWidth}px`,
+          // Put away, the dock has no width: one hidden mid-drag comes back at the width kept.
+          ...(docked && !slotOpen ? {} : { "--dock-width": `${dockWidth}px` }),
           "--keyboard-inset": `${keyboardInset}px`,
         } as CSSProperties
       }
@@ -194,9 +200,10 @@ export function WorkspaceLayout({
           max={dockMax}
           min={dockWidthRange.min}
           onCommit={commitDockPreference}
-          onDragChange={(dragging) => layout.set(dragging ? "dragging" : "settled")}
-          onResize={setDockPreference}
+          onHide={dock.close}
+          onMovingChange={layout.hold}
           range={dockWidthRange}
+          show={(width) => layoutRef.current?.style.setProperty("--dock-width", `${width}px`)}
           side="right"
           value={dockWidth}
         />

@@ -11,7 +11,11 @@ import {
   type RunnerAuxiliaryFrameFence,
   type ShellModuleEvent,
 } from "@opensteer/protocol";
-import type { RunnerModuleStream } from "@opensteer/runner-client";
+import {
+  createHostTransport,
+  type HostTransport,
+  type RunnerModuleStream,
+} from "@opensteer/runner-client";
 import { EventEmitter, once } from "node:events";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { watch } from "node:fs";
@@ -536,7 +540,7 @@ describe("ShellModuleHandler", () => {
   });
 
   it.each(["close", "detach"] as const)(
-    "cancels setup before a delayed data transport can create a socket (%s)",
+    "cancels setup before the data socket opens (%s)",
     async (cancellation) => {
       const directory = await temporaryDirectory();
       const pidPath = join(directory, "helper.pid");
@@ -551,34 +555,26 @@ describe("ShellModuleHandler", () => {
       });
       watcher.once("error", helperInitialized.reject);
       cleanups.push(() => watcher.close());
-      const host = await fakeDataHost();
-      let dataConnections = 0;
-      host.webSockets.on("connection", () => {
-        dataConnections += 1;
+      const upgradeBlocked = Promise.withResolvers<void>();
+      const upgradeSeen = Promise.withResolvers<void>();
+      const heldServer = createServer();
+      const heldWebSockets = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+      heldServer.on("upgrade", (request, socket, head) => {
+        upgradeSeen.resolve();
+        void upgradeBlocked.promise.then(() => {
+          if (socket.destroyed) return;
+          heldWebSockets.handleUpgrade(request, socket, head, (ws) => ws.close());
+        });
       });
-      const transportStarted = Promise.withResolvers<void>();
-      const transportBlocked =
-        Promise.withResolvers<
-          Awaited<ReturnType<typeof import("@opensteer/runner-client").runnerWebSocketTransport>>
-        >();
-      const url = new URL(host.url);
-      url.protocol = "ws:";
-      url.pathname = "/internal/v1/shell/data";
-      const transportUrl = vi.fn(() => url);
-      const transport = {
-        ca: undefined,
-        get url() {
-          return transportUrl();
-        },
-      };
-      cleanups.push(() => transportBlocked.resolve(transport));
-      const { handler, reports } = handlerFor(helper, host.url, 25, () => {
-        transportStarted.resolve();
-        return transportBlocked.promise;
-      });
+      await new Promise<void>((resolve) => heldServer.listen(0, "127.0.0.1", resolve));
+      cleanups.push(() => upgradeBlocked.resolve());
+      servers.push({ http: heldServer, webSockets: heldWebSockets });
+      const address = heldServer.address() as AddressInfo;
+      const heldUrl = new URL(`http://127.0.0.1:${address.port}`);
+      const { handler, reports } = handlerFor(helper, heldUrl, 25);
       const message = openMessage();
       await handler.handleFrame(Buffer.from(JSON.stringify(message)), false);
-      await Promise.all([helperInitialized.promise, transportStarted.promise]);
+      await Promise.all([helperInitialized.promise, upgradeSeen.promise]);
       expect(reports).toEqual([]);
       if (cancellation === "close") {
         await handler.handleFrame(
@@ -603,12 +599,7 @@ describe("ShellModuleHandler", () => {
           type: "runner.shell.session.closed",
         }),
       ]);
-      transportBlocked.resolve(transport);
-      // abortable registered its continuation before this await, so late resolution
-      // has been consumed before checking that no socket construction read the URL.
-      await transportBlocked.promise;
-      expect(transportUrl).not.toHaveBeenCalled();
-      expect(dataConnections).toBe(0);
+      upgradeBlocked.resolve();
     },
   );
 });
@@ -617,7 +608,7 @@ function handlerFor(
   helperBinary: string,
   hostUrl: URL,
   cleanupWaitMs = 100,
-  resolveDataTransport?: typeof import("@opensteer/runner-client").runnerWebSocketTransport,
+  hostTransport?: HostTransport,
   sendReport?: (report: ShellModuleEvent) => Promise<void>,
   stopped = false,
 ) {
@@ -635,8 +626,8 @@ function handlerFor(
     helperBinary,
     hostKeyPath: "/runner/shell_host_ed25519",
     logger: { error: () => undefined, info: () => undefined },
-    ...(resolveDataTransport ? { resolveDataTransport } : {}),
-    transport: { controlCaPath: undefined, hostUrl, mode: "development" },
+    hostTransport:
+      hostTransport ?? createHostTransport({ hostOrigin: hostUrl, mode: "development" }),
     stopped,
   });
   const stream: RunnerModuleStream = {

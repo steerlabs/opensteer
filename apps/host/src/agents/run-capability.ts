@@ -16,11 +16,7 @@ import { SignedTokenClaimsSchema, type SignedTokenService } from "../identity/ho
 
 // Each use is authorized against the renewable live execution binding.
 export const runCapabilityLifetimeSeconds = 24 * 60 * 60;
-const RunCapabilityScopeSchema = z.strictObject({
-  pluginDigests: z
-    .array(z.string().regex(/^[a-f0-9]{64}$/u))
-    .max(128)
-    .optional(),
+export const RunCapabilityScopeSchema = z.strictObject({
   bindingGeneration: z.number().int().positive(),
   environmentId: EnvironmentIdSchema,
   // Tokens issued before grants existed name none; their Run's grant is found
@@ -50,7 +46,10 @@ export interface RunCapabilityLineage {
   readonly agentConnectionId: string | null;
   readonly taskOriginConnectionId: string | null;
 }
-export type RunCapabilityClaims<Audience extends string> = RunCapabilityScope & {
+export type RunCapabilityClaims<
+  Audience extends string,
+  Scope extends RunCapabilityScope = RunCapabilityScope,
+> = Scope & {
   readonly aud: Audience;
   readonly exp: number;
   readonly iat: number;
@@ -59,28 +58,33 @@ export type RunCapabilityClaims<Audience extends string> = RunCapabilityScope & 
 };
 
 /** A narrowly-audienced bearer capability tied to one live Run binding and its grant. */
-export class RunCapabilityTokenService<Audience extends string> {
+export class RunCapabilityTokenService<
+  Audience extends string,
+  Scope extends RunCapabilityScope = RunCapabilityScope,
+> {
   readonly #audience: Audience;
   readonly #authorizer: RunCapabilityBindingAuthorizer;
   readonly #lifetimeSeconds: number;
-  readonly #schema: z.ZodType<RunCapabilityClaims<Audience>>;
+  readonly #schema: z.ZodType<RunCapabilityClaims<Audience, Scope>>;
   readonly #tokens: SignedTokenService;
   constructor(options: {
     readonly audience: Audience;
     readonly authorizer: RunCapabilityBindingAuthorizer;
     readonly lifetimeSeconds?: number;
+    readonly scopeSchema?: z.ZodObject;
     readonly tokens: SignedTokenService;
   }) {
     this.#audience = options.audience;
     this.#authorizer = options.authorizer;
     this.#lifetimeSeconds = options.lifetimeSeconds ?? runCapabilityLifetimeSeconds;
+    const baseScope = options.scopeSchema ?? RunCapabilityScopeSchema;
     this.#schema = SignedTokenClaimsSchema.extend({
-      ...RunCapabilityScopeSchema.shape,
+      ...baseScope.shape,
       aud: z.literal(options.audience),
-    }) as z.ZodType<RunCapabilityClaims<Audience>>;
+    }) as z.ZodType<RunCapabilityClaims<Audience, Scope>>;
     this.#tokens = options.tokens;
   }
-  issue(input: RunCapabilityScope): string {
+  issue(input: Scope): string {
     return this.#tokens.issue(
       {
         ...input,
@@ -94,12 +98,12 @@ export class RunCapabilityTokenService<Audience extends string> {
   get lifetimeSeconds(): number {
     return this.#lifetimeSeconds;
   }
-  async authenticate(token: string): Promise<RunCapabilityClaims<Audience>> {
+  async authenticate(token: string): Promise<RunCapabilityClaims<Audience, Scope>> {
     return (await this.authenticateExecution(token)).claims;
   }
   /** The claims, and the lineage the same authorization read proved. */
   async authenticateExecution(token: string): Promise<{
-    readonly claims: RunCapabilityClaims<Audience>;
+    readonly claims: RunCapabilityClaims<Audience, Scope>;
     readonly lineage: RunCapabilityLineage | null;
   }> {
     const claims = this.#tokens.verify(token, this.#schema);
@@ -112,7 +116,9 @@ export class RunCapabilityTokenService<Audience extends string> {
    * stand, but the token that opened it may expire meanwhile. A shell or
    * browser connection lives as long as its Run's authority, not its token.
    */
-  async reauthorize(claims: RunCapabilityClaims<Audience>): Promise<RunCapabilityClaims<Audience>> {
+  async reauthorize(
+    claims: RunCapabilityClaims<Audience, Scope>,
+  ): Promise<RunCapabilityClaims<Audience, Scope>> {
     await this.#authorizer.assertActiveGrant(claims);
     return claims;
   }

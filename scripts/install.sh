@@ -1,4 +1,15 @@
 #!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: sh install.sh" \
+        "Installs or updates the latest signed Opensteer Desktop on Apple silicon macOS." \
+        "Set OPENSTEER_INSTALL_DIRECTORY or OPENSTEER_RELEASE_REPOSITORY_URL to change the destination or source." \
+        "Set OPENSTEER_INSTALL_NO_OPEN=1 to install without launching."
+      exit 0 ;;
+  esac
+done
 set -eu
 umask 077
 fail() { printf 'Opensteer: %s\n' "$*" >&2; exit 1; }

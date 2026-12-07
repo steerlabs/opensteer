@@ -9,7 +9,6 @@ const EnvironmentSchema = z.object({
   OPENSTEER_MESSAGING_HOST_URL: z.url(),
   OPENSTEER_MESSAGING_NAME: z.string().trim().min(1).max(160).default("Messaging service"),
   OPENSTEER_MESSAGING_PORT: z.coerce.number().int().min(1).max(65_535).default(4320),
-  OPENSTEER_RUNNER_CONTROL_CA_PATH: z.string().trim().min(1).optional(),
   OPENSTEER_RUNNER_ENROLLMENT_TOKEN: z
     .string()
     .min(32)
@@ -23,7 +22,6 @@ const EnvironmentSchema = z.object({
 
 export interface ChannelRuntimeConfig {
   readonly bindAddress: string;
-  readonly controlCaPath: string | undefined;
   readonly dataDirectory: string;
   readonly enrollmentToken: string | undefined;
   readonly hostUrl: URL;
@@ -56,15 +54,11 @@ export function parseChannelRuntimeConfig(environment: NodeJS.ProcessEnv): Chann
   }
   const hostUrl = new URL(parsed.OPENSTEER_MESSAGING_HOST_URL);
   validateRunnerTransport({
-    ...(parsed.OPENSTEER_RUNNER_CONTROL_CA_PATH
-      ? { controlCaPath: parsed.OPENSTEER_RUNNER_CONTROL_CA_PATH }
-      : {}),
     hostOrigin: hostUrl,
     mode: parsed.OPENSTEER_MODE,
   });
   return {
     bindAddress: parsed.OPENSTEER_MESSAGING_BIND_ADDRESS,
-    controlCaPath: parsed.OPENSTEER_RUNNER_CONTROL_CA_PATH,
     dataDirectory: parsed.OPENSTEER_MESSAGING_DATA_DIR,
     enrollmentToken: parsed.OPENSTEER_RUNNER_ENROLLMENT_TOKEN,
     hostUrl,

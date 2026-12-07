@@ -14,7 +14,7 @@ import {
   opencodeProtocolError,
   parseOpencode,
 } from "./protocol.js";
-import { TESTED_OPENCODE_VERSION, type OpencodeHarnessConfig } from "./config.js";
+import { TESTED_OPENCODE_VERSION } from "./config.js";
 
 /**
  * The single line `opencode serve` prints to stdout, with or without
@@ -48,9 +48,20 @@ function opencodeStreamHandshakeTimeout(timeoutMs: number): OpensteerError {
  */
 const dataHomeStartups = new Map<string, Promise<unknown>>();
 
+const maxStderrBytes = 256 * 1_024;
+const shutdownGraceMs = 5_000;
+const opencodeServerDefaults = {
+  maxEventLineBytes: 8 * 1_024 * 1_024,
+  maxResponseBytes: 32 * 1_024 * 1_024,
+  requestTimeoutMs: 30_000,
+  // Cold startup also fetches the models.dev catalog.
+  startupTimeoutMs: 60_000,
+};
+type OpencodeServerTransport = typeof opencodeServerDefaults;
+
 export interface OpencodeServerOptions {
   readonly args?: readonly string[];
-  readonly config: OpencodeHarnessConfig;
+  readonly transport?: Partial<OpencodeServerTransport> | undefined;
   readonly disableModelsFetch?: boolean;
   /** `$XDG_CONFIG_HOME`; holds the per-session `opencode/opencode.json`. */
   readonly configHome: string;
@@ -94,7 +105,7 @@ export const opencodeDisableEnvironment: Readonly<Record<string, string>> = Obje
  * nothing but this Run's own server.
  */
 export class OpencodeServer {
-  readonly #config: OpencodeHarnessConfig;
+  readonly #transport: OpencodeServerTransport;
   readonly #process: SupervisedProcess;
   readonly #password: string;
   readonly #diagnosticSecrets: readonly string[];
@@ -107,13 +118,13 @@ export class OpencodeServer {
   #stopped = false;
 
   private constructor(
-    config: OpencodeHarnessConfig,
+    transport: OpencodeServerOptions["transport"],
     process: SupervisedProcess,
     password: string,
     baseUrl: string,
     diagnosticSecrets: readonly string[],
   ) {
-    this.#config = config;
+    this.#transport = { ...opencodeServerDefaults, ...transport };
     this.#process = process;
     this.#password = password;
     this.#diagnosticSecrets = diagnosticSecrets;
@@ -176,11 +187,11 @@ export class OpencodeServer {
       cwd: wrapped.cwd,
       environment: wrapped.environment,
       executable: wrapped.executable,
-      maxOutputBytes: options.config.maxStderrBytes,
+      maxOutputBytes: maxStderrBytes,
       ...(options.signal ? { signal: options.signal } : {}),
     });
     const server = new OpencodeServer(
-      options.config,
+      options.transport,
       child,
       password,
       "",
@@ -225,7 +236,7 @@ export class OpencodeServer {
     // §10). Signalling the process group is the only stop, and it is also what
     // takes any lazily spawned MCP child with it.
     try {
-      await this.#process.terminate(this.#config.shutdownGraceMs);
+      await this.#process.terminate(shutdownGraceMs);
     } catch (error) {
       // A server that died between the check and the signal no longer leads
       // its group, and macOS answers that with EPERM rather than ESRCH. A stop
@@ -292,7 +303,7 @@ export class OpencodeServer {
       emptyValue: undefined,
       invalidJsonError: (cause) =>
         opencodeProtocolError("OpenCode answered with invalid JSON", { cause }),
-      maximumBytes: this.#config.maxResponseBytes,
+      maximumBytes: this.#transport.maxResponseBytes,
       sizeError: () =>
         opencodeProtocolError(
           `OpenCode answered ${method} ${path.split("?")[0] ?? path} beyond the configured response limit`,
@@ -326,8 +337,8 @@ export class OpencodeServer {
     // session's own signal reaches the body.
     const handshake = new AbortController();
     const timer = setTimeout(
-      () => handshake.abort(opencodeStreamHandshakeTimeout(this.#config.requestTimeoutMs)),
-      this.#config.requestTimeoutMs,
+      () => handshake.abort(opencodeStreamHandshakeTimeout(this.#transport.requestTimeoutMs)),
+      this.#transport.requestTimeoutMs,
     );
     timer.unref?.();
     let response: Response;
@@ -386,7 +397,7 @@ export class OpencodeServer {
   }
 
   #assertEventLineBytes(line: string): void {
-    if (Buffer.byteLength(line, "utf8") > this.#config.maxEventLineBytes) {
+    if (Buffer.byteLength(line, "utf8") > this.#transport.maxEventLineBytes) {
       throw opencodeProtocolError("OpenCode emitted an event line beyond the configured limit");
     }
   }
@@ -407,7 +418,7 @@ export class OpencodeServer {
     if (options.directory !== undefined) url.searchParams.set("directory", options.directory);
     const timeout = options.handshakeSignal
       ? options.handshakeSignal
-      : AbortSignal.timeout(this.#config.requestTimeoutMs);
+      : AbortSignal.timeout(this.#transport.requestTimeoutMs);
     const signals = [options.signal, timeout].filter((value): value is AbortSignal =>
       Boolean(value),
     );
@@ -430,11 +441,11 @@ export class OpencodeServer {
           reject(
             new OpensteerError({
               code: "timeout",
-              message: `OpenCode did not start listening within ${this.#config.startupTimeoutMs}ms`,
+              message: `OpenCode did not start listening within ${this.#transport.startupTimeoutMs}ms`,
               retryable: true,
             }),
           ),
-        this.#config.startupTimeoutMs,
+        this.#transport.startupTimeoutMs,
       );
       timer.unref?.();
     });
@@ -500,7 +511,7 @@ export class OpencodeServer {
     void (async () => {
       try {
         for await (const chunk of this.#process.stderr) {
-          if (this.#stderrBytes >= this.#config.maxStderrBytes) continue;
+          if (this.#stderrBytes >= maxStderrBytes) continue;
           this.#stderrBytes += chunk.byteLength;
           this.#stderr.push(chunk.toString("utf8"));
         }

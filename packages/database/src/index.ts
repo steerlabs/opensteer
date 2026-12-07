@@ -57,7 +57,9 @@ export * from "./agent-session-store.js";
 
 export * from "./thread-caller.js";
 
+export { readTaskWork, readAgentTaskWork } from "./task-work.js";
 export { readThreadWaitSnapshot } from "./thread-wait.js";
+export { runLiveAssignment } from "./work-predicates.js";
 export { delegationDepth } from "./thread-lineage.js";
 export {
   readAssignmentResult,
@@ -109,6 +111,10 @@ export {
   reportAgentHomeSettings,
   type AgentHomeSettingsState,
 } from "./agent-home-settings-store.js";
+export {
+  readAgentHomeInstructions,
+  reportAgentHomeInstructions,
+} from "./agent-home-instructions-store.js";
 
 export * from "./personal-settings-store.js";
 export * from "./personal-transaction.js";

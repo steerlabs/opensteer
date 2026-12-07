@@ -202,6 +202,8 @@ export const RunnerCapabilitySchema = z.enum([
   "runner-device-facts-v1",
   // Accepts `folder` on `run.execute` to run a task in a subfolder or directory.
   "thread-folders-v1",
+  // Syncs pinned plugin packages off the Run path via `host.plugins.sync` / `runner.plugins.sync-request`.
+  "plugin-sync-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 
@@ -1058,6 +1060,8 @@ export type RunAttempt = z.infer<typeof RunAttemptSchema>;
 const executionNodeShape = {
   /** Its engine can stop it without stopping the Run. */
   stopSupported: z.boolean().optional(),
+  /** A background command the agent waits on; absent or false for anything else. */
+  awaited: z.boolean().optional(),
   /** A stop was asked for and has not ended it yet. */
   stopping: z.boolean().optional(),
   attemptId: RunAttemptIdSchema,
@@ -1095,9 +1099,12 @@ export type ExecutionNode = z.infer<typeof ExecutionNodeSchema>;
 export type ExecutionNodeView = z.infer<typeof ExecutionNodeViewSchema>;
 
 /**
- * How long a Run's background work may keep it live after its engine's turn
- * ended. Counted once per Run, from the first time it went to the background,
- * so neither a reconnect nor a Host restart extends it.
+ * How long a Run in the background phase may sit silent with no durable
+ * progress before the Host stops it. Set on entering `background`, cleared
+ * when a new foreground turn begins (`turn`), and pushed forward on every
+ * non-terminal durable progress event while in `background` — so active
+ * background work is never cut off by wall-clock duration, while a silent
+ * background Run still ends cleanly.
  */
 export const runBackgroundMaxMs = 4 * 60 * 60 * 1_000;
 

@@ -14,8 +14,6 @@ import {
 } from "@opensteer/client/connections";
 import {
   HttpHostClient,
-  realtimeIdleProbeDeadlineMs,
-  realtimeIdleProbeMs,
   type ClientLifecycle,
   type HostClient,
   type HostCapabilityReader,
@@ -172,6 +170,7 @@ export function createNetworkHostPort(options: {
         ...(connectionController ? { connectionController } : {}),
         ...(clientScope ? { clientScope } : {}),
         baseUrl: origin,
+        authorizationHeader: () => authorization.cached(),
         ...(options.browserPreferencesStorage
           ? { browserPreferencesStorage: options.browserPreferencesStorage }
           : {}),
@@ -181,7 +180,13 @@ export function createNetworkHostPort(options: {
         origin: options.origin,
         prepareSocket: () => authorization.current(),
         // Frames count as progress, so only a quiet socket is probed.
-        realtimeLiveness: { idleMs: realtimeIdleProbeMs, deadlineMs: realtimeIdleProbeDeadlineMs },
+        realtimeLiveness: {
+          idleMs: 12_000,
+          deadlineMs: 4_000,
+          urgentDeadlineMs: 1_500,
+          openDeadlineMs: 5_000,
+          diagnosticCooldownMs: 15_000,
+        },
         webSocketFactory: network.webSocketFactory,
       });
       registerPhoneEnrollmentHost(client, {

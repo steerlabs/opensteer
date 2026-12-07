@@ -91,6 +91,12 @@ function deriveReleaseVersion({ repositoryRoot, revision }) {
 }
 module.exports = { deriveReleaseVersion, verifyReleaseWorkspace, stampReleaseVersion };
 if (require.main === module) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node scripts/release-version.cjs COMMIT_SHA\nDerives the release version from the given commit.",
+    );
+    process.exit(0);
+  }
   try {
     if (process.argv.length !== 3)
       throw Error("Usage: node scripts/release-version.cjs <40-hex-sha>");

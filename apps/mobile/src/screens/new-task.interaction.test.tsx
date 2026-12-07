@@ -11,7 +11,7 @@ import {
 } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
-import { act, type ComponentProps } from "react";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -19,12 +19,14 @@ import {
   newTaskDraftKey,
   type ThreadDraftStore,
 } from "../client/thread-drafts.js";
+import type { HomeContextLine } from "../home/home-context-line.js";
 import { homeDraftId } from "../home/home-draft.js";
 import type { FirstMessageComposer } from "../thread/first-message.js";
 
 const harness = vi.hoisted(() => ({
   actionLines: [] as unknown[],
   composerProps: null as ComponentProps<typeof FirstMessageComposer> | null,
+  contextLineProps: null as ComponentProps<typeof HomeContextLine> | null,
   deploymentId: "",
   drafts: null as ThreadDraftStore | null,
   hostClient: null as MockHostClient | null,
@@ -47,7 +49,10 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-reanimated", () => {
   const transition: object = new Proxy({}, { get: () => () => transition });
   return {
-    default: { createAnimatedComponent: (component: unknown) => component, View: () => null },
+    default: {
+      createAnimatedComponent: (component: unknown) => component,
+      View: ({ children }: { readonly children?: ReactNode }) => children ?? null,
+    },
     Easing: {
       bezier: () => (value: number) => value,
       inOut: () => (value: number) => value,
@@ -171,7 +176,12 @@ vi.mock("../ui/action-line.js", () => ({
   },
 }));
 vi.mock("../ui/primitives.js", () => ({ Notice: () => null }));
-vi.mock("../home/home-context-line.js", () => ({ HomeContextLine: () => null }));
+vi.mock("../home/home-context-line.js", () => ({
+  HomeContextLine: (props: ComponentProps<typeof HomeContextLine>) => {
+    harness.contextLineProps = props;
+    return null;
+  },
+}));
 vi.mock("../thread/first-message-started.js", () => ({ FirstMessageStarted: () => null }));
 vi.mock("../thread/draft-attachments.js", () => ({
   attachmentKey: (item: { readonly id: string }) => item.id,
@@ -190,9 +200,10 @@ vi.mock("../ui/mobile-client-context.js", () => ({
       selection: { deploymentId: harness.deploymentId, hostClient: harness.hostClient },
     }),
   }),
-  useMobileState: () => ({
-    rows: [{ deploymentId: harness.deploymentId, name: "Mac mini" }],
-  }),
+  useMobileSelector: (select: (snapshot: unknown) => unknown) =>
+    select({
+      rows: [{ deploymentId: harness.deploymentId, name: "Mac mini" }],
+    }),
 }));
 vi.mock("../thread/first-message.js", async () => {
   const actual = await vi.importActual<typeof import("../thread/first-message.js")>(
@@ -204,7 +215,7 @@ vi.mock("../thread/first-message.js", async () => {
       harness.composerProps = props;
       return props.children ?? null;
     },
-    FirstMessageInvitation: () => null,
+    FirstMessageInvitation: (props: { readonly context?: ReactNode }) => props.context ?? null,
   };
 });
 
@@ -223,6 +234,7 @@ afterEach(() => {
   client = null;
   harness.actionLines = [];
   harness.composerProps = null;
+  harness.contextLineProps = null;
   harness.drafts = null;
   harness.hostClient = null;
   document.body.replaceChildren();
@@ -230,7 +242,7 @@ afterEach(() => {
 });
 
 describe("NewTaskPane computer selection", () => {
-  it("creates the task on the computer shown in the pill even when Send runs before rememberExecution resolves", async () => {
+  it("creates the task on the computer the context line shows even when Send runs before rememberExecution resolves", async () => {
     client = new MockHostClient({ latencyMs: 0 });
     await client.load();
     const snapshot = client.getSnapshot();
@@ -301,7 +313,7 @@ describe("NewTaskPane computer selection", () => {
       );
     });
 
-    expect(harness.composerProps?.computerPicker?.selectedEnvironmentId).toBe(homeEnv.id);
+    expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(homeEnv.id);
 
     // Person types while Home is selected (rebuilding send with chosenEnvironmentId = null).
     await act(async () => {
@@ -316,11 +328,11 @@ describe("NewTaskPane computer selection", () => {
       expect(saved?.text).toBe("Check disk space");
     });
 
-    // Person switches to Alex's MacBook Pro in the computer pill.
+    // Person switches to Alex's MacBook Pro from the line naming the computer.
     await act(async () => {
-      harness.composerProps!.computerPicker!.onSelect(macBookEnv.id);
+      harness.contextLineProps!.choice!.onSelect(macBookEnv.id);
     });
-    expect(harness.composerProps?.computerPicker?.selectedEnvironmentId).toBe(macBookEnv.id);
+    expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(macBookEnv.id);
     expect(harness.composerProps?.execution.selection?.environmentId).toBe(macBookEnv.id);
     expect(client.connection.getSnapshot().phase).toBe("ready");
     expect(client.connection.getSnapshot().scope).not.toBeNull();

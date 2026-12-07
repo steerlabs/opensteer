@@ -163,11 +163,6 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   // has once the notch or bar at its edge is taken out.
   const insets = useSafeAreaInsets();
   const motion = sidebarMotion(useVerticalBar());
-  // Where the reader had scrolled the task list. The drawer and the docked
-  // column are different views of it, and the shell outlives both, so a fold
-  // that swaps one for the other returns the list where it was.
-  const scrollMemory = useRef<ScrollMemory>({ offset: 0 }).current;
-  const shelfMemory = useRef<ShelfMemory>({ list: null }).current;
   const { fontScale } = window;
   const rtl = I18nManager.isRTL;
   const [visible, setVisible] = useState(false);
@@ -186,6 +181,9 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     typeof base.params["deploymentId"] === "string"
       ? base.params["deploymentId"]
       : null;
+  // The drawer and column share the list's place. A new Home starts at the top.
+  const scrollMemory = useMemo<ScrollMemory>(() => ({ offset: 0 }), [deploymentId]);
+  const shelfMemory = useMemo<ShelfMemory>(() => ({ list: null }), [deploymentId]);
   const focused = layoutRoute(props.state);
   // The sidebar marks the top-level screen, not whatever is drilled into over
   // it: a subagent opened from a task leaves that task the one marked open.
@@ -350,11 +348,6 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   useEffect(() => {
     close();
   }, [close, deploymentId, docked, focusedKey, hostClient, readerId]);
-  // Another Deployment's list starts at its top.
-  useEffect(() => {
-    scrollMemory.offset = 0;
-    shelfMemory.list = null;
-  }, [deploymentId, scrollMemory, shelfMemory]);
 
   useEffect(() => {
     if (!visible) return;
@@ -405,6 +398,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
         present(StackActions.push("QuietlyMoved", { deploymentId: targetDeploymentId })),
       onOpenNeedsYou: (targetDeploymentId) =>
         go({ name: "NeedsYou", params: { deploymentId: targetDeploymentId } }),
+      onAgents: (targetDeploymentId) =>
+        present(StackActions.push("SettingsExternalAgents", { deploymentId: targetDeploymentId })),
       onOpenTask: (targetDeploymentId, threadId, requestId) =>
         go({
           name: "Thread",
@@ -419,6 +414,42 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       onTabs: () => show("Tabs"),
     };
   }, [close, leave, props.navigation]);
+
+  const { bottom: drawerBottom, top: drawerTop } = drawerClearance;
+  const renderDrawer = useCallback(
+    () =>
+      docked ? null : (
+        <SidebarPanel
+          actions={actions}
+          clearanceBottom={drawerBottom}
+          clearanceTop={drawerTop}
+          deploymentId={deploymentId}
+          destination={destination}
+          docked={false}
+          key={deploymentId}
+          scroll={scrollMemory}
+          shelves={shelfMemory}
+          selectedThreadId={selectedThreadId}
+          viewedThreadId={viewedThreadId}
+          visible={visible}
+          width={drawerWidth}
+        />
+      ),
+    [
+      actions,
+      deploymentId,
+      destination,
+      docked,
+      drawerBottom,
+      drawerTop,
+      drawerWidth,
+      scrollMemory,
+      selectedThreadId,
+      shelfMemory,
+      viewedThreadId,
+      visible,
+    ],
+  );
 
   return (
     <SidebarControlContext.Provider value={control}>
@@ -438,23 +469,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
             onDrawerStateChanged={onDrawerStateChanged}
             overlayColor={motion.overlayColor}
             ref={drawer}
-            renderNavigationView={() =>
-              docked ? null : (
-                <SidebarPanel
-                  actions={actions}
-                  clearanceBottom={drawerClearance.bottom}
-                  clearanceTop={drawerClearance.top}
-                  deploymentId={deploymentId}
-                  destination={destination}
-                  docked={false}
-                  scroll={scrollMemory}
-                  shelves={shelfMemory}
-                  selectedThreadId={selectedThreadId}
-                  viewedThreadId={viewedThreadId}
-                  visible={visible}
-                />
-              )
-            }
+            renderNavigationView={renderDrawer}
           >
             {/* The children keep their place in this row whatever the window
                 does: the column and its gap come and go before them. */}
@@ -485,11 +500,13 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
                       deploymentId={deploymentId}
                       destination={destination}
                       docked
+                      key={deploymentId}
                       scroll={scrollMemory}
                       shelves={shelfMemory}
                       selectedThreadId={selectedThreadId}
                       viewedThreadId={viewedThreadId}
                       visible
+                      width={column.width}
                     />
                   </Pane>
                 </Animated.View>

@@ -81,6 +81,7 @@ vi.mock("react-native", () => ({
     readonly accessibilityState?: { checked?: boolean; disabled?: boolean };
     readonly disabled?: boolean;
     readonly onPress?: () => void;
+    readonly onPressIn?: () => void;
     readonly style?: unknown;
   }) => (
     <button
@@ -90,6 +91,7 @@ vi.mock("react-native", () => ({
       aria-checked={props.accessibilityState?.checked}
       disabled={props.disabled}
       onClick={props.onPress}
+      onPointerDown={props.onPressIn}
       data-style={JSON.stringify(
         typeof props.style === "function" ? props.style({ pressed: false }) : props.style,
       )}
@@ -246,6 +248,8 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
   ) =>
     render(
       <TaskRowView
+        hostClient={null}
+        live
         row={{
           ...original,
           tone,
@@ -283,13 +287,18 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
   // A seen, finished task with no time to show keeps no state column beside its title.
   const state = (unread: boolean) =>
     render(
-      <TaskRowState row={{ ...original, tone: "finished", unread }} shelf="open" time={null} />,
+      <TaskRowState
+        live
+        row={{ ...original, tone: "finished", unread }}
+        shelf="open"
+        time={null}
+      />,
     ).childElementCount;
   expect(state(false)).toBe(0);
   expect(state(true)).toBe(1);
   // An unsent reply sits beside what the row says; it never takes Needs you's place.
   const penned = render(
-    <TaskRowState drafted row={{ ...original, tone: "needs-you" }} shelf="open" time={null} />,
+    <TaskRowState live drafted row={{ ...original, tone: "needs-you" }} shelf="open" time={null} />,
   );
   expect(penned.textContent).toContain("Needs you");
   expect(penned.querySelector('[data-symbol="pencil"]')).not.toBeNull();
@@ -320,11 +329,48 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
   expect(move).toHaveBeenLastCalledWith(expect.objectContaining({ tone: "finished" }), true);
 });
 
+it("warms on press-in and keeps the menu row mounted when the measured list resizes", () => {
+  const task = { ...row(), canBeDone: true };
+  const onOpen = vi.fn();
+  const onPressIn = vi.fn();
+  const onSetDone = vi.fn();
+  const draw = (width: number) =>
+    render(
+      <TaskRowView
+        hostClient={null}
+        live
+        onOpen={onOpen}
+        onPressIn={onPressIn}
+        onSetDone={onSetDone}
+        row={task}
+        rowWidth={width}
+        selected={false}
+        shelf="open"
+        time={null}
+      />,
+    );
+  draw(320);
+  const pressable = button(taskRowLabel(task));
+  expect(pressable.dataset.style).toContain('"width":320');
+  act(() => {
+    pressable.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  });
+  expect(onPressIn).toHaveBeenCalledExactlyOnceWith(task.threadId);
+  expect(onOpen).not.toHaveBeenCalled();
+  draw(420);
+  expect(button(taskRowLabel(task))).toBe(pressable);
+  expect(pressable.dataset.style).toContain('"width":420');
+  act(() => pressable.click());
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(task.threadId);
+});
+
 it("gives the title the width under an amber ask: the attention mark stands for Needs you, and is still said", () => {
   const original = { ...row(), tone: "needs-you" as const, unread: false };
   const draw = (ask: string | null) =>
     render(
       <TaskRowView
+        hostClient={null}
+        live
         ask={ask}
         onOpen={vi.fn()}
         onSetDone={vi.fn()}
@@ -345,6 +391,29 @@ it("gives the title the width under an amber ask: the attention mark stands for 
   expect(plain.querySelector('[data-symbol="exclamationmark.circle"]')).toBeNull();
 });
 
+it("shows delegated work and its count in the task row", () => {
+  const client = new MockHostClient({ latencyMs: 0, taskWork: "seeded" });
+  clients.push(client);
+  const work = taskList(client.getSnapshot()).working.find(
+    ({ title }) => title === "Plan the launch",
+  )!;
+  const view = render(
+    <TaskRowView
+      hostClient={null}
+      live
+      row={work}
+      shelf="open"
+      time={null}
+      selected={false}
+      onOpen={vi.fn()}
+      onSetDone={vi.fn()}
+    />,
+  );
+  expect(view.querySelector('button[aria-label*="Waiting on 2 tasks"]')).not.toBeNull();
+  expect(view.textContent).toContain("Waiting on 2 tasks");
+  expect(view.querySelector('[data-symbol="person.2"]')?.parentElement?.textContent).toContain("2");
+});
+
 it("repaints a memoized row on icon/color-only arrival and leaves unnamed or colourless marks on a neutral tile", () => {
   const original = row();
   const open = vi.fn();
@@ -352,6 +421,8 @@ it("repaints a memoized row on icon/color-only arrival and leaves unnamed or col
   const draw = (value: TaskRow) =>
     render(
       <TaskRowView
+        hostClient={null}
+        live
         row={value}
         shelf="open"
         time={null}

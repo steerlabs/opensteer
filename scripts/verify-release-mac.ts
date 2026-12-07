@@ -36,6 +36,13 @@ import {
   type MacContext,
 } from "./release-mac.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/verify-release-mac.ts [phase DIRECTORY]\nRuns macOS release guard checks against synthetic release fixtures. The phase form runs in a supplied directory.",
+  );
+  process.exit(0);
+}
+
 // Provider processes simulate Apple's/SSH's external protocol, while the real
 // adapter reads/writes receipts and resumes in separate CLI invocations.
 //

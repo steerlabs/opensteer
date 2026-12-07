@@ -105,6 +105,7 @@ export const appSdkMethods = `
       return {requests:requests.map(request=>({
         id:request.id,
         threadId:request.originatingTaskId??null,
+        ...(request.connectionId?{connectionId:request.connectionId}:{}),
         kind:request.kind,
         status:request.status,
         title:request.title??request.kind,

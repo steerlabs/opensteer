@@ -91,10 +91,7 @@ import {
   type BrowserSignInRequestResponse,
 } from "@opensteer/protocol/browser-sources";
 import { sql, type ExpressionBuilder, type Kysely, type Transaction } from "kysely";
-import {
-  assignmentClosedToRequestsMessage,
-  runAssignmentAcceptsRequests,
-} from "./assignment-store.js";
+import { assignmentClosedToRequestsMessage, runAssignmentAcceptsWork } from "./assignment-store.js";
 import {
   askForComputerAppApprovalInTransaction,
   computerUsePolicyInTransaction,
@@ -3437,7 +3434,7 @@ async function createRequestInTransaction(
 
   if (
     input.originatingRunId &&
-    !(await runAssignmentAcceptsRequests(transaction, input.originatingRunId))
+    !(await runAssignmentAcceptsWork(transaction, input.originatingRunId))
   ) {
     throw new OpensteerError({
       code: "conflict",

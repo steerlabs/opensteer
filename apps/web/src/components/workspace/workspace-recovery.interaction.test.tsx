@@ -198,7 +198,7 @@ describe("the review's findings", () => {
       });
       return real(target);
     });
-    await click(element('.side-section--tabs .side-head__action[aria-label="New tab"]'));
+    await click(element(".side-section--tabs .side-new__main"));
     expect(element(".place").className).toContain("place--launcher");
     await typeInto(element<HTMLInputElement>(".start-page__input"), "example.com");
     await pressEnter(element(".start-page__input"));
@@ -219,7 +219,7 @@ describe("the review's findings", () => {
     );
     expect(history.at(-1)!.path).toBe(`/tasks/${threadId}`);
     // Asked again, then another place chosen before the answer: the choice stands.
-    await click(element('.side-section--tabs .side-head__action[aria-label="New tab"]'));
+    await click(element(".side-section--tabs .side-new__main"));
     await typeInto(element<HTMLInputElement>(".start-page__input"), "example.org");
     await pressEnter(element(".start-page__input"));
     const chosen = placeList(client.getSnapshot()).find(
@@ -570,11 +570,13 @@ describe("stopping a task and finishing it: one Stop", () => {
     });
   });
 
-  it("dismisses Stop when its run ends and never turns that review into a different action", async () => {
+  it("dismisses the task Stop review when its Run ends", async () => {
     const own = await startOwnTask("Review a short proposal");
     await openMenu();
     await click(menuRow("Stop task…")!);
-    expect(element(".conversation-menu__confirm").textContent).toContain("Its run stops now");
+    expect(element(".conversation-menu__confirm").textContent).toContain(
+      "This stops its work and the tasks it handed out",
+    );
     // Another client ends the run while this client is still reading the question.
     await act(async () => client.stopRun(own));
     await until("The ended run never dismissed Stop", () =>
@@ -587,7 +589,7 @@ describe("stopping a task and finishing it: one Stop", () => {
 
   it("a task stopped from its composer's square moves to Done, never resuming its paused input", async () => {
     const own = await startOwnTask("Price check standing desks");
-    await click(button("Stop the run")!);
+    await click(button("Stop the task")!);
     await until("Stop never paused the task's input", () =>
       expect(thread(own).inputQueuePaused).toBe(true),
     );
@@ -702,7 +704,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
       app: expect.objectContaining({ bundleId: "com.apple.Notes" }),
     });
     // Another Mac's app is never brought forward from here.
-    await click(element('.side-section--tabs .side-head__action[aria-label="New tab"]'));
+    await click(element(".side-section--tabs .side-new__main"));
     await click(element(".start-tile[aria-label^='Keynote on Studio']"));
     await until("Keynote was never shown as an owner view", () => {
       expect(element(".place").getAttribute("data-place-key")).not.toBe(notesKey);
@@ -822,7 +824,7 @@ describe("a desktop that is its own computer in another Mac's Opensteer", () => 
     )!;
     await click(link);
     expect(open).toHaveBeenLastCalledWith(here("https://storage.example/docs/mounts"));
-    await click(element('.side-section--tabs .side-head__action[aria-label="New tab"]'));
+    await click(element(".side-section--tabs .side-new__main"));
     await typeInto(element<HTMLInputElement>(".start-page__input"), "example.com");
     await pressEnter(element(".start-page__input"));
     expect(open).toHaveBeenLastCalledWith(here("https://example.com/"));
@@ -877,7 +879,7 @@ describe("a desktop that is its own computer in another Mac's Opensteer", () => 
 describe("the v7 web review's findings", () => {
   async function openTile(label: string) {
     if (!document.querySelector(".start-page")) {
-      await click(element('.side-section--tabs .side-head__action[aria-label="New tab"]'));
+      await click(element(".side-section--tabs .side-new__main"));
     }
     await click(element(`.start-tile[aria-label^='${label}']`));
     await until(`${label} never took the middle`, () => {
@@ -1010,7 +1012,7 @@ describe("the v7 web review's findings", () => {
     const readIcons = client.browserHistory.ports.icons.bind(client.browserHistory.ports);
     const raster = deferred<Awaited<ReturnType<typeof readIcons>>>();
     vi.spyOn(client.browserHistory.ports, "icons").mockReturnValueOnce(raster.promise);
-    await click(element('.side-section--tabs .side-head__action[aria-label="New tab"]'));
+    await click(element(".side-section--tabs .side-new__main"));
     const mark = await until("New tab never showed the typed site", () =>
       element('.start-tile[title="example.com"] .site-mark'),
     );
@@ -1042,7 +1044,7 @@ describe("the v7 web review's findings", () => {
       await client.browserHistory.load(personal.profileId);
     });
     if (!document.querySelector(".start-page"))
-      await click(element('.side-section--tabs .side-head__action[aria-label="New tab"]'));
+      await click(element(".side-section--tabs .side-new__main"));
     const field = element<HTMLInputElement>(".start-page__input");
     const pill = element<HTMLButtonElement>(".start-page__pill");
     // Escape still returns to what opened the menu.
@@ -1088,7 +1090,7 @@ describe("a computer that can't show its apps, on the start page", () => {
   async function openStartPage() {
     await mount("/?panel=browser");
     if (!document.querySelector(".start-page"))
-      await click(element('.side-section--tabs .side-head__action[aria-label="New tab"]'));
+      await click(element(".side-section--tabs .side-new__main"));
   }
   async function setStatus(name: string, status: "online" | "offline" | "update-pending") {
     await act(async () => client.setMachineStatus(machine(name).id, status));

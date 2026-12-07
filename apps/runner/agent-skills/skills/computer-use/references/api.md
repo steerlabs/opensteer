@@ -21,7 +21,7 @@ await win.observe({ screenshot: true });
 
 ## Show & refusals
 
-Outside a delegation, show your work without being asked: call `show_to_person({ target: { tabId: win.tabId } })` once a requested/actionable window or phone is ready and when moving to another (`sent-unconfirmed` = delivered, not seen; don't repeat to force focus). On delegations, `queue` the `tabId` and reason to the delegating task.
+Outside a delegation, show your work without being asked: call `show_to_person({ target: { tabId: win.tabId } })` once a requested/actionable window or phone is ready and when moving to another (`sent-unconfirmed` = delivered, not seen; don't repeat to force focus). On delegations, `queue` the `tabId` and reason to the delegating task unless told to show the person directly.
 
 - Busy with another task: carry on or tell the person (don't loop).
 - `stale-observation` / ended before sent: nothing ran; observe again.

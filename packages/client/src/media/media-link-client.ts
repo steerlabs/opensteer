@@ -81,6 +81,8 @@ export interface MediaViewState {
 
 export interface MediaSubscriptionCallbacks {
   onState?(state: MediaViewState): void;
+  /** The Host subscription changed. Discard work queued for its previous pictures. */
+  onReset?(): void;
   onConfig?(config: MediaConfigBody): void;
   onFrame?(header: MediaFrameHeader, payload: Uint8Array): void;
   onPoster?(header: MediaPosterHeader, payload: Uint8Array): void;
@@ -97,7 +99,9 @@ export interface MediaSubscriptionRequest {
 export interface MediaSubscriptionHandle {
   readonly requestId: string;
   readonly stream: number | null;
-  /** Call at decoder output for a frame `onFrame` delivered: acknowledges it and ends staleness. */
+  /** Return transport credit through this frame when it leaves the decode queue or is dropped. */
+  acknowledged(header: MediaFrameHeader): void;
+  /** Report picture output for a delivered frame. Also returns any remaining credit through it. */
   decoded(header: MediaFrameHeader): void;
   /** The decoder lost its reference picture. */
   requestKeyframe(): void;
@@ -142,14 +146,14 @@ interface LocalSubscriber {
   readonly callbacks: MediaSubscriptionCallbacks;
   viewLongSide: number;
   lastAck: { readonly epoch: number; readonly sequence: number } | null;
-  /** The first frame handed to this view on the channel's current Host subscription. */
+  /** The first frame handed to this view since OPEN or since the picture was withheld. */
   firstFrame: FramePosition | null;
   stale: boolean;
   /** The 6 s watchdog fired without the Host saying anything. */
   noPicture: boolean;
   watchdog: {
-    readonly keyframe: ReturnType<typeof setTimeout>;
-    readonly fail: ReturnType<typeof setTimeout>;
+    keyframe: ReturnType<typeof setTimeout> | null;
+    fail: ReturnType<typeof setTimeout> | null;
   } | null;
   emitted: MediaViewState | null;
   closed: boolean;
@@ -183,6 +187,7 @@ interface StreamHandle {
   state: { readonly phase: MediaViewPhase; readonly reason: string | undefined } | null;
   /** The newest frame acknowledged on this handle: each frame is acknowledged once. */
   acknowledged: { readonly epoch: number; readonly sequence: number } | null;
+  lastFrame: MediaFrameHeader | null;
   sentViewLongSide: number;
 }
 
@@ -285,7 +290,7 @@ export class MediaLinkClient {
       mode: request.mode,
       callbacks: request.callbacks,
       viewLongSide: Math.round(request.viewLongSide),
-      lastAck: null,
+      lastAck: channel.handle?.lastFrame ?? null,
       firstFrame: null,
       stale: true,
       noPicture: false,
@@ -322,16 +327,20 @@ export class MediaLinkClient {
       get stream() {
         return channel.handle?.stream ?? null;
       },
+      acknowledged: (header) => this.#acknowledge(local, header),
       decoded: (header) => {
-        if (local.closed || !this.#onCurrentSubscription(local, header)) return;
-        if (local.stale) {
+        if (
+          !local.closed &&
+          local.stale &&
+          channel.phase !== "protected" &&
+          this.#onCurrentSubscription(local, header)
+        ) {
           local.stale = false;
           local.noPicture = false;
           this.#syncWatchdog(local);
           this.#publish(local);
         }
-        local.lastAck = { epoch: header.epoch, sequence: header.sequence };
-        if (channel.handle) this.#flushAck(channel.handle);
+        this.#acknowledge(local, header);
       },
       requestKeyframe: () => {
         if (local.closed || !channel.handle) return;
@@ -549,17 +558,23 @@ export class MediaLinkClient {
       if (!handle) return;
       const header = readFrameHeader(raw);
       const payload = raw.subarray(40);
+      handle.lastFrame = header;
+      let consumed = false;
       for (const ch of handle.channels) {
         for (const sub of ch.subscribers) {
-          if (sub.closed) continue;
-          sub.firstFrame ??= {
-            stream: header.stream,
-            epoch: header.epoch,
-            sequence: header.sequence,
-          };
-          sub.callbacks.onFrame?.(header, payload);
+          if (sub.closed || !sub.callbacks.onFrame) continue;
+          consumed = true;
+          if (sub.firstFrame === null && ch.phase !== "protected") {
+            sub.firstFrame = {
+              stream: header.stream,
+              epoch: header.epoch,
+              sequence: header.sequence,
+            };
+          }
+          sub.callbacks.onFrame(header, payload);
         }
       }
+      if (!consumed) this.#flushAck(handle);
       return;
     }
 
@@ -607,7 +622,6 @@ export class MediaLinkClient {
         // A protected picture leaves every screen: the poster and anything drawn before it.
         if (phase === "protected") handle.poster = null;
         for (const ch of handle.channels) {
-          if (phase === "protected") this.#markStale(ch);
           this.#setPhase(ch, phase, reason);
         }
         return;
@@ -643,9 +657,12 @@ export class MediaLinkClient {
    */
   #attach(ch: SharedStreamChannel, stream: number): void {
     if (ch.handle !== null && ch.handle.stream !== stream) this.#detach(ch);
-    this.#markStale(ch);
     ch.resubscribeAttempts = 0;
-    if (ch.handle !== null) return;
+    if (ch.handle !== null) {
+      this.#resetSubscription(ch);
+      this.#flushAck(ch.handle);
+      return;
+    }
     let handle = this.#handles.get(stream);
     const alias = handle !== undefined;
     if (!handle) {
@@ -656,12 +673,14 @@ export class MediaLinkClient {
         poster: null,
         state: null,
         acknowledged: null,
+        lastFrame: null,
         sentViewLongSide: ch.subscribedViewLongSide,
       };
       this.#handles.set(stream, handle);
     }
     handle.channels.add(ch);
     ch.handle = handle;
+    this.#resetSubscription(ch);
     if (alias) {
       if (handle.state) this.#setPhase(ch, handle.state.phase, handle.state.reason);
       for (const sub of ch.subscribers) this.#replay(handle, sub);
@@ -697,23 +716,25 @@ export class MediaLinkClient {
     this.#detach(ch);
     ch.subscribedMode = null;
     ch.subscribedOnTransport = null;
-    this.#markStale(ch);
+    this.#resetSubscription(ch);
   }
 
-  /** A Host subscription began or ended: every view is stale until it decodes one of its frames. */
-  #markStale(ch: SharedStreamChannel): void {
+  #resetSubscription(ch: SharedStreamChannel): void {
     for (const sub of ch.subscribers) {
       sub.firstFrame = null;
-      sub.lastAck = null;
-      if (!sub.stale) {
-        sub.stale = true;
-        this.#syncWatchdog(sub);
-        this.#publish(sub);
+      sub.lastAck = ch.handle?.lastFrame ?? null;
+      sub.stale = true;
+      if (sub.watchdog?.keyframe != null) {
+        clearTimeout(sub.watchdog.keyframe);
+        sub.watchdog.keyframe = null;
       }
+      sub.callbacks.onReset?.();
+      this.#syncWatchdog(sub);
+      this.#publish(sub);
     }
   }
 
-  /** Whether `header` was received on the view's current Host subscription. */
+  /** Whether `header` belongs to the set of frames eligible to update the view's picture. */
   #onCurrentSubscription(sub: LocalSubscriber, header: MediaFrameHeader): boolean {
     const first = sub.firstFrame;
     return (
@@ -731,6 +752,10 @@ export class MediaLinkClient {
     ch.phase = phase;
     ch.reason = phase === "failed" || phase === "protected" ? reason : undefined;
     for (const sub of ch.subscribers) {
+      if (phase === "protected") {
+        sub.firstFrame = null;
+        sub.stale = true;
+      }
       if (spoke) sub.noPicture = false;
       this.#syncWatchdog(sub);
       this.#publish(sub);
@@ -775,31 +800,31 @@ export class MediaLinkClient {
       !this.#disposed &&
       !this.#paused &&
       sub.stale &&
-      !sub.noPicture &&
       sub.channel.phase !== "failed" &&
       sub.channel.phase !== "protected";
     if (!wanted) {
       this.#disarmWatchdog(sub);
       return;
     }
-    if (sub.watchdog) return;
-    sub.watchdog = {
-      keyframe: setTimeout(() => {
-        const handle = sub.channel.handle;
-        if (handle) this.#sendKeyRequest(handle);
-      }, keyframeAfterMs),
-      fail: setTimeout(() => {
-        sub.watchdog = null;
+    const watchdog = (sub.watchdog ??= { keyframe: null, fail: null });
+    if (!sub.noPicture && watchdog.fail === null) {
+      watchdog.fail = setTimeout(() => {
+        watchdog.fail = null;
         sub.noPicture = true;
         this.#publish(sub);
-      }, noPictureAfterMs),
-    };
+      }, noPictureAfterMs);
+    }
+    // Arm a keyframe request for each OPEN and keep the view's original picture deadline.
+    const handle = sub.channel.handle;
+    if (handle && watchdog.keyframe === null) {
+      watchdog.keyframe = setTimeout(() => this.#sendKeyRequest(handle), keyframeAfterMs);
+    }
   }
 
   #disarmWatchdog(sub: LocalSubscriber): void {
     if (!sub.watchdog) return;
-    clearTimeout(sub.watchdog.keyframe);
-    clearTimeout(sub.watchdog.fail);
+    if (sub.watchdog.keyframe !== null) clearTimeout(sub.watchdog.keyframe);
+    if (sub.watchdog.fail !== null) clearTimeout(sub.watchdog.fail);
     sub.watchdog = null;
   }
 
@@ -844,19 +869,26 @@ export class MediaLinkClient {
     }
   }
 
-  /**
-   * Acknowledges the oldest picture any consumer's view has decoded, so a fast thumbnail never
-   * outruns the viewport, and each frame once.
-   */
+  #acknowledge(sub: LocalSubscriber, header: MediaFrameHeader): void {
+    // Frames already in flight on the handle still owe credit after the picture is withheld.
+    const handle = sub.channel.handle;
+    if (!handle || sub.closed || handle.stream !== header.stream) return;
+    if (sub.lastAck && compareEpochSeq(header, sub.lastAck) <= 0) return;
+    sub.lastAck = header;
+    this.#flushAck(handle);
+  }
+
+  /** ACK through the last frame every consumer has taken or dropped. */
   #flushAck(handle: StreamHandle): void {
-    if (!this.#canSend()) return;
-    let minAck: { epoch: number; sequence: number } | null = null;
+    if (!this.#canSend() || !handle.lastFrame) return;
+    let minAck: { epoch: number; sequence: number } = handle.lastFrame;
     for (const ch of handle.channels) {
       for (const s of ch.subscribers) {
-        if (s.lastAck && (!minAck || compareEpochSeq(s.lastAck, minAck) < 0)) minAck = s.lastAck;
+        if (!s.callbacks.onFrame) continue;
+        if (!s.lastAck) return;
+        if (compareEpochSeq(s.lastAck, minAck) < 0) minAck = s.lastAck;
       }
     }
-    if (!minAck) return;
     if (handle.acknowledged && compareEpochSeq(minAck, handle.acknowledged) <= 0) return;
     handle.acknowledged = minAck;
     this.#transport!.send(encodeAckRecord(handle.stream, minAck.epoch, minAck.sequence));

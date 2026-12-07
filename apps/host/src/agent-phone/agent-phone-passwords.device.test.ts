@@ -316,7 +316,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
           });
           const gateway = await connectAgentGateway(host, run.integrationTools);
           const signInGateway = await connectAgentGateway(host, {
-            url: new URL(hostInternalRoutePaths.mcp, host.config.runtimeOrigin).href,
+            url: new URL(hostInternalRoutePaths.mcp, host.origin).href,
             token: run.toolsToken,
           });
           gateways.push(gateway, signInGateway);
@@ -462,7 +462,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
             });
             runs.push(foreign);
             const foreignSignIn = await connectAgentGateway(host, {
-              url: new URL(hostInternalRoutePaths.mcp, host.config.runtimeOrigin).href,
+              url: new URL(hostInternalRoutePaths.mcp, host.origin).href,
               token: foreign.toolsToken,
             });
             gateways.push(foreignSignIn);

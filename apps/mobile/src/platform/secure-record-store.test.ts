@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MemorySecureStore } from "./memory-secure-store.js";
 import {
   createSecureRecordStore,
@@ -6,6 +6,7 @@ import {
   maxSecureStoreValueBytes,
   splitIntoSecureStoreChunks,
 } from "./secure-record-store.js";
+import { signInStorage } from "./sign-in-storage.js";
 
 const store = () => {
   const secureStore = new MemorySecureStore();
@@ -80,8 +81,15 @@ describe("createSecureRecordStore", () => {
 
   it("reports a record whose chunks went missing rather than returning part of it", async () => {
     const { records, secureStore } = store();
-    await records.write("account", "a".repeat(6_000));
-    await secureStore.deleteItemAsync("test.account.g0.1");
+    secureStore.put(
+      "test.account",
+      JSON.stringify({
+        current: { chunks: 2, generation: 0 },
+        incomplete: [],
+        next: 1,
+      }),
+    );
+    secureStore.put("test.account.g0.0", "partial");
 
     await expect(records.read("account")).rejects.toThrow(/incomplete/u);
   });
@@ -172,4 +180,69 @@ describe("createSecureRecordStore", () => {
 
     expect(secureStore.keys).toEqual([]);
   });
+});
+
+it("shares the owner, caches confirmed absence, and serializes sibling writes and reads", async () => {
+  const { records, secureStore } = store();
+  const sibling = createSecureRecordStore({ keyPrefix: "test", secureStore });
+  expect(sibling).toBe(records);
+  expect(createSecureRecordStore({ keyPrefix: "other", secureStore })).not.toBe(records);
+  const reads = vi.spyOn(secureStore, "getItemAsync");
+  expect(await records.read("account")).toBeNull();
+  expect(await sibling.read("account")).toBeNull();
+  expect(reads).toHaveBeenCalledExactlyOnceWith("test.account");
+  const write = sibling.write("account", "new");
+  const read = records.read("account");
+  await write;
+  expect(await read).toBe("new");
+  const clear = records.remove("account");
+  const afterClear = sibling.read("account");
+  await clear;
+  expect(await afterClear).toBeNull();
+});
+
+it("shares cached records and queued clears across separate sign-in decorators", async () => {
+  const backend = new MemorySecureStore();
+  const left = signInStorage(backend, "iPhone");
+  const right = signInStorage(backend, "iPhone");
+  expect(left).not.toBe(right);
+  const records = createSecureRecordStore({ keyPrefix: "test", secureStore: left });
+  const sibling = createSecureRecordStore({ keyPrefix: "test", secureStore: right });
+  await records.write("account", "signed in");
+  expect(await sibling.read("account")).toBe("signed in");
+  const clear = records.remove("account");
+  await expect(sibling.read("account")).resolves.toBeNull();
+  await clear;
+});
+
+it("starts every chunk read together and re-reads disk after misses and failed writes", async () => {
+  const { records, secureStore } = store();
+  secureStore.put(
+    "test.account",
+    JSON.stringify({
+      current: { chunks: 2, generation: 0 },
+      incomplete: [],
+      next: 1,
+    }),
+  );
+  secureStore.put("test.account.g0.0", "first");
+  secureStore.put("test.account.g0.1", "second");
+  const get = secureStore.getItemAsync.bind(secureStore);
+  const firstChunk = Promise.withResolvers<string | null>();
+  const reads = vi
+    .spyOn(secureStore, "getItemAsync")
+    .mockImplementation((key) => (key.endsWith("g0.0") ? firstChunk.promise : get(key)));
+  const pending = records.read("account");
+  await vi.waitFor(() => expect(reads).toHaveBeenCalledWith("test.account.g0.1"));
+  const rejected = expect(pending).rejects.toThrow("locked");
+  firstChunk.reject(new Error("locked"));
+  await rejected;
+  reads.mockImplementation(get);
+  expect(await records.read("account")).toBe("firstsecond");
+  dieAt(secureStore, "set:test.account.g1.0");
+  await expect(records.write("account", "replacement")).rejects.toThrow("stopped this app");
+  secureStore.interrupt = () => undefined;
+  reads.mockClear();
+  expect(await records.read("account")).toBe("firstsecond");
+  expect(reads).toHaveBeenCalledTimes(3);
 });

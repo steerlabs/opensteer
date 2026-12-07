@@ -188,6 +188,7 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
     "host.shell.probe-full-disk-access",
     "host.device.ask",
     "host.device.ask.clear",
+    "host.plugins.sync",
   ]);
   const work = HostToRunnerMessageSchema.options
     .map((option) => option.shape.type.value)

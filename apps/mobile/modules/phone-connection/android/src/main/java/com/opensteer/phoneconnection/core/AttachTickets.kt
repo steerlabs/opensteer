@@ -90,7 +90,7 @@ class AttachTickets(val runtimeId: String, private val ledger: ReplayLedger, pri
             val signer = Ed25519Signer().apply { init(false, key); update(bytes, 0, bytes.size) }
             Wire.requireThat(signer.verifySignature(signature), "invalid-ticket")
             val claims = Wire.parse(Wire.decode(Wire.decode64(parts[1])), 16384)
-            claims.only("creationOrigin", "access", "audience", "passkeys", "navigationVersion", "wireVersion", "operationExpiresAt", "remainingBudgetMs", "initialNavigation", "navigationAttributionVersion", "editingVersion", "basicInput", "surfaceState", "clipboard", "tabRestoreVersion", "popupFollowVersion", "initialSurfaceId", "expiresAt", "identity", "issuedAt", "nonce", "runtimeId", "sessionId", "subject", "viewport")
+            claims.only("creationOrigin", "actor", "reattach", "access", "audience", "passkeys", "navigationVersion", "wireVersion", "operationExpiresAt", "remainingBudgetMs", "initialNavigation", "navigationAttributionVersion", "editingVersion", "basicInput", "surfaceState", "clipboard", "tabRestoreVersion", "popupFollowVersion", "initialSurfaceId", "expiresAt", "identity", "issuedAt", "nonce", "runtimeId", "sessionId", "subject", "viewport")
             Wire.requireThat(claims.text("audience") == "opensteer-browser-runtime" && claims.number("wireVersion") == 2L)
             Wire.requireThat(claims.text("creationOrigin") in setOf("agent", "person"))
             Wire.requireThat(claims.text("access") in setOf("read", "read-write"))
@@ -106,6 +106,8 @@ class AttachTickets(val runtimeId: String, private val ledger: ReplayLedger, pri
         }
         private fun validateClaims(claims: JsonObject) {
             Wire.requireThat(Regex("bsn_[0-9a-fA-F-]{36}").matches(claims.text("sessionId")))
+            if (claims.containsKey("actor")) Wire.requireThat(claims.text("actor") in setOf("agent", "person"))
+            if (claims.containsKey("reattach")) Wire.requireThat(claims["reattach"] == JsonPrimitive(true))
             for (key in listOf("passkeys", "navigationVersion", "navigationAttributionVersion", "basicInput", "surfaceState", "tabRestoreVersion", "popupFollowVersion")) {
                 if (claims.containsKey(key)) Wire.requireThat(claims.number(key) == 1L)
             }

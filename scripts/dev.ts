@@ -617,6 +617,12 @@ async function main(): Promise<void> {
 
 const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(entry).href) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm dev\nStarts the local Opensteer development stack and builds its native prerequisites.\nSet OPENSTEER_DEV_SERVICES to limit the services (host,runner,browser-runtime,channel-runtime,web).",
+    );
+    process.exit(0);
+  }
   void main().catch((error: unknown) => {
     if (error instanceof DevelopmentStackAlreadyRunningError) {
       process.stdout.write(`${error.message}\n`);

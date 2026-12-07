@@ -372,6 +372,12 @@ export function discover(source, run = execute, root = process.cwd()) {
   return { skip: false, reuse: true };
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/release-plan.mjs <preflight or discover>\nResolves and validates a release source from the workflow environment and writes GitHub Actions outputs.",
+    );
+    process.exit(0);
+  }
   try {
     const result =
       process.argv[2] === "preflight"

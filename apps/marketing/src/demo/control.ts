@@ -7,7 +7,7 @@ import { APPLE_MARK, tile, type IconName } from "./icons.js";
  * step: the person allows it once, declines it, or stops the agent.
  */
 
-const CLAUDE = tile("claude", 34, "ctl__mark");
+const claudeTile = (): string => tile("claude", 34, "ctl__mark");
 
 /** Each scope wears the icon of what it opens: a browser, the desktop apps, the phone, approval. */
 const SCOPE_ICON: Record<string, string> = {
@@ -28,7 +28,7 @@ const toggle = ([label, on]: (typeof SCOPES)[number]): string =>
   `<li class="ctl__row"><span class="ctl__label">${SCOPE_ICON[label] ?? ""}<span>${label}</span></span><button class="ctl__switch" type="button" role="switch" aria-checked="${on}" aria-label="${label}"></button></li>`;
 
 export function mountAccess(root: HTMLElement): void {
-  root.innerHTML = `<div class="ctl__head">${CLAUDE}<div><b>Claude wants access</b><small>claude.ai</small></div></div>
+  root.innerHTML = `<div class="ctl__head">${claudeTile()}<div><b>Claude wants access</b><small>claude.ai</small></div></div>
 <ul class="ctl__rows" data-part="ask">${SCOPES.map(toggle).join("")}</ul>
 <div class="ctl__done" data-part="done" hidden role="status">${icon("i-check")}<b></b><small></small></div>
 <div class="ctl__foot" data-part="actions"><button class="btn btn--sm" type="button" data-act="deny">Deny</button><button class="btn btn--sm btn--accent" type="button" data-act="allow">Allow</button></div>
@@ -75,7 +75,7 @@ const step = (app: IconName, text: string, mark = "i-check", cls = ""): string =
 type Step = "asking" | "allowed" | "declined" | "stopped";
 
 export function mountApprove(root: HTMLElement): void {
-  root.innerHTML = `<div class="ctl__head">${CLAUDE}<div><b>Book the Lisbon flight</b><small class="ctl__live" data-part="state"></small></div><span class="ctl__on"><span class="ctl__apple" aria-hidden="true">${APPLE_MARK}</span>iPhone</span></div>
+  root.innerHTML = `<div class="ctl__head">${claudeTile()}<div><b>Book the Lisbon flight</b><small class="ctl__live" data-part="state"></small></div><span class="ctl__on"><span class="ctl__apple" aria-hidden="true">${APPLE_MARK}</span>iPhone</span></div>
 <ul class="ctl__log" data-part="log">${step("chrome", "Opened united.com")}${step("united", "Picked the 9:40 flight")}</ul>
 <div class="ctl__ask" data-part="ask"><div class="ctl__askq">${tile("united", 30)}<p>Claude wants to run a script on united.com</p></div><div class="ctl__btns"><button class="btn btn--sm" type="button" data-act="deny">Don't allow</button><button class="btn btn--sm btn--accent" type="button" data-act="allow">Allow once</button></div></div>
 <div class="ctl__foot ctl__foot--split"><button class="ctl__stop" type="button" data-act="stop">${icon("i-stop")}Stop Claude</button><button class="btn btn--sm" type="button" data-act="reset" hidden>Reset</button></div>`;
@@ -116,4 +116,15 @@ export function mountApprove(root: HTMLElement): void {
     else if (act === "reset") show("asking");
   });
   show("asking");
+
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver(
+      (entries) => {
+        root.classList.toggle("is-visible", entries[0]?.isIntersecting === true);
+      },
+      { threshold: 0.05 },
+    ).observe(root);
+  } else {
+    root.classList.add("is-visible");
+  }
 }

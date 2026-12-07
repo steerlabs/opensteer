@@ -6,6 +6,7 @@ import { recordTeardown } from "./run-record.test-support.js";
 import {
   createTestDatabaseRun,
   ownedDatabases,
+  testDatabaseRunSchema,
   type TestDatabaseRun,
 } from "./test-database-admin.test-support.js";
 
@@ -59,8 +60,14 @@ export default async function setup(
       ) + "\n",
     );
   }
+  // A Vitest run started by a test copies its parent run's templates: migrating them again
+  // spent most of a containment test's time budget on work it does not test.
+  const parent = process.env.OPENSTEER_TEST_DATABASE_TEMPLATES;
   try {
     databases = await createTestDatabaseRun(urls, {
+      ...(parent && !options.migrate
+        ? { copyOf: testDatabaseRunSchema.parse(JSON.parse(parent)) }
+        : {}),
       ...options,
       recorded: (run) => {
         templates = run;
@@ -69,7 +76,7 @@ export default async function setup(
       cleaned: writeEvidence,
     });
     // Passed through the environment so real child processes use this run's
-    // templates too; a nested Vitest invocation provisions its own run.
+    // templates too; a nested Vitest invocation provisions its own run from copies.
     process.env.OPENSTEER_TEST_DATABASE_TEMPLATES = JSON.stringify(databases.templates);
     const pairs: IntegrationDatabasePair[] = [];
     for (let slot = 1; slot <= project.config.maxWorkers; slot++) {

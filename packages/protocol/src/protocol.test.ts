@@ -10,21 +10,27 @@ import {
   DesktopAccountAuthStateSchema,
   HarnessInstanceCatalogSchema,
   HarnessInstanceCatalogViewSchema,
+  HostIntegrationsMcpOpenSchema,
   HostToRunnerMessageSchema,
   HostedBrowserSessionSchema,
   PendingAgentEventSchema,
   PersonalRemoteAccessStatusSchema,
   PublishPersonalConnectProjectionRequestSchema,
+  RunAttachmentPlanSchema,
   RunnerCommandSchema,
   agentInstructionsMaxBytes,
   RunnerDescriptorSchema,
   RunnerHarnessDriverSchema,
   RunnerHarnessDriverViewSchema,
+  RunnerOperationalMessageSchema,
   RunnerToHostMessageSchema,
   StartHostedBrowserBodySchema,
+  TriggerCapabilityPlanSchema,
   advertisedRunnerModules,
   maxHarnessInstancesPerEnvironment,
   maxHarnessModelsPerCatalog,
+  runAttachmentInventoryMaxEntries,
+  runExecuteRequiredCapabilities,
   runnerEnvironmentIds,
 } from "./index.js";
 
@@ -351,6 +357,168 @@ describe("wire protocol", () => {
     ).toBe(false);
   });
 
+  it("retains every baseline Run capability in a Runner descriptor", () => {
+    const baseline = [
+      "execution-plane-v2",
+      "native-session-continuation-v1",
+      "assignments-v1",
+      "thread-state-v1",
+      "agent-tools-plan-v1",
+      "settings-plugin-policy-v1",
+      "message-origin-v1",
+      "steer-answer-v1",
+      "thread-folders-v1",
+      "plugin-sync-v1",
+    ];
+    expect(runExecuteRequiredCapabilities).toEqual(baseline);
+    const descriptor = RunnerDescriptorSchema.parse({
+      bootId: wireFence.bootId,
+      capabilities: [...baseline, "filesystem", "future-capability"],
+      modules: { browser: { wireVersion: 2, runtimeId: "chromium" } },
+      name: "Runner",
+      runnerId: wireFence.runnerId,
+      runnerKind: "local",
+      runtimeVersion: "test",
+    });
+    expect(descriptor.capabilities).toEqual([...baseline, "filesystem"]);
+  });
+
+  it("carries bounded Agent home instructions over the fenced Runner connection", () => {
+    const report = {
+      ...wireFence,
+      type: "runner.agent-instructions.report",
+      environmentId: createId("environment"),
+      readSequence: 1,
+      readAt: "2026-12-06T12:00:00.000Z",
+    } as const;
+    for (const result of [
+      { status: "present", text: "é".repeat(agentInstructionsMaxBytes / 2) },
+      { status: "present", text: "" },
+      { status: "missing" },
+      { status: "unusable", message: "Agent home instructions are not valid UTF-8" },
+    ]) {
+      expect(RunnerToHostMessageSchema.parse({ ...report, result })).toEqual({ ...report, result });
+    }
+    const missing = { ...report, result: { status: "missing" } };
+    for (const invalid of [
+      { ...missing, connectionLeaseId: undefined },
+      { ...missing, readSequence: 0 },
+      { ...missing, readAt: "yesterday" },
+      { ...missing, result: { status: "missing", text: "outdated" } },
+      {
+        ...missing,
+        result: { status: "present", text: "é".repeat(agentInstructionsMaxBytes / 2 + 1) },
+      },
+      { ...missing, result: { status: "unusable", message: "" } },
+      { ...missing, result: { status: "unusable", message: "x".repeat(501) } },
+    ]) {
+      expect(RunnerOperationalMessageSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it("exchanges bounded plugin sync frames on the fenced primary connection", () => {
+    const request = { ...wireFence, type: "runner.plugins.sync-request" } as const;
+    expect(RunnerToHostMessageSchema.parse(request)).toEqual(request);
+    expect(RunnerOperationalMessageSchema.parse(request)).toEqual(request);
+    expect(
+      RunnerToHostMessageSchema.safeParse({ ...request, connectionLeaseId: undefined }).success,
+    ).toBe(false);
+
+    const plugin = { digest: "a".repeat(64), name: "example", pluginId: "plugin-1" };
+    const versions = Array.from({ length: 128 }, (_, index) => ({
+      ...plugin,
+      pluginId: `plugin-${index + 1}`,
+    }));
+    const sync = {
+      ...wireFence,
+      manifestId: randomUUID(),
+      chunkIndex: 0,
+      chunkCount: 1,
+      token: "plugin-sync-token",
+      tokenExpiresAt: "2026-12-06T12:00:00Z",
+      type: "host.plugins.sync",
+      versions,
+    } as const;
+    expect(HostToRunnerMessageSchema.parse(sync)).toEqual(sync);
+    expect(HostToRunnerMessageSchema.parse({ ...sync, versions: [] }).type).toBe(
+      "host.plugins.sync",
+    );
+    for (const invalid of [
+      { connectionId: undefined },
+      { manifestId: undefined },
+      { chunkIndex: 1 },
+      { chunkCount: 0 },
+      { runId: createId("run") },
+      { token: "" },
+      { token: "x".repeat(4_097) },
+      { tokenExpiresAt: "tomorrow" },
+      { versions: [...versions, plugin] },
+      { versions: [{ ...plugin, digest: "invalid" }] },
+    ]) {
+      expect(HostToRunnerMessageSchema.safeParse({ ...sync, ...invalid }).success).toBe(false);
+    }
+  });
+
+  it("renews the Run credential as a single token", () => {
+    const frame = {
+      ...wireFence,
+      requestId: "refresh-1",
+      result: { credentials: { run: "renewed-run-token" }, status: "issued" },
+      runId: createId("run"),
+      type: "host.grants.credentials",
+    } as const;
+    expect(HostToRunnerMessageSchema.parse(frame)).toEqual(frame);
+    for (const credentials of [
+      {},
+      { run: "" },
+      { agentTools: "tools-token", attachments: "attachment-token" },
+      { ...frame.result.credentials, plugins: "plugin-token" },
+    ]) {
+      expect(
+        HostToRunnerMessageSchema.safeParse({ ...frame, result: { ...frame.result, credentials } })
+          .success,
+      ).toBe(false);
+    }
+  });
+
+  it("carries a bounded inventory of ready attachments", () => {
+    expect(runAttachmentInventoryMaxEntries).toBe(100);
+    const attachment = {
+      createdAt: "2026-12-06T12:00:00Z",
+      expiresAt: "2026-12-07T12:00:00Z",
+      height: null,
+      id: createId("attachment"),
+      kind: "file",
+      mediaType: "text/plain",
+      messageId: createId("message"),
+      name: "notes.txt",
+      sha256: "a".repeat(64),
+      sizeBytes: 12,
+      state: "ready",
+      threadId: createId("thread"),
+      uploaderId: createId("user"),
+      width: null,
+    } as const;
+    const inventory = Array.from({ length: runAttachmentInventoryMaxEntries }, () => ({
+      ...attachment,
+      id: createId("attachment"),
+    }));
+    const plan = { inventory, complete: false };
+    expect(RunAttachmentPlanSchema.parse(plan)).toEqual(plan);
+    expect(RunAttachmentPlanSchema.parse({ inventory: [], complete: true })).toEqual({
+      inventory: [],
+      complete: true,
+    });
+    for (const invalid of [
+      { inventory: [...inventory, attachment] },
+      { inventory: [{ ...attachment, state: "uploading" }] },
+      { complete: undefined },
+      { token: "attachment-token" },
+    ]) {
+      expect(RunAttachmentPlanSchema.safeParse({ ...plan, ...invalid }).success).toBe(false);
+    }
+  });
+
   it("lets a browser-only Runner exist without a work location", () => {
     const descriptor = RunnerDescriptorSchema.parse({
       bootId: `rbt_${randomUUID()}`,
@@ -585,8 +753,7 @@ describe("wire protocol", () => {
           anchorThreadId: createId("thread"),
           capabilities: {
             browserCdp: null,
-
-            mcp: { expiresAt, token: "control-token", url: "https://host.test/mcp" },
+            mcp: { expiresAt, token: "control-token" },
           },
           executionGeneration: 2,
           revisionId: createId("triggerRevision"),
@@ -627,6 +794,46 @@ describe("wire protocol", () => {
     ).toBe(false);
   });
 
+  it("carries token-only trigger capabilities and renews watch capabilities with their expiry", () => {
+    const trigger = { token: "trigger-token" };
+    const url = "https://host.test/mcp";
+    expect(TriggerCapabilityPlanSchema.parse(trigger)).toEqual(trigger);
+    expect(TriggerCapabilityPlanSchema.safeParse({ ...trigger, url }).success).toBe(false);
+
+    const renewed = {
+      ...wireFence,
+      browserCdp: null,
+      mcp: { token: "watch-token", expiresAt: "2026-12-06T12:00:00Z" },
+      requestId: "renew-1",
+      type: "host.proxy-token.renewed",
+    } as const;
+    expect(HostToRunnerMessageSchema.parse(renewed)).toEqual(renewed);
+    for (const mcp of [{ ...renewed.mcp, url }, { token: renewed.mcp.token }]) {
+      expect(HostToRunnerMessageSchema.safeParse({ ...renewed, mcp }).success).toBe(false);
+    }
+  });
+
+  it("carries a token for the computer plugin package source", () => {
+    const frame = {
+      ...wireFence,
+      auxiliaryStreamId: `rax_${randomUUID()}`,
+      launch: { headers: {}, type: "streamable-http", url: "http://127.0.0.1:8042/mcp" },
+      module: "integrations",
+      serverId: `isv_${randomUUID()}`,
+      sessionId: randomUUID(),
+      type: "host.integrations.mcp.open",
+    } as const;
+    expect(HostIntegrationsMcpOpenSchema.parse(frame)).toEqual(frame);
+    const message = { ...frame, packageSource: { token: "package-token" } };
+    expect(HostIntegrationsMcpOpenSchema.parse(message)).toEqual(message);
+    expect(
+      HostIntegrationsMcpOpenSchema.safeParse({
+        ...message,
+        packageSource: { ...message.packageSource, url: "https://host.test/packages" },
+      }).success,
+    ).toBe(false);
+  });
+
   it("fits a largest practical current message and bounded history in one Runner frame", () => {
     const threadId = createId("thread");
 
@@ -655,29 +862,17 @@ describe("wire protocol", () => {
         assignment: null,
         taskPurpose: "task",
         threadState: { previousAssignment: null, previousRun: null },
+        attachments: { inventory: [], complete: true },
         agentTools: {
           tools: ["opensteer_task_read", "opensteer_task_send"],
           toolsRevision: "test-tools-v1",
           instructions: "Host Opensteer instructions",
           skills: ["opensteer:tasks"],
-          token: "agent-tools-token",
-          url: "https://host.example.test/internal/v1/mcp",
         },
-        browserCdp: { url: "https://host.example.test/internal/v1/browser-cdp" },
-
-        plugins: {
-          versions: [],
-          token: "plugin-cache-token",
-          url: "https://host.example/internal/v1/plugin-cache",
-        },
+        runToken: "run-token",
+        plugins: { versions: [] },
         bindingGeneration: 1,
         executionLeaseMs: 90_000,
-        egress: {
-          maxRequestBytes: 1_024,
-          maxResponseBytes: 1_024,
-          relayToken: "relay-token",
-          relayUrl: "https://host.example.test/internal/v1/egress",
-        },
         environmentId: createId("environment"),
         harness: {
           config: {},
@@ -767,25 +962,24 @@ describe("wire protocol", () => {
       }).success,
     ).toBe(false);
     expect(RunnerCommandSchema.safeParse({ ...base, inputs: [] }).success).toBe(false);
-    // The Run has one Host credential, the tool plan's.
-    expect(
-      RunnerCommandSchema.safeParse({
-        ...base,
-        context: {
-          ...base.context,
-          agentControl: { token: "agent-token", url: "https://host.example.test/internal/v1/mcp" },
-        },
-      }).success,
-    ).toBe(false);
-    expect(
-      RunnerCommandSchema.safeParse({
-        ...base,
-        context: {
-          ...base.context,
-          browserCdp: { ...base.context.browserCdp, token: "browser-cdp-token" },
-        },
-      }).success,
-    ).toBe(false);
+    for (const staleContext of [
+      { runToken: undefined },
+      { runToken: "" },
+      { runToken: "x".repeat(4_097) },
+      { agentTools: { ...base.context.agentTools, token: "agent-token" } },
+      { agentTools: { ...base.context.agentTools, url: "https://host.example.test/mcp" } },
+      { plugins: { ...base.context.plugins, token: "plugin-token" } },
+      { plugins: { ...base.context.plugins, url: "https://host.example.test/plugins" } },
+      { attachments: { token: "attachment-token" } },
+      { browserCdp: { url: "https://host.example.test/internal/v1/browser-cdp" } },
+      { egress: {} },
+      { agentControl: { token: "agent-token", url: "https://host.example.test/mcp" } },
+    ]) {
+      expect(
+        RunnerCommandSchema.safeParse({ ...base, context: { ...base.context, ...staleContext } })
+          .success,
+      ).toBe(false);
+    }
     expect(
       RunnerCommandSchema.safeParse({
         ...base,

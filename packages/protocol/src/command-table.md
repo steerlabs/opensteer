@@ -5,7 +5,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (25)
+## Tasks, inputs, Requests (26)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -27,6 +27,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `thread.execution.update` | task's engine account, model ← `threadId`,`harnessInstanceId` | preference | now | now | now | now | `tsvc:263`; X11: the task's later Runs use it, in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.access.update` | task's mode ← `threadId`,`accessMode` vs stored; lower narrow / higher approve | narrow / approve | now/ask | now/ask | now/ask | now/ask | `server.ts:1906` owner-only |
 | `run.interrupt` | Run ← `threadId`,`runId` | narrow | now | now | now | now | `tsvc:507` |
+| `thread.stop` | task and its delegated work ← `threadId` | narrow | now | now | now | now | Only reaches tasks within the caller's access and mode |
 | `node.stop` | subagent ← `threadId`,`nodeId` | narrow | now | now | now | now | `h/product.ts:908` passes `authority`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `assignment.cancel` | delegation ← `assignmentId` → worker task | narrow | now | now | now | now | `h/product.ts:927` passes `admission`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `request.respond` | Request ← `requestId` (its kind, origin task); answer to `harness.input` widen-self / allow a permission kind approve / decline narrow | widen-self / approve / narrow | now/ask | now/ask | now/ask | now/ask | answer face exists (`h/product.ts:964`); allow face "asks" = points at the same Request (no new one); decline face B; X11: the Run that asked goes on, in its lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |

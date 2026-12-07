@@ -4,18 +4,17 @@ import {
   BrowserWindow,
   Menu,
   MenuItem,
-  Notification,
   nativeImage,
-  webFrameMain,
   type ContextMenuParams,
   type Cookie,
   type Extension,
   type NativeImage,
   type Session,
   type WebContents,
-  type WebFrameMain,
 } from "electron";
+import type { ExtensionContexts } from "./extension-contexts.js";
 import type { ExtensionCallContext, ExtensionRouter } from "./extension-router.js";
+import { ExtensionNotifications } from "./notifications.js";
 import {
   canAccessCookieUrl,
   canReadTabDetails,
@@ -31,10 +30,12 @@ import {
   matchesPattern,
   matchesTitlePattern,
   patternCovers,
+  requireExtensionPermission,
   resolveExtensionFile,
   resolveExtensionPageUrl,
   validateExtensionUrl,
 } from "./permissions.js";
+import { ExtensionWebNavigation } from "./web-navigation.js";
 
 const WINDOW_ID_NONE = -1;
 const WINDOW_ID_CURRENT = -2;
@@ -49,7 +50,6 @@ const MAX_BADGE_TEXT_LEN = 64;
 const MAX_BADGE_COLOR_LEN = 64;
 const MAX_ICON_DATA_URL_LEN = 256 * 1_024;
 const MAX_MENU_ITEMS_PER_EXTENSION = 256;
-const MAX_NOTIFICATIONS_PER_EXTENSION = 64;
 
 export interface AnchorRect {
   readonly x: number;
@@ -69,6 +69,7 @@ export interface ManagedTab {
 export interface ChromeApisHost {
   readonly session: Session;
   readonly router: ExtensionRouter;
+  readonly contexts: ExtensionContexts;
   readonly sharedWindow: BaseWindow;
   readonly openTab: (url: string, active: boolean, targetWindow?: BaseWindow | null) => WebContents;
   readonly createExtensionWindow: (urls: readonly string[], focused: boolean) => BaseWindow;
@@ -114,15 +115,6 @@ interface ActionDetails {
   badgeColor?: string | null;
   icon?: ActionIconSpec;
   enabled?: boolean;
-}
-
-interface StoredNotification {
-  notification: Notification;
-  title: string;
-  message: string;
-  silent: boolean;
-  icon?: string | NativeImage;
-  replaced: boolean;
 }
 
 interface ExtensionActionState extends ActionDetails {
@@ -299,26 +291,6 @@ function getWindowState(win: BaseWindow): "normal" | "minimized" | "maximized" |
   if (win.isMaximized()) return "maximized";
   if (win.isMinimized()) return "minimized";
   return "normal";
-}
-
-function getFrameId(frame: WebFrameMain): number {
-  return frame === frame.top ? 0 : frame.frameTreeNodeId;
-}
-
-function getParentFrameId(frame: WebFrameMain): number {
-  return frame.parent ? getFrameId(frame.parent) : -1;
-}
-
-function getFrameDetails(frame: WebFrameMain) {
-  return {
-    url: frame.url,
-    documentId: "",
-    documentLifecycle: "active",
-    errorOccurred: false,
-    frameType: frame.parent ? "sub_frame" : "outermost_frame",
-    frameId: getFrameId(frame),
-    parentFrameId: getParentFrameId(frame),
-  };
 }
 
 function cookieToChrome(cookie: Cookie) {
@@ -547,12 +519,14 @@ export class ChromeExtensionApis {
     { readonly tab: ManagedTab; window: BaseWindow; favicon: string | undefined }
   >();
   readonly #windows = new Set<BaseWindow>();
+  readonly #windowCleanups = new Map<BaseWindow, () => void>();
   readonly #windowActiveTab = new WeakMap<BaseWindow, WebContents>();
   readonly #windowEmittedRemoved = new WeakSet<BaseWindow>();
   readonly #actions = new Map<string, ExtensionActionState>();
   readonly #iconDataCache = new Map<string, string | null>();
   readonly #menus = new Map<string, Map<string, ContextMenuProps>>();
-  readonly #notifications = new Map<string, StoredNotification>();
+  readonly #notifications: ExtensionNotifications;
+  readonly #webNavigation: ExtensionWebNavigation;
   /** `activeTab` grants: extensionId -> Map<tabId, grantedOrigin>, cleared on navigation/close. */
   readonly #activeTabGrants = new Map<string, Map<number, string>>();
   readonly #tabCleanups = new WeakMap<WebContents, () => void>();
@@ -570,6 +544,8 @@ export class ChromeExtensionApis {
 
   constructor(host: ChromeApisHost) {
     this.#host = host;
+    this.#notifications = new ExtensionNotifications(host.router);
+    this.#webNavigation = new ExtensionWebNavigation(host.router, (id) => this.#getTabById(id));
     this.#windows.add(host.sharedWindow);
     this.#lastFocusedWindowId = host.sharedWindow.id;
     this.#observeWindow(host.sharedWindow, false);
@@ -589,13 +565,7 @@ export class ChromeExtensionApis {
         this.#popup.destroy();
         this.#popup = null;
       }
-      for (const [key, stored] of this.#notifications) {
-        if (key.startsWith(`${extension.id}:`)) {
-          stored.replaced = true;
-          stored.notification.close();
-          this.#notifications.delete(key);
-        }
-      }
+      this.#notifications.removeExtension(extension.id);
       this.#scheduleActionChanged();
     };
     this.#onCookieChanged = (_event, cookie, cause, removed) => {
@@ -631,16 +601,10 @@ export class ChromeExtensionApis {
     this.#host.session.extensions.off("extension-loaded", this.#onExtensionLoaded);
     this.#host.session.extensions.off("extension-unloaded", this.#onExtensionUnloaded);
     this.#host.session.cookies.off("changed", this.#onCookieChanged);
-    for (const stored of this.#notifications.values()) {
-      stored.replaced = true;
-      stored.notification.close();
-    }
-    this.#notifications.clear();
-    for (const [contents] of this.#tabs) {
-      this.#tabCleanups.get(contents)?.();
-      this.#tabCleanups.delete(contents);
-    }
-    this.#tabs.clear();
+    this.#notifications.dispose();
+    for (const contents of this.#tabs.keys()) this.removeTab(contents);
+    for (const detach of this.#windowCleanups.values()) detach();
+    this.#windows.clear();
     this.#actions.clear();
     this.#menus.clear();
     this.#activeTabGrants.clear();
@@ -668,6 +632,8 @@ export class ChromeExtensionApis {
     }
 
     const tabId = contents.id;
+    const untrack = this.#host.contexts.trackView(contents, "TAB", window.id);
+    const stopObservingNavigation = this.#webNavigation.observeTab(contents);
     let prevSnapshot = this.#rawTabSnapshot(contents, entry);
 
     const emitUpdated = () => {
@@ -714,8 +680,6 @@ export class ChromeExtensionApis {
       url: string,
       isInPlace: boolean,
       isMainFrame: boolean,
-      frameProcessId: number,
-      frameRoutingId: number,
     ) => {
       if (isMainFrame && !isInPlace) {
         // Preserve activeTab across same-origin navigations per Chrome's activeTab contract,
@@ -723,19 +687,6 @@ export class ChromeExtensionApis {
         this.#revokeActiveTabIfOriginChanged(tabId, url);
       }
       emitUpdated();
-      if (isInPlace) return;
-      const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
-      if (!frame) return;
-      this.#emitWebNavigation("onBeforeNavigate", {
-        frameId: getFrameId(frame),
-        frameType: frame.parent ? "sub_frame" : "outermost_frame",
-        documentLifecycle: "active",
-        parentFrameId: getParentFrameId(frame),
-        processId: frame.processId,
-        tabId,
-        timeStamp: Date.now(),
-        url,
-      });
     };
 
     const onDidFrameNavigate = (
@@ -744,87 +695,9 @@ export class ChromeExtensionApis {
       _httpResponseCode: number,
       _httpStatusText: string,
       isMainFrame: boolean,
-      frameProcessId: number,
-      frameRoutingId: number,
     ) => {
-      if (isMainFrame) {
-        this.#revokeActiveTabIfOriginChanged(tabId, url);
-      }
+      if (isMainFrame) this.#revokeActiveTabIfOriginChanged(tabId, url);
       emitUpdated();
-      const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
-      if (!frame) return;
-      this.#emitWebNavigation("onCommitted", {
-        frameId: getFrameId(frame),
-        parentFrameId: getParentFrameId(frame),
-        frameType: frame.parent ? "sub_frame" : "outermost_frame",
-        transitionType: "link",
-        transitionQualifiers: [],
-        documentLifecycle: "active",
-        processId: frameProcessId,
-        tabId,
-        timeStamp: Date.now(),
-        url,
-      });
-    };
-
-    const onDidNavigateInPage = (
-      _event: Electron.Event,
-      url: string,
-      _isMainFrame: boolean,
-      frameProcessId: number,
-      frameRoutingId: number,
-    ) => {
-      emitUpdated();
-      const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
-      if (!frame) return;
-      this.#emitWebNavigation("onHistoryStateUpdated", {
-        frameId: getFrameId(frame),
-        parentFrameId: getParentFrameId(frame),
-        frameType: frame.parent ? "sub_frame" : "outermost_frame",
-        transitionType: "link",
-        transitionQualifiers: [],
-        documentLifecycle: "active",
-        processId: frameProcessId,
-        tabId,
-        timeStamp: Date.now(),
-        url,
-      });
-    };
-
-    const onDidFrameFinishLoad = (
-      _event: Electron.Event,
-      _isMainFrame: boolean,
-      frameProcessId: number,
-      frameRoutingId: number,
-    ) => {
-      const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
-      if (!frame) return;
-      this.#emitWebNavigation("onCompleted", {
-        frameId: getFrameId(frame),
-        parentFrameId: getParentFrameId(frame),
-        frameType: frame.parent ? "sub_frame" : "outermost_frame",
-        documentLifecycle: "active",
-        processId: frameProcessId,
-        tabId,
-        timeStamp: Date.now(),
-        url: frame.url,
-      });
-    };
-
-    const onDomReady = () => {
-      if (contents.isDestroyed()) return;
-      const frame = contents.mainFrame;
-      if (!frame) return;
-      this.#emitWebNavigation("onDOMContentLoaded", {
-        frameId: getFrameId(frame),
-        parentFrameId: getParentFrameId(frame),
-        frameType: "outermost_frame",
-        documentLifecycle: "active",
-        processId: frame.processId,
-        tabId,
-        timeStamp: Date.now(),
-        url: frame.url,
-      });
     };
 
     const onSimple = () => emitUpdated();
@@ -841,14 +714,14 @@ export class ChromeExtensionApis {
     contents.on("page-favicon-updated", onFavicon);
     contents.on("did-start-navigation", onDidStartNav);
     contents.on("did-frame-navigate", onDidFrameNavigate);
-    contents.on("did-navigate-in-page", onDidNavigateInPage);
-    contents.on("did-frame-finish-load", onDidFrameFinishLoad);
-    contents.on("dom-ready", onDomReady);
+    contents.on("did-navigate-in-page", onSimple);
 
     const cleanup = () => {
       if (!this.#tabs.has(contents)) return;
       this.#tabs.delete(contents);
       this.#tabCleanups.delete(contents);
+      untrack();
+      stopObservingNavigation();
       this.#revokeActiveTabForTab(tabId);
       for (const action of this.#actions.values()) {
         if (action.tabs.delete(tabId)) this.#scheduleActionChanged();
@@ -858,9 +731,8 @@ export class ChromeExtensionApis {
         contents.off("page-favicon-updated", onFavicon);
         contents.off("did-start-navigation", onDidStartNav);
         contents.off("did-frame-navigate", onDidFrameNavigate);
-        contents.off("did-navigate-in-page", onDidNavigateInPage);
-        contents.off("did-frame-finish-load", onDidFrameFinishLoad);
-        contents.off("dom-ready", onDomReady);
+        contents.off("did-navigate-in-page", onSimple);
+        contents.off("destroyed", cleanup);
       }
       const win = entry.window;
       if (this.#windowActiveTab.get(win) === contents) {
@@ -885,6 +757,10 @@ export class ChromeExtensionApis {
       this.#sanitizeTabForExtension(extension, createdSnapshot),
     ]);
     return cleanup;
+  }
+
+  removeTab(contents: WebContents): void {
+    this.#tabCleanups.get(contents)?.();
   }
 
   selectTab(contents: WebContents): void {
@@ -940,7 +816,14 @@ export class ChromeExtensionApis {
     readonly anchorRect: AnchorRect;
   }): void {
     const extension = this.#host.session.extensions.getExtension(options.extensionId);
-    if (!extension || options.tabContents.isDestroyed() || options.hostWindow.isDestroyed()) return;
+    const entry = this.#tabs.get(options.tabContents);
+    if (
+      !extension ||
+      !entry ||
+      options.tabContents.isDestroyed() ||
+      options.hostWindow.isDestroyed()
+    )
+      return;
     this.selectTab(options.tabContents);
 
     if (options.eventType === "contextmenu") {
@@ -967,12 +850,16 @@ export class ChromeExtensionApis {
 
     const popupUrl = this.#popupUrlForTab(extension.id, options.tabContents.id);
     if (popupUrl) {
-      this.#openPopupWindow(extension, options.hostWindow, popupUrl, options.anchorRect);
+      this.#openPopupWindow(
+        extension,
+        options.hostWindow,
+        entry.window.id,
+        popupUrl,
+        options.anchorRect,
+      );
       return;
     }
 
-    const entry = this.#tabs.get(options.tabContents);
-    if (!entry) return;
     const snapshot = this.#rawTabSnapshot(options.tabContents, entry);
     this.#host.router.sendToExtension(
       extension.id,
@@ -1068,8 +955,9 @@ export class ChromeExtensionApis {
     if (!popupUrl) {
       throw new Error("Extension declares no popup for the active tab.");
     }
-    const presented = this.#tabs.get(target)?.tab.presentedWindow();
-    if (!presented || presented.isDestroyed()) {
+    const entry = this.#tabs.get(target);
+    const presented = entry?.tab.presentedWindow();
+    if (!entry || !presented || presented.isDestroyed()) {
       throw new Error("Cannot open extension popup without a visible browser window.");
     }
     if (this.#popup) {
@@ -1077,7 +965,7 @@ export class ChromeExtensionApis {
       this.#popup = null;
     }
     const [width = 800] = presented.getSize();
-    this.#openPopupWindow(extension, presented, popupUrl, {
+    this.#openPopupWindow(extension, presented, entry.window.id, popupUrl, {
       x: Math.max(0, width - 80),
       y: 40,
       width: 32,
@@ -1104,6 +992,7 @@ export class ChromeExtensionApis {
   #openPopupWindow(
     extension: Extension,
     hostWindow: BaseWindow,
+    managedWindowId: number,
     popupUrl: string,
     anchorRect: AnchorRect,
   ): void {
@@ -1125,6 +1014,7 @@ export class ChromeExtensionApis {
         if (this.#popup === popup) this.#popup = null;
       },
     });
+    this.#host.contexts.trackView(popup.window.webContents, "POPUP", managedWindowId);
     this.#popup = popup;
   }
 
@@ -1260,24 +1150,35 @@ export class ChromeExtensionApis {
 
   #observeWindow(window: BaseWindow, emitCreated: boolean): void {
     const windowId = window.id;
-    window.on("focus", () => {
+    const onFocus = () => {
       if (this.#lastFocusedWindowId === windowId) return;
       this.#lastFocusedWindowId = windowId;
       this.#host.router.broadcastAuthorized("windows.onFocusChanged", () => [windowId]);
-    });
-    window.on("resized", () => {
+    };
+    const onResized = () => {
       if (window.isDestroyed()) return;
       this.#host.router.broadcastAuthorized("windows.onBoundsChanged", (extension) => [
         this.#windowDetails(extension, window, false),
       ]);
-    });
-    window.once("closed", () => {
+    };
+    const onClosed = () => {
+      detach();
       this.#windows.delete(window);
       if (this.#lastFocusedWindowId === windowId && !this.#host.sharedWindow.isDestroyed()) {
         this.#lastFocusedWindowId = this.#host.sharedWindow.id;
       }
       this.#emitWindowRemovedOnce(window, windowId);
-    });
+    };
+    const detach = () => {
+      this.#windowCleanups.delete(window);
+      window.off("focus", onFocus);
+      window.off("resized", onResized);
+      window.off("closed", onClosed);
+    };
+    this.#windowCleanups.set(window, detach);
+    window.on("focus", onFocus);
+    window.on("resized", onResized);
+    window.once("closed", onClosed);
     if (emitCreated) {
       this.#host.router.broadcastAuthorized("windows.onCreated", (extension) => [
         this.#windowDetails(extension, window, false),
@@ -1323,6 +1224,14 @@ export class ChromeExtensionApis {
   #getWindowById(windowId: number): BaseWindow | null {
     if (windowId === WINDOW_ID_CURRENT) return this.#getCurrentWindow();
     return [...this.#windows].find((win) => !win.isDestroyed() && win.id === windowId) ?? null;
+  }
+
+  #getCallerWindow(ctx: ExtensionCallContext): BaseWindow | null {
+    if (ctx.type === "frame") {
+      const popupWindowId = this.#host.contexts.popupWindowId(ctx.sender as WebContents);
+      if (popupWindowId !== undefined) return this.#getWindowById(popupWindowId);
+    }
+    return this.#getCurrentWindow();
   }
 
   #getActiveTabOfCurrentWindow(): WebContents | null {
@@ -1454,12 +1363,6 @@ export class ChromeExtensionApis {
     }
   }
 
-  #emitWebNavigation(eventName: string, details: Record<string, unknown>): void {
-    this.#host.router.broadcastAuthorized(`webNavigation.${eventName}`, (extension) =>
-      hasManifestPermission(extension.manifest, "webNavigation") ? [details] : null,
-    );
-  }
-
   #initExtensionAction(extension: Extension): void {
     const manifest = isRecord(extension.manifest) ? extension.manifest : {};
     const actionManifest = isRecord(manifest.action) ? manifest.action : null;
@@ -1529,11 +1432,6 @@ export class ChromeExtensionApis {
 
   #registerHandlers(): void {
     const { router } = this.#host;
-    const requirePermission = (ctx: ExtensionCallContext, permission: string) => {
-      if (!hasManifestPermission(ctx.extension.manifest, permission)) {
-        throw new Error(`Extension ${ctx.extension.id} lacks required "${permission}" permission.`);
-      }
-    };
     const requireAdmittedCookies = () => {
       if (!this.#host.canAccessCookies()) {
         throw new Error("Browser profile cookies are unavailable.");
@@ -1787,13 +1685,16 @@ export class ChromeExtensionApis {
 
     // --- windows ---
     router.handle("windows.get", (ctx, windowId, queryOptions) => {
-      const win = this.#getWindowById(typeof windowId === "number" ? windowId : WINDOW_ID_CURRENT);
+      const win =
+        typeof windowId === "number" && windowId !== WINDOW_ID_CURRENT
+          ? this.#getWindowById(windowId)
+          : this.#getCallerWindow(ctx);
       if (!win) return { id: WINDOW_ID_NONE };
       const populate = isRecord(queryOptions) && queryOptions.populate === true;
       return this.#windowDetails(ctx.extension, win, populate);
     });
     router.handle("windows.getCurrent", (ctx, queryOptions) => {
-      const win = this.#getCurrentWindow();
+      const win = this.#getCallerWindow(ctx);
       if (!win) return null;
       const populate = isRecord(queryOptions) && queryOptions.populate === true;
       return this.#windowDetails(ctx.extension, win, populate);
@@ -1847,7 +1748,7 @@ export class ChromeExtensionApis {
     // --- cookies (gated on profile admission + manifest permission + host access) ---
     router.handle("cookies.get", async (ctx, rawDetails) => {
       requireAdmittedCookies();
-      requirePermission(ctx, "cookies");
+      requireExtensionPermission(ctx.extension, "cookies");
       if (
         !isRecord(rawDetails) ||
         typeof rawDetails.url !== "string" ||
@@ -1869,7 +1770,7 @@ export class ChromeExtensionApis {
     });
     router.handle("cookies.getAll", async (ctx, rawDetails) => {
       requireAdmittedCookies();
-      requirePermission(ctx, "cookies");
+      requireExtensionPermission(ctx.extension, "cookies");
       const details = isRecord(rawDetails) ? rawDetails : {};
       assertSupportedCookieSelector(details);
       if (
@@ -1895,7 +1796,7 @@ export class ChromeExtensionApis {
     });
     router.handle("cookies.set", async (ctx, rawDetails) => {
       requireAdmittedCookies();
-      requirePermission(ctx, "cookies");
+      requireExtensionPermission(ctx.extension, "cookies");
       if (!isRecord(rawDetails) || typeof rawDetails.url !== "string") {
         throw new Error("cookies.set requires url.");
       }
@@ -1914,7 +1815,7 @@ export class ChromeExtensionApis {
     });
     router.handle("cookies.remove", async (ctx, rawDetails) => {
       requireAdmittedCookies();
-      requirePermission(ctx, "cookies");
+      requireExtensionPermission(ctx.extension, "cookies");
       if (
         !isRecord(rawDetails) ||
         typeof rawDetails.url !== "string" ||
@@ -1933,14 +1834,14 @@ export class ChromeExtensionApis {
     });
     router.handle("cookies.getAllCookieStores", (ctx) => {
       requireAdmittedCookies();
-      requirePermission(ctx, "cookies");
+      requireExtensionPermission(ctx.extension, "cookies");
       const tabIds = [...this.#tabs.keys()].filter((wc) => !wc.isDestroyed()).map((wc) => wc.id);
       return [{ id: "0", tabIds }];
     });
 
     // --- contextMenus ---
     router.handle("contextMenus.create", (ctx, rawProps) => {
-      requirePermission(ctx, "contextMenus");
+      requireExtensionPermission(ctx.extension, "contextMenus");
       if (!isRecord(rawProps) || typeof rawProps.id !== "string" || !rawProps.id) return;
       let map = this.#menus.get(ctx.extension.id);
       if (map && !map.has(rawProps.id) && map.size >= MAX_MENU_ITEMS_PER_EXTENSION) {
@@ -1988,7 +1889,7 @@ export class ChromeExtensionApis {
       map.set(item.id, item);
     });
     router.handle("contextMenus.update", (ctx, id, rawProps) => {
-      requirePermission(ctx, "contextMenus");
+      requireExtensionPermission(ctx.extension, "contextMenus");
       if ((typeof id !== "string" && typeof id !== "number") || !isRecord(rawProps)) return;
       const map = this.#menus.get(ctx.extension.id);
       const existing = map?.get(String(id));
@@ -2002,184 +1903,15 @@ export class ChromeExtensionApis {
       });
     });
     router.handle("contextMenus.remove", (ctx, id) => {
-      requirePermission(ctx, "contextMenus");
+      requireExtensionPermission(ctx.extension, "contextMenus");
       if (typeof id !== "string" && typeof id !== "number") return;
       const map = this.#menus.get(ctx.extension.id);
       map?.delete(String(id));
       if (map?.size === 0) this.#menus.delete(ctx.extension.id);
     });
     router.handle("contextMenus.removeAll", (ctx) => {
-      requirePermission(ctx, "contextMenus");
+      requireExtensionPermission(ctx.extension, "contextMenus");
       this.#menus.delete(ctx.extension.id);
-    });
-
-    // --- webNavigation ---
-    router.handle("webNavigation.getFrame", (ctx, rawDetails) => {
-      requirePermission(ctx, "webNavigation");
-      if (!isRecord(rawDetails) || typeof rawDetails.tabId !== "number") return null;
-      const wc = this.#getTabById(rawDetails.tabId);
-      if (!wc || wc.isDestroyed()) return null;
-      const targetId = typeof rawDetails.frameId === "number" ? rawDetails.frameId : 0;
-      const frame = wc.mainFrame.framesInSubtree.find((item) => getFrameId(item) === targetId);
-      return frame ? getFrameDetails(frame) : null;
-    });
-    router.handle("webNavigation.getAllFrames", (ctx, rawDetails) => {
-      requirePermission(ctx, "webNavigation");
-      if (!isRecord(rawDetails) || typeof rawDetails.tabId !== "number") return [];
-      const wc = this.#getTabById(rawDetails.tabId);
-      if (!wc || wc.isDestroyed()) return [];
-      return wc.mainFrame.framesInSubtree.map(getFrameDetails);
-    });
-
-    // --- notifications ---
-    router.handle("notifications.create", (ctx, arg1, arg2) => {
-      requirePermission(ctx, "notifications");
-      const id = typeof arg1 === "string" && arg1 ? clampString(arg1, 128) : `notif-${Date.now()}`;
-      const opts = isRecord(arg1) ? arg1 : isRecord(arg2) ? arg2 : null;
-      if (!opts || typeof opts.title !== "string" || typeof opts.message !== "string") {
-        throw new Error("notifications.create requires title and message.");
-      }
-      const prefix = `${ctx.extension.id}:`;
-      const key = `${prefix}${id}`;
-      if (!this.#notifications.has(key)) {
-        let count = 0;
-        for (const existingKey of this.#notifications.keys()) {
-          if (existingKey.startsWith(prefix)) count++;
-        }
-        if (count >= MAX_NOTIFICATIONS_PER_EXTENSION) {
-          throw new Error("Extension exceeded maximum active notifications.");
-        }
-      }
-      const prevStored = this.#notifications.get(key);
-      if (prevStored) {
-        prevStored.replaced = true;
-        prevStored.notification.close();
-      }
-      const parseNotificationIcon = (
-        iconUrl: unknown,
-        extensionPath: string,
-      ): string | NativeImage | undefined => {
-        if (typeof iconUrl !== "string" || !iconUrl) return undefined;
-        if (iconUrl.startsWith("data:image/")) {
-          if (iconUrl.length > MAX_ICON_DATA_URL_LEN) {
-            throw new Error("Notification icon exceeds size limit.");
-          }
-          const parsed = nativeImage.createFromDataURL(iconUrl);
-          return parsed.isEmpty() ? undefined : parsed;
-        }
-        const resolved = resolveExtensionFile(extensionPath, iconUrl);
-        if (!resolved) throw new Error("Invalid notification iconUrl.");
-        return resolved;
-      };
-      const icon = parseNotificationIcon(opts.iconUrl, ctx.extension.path);
-      const title = clampString(opts.title, 256);
-      const message = clampString(opts.message, 1_024);
-      const silent = opts.silent === true;
-      const notification = new Notification({
-        title,
-        body: message,
-        silent,
-        ...(icon ? { icon } : {}),
-      });
-      const stored: StoredNotification = {
-        notification,
-        title,
-        message,
-        silent,
-        ...(icon ? { icon } : {}),
-        replaced: false,
-      };
-      this.#notifications.set(key, stored);
-      notification.on("click", () => {
-        this.#host.router.sendToExtension(ctx.extension.id, "notifications.onClicked", id);
-      });
-      notification.once("close", () => {
-        if (stored.replaced) return;
-        if (this.#notifications.get(key) === stored) this.#notifications.delete(key);
-        this.#host.router.sendToExtension(ctx.extension.id, "notifications.onClosed", id, true);
-      });
-      notification.show();
-      return id;
-    });
-    router.handle("notifications.clear", (ctx, id) => {
-      requirePermission(ctx, "notifications");
-      if (typeof id !== "string") return false;
-      const key = `${ctx.extension.id}:${id}`;
-      const existing = this.#notifications.get(key);
-      if (!existing) return false;
-      existing.replaced = true;
-      existing.notification.close();
-      this.#notifications.delete(key);
-      return true;
-    });
-    router.handle("notifications.getAll", (ctx) => {
-      requirePermission(ctx, "notifications");
-      const prefix = `${ctx.extension.id}:`;
-      const out: Record<string, boolean> = {};
-      for (const key of this.#notifications.keys()) {
-        if (key.startsWith(prefix)) out[key.slice(prefix.length)] = true;
-      }
-      return out;
-    });
-    router.handle("notifications.getPermissionLevel", (ctx) => {
-      requirePermission(ctx, "notifications");
-      return Notification.isSupported() ? "granted" : "denied";
-    });
-    router.handle("notifications.update", (ctx, id, rawOptions) => {
-      requirePermission(ctx, "notifications");
-      if (typeof id !== "string" || !isRecord(rawOptions)) return false;
-      const key = `${ctx.extension.id}:${id}`;
-      const existing = this.#notifications.get(key);
-      if (!existing) return false;
-      let icon = existing.icon;
-      if (typeof rawOptions.iconUrl === "string" && rawOptions.iconUrl) {
-        if (rawOptions.iconUrl.startsWith("data:image/")) {
-          if (rawOptions.iconUrl.length > MAX_ICON_DATA_URL_LEN) {
-            throw new Error("Notification icon exceeds size limit.");
-          }
-          const parsed = nativeImage.createFromDataURL(rawOptions.iconUrl);
-          if (!parsed.isEmpty()) icon = parsed;
-        } else {
-          const resolved = resolveExtensionFile(ctx.extension.path, rawOptions.iconUrl);
-          if (!resolved) throw new Error("Invalid notification iconUrl.");
-          icon = resolved;
-        }
-      }
-      const title =
-        typeof rawOptions.title === "string" ? clampString(rawOptions.title, 256) : existing.title;
-      const message =
-        typeof rawOptions.message === "string"
-          ? clampString(rawOptions.message, 1_024)
-          : existing.message;
-      const silent = typeof rawOptions.silent === "boolean" ? rawOptions.silent : existing.silent;
-
-      existing.replaced = true;
-      existing.notification.close();
-      const notification = new Notification({
-        title,
-        body: message,
-        silent,
-        ...(icon ? { icon } : {}),
-      });
-      const updated: StoredNotification = {
-        notification,
-        title,
-        message,
-        silent,
-        ...(icon ? { icon } : {}),
-        replaced: false,
-      };
-      this.#notifications.set(key, updated);
-      notification.on("click", () => {
-        this.#host.router.sendToExtension(ctx.extension.id, "notifications.onClicked", id);
-      });
-      notification.once("close", () => {
-        if (updated.replaced) return;
-        if (this.#notifications.get(key) === updated) this.#notifications.delete(key);
-        this.#host.router.sendToExtension(ctx.extension.id, "notifications.onClosed", id, true);
-      });
-      notification.show();
-      return true;
     });
 
     // --- permissions (strict validation, no silent escalation) ---
@@ -2251,6 +1983,9 @@ export class ChromeExtensionApis {
     });
 
     // --- runtime ---
+    router.handle("runtime.getContexts", ({ extension }) =>
+      this.#host.contexts.getHostedContexts(extension.id),
+    );
     router.handle("runtime.openOptionsPage", (ctx) => {
       const manifest = isRecord(ctx.extension.manifest) ? ctx.extension.manifest : {};
       const page =

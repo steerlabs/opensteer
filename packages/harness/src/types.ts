@@ -257,6 +257,12 @@ export interface HarnessVoiceCall {
   end(): void;
 }
 
+/** Engine-facing tool metadata with the Runner's loopback proxy credentials. */
+export type HarnessAgentTools = RunAgentToolsPlan & {
+  readonly token: string;
+  readonly url: string;
+};
+
 export interface HarnessSessionContext {
   readonly imageStore?: import("./output-images.js").ToolImageStore;
   readonly voiceCall?: HarnessVoiceCall;
@@ -264,7 +270,7 @@ export interface HarnessSessionContext {
   readonly attachmentDirectory?: string;
   /** Durable per-Thread access policy snapshotted onto this Run. */
   readonly accessMode: ThreadAccessMode;
-  readonly agentTools: RunAgentToolsPlan;
+  readonly agentTools: HarnessAgentTools;
   readonly environmentId: EnvironmentId;
   readonly history: readonly Message[];
   readonly historyWindow: RunHistoryWindow;

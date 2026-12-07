@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+  printf '%s\n' 'Usage: bash deploy/home/install-scheduler.sh HOME_DIR [UNIT_PREFIX]' \
+    'Installs the Home systemd service and its update, backup and maintenance timers.'
+  exit 0
+fi
 set -euo pipefail
 home_dir=$1
 unit_dir=${OPENSTEER_HOME_UNIT_DIR:-/etc/systemd/system} # Set only by tests.

@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -8,14 +8,21 @@ import {
   encodeAckRecord,
   encodeKeyReqRecord,
 } from "@opensteer/media";
+import { BrowserSurfaceIdSchema } from "@opensteer/protocol/browser";
+import type { BrowserRuntime } from "@opensteer/browser-runtime-core";
 import { describe, expect, it, vi } from "vitest";
-import type { MediaPortAttachSink } from "../browser/capture/tab-capture-host.js";
+import type {
+  TabCaptureLease,
+  TabCaptureLeaseOptions,
+  TabCaptureService,
+} from "../browser/capture/tab-capture-service.js";
 
 const fakes = vi.hoisted(() => ({
   prepare: vi.fn(async () => undefined),
   nativeProfilesAvailable: true,
   close: vi.fn(),
   runtime: vi.fn(),
+  shutdown: vi.fn(async () => undefined),
   launcher: vi.fn(),
   start: vi.fn(async () => ({ host: "127.0.0.1", port: 1 })),
   serverClose: vi.fn(async () => undefined),
@@ -29,14 +36,19 @@ const fakes = vi.hoisted(() => ({
 }));
 vi.mock("../browser/electron-browser-launcher.js", () => ({
   ElectronBrowserLauncher: class {
-    constructor(options: unknown) {
+    readonly #options: { mediaCapture?: TabCaptureLease };
+    constructor(options: { mediaCapture?: TabCaptureLease }) {
+      this.#options = options;
       fakes.launcher(options);
     }
     get nativeProfilesAvailable() {
       return fakes.nativeProfilesAvailable;
     }
     prepare = fakes.prepare;
-    close = fakes.close;
+    close() {
+      fakes.close();
+      this.#options.mediaCapture?.release();
+    }
   },
 }));
 vi.mock("@opensteer/browser-runtime-core", async (importOriginal) => ({
@@ -49,6 +61,7 @@ vi.mock("@opensteer/browser-runtime-core", async (importOriginal) => ({
     constructor(options: unknown) {
       fakes.runtime(options);
     }
+    shutdown = fakes.shutdown;
     attachStandardCdp(...args: unknown[]) {
       return fakes.attachStandardCdp(...args);
     }
@@ -66,6 +79,12 @@ vi.mock("@opensteer/browser-runtime-core", async (importOriginal) => ({
   sessionFilesRoot: (root: string) => `${root}/sessions`,
 }));
 import { startLocalBrowserRuntime } from "./local-browser-runtime.js";
+
+function captureFixture() {
+  const mediaCapture = { startCapture: vi.fn(), release: vi.fn() } satisfies TabCaptureLease;
+  const lease = vi.fn((_options: TabCaptureLeaseOptions) => mediaCapture);
+  return { lease, mediaCapture, tabCapture: { lease } as unknown as TabCaptureService };
+}
 
 describe("local browser composition", () => {
   it("prepares before advertising and passes the same durable root to engine and runtime", async () => {
@@ -122,19 +141,84 @@ describe("local browser composition", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
-  it("closes preparation resources if preparing fails", async () => {
-    fakes.prepare.mockRejectedValueOnce(new Error("cannot prepare"));
+  it.each([
+    ["constructing the launcher", fakes.launcher],
+    ["preparing the launcher", fakes.prepare],
+    ["constructing the runtime", fakes.runtime],
+    ["constructing the server", fakes.server],
+    ["starting the server", fakes.start],
+  ] as const)("releases the capture lease when startup fails while %s", async (stage, fail) => {
+    const error = new Error(`Failed while ${stage}`);
+    fail.mockImplementationOnce(() => {
+      throw error;
+    });
+    const { mediaCapture, tabCapture } = captureFixture();
     const directory = await mkdtemp(path.join(tmpdir(), "local-browser-composition-"));
-    await expect(
-      startLocalBrowserRuntime({
+    try {
+      await expect(
+        startLocalBrowserRuntime({
+          downloads: { accept: vi.fn() },
+          pagePolicyPreloadPath: "/page.cjs",
+          profileRoot: directory,
+          runtimeId: "test",
+          tabCapture,
+        }),
+      ).rejects.toBe(error);
+      expect(mediaCapture.release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("logs capture and stream diagnostics and forwards a Team lease's direct ports", async () => {
+    const { lease, mediaCapture, tabCapture } = captureFixture();
+    const directory = await mkdtemp(path.join(tmpdir(), "local-browser-composition-"));
+    const logPath = path.join(directory, "browser.log");
+    const mediaPortSink = { attachMediaStreamPort: vi.fn(() => true) };
+    try {
+      const handle = await startLocalBrowserRuntime({
         downloads: { accept: vi.fn() },
+        logPath,
+        mediaPortSink,
         pagePolicyPreloadPath: "/page.cjs",
         profileRoot: directory,
-        runtimeId: "test",
-      }),
-    ).rejects.toThrow("cannot prepare");
-    await rm(directory, { recursive: true, force: true });
-    expect(fakes.close).toHaveBeenCalled();
+        runtimeId: "team-browser",
+        tabCapture,
+      });
+      const captureDiagnostic = {
+        event: "media.capture.capture-ended",
+        owner: "team-browser",
+        stream: 7,
+        reason: "track-ended",
+      } as const;
+      const streamDiagnostic = {
+        event: "browser.stream.recovered",
+        stream: 7,
+        surfaceId: BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000001"),
+        afterAttempts: 1,
+      } as const;
+      try {
+        expect(fakes.launcher).toHaveBeenCalledWith(expect.objectContaining({ mediaCapture }));
+        const [{ owner, onDiagnostic, portSink }] = lease.mock.calls[0]!;
+        expect(owner).toBe("team-browser");
+        onDiagnostic!(captureDiagnostic);
+        const runtimeOptions = fakes.runtime.mock.calls.at(-1)![0] as ConstructorParameters<
+          typeof BrowserRuntime
+        >[0];
+        runtimeOptions.onStreamDiagnostic!(streamDiagnostic);
+        const port = {} as Electron.MessagePortMain;
+        expect(portSink.attachMediaStreamPort(7, port)).toBe(true);
+        expect(mediaPortSink.attachMediaStreamPort).toHaveBeenCalledExactlyOnceWith(7, port);
+      } finally {
+        await handle.stop();
+      }
+      expect(mediaCapture.release).toHaveBeenCalledOnce();
+      const log = await readFile(logPath, "utf8");
+      expect(log).toContain(JSON.stringify(captureDiagnostic));
+      expect(log).toContain(JSON.stringify(streamDiagnostic));
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("P1-1: disposes any prior MessagePort bound to the same stream and cleans up all ports on stop", async () => {
@@ -154,16 +238,16 @@ describe("local browser composition", () => {
     );
 
     const directory = await mkdtemp(path.join(tmpdir(), "local-browser-media-ports-"));
+    const { lease, tabCapture } = captureFixture();
     const handle = await startLocalBrowserRuntime({
       downloads: { accept: vi.fn() },
       pagePolicyPreloadPath: "/page.cjs",
       profileRoot: directory,
       runtimeId: "media-ports",
+      tabCapture,
     });
 
-    const launcherOpts = fakes.launcher.mock.calls.at(-1)![0] as {
-      mediaPortSink: MediaPortAttachSink;
-    };
+    const [{ portSink }] = lease.mock.calls[0]!;
     const makePort = () => {
       const emitter = new EventEmitter();
       const posted: Uint8Array[] = [];
@@ -187,11 +271,11 @@ describe("local browser composition", () => {
     const port2 = makePort();
     const portOther = makePort();
 
-    expect(launcherOpts.mediaPortSink.attachMediaStreamPort(7, port1 as never)).toBe(true);
+    expect(portSink.attachMediaStreamPort(7, port1 as never)).toBe(true);
     expect(port1.started).toBe(true);
 
     // Rebinding stream 7 immediately disposes port1 (sends CLOSE, closes port, unregisters control).
-    expect(launcherOpts.mediaPortSink.attachMediaStreamPort(7, port2 as never)).toBe(true);
+    expect(portSink.attachMediaStreamPort(7, port2 as never)).toBe(true);
     expect(port1.closed).toBe(true);
     expect(unregisters[0]).toHaveBeenCalledTimes(1);
     expect(port1.posted.map((b) => decodeMediaRecord(b))).toContainEqual({
@@ -208,7 +292,7 @@ describe("local browser composition", () => {
     expect(fakes.sendRecord).toHaveBeenCalledWith(validRec);
 
     // Stopping the runtime disposes all remaining active media ports.
-    expect(launcherOpts.mediaPortSink.attachMediaStreamPort(8, portOther as never)).toBe(true);
+    expect(portSink.attachMediaStreamPort(8, portOther as never)).toBe(true);
     await handle.stop();
     expect(port2.closed).toBe(true);
     expect(portOther.closed).toBe(true);

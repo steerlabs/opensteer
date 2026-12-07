@@ -64,7 +64,14 @@ async function removeOrganizations(database: Parameters<Migration["up"]>[0]): Pr
         ) rows;
       end if;
       if held is not null then
-        raise exception 'Organizations cannot be removed while these exist; an operator must decide what becomes of them first: %', held;
+        raise exception 'Organizations cannot be removed while these exist; an operator must decide what becomes of them first: %', held
+          using hint = $recovery$
+1. Stop old Account writers. In Stripe, cancel organization seat subscriptions, void or refund outstanding seat-change invoices, and expire or refund outstanding organization checkouts.
+2. Keep each work Home only for its assignee. If the assignee is gone, retire the work Home. If the assignee already has a live personal Home, retire one before transferring the work Home. Decommission a retiring work Home's VM, DNS, backups, and egress first.
+3. In one Account DB transaction, clear work_assignment_id on each work Cloud Computer. For a kept Home, set account_id to the assignee, verify deployments.owner_account_id matches, and replace all four Stripe IDs (checkout, customer, subscription, price) with real personal billing IDs and matching billing_currency and billing_status. Never invent Stripe IDs.
+   For a retired Home, clear account_id, set state and phase to deleted and billing_status to canceled, fill missing deletion_requested_at, deleted_at, tombstoned_at, and billing_settled_at with now(), then replace the work: IDs with a unique non-Stripe marker such as retired-work:<computer-id>.
+   Delete the organization rows in order: work_audit_batches, work_audit_records, work_assignments, organization_seat_changes, organization_checkouts, organization_invitations, organization_members, organizations.
+4. Commit, then restart Account to retry 0037_remove_organizations.$recovery$;
       end if;
     end $remove$;
     alter table public.cloud_computers drop constraint if exists cloud_computer_work_billing;

@@ -1,3 +1,4 @@
+import { assignmentCancellationMigrationName } from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { RequestSchema, TabIdSchema, createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
@@ -38,6 +39,10 @@ import {
 import { bridgeConnectionsMigrationName } from "./bridge-connections-migration.js";
 import { chatRoutesEndMigrationName } from "./chat-routes-end-migration.js";
 import { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
+import { tabPreviewsMigrationName } from "./tab-previews-migration.js";
+import { retiredHarnessConfigMigrationName } from "./retired-harness-config-migration.js";
+import { agentHomeInstructionsMigrationName } from "./agent-home-instructions-migration.js";
+import { taskWorkMigrationName } from "./task-work-migration.js";
 import { preparePersonalConversion } from "./personal-state.test-support.js";
 import { finishPersonalStateUpgrade } from "./personal-state-upgrade.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -170,10 +175,15 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0145_temporary_computers",
         "0146_sidebar_is_parentless_task_contract",
         appUnifiedHostedPublishingMigrationName,
+        tabPreviewsMigrationName,
         "0148_ui_builds_contract",
         "0149_plugin_registry",
+        retiredHarnessConfigMigrationName,
+        agentHomeInstructionsMigrationName,
         "0150_plugin_server_cutover",
         pluginConnectionsMigrationName,
+        taskWorkMigrationName,
+        assignmentCancellationMigrationName,
         "0152_hosted_plugin_versions_contract",
         pluginFinalCutoverMigrationName,
         "0154_plugin_access_off_or_all",

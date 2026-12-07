@@ -15,6 +15,13 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/test-vm/guest-contract-journey.ts\nChecks fixture, authority and keychain handling inside a disposable Mac VM.",
+  );
+  process.exit(0);
+}
+
 const out = realpathSync(mkdtempSync(path.join(tmpdir(), "opensteer-mobile-guest-contract-")));
 const results: { name: string; passed: boolean; error?: string }[] = [];
 const transport = String.raw`#!/usr/bin/env node

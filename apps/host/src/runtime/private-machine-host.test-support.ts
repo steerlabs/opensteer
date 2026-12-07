@@ -29,6 +29,8 @@ import {
   type RunnerDescriptor,
   type RunnerProof,
   agentSessionGuardsCapability,
+  hostInternalRoutePaths,
+  runExecuteRequiredCapabilities,
 } from "@opensteer/protocol";
 import {
   createRunnerAuthenticationSignature,
@@ -130,9 +132,7 @@ export async function startPrivateMachineHost(
     ...(options.webDistribution
       ? { mode: "production" as const, webDistribution: options.webDistribution }
       : {}),
-    ...(options.canonicalOrigin
-      ? { canonicalOrigin: options.canonicalOrigin, runtimeOrigin: options.canonicalOrigin }
-      : {}),
+    ...(options.canonicalOrigin ? { canonicalOrigin: options.canonicalOrigin } : {}),
   };
   await mkdir(config.personal!.agentHome, { recursive: true });
   let runtime: PersonalHostRuntime | undefined;
@@ -477,14 +477,8 @@ export async function connectCallerMachine(
       agentSessionGuardsCapability,
       "filesystem",
       "network-egress",
-      "native-session-continuation-v1",
-      "assignments-v1",
-      "steer-answer-v1",
+      ...runExecuteRequiredCapabilities,
       "browser-page-input-v1",
-      "thread-state-v1",
-      "requester-time-zone-v1",
-      "agent-tools-plan-v1",
-      "execution-plane-v2",
       runEventsCapability,
       ...(input.voice ? ["voice-run-v1"] : []),
       ...(input.restartsRuns ? ["attempts-v1"] : []),
@@ -799,7 +793,13 @@ export async function acceptCallerRun(
     get attempt() {
       return current;
     },
-    integrationTools: context.agentTools,
+    integrationTools: {
+      ...context.agentTools,
+      get token() {
+        return current.toolsToken;
+      },
+      url: new URL(hostInternalRoutePaths.mcp, host.origin).href,
+    },
     complete: async () => {
       release();
       await report(current, "run.completed", { status: "completed" });
@@ -827,7 +827,7 @@ export async function acceptCallerRun(
         { type: "host.grants.credentials" }
       >;
       if (result.status === "issued") {
-        current = { ...current, toolsToken: result.credentials.agentTools };
+        current = { ...current, toolsToken: result.credentials.run };
       }
       return result.status;
     },
@@ -924,7 +924,7 @@ function startAttempt(caller: CallerMachine, command: ExecuteCommand): CallerAtt
   );
   caller.primary.activeRunIds = [...caller.primary.activeRunIds, context.runId];
   return {
-    toolsToken: context.agentTools.token,
+    toolsToken: context.runToken,
     bindingGeneration: context.bindingGeneration,
     nextOrdinal: firstOrdinal + 1,
   };

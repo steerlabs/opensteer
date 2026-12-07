@@ -138,17 +138,18 @@ const keyboard = keyRows
   )
   .join("");
 const tag = '<span class="pc-tag"><b>IT ASSET</b><i></i><small>WH • 04172</small></span>';
+const VEIL = `<i class="fl-veil" aria-hidden="true"></i>`;
 export const PC = `<div class="pc-hinge">
-  <div class="pc-shell fl-shade"><span class="pc-badge">PRO 14</span></div>
-  <div class="pc-rim fl-shade"></div><div class="pc-rim pc-rim--left fl-shade"></div><div class="pc-rim pc-rim--right fl-shade"></div>
-  <div class="pc-lid fl-shade"><i class="pc-camera"></i><div class="pc-screen"><i class="pc-glass"></i>
+  <div class="pc-shell"><span class="pc-badge">PRO 14</span>${VEIL}</div>
+  <div class="pc-rim">${VEIL}</div><div class="pc-rim pc-rim--left">${VEIL}</div><div class="pc-rim pc-rim--right">${VEIL}</div>
+  <div class="pc-lid"><i class="pc-camera"></i><div class="pc-screen"><i class="pc-glass"></i>
     <div class="pc-desktop">${wallpaper}<div class="pc-shortcuts"><span>${bin}Recycle Bin</span><span>${folder}Warehouse</span></div>
     ${legacy}${taskbar}</div>
-  </div><span class="pc-model">PRO 14 G6</span></div>
+  </div><span class="pc-model">PRO 14 G6</span>${VEIL}</div>
 </div>
-<div class="pc-deck fl-shade"><i class="pc-glow"></i><i class="pc-barrel"></i><i class="pc-barrel pc-barrel--right"></i><i class="pc-speaker"></i><i class="pc-power">⏻</i>
+<div class="pc-deck"><i class="pc-glow"></i><i class="pc-barrel"></i><i class="pc-barrel pc-barrel--right"></i><i class="pc-speaker"></i><i class="pc-power">⏻</i>
 <div class="pc-keys">${keyboard}<i class="pc-stick"></i></div>
-<div class="pc-pad"><div class="pc-buttons"><i></i><i></i><i></i></div></div><i class="pc-reader"></i>${tag}</div>
-<div class="pc-front fl-shade"><i></i></div>
-<div class="pc-side fl-shade"><i class="pc-usbc"></i><i class="pc-usbc"></i><i class="pc-hdmi"></i><i class="pc-usba"></i><i class="pc-jack"></i></div>
-<div class="pc-side pc-side--right fl-shade"><i class="pc-vent"></i><i class="pc-usba"></i><i class="pc-slot"></i></div>`;
+<div class="pc-pad"><div class="pc-buttons"><i></i><i></i><i></i></div></div><i class="pc-reader"></i>${tag}${VEIL}</div>
+<div class="pc-front"><i></i>${VEIL}</div>
+<div class="pc-side"><i class="pc-usbc"></i><i class="pc-usbc"></i><i class="pc-hdmi"></i><i class="pc-usba"></i><i class="pc-jack"></i>${VEIL}</div>
+<div class="pc-side pc-side--right"><i class="pc-vent"></i><i class="pc-usba"></i><i class="pc-slot"></i>${VEIL}</div>`;

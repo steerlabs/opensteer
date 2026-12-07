@@ -107,6 +107,7 @@ const registry = agentCommandRegistry({
     "move",
     "configure",
     "interrupt",
+    "stopTask",
   ),
   requests: ranFor("answerRequest"),
   owner: () => async (_userId, command) => ({ type: command.command.type }) as never,

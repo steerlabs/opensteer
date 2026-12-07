@@ -4,6 +4,7 @@ export * from "./browser-bridge.js";
 export * from "./browser-relay.js";
 export * from "./fence-ledger.js";
 export * from "./fenced-dispatch.js";
+export * from "./host-transport.js";
 export * from "./identity.js";
 export * from "./media-uplink.js";
 export * from "./module-connection.js";

@@ -606,7 +606,8 @@ export async function listThreadsForOwner(
   ownerId: UserId,
   limit = 10_000,
   options?: {
-    readonly authority: Extract<ThreadCallerAuthority, { kind: "connection" }>;
+    readonly nativeOnly?: boolean;
+    readonly authority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
     readonly openOnly?: true;
     readonly query?: string;
     readonly folder?: string;
@@ -614,19 +615,20 @@ export async function listThreadsForOwner(
 ): Promise<readonly Thread[]> {
   const read = async (db: Kysely<DatabaseSchema>) => {
     await requirePersonalOwner(db, ownerId);
-    const scope = options && (await connectionTaskReadScope(db, options.authority));
+    const scope = options?.authority && (await connectionTaskReadScope(db, options.authority));
     let query = db
       .selectFrom("threads")
       .selectAll("threads")
       .select([
-        options ? sql<number>`0`.as("pendingRequests") : threadPendingRequestsSelection,
+        options?.authority ? sql<number>`0`.as("pendingRequests") : threadPendingRequestsSelection,
         threadVisitSelection,
         threadProviderSessionSelection,
         threadContinuationIdentitySelection,
       ])
+      .$if(options?.nativeOnly === true, (query) => query.where("threads.worker", "=", "native"))
       .orderBy("threads.updatedAt", "desc")
       .limit(boundedLimit(limit, 10_000));
-    if (options) {
+    if (options?.authority) {
       query = query
         .where("threads.createdBy", "=", ownerId)
         .where(sidebarTaskSql())
@@ -644,7 +646,7 @@ export async function listThreadsForOwner(
     }
     return threadsFromRows(await query.execute());
   };
-  return options ? withPersonalReadTransaction(database, read) : read(database);
+  return options?.authority ? withPersonalReadTransaction(database, read) : read(database);
 }
 export async function ownerThreadPageForOwner(
   database: Kysely<DatabaseSchema>,

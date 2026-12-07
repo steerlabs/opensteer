@@ -1,11 +1,10 @@
-import { apiVersionHeaders } from "@opensteer/deployment-authority";
-import { runnerFileRequest } from "./host-http.js";
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open, readdir, rename, rm } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { constants, type Stats } from "node:fs";
+import { open, readdir, rename, rm } from "node:fs/promises";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { AttachmentPageSchema, ThreadIdSchema, type ReadyAttachment } from "@opensteer/core";
-import { runnerHttpTransport, type RunnerTransportPolicy } from "@opensteer/runner-client";
+import { hostRoute, runnerFileRoutePaths, type RunAttachmentPlan } from "@opensteer/protocol";
+import { HostTransportError, type HostTransport } from "@opensteer/runner-client";
 import {
   ensurePrivateDirectory,
   noFollowFlag,
@@ -18,32 +17,58 @@ export interface ResolvedRunnerAttachment {
   readonly path: string;
 }
 
-export interface AttachmentCapabilityPlan {
-  readonly token: string;
+interface AttachmentPreparation {
+  readonly threadId: string;
+  readonly signal: AbortSignal;
+  readonly token: () => string;
+  readonly inventory: RunAttachmentPlan | null;
+  readonly required: ReadonlySet<string>;
+}
+
+interface VerifiedFile {
+  readonly sha256: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+}
+
+function verifiedFile(sha256: string, stat: Stats): VerifiedFile {
+  return {
+    sha256,
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+  };
+}
+
+function matchesVerifiedFile(file: VerifiedFile, sha256: string, stat: Stats): boolean {
+  return (
+    file.sha256 === sha256 &&
+    file.dev === stat.dev &&
+    file.ino === stat.ino &&
+    file.size === stat.size &&
+    file.mtimeMs === stat.mtimeMs &&
+    file.ctimeMs === stat.ctimeMs
+  );
 }
 
 /**
- * A model-visible cache separate from Runner identity, profile and thread state.
- * The Host inventory is scoped to references the current Run may see, and every
- * use verifies bytes. Each file lives at `<Thread>/<attachment ID>/<name>`: the
- * immutable ID keeps paths unique, and the leaf keeps the name the user gave
- * it, reduced to one safe path segment, because whatever reads the file — an
- * upload form, a model, a command — takes its name and type from it.
+ * Model-visible files live at `<Thread>/<attachment ID>/<name>`. IDs are immutable
+ * and the leaf preserves the user's name for consumers that infer a file's type.
  */
 export class AttachmentCache {
   readonly #root: string;
-  readonly #fetch: typeof globalThis.fetch | undefined;
-  readonly #transport: RunnerTransportPolicy;
+  readonly #hostTransport: HostTransport;
   readonly #preparations = new Map<string, Promise<void>>();
+  readonly #verifiedFiles = new Map<string, VerifiedFile>();
 
-  constructor(options: {
-    readonly root: string;
-    readonly transport: RunnerTransportPolicy;
-    readonly fetch?: typeof globalThis.fetch;
-  }) {
+  constructor(options: { readonly root: string; readonly hostTransport: HostTransport }) {
     this.#root = resolve(options.root);
-    this.#fetch = options.fetch;
-    this.#transport = options.transport;
+    this.#hostTransport = options.hostTransport;
   }
 
   get root(): string {
@@ -52,128 +77,177 @@ export class AttachmentCache {
 
   /** The Host is authoritative; a new Runner reconstructs this disposable cache. */
   async reset(): Promise<void> {
+    await Promise.all(this.#preparations.values());
+    this.#verifiedFiles.clear();
     await rm(this.#root, { force: true, recursive: true });
     await ensurePrivateDirectory(this.#root);
   }
 
   async clear(threadId: string): Promise<void> {
     ThreadIdSchema.parse(threadId);
-    const prior = this.#preparations.get(threadId) ?? Promise.resolve();
-    await prior;
-    const directory = await this.directory(threadId);
-    for (const entry of await readdir(directory))
-      await rm(join(directory, entry), { force: true, recursive: true });
+    await this.#serialize(threadId, async () => {
+      const directory = await this.directory(threadId);
+      this.#forgetFiles(directory);
+      for (const entry of await readdir(directory))
+        await rm(join(directory, entry), { force: true, recursive: true });
+    });
   }
 
   async directory(threadId: string): Promise<string> {
     ThreadIdSchema.parse(threadId);
-    await ensurePrivateDirectory(this.#root);
+    await ensurePrivateDirectory(this.#root, "Attachment cache root is not a directory");
     const directory = join(this.#root, threadId);
-    await ensurePrivateDirectory(directory);
+    await ensurePrivateDirectory(directory, "Attachment cache Thread path is not a directory");
     return directory;
   }
 
-  async prepare(input: {
-    readonly plan: AttachmentCapabilityPlan;
-    readonly signal: AbortSignal;
-    readonly threadId: string;
-  }): Promise<ReadonlyMap<string, ResolvedRunnerAttachment>> {
-    const prior = this.#preparations.get(input.threadId) ?? Promise.resolve();
-    const result = prior.then(() => this.#prepareLocked(input));
-    const settled = result.then(
+  prepare(input: AttachmentPreparation): Promise<ReadonlyMap<string, ResolvedRunnerAttachment>> {
+    if (!ThreadIdSchema.safeParse(input.threadId).success)
+      return Promise.reject(new Error("Invalid attachment cache Thread ID"));
+    return this.#serialize(input.threadId, async () => {
+      input.signal.throwIfAborted();
+      const directory = await this.directory(input.threadId);
+      let inventory = new Map<string, ReadyRunnerAttachment>();
+      if (input.inventory?.complete) {
+        for (const attachment of input.inventory.inventory)
+          this.#addAttachment(inventory, input.threadId, attachment);
+      } else {
+        inventory = await this.#list(input);
+      }
+      await this.#prune(directory, inventory, input.signal);
+      return await this.#download(directory, [...inventory.values()], input);
+    });
+  }
+
+  async #serialize<T>(threadId: string, work: () => Promise<T>): Promise<T> {
+    const prior = this.#preparations.get(threadId) ?? Promise.resolve();
+    const result = prior.then(() => work());
+    const done = result.then(
       () => undefined,
       () => undefined,
     );
-    this.#preparations.set(input.threadId, settled);
+    this.#preparations.set(threadId, done);
     try {
       return await result;
     } finally {
-      if (this.#preparations.get(input.threadId) === settled)
-        this.#preparations.delete(input.threadId);
+      if (this.#preparations.get(threadId) === done) this.#preparations.delete(threadId);
     }
   }
 
-  async #prepareLocked(input: {
-    readonly plan: AttachmentCapabilityPlan;
-    readonly signal: AbortSignal;
-    readonly threadId: string;
-  }): Promise<ReadonlyMap<string, ResolvedRunnerAttachment>> {
-    if (!ThreadIdSchema.safeParse(input.threadId).success) {
-      throw new Error("Invalid attachment cache Thread ID");
-    }
-    await ensurePrivateDirectory(this.#root, "Attachment cache root is not a directory");
-    const directory = join(this.#root, input.threadId);
-    await ensurePrivateDirectory(directory, "Attachment cache Thread path is not a directory");
+  async #list(input: AttachmentPreparation): Promise<Map<string, ReadyRunnerAttachment>> {
     const inventory = new Map<string, ReadyRunnerAttachment>();
     const cursors = new Set<string>();
+    const route = hostRoute(runnerFileRoutePaths.attachments);
     let cursor: string | null = null;
     do {
-      const path = `/v1/runner/attachments${cursor ? `?after=${encodeURIComponent(cursor)}` : ""}`;
-      const response = await this.#request(path, input.plan.token, input.signal);
-      if (response.status !== 200)
-        throw new Error(`Attachment inventory failed (${response.status})`);
+      const path = cursor ? `${route}?after=${encodeURIComponent(cursor)}` : route;
+      const response = await this.#request(path, input);
       const chunks: Buffer[] = [];
       let length = 0;
-      for await (const chunk of response.body) {
+      for await (const chunk of response) {
         length += chunk.byteLength;
         if (length > 256 * 1024) throw new Error("Attachment inventory page is too large");
         chunks.push(Buffer.from(chunk));
       }
       const parsed = AttachmentPageSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      for (const attachment of parsed.attachments) {
-        if (inventory.has(attachment.id)) throw new Error("Attachment inventory repeated an ID");
-        if (attachment.threadId !== input.threadId || !attachment.messageId) {
-          throw new Error("Attachment inventory returned an unbound or foreign Thread file");
-        }
-        inventory.set(attachment.id, attachment);
-      }
+      for (const attachment of parsed.attachments)
+        this.#addAttachment(inventory, input.threadId, attachment);
       cursor = parsed.nextCursor;
       if (cursor && cursors.has(cursor)) throw new Error("Attachment inventory cursor repeated");
       if (cursor) cursors.add(cursor);
     } while (cursor);
+    return inventory;
+  }
+
+  #addAttachment(
+    inventory: Map<string, ReadyRunnerAttachment>,
+    threadId: string,
+    attachment: ReadyRunnerAttachment,
+  ): void {
+    if (inventory.has(attachment.id)) throw new Error("Attachment inventory repeated an ID");
+    if (attachment.threadId !== threadId || !attachment.messageId)
+      throw new Error("Attachment inventory returned an unbound or foreign Thread file");
+    inventory.set(attachment.id, attachment);
+  }
+
+  async #prune(
+    directory: string,
+    inventory: ReadonlyMap<string, ReadyRunnerAttachment>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    this.#forgetFiles(directory, inventory);
     for (const entry of await readdir(directory)) {
+      signal.throwIfAborted();
       if (entry !== "exports" && !inventory.has(entry))
         await rm(join(directory, entry), { force: true, recursive: true });
     }
-    const result = new Map<string, ResolvedRunnerAttachment>();
-    for (const attachment of inventory.values()) {
-      const folder = join(directory, attachment.id);
-      await ensurePrivateDirectory(folder, "Attachment cache entry is not a directory");
-      const path = join(folder, attachmentFileName(attachment.name));
-      await this.#ensureVerified(path, attachment, input.plan, input.signal);
-      result.set(attachment.id, { attachment, path });
+  }
+
+  #forgetFiles(directory: string, inventory?: ReadonlyMap<string, ReadyRunnerAttachment>): void {
+    for (const path of this.#verifiedFiles.keys()) {
+      const folder = dirname(path);
+      if (dirname(folder) === directory && !inventory?.has(basename(folder)))
+        this.#verifiedFiles.delete(path);
     }
+  }
+
+  async #download(
+    directory: string,
+    files: readonly ReadyRunnerAttachment[],
+    input: AttachmentPreparation,
+  ): Promise<Map<string, ResolvedRunnerAttachment>> {
+    const result = new Map<string, ResolvedRunnerAttachment>();
+    const pending = files.values();
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, input.signal]);
+    const scoped = { ...input, signal };
+    const worker = async () => {
+      try {
+        for (const attachment of pending) {
+          signal.throwIfAborted();
+          const folder = join(directory, attachment.id);
+          await ensurePrivateDirectory(folder, "Attachment cache entry is not a directory");
+          const path = join(folder, attachmentFileName(attachment.name));
+          await this.#ensureVerified(path, attachment, scoped);
+          result.set(attachment.id, { attachment, path });
+        }
+      } catch (error) {
+        abort.abort(error);
+        throw error;
+      }
+    };
+    await Promise.allSettled(Array.from({ length: Math.min(4, files.length) }, worker));
+    signal.throwIfAborted();
     return result;
   }
 
   async #ensureVerified(
     path: string,
     attachment: ReadyRunnerAttachment,
-    plan: AttachmentCapabilityPlan,
-    signal: AbortSignal,
+    input: AttachmentPreparation,
   ): Promise<void> {
-    const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return undefined;
-      throw error;
-    });
-    if (existing?.isFile() && (await verifiedFile(path, attachment))) return;
-    if (existing && !existing.isFile())
-      throw new Error("Attachment cache path is not a regular file");
+    if (await this.#verifyCachedFile(path, attachment, input.signal)) return;
+    this.#verifiedFiles.delete(path);
+    await rm(path, { force: true });
 
-    const temporary = `${path}.${randomUUID()}.partial`;
-    const response = await this.#request(
-      `/v1/runner/attachments/${encodeURIComponent(attachment.id)}/content`,
-      plan.token,
-      signal,
+    // Stage outside the Thread directory so readers never see partial files.
+    const stagingDirectory = join(this.#root, ".staging");
+    await ensurePrivateDirectory(
+      stagingDirectory,
+      "Attachment cache staging path is not a directory",
     );
-    if (response.status !== 200) throw new Error(`Attachment download failed (${response.status})`);
+    const temporary = join(stagingDirectory, `${randomUUID()}.partial`);
+    const route = hostRoute(runnerFileRoutePaths.attachmentContent, {
+      attachmentId: attachment.id,
+    });
     const output = await open(temporary, "wx", 0o600);
     let installed = false;
     try {
+      const response = await this.#request(route, input);
       const hash = createHash("sha256");
       let length = 0;
-      for await (const chunk of response.body) {
-        signal.throwIfAborted();
+      for await (const chunk of response) {
+        input.signal.throwIfAborted();
         length += chunk.byteLength;
         if (length > attachment.sizeBytes)
           throw new Error("Attachment download exceeded declared size");
@@ -189,49 +263,84 @@ export class AttachmentCache {
       if (length !== attachment.sizeBytes) throw new Error("Attachment download size mismatch");
       if (hash.digest("hex") !== attachment.sha256) throw new Error("Attachment checksum mismatch");
       await setPrivateHandleMode(output, 0o444);
-      await output.close();
+      const beforeRename = await output.stat();
+      input.signal.throwIfAborted();
       await rename(temporary, path);
       installed = true;
+      // Rename can change ctime. Record the installed identity through our descriptor.
+      const stat = await output.stat();
+      if (
+        (stat.mode & 0o777) === 0o444 &&
+        stat.size === attachment.sizeBytes &&
+        stat.mtimeMs === beforeRename.mtimeMs
+      )
+        this.#verifiedFiles.set(path, verifiedFile(attachment.sha256, stat));
     } finally {
       await output.close().catch(() => undefined);
       if (!installed) await rm(temporary, { force: true });
     }
   }
 
-  async #request(
+  async #verifyCachedFile(
     path: string,
-    token: string,
+    attachment: ReadyRunnerAttachment,
     signal: AbortSignal,
-  ): Promise<{ readonly status: number; readonly body: AsyncIterable<Uint8Array> }> {
-    const headers = {
-      authorization: `Bearer ${token}`,
-      ...apiVersionHeaders(),
-    };
-    if (this.#fetch) {
-      const { url } = await runnerHttpTransport(this.#transport, path);
-      const response = await this.#fetch(url, {
-        headers,
-        redirect: "error",
-        signal,
-      });
-      if (!response.body) throw new Error("Host returned an empty attachment response");
-      return { status: response.status, body: response.body };
-    }
-    const body = await runnerFileRequest(this.#transport, path, headers, signal);
-    return { status: body.statusCode ?? 0, body };
-  }
-}
+  ): Promise<boolean> {
+    const handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NONBLOCK | noFollowFlag(),
+    ).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ELOOP") return undefined;
+      throw error;
+    });
+    if (!handle) return false;
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || (stat.mode & 0o777) !== 0o444 || stat.size !== attachment.sizeBytes)
+        return false;
+      const sha256 = attachment.sha256;
+      const previous = this.#verifiedFiles.get(path);
+      if (previous && matchesVerifiedFile(previous, sha256, stat)) return true;
 
-async function verifiedFile(path: string, attachment: ReadyRunnerAttachment): Promise<boolean> {
-  const handle = await open(path, constants.O_RDONLY | noFollowFlag());
-  try {
-    const details = await handle.stat();
-    if (!details.isFile() || details.size !== attachment.sizeBytes) return false;
-    const hash = createHash("sha256");
-    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
-    return hash.digest("hex") === attachment.sha256;
-  } finally {
-    await handle.close();
+      const hash = createHash("sha256");
+      const buffer = Buffer.alloc(64 * 1024);
+      let remaining = stat.size;
+      while (remaining > 0) {
+        signal.throwIfAborted();
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(remaining, buffer.length));
+        if (bytesRead === 0) return false;
+        hash.update(buffer.subarray(0, bytesRead));
+        remaining -= bytesRead;
+      }
+      const verified = verifiedFile(sha256, stat);
+      if (
+        hash.digest("hex") !== sha256 ||
+        !matchesVerifiedFile(verified, sha256, await handle.stat())
+      )
+        return false;
+      this.#verifiedFiles.set(path, verified);
+      return true;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  async #request(path: string, input: AttachmentPreparation) {
+    input.signal.throwIfAborted();
+    const response = await this.#hostTransport.request(path, {
+      headers: { authorization: `Bearer ${input.token()}` },
+      signal: input.signal,
+    });
+    const status = response.statusCode ?? 0;
+    if (status === 200) return response;
+    response.destroy();
+    throw new HostTransportError({
+      kind: [502, 503, 504, 530].includes(status) ? "gateway" : "refused",
+      method: "GET",
+      origin: this.#hostTransport.origin.origin,
+      route: path.split("?")[0]!,
+      status,
+    });
   }
 }
 

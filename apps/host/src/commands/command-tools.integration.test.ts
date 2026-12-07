@@ -1420,13 +1420,6 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
-    "POST /internal/v1/egress",
-    {
-      kind: "not a Home command",
-      why: "a Run’s outbound network request through the Home’s egress proxy",
-    },
-  ],
-  [
     "POST /maintenance/v1/desktop-update",
     {
       kind: "not a Home command",
@@ -1609,6 +1602,13 @@ const doorRoutes = new Map<string, DoorRoute>([
   [
     "PUT /v1/runner/file-transfers/:id",
     { kind: "not a Home command", why: "the bytes of a file a Run moves between computers" },
+  ],
+  [
+    "PUT /v1/tabs/:tabId/preview",
+    {
+      kind: "not a Home command",
+      why: "a binary thumbnail image uploaded directly for an existing owned tab",
+    },
   ],
 ]);
 

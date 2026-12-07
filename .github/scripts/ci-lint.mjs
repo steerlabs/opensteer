@@ -75,6 +75,12 @@ async function runGroup(commands) {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/ci-lint.mjs\nRuns CI formatting, lint and policy checks. Pull requests use the merge commit to select files.",
+    );
+    process.exit(0);
+  }
   let changed = null;
   if (process.env.CI_EVENT === "pull_request")
     try {

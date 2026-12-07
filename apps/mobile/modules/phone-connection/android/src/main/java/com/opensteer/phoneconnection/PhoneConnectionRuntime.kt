@@ -17,7 +17,7 @@ import java.util.concurrent.ScheduledFuture
 
 interface PhoneBrowserEndpoint {
     fun qualification(deploymentId: String, runnerId: String): JsonObject
-    fun fence(epoch: Int)
+    fun fence(epoch: Int, reason: String = "fenced"): Boolean
     fun detachAgent(epoch: Int, attachmentId: String)
     fun eraseDeployment(deploymentId: String, runnerId: String, epoch: Int): CompletableFuture<JsonArray>
 }
@@ -34,8 +34,9 @@ class PhoneConnectionRuntime private constructor(context: Context) {
     private var observer: ((JsonObject) -> Unit)? = null
     private var eventObserver: ((JsonObject) -> Unit)? = null
     private var retireObserver: ((String) -> Unit)? = null
-    private var foreground = false
-    private var activityForeground = false
+    private val readiness = ConnectionReadiness()
+    private val foreground get() = readiness.foreground
+    private val activityForeground get() = readiness.activityForeground
     private var storageUnavailable = false
     private var connection = "none"
     private var issue: String? = null
@@ -58,7 +59,7 @@ class PhoneConnectionRuntime private constructor(context: Context) {
     private var ticketRequest: String? = null
     private var auxiliaryTicket: String? = null
     private val admission = Admission(::now) { primaryEnd > now() }
-    private var transport: BrowserTransport? = null
+    @Volatile private var transport: BrowserTransport? = null
 
     init {
         try { identity = storage.load(); configureTransport() }
@@ -99,6 +100,7 @@ class PhoneConnectionRuntime private constructor(context: Context) {
             }
         } else {
             configureTransport()
+            if (foreground && activityForeground) connect()
             result.complete(this)
             publish()
         }
@@ -111,7 +113,7 @@ class PhoneConnectionRuntime private constructor(context: Context) {
         transport = null
         publish()
     }
-    @Synchronized fun epoch(): Int = admission.epoch
+    fun epoch(): Int = admission.epoch
     @Synchronized fun prepare(deploymentId: String): JsonObject {
         Wire.requireThat(endpoint != null, "unsupported")
         identity = storage.prepare(deploymentId)
@@ -264,37 +266,63 @@ class PhoneConnectionRuntime private constructor(context: Context) {
         },
     )
     @Synchronized fun setActivityForeground(active: Boolean) {
-        activityForeground = active
-        setForeground(active)
+        if (!active) {
+            if (readiness.setActivityForeground(false)) {
+                admission.active = false
+                close("interrupted")
+                connection = if (identity == null) "none" else "background"
+                publish()
+            }
+            return
+        }
+        readiness.setActivityForeground(true)
+        setForeground(true)
     }
     @Synchronized fun setForeground(active: Boolean) {
+        // Never allow a stale JS setForeground(false) to lock an active Activity.
+        if (!active && activityForeground) return
         Wire.requireThat(!active || activityForeground, "not-foreground")
-        if (foreground == active) {
+        if (!readiness.setForeground(active)) {
             if (active) connect()
             if (active && admission.fence != null) transport?.reportOnline()
             return
         }
-        foreground = active
         admission.active = active
         if (!active) { close("inactive"); connection = if (identity == null) "none" else "background" }
         else connect()
         publish()
     }
+    @Synchronized fun onBrowserQualified() {
+        configureTransport()
+        if (readiness.onBrowserQualified()) {
+            admission.active = true
+            connect()
+        }
+        publish()
+    }
     @Synchronized fun fence(reason: String): Int {
-        if (reason in setOf("initialize", "inactive", "disposed", "deployment-removed", "lease-expired")) {
+        if (reason in setOf("initialize", "inactive", "interrupted", "background", "disposed", "deployment-removed", "lease-expired")) {
             close(reason)
-            if (reason == "inactive") {
-                foreground = false; admission.active = false
+            if (reason in setOf("inactive", "interrupted", "background")) {
+                readiness.clearForegroundOnFence(); admission.active = false
             } else if (reason in setOf("initialize", "lease-expired")) connect()
             return admission.epoch
         }
-        return transport?.fence() ?: admission.advance().also { endpoint?.fence(it) }
+        return transport?.fence(reason) ?: admission.advance().also { endpoint?.fence(it, reason) }
     }
     @Synchronized fun requireEpoch(epoch: Int) { Wire.requireThat(epoch == admission.epoch, "retired-epoch") }
-    @Synchronized fun browser() = transport ?: throw Refused("not-prepared")
+    fun browser() = transport ?: throw Refused("not-prepared")
     @Synchronized fun qualify(deploymentId: String, runnerId: String): JsonObject {
         Wire.requireThat(identity?.text("deploymentId") == deploymentId && identity?.text("runnerId") == runnerId && identity?.text("state") != "retiring", "wrong-deployment")
-        return endpoint?.qualification(deploymentId, runnerId) ?: throw Refused("unsupported")
+        val result = endpoint?.qualification(deploymentId, runnerId) ?: throw Refused("unsupported")
+        if (result["browser"] == JsonPrimitive(true) && result["sharedControl"] == JsonPrimitive(true)) {
+            configureTransport()
+            if (readiness.onBrowserQualified()) {
+                admission.active = true
+                connect()
+            }
+        }
+        return JsonObject(result.toMutableMap().apply { put("epoch", JsonPrimitive(admission.epoch)) })
     }
     fun now(): Long = hostClock?.let { it.serverAt + SystemClock.elapsedRealtime() - it.tickAt } ?: System.currentTimeMillis()
     private fun configureTransport() {
@@ -307,7 +335,8 @@ class PhoneConnectionRuntime private constructor(context: Context) {
             detachBrowser = { epoch, attachmentId -> endpoint?.detachAgent(epoch, attachmentId) },
             scheduleDrain = { task -> worker.schedule(task, 16, TimeUnit.MILLISECONDS); Unit },
             openMedia = ::openMediaUplink,
-            schedule = { delay, task -> val future = worker.schedule(task, delay, TimeUnit.MILLISECONDS); { future.cancel(false); Unit } })
+            schedule = { delay, task -> val future = worker.schedule(task, delay, TimeUnit.MILLISECONDS); { future.cancel(false); Unit } },
+            fenceBrowserWithReason = { epoch, reason -> endpoint?.fence(epoch, reason) ?: true })
     }
     /** Opens the Host's media uplink, `/internal/v1/media`, with a single-use ticket as Bearer. */
     private fun openMediaUplink(ticket: String, listener: WebSocketListener): WebSocket {
@@ -323,7 +352,14 @@ class PhoneConnectionRuntime private constructor(context: Context) {
         if (transport != null) transport!!.offline(reason)
         else {
             val epoch = admission.advance()
-            endpoint?.fence(epoch)
+            val parked = endpoint?.fence(epoch, reason) ?: true
+            eventObserver?.invoke(Wire.fields(
+                "type" to JsonPrimitive("connection"),
+                "state" to JsonPrimitive("offline"),
+                "epoch" to JsonPrimitive(epoch),
+                "reason" to JsonPrimitive(reason),
+                "parked" to JsonPrimitive(parked),
+            ))
         }
         primary?.cancel(); auxiliary?.cancel(); primary = null; auxiliary = null; primaryFence = null
         auxiliaryTicket = null; ticketRequest = null; primaryEnd = 0; retryAt = null
@@ -331,9 +367,20 @@ class PhoneConnectionRuntime private constructor(context: Context) {
     }
     @Synchronized private fun connect() {
         val current = identity ?: return
-        if (identity?.get("leaveRequested") == JsonPrimitive(true) || !foreground || primary != null || current.text("state") !in setOf("pending", "enrolled") || transport == null) return
-        val qualification = endpoint?.qualification(current.text("deploymentId"), current.text("runnerId")) ?: return
-        if (qualification["browser"] != JsonPrimitive(true) || qualification["sharedControl"] != JsonPrimitive(true)) return
+        val state = current.text("state")
+        val leaveRequested = current["leaveRequested"] == JsonPrimitive(true)
+        if (!foreground || !activityForeground || leaveRequested || primary != null || transport == null || state !in setOf("pending", "enrolled")) return
+        val qualification = endpoint?.qualification(current.text("deploymentId"), current.text("runnerId"))
+        val browserQualified = qualification != null &&
+            qualification["browser"] == JsonPrimitive(true) &&
+            qualification["sharedControl"] == JsonPrimitive(true)
+        if (!readiness.canConnect(
+                enrolledState = state,
+                leaveRequested = leaveRequested,
+                hasPrimary = false,
+                hasTransport = true,
+                browserQualified = browserQualified,
+            )) return
         val attempt = ++generation
         connection = "connecting"; issue = null
         worker.execute {

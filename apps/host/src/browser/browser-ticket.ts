@@ -21,6 +21,7 @@ interface IssueBrowserAttachTicketInput {
   readonly creationOrigin: "agent" | "person";
   /** Whom the attachment acts for; only for a runtime that reads it. */
   readonly actor?: "agent" | "person" | undefined;
+  readonly homeAddresses?: boolean;
   readonly operationExpiresAt?: string;
   readonly remainingBudgetMs?: number;
   readonly passkeys?: 1;
@@ -52,9 +53,8 @@ interface BrowserAttachTicketSignerOptions {
   readonly lifetimeMs?: number;
   readonly privateKey: KeyObject;
   /**
-   * The addresses of this Home as they are now (`home-addresses.ts`), put on every ticket that
-   * carries the actor claim so the runtime knows where a tab an agent drives may not go. Held in
-   * memory: issuing reads nothing.
+   * The current addresses of this Home, for runtimes that enforce the Home navigation policy.
+   * Held in memory: issuing reads nothing.
    */
   readonly homeAddresses?: () => ThisHomeAddresses;
 }
@@ -96,8 +96,7 @@ export class BrowserAttachTicketSigner {
     const schema = input.pool
       ? PooledBrowserAttachTicketClaimsSchema
       : BrowserAttachTicketClaimsSchema;
-    // Only a ticket with the actor claim carries the set (B4): no other one pays for it.
-    const home = input.actor ? this.#homeAddresses?.() : undefined;
+    const home = input.homeAddresses === true ? this.#homeAddresses?.() : undefined;
     const wire = home && homeAddressesOnWire(home);
     const claims: RuntimeBrowserAttachTicketClaims = schema.parse({
       access: input.access,
@@ -146,8 +145,6 @@ export class BrowserAttachTicketSigner {
       sessionId: input.sessionId,
       subject: input.subject,
       ...(input.viewport ? { viewport: input.viewport } : {}),
-      // Only beside the actor claim: a runtime that reads it (the Mac's, a pooled one) holds the
-      // tabs agents drive; a phone browser reads neither and refuses a claim it does not know.
       ...(wire ? { homeAddresses: wire satisfies BrowserHomeAddresses } : {}),
     });
     return this.#sign(claims, ticketType);

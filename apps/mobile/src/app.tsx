@@ -1,3 +1,4 @@
+import { noteScrollActivity, whenQuiet } from "./platform/scroll-activity.js";
 import { signInStorage } from "./platform/sign-in-storage.js";
 import { thisPhoneNoun } from "./computers/phone-noun.js";
 import { createPersonalStreamCache, personalCacheFormat } from "@opensteer/client/host";
@@ -30,7 +31,7 @@ import {
   opensteerMobileOAuthClientId,
 } from "@opensteer/core";
 import { getRandomValues } from "expo-crypto";
-import { Directory, File, Paths } from "expo-file-system";
+import { Directory, File, FileMode, Paths } from "expo-file-system";
 import * as Linking from "expo-linking";
 import * as Network from "expo-network";
 import * as Notifications from "expo-notifications";
@@ -38,7 +39,14 @@ import * as SecureStore from "expo-secure-store";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as WebBrowser from "expo-web-browser";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { AppState, Dimensions, Platform, StyleSheet, View } from "react-native";
 import { NavigationContainerRefContext, type InitialState } from "@react-navigation/native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -108,7 +116,7 @@ import { createShownApprovalsFile } from "./iphone-apps/shown-approvals-file.js"
 import { iphoneApps } from "./platform/iphone-apps.js";
 import { AppLinksProvider, type AppLinks } from "./ui/app-links-context.js";
 import { NativeLayoutProvider } from "./ui/native-layout.js";
-import { MobileClientProvider, useMobileState } from "./ui/mobile-client-context.js";
+import { MobileClientProvider, useMobileClient } from "./ui/mobile-client-context.js";
 import { MobileNotificationsProvider } from "./ui/notifications-context.js";
 import { Notice } from "./ui/primitives.js";
 import { StartupFailureView } from "./startup-failure.js";
@@ -173,6 +181,7 @@ interface MobileRoot {
   readonly client: MobileClient;
   readonly iphone: IphoneAppsController;
   readonly notifications: MobileNotifications;
+  readonly cleanupObsoleteFiles: () => void;
 }
 
 let singleton: MobileRoot | null = null;
@@ -317,17 +326,29 @@ function mobileClient(): MobileRoot {
         notifications.registration,
         port.signedInSubject,
       );
-  // Saved state of earlier formats is dropped, not read.
-  void dropEarlierCheckpointFormats(privateFiles, `${root}${storeName}`, personalCacheFormat).catch(
-    () => undefined,
-  );
+  const storageRoot = `${root}${storeName}`;
+  const checkpointDirectory = `${storageRoot}/personal-stream-v${personalCacheFormat}`;
   const personalStreamCache = createPersonalStreamCache(
     fileCheckpointStorage(
       privateFiles,
-      `${root}${storeName}/personal-stream-v${personalCacheFormat}`,
-      // Read only once the client exists: saved state lives exactly as long as its session.
+      checkpointDirectory,
       (deploymentId) => personalSessionLabel(client.sessions, () => new Date())(deploymentId),
+      {
+        readHeader: async (path, maxHeaderBytes) => {
+          // Settle any journal through the same private filesystem used for atomic writes.
+          if (!(await privateFiles.fileExists(path))) return null;
+          const handle = new File(path).open(FileMode.ReadOnly);
+          try {
+            const size = handle.size;
+            if (size === null) throw new Error("The saved checkpoint could not be opened.");
+            return { prefix: await handle.readBytes(maxHeaderBytes), size };
+          } finally {
+            handle.close();
+          }
+        },
+      },
     ),
+    { whenQuiet },
   );
   const client: MobileClient = new MobileClient({
     afterMessageSent: () => {
@@ -416,7 +437,20 @@ function mobileClient(): MobileRoot {
       void previews.reconcile().catch(() => {});
     });
   }
-  singleton = { broker, client, iphone, notifications };
+  let cleanupScheduled = false;
+  const cleanupObsoleteFiles = () => {
+    if (cleanupScheduled) return;
+    cleanupScheduled = true;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        void dropEarlierCheckpointFormats(privateFiles, storageRoot, personalCacheFormat).catch(
+          () => undefined,
+        );
+        void privateFiles.removeFile(`${storageRoot}/unsent-edits-v1.json`).catch(() => undefined);
+      });
+    });
+  };
+  singleton = { broker, cleanupObsoleteFiles, client, iphone, notifications };
   return singleton;
 }
 
@@ -432,7 +466,7 @@ const startupRefusal: StartupFailure | null =
     : { detail: configuration.refusal, title: "This build cannot run" };
 
 export function App(): ReactNode {
-  const [{ broker, client, iphone, notifications }] = useState(mobileClient);
+  const [{ broker, cleanupObsoleteFiles, client, iphone, notifications }] = useState(mobileClient);
   useEffect(() => {
     if (supportsDraftPastes())
       return receiveNativeDraftPastes(client.drafts, subscribeToDraftPastes);
@@ -612,10 +646,12 @@ export function App(): ReactNode {
     const appState = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
       void registration.sync();
-      // A Deployment created on the web or on another device reaches this phone
-      // only through a directory sync, and coming back to the app is when it is
-      // worth asking. The refresh service's own cooldown bounds it.
-      void client.foregrounded();
+    });
+    const detachForeground = client.lifecycle?.onForeground(() => {
+      // Let the connection observe the lifecycle transition before waking it.
+      queueMicrotask(() => {
+        void client.foregrounded();
+      });
     });
     let subject = client.getSnapshot().account.account.identity?.subject ?? null;
     const detachClient = client.subscribe(() => {
@@ -626,21 +662,34 @@ export function App(): ReactNode {
     });
     return () => {
       appState.remove();
+      detachForeground?.();
       detachClient();
     };
   }, [client, notifications]);
 
   useEffect(() => {
+    let previousSubject: string | null | undefined;
+    let previousId: string | null | undefined;
+    let previousStatus: string | undefined;
     const sync = (): void => {
-      const snapshot = client.getSnapshot();
-      const subject = snapshot.account.account.identity?.subject ?? null;
+      const { account, selection } = client.getSnapshot();
+      const subject = account.account.identity?.subject ?? null;
+      if (
+        subject === previousSubject &&
+        selection.deploymentId === previousId &&
+        selection.status === previousStatus
+      )
+        return;
+      previousSubject = subject;
+      previousId = selection.deploymentId;
+      previousStatus = selection.status;
       sideMemory.account(subject);
       if (
         destinations.account(subject) &&
         navigationRef.isReady() &&
-        destinations.mayReconcileSelection(snapshot.selection.deploymentId)
+        destinations.mayReconcileSelection(selection.deploymentId)
       ) {
-        const id = snapshot.selection.deploymentId;
+        const id = selection.deploymentId;
         resetRoot(id === null ? deploymentsRoot() : deploymentRoot(id));
       }
       observeRootSelection();
@@ -655,8 +704,14 @@ export function App(): ReactNode {
     // The open Deployment's session is the one this iPhone's controller may
     // use. Opening another Deployment changes that session, never the
     // Deployment the iPhone was added to.
+    let previousId: string | null | undefined;
+    let previousHost:
+      ReturnType<MobileClient["getSnapshot"]>["selection"]["hostClient"] | undefined;
     const attach = (): void => {
       const { selection } = client.getSnapshot();
+      if (selection.deploymentId === previousId && selection.hostClient === previousHost) return;
+      previousId = selection.deploymentId;
+      previousHost = selection.hostClient;
       iphone.attachHost(
         selection.deploymentId === null || selection.hostClient === null
           ? null
@@ -687,7 +742,7 @@ export function App(): ReactNode {
   // The gesture root encloses the navigator, so the sidebar's drag — which
   // lives inside the stack as its layout — is recognised on the UI thread.
   return (
-    <GestureHandlerRootView style={styles.root}>
+    <GestureHandlerRootView onTouchMoveCapture={noteScrollActivity} style={styles.root}>
       <KeyboardProvider>
         <DictationProvider>
           <MobileClientProvider client={client}>
@@ -731,6 +786,7 @@ export function App(): ReactNode {
                             onReady={() => {
                               destinations.ready();
                               recordNavigation();
+                              cleanupObsoleteFiles();
                             }}
                             onStateChange={recordNavigation}
                             ref={navigationRef}
@@ -757,35 +813,42 @@ export function App(): ReactNode {
   );
 }
 
-/** Names a Deployment the way its row does, for `{Opensteer}`. */
-function useOpensteerFor(controller: IphoneAppsController): (deploymentId: string) => string {
-  const { rows } = useMobileState();
-  const enrollment = useIphoneAppsState(controller).snapshot.enrollment;
-  return (deploymentId) =>
-    opensteerOn(
-      rows.find((row) => row.deploymentId === deploymentId)?.name ??
-        (enrollment?.deploymentId === deploymentId ? enrollment.deploymentName : "Opensteer"),
-    );
+function useDeploymentName(deploymentId: string | null): string | undefined {
+  const client = useMobileClient();
+  const read = useCallback(
+    () =>
+      deploymentId === null
+        ? undefined
+        : client.getSnapshot().rows.find((row) => row.deploymentId === deploymentId)?.name,
+    [client, deploymentId],
+  );
+  return useSyncExternalStore(client.subscribe, read, read);
 }
 
 /** A request waiting on this iPhone, over whatever is open. */
 function IphoneAppsPrompt(props: { readonly controller: IphoneAppsController }): ReactNode {
-  const opensteerFor = useOpensteerFor(props.controller);
+  const enrollment = useIphoneAppsState(props.controller).snapshot.enrollment;
+  const name = useDeploymentName(enrollment?.deploymentId ?? null);
+  const opensteerFor = useCallback(
+    (deploymentId: string) =>
+      opensteerOn(
+        enrollment?.deploymentId === deploymentId
+          ? (name ?? enrollment.deploymentName ?? "Opensteer")
+          : "Opensteer",
+      ),
+    [name, enrollment],
+  );
   return <IphoneApprovalPrompt controller={props.controller} opensteerFor={opensteerFor} />;
 }
 
 /** The iPhone stopped sharing, but the Host it was added to could not be told. */
 function IphoneAppsNotice(props: { readonly controller: IphoneAppsController }): ReactNode {
   const notice = useIphoneAppsState(props.controller).notice;
-  const { rows } = useMobileState();
+  const name = useDeploymentName(notice?.deploymentId ?? null);
   if (notice === null) return null;
   const words = iphoneNotTold(
     notice.name,
-    opensteerOn(
-      rows.find((row) => row.deploymentId === notice.deploymentId)?.name ??
-        notice.deploymentName ??
-        "this Home",
-    ),
+    opensteerOn(name ?? notice.deploymentName ?? "this Home"),
   );
   return (
     <IntegrationNotice

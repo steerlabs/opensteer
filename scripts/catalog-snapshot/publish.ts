@@ -23,7 +23,6 @@
  * or Application Default Credentials (`gcloud auth application-default login`).
  */
 import { parseArgs } from "node:util";
-import { publishRelease } from "./release.ts";
 
 const usage = `Usage:
   pnpm catalog:publish --dir <snapshot> --site <site id> (--previous <snapshot> | --first)
@@ -62,6 +61,8 @@ if (values.help) {
 }
 if (!values.dir || !values.site)
   throw new Error("--dir <snapshot> and --site <site id> are required (pass --help for usage)");
+// Imported after the help check, which then needs none of the engine.
+const { publishRelease } = await import("./release.ts");
 await publishRelease({
   dir: values.dir,
   site: values.site,

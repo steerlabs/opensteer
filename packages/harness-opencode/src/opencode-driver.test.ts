@@ -31,7 +31,7 @@ import {
   opencodePermissionRules,
   opencodeChildPermissionRules,
 } from "./configuration.js";
-import { OpencodeHarnessConfigSchema, TESTED_OPENCODE_VERSION } from "./config.js";
+import { TESTED_OPENCODE_VERSION } from "./config.js";
 import { OpencodeServer } from "./server.js";
 
 // A Run outside any task with nothing earlier to state, for a person whose
@@ -336,7 +336,6 @@ describe("OpenCode inspection", () => {
     const server = await OpencodeServer.start({
       args: [fakeServer],
       cacheHome: directory,
-      config: OpencodeHarnessConfigSchema.parse({}),
       configHome: directory,
       dataHome: directory,
       environment: { ...environment, HOME: directory },
@@ -1762,7 +1761,7 @@ describe("OpenCode bounded transport", () => {
       scenario: "oversized-body",
       sourceId: "anthropic",
       key: "k",
-      config: { maxResponseBytes: 64 * 1_024 },
+      transport: { maxResponseBytes: 64 * 1_024 },
     });
     expect(result?.status).toBe("unavailable");
     expect(result?.detail).toContain("beyond the configured response limit");
@@ -1930,15 +1929,17 @@ async function inspect(options: {
   readonly key?: string;
   readonly config?: Record<string, unknown>;
   readonly fetchModels?: typeof fetch;
+  readonly transport?: ConstructorParameters<typeof OpencodeHarnessDriver>[0]["transport"];
   readonly providerStateKind?: "ambient" | "isolated";
 }): Promise<HarnessInspectionResult | undefined> {
   const directory = await temporaryDirectory();
-  const driver = new OpencodeHarnessDriver(
-    fakeDependencies(
+  const driver = new OpencodeHarnessDriver({
+    ...fakeDependencies(
       options.scenario,
       options.fetchModels ? { fetchModels: options.fetchModels } : {},
     ),
-  );
+    transport: options.transport,
+  });
   if (options.key !== undefined) {
     await signIn(driver, directory, options.sourceId, options.key, options.config ?? {});
   }
@@ -2032,16 +2033,19 @@ interface Fixture {
 async function setup(scenario: string, options: SetupOptions = {}): Promise<Fixture> {
   const directory = options.directory ?? (await temporaryDirectory());
   const capturePath = join(directory, `capture-${Math.random().toString(36).slice(2)}.jsonl`);
-  const driver = new OpencodeHarnessDriver(fakeDependencies(scenario));
-  const harnessInstanceId = createId("harnessInstance") as HarnessInstanceId;
-  const adapter = await driver.create({
-    config: {
-      ...(options.interruptTimeoutMs ? { interruptTimeoutMs: options.interruptTimeoutMs } : {}),
+  const driver = new OpencodeHarnessDriver({
+    ...fakeDependencies(scenario),
+    ...(options.interruptTimeoutMs ? { interruptTimeoutMs: options.interruptTimeoutMs } : {}),
+    transport: {
       ...(options.maxEventLineBytes ? { maxEventLineBytes: options.maxEventLineBytes } : {}),
       ...(options.maxResponseBytes ? { maxResponseBytes: options.maxResponseBytes } : {}),
       ...(options.requestTimeoutMs ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
       ...(options.startupTimeoutMs ? { startupTimeoutMs: options.startupTimeoutMs } : {}),
     },
+  });
+  const harnessInstanceId = createId("harnessInstance") as HarnessInstanceId;
+  const adapter = await driver.create({
+    config: {},
     instanceId: harnessInstanceId,
     sourceId: "opencode",
   });

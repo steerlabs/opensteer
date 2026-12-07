@@ -172,6 +172,12 @@ export const TabUnavailableCodeSchema = z.enum([
   "plugin-no-page",
 ]);
 export type TabUnavailableCode = z.infer<typeof TabUnavailableCodeSchema>;
+export const TabPreviewSchema = z.object({
+  ref: z.string().min(1).max(128),
+  width: z.number().int().min(1).max(1024),
+  height: z.number().int().min(1).max(1280),
+});
+export type TabPreview = z.infer<typeof TabPreviewSchema>;
 export const TabSchema = z
   .strictObject({
     tabId: TabIdSchema,
@@ -205,6 +211,7 @@ export const TabSchema = z
     bundleId: z.string().max(255).optional(),
     pluginId: PluginIdSchema.optional(),
     iconRef: z.string().max(128).nullable().optional(),
+    preview: TabPreviewSchema.nullable().optional(),
   })
   .superRefine((tab, ctx) => {
     const invalid = (message: string) => ctx.addIssue({ code: "custom", message });

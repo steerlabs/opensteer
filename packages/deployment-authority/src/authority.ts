@@ -74,8 +74,8 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  *    (plugins.schedule.answer is gone), gives plugin code Home calls as its own connection and a
  *    data change notice, and records who started each workflow run.
  */
-export const hostApiVersion = 76;
-export const minimumHostApiVersion = 76;
+export const hostApiVersion = 77;
+export const minimumHostApiVersion = 77;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still

@@ -132,7 +132,7 @@ export function registerConnectionRoutes(
   const getTarget = (request: FastifyRequest) => connectionRequestTarget(request, options);
   const getOrigin = (request: FastifyRequest) => connectionRequestOrigin(request, options);
   app.addHook("onRequest", async (request, reply) => {
-    const path = request.url.split("?", 1)[0];
+    const path = request.routeOptions.url;
     const isPublicPath = path === mcpResourcePath;
     const isLegacyPath = path === mcpLegacyResourcePath;
     if (!isPublicPath && !isLegacyPath) return;
@@ -194,7 +194,7 @@ export function registerConnectionRoutes(
         token: header.slice(7),
         clientId: caller.key,
         scopes: [],
-        extra: { caller },
+        extra: { caller, connectionOrigin: origin },
       };
     } catch {
       await recordAttempt("rejected-credential");
@@ -209,7 +209,7 @@ export function registerConnectionRoutes(
   if (!app.hasRoute({ method: "GET", url: rootMetadataPath }))
     serverMetadataPaths.push(rootMetadataPath);
   app.addHook("onSend", async (request, reply, payload) => {
-    const path = request.url.split("?", 1)[0];
+    const path = request.routeOptions.url;
     if (
       path === mcpResourceMetadataPath ||
       path === mcpLegacyResourceMetadataPath ||

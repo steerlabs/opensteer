@@ -2,6 +2,7 @@ import fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { UserId } from "@opensteer/core";
+import { displayFirstFrameTimeoutMs } from "@opensteer/protocol";
 import {
   MediaCodec,
   MediaFrameFlags,
@@ -27,6 +28,8 @@ import {
   type MediaViewerRequest,
 } from "./media-hub.js";
 import { registerMediaRoutes } from "./media-routes.js";
+import { mediaRouter } from "./media-service.js";
+import { fakeNativeMedia, windowId } from "./native-media-provider.test-support.js";
 
 const userA = "usr_00000000-0000-4000-8000-000000000001" as UserId;
 
@@ -509,6 +512,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(h.onProducerFailure).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ stream }),
       "encoder-failed",
+      true,
     );
     h.producer.ingest(
       encodeControlRecord({
@@ -526,6 +530,364 @@ describe("MediaHub + registerMediaRoutes", () => {
       "window-closed",
     );
     expect(h.stopProducer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stream }));
+  });
+
+  async function nativeCaptureHarness() {
+    const f = fakeNativeMedia({ ownerId: userA });
+    cleanups.push(() => f.provider.close());
+    const tab = f.makeTab(windowId());
+    f.current(tab.windowId);
+    const h = await createHarness({
+      handlers: mediaRouter(
+        () => {
+          throw new Error("Expected a native display");
+        },
+        () => f.provider,
+      ),
+    });
+    f.media.retireStream.mockImplementation(h.hub.retireStream.bind(h.hub));
+    const producer = h.hub.attachLocalProducer(`${f.fence.runnerId}:integrations`, {
+      send: () => undefined,
+      close: () => undefined,
+    });
+    cleanups.push(() => producer.detach());
+    const v = await h.viewer();
+    async function openNative(requestId: string, source: MediaDisplaySource, viewer = v) {
+      viewer.ws.send(
+        encodeControlRecord({
+          type: MediaRecordType.SUBSCRIBE,
+          stream: 0,
+          body: {
+            requestId,
+            target: { kind: "display", source },
+            mode: "watch",
+            maxLongSide: 2048,
+            viewLongSide: 1280,
+          },
+        }),
+      );
+      const record = await viewer.reader.nextRecord();
+      expect(record).toMatchObject({ type: MediaRecordType.OPEN, body: { requestId } });
+      if (record.type !== MediaRecordType.OPEN) throw new Error("Expected OPEN");
+      expect(await viewer.reader.nextRecord()).toMatchObject({
+        type: MediaRecordType.STATE,
+        body: { state: "starting" },
+      });
+      return record.stream;
+    }
+    return { f, h, v, tab, producer, openNative };
+  }
+
+  it("reopens a failed warm display on a fresh stream after its native slot drains", async () => {
+    const { f, h, v, producer, openNative } = await nativeCaptureHarness();
+    const first = await openNative("first", f.task);
+    const oldCapture = f.starts()[0]!;
+    v.ws.send(
+      encodeControlRecord({
+        type: MediaRecordType.UNSUBSCRIBE,
+        stream: first,
+        body: { stream: first, requestId: "first" },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(f.messages.at(-1)).toMatchObject({
+        type: "host.integrations.media.demand",
+        sources: [],
+        warm: { sources: [f.task] },
+      }),
+    );
+    producer.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream: first,
+        body: { state: "failed", epoch: 0, reason: "encoder-failed" },
+      }),
+    );
+    expect(h.hub.streamCount).toBe(0);
+    expect(f.messages.at(-1)).toMatchObject({
+      type: "host.integrations.media.stop",
+      streamId: oldCapture.streamId,
+    });
+    const second = await openNative("return", f.task);
+    expect(second).not.toBe(first);
+    expect(f.starts()).toHaveLength(1);
+
+    f.provider.handleEvent(f.computerId, {
+      ...f.fence,
+      type: "runner.integrations.media.stopped",
+      streamId: oldCapture.streamId,
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(f.starts()[1]).toMatchObject({ stream: second });
+    expect(f.starts()[1]!.streamId).not.toBe(oldCapture.streamId);
+    producer.ingest(config(second, 1, 1, true));
+    producer.ingest(frame(second, 1, 1, { key: true }));
+    expect(await v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      body: { state: "starting", epoch: 1 },
+    });
+    expect(await v.reader.nextRecord()).toMatchObject({ type: MediaRecordType.CONFIG });
+    expect(await v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      body: { state: "live" },
+    });
+    expect(sequenceOf(await v.reader.nextRecord())).toBe(1);
+  });
+
+  it.each([
+    { first: "state", reason: "capture-failed", tryAgain: false },
+    { first: "state", reason: "encoder-failed", tryAgain: false },
+    { first: "stopped", reason: "encoder-failed", tryAgain: false },
+    { first: "state", reason: "capacity", tryAgain: true },
+    { first: "stopped", reason: "capacity", tryAgain: true },
+  ] as const)(
+    "settles a native $reason failure when $first reaches the Hub first",
+    async ({ first, reason, tryAgain }) => {
+      const { f, h, v, tab, producer, openNative } = await nativeCaptureHarness();
+      const stream = await openNative("owner", f.owner);
+      const taskViewer = await h.viewer();
+      const tabViewer = await h.viewer();
+      expect(await openNative("task", f.task, taskViewer)).toBe(stream);
+      expect(await openNative("tab", { kind: "tab", tabId: tab.id }, tabViewer)).toBe(stream);
+      const viewers = [v, taskViewer, tabViewer];
+      producer.ingest(
+        encodeControlRecord({
+          type: MediaRecordType.STATE,
+          stream,
+          body: { state: "protected", epoch: 7, reason: "minimized" },
+        }),
+      );
+      for (const viewer of viewers) {
+        expect(await viewer.reader.nextRecord()).toMatchObject({
+          type: MediaRecordType.STATE,
+          body: { state: "protected", epoch: 7 },
+        });
+      }
+
+      const failed = encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream,
+        body: { state: "failed", epoch: 7, reason },
+      });
+      const streamId = f.starts()[0]!.streamId;
+      const stopped = () =>
+        f.provider.handleEvent(f.computerId, {
+          ...f.fence,
+          type: "runner.integrations.media.stopped",
+          streamId,
+          reason,
+        });
+      if (first === "state") {
+        producer.ingest(failed);
+        stopped();
+      } else {
+        stopped();
+        producer.ingest(failed);
+      }
+      for (const viewer of viewers) {
+        expect(await viewer.reader.nextRecord()).toEqual({
+          type: MediaRecordType.STATE,
+          stream,
+          body: { state: "failed", epoch: 7, reason },
+        });
+        expect(await viewer.reader.nextRecord()).toEqual({
+          type: MediaRecordType.CLOSE,
+          stream,
+          body: { reason, tryAgain, ...(tryAgain ? { code: mediaCloseCodes.tryAgain } : {}) },
+        });
+      }
+      f.provider.handleEvent(f.computerId, {
+        ...f.fence,
+        type: "runner.integrations.display.source-ended",
+        display: "main",
+        streamId,
+        source: f.owner,
+        reason: "owner-ended",
+      });
+      expect(f.endDisplaySource).toHaveBeenCalledExactlyOnceWith(f.owner, f.computerId, reason);
+      expect(h.hub.streamCount).toBe(0);
+      if (tryAgain) {
+        const replacement = await openNative("task-retry", f.task, taskViewer);
+        expect(replacement).not.toBe(stream);
+        expect(f.starts()[1]).toMatchObject({ stream: replacement });
+      }
+    },
+  );
+
+  it("shares the native first-picture deadline between Hub sweeps and a slow retiring capture", async () => {
+    const { f, h, v, producer, openNative } = await nativeCaptureHarness();
+    const first = await openNative("first-owner", f.owner);
+    const oldCapture = f.starts()[0]!;
+    v.ws.send(
+      encodeControlRecord({
+        type: MediaRecordType.UNSUBSCRIBE,
+        stream: first,
+        body: { stream: first, requestId: "first-owner" },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(f.messages.at(-1)).toMatchObject({
+        type: "host.integrations.media.demand",
+        sources: [],
+        warm: { sources: [f.owner] },
+      }),
+    );
+    producer.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream: first,
+        body: { state: "failed", epoch: 0, reason: "encoder-failed" },
+      }),
+    );
+    expect(h.hub.streamCount).toBe(0);
+
+    const returning = await openNative("return-owner", f.owner);
+    expect(f.starts()).toHaveLength(1);
+    h.advance(3_500);
+    h.hub.sweep();
+    h.advance(11_500);
+    h.hub.sweep();
+    expect(f.endDisplaySource).not.toHaveBeenCalled();
+    expect(h.hub.streamCount).toBe(1);
+    expect(v.reader.drainInto([])).toEqual([]);
+
+    h.advance(1_000);
+    f.provider.handleEvent(f.computerId, {
+      ...f.fence,
+      type: "runner.integrations.media.stopped",
+      streamId: oldCapture.streamId,
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(f.starts()[1]).toMatchObject({ stream: returning });
+    producer.ingest(config(returning, 1, 1, true));
+    producer.ingest(frame(returning, 1, 1, { key: true }));
+    expect(await v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      body: { state: "starting", epoch: 1 },
+    });
+    expect(await v.reader.nextRecord()).toMatchObject({ type: MediaRecordType.CONFIG });
+    expect(await v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.STATE,
+      body: { state: "live" },
+    });
+    expect(sequenceOf(await v.reader.nextRecord())).toBe(1);
+  });
+
+  it("ends a native owner with capture-timeout once the shared first-picture deadline expires", async () => {
+    const { f, h, v, openNative } = await nativeCaptureHarness();
+    const stream = await openNative("stuck-owner", f.owner);
+    h.advance(displayFirstFrameTimeoutMs - 1);
+    h.hub.sweep();
+    expect(f.endDisplaySource).not.toHaveBeenCalled();
+    expect(h.hub.streamCount).toBe(1);
+
+    h.advance(1);
+    h.hub.sweep();
+    expect(f.endDisplaySource).toHaveBeenCalledExactlyOnceWith(
+      f.owner,
+      f.computerId,
+      "capture-timeout",
+    );
+    expect(await v.reader.nextRecord()).toEqual({
+      type: MediaRecordType.CLOSE,
+      stream,
+      body: { reason: "capture-timeout", tryAgain: false },
+    });
+    expect(h.hub.streamCount).toBe(0);
+  });
+
+  it("publishes stop-receipt failures at the latest broadcast starting epoch before CONFIG or FRAME", async () => {
+    const { f, h, v, producer, openNative } = await nativeCaptureHarness();
+    const stream = await openNative("owner-starting", f.owner);
+    const streamId = f.starts()[0]!.streamId;
+    producer.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream,
+        body: { state: "starting", epoch: 7 },
+      }),
+    );
+    expect(await v.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "starting", epoch: 7 },
+    });
+
+    f.provider.handleEvent(f.computerId, {
+      ...f.fence,
+      type: "runner.integrations.media.stopped",
+      streamId,
+      reason: "encoder-failed",
+    });
+    expect(await v.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "failed", epoch: 7, reason: "encoder-failed" },
+    });
+    expect(await v.reader.nextRecord()).toEqual({
+      type: MediaRecordType.CLOSE,
+      stream,
+      body: { reason: "encoder-failed", tryAgain: false },
+    });
+    expect(f.endDisplaySource).toHaveBeenCalledExactlyOnceWith(
+      f.owner,
+      f.computerId,
+      "encoder-failed",
+    );
+    expect(h.hub.streamCount).toBe(0);
+  });
+
+  it("drops late CONFIG and FRAME from epochs older than a published starting epoch while allowing the current epoch", async () => {
+    const { f, h, v, openNative } = await nativeCaptureHarness();
+    const producerOutbound: Uint8Array[] = [];
+    const producer = h.hub.attachLocalProducer(`${f.fence.runnerId}:integrations`, {
+      send: (raw) => producerOutbound.push(raw),
+      close: () => undefined,
+    });
+    cleanups.push(() => producer.detach());
+
+    const stream = await openNative("owner-epoch-guard", f.owner);
+    producer.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream,
+        body: { state: "starting", epoch: 7 },
+      }),
+    );
+    expect(await v.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "starting", epoch: 7 },
+    });
+
+    producer.ingest(config(stream, 6, 6, true));
+    producer.ingest(frame(stream, 6, 1, { key: true }));
+    expect(v.reader.drainInto([])).toEqual([]);
+    expect(producerOutbound.map((raw) => decodeMediaRecord(raw))).toContainEqual({
+      type: MediaRecordType.ACK,
+      stream,
+      epoch: 6,
+      sequence: 1,
+    });
+
+    // Epoch 6 did not clear the first-picture deadline, so sweeping past 3.5 s stays starting.
+    h.advance(3_500);
+    h.hub.sweep();
+    expect(v.reader.drainInto([])).toEqual([]);
+
+    producer.ingest(config(stream, 7, 7, true));
+    producer.ingest(frame(stream, 7, 1, { key: true }));
+    expect(await v.reader.nextRecord()).toMatchObject({
+      type: MediaRecordType.CONFIG,
+      stream,
+      body: { epoch: 7 },
+    });
+    expect(await v.reader.nextRecord()).toEqual({
+      type: MediaRecordType.STATE,
+      stream,
+      body: { state: "live", epoch: 7 },
+    });
+    expect(sequenceOf(await v.reader.nextRecord())).toBe(1);
   });
 
   it("leaves native warm retention to the provider", async () => {

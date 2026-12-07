@@ -96,6 +96,7 @@ import {
 import { BrowserAttachTicketSigner } from "./browser-ticket.js";
 import { RunnerBrowserHub, type RunnerBrowserPeer } from "./runner-browser-hub.js";
 import {
+  BrowserRuntimeProtocolFailure,
   RunnerBrowserRuntimeRouter,
   type BrowserRuntimeRelayEvent,
 } from "./runner-browser-runtime.js";
@@ -114,6 +115,7 @@ const eligibleRunners = new Map<RunnerId, string>();
 function runnerTarget(options: {
   readonly surfaceState?: boolean | undefined;
   readonly initialPageMismatch?: boolean;
+  readonly handedOffReadiness?: "missing" | "mismatched";
   readonly navigationVersion?: boolean;
   readonly navigationAttributionVersion?: boolean;
   readonly passkeysEnabled?: boolean;
@@ -155,15 +157,17 @@ function runnerTarget(options: {
                 headers: { authorization: `Bearer ${ticket}` },
                 perMessageDeflate: false,
               });
-              {
+              if (options.handedOffReadiness) Object.assign(socket, { attachHandedOff: true });
+              if (options.handedOffReadiness !== "missing") {
                 const claims = BrowserAttachTicketClaimsSchema.parse(
                   JSON.parse(Buffer.from(ticket.split(".")[1]!, "base64url").toString("utf8")),
                 );
                 Object.assign(socket, {
                   initialPage: {
-                    operationKey: options.initialPageMismatch
-                      ? "wrong-operation"
-                      : claims.initialNavigation!.operationKey,
+                    operationKey:
+                      options.initialPageMismatch || options.handedOffReadiness === "mismatched"
+                        ? "wrong-operation"
+                        : claims.initialNavigation!.operationKey,
                     surfaceId: "page-1",
                     navigation: claims.initialNavigation!.url ? "submitted" : "blank",
                   },
@@ -624,26 +628,111 @@ describe("BrowserService", () => {
     await expect(retry).resolves.toMatchObject({ tabId: "page-2" });
   });
 
-  it("refuses mismatched initial page readiness", async () => {
+  it.each(["missing", "mismatched"] as const)(
+    "keeps %s readiness after handoff unconfirmed",
+    async (handedOffReadiness) => {
+      const keys = generateKeyPairSync("ed25519");
+      const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+      const ownerId = createId("user");
+      const repository = new MemoryBrowserRepository(ownerId);
+      const service = new BrowserService({
+        ...nativeProfileOptions(),
+        ...profileStateOptions,
+        repository,
+        signer: new BrowserAttachTicketSigner({
+          keyId: "host-primary",
+          privateKey: keys.privateKey,
+        }),
+        targetResolver: runnerTarget({
+          url: runtime.url,
+          handedOffReadiness,
+        }),
+      });
+      cleanups.push(() => service.close());
+      await expect(service.start({ ownerId, fresh: true })).rejects.toBeInstanceOf(
+        OperationOutcomeUnknown,
+      );
+      expect((await repository.listBrowserSessions(ownerId))[0]?.state).toBe("failed");
+    },
+  );
+
+  it.each([
+    ["forbidden", "profile-deleted", "forbidden", false, "host"],
+    ["forbidden", "profile-deleted", "conflict", false, "runtime"],
+    ["not_found", "device-missing", "conflict", false, "runtime"],
+    ["not_found", "browser-session-closed", "not_found", false, "runtime"],
+    ["internal", "device-bug", "conflict", false, "runtime"],
+    ["conflict", "unsupported-operation", "conflict", false],
+    ["bad_request", "invalid-argument", "bad_request", false],
+    ["conflict", "runner-unavailable", "runner_offline", true],
+    ["conflict", "transport-disconnected", "runner_offline", true],
+    ["conflict", "target-suspended", "runner_offline", true],
+    ["conflict", "outcome-unknown", "conflict", false],
+  ] as const)(
+    "keeps browser start failure fidelity (%s, %s to %s)",
+    async (code, reason, result, retryable, source?) => {
+      const keys = generateKeyPairSync("ed25519");
+      const ownerId = createId("user");
+      const repository = new MemoryBrowserRepository(ownerId);
+      const resolver = runnerTarget({ url: new URL("http://127.0.0.1") });
+      const message = "The runtime could not open this browser.";
+      const service = new BrowserService({
+        ...nativeProfileOptions(),
+        ...profileStateOptions,
+        repository,
+        signer: new BrowserAttachTicketSigner({
+          keyId: "host-primary",
+          privateKey: keys.privateKey,
+        }),
+        targetResolver: {
+          ...resolver,
+          resolve(placement) {
+            const target = resolver.resolve(placement);
+            return (
+              target && {
+                ...target,
+                connect: () => {
+                  if (source === "runtime")
+                    throw new BrowserRuntimeProtocolFailure({ code, reason, message, retryable });
+                  throw new OpensteerError({ code, reason, message });
+                },
+              }
+            );
+          },
+        },
+      });
+      cleanups.push(() => service.close());
+      const opening = service.start({ ownerId, fresh: true });
+      if (reason === "outcome-unknown")
+        await expect(opening).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+      else
+        await expect(opening).rejects.toMatchObject({ code: result, reason, message, retryable });
+      expect((await repository.listBrowserSessions(ownerId))[0]?.state).toBe("failed");
+    },
+  );
+
+  it("keeps a failed session read unconfirmed after the runtime opens the page", async () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
     const ownerId = createId("user");
     const repository = new MemoryBrowserRepository(ownerId);
+    const get = repository.getBrowserSessionForOwner.bind(repository);
+    vi.spyOn(repository, "getBrowserSessionForOwner").mockImplementation(async (...args) => {
+      const row = await get(...args);
+      if (row?.state === "ready") throw new Error("Database read failed");
+      return row;
+    });
     const service = new BrowserService({
       ...nativeProfileOptions(),
       ...profileStateOptions,
       repository,
       signer: new BrowserAttachTicketSigner({ keyId: "host-primary", privateKey: keys.privateKey }),
-      targetResolver: runnerTarget({
-        url: runtime.url,
-        initialPageMismatch: true,
-      }),
+      targetResolver: runnerTarget({ url: runtime.url }),
     });
     cleanups.push(() => service.close());
-    await expect(service.start({ ownerId, fresh: true })).rejects.toMatchObject({
-      code: "runner_offline",
-    });
-    expect((await repository.listBrowserSessions(ownerId))[0]?.state).toBe("failed");
+    await expect(
+      service.start({ ownerId, fresh: true, initialUrl: "https://example.test/" }),
+    ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
   });
 
   it.each(["profile", "session"] as const)(
@@ -8074,14 +8163,24 @@ it("admits paged listing and exact resume only inside an agent's own session", a
   cdp.close();
 });
 
-it.each(["retained", "lost"] as const)(
-  "reconnects a person's broker without replaying the initial navigation (%s runtime session)",
-  async (outcome) => {
+it.each([
+  ["retained", "device-restarting", { form: "laptop", platform: "macos" }],
+  ["lost", "device-restarting", { form: "laptop", platform: "linux" }],
+  ["retained", "transport-disconnected", { form: "phone", platform: "ios" }],
+  ["retained", "primary-lost", { form: "phone", platform: "android" }],
+  ["lost-during-open", "lease-expired", { form: "phone", platform: "ios" }],
+  ["lost-during-open", "transport-disconnected", { form: "phone", platform: "android" }],
+] as const)(
+  "handles loss of a person's browser stream without repeating initial navigation (%s after %s on %j)",
+  async (outcome, loss, device) => {
     const keys = generateKeyPairSync("ed25519");
     const ownerId = createId("user");
     const runnerId = createId("runner");
     const runtimeId = "restart-fixture";
     const initialUrl = "https://example.test/form";
+    const homeAddresses = { origins: ["https://home.example.test"], loopbackPorts: [4310] };
+    const updatedAddresses = { ...homeAddresses, loopbackPorts: [4311] };
+    const hostFrames: unknown[] = [];
     eligibleRunners.set(runnerId, "Test computer");
     const tickets: ReturnType<typeof verifyTicket>[] = [];
     const makeRuntime = (url?: string) => {
@@ -8125,7 +8224,11 @@ it.each(["retained", "lost"] as const)(
       ...profileStateOptions,
       connectTimeoutMs: 2_000,
       repository,
-      signer: new BrowserAttachTicketSigner({ keyId: "host-primary", privateKey: keys.privateKey }),
+      signer: new BrowserAttachTicketSigner({
+        keyId: "host-primary",
+        privateKey: keys.privateKey,
+        homeAddresses: () => homeAddresses,
+      }),
       tabs: tabs.store,
       tabPlaces: { write: async () => false, notice: () => {} },
       targetResolver: router,
@@ -8141,10 +8244,12 @@ it.each(["retained", "lost"] as const)(
       }
     });
 
+    const sameBoot = loss !== "device-restarting";
+    const retainedBootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
     const attachRunner = (connectionGeneration: number, runtime: BrowserRuntime) => {
       const auxiliaryStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
       const runnerFence = {
-        bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+        bootId: sameBoot ? retainedBootId : RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
         connectionGeneration,
         connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
         connectionLeaseId: RunnerConnectionLeaseIdSchema.parse(`rls_${randomUUID()}`),
@@ -8171,14 +8276,15 @@ it.each(["retained", "lost"] as const)(
           } else if (message.type === "browser.attach") {
             const { capability, channelId, requestId } = message;
             const sink = new FakeSink();
-            sink.sendServerImplementation = (frame) =>
-              reply({
-                ...fence,
-                capability,
-                channelId,
-                type: "browser.server-message",
-                message: frame,
-              });
+            if (outcome !== "lost-during-open")
+              sink.sendServerImplementation = (frame) =>
+                reply({
+                  ...fence,
+                  capability,
+                  channelId,
+                  type: "browser.server-message",
+                  message: frame,
+                });
             try {
               attachment = await runtime.attach(message.attachTicket, sink);
             } catch (error) {
@@ -8203,6 +8309,7 @@ it.each(["retained", "lost"] as const)(
             });
             result.resolve(null);
           } else if (message.type === "browser.client-message") {
+            hostFrames.push(message.message);
             await attachment?.handle(JSON.stringify(message.message));
           } else if (message.type === "browser.close") {
             await attachment?.close();
@@ -8218,12 +8325,21 @@ it.each(["retained", "lost"] as const)(
           fence: runnerFence,
           allowedModules: ["browser"],
           capabilities: [],
+          device,
           name: "Test computer",
           environmentIds: [],
           personalRemoteAccessGeneration: null,
           runnerKind: "local",
           runtimeVersion: "test",
-          modules: { browser: { runtimeId, wireVersion: 2, actorClaim: 1, tabRestoreVersion: 1 } },
+          modules: {
+            browser: {
+              runtimeId,
+              wireVersion: 2,
+              actorClaim: 1,
+              tabRestoreVersion: 1,
+              ...(sameBoot ? { personTransportReattach: 1 } : {}),
+            },
+          },
         },
         streamLeaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
       });
@@ -8231,12 +8347,38 @@ it.each(["retained", "lost"] as const)(
         result: result.promise,
         restart: async () => {
           await attachment!.close(true, true);
-          hub.detach(peer, "device-restarting");
+          hub.detach(peer, loss);
         },
       };
     };
 
     const first = attachRunner(1, original.runtime);
+    if (outcome === "lost-during-open") {
+      const command = {
+        type: "browser.tab.open" as const,
+        identity: { kind: "guest" as const },
+        idempotencyKey: randomUUID(),
+        url: initialUrl,
+      };
+      const opening = service.openTab(ownerId, command);
+      const unconfirmed = expect(opening).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+      expect(await first.result).toBeNull();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await first.restart();
+      await unconfirmed;
+
+      await expect(service.openTab(ownerId, command)).rejects.toBeInstanceOf(
+        OperationOutcomeUnknown,
+      );
+      expect(
+        (await repository.getBrowserTabOpen(ownerId, command.idempotencyKey))?.outcome,
+      ).toEqual({ kind: "pending" });
+      expect(tickets).toHaveLength(1);
+      expect(
+        original.page.cdpSession.sent.filter(({ method }) => method === "Page.navigate"),
+      ).toHaveLength(1);
+      return;
+    }
     const { session } = await service.start({ fresh: true, initialUrl, ownerId });
     expect(await first.result).toBeNull();
     expect(tickets[0]).toMatchObject({
@@ -8245,11 +8387,23 @@ it.each(["retained", "lost"] as const)(
       tabRestoreVersion: 1,
     });
     expect(tickets[0]!.reattach).toBeUndefined();
+    expect(tickets[0]!.homeAddresses).toEqual(device.form === "phone" ? undefined : homeAddresses);
+    service.sendHomeAddresses(updatedAddresses);
     const [tab] = await service.savedPages(ownerId, session.id);
     expect(tab).toMatchObject({ url: initialUrl });
     const navigations = () =>
       original.page.cdpSession.sent.filter((command) => command.method === "Page.navigate");
     await vi.waitFor(() => expect(navigations()).toHaveLength(1));
+    if (device.form === "phone") {
+      expect(hostFrames).not.toContainEqual(expect.objectContaining({ type: "home.addresses" }));
+    } else {
+      await vi.waitFor(() =>
+        expect(hostFrames).toContainEqual({
+          type: "home.addresses",
+          homeAddresses: updatedAddresses,
+        }),
+      );
+    }
     await original.page.cdpSession.send("Input.insertText", { text: "unfinished draft" });
     const document = original.page.loaderId;
 
@@ -8257,6 +8411,7 @@ it.each(["retained", "lost"] as const)(
     if (outcome === "lost") await original.runtime.shutdown();
     const reconnected = await attachRunner(2, replacement.runtime).result;
     expect(tickets[1]).toMatchObject({ reattach: true, sessionId: session.id });
+    expect(tickets[1]!.homeAddresses).toEqual(device.form === "phone" ? undefined : homeAddresses);
     expect(tickets[1]!.nonce).not.toBe(tickets[0]!.nonce);
     if (outcome === "lost") {
       expect(reconnected).toMatchObject({ code: "not_found" });
@@ -9265,12 +9420,15 @@ function memoryTabs() {
       url: null,
       profileId: null,
       profileName: null,
-      appId: null,
+      pluginId: null,
       windowId: null,
       windowApp: null,
       pageBinding: null,
       favicon: null,
       iconRef: null,
+      previewRef: null,
+      previewWidth: null,
+      previewHeight: null,
       openerTabId: null,
       generation: 1,
       createdAt: new Date(),
@@ -9532,7 +9690,6 @@ describe("a connected agent's selected grant admits the exact profile before any
     repository.granted = [withdrawn.id];
     const missingSession = createBrowserSessionId();
     const mcp = new OpensteerMcpService({
-      publicUrl: new URL("http://localhost"),
       callers: {
         authenticate: async () => ({
           kind: "connection",

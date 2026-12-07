@@ -1449,7 +1449,6 @@ integration.sequential("Computer use for a connected agent, through its session"
           callers: { authenticate: async () => s.caller },
           handlers: { computer_use: (call) => s.handlers.computer_use(call) },
           store: s.world.store,
-          publicUrl: new URL("https://home.test"),
         });
         try {
           const blocked = {
@@ -2044,7 +2043,6 @@ integration.sequential("Computer use for a connected agent, through its session"
       callers: { authenticate: async () => s.caller },
       handlers: { computer_use: invoke },
       store: s.world.store,
-      publicUrl: new URL("https://home.test"),
     });
     const code = 'await (await phone("Pixel 8")).observe()';
     const operationKey = "orphaned-read";
@@ -2158,7 +2156,6 @@ integration.sequential("Computer use for a connected agent, through its session"
         callers: { authenticate: async () => s.caller },
         handlers: { computer_use: (call) => s.handlers.computer_use(call) },
         store: s.world.store,
-        publicUrl: new URL("https://home.test"),
       });
       try {
         const bound = await s.call({

@@ -26,7 +26,6 @@ import {
 } from "@opensteer/core";
 import { homeDraftId } from "../home/home-draft.js";
 import type { FirstMessageAttachmentDraftScope } from "../platform/attachment-draft-scope.js";
-import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { insertDictationText } from "@opensteer/client/dictation";
 import { z } from "zod";
 
@@ -110,6 +109,7 @@ function carriedPlaces<Value extends object>(
 // Fields a draft gained later are optional under the same schema version: a
 // file written before them still parses, and an older release, which refuses
 // fields it does not know, loses the file only once a draft uses one.
+const DraftUserSchema = z.string().min(1).max(200);
 const DraftSchema = LegacyDraftSchema.extend({
   revision: z.string().optional(),
   replyScope: z.string().min(1).max(2048).optional(),
@@ -117,7 +117,7 @@ const DraftSchema = LegacyDraftSchema.extend({
   page: LegacyBrowserPageSchema.optional(),
   places: DraftPlacesSchema.optional(),
   quote: DraftQuoteSchema.optional(),
-  userId: z.string().min(1).max(200),
+  userId: DraftUserSchema,
 }).transform(({ page, places, ...draft }) => carriedPlaces({ ...draft, legacy: page, places }));
 
 /**
@@ -191,9 +191,10 @@ const TaskStartRecordSchema = LegacyTaskStartRecordSchema.extend({
     carriedPlaces({ ...command, legacy: browserPage, places }),
   );
 
+const DraftKeySchema = z.string().min(1).max(200);
 const DraftFileSchema = z.strictObject({
-  drafts: z.record(z.string().min(1).max(200), DraftSchema),
-  pending: z.record(z.string().min(1).max(200), TaskStartRecordSchema),
+  drafts: z.record(DraftKeySchema, DraftSchema),
+  pending: z.record(DraftKeySchema, TaskStartRecordSchema),
   schemaVersion: z.literal(4),
 });
 
@@ -259,6 +260,10 @@ export interface DraftSummary {
   readonly threadIds: ReadonlySet<string>;
 }
 
+export function threadDraftKey(deploymentId: string, userId: string, threadId: string): string {
+  return `${deploymentId}:${userId}:${threadId}`;
+}
+
 export const noDrafts: DraftSummary = { threadIds: new Set() };
 
 export function sameDraftSummary(left: DraftSummary, right: DraftSummary): boolean {
@@ -321,6 +326,12 @@ export interface ThreadDraftStore {
   /** A stable external-store snapshot for every mounted view of these drafts. */
   getVersion(): number;
   subscribe(listener: () => void): () => void;
+  getKeyVersion(key: string): number;
+  subscribeKey(key: string, listener: () => void): () => void;
+  getSummaryVersion(): number;
+  subscribeSummary(listener: () => void): () => void;
+  /** Makes every edit accepted before the writer drains durable. */
+  flush(): Promise<void>;
   /** Everything on disk, read once. Safe to call again; later calls are cheap. */
   load(): Promise<void>;
   /**
@@ -382,6 +393,7 @@ export interface ThreadDraftStore {
   ): { text: string; unsaved: boolean } | null;
   discardDictatedText(deploymentId: string, userId: string, threadId: string): Promise<void>;
   readDraft(deploymentId: string, userId: string, threadId: string): ThreadDraft | null;
+  /** The draft revision a send can claim. The claim itself waits for durability. */
   readSavedDraft(
     deploymentId: string,
     userId: string,
@@ -398,7 +410,13 @@ export interface ThreadDraftStore {
   readTaskStart(deploymentId: string, userId: string, threadId: string): TaskStartRecord | null;
   /** True while words, a quote or places shown in this draft could not be written to disk. */
   readDraftUnsaved(deploymentId: string, userId: string, threadId: string): boolean;
-  writeDraft(deploymentId: string, userId: string, threadId: string, text: string): Promise<void>;
+  writeDraft(
+    deploymentId: string,
+    userId: string,
+    threadId: string,
+    text: string,
+    options?: { readonly debounce?: boolean },
+  ): Promise<void>;
   /** Attaches or removes the update this draft answers. Null clears it. */
   writeDraftQuote(
     deploymentId: string,
@@ -441,28 +459,56 @@ export function createThreadDraftStore(options: {
   let pending = new Map<string, TaskStartRecord>();
   let loaded: Promise<void> | null = null;
   let version = 0;
+  let nextKeyVersion = 0;
+  let summaryVersion = 0;
+  let editGen = 0;
+  let durableGen = 0;
+  let writing = false;
+  let debounce: ReturnType<typeof setTimeout> | undefined;
+  let debounceDeadline: number | undefined;
   const listeners = new Set<() => void>();
-  const publish = (): void => {
-    version += 1;
-    for (const listener of listeners) listener();
+  const summaryListeners = new Set<() => void>();
+  const keyListeners = new Map<string, Set<() => void>>();
+  const keyVersions = new Map<string, number>();
+  const summarySources = new Map<string, string>();
+  const summaryCounts = new Map<string, number>();
+  type Patch = {
+    text?: string;
+    quote?: ThreadDraft["quote"];
+    places?: ThreadDraft["places"] | undefined;
   };
-  // Text, quote and place edits stay visible while their writes are queued.
-  // Keep overlays per field so a newly saved attachment remains visible too.
-  const textEdits = new Map<string, { readonly text: string }>();
-  const quoteEdits = new Map<string, { readonly quote: ThreadDraftQuote | null }>();
-  const placesEdits = new Map<string, { readonly places: PlaceContentPart[] | null }>();
-  const overlays = { places: placesEdits, quote: quoteEdits, text: textEdits } as const;
-  // Fields whose latest edit was refused by disk. Shown until an edit of that
-  // field saves or the overlay goes, so a still-failing disk doesn't flicker.
-  const unsaved = new Map<string, Set<keyof typeof overlays>>();
+  type Edit = {
+    readonly gen: number;
+    readonly revision: string;
+    readonly updatedAt: string;
+    readonly userId: string;
+    readonly patch: Patch;
+  };
+  // Latest edit per field, with its own generation so completing a write
+  // removes only the fields it saved.
+  type Fields = Partial<Record<keyof Patch, Edit>>;
+  const overlays = new Map<string, Fields>();
+  type Change = (
+    nextDrafts: Map<string, ThreadDraft>,
+    nextPending: Map<string, TaskStartRecord>,
+  ) => void | false;
+  type Transaction = {
+    readonly gen: number;
+    readonly edits: ReadonlyMap<string, Fields>;
+    readonly change: Change;
+    readonly committed?: (changed: Set<string>) => void;
+    readonly waiter: PromiseWithResolvers<void>;
+  };
+  const transactions: Transaction[] = [];
+  const waiters = new Set<{ targetGen: number; result: PromiseWithResolvers<void> }>();
+  const flushWaiters = new Set<PromiseWithResolvers<void>>();
+  const unsaved = new Set<string>();
   const retryDelays = options.saveRetryDelaysMs ?? [150, 600];
-  const writes = new MutationQueue();
   const editOwners = new Map<string, string>();
   const unsavedDictation = new Map<string, string>();
   const dictationRecoveries = new Map<string, ThreadDraft>();
 
-  const key = (deploymentId: string, userId: string, threadId: string): string =>
-    `${deploymentId}:${userId}:${threadId}`;
+  const key = threadDraftKey;
   const dictationPrefix = (deploymentId: string, userId: string, threadId: string) =>
     key(deploymentId, userId, `${dictatedKeyPrefix}${threadId}:`);
 
@@ -477,7 +523,7 @@ export function createThreadDraftStore(options: {
     const id = globalThis.crypto.randomUUID();
     for (let start = 0; start < text.length; start += maxDraftCharacters) {
       into.set(
-        `${prefix}${id}:${start}`,
+        DraftKeySchema.parse(`${prefix}${id}:${start}`),
         DraftSchema.parse({
           text: text.slice(start, start + maxDraftCharacters),
           updatedAt: options.now().toISOString(),
@@ -487,41 +533,136 @@ export function createThreadDraftStore(options: {
     }
   };
 
-  const readVisibleDraft = (
-    deploymentId: string,
-    userId: string,
-    threadId: string,
-  ): ThreadDraft | null => {
-    const entryKey = key(deploymentId, userId, threadId);
-    const entry = drafts.get(entryKey) ?? null;
-    if (entry !== null && entry.userId !== userId) return null;
-    const textEdit = textEdits.get(entryKey);
-    const quoteEdit = quoteEdits.get(entryKey);
-    const placesEdit = placesEdits.get(entryKey);
-    if (textEdit === undefined && quoteEdit === undefined && placesEdit === undefined) return entry;
-    const fields = {
-      attachments: entry?.attachments,
-      places: placesEdit === undefined ? entry?.places : (placesEdit.places ?? undefined),
-      quote: quoteEdit === undefined ? entry?.quote : (quoteEdit.quote ?? undefined),
-      text: textEdit?.text ?? entry?.text ?? "",
-    };
-    if (draftEmpty(fields)) return null;
+  const applyEdits = (
+    stored: ThreadDraft | undefined,
+    edits: Fields,
+    afterGen = 0,
+  ): ThreadDraft | undefined => {
+    let latest: Edit | undefined;
+    const patch: Patch = {};
+    for (const edit of Object.values(edits)) {
+      if (edit.gen <= afterGen) continue;
+      Object.assign(patch, edit.patch);
+      if (latest === undefined || edit.gen > latest.gen) latest = edit;
+    }
+    if (latest === undefined) return stored;
+    const base = stored?.userId === latest.userId ? stored : undefined;
+    const fields = { ...draftFields(base), ...patch };
+    if (draftEmpty(fields) && !fields.recoveredSendKeys?.length) return undefined;
     if (
-      entry &&
-      JSON.stringify(fields) ===
-        JSON.stringify({
-          attachments: entry.attachments,
-          places: entry.places,
-          quote: entry.quote,
-          text: entry.text,
-        })
+      base &&
+      fields.text === base.text &&
+      fields.quote === base.quote &&
+      fields.places === base.places
     )
-      return entry;
-    return DraftSchema.parse({
-      ...fields,
-      updatedAt: entry?.updatedAt ?? options.now().toISOString(),
-      userId,
-    });
+      return base;
+    const sameIntent =
+      base &&
+      fields.text === base.text &&
+      fields.quote?.messageId === base.quote?.messageId &&
+      (fields.places === base.places ||
+        JSON.stringify(fields.places ?? []) === JSON.stringify(base.places ?? []));
+    return {
+      ...(fields.attachments ? { attachments: fields.attachments } : {}),
+      text: fields.text,
+      updatedAt: latest.updatedAt,
+      revision: sameIntent ? threadDraftRevision(base)! : latest.revision,
+      ...(sameIntent && base.replyScope ? { replyScope: base.replyScope } : {}),
+      ...(base?.recoveredSendKeys ? { recoveredSendKeys: base.recoveredSendKeys } : {}),
+      ...(fields.quote ? { quote: fields.quote } : {}),
+      userId: latest.userId,
+      ...(fields.places?.length ? { places: fields.places } : {}),
+    };
+  };
+
+  const visibleDraft = (entryKey: string) => {
+    const base = drafts.get(entryKey);
+    const edits = overlays.get(entryKey);
+    return edits === undefined ? base : applyEdits(base, edits);
+  };
+
+  const readVisibleDraft = (deploymentId: string, userId: string, threadId: string) => {
+    const draft = visibleDraft(key(deploymentId, userId, threadId));
+    return draft?.userId === userId ? draft : null;
+  };
+
+  const draftOwnerKey = (entryKey: string): string => {
+    const start = entryKey.indexOf(":", entryKey.indexOf(":") + 1) + 1;
+    if (!entryKey.startsWith(dictatedKeyPrefix, start)) return entryKey;
+    // Each recovery chunk ends with its recording id and text offset.
+    const end = entryKey.lastIndexOf(":", entryKey.lastIndexOf(":") - 1);
+    return end > start + dictatedKeyPrefix.length
+      ? entryKey.slice(0, start) + entryKey.slice(start + dictatedKeyPrefix.length, end)
+      : entryKey;
+  };
+
+  const summaryKey = (ownerKey: string, userId: string): string | undefined => {
+    const delimiter = ownerKey.indexOf(":");
+    const start = delimiter + userId.length + 2;
+    if (delimiter < 0 || ownerKey.slice(delimiter + 1, start) !== `${userId}:`) return;
+    if (
+      ownerKey.startsWith(newTaskKeyPrefix, start) ||
+      ownerKey.startsWith(dictatedKeyPrefix, start)
+    )
+      return;
+    return ownerKey;
+  };
+
+  const pruneKeyVersion = (entryKey: string) => {
+    if (
+      !drafts.has(entryKey) &&
+      !pending.has(entryKey) &&
+      !overlays.has(entryKey) &&
+      !summaryCounts.has(entryKey) &&
+      !unsavedDictation.has(entryKey) &&
+      !keyListeners.has(entryKey)
+    )
+      keyVersions.delete(entryKey);
+  };
+
+  const publish = (changed: Set<string>) => {
+    const priorSummary = new Map<string, boolean>();
+    const updateCount = (key: string, delta: number) => {
+      const prior = summaryCounts.get(key) ?? 0;
+      if (!priorSummary.has(key)) priorSummary.set(key, prior > 0);
+      if (prior + delta === 0) summaryCounts.delete(key);
+      else summaryCounts.set(key, prior + delta);
+    };
+    for (const entryKey of changed) {
+      const ownerKey = draftOwnerKey(entryKey);
+      changed.add(ownerKey);
+      const draft = visibleDraft(entryKey);
+      const before = summarySources.get(entryKey);
+      const after =
+        draft && draftHasContent(draft) ? summaryKey(ownerKey, draft.userId) : undefined;
+      if (before !== after) {
+        if (before !== undefined) updateCount(before, -1);
+        if (after === undefined) summarySources.delete(entryKey);
+        else {
+          updateCount(after, 1);
+          summarySources.set(entryKey, after);
+        }
+      }
+      keyVersions.set(entryKey, ++nextKeyVersion);
+    }
+    for (const key of changed) pruneKeyVersion(key);
+    version++;
+    const summaryChanged = [...priorSummary].some(
+      ([key, present]) => summaryCounts.has(key) !== present,
+    );
+    if (summaryChanged) summaryVersion++;
+    const notify = (subscribed: ReadonlySet<() => void> | undefined) => {
+      for (const listener of subscribed ?? []) {
+        try {
+          listener();
+        } catch {
+          // A subscriber cannot interrupt persistence or another notification.
+        }
+      }
+    };
+    for (const key of changed) notify(keyListeners.get(key));
+    if (summaryChanged) notify(summaryListeners);
+    notify(listeners);
   };
 
   const draftIntent = (fields: DraftFields) =>
@@ -546,7 +687,7 @@ export function createThreadDraftStore(options: {
       const same = before && draftIntent(draftFields(before)) === draftIntent(fields);
       const revision = same ? threadDraftRevision(before)! : globalThis.crypto.randomUUID();
       nextDrafts.set(
-        entryKey,
+        DraftKeySchema.parse(entryKey),
         DraftSchema.parse({
           ...fields,
           revision,
@@ -558,74 +699,189 @@ export function createThreadDraftStore(options: {
     }
   };
 
-  const mutate = (
-    change: (
-      nextDrafts: Map<string, ThreadDraft>,
-      nextPending: Map<string, TaskStartRecord>,
-    ) => void | false,
-    committed?: () => void,
-  ): Promise<void> =>
-    writes.run(async () => {
-      const nextDrafts = new Map(drafts);
-      for (const [key, recovery] of dictationRecoveries) nextDrafts.set(key, recovery);
-      const nextPending = new Map(pending);
-      if (change(nextDrafts, nextPending) === false) return;
-      const content = JSON.stringify(
-        DraftFileSchema.parse({
-          drafts: Object.fromEntries(nextDrafts),
-          pending: Object.fromEntries(nextPending),
-          schemaVersion: 4,
-        }),
-      );
-      const bytes = new TextEncoder().encode(content);
-      if (bytes.byteLength > maxDraftFileBytes) {
-        throw new Error("Saved messages exceed this device’s storage limit.");
+  const cancelDebounce = () => {
+    if (debounce !== undefined) clearTimeout(debounce);
+    debounce = undefined;
+    debounceDeadline = undefined;
+  };
+
+  const awaitDurable = (targetGen: number): Promise<void> => {
+    if (durableGen >= targetGen) return Promise.resolve();
+    const result = Promise.withResolvers<void>();
+    waiters.add({ targetGen, result });
+    return result.promise;
+  };
+
+  const persist = async (
+    nextDrafts: ReadonlyMap<string, ThreadDraft>,
+    nextPending: ReadonlyMap<string, TaskStartRecord>,
+  ) => {
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({
+        drafts: Object.fromEntries(nextDrafts),
+        pending: Object.fromEntries(nextPending),
+        schemaVersion: 4,
+      }),
+    );
+    if (bytes.byteLength > maxDraftFileBytes)
+      throw new Error("Saved messages exceed this device’s storage limit.");
+    await options.privateFiles.writeFileAtomic(options.filePath, bytes);
+  };
+
+  const collectChanges = <Value>(
+    before: ReadonlyMap<string, Value>,
+    after: ReadonlyMap<string, Value>,
+    changed: Set<string>,
+  ) => {
+    for (const [key, value] of before) if (after.get(key) !== value) changed.add(key);
+    for (const key of after.keys()) if (!before.has(key)) changed.add(key);
+  };
+
+  const settleOverlaysAndWaiters = (upToGen: number, changed: Set<string>) => {
+    // Clear only the overlay fields included in this generation. Typing during
+    // a claim or atomic write belongs to the next generation.
+    for (const [key, edits] of overlays) {
+      const remaining = Object.fromEntries(
+        Object.entries(edits).filter(([, edit]) => edit.gen > upToGen),
+      ) as Fields;
+      if (Object.keys(remaining).length === 0) {
+        overlays.delete(key);
+        if (unsaved.delete(key)) changed.add(key);
+        pruneKeyVersion(key);
+      } else {
+        overlays.set(key, remaining);
       }
-      await options.privateFiles.writeFileAtomic(options.filePath, bytes);
-      // Publish only durable state. A failed write cannot erase another queued
-      // claim or make a retry forget its original idempotency key.
+    }
+    if (changed.size > 0) publish(changed);
+    for (const waiter of waiters) {
+      if (waiter.targetGen > durableGen) continue;
+      waiters.delete(waiter);
+      waiter.result.resolve();
+    }
+  };
+
+  const drain = async () => {
+    let attempt = 0;
+    while (durableGen < editGen) {
+      const transaction = transactions[0];
+      const targetGen = transaction?.gen ?? editGen;
+      const nextDrafts = new Map(drafts);
+      let hasEdits = dictationRecoveries.size > 0;
+      for (const [key, recovery] of dictationRecoveries) nextDrafts.set(key, recovery);
+      for (const [key, edits] of transaction?.edits ?? overlays) {
+        const before = nextDrafts.get(key);
+        const draft = applyEdits(before, edits, durableGen);
+        if (draft !== before) hasEdits = true;
+        if (draft === undefined) nextDrafts.delete(key);
+        else nextDrafts.set(key, draft);
+      }
+      const nextPending = new Map(pending);
+      let changedTransaction: void | false = undefined;
+      if (transaction) {
+        try {
+          changedTransaction = transaction.change(nextDrafts, nextPending);
+        } catch (error) {
+          transactions.shift();
+          transaction.waiter.reject(error);
+          if (!hasEdits) {
+            durableGen = Math.max(durableGen, targetGen);
+            settleOverlaysAndWaiters(targetGen, new Set());
+          }
+          attempt = 0;
+          continue;
+        }
+      }
+      try {
+        if (changedTransaction !== false || hasEdits) await persist(nextDrafts, nextPending);
+      } catch (error) {
+        const delay = retryDelays[attempt++];
+        if (delay !== undefined) {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          continue;
+        }
+        for (const { waiter } of transactions.splice(0)) waiter.reject(error);
+        for (const { result } of waiters) result.reject(error);
+        waiters.clear();
+        for (const waiter of flushWaiters) waiter.reject(error);
+        flushWaiters.clear();
+        const failed = new Set(overlays.keys());
+        for (const key of failed) unsaved.add(key);
+        writing = false;
+        if (failed.size > 0) publish(failed);
+        return;
+      }
+
+      const changed = new Set<string>();
+      collectChanges(drafts, nextDrafts, changed);
+      collectChanges(pending, nextPending, changed);
       drafts = nextDrafts;
       pending = nextPending;
       dictationRecoveries.clear();
-      committed?.();
-      publish();
-    });
-
-  /** Shows a field edit at once, then writes it, retrying while it is still the latest. */
-  const saveEdit = async <Edit extends object>(
-    field: keyof typeof overlays,
-    edits: Map<string, Edit>,
-    entryKey: string,
-    edit: Edit,
-    change: (nextDrafts: Map<string, ThreadDraft>) => void,
-  ): Promise<void> => {
-    if (!edits.has(entryKey)) unsaved.get(entryKey)?.delete(field);
-    edits.set(entryKey, edit);
-    publish();
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await mutate((nextDrafts) => {
-          if (edits.get(entryKey) === edit) change(nextDrafts);
-        });
-        break;
-      } catch (error) {
-        // A newer edit carries the whole field; retrying this one could overwrite it.
-        if (edits.get(entryKey) !== edit) return;
-        const delay = retryDelays[attempt];
-        if (delay === undefined) {
-          unsaved.set(entryKey, (unsaved.get(entryKey) ?? new Set()).add(field));
-          publish();
-          throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        if (edits.get(entryKey) !== edit) return;
+      durableGen = targetGen;
+      attempt = 0;
+      if (transaction) {
+        transactions.shift();
+        if (changedTransaction !== false) transaction.committed?.(changed);
+        transaction.waiter.resolve();
       }
+      settleOverlaysAndWaiters(targetGen, changed);
     }
-    if (edits.get(entryKey) === edit) {
-      edits.delete(entryKey);
-      unsaved.get(entryKey)?.delete(field);
-      publish();
+    writing = false;
+    for (const waiter of flushWaiters) waiter.resolve();
+    flushWaiters.clear();
+  };
+
+  const kick = () => {
+    cancelDebounce();
+    if (writing || durableGen >= editGen) return;
+    writing = true;
+    void Promise.resolve().then(drain);
+  };
+
+  // The snapshot marks which optimistic fields precede this transaction.
+  // The maps of drafts and pending commands publish together, after persistence.
+  const mutate = (change: Change, committed?: Transaction["committed"]): Promise<void> => {
+    const waiter = Promise.withResolvers<void>();
+    transactions.push({
+      gen: ++editGen,
+      edits: new Map(overlays),
+      change,
+      ...(committed ? { committed } : {}),
+      waiter,
+    });
+    kick();
+    return waiter.promise;
+  };
+
+  const saveEdit = (
+    field: keyof Patch,
+    entryKey: string,
+    userId: string,
+    patch: Patch,
+    coalesce = false,
+  ): Promise<void> => {
+    DraftKeySchema.parse(entryKey);
+    DraftUserSchema.parse(userId);
+    const updatedAt = options.now().toISOString();
+    const gen = ++editGen;
+    const edit = {
+      gen,
+      patch,
+      revision: globalThis.crypto.randomUUID(),
+      updatedAt,
+      userId,
+    };
+    overlays.set(entryKey, { ...overlays.get(entryKey), [field]: edit });
+    const durable = awaitDurable(gen);
+    if (!coalesce) kick();
+    else if (!writing) {
+      const now = Date.now();
+      debounceDeadline ??= now + 1_000;
+      if (debounce !== undefined) clearTimeout(debounce);
+      debounce = setTimeout(kick, Math.min(250, debounceDeadline - now));
     }
+    publish(new Set([entryKey]));
+    return durable;
   };
 
   const store: ThreadDraftStore = {
@@ -633,6 +889,31 @@ export function createThreadDraftStore(options: {
     subscribe(listener): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    getKeyVersion: (key) => keyVersions.get(key) ?? 0,
+    subscribeKey(key, listener) {
+      const subscribed = keyListeners.get(key) ?? new Set();
+      keyListeners.set(key, subscribed);
+      subscribed.add(listener);
+      return () => {
+        subscribed.delete(listener);
+        if (subscribed.size === 0 && keyListeners.get(key) === subscribed) {
+          keyListeners.delete(key);
+          pruneKeyVersion(key);
+        }
+      };
+    },
+    getSummaryVersion: () => summaryVersion,
+    subscribeSummary(listener) {
+      summaryListeners.add(listener);
+      return () => summaryListeners.delete(listener);
+    },
+    flush() {
+      if (!writing && durableGen >= editGen) return Promise.resolve();
+      const waiter = Promise.withResolvers<void>();
+      flushWaiters.add(waiter);
+      kick();
+      return waiter.promise;
     },
     load(): Promise<void> {
       loaded ??= (async () => {
@@ -655,6 +936,7 @@ export function createThreadDraftStore(options: {
           if (!steering.success) return;
           ({ drafts, pending } = withoutSteeringDecisions(steering.data));
         }
+        const hydrated = new Set([...drafts.keys(), ...pending.keys()]);
         const obsolete = new Map<
           string,
           { scope: FirstMessageAttachmentDraftScope; localUris: (string | null)[] }
@@ -690,12 +972,16 @@ export function createThreadDraftStore(options: {
           });
           for (const { scope, localUris } of obsolete.values())
             await options.forgetDraftFiles?.(scope, localUris);
-        } else publish();
+        }
+        publish(hydrated);
         // Older files did not record the authenticated user. They therefore
         // cannot safely be shown or replayed after an account change on a
         // shared phone. The production app uses a new filename for this
         // identity-scoped format, leaving the old file untouched.
-      })();
+      })().catch((error: unknown) => {
+        loaded = null;
+        throw error;
+      });
       return loaded;
     },
 
@@ -740,6 +1026,7 @@ export function createThreadDraftStore(options: {
     async restoreMessage(scope, entry, isCurrent) {
       let outcome: "restored" | "occupied" = "occupied";
       await mutate((nextDrafts) => {
+        outcome = "occupied";
         if (isCurrent?.() === false) return;
         const entryKey = key(scope.deploymentId, scope.viewerId, entry.command.threadId);
         const held = nextDrafts.get(entryKey);
@@ -819,9 +1106,8 @@ export function createThreadDraftStore(options: {
 
     async claimTaskStart(deploymentId, userId, threadId, command, expectedRevision): Promise<void> {
       const entryKey = key(deploymentId, userId, threadId);
-      const claimedTextEdit = textEdits.get(entryKey);
-      const claimedQuoteEdit = quoteEdits.get(entryKey);
-      const claimedPlacesEdit = placesEdits.get(entryKey);
+      DraftKeySchema.parse(entryKey);
+      const pendingText = overlays.get(entryKey)?.text;
       let claimed = false;
       const entry = TaskStartRecordSchema.parse({
         compaction: command.compaction,
@@ -840,6 +1126,7 @@ export function createThreadDraftStore(options: {
       });
       await mutate(
         (nextDrafts, nextPending) => {
+          claimed = false;
           const previous = nextPending.get(entryKey);
           if (previous !== undefined) {
             if (
@@ -865,10 +1152,11 @@ export function createThreadDraftStore(options: {
               "Too many messages are awaiting acknowledgement. Retry those messages first.",
             );
           }
+          const draft = nextDrafts.get(entryKey);
           if (
-            expectedRevision !== undefined &&
-            threadDraftRevision(readVisibleDraft(deploymentId, userId, threadId)) !==
-              expectedRevision
+            (expectedRevision !== undefined &&
+              threadDraftRevision(draft ?? null) !== expectedRevision) ||
+            (pendingText !== undefined && (draft?.text.trim() ?? "") !== entry.text)
           )
             throw changedTaskDraft();
           nextPending.set(entryKey, entry);
@@ -879,38 +1167,12 @@ export function createThreadDraftStore(options: {
           if (claimed) editOwners.delete(entryKey);
         },
       );
-      // A failed draft write remains visible until another edit saves it. A
-      // durable pending claim has now taken those exact words and quote; only
-      // discard the overlays if no newer edit arrived while it was queued.
-      if (
-        claimedTextEdit !== undefined &&
-        textEdits.get(entryKey) === claimedTextEdit &&
-        claimedTextEdit.text.trim() === entry.text
-      ) {
-        textEdits.delete(entryKey);
-        publish();
-      }
-      if (
-        claimedQuoteEdit !== undefined &&
-        quoteEdits.get(entryKey) === claimedQuoteEdit &&
-        claimedQuoteEdit.quote?.messageId === entry.quotedMessageId
-      ) {
-        quoteEdits.delete(entryKey);
-        publish();
-      }
-      if (
-        claimedPlacesEdit !== undefined &&
-        placesEdits.get(entryKey) === claimedPlacesEdit &&
-        JSON.stringify(claimedPlacesEdit.places ?? []) === JSON.stringify(entry.places ?? [])
-      ) {
-        placesEdits.delete(entryKey);
-        publish();
-      }
     },
 
     async bindTaskStartLogin(deploymentId, userId, threadId, expectedIdempotencyKey, ownerScope) {
       let bound: TaskStartRecord | null = null;
       await mutate((_nextDrafts, nextPending) => {
+        bound = null;
         const entryKey = key(deploymentId, userId, threadId);
         const current = nextPending.get(entryKey);
         if (
@@ -918,7 +1180,7 @@ export function createThreadDraftStore(options: {
           (current.ownerScope && current.ownerScope !== ownerScope)
         )
           return;
-        bound = { ...current, ownerScope };
+        bound = TaskStartRecordSchema.parse({ ...current, ownerScope });
         nextPending.set(entryKey, bound);
       });
       return bound;
@@ -927,6 +1189,7 @@ export function createThreadDraftStore(options: {
     async clearTaskStart(deploymentId, userId, threadId, expectedIdempotencyKey): Promise<boolean> {
       let cleared = false;
       await mutate((_nextDrafts, nextPending) => {
+        cleared = false;
         const entryKey = key(deploymentId, userId, threadId);
         const current = nextPending.get(entryKey);
         if (
@@ -946,6 +1209,7 @@ export function createThreadDraftStore(options: {
       let found = false;
       await mutate((_nextDrafts, nextPending) => {
         const current = nextPending.get(entryKey);
+        found = false;
         if (current?.idempotencyKey !== id || current.ownerScope !== clientScopeKey(scope)) return;
         nextPending.set(entryKey, { ...current, replayed: true });
         found = true;
@@ -957,8 +1221,9 @@ export function createThreadDraftStore(options: {
       const entryKey = key(scope.deploymentId, scope.viewerId, threadId);
       let restored = false;
       await mutate((nextDrafts, nextPending) => {
+        restored = false;
         const held = nextPending.get(entryKey);
-        const current = readVisibleDraft(scope.deploymentId, scope.viewerId, threadId);
+        const current = nextDrafts.get(entryKey);
         if (
           !isCurrent() ||
           held?.idempotencyKey !== id ||
@@ -1000,26 +1265,18 @@ export function createThreadDraftStore(options: {
         const entryKey = key(deploymentId, userId, threadId);
         const current = nextPending.get(entryKey);
         if (current?.idempotencyKey !== expectedIdempotencyKey) return;
-        nextPending.set(entryKey, { ...current, startedThreadId });
+        nextPending.set(entryKey, TaskStartRecordSchema.parse({ ...current, startedThreadId }));
       });
     },
 
     async discardDraft(deploymentId, userId, threadId): Promise<void> {
       const entryKey = key(deploymentId, userId, threadId);
-      const discarded = [
-        textEdits.get(entryKey),
-        quoteEdits.get(entryKey),
-        placesEdits.get(entryKey),
-      ];
       await mutate(
         (nextDrafts) => {
           nextDrafts.delete(entryKey);
         },
         () => {
           editOwners.delete(entryKey);
-          if (textEdits.get(entryKey) === discarded[0]) textEdits.delete(entryKey);
-          if (quoteEdits.get(entryKey) === discarded[1]) quoteEdits.delete(entryKey);
-          if (placesEdits.get(entryKey) === discarded[2]) placesEdits.delete(entryKey);
         },
       );
     },
@@ -1035,6 +1292,7 @@ export function createThreadDraftStore(options: {
       const entryKey = key(deploymentId, userId, threadId);
       let saved = false;
       await mutate((nextDrafts) => {
+        saved = false;
         if (editOwners.get(entryKey) !== editId) return false;
         const current = nextDrafts.get(entryKey);
         const patch = change(current ?? null);
@@ -1068,14 +1326,14 @@ export function createThreadDraftStore(options: {
       const entryKey = key(deploymentId, userId, threadId);
       const prefix = dictationPrefix(deploymentId, userId, threadId);
       let merged = false;
-      let overlay: ReturnType<typeof textEdits.get>;
+      const textEdit = overlays.get(entryKey)?.text;
       try {
         await mutate(
           (nextDrafts) => {
+            merged = false;
             if (editOwners.get(entryKey) !== editId) return false;
             const current = nextDrafts.get(entryKey);
-            overlay = textEdits.get(entryKey);
-            const text = overlay?.text ?? current?.text ?? "";
+            const text = current?.text ?? "";
             const end = text.length;
             const combined =
               text === before
@@ -1087,25 +1345,23 @@ export function createThreadDraftStore(options: {
             } else recoverDictation(nextDrafts, prefix, userId, transcript);
             return undefined;
           },
-          () => {
+          (changed) => {
             if (!merged) return;
-            const latest = textEdits.get(entryKey);
-            if (latest && latest !== overlay) {
-              // The next edit must save a recovery copy atomically with replacing these words.
+            const latest = overlays.get(entryKey)?.text;
+            if (latest && latest !== textEdit) {
+              // A newer edit replaced the merged words. Save a recovery copy with it.
               recoverDictation(dictationRecoveries, prefix, userId, transcript);
+              changed.add(entryKey);
               merged = false;
-            } else if (overlay) {
-              textEdits.delete(entryKey);
-              unsaved.get(entryKey)?.delete("text");
             }
           },
         );
         return merged;
       } catch {
         if (editOwners.get(entryKey) !== editId) return false;
-        const held = unsavedDictation.get(prefix);
-        unsavedDictation.set(prefix, held ? `${held}\n\n${transcript}` : transcript);
-        publish();
+        const held = unsavedDictation.get(entryKey);
+        unsavedDictation.set(entryKey, held ? `${held}\n\n${transcript}` : transcript);
+        publish(new Set([entryKey]));
         return false;
       }
     },
@@ -1116,20 +1372,24 @@ export function createThreadDraftStore(options: {
         .filter(([key]) => key.startsWith(prefix))
         .map(([, draft]) => draft.text)
         .join("");
-      const unsaved = unsavedDictation.get(prefix);
+      const unsaved = unsavedDictation.get(key(deploymentId, userId, threadId));
       const text = [saved, unsaved].filter(Boolean).join("\n\n");
       return text ? { text, unsaved: unsaved !== undefined } : null;
     },
 
     async discardDictatedText(deploymentId, userId, threadId) {
+      const entryKey = key(deploymentId, userId, threadId);
       const prefix = dictationPrefix(deploymentId, userId, threadId);
-      const unsaved = unsavedDictation.get(prefix);
+      const unsaved = unsavedDictation.get(entryKey);
       await mutate(
         (nextDrafts) => {
           for (const key of nextDrafts.keys()) if (key.startsWith(prefix)) nextDrafts.delete(key);
         },
-        () => {
-          if (unsavedDictation.get(prefix) === unsaved) unsavedDictation.delete(prefix);
+        (changed) => {
+          if (unsavedDictation.get(entryKey) === unsaved) {
+            unsavedDictation.delete(entryKey);
+            changed.add(entryKey);
+          }
         },
       );
     },
@@ -1138,8 +1398,8 @@ export function createThreadDraftStore(options: {
       return readVisibleDraft(deploymentId, userId, threadId);
     },
 
-    readSavedDraft(deploymentId, userId, threadId) {
-      return writes.run(async () => drafts.get(key(deploymentId, userId, threadId)) ?? null);
+    async readSavedDraft(deploymentId, userId, threadId) {
+      return readVisibleDraft(deploymentId, userId, threadId);
     },
 
     bindReply(scope, threadId, revision) {
@@ -1148,37 +1408,25 @@ export function createThreadDraftStore(options: {
       const login = clientScopeKey(scope)!;
       return mutate((nextDrafts) => {
         const draft = nextDrafts.get(entryKey);
-        if (
-          !draft ||
-          threadDraftRevision(readVisibleDraft(deploymentId, viewerId, threadId)) !== revision
-        )
-          throw changedTaskDraft();
+        if (!draft || threadDraftRevision(draft) !== revision) throw changedTaskDraft();
         assertDraftReplyLogin(draft.replyScope, login);
-        nextDrafts.set(entryKey, { ...draft, revision, replyScope: login });
+        nextDrafts.set(entryKey, DraftSchema.parse({ ...draft, revision, replyScope: login }));
       });
     },
 
     async consumeReply(deploymentId, userId, threadId, revision) {
       const entryKey = key(deploymentId, userId, threadId);
-      const claimed = [
-        textEdits.get(entryKey),
-        quoteEdits.get(entryKey),
-        placesEdits.get(entryKey),
-      ];
       let consumed = false;
       await mutate(
         (nextDrafts) => {
-          if (threadDraftRevision(readVisibleDraft(deploymentId, userId, threadId)) !== revision)
-            return false;
+          consumed = false;
+          if (threadDraftRevision(nextDrafts.get(entryKey) ?? null) !== revision) return false;
           nextDrafts.delete(entryKey);
           consumed = true;
           return undefined;
         },
         () => {
           editOwners.delete(entryKey);
-          if (textEdits.get(entryKey) === claimed[0]) textEdits.delete(entryKey);
-          if (quoteEdits.get(entryKey) === claimed[1]) quoteEdits.delete(entryKey);
-          if (placesEdits.get(entryKey) === claimed[2]) placesEdits.delete(entryKey);
         },
       );
       return consumed;
@@ -1187,21 +1435,14 @@ export function createThreadDraftStore(options: {
     readDraftSummary(deploymentId, userId): DraftSummary {
       const scope = key(deploymentId, userId, "");
       const threadIds = new Set<string>();
-      for (const [entryKey, draft] of drafts) {
-        if (!entryKey.startsWith(scope) || draft.userId !== userId || !draftHasContent(draft))
-          continue;
-        const draftKey = entryKey.slice(scope.length);
-        if (draftKey.startsWith(dictatedKeyPrefix)) {
-          const rest = draftKey.slice(dictatedKeyPrefix.length);
-          if (!rest.startsWith(newTaskKeyPrefix)) threadIds.add(rest.split(":")[0]!);
-        } else if (!draftKey.startsWith(newTaskKeyPrefix)) threadIds.add(draftKey);
+      for (const entryKey of summaryCounts.keys()) {
+        if (entryKey.startsWith(scope)) threadIds.add(entryKey.slice(scope.length));
       }
       return { threadIds };
     },
 
     readDraftUnsaved(deploymentId, userId, threadId): boolean {
-      const entryKey = key(deploymentId, userId, threadId);
-      return [...(unsaved.get(entryKey) ?? [])].some((field) => overlays[field].has(entryKey));
+      return unsaved.has(key(deploymentId, userId, threadId));
     },
 
     readTaskStart(deploymentId, userId, threadId): TaskStartRecord | null {
@@ -1214,13 +1455,15 @@ export function createThreadDraftStore(options: {
         : null;
     },
 
-    async writeDraft(deploymentId, userId, threadId, text): Promise<void> {
+    async writeDraft(deploymentId, userId, threadId, text, writeOptions): Promise<void> {
       const entryKey = key(deploymentId, userId, threadId);
-      const edit = { text: text.slice(0, maxDraftCharacters) };
-      await saveEdit("text", textEdits, entryKey, edit, (nextDrafts) => {
-        const current = nextDrafts.get(entryKey);
-        putDraft(nextDrafts, entryKey, userId, { ...draftFields(current), text: edit.text });
-      });
+      await saveEdit(
+        "text",
+        entryKey,
+        userId,
+        { text: text.slice(0, maxDraftCharacters) },
+        writeOptions?.debounce === true,
+      );
     },
 
     async writeDraftAttachments(
@@ -1247,18 +1490,33 @@ export function createThreadDraftStore(options: {
           for (const itemKey of before.keys()) {
             if (!after.has(itemKey)) merged.delete(itemKey);
           }
-          for (const [itemKey, item] of after) {
+          const order = [...merged.keys()];
+          const proposed = [...after.keys()];
+          for (const [index, itemKey] of proposed.entries()) {
+            const item = after.get(itemKey)!;
             const old = before.get(itemKey);
-            if (old === undefined) {
-              if (!merged.has(itemKey)) merged.set(itemKey, item);
+            if (old === undefined && !merged.has(itemKey)) {
+              // Another editor may have added files since this strip was read.
+              // Insert relative to a file the caller can see and keep the other files in order.
+              const preceding = proposed.slice(0, index).findLast((key) => merged.has(key));
+              const following = proposed.slice(index + 1).find((key) => merged.has(key));
+              const position =
+                preceding !== undefined
+                  ? order.indexOf(preceding) + 1
+                  : following !== undefined
+                    ? order.indexOf(following)
+                    : order.length;
+              order.splice(position, 0, itemKey);
+              merged.set(itemKey, item);
             } else if (
+              old !== undefined &&
               JSON.stringify(old) !== JSON.stringify(item) &&
               JSON.stringify(merged.get(itemKey)) === JSON.stringify(old)
             ) {
               merged.set(itemKey, item);
             }
           }
-          return DraftAttachmentsSchema.parse([...merged.values()]);
+          return DraftAttachmentsSchema.parse(order.map((key) => merged.get(key)!));
         })();
         putDraft(nextDrafts, entryKey, userId, {
           ...draftFields(current),
@@ -1269,25 +1527,15 @@ export function createThreadDraftStore(options: {
 
     async writeDraftQuote(deploymentId, userId, threadId, quote): Promise<void> {
       const entryKey = key(deploymentId, userId, threadId);
-      const edit = { quote: quote === null ? null : DraftQuoteSchema.parse(quote) };
-      await saveEdit("quote", quoteEdits, entryKey, edit, (nextDrafts) => {
-        const current = nextDrafts.get(entryKey);
-        putDraft(nextDrafts, entryKey, userId, {
-          ...draftFields(current),
-          quote: edit.quote ?? undefined,
-        });
+      await saveEdit("quote", entryKey, userId, {
+        quote: quote === null ? undefined : DraftQuoteSchema.parse(quote),
       });
     },
 
     async writeDraftPlaces(deploymentId, userId, threadId, places): Promise<void> {
       const entryKey = key(deploymentId, userId, threadId);
-      const edit = { places: places.length === 0 ? null : DraftPlacesSchema.parse(places) };
-      await saveEdit("places", placesEdits, entryKey, edit, (nextDrafts) => {
-        const current = nextDrafts.get(entryKey);
-        putDraft(nextDrafts, entryKey, userId, {
-          ...draftFields(current),
-          places: edit.places ?? undefined,
-        });
+      await saveEdit("places", entryKey, userId, {
+        places: places.length === 0 ? undefined : DraftPlacesSchema.parse(places),
       });
     },
   };

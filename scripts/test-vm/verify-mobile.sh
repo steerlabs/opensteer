@@ -1,4 +1,13 @@
 #!/bin/bash
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/test-vm/verify-mobile.sh [--inventory]" \
+        "Verifies the pinned iOS simulator runtime and boots a test device. --inventory stops after checking the runtime."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 export PATH="$HOME/opensteer-tools:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer

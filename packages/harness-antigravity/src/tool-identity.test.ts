@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { acpMcpTool, acpToolArguments } from "@opensteer/harness-acp";
 import { antigravityToolIdentity } from "./tool-identity.js";
 
-const context = { agentTools: { tools: ["opensteer_task_read"] } } as Parameters<
-  typeof antigravityToolIdentity
->[1];
+const context = {
+  agentTools: { tools: ["opensteer_task_read", "opensteer_automation_list"] },
+} as Parameters<typeof antigravityToolIdentity>[1];
 
 describe("Antigravity tool identity", () => {
   it("names calls by agy's title convention, never by free text", () => {
@@ -38,5 +39,68 @@ describe("Antigravity tool identity", () => {
       name({ id: "5", meta: { mcp: { server: "opensteer", tool: "x" } }, title: "opensteer_x" }),
     ).toBeUndefined();
     expect(name({ id: "6", kind: "other", title: "Thinking about it" })).toBeUndefined();
+  });
+
+  it("unwraps Opensteer tool_call proxy calls and strips Antigravity toolSummary", () => {
+    const proxied = {
+      id: "p1",
+      kind: "other",
+      title: "Running mcp_opensteer_tool_call",
+      rawInput: {
+        name: "opensteer_automation_list",
+        arguments: { limit: 10, toolSummary: "List automations" },
+      },
+    };
+    const identity = antigravityToolIdentity(proxied, context);
+    expect(identity).toEqual({ name: "opensteer_automation_list", namespace: "opensteer" });
+    expect(acpToolArguments(proxied, identity!)).toEqual({ limit: 10 });
+
+    const viaCallMcpTool = {
+      id: "p2",
+      kind: "execute",
+      title: "MCP Tool tool_call",
+      rawInput: {
+        ServerName: "opensteer",
+        ToolName: "tool_call",
+        Arguments: {
+          name: "opensteer_automation_list",
+          arguments: { limit: 5, toolSummary: "List automations" },
+        },
+      },
+    };
+    expect(acpMcpTool(viaCallMcpTool)).toEqual({
+      server: "opensteer",
+      tool: "opensteer_automation_list",
+      arguments: { limit: 5 },
+    });
+    expect(
+      acpToolArguments(viaCallMcpTool, {
+        name: "opensteer_automation_list",
+        namespace: "opensteer",
+      }),
+    ).toEqual({ limit: 5 });
+
+    const stringified = {
+      id: "p2b",
+      kind: "execute",
+      title: "MCP Tool tool_call",
+      rawInput: {
+        ServerName: "opensteer",
+        ToolName: "tool_call",
+        Arguments: JSON.stringify({
+          name: "opensteer_automation_list",
+          arguments: { limit: 7, toolSummary: "List" },
+        }),
+      },
+    };
+    expect(acpMcpTool(stringified)).toEqual({
+      server: "opensteer",
+      tool: "opensteer_automation_list",
+      arguments: { limit: 7 },
+    });
+
+    expect(
+      antigravityToolIdentity({ id: "p3", kind: "other", title: "Running tool_search" }, context),
+    ).toEqual({ name: "tool_search", namespace: "opensteer" });
   });
 });

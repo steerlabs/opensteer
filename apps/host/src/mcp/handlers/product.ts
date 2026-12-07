@@ -1,7 +1,9 @@
+import { runLiveAssignment } from "@opensteer/database";
 import { sql } from "kysely";
 import {
   agentGrantAccess,
   commandAgentStatus,
+  idleTaskWork,
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
   RunnerIdSchema,
@@ -589,6 +591,17 @@ export class ProductToolHandlers {
     };
   }
 
+  #readTaskWork(caller: AgentCaller, threadIds: readonly ThreadId[]) {
+    const connectionAuthority = connectionAuthorityForLineage(caller);
+    return this.#store.readAgentTaskWork(threadIds, {
+      ownerId: caller.userId,
+      reader: callerReader(caller),
+      ...lineageOption(caller),
+      ...(connectionAuthority ? { connectionAuthority } : {}),
+      nativeOnly: caller.kind === "connection",
+    });
+  }
+
   async opensteer_task_list({ caller, input }: ToolCall<"opensteer_task_list">) {
     const claims = { requestedBy: caller.userId };
 
@@ -615,8 +628,8 @@ export class ProductToolHandlers {
     const page = await this.#store.agentThreadPageForOwner({
       ...(parentThreadId ? { parentThreadId } : {}),
       ...(input.cursor ? { before: input.cursor } : {}),
-      // Reserve escaped link bytes before the database chooses the page's cursor.
-      maxBytes: 128 * 1_024 - input.limit * (6 * threadTitleMaxLength + 128),
+      // Reserve link and work bytes before the database chooses the page's cursor.
+      maxBytes: 128 * 1_024 - input.limit * (6 * threadTitleMaxLength + 320),
       maxItems: input.limit,
       ownerId: claims.requestedBy,
       ...(input.query ? { query: input.query } : {}),
@@ -634,6 +647,12 @@ export class ProductToolHandlers {
       reader: callerReader(caller),
       scopeId: caller.kind === "connection" ? caller.key : callerThread(caller).id,
     });
+    const work = page.threads.length
+      ? await this.#readTaskWork(
+          caller,
+          page.threads.map(({ id }) => id),
+        )
+      : undefined;
     const response = {
       threads: page.threads.map((summary) => ({
         assignmentId: summary.assignmentId,
@@ -650,6 +669,7 @@ export class ProductToolHandlers {
               icon: summary.icon ?? undefined,
             }
           : {}),
+        work: work?.get(summary.id) ?? idleTaskWork,
         link: formatReferenceLink(summary.id, summary.title ?? "Task"),
         parentThreadId: summary.parentThreadId,
         pendingRequests: summary.pendingRequests,
@@ -726,9 +746,11 @@ export class ProductToolHandlers {
       reachedPending.map((request) => agentRequest(request, "list")),
       64 * 1024,
     );
+    const work = await this.#readTaskWork(caller, [thread.id]);
     const context = {
       thread: {
         ...taskDetail(caller, thread),
+        work: work.get(thread.id) ?? idleTaskWork,
         ...(connectionAuthority && recent.pendingRequestCount !== undefined
           ? { pendingRequests: recent.pendingRequestCount }
           : {}),
@@ -933,33 +955,59 @@ export class ProductToolHandlers {
       operationId(caller, operationKey, "opensteer_task_interrupt"),
       "interrupt",
     );
-    const previous = await this.#store.database
+    const earlierInterrupt = await this.#store.database
       .selectFrom("commands")
       .select("runId")
       .where("requestedBy", "=", caller.userId)
       .where("idempotencyKey", "=", interruptKey)
       .where("type", "=", "run.interrupt")
       .executeTakeFirst();
-    const active = previous?.runId
-      ? { id: previous.runId }
-      : await this.#store.database
+    const link = formatReferenceLink(threadId, thread.title);
+    if (earlierInterrupt?.runId || thread.purpose === "voice") {
+      const runId =
+        earlierInterrupt?.runId ??
+        (
+          await this.#store.database
+            .selectFrom("runs")
+            .select("id")
+            .where("threadId", "=", threadId)
+            .where("status", "in", ["queued", "starting", "running", "waiting"])
+            .orderBy("runOrdinal", "asc")
+            .limit(1)
+            .executeTakeFirst()
+        )?.id;
+      if (runId) {
+        const command = {
+          type: "run.interrupt",
+          threadId,
+          runId,
+          idempotencyKey: interruptKey,
+        } as const;
+        await this.#through(caller, command, (door) =>
+          this.#threads.interrupt(caller, command, door),
+        );
+      }
+      return { interruptedRunId: runId ?? null, link };
+    }
+
+    const command = { type: "thread.stop", threadId, idempotencyKey: interruptKey } as const;
+    const { interruptedRunIds, unconfirmedRunIds } = await this.#through(caller, command, (door) =>
+      this.#threads.stopTask(caller, command, door),
+    );
+    // The task's own Run, never a descendant's: an idle parent's Stop reaches only its children.
+    const rootRun = interruptedRunIds.length
+      ? await this.#store.database
           .selectFrom("runs")
           .select("id")
           .where("threadId", "=", threadId)
-          .where("status", "in", ["queued", "starting", "running", "waiting"])
-          .orderBy("runOrdinal", "asc")
-          .limit(1)
-          .executeTakeFirst();
-    if (active)
-      await this.#threads.interrupt(caller, {
-        type: "run.interrupt",
-        threadId,
-        runId: active.id,
-        idempotencyKey: interruptKey,
-      });
+          .where("id", "in", interruptedRunIds)
+          .executeTakeFirst()
+      : undefined;
     return {
-      interruptedRunId: active?.id ?? null,
-      link: formatReferenceLink(threadId, thread.title),
+      interruptedRunId: rootRun?.id ?? null,
+      ...(interruptedRunIds.length ? { interruptedRunIds } : {}),
+      ...(unconfirmedRunIds ? { unconfirmedRunIds } : {}),
+      link,
     };
   }
 
@@ -1319,7 +1367,32 @@ export class ProductToolHandlers {
     const reached: Request[] = [];
     for (const request of page.requests)
       if (await this.#reaches(caller, request)) reached.push(request);
-    const projected = reached.map((request) => agentRequest(request, "list"));
+    const sessionIds = reached.flatMap((request) =>
+      request.originatingAgentSessionId ? [request.originatingAgentSessionId] : [],
+    );
+    const pluginConnectionId =
+      caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin"
+        ? caller.connectionId
+        : undefined;
+    const ownSessions = new Set(
+      pluginConnectionId && sessionIds.length
+        ? (
+            await this.#store.database
+              .selectFrom("agentSessions")
+              .select("id")
+              .where("userId", "=", caller.userId)
+              .where("connectionId", "=", pluginConnectionId)
+              .where("id", "in", sessionIds)
+              .execute()
+          ).map(({ id }) => id)
+        : [],
+    );
+    const projected = reached.map((request) => ({
+      ...agentRequest(request, "list"),
+      ...(request.originatingAgentSessionId && ownSessions.has(request.originatingAgentSessionId)
+        ? { connectionId: pluginConnectionId, originatingThreadId: null }
+        : {}),
+    }));
     return {
       requests: projected,
       window: {
@@ -1661,15 +1734,6 @@ export class ProductToolHandlers {
     }
     const currentThread = callerThread(caller);
     const claims = callerContext(caller);
-    if (input.places)
-      input = {
-        ...input,
-        places: input.places.map((part) => {
-          if (part.type !== "browser-page") return part;
-          const { auto: _auto, documentId: _documentId, ...forwarded } = part;
-          return forwarded;
-        }),
-      };
     const requestId = operationId(
       caller,
       operationKey,
@@ -2382,12 +2446,14 @@ export class ProductToolHandlers {
               ...(call.signal ? { signal: call.signal } : {}),
             })
           : connectedTask;
+      const work = await this.#readTaskWork(caller, [threadId]);
       // Oldest first, so the last item is where the next wait resumes.
       const items = boundedThreadItems(
         result.messages.map((message) => messageItem(message, 20_000)),
       );
       return {
         status: result.status,
+        work: work.get(threadId) ?? idleTaskWork,
         ...(task ? { task: taskItem(task.assignment, task.result) } : {}),
         ...(result.run
           ? {
@@ -2458,7 +2524,7 @@ export class ProductToolHandlers {
         .selectFrom("delegations")
         .select("parentThreadId")
         .where("childThreadId", "=", current)
-        .where("status", "=", "open")
+        .where(runLiveAssignment())
         .executeTakeFirst();
       current = assigned?.parentThreadId ?? null;
     }

@@ -9,7 +9,7 @@
  *   pnpm exec tsx scripts/ci-native-inputs.ts
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -143,9 +143,15 @@ export async function nativeInputs(): Promise<Record<string, string[]>> {
   const config = configSchema.parse(
     JSON.parse(readFileSync(path.join(root, ".github/scripts/ci-native-mac.json"), "utf8")),
   );
-  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
+  // The files the next commit holds: tracked ones still on disk and new ones Git does not
+  // ignore, so a run before `git add` writes the list CI computes from that commit.
+  const tracked = execFileSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"],
+    { cwd: root, encoding: "utf8" },
+  )
     .split("\0")
-    .filter(Boolean);
+    .filter((file) => file && existsSync(path.join(root, file)));
   const trackedSet = new Set(tracked);
   const testFiles = tracked.filter((file) => /\.test\.tsx?$/u.test(file));
   // An entry ending in "/" names the Vitest files `vitest run <directory>/` runs there.
@@ -222,6 +228,12 @@ export async function nativeInputs(): Promise<Record<string, string[]>> {
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm exec tsx scripts/ci-native-inputs.ts\nRegenerates .github/scripts/ci-native-inputs.json from the native CI task and source dependencies.",
+    );
+    process.exit(0);
+  }
   writeFileSync(nativeInputsPath, JSON.stringify(await nativeInputs(), null, 2) + "\n");
   console.info(`Wrote ${path.relative(root, nativeInputsPath)}`);
 }

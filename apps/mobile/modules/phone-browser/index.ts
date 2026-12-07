@@ -14,6 +14,12 @@ const native = requireNativeModule<PhoneBrowserModule>("PhoneBrowser");
 export const phoneBrowser: Browser.PhoneBrowserNativePort = {
   initialize: (input) => native.initialize(input),
   fence: (reason) => native.fence(reason),
+  ...(typeof native.currentEpoch === "function"
+    ? { currentEpoch: () => native.currentEpoch!() }
+    : {}),
+  ...(typeof native.currentLifecycle === "function"
+    ? { currentLifecycle: () => native.currentLifecycle!() }
+    : {}),
   setForeground: (input) => native.setForeground(input),
   ensureProfile: (input) => native.ensureProfile(input),
   listProfiles: (input) => native.listProfiles(input),
@@ -41,6 +47,10 @@ export const phoneBrowser: Browser.PhoneBrowserNativePort = {
   startMedia: (input) => native.startMedia(input),
   stopMedia: (input) => native.stopMedia(input),
   captureOnce: (input) => native.captureOnce(input),
+  capturePreview: (input) =>
+    typeof native.capturePreview === "function"
+      ? native.capturePreview(input)
+      : Promise.resolve(null),
   stageChunk: (input) => native.stageChunk(input),
   finishSessionFiles: (input) => native.finishSessionFiles(input),
   cancelDownload: (input) => native.cancelDownload(input),

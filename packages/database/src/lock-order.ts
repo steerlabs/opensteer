@@ -150,6 +150,7 @@ export const databaseLockOrder = [
   "execution_environments",
   "agent_home_skill_inventory",
   "agent_home_settings",
+  "agent_home_instructions",
   "harness_instances",
   // Independent lifecycle rows retain their position when no observed edge constrains them.
   "request_continuations",

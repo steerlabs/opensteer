@@ -58,7 +58,7 @@ const pixelDifference = (a: Buffer, b: Buffer) =>
     [a.toString("base64"), b.toString("base64")],
   );
 const launcher = async () => {
-  await page.locator('.side-section--tabs [aria-label="New tab"]').click();
+  await page.locator(".side-section--tabs .side-new__main").click();
   await field().waitFor();
 };
 try {

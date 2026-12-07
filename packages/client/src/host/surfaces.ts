@@ -1,3 +1,4 @@
+import { taskWorkView } from "./task-work-view.js";
 import { TabIdSchema, type BrowserPageContentPart, type TabId } from "@opensteer/core";
 import { computerAppIdentityKey, type ComputerAppIdentity } from "@opensteer/protocol";
 import type { Turn } from "./agent-activity-model.js";
@@ -461,23 +462,31 @@ export function liveWork(
   const listed = shown
     .map((thread): LiveWorkGroup & { readonly updatedAt: string } => {
       const surfaces = surfacesByThread.get(thread.id) ?? [];
+      const work = taskWorkView(thread);
       const state: LiveWorkState = waiting.has(thread.id)
         ? "needs-you"
-        : thread.status === "running"
-          ? "working"
-          : thread.status === "waiting"
-            ? "waiting"
-            : "idle";
+        : work.outstanding
+          ? work.tone
+          : thread.status === "running"
+            ? "working"
+            : thread.status === "waiting"
+              ? "waiting"
+              : "idle";
       return {
         state,
-        statusLine: statusLine(state, thread.id, surfaces, options),
+        statusLine:
+          state === "needs-you"
+            ? statusLine(state, thread.id, surfaces, options)
+            : (work.line ?? statusLine(state, thread.id, surfaces, options)),
         surfaces,
         threadId: thread.id,
         title: thread.title,
         updatedAt: thread.updatedAt,
       };
     })
-    .filter((group) => group.state !== "idle" || group.surfaces.length > 0)
+    .filter(
+      (group) => group.state !== "idle" || group.statusLine !== null || group.surfaces.length > 0,
+    )
     .sort(
       (left, right) =>
         stateRank[left.state] - stateRank[right.state] ||

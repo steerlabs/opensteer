@@ -124,6 +124,9 @@ def wait_for_exits(pids):
 
 
 if __name__ == '__main__':
+    if "--help" in sys.argv[1:] or "-h" in sys.argv[1:]:
+        print('Usage: python3 scripts/smoke-desktop-release-observer.py <probe | window PID SECONDS | exit PID...>\nReports the macOS observation capability or waits for Desktop windows and process exits.')
+        sys.exit(0)
     if sys.argv[1] == 'probe':
         probe()
     elif sys.argv[1] == 'window':

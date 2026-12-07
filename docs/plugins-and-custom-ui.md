@@ -178,6 +178,11 @@ its page. The page can use private storage and call its own plugin's tools (`win
 through that same owner path without a connection. That is how a custom UI shows other agents' threads (a T3 Code plugin with a server part
 on the Mac reading T3's local API, a Grok plugin, and so on).
 
+A page whose plugin connection has the whole Home at Full access can read the Agents directory
+through `window.opensteer.connections.list()` and page through each standing connection's
+operations with `connections.activity(id, { before })`. Its live binding also admits the
+`connections` subscription. The custom Opensteer UI itself uses the owner session for these reads.
+
 ## What is removed
 
 - Theme files and their watcher, `ui.theme.set`, CSS approval, Appearance settings, the

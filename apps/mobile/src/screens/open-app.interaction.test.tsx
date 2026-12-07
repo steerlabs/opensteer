@@ -7,6 +7,7 @@ import { HostClientRequestError, type HostSnapshot } from "@opensteer/client/hos
 import { MockHostClient } from "@opensteer/client/mock";
 import { computerReasonWords } from "@opensteer/client/integrations";
 import { WindowIdSchema, type Tab } from "@opensteer/core";
+import { typeInto } from "../../test-support/tab-screen-mocks.js";
 import { OpenAppScreen } from "./open-app.js";
 
 const state = vi.hoisted(() => ({
@@ -35,8 +36,32 @@ vi.mock("../ui/mobile-client-context.js", () => ({
 }));
 vi.mock("../ui/pane.js", () => ({ useContentInsets: () => ({ bottom: 0 }) }));
 vi.mock("../computers/app-mark.js", () => ({ MacAppIcon: () => null }));
+vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
-vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
+vi.mock(
+  "react-native-keyboard-controller",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).keyboardController,
+);
+vi.mock(
+  "../ui/keyboard.js",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).keyboard,
+);
+vi.mock(
+  "react-native-reanimated",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).reanimated,
+);
+vi.mock(
+  "../ui/motion.js",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).motion,
+);
+vi.mock(
+  "../ui/glass.js",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).glass,
+);
+vi.mock(
+  "../thread/shelf/place-mark.js",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).placeMark,
+);
 vi.mock(
   "../ui/action-line.js",
   async () => (await import("../../test-support/action-line-mocks.js")).actionLine,
@@ -67,14 +92,18 @@ vi.mock("../ui/primitives.js", () => ({
 vi.mock("../thread/composer-menu.js", () => ({
   NativeMenu: (props: {
     accessibilityLabel: string;
-    disabledReason: string | null;
+    disabledReason?: string | null;
     children: ReactNode;
     options: readonly { id: string; label: string; onPress: () => void }[];
   }) => (
     <div aria-label={props.accessibilityLabel} data-native-menu>
       {props.children}
       {props.options.map((option) => (
-        <button key={option.id} disabled={props.disabledReason !== null} onClick={option.onPress}>
+        <button
+          key={option.id}
+          disabled={(props.disabledReason ?? null) !== null}
+          onClick={option.onPress}
+        >
           {option.label}
         </button>
       ))}
@@ -127,6 +156,23 @@ vi.mock("react-native", () => ({
     </button>
   ),
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Image: () => <i data-favicon="" />,
+  TextInput: (props: {
+    accessibilityLabel: string;
+    onChangeText: (text: string) => void;
+    onSubmitEditing: () => void;
+    value: string;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      onChange={(event) => props.onChangeText(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") props.onSubmitEditing();
+      }}
+      value={props.value}
+    />
+  ),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const chosenWindow = WindowIdSchema.parse("win_00000000-0000-4000-8000-000000000042");
@@ -148,7 +194,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   state.focused = true;
 });
-async function setup() {
+async function setup(options: { readonly guest?: boolean } = {}) {
   const host = new MockHostClient({ latencyMs: 0 });
   state.host = host;
   await host.load();
@@ -171,7 +217,16 @@ async function setup() {
   root = createRoot(container);
   const render = () =>
     act(async () =>
-      root!.render(<OpenAppScreen route={{ params: { deploymentId: "deployment" } }} />),
+      root!.render(
+        <OpenAppScreen
+          route={{
+            params: {
+              deploymentId: "deployment",
+              ...(options.guest === true ? { guest: true } : {}),
+            },
+          }}
+        />,
+      ),
     );
   return { host, snapshot, approved, app, list, windows, open, openTab, render };
 }
@@ -189,7 +244,28 @@ function button(label: string) {
 async function press(label: string) {
   await act(async () => button(label).click());
 }
-it("groups own apps by named Mac and phone, with window counts", async () => {
+/** Every tile and menu by its label, in the order drawn. */
+function labels(): string[] {
+  return [...container.querySelectorAll("[aria-label]")].map((each) =>
+    each.getAttribute("aria-label")!,
+  );
+}
+/** The app and phone tiles, by name, in the order drawn. */
+function tiles(names: readonly string[]): string[] {
+  return labels().filter((label) => names.some((name) => label.startsWith(`${name},`)));
+}
+async function type(text: string) {
+  await act(async () => typeInto(container, "Search, URL, or app", text));
+}
+async function submit() {
+  await act(async () =>
+    container
+      .querySelector<HTMLInputElement>('input[aria-label="Search, URL, or app"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" })),
+  );
+}
+const everyApp = ["Calendar", "Notes", "Keynote", "Pixel 7", "Work iPhone"];
+it("shows apps and phones as tiles, those already open first, with window counts", async () => {
   const w = await setup();
   w.windows.mockImplementation(async (_machine, app) =>
     app.displayName === "Notes"
@@ -199,15 +275,49 @@ it("groups own apps by named Mac and phone, with window counts", async () => {
         : [],
   );
   await w.render();
-  expect(container.textContent).toContain("Studio Mac");
-  expect(container.textContent).toContain("Mac mini");
-  expect(container.textContent).toContain("Phone · Pixel 7");
-  expect(container.textContent).toContain("No windows open");
-  expect(container.textContent).toContain("Shopping");
-  expect(container.textContent).toContain("2 windows");
+  expect(container.textContent).toContain("Apps & devices");
+  // The Agent Phone already has its tab.
+  expect(tiles(everyApp)).toEqual([
+    "Pixel 7, Screen",
+    "Calendar, No windows open",
+    "Notes, Shopping",
+    "Keynote, 2 windows",
+    "Work iPhone, Screen",
+  ]);
+  // Several windows: a count on the tile, and the Mac's own list on a tap.
+  expect(
+    container.querySelector('[aria-label="Keynote, 2 windows"][data-native-menu]'),
+  ).not.toBeNull();
+});
+it("narrows the apps to one computer or the phones with its pills", async () => {
+  const w = await setup();
+  await w.render();
+  await press("Studio Mac");
+  expect(tiles(everyApp)).toEqual(["Keynote, No windows open"]);
+  await press("Phones");
+  expect(tiles(everyApp)).toEqual(["Pixel 7, Screen", "Work iPhone, Screen"]);
+  await press("All");
+  expect(tiles(everyApp)).toHaveLength(everyApp.length);
+});
+it("keeps to two rows until More shows the rest inline, and Show less folds them", async () => {
+  const w = await setup();
+  const many = Array.from({ length: 10 }, (_, index) => ({
+    ...w.app,
+    connectionId: `${w.app.connectionId}-${index}`,
+    name: `App ${index + 1}`,
+  }));
+  w.list.mockResolvedValue(many);
+  await w.render();
+  const names = many.map((app) => app.name);
+  // Four across on a phone: seven apps and the tile that says how many more.
+  expect(tiles(names)).toHaveLength(7);
+  await press("3 more");
+  expect(tiles(names)).toHaveLength(10);
+  await press("Show less");
+  expect(tiles(names)).toHaveLength(7);
 });
 it.each(["offline", "unavailable", "permission-required"])(
-  "disables a %s Mac and reports its status",
+  "folds a %s Mac into one quiet line, and still finds its apps by name",
   async (readiness) => {
     const w = await setup();
     w.snapshot.machines = w.snapshot.machines.map((m) =>
@@ -221,13 +331,18 @@ it.each(["offline", "unavailable", "permission-required"])(
           },
     ) as HostSnapshot["machines"];
     await w.render();
-    expect(button("Notes").disabled).toBe(true);
-    expect(container.textContent).toMatch(/Offline|Unavailable|Needs permission/);
-    await press("Notes");
+    expect(tiles(["Notes", "Calendar"])).toEqual([]);
+    expect(container.textContent).toMatch(/Mac mini · (Offline|Unavailable|Needs permission)/);
+    await type("notes");
+    const row = [...container.querySelectorAll("button")].find((each) =>
+      each.getAttribute("aria-label")?.startsWith("Notes,"),
+    )!;
+    expect(row.disabled).toBe(true);
+    await act(async () => row.click());
     expect(w.open).not.toHaveBeenCalled();
   },
 );
-it("opens a window's tab, dismissing the sheet before showing that tab", async () => {
+it("opens a window's tab, dismissing the page before showing that tab", async () => {
   const w = await setup();
   w.windows.mockResolvedValue([windowInfo(chosenWindow, "Shopping")]);
   await w.render();
@@ -261,8 +376,6 @@ it("offers several windows through NativeMenu and opens exactly the one picked",
     windowInfo(chosenWindow, "Chosen"),
   ]);
   await w.render();
-  // The native menu adds no layout of its own, so the row inside it lays out its line.
-  expect(container.querySelector('[data-native-menu] > [data-row="true"]')).not.toBeNull();
   await press("Chosen");
   expect(w.open.mock.calls).toEqual([
     [{ computerId: w.app.machineId, kind: "window", windowId: chosenWindow }],
@@ -317,7 +430,7 @@ it.each([
     "Your Cloud Computer’s browser couldn’t be reached. Try again in a moment.",
   ],
 ])(
-  "shows the Cloud Computer pool reason (%s) when opening a new browser tab fails",
+  "shows the Cloud Computer pool reason (%s) when opening a site fails",
   async (reason, expectedText) => {
     const w = await setup();
     w.open.mockRejectedValue(
@@ -329,18 +442,120 @@ it.each([
       }),
     );
     await w.render();
-    await press("Guest");
+    await type("example.com");
+    await submit();
     expect(container.textContent).toContain(expectedText);
     expect(container.textContent).not.toContain("The new tab can’t be shown right now.");
   },
 );
-it("retries the approved list and shows its empty state", async () => {
+it("opens what is typed as a site, or else as a search, as the chosen profile", async () => {
+  const w = await setup();
+  await w.render();
+  await type("example.com");
+  // What it would do comes first among the matches.
+  expect(container.textContent).toContain("Go to site · Guest");
+  await submit();
+  expect(w.open.mock.calls.at(-1)).toEqual([
+    { guest: true, kind: "page", url: "https://example.com/" },
+  ]);
+  await w.render();
+  await type("cheap flights");
+  await submit();
+  expect(w.open.mock.calls.at(-1)).toEqual([
+    {
+      guest: true,
+      kind: "page",
+      url: "https://www.google.com/search?q=cheap%20flights",
+    },
+  ]);
+});
+it("finds an open tab to switch to, and an app to open, as typed", async () => {
+  const w = await setup();
+  await w.render();
+  const coffee = [...w.snapshot.tabs.rows.values()].find(
+    (tab) => tab.title === "Coffee shortlist",
+  )!;
+  await type("coffee");
+  const row = [...container.querySelectorAll("button")].find((each) =>
+    each.getAttribute("aria-label")?.startsWith("Coffee shortlist"),
+  )!;
+  expect(row.getAttribute("aria-label")).toContain("Switch to tab");
+  await act(async () => row.click());
+  expect(w.open).not.toHaveBeenCalled();
+  expect(state.goBack).toHaveBeenCalledOnce();
+  expect(state.dispatch.mock.calls).toEqual([
+    [
+      {
+        type: "PUSH",
+        payload: {
+          name: "WorkspaceBrowser",
+          params: { deploymentId: "deployment", tabId: coffee.tabId },
+        },
+      },
+    ],
+  ]);
+  await type("keynote");
+  const app = [...container.querySelectorAll("button")].find((each) =>
+    each.getAttribute("aria-label")?.startsWith("Keynote"),
+  )!;
+  await act(async () => app.click());
+  expect(w.open.mock.calls.at(-1)![0]).toMatchObject({ kind: "window" });
+});
+it("remembers the profile chosen from the chip, and opens sites as it", async () => {
+  const w = await setup();
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  await w.render();
+  expect(container.querySelector('[aria-label="Browse as Guest"]')).not.toBeNull();
+  await press("Work · Mac mini");
+  expect(w.host.browserPreferences.lastBrowsingChoice).toEqual({
+    kind: "profile",
+    profileId: work.id,
+  });
+  expect(container.querySelector('[aria-label="Browse as Work"]')).not.toBeNull();
+  await type("example.com");
+  await submit();
+  expect(w.open.mock.calls.at(-1)).toEqual([
+    { kind: "page", profileId: work.id, url: "https://example.com/" },
+  ]);
+});
+it("opens as Guest when asked to from holding +, whatever was last chosen", async () => {
+  const w = await setup({ guest: true });
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  w.host.browserPreferences.lastBrowsingChoice = { kind: "profile", profileId: work.id };
+  await w.render();
+  expect(container.querySelector('[aria-label="Browse as Guest"]')).not.toBeNull();
+});
+it("shows the chosen profile's recent sites, each opening its site", async () => {
+  const w = await setup();
+  const personal = w.snapshot.browserProfiles.find((profile) => profile.name === "Personal")!;
+  w.host.browserPreferences.lastBrowsingChoice = { kind: "profile", profileId: personal.id };
+  // What the Host's history holds for Personal: one site visited twice, and another.
+  vi.spyOn(w.host.browserHistory, "entries").mockImplementation((profileId) =>
+    profileId === personal.id
+      ? ([
+          { url: "https://www.example.org/a" },
+          { url: "https://www.example.org/b" },
+          { url: "https://news.example.com/" },
+        ] as unknown as ReturnType<typeof w.host.browserHistory.entries>)
+      : [],
+  );
+  await w.render();
+  expect(container.textContent).toContain("Recent sites");
+  expect(labels().filter((label) => label.includes("example."))).toEqual([
+    "example.org",
+    "news.example.com",
+  ]);
+  const origin = "https://www.example.org";
+  await press("example.org");
+  expect(w.open.mock.calls.at(-1)).toEqual([{ kind: "page", profileId: personal.id, url: origin }]);
+});
+it("retries the approved list, and leaves out apps when there are none", async () => {
   const w = await setup();
   w.list.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValue([]);
   await w.render();
   await press("Try again");
   expect(w.list).toHaveBeenCalledTimes(2);
-  expect(container.textContent).toContain("No apps to open yet");
+  expect(container.textContent).not.toContain("Apps & devices");
 });
 it.each(["unmount", "blur"])(
   "navigates nobody when the tab opens after the person left (%s)",
@@ -364,7 +579,7 @@ it.each(["unmount", "blur"])(
     expect(state.dispatch).not.toHaveBeenCalled();
   },
 );
-it("marks an app that already has a window tab as open", async () => {
+it("marks an app that already has a window tab as open, first", async () => {
   const w = await setup();
   await w.openTab({
     bundleId: "com.apple.Notes",
@@ -372,18 +587,14 @@ it("marks an app that already has a window tab as open", async () => {
     kind: "window",
   });
   await w.render();
-  expect(button("Notes, Open")).toBeDefined();
+  expect(tiles(everyApp).slice(0, 2)).toEqual(["Notes, Open", "Pixel 7, Screen"]);
   expect(button("Calendar, No windows open")).toBeDefined();
 });
-it("draws the sheets' one bar and closes from it, opening nothing", async () => {
+it("is titled New tab, and Cancel closes it, opening nothing", async () => {
   const w = await setup();
   await w.render();
-  const bar = container.querySelector('[data-testid="sheet-bar"]')!;
-  expect(bar.querySelector("h1")?.textContent).toBe("Open");
-  expect(
-    [...bar.querySelectorAll("button")].map((each) => each.getAttribute("aria-label")),
-  ).toEqual(["Close"]);
-  await act(async () => bar.querySelector<HTMLElement>('[aria-label="Close"]')!.click());
+  expect(container.textContent).toContain("New tab");
+  await press("Cancel");
   expect(state.goBack).toHaveBeenCalledOnce();
   expect(state.dispatch).not.toHaveBeenCalled();
   expect(w.open).not.toHaveBeenCalled();

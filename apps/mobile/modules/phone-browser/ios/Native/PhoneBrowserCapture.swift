@@ -146,6 +146,52 @@ public struct PhoneBrowserAgentCapture {
       "documentId": document, "geometryRevision": geometry]
   }
 
+  /// Lightweight JPEG snapshot of a live local WebView tab for the Tabs switcher write-through cache.
+  func preview(
+    tabId: String,
+    maxWidth: Double,
+    quality: Double,
+    epoch: Int,
+    expectedGeneration: Int? = nil,
+    expectedDocumentId: String? = nil
+  ) async throws -> (base64: String, width: Int, height: Int)? {
+    let captured = try pool.gate.perform(epoch) { () -> (tab: PhoneBrowserTab, generation: Int, documentId: String)? in
+      guard !outstanding, pool.foreground, let tab = pool.tabs[tabId], pool.state.tabs[tabId] == .live,
+        tab.webView?.window != nil,
+        PreviewCapturePolicy.matches(
+          actualGeneration: tab.generation,
+          actualDocumentId: tab.documentId,
+          expectedGeneration: expectedGeneration,
+          expectedDocumentId: expectedDocumentId
+        ),
+        pool.stores.held[tab.storeHandle]?.binding != nil else { return nil }
+      return (tab, tab.generation, tab.documentId)
+    }
+    guard let captured else { return nil }
+    let width = max(64, min(512, maxWidth))
+    let q = max(0.2, min(0.9, quality / 100.0))
+    let image = try await snapshot(captured.tab, width: width, clip: nil, maxPixels: 512 * 1024, epoch: epoch)
+    let encoded = try await encode(image, format: "jpeg", quality: q)
+    let stillValid = (try? pool.gate.perform(epoch) {
+      guard pool.foreground,
+        let current = pool.tabs[tabId],
+        current === captured.tab,
+        pool.state.tabs[tabId] == .live,
+        current.generation == captured.generation,
+        current.documentId == captured.documentId,
+        PreviewCapturePolicy.matches(
+          actualGeneration: current.generation,
+          actualDocumentId: current.documentId,
+          expectedGeneration: expectedGeneration,
+          expectedDocumentId: expectedDocumentId
+        ),
+        pool.stores.held[current.storeHandle]?.binding != nil else { return false }
+      return true
+    }) ?? false
+    guard stillValid else { return nil }
+    return (base64: encoded.base64EncodedString(), width: image.width, height: image.height)
+  }
+
   /// The WebView drawn `width` pixels wide (its `clip` only, when given), one snapshot at a time.
   private func snapshot(_ tab: PhoneBrowserTab, width: Double, clip: BrowserClip?, maxPixels: Int,
     epoch: Int? = nil) async throws -> CGImage {

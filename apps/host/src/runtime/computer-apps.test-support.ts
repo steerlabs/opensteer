@@ -33,6 +33,7 @@ import {
 import { createRunnerAuxiliarySignature } from "@opensteer/runner-auth";
 import {
   ComputerAppModuleHandler,
+  createHostTransport,
   type ComputerAppProvider,
   type ComputerAppModuleHandlerOptions,
   type ComputerAppValue,
@@ -300,8 +301,13 @@ export async function attachIntegrations(
   desktop: Pick<ComputerAppModuleHandlerOptions, "computerUse" | "localMcp"> = {},
 ) {
   const { fence, socket, welcome } = await openAuxiliaryStream(hostPort, primary, "integrations");
+  const hostTransport = createHostTransport({
+    hostOrigin: new URL(`http://127.0.0.1:${hostPort}`),
+    mode: "development",
+  });
   const handler = new ComputerAppModuleHandler({
     ...desktop,
+    hostTransport,
     logger: { error() {}, info() {} },
     providers,
     statusIntervalMs,

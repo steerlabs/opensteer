@@ -78,7 +78,6 @@ function fixture(grant?: AgentGrant) {
       threadOrigins: async () => new Map(),
       requests: { get: async () => null },
     },
-    publicUrl: new URL("http://host.test"),
   });
   const saved = new Map<string, ToolCallRow>();
   const activity = {
@@ -441,7 +440,6 @@ it("redacts secret fields before recording relay activity for admitted and refus
       threadOrigins: async () => new Map(),
       requests: { get: async () => null },
     },
-    publicUrl: new URL("http://host.test"),
   });
   registerAgentToolRoute(app, {
     callers,

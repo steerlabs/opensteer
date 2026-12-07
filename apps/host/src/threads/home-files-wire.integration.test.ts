@@ -46,6 +46,7 @@ import {
   RunnerDescriptorSchema,
   runEventsCapability,
 } from "@opensteer/protocol";
+import { createHostTransport } from "@opensteer/runner-client";
 import {
   AgentHomeManager,
   AttachmentCache,
@@ -341,12 +342,13 @@ it("serves Agent home files, published output images, folder plugins, static app
     const containment = new ExecutionContainment({ bootId, dataDirectory: runnerDataDir });
     const earlierBoots = await containment.reapEarlierBoots();
     const helperBinary = resolve("apps/runner/native-fs-helper/opensteer-native-fs-test");
+    const hostTransport = createHostTransport({ hostOrigin: origin, mode: "development" });
     runner = new RunnerRuntime({
       agentHome: new AgentHomeManager(runnerId, runnerDataDir),
       agentSkills: await loadAgentSkillBundle(resolve("apps/runner/agent-skills")),
       attachmentCache: new AttachmentCache({
         root: join(root, "attachments"),
-        transport: { hostOrigin: origin, mode: "development" },
+        hostTransport,
       }),
       bootId,
       browserHarnessExecutable: resolve("apps/runner/browser-harness/browser-harness.mjs"),
@@ -355,16 +357,11 @@ it("serves Agent home files, published output images, folder plugins, static app
       deploymentShape: { kind: "personal" },
       environmentId,
       harnesses,
+      hostTransport,
       maxConcurrentTriggerPrograms: 1,
       mode: "development",
       nativeFsHelperBinary: helperBinary,
       nodeExecutable: process.execPath,
-      plugins: async () => ({
-        cleanup: async () => undefined,
-        digest: "none",
-        directories: [],
-        skills: [],
-      }),
       privateStateDirectory: join(runnerDataDir, "private", "harness-state"),
       projectContinuationIdentity: providerContinuationIdentityProjector(keys.privateKey),
     });
@@ -382,6 +379,7 @@ it("serves Agent home files, published output images, folder plugins, static app
       },
       bootId,
       config: runnerConfig,
+      hostTransport,
       identity,
       identityStore,
       logger: { error: () => undefined, info: () => undefined },

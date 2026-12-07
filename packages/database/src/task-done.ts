@@ -14,12 +14,11 @@ import {
   createId,
   nonTerminalRunStatuses,
   OpensteerError,
-  type AssignmentId,
   type RunId,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { type Kysely, type Transaction } from "kysely";
 import { jsonArrayFrom } from "kysely/helpers/postgres";
 import { endAgentSessionRows } from "./agent-session-store.js";
 import { TransactionScopeChanged } from "./connection.js";
@@ -57,6 +56,7 @@ import {
 import { admitRunToolCallInTransaction, type RunToolAdmissionInput } from "./run-tool-admission.js";
 import { threadIsQuiet } from "./quiet-tasks.js";
 import { bindingAgentConnectionId } from "./resource-access.js";
+import { collectDelegationTree } from "./delegation-tree.js";
 export interface ThreadWriteActor {
   readonly authority?: ThreadCallerAuthority;
   readonly requestedBy: UserId;
@@ -105,21 +105,7 @@ export interface SetThreadDoneInput extends ThreadWriteActor {
 
 /** The open Assignments a task serves or handed out, and every open one beneath them. */
 async function openDoneAssignments(database: Kysely<DatabaseSchema>, threadId: ThreadId) {
-  return (
-    await sql<{
-      id: AssignmentId;
-      childThreadId: ThreadId;
-      parentThreadId: ThreadId;
-    }>`
-    with recursive tree as (
-      select id, child_thread_id, parent_thread_id from delegations
-      where status = 'open' and (child_thread_id = ${threadId} or parent_thread_id = ${threadId})
-      union
-      select child.id, child.child_thread_id, child.parent_thread_id from delegations child
-      join tree parent on child.parent_assignment_id = parent.id where child.status = 'open'
-    ) select * from tree order by id
-  `.execute(database)
-  ).rows;
+  return collectDelegationTree(database, threadId, "open-assignments");
 }
 
 /**

@@ -290,6 +290,10 @@ export function appSdkBootstrapSnippet(options: {
     requests:Object.freeze({
       list:(p)=>sdkCall('requests.list',p),
     }),
+    connections:Object.freeze({
+      list:()=>callApi('connections.list',{}),
+      activity:(connectionId,p)=>callApi('connections.activity',{...(p||{}),connectionId}),
+    }),
     tabs:Object.freeze({
       list:(p)=>sdkCall('tabs.list',p),
       open:(target,o)=>sdkCall('tabs.open',{target},o),
@@ -330,8 +334,16 @@ export default opensteer;
 /** Served at `/__opensteer/sdk.d.ts` for agents and editors authoring Opensteer Apps. */
 export const appSdkDts = `// Opensteer App SDK v1 — available globally on window.opensteer inside Opensteer Apps.
 export type OpensteerTheme = "light" | "dark";
-/** "plugin": this page's own plugin said its data changed. */
-export type OpensteerEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv" | "plugin";
+/** "plugin": this page’s own plugin said its data changed. */
+export type OpensteerEventKind =
+  | "tasks"
+  | "tabs"
+  | "requests"
+  | "apps"
+  | "automations"
+  | "connections"
+  | "kv"
+  | "plugin";
 
 export interface OpensteerAppInfo {
   readonly available: boolean;
@@ -371,11 +383,55 @@ export interface OpensteerTaskDetail {
 
 export interface OpensteerRequestSummary {
   readonly id: string;
-  readonly threadId: string;
+  /** The task that asked; null when a connected agent asked from its own direct work. */
+  readonly threadId: string | null;
+  /** The connected agent that asked, when it did (see connections.list). */
+  readonly connectionId?: string;
   readonly kind: string;
   readonly status: string;
   readonly title: string;
   readonly createdAt: string;
+}
+
+/** A connected agent (or chat) as the Home stores it. Facts only; no live "working now" state. */
+export interface OpensteerConnectionSummary {
+  readonly id: string;
+  /** The connection's label. */
+  readonly name: string;
+  /** The name the client gave itself: self-asserted, not proof of identity. */
+  readonly client: string;
+  /** The Home recorded a verified identity when the person approved it. */
+  readonly verified: boolean;
+  /** Where it stands: "active" or "paused" (ended connections are not listed). */
+  readonly state: string;
+  readonly connectedAt: string;
+  /** When its newest direct operation was admitted; null when it has none. */
+  readonly lastOperationAt: string | null;
+}
+
+/** One direct operation a connected agent asked the Home to perform. */
+export interface OpensteerConnectionOperation {
+  readonly id: string;
+  /** The tool it called, e.g. "browser_use". */
+  readonly tool: string;
+  readonly effect: "read" | "write";
+  readonly target: {
+    /** What it was granted to act on: "browser-profile", "chrome-tabs", "computer-app", "plugin", "device". */
+    readonly kind: string;
+    readonly name: string;
+    /** The device it ran on, by name; null when none. */
+    readonly device: string | null;
+  };
+  /** "admitted", "pending", "approved", "refused", "handed-off", "completed", "failed" or "unknown". */
+  readonly state: string;
+  /** "completed", "failed", "refused" or "unknown" once settled; null before. */
+  readonly outcome: string | null;
+  /** Who allowed it ("person", "full-access", "structural-read", ...) or "refused"; null while undecided. */
+  readonly decidedBy: string | null;
+  /** The Request that asked the person about it, if any (open it with ui.openRequest). */
+  readonly requestId: string | null;
+  readonly at: string;
+  readonly endedAt: string | null;
 }
 
 export interface OpensteerTabSummary {
@@ -488,6 +544,19 @@ export interface OpensteerSdk {
       readonly taskId?: string;
       readonly limit?: number;
     }): Promise<{ readonly requests: readonly OpensteerRequestSummary[] }>;
+  };
+  /** Read-only. Answer an agent's Request with ui.openRequest(id); stop or disconnect agents in Opensteer. */
+  readonly connections: {
+    /** The owner's standing connected agents (revoked, expired and removed ones are left out). */
+    list(): Promise<{ readonly connections: readonly OpensteerConnectionSummary[] }>;
+    /** One connection's direct operations, newest first, 50 per page. Pass nextBefore as before for older ones. */
+    activity(
+      connectionId: string,
+      params?: { readonly before?: string },
+    ): Promise<{
+      readonly operations: readonly OpensteerConnectionOperation[];
+      readonly nextBefore: string | null;
+    }>;
   };
   readonly tabs: {
     list(params?: { readonly kind?: string }): Promise<{ readonly tabs: readonly OpensteerTabSummary[] }>;

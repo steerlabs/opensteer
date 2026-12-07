@@ -164,6 +164,11 @@ export function PageEdge(props: {
   readonly onHeight: (height: number) => void;
   /** The screen's edge beyond the page, which the bar keeps clear of. */
   readonly outset: number;
+  /**
+   * What a notch, the Dynamic Island or a rounded corner takes from either side, held sideways:
+   * the bar keeps clear of it while the page under it runs the screen's whole width.
+   */
+  readonly sides?: { readonly left: number; readonly right: number };
 }): ReactNode {
   const { floating, onHeight } = props;
   const bottom = props.edge === "bottom";
@@ -222,6 +227,7 @@ export function PageEdge(props: {
       style={[
         styles.edge,
         bottom ? { bottom: 0, paddingBottom: props.outset } : { paddingTop: props.outset, top: 0 },
+        props.sides ? { paddingLeft: props.sides.left, paddingRight: props.sides.right } : null,
       ]}
     >
       {bottom && props.lead ? (

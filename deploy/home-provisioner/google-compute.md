@@ -2,7 +2,7 @@
 
 Use a dedicated Compute project and VPC per production cell (never share staging or multi-purpose projects). Enable Cloud Audit Logs (Data Access) before onboarding users. Each provisioner deployment manages one Compute zone; keep `OPENSTEER_HOME_GCP_ZONE` fixed while managed VMs exist.
 
-If `home-provisioner.provider.wrong-zone` logs a stray VM outside the configured zone, either delete it (`gcloud compute instances delete "$VM" --project="$PROJECT" --zone="$ZONE"`), drop its label (`gcloud compute instances remove-labels "$VM" --project="$PROJECT" --zone="$ZONE" --labels=opensteer-managed-by`), or restore `OPENSTEER_HOME_GCP_ZONE`.
+If `home-provisioner.provider.wrong-zone` logs a stray VM outside the configured zone, either delete it **only after confirming it holds no Home data or browser profiles** (`gcloud compute instances delete "$VM" --project="$PROJECT" --zone="$ZONE"`), drop its label (`gcloud compute instances remove-labels "$VM" --project="$PROJECT" --zone="$ZONE" --labels=opensteer-managed-by`), or restore `OPENSTEER_HOME_GCP_ZONE`.
 
 ## Project, VPC, and IAM setup
 
@@ -64,7 +64,7 @@ gcloud compute firewall-rules create opensteer-pool-hosts-admin --project="$PROJ
   --description="Managed by the Opensteer Home provisioner (browser pool admin ingress)"
 ```
 
-Verify no other ingress rules exist in the VPC (`gcloud compute firewall-rules list --project="$PROJECT" --filter="network~'/networks/${NETWORK}$' AND direction=INGRESS"`). Run `home-provisioner` in the same VPC (or peered/VPC-native GKE) so it reaches pool hosts' internal admin IPv4 (`7311`).
+Verify no other ingress rules exist in the VPC (`gcloud compute firewall-rules list --project="$PROJECT" --filter="network~'/networks/${NETWORK}$' AND direction=INGRESS"`). Run `home-provisioner` in the same VPC (or peered/VPC-native GKE) so it reaches pool hosts' internal admin IPv4. If you change `OPENSTEER_POOL_ADMIN_PORT` from `7311`, update the pool admin egress port in [networkpolicy.yaml](./networkpolicy.yaml) too.
 
 ### 3. External IP quota and org policy
 
@@ -76,7 +76,28 @@ gcloud compute regions describe "$REGION" --project="$PROJECT" \
   --format='table(quotas.metric,quotas.usage,quotas.limit)'
 ```
 
-If an inherited `constraints/compute.vmExternalIpAccess` org policy blocks external IPs, override it on `$PROJECT` with `allowAll: true` (`gcloud org-policies describe compute.vmExternalIpAccess --effective --project="$PROJECT"`).
+To request a quota increase, use the quota ID for the required metric and its regional dimension.
+
+```sh
+gcloud services enable cloudquotas.googleapis.com --project="$PROJECT"
+gcloud beta quotas info list --service=compute.googleapis.com --project="$PROJECT"
+gcloud beta quotas preferences create --project="$PROJECT" \
+  --service=compute.googleapis.com --quota-id="$QUOTA_ID" \
+  --preferred-value="$ADDRESS_LIMIT" --dimensions="region=$REGION"
+```
+
+Check the effective policy with `gcloud org-policies describe compute.vmExternalIpAccess --effective --project="$PROJECT"`. If an inherited policy blocks external IPs, ask an organization policy administrator to apply this override on the dedicated Compute project.
+
+```sh
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
+cat > home-external-ip-policy.yaml <<EOF_POLICY
+name: projects/$PROJECT_NUMBER/policies/compute.vmExternalIpAccess
+spec:
+  rules:
+    - allowAll: true
+EOF_POLICY
+gcloud org-policies set-policy home-external-ip-policy.yaml
+```
 
 ### 4. Provisioner custom IAM role
 

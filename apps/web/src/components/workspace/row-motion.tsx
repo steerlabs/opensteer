@@ -10,6 +10,12 @@ interface Held {
   readonly keep: string | null;
 }
 
+/** Where a slide starts: its rows, and the list's height and foot on screen. */
+interface Before extends Held {
+  readonly height: number;
+  readonly foot: number | null;
+}
+
 const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
 const slide = 240;
 const enter = 200;
@@ -30,6 +36,10 @@ const enter = 200;
  * slide reads where rows end, so the landing is part of the slide; a person's
  * scroll during the slide glides it back onto a row top before it snaps again. While a row is
  * `lifted` its drag owns the list's scroll, and its drop lands the list.
+ *
+ * A list that fits its rows changes height with them. Its `foot`, what stands
+ * right after it, glides with the rows to its new place, and a list growing
+ * shorter eases down to its new height, so it never cuts off a row still sliding.
  */
 export class RowMotion extends Component<{
   readonly list: RefObject<HTMLElement | null>;
@@ -37,6 +47,7 @@ export class RowMotion extends Component<{
   readonly lifted: boolean;
   readonly snap?: boolean;
   readonly nested?: boolean;
+  readonly foot?: RefObject<HTMLElement | null>;
   readonly children: ReactNode;
 }> {
   #held: Held | null = null;
@@ -49,27 +60,33 @@ export class RowMotion extends Component<{
     this.#held = { positions, keep };
   }
 
-  override getSnapshotBeforeUpdate(previous: { readonly signature: string }): Held | null {
+  override getSnapshotBeforeUpdate(previous: { readonly signature: string }): Before | null {
     const held = this.#held;
     this.#held = null;
     const list = this.props.list.current;
     if (!list) return null;
-    const before =
+    const rows =
       held ??
       (previous.signature !== this.props.signature
         ? { positions: rowPositions(list, this.props.nested), keep: null }
         : null);
-    if (before) list.setAttribute("data-moving", "");
-    return before;
+    if (!rows) return null;
+    list.setAttribute("data-moving", "");
+    const foot = this.props.foot?.current;
+    return {
+      ...rows,
+      height: list.getBoundingClientRect().height,
+      foot: foot ? foot.getBoundingClientRect().top : null,
+    };
   }
 
-  override componentDidUpdate(_props: unknown, _state: unknown, before: Held | null): void {
+  override componentDidUpdate(_props: unknown, _state: unknown, before: Before | null): void {
     const list = this.props.list.current;
     if (list && before)
       slideRows(
         list,
-        before.positions,
-        before.keep,
+        before,
+        this.props.foot?.current ?? null,
         () => this.props.lifted,
         this.props.snap !== false,
         this.props.nested,
@@ -95,14 +112,14 @@ const slides = new WeakMap<HTMLElement, object>();
 
 /**
  * Lands the list on a row top with `keep` in view, then animates every keyed
- * row from its position in `before` to where it stands now. The list stays
- * `data-moving` until they stand still on a row top: what measures rows on
- * screen waits until then.
+ * row from its position in `before` to where it stands now, and the list's
+ * height and foot with them. The list stays `data-moving` until they stand
+ * still on a row top: what measures rows on screen waits until then.
  */
 function slideRows(
   list: HTMLElement,
-  before: RowPositions,
-  keep: string | null,
+  { positions: before, keep, height, foot: footTop }: Before,
+  foot: HTMLElement | null,
   lifted: () => boolean,
   snap: boolean,
   nested = false,
@@ -112,8 +129,8 @@ function slideRows(
       nested ? "[data-motion-key]" : ":scope > [data-motion-key]",
     ),
   ];
-  for (const row of rows)
-    for (const animation of row.getAnimations())
+  for (const element of [...rows, list, ...(foot ? [foot] : [])])
+    for (const animation of element.getAnimations())
       if (animation.id === "row-motion") animation.cancel();
   // A reorder lands on a row top at once, `keep` in view; while a row is lifted, its drag owns the scroll.
   if (snap && !lifted()) {
@@ -124,15 +141,38 @@ function slideRows(
     slides.delete(list);
     list.removeAttribute("data-moving");
   };
-  if (!before.size || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return still();
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return still();
   const after = rowPositions(list, nested);
   const started: Animation[] = [];
   const arrivals = rows.filter((row) => !before.has(row.dataset.motionKey!));
+  // A whole list arriving at once (a sign-in, a reload) appears; a few rows fade in.
+  const appears = arrivals.length > 3;
+  // Shorter, the list keeps its height until its rows have slid up into it: it eases down with them.
+  const now = list.getBoundingClientRect().height;
+  if (height - now > 0.5)
+    started.push(
+      list.animate([{ height: `${height}px` }, { height: `${now}px` }], {
+        duration: slide,
+        easing,
+        id: "row-motion",
+      }),
+    );
+  // Taller, the list takes its height at once and its foot slides down over the row arriving.
+  if (foot && footTop !== null && !appears) {
+    const dy = footTop - foot.getBoundingClientRect().top;
+    if (Math.abs(dy) >= 0.5)
+      started.push(
+        foot.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], {
+          duration: slide,
+          easing,
+          id: "row-motion",
+        }),
+      );
+  }
   for (const row of rows) {
     const from = before.get(row.dataset.motionKey!);
     if (from === undefined) {
-      // A whole list arriving at once (a sign-in, a reload) appears; a few rows fade in.
-      if (arrivals.length > 3) continue;
+      if (appears) continue;
       started.push(
         row.animate(
           [

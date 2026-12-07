@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
+import { inspect } from "node:util";
 import { chromium } from "playwright-core";
 import { aroundEach } from "vitest";
 import { delay } from "@opensteer/shared/delay";
@@ -55,17 +56,14 @@ aroundEach(async (runTest, context) => {
         failures.push(error);
       }
       scope.closed = true;
-      for (const dispose of scope.cleanup.reverse()) {
+      for (const dispose of [...scope.cleanup.reverse(), stop]) {
         try {
           await dispose();
         } catch (error) {
+          // Vitest's terminal reporter can omit the errors nested in an AggregateError.
+          console.error("Browser journey cleanup failed.", inspect(error, { depth: null }));
           failures.push(error);
         }
-      }
-      try {
-        await stop();
-      } catch (error) {
-        failures.push(error);
       }
       if (failures.length) throw new AggregateError(failures, "Browser journey cleanup failed.");
     });

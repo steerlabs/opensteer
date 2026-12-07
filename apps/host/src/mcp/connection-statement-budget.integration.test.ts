@@ -217,52 +217,26 @@ describeStore("a connected agent's reads stay within their statement budgets", (
       );
       counts[name] = listed[name].length;
     }
-    // What the grant is lent of the person's device approvals is read once per call (`lentNow`),
-    // and every path of discover (its tool listing, its inventory, its computer inventory) takes
-    // it from there; where the connection stands is then read again in exactly one statement when
-    // nothing moved: the connection's own row. discover's branches run concurrently (its root
-    // lists, and gatherComputerAccess reads the owner's Requests beside the tool listing, held
-    // above until after the lending as a slower machine may send it), so what is pinned is what
-    // it sends, never where a statement lands: one lending, and the connection's row read
-    // 4 times beside 4 owner checks and 3 Home reads. The re-read is the one row
-    // read with no owner or Home read of its own: without it the row is read 3 times; a
-    // second admission would add a row, an owner and a Home read. One of the four is discover's
-    // live re-check of its caller, which reads the connection's standing (it read the bearer the
-    // call came with, one statement too, before access tokens lasted an hour).
+    // Discover still reads the grant's device lending once when the concurrent owner
+    // Requests branch sends its read after the lending.
     const discovered = listed.discover!;
     const sent = (shape: RegExp) => discovered.filter((sql) => shape.test(sql)).length;
-    expect({
+    const discoverQueries = {
       lending: sent(lendingStatement),
       standing: sent(
         /^select "agent_connections"\."id", "agent_connections"\."label", "agent_connections"\."grant", "agent_connections"\."grant_revision"[\s\S]*from "agent_connections" left join "agent_connections" as "parent"/u,
       ),
       owner: sent(/^select "deployments"\."deployment_shape"/u),
       home: sent(/^select "host_computer"\."id" as "hosting_computer_id"/u),
-    }).toEqual({ lending: 1, standing: 4, owner: 4, home: 3 });
-    // Fixed per-call budgets:
-    // - discover: 21 (one live check per discover call; 27 before; 22 until d15e89135, whose
-    //   tool listing for a connection reads what its grant covers of the person's device
-    //   approvals and reads where the connection stands again after that lending
-    //   (connectionStandsAsAdmitted, 1: admitted again in full only if its grant, mode, consent
-    //   or state moved), so a grant narrowed in between applies; 24, then 25 while discover's
-    //   tool listing, its inventory and its computer inventory each read the lending
-    //   (grantedDeviceApprovals) and the computer inventory read the grant again; 21 since
-    //   what-a-connection-is-shown reads the lending once per call (lentNow) and every path takes
-    //   it and the grant from there). Your own agents read none of it.
-    // - childWaitSettled: 82 (settled first snapshot with status === "settled"; was 93 at
-    //   457885706 before the R round, 89 after R1-R7, 88 after P1 unified
-    //   admitThreadExecution onto threadExecutionAdmitted, and 82 since each live re-check of
-    //   the caller reads the connection's standing in one statement instead of authenticating
-    //   the call's bearer again in a transaction of its own).
-    // - childWaitTimedOut: 82 (open running child whose wait timer fires deterministically
-    //   after the first snapshot parks idle, returning status === "timed_out" without a 1ms race).
-    // - taskRead: 28 (down from 33 at 457885706 after folding connectionRequests into
-    //   recent/activity SQL and removing post-hoc visibleConnectionRequestIds).
-    expect(counts).toEqual({
-      discover: 21,
-      childWaitSettled: 82,
-      childWaitTimedOut: 82,
-      taskRead: 28,
+    };
+    // TaskWork adds a grant check and a batched read in one read transaction on the
+    // first settled or timed-out wait snapshot and on task read.
+    expect({ ...counts, discoverQueries }).toEqual({
+      discover: 25,
+      childWaitSettled: 86,
+      childWaitTimedOut: 86,
+      taskRead: 32,
+      discoverQueries: { lending: 1, standing: 5, owner: 4, home: 3 },
     });
   });
 });

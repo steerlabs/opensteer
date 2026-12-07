@@ -404,7 +404,6 @@ export class ProductToolsTestClient {
         ...(kind === "watch" ? { watches: options.tokens as WatchControlTokenService } : {}),
       }),
       handlers,
-      publicUrl: new URL("https://host.test"),
     });
   }
   async handle(token: string, value: unknown): Promise<ProductToolResult> {

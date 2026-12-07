@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
+import android.os.SystemClock
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -22,7 +23,7 @@ internal class BrowserChrome(
   private val emit: (Map<String, Any?>) -> Unit,
   private val popup: (NativeTab, Message) -> Boolean
 ) {
-  private data class Dialog(val id: String, val tab: NativeTab, val document: String, var completion: (Boolean, String?) -> Unit, val epoch: Int, var default: String? = null, var pipe: String? = null, var ui: AlertDialog? = null)
+  private data class Dialog(val id: String, val tab: NativeTab, val page: PageDialog, var completion: (Boolean, String?) -> Unit, var default: String? = null, var pipe: String? = null, var ui: AlertDialog? = null)
   private data class Chooser(val id: String, val tab: NativeTab, val page: PageChooser, val callback: ValueCallback<Array<Uri>>, val params: WebChromeClient.FileChooserParams)
   private val dialogs = mutableMapOf<String, Dialog>()
   private val choosers = mutableMapOf<String, Chooser>()
@@ -49,7 +50,8 @@ internal class BrowserChrome(
         cancelChooser(tab)
         val document = tab.documentId
         if (document == null || !tab.document.isDone) { callback.onReceiveValue(null); return true }
-        val person = pool.isForeground && tab.hostId != null && tab.interactive
+        val person = pool.isForeground && tab.hostId != null && tab.interactive &&
+          tab.interactionOrigin.isPersonOwned(mountedInteractive = true, nowMs = SystemClock.uptimeMillis())
         val chooser = Chooser(UUID.randomUUID().toString(), tab, PageChooser(pool.gate.epoch, tab.generation, document, person), callback, params)
         choosers[tab.id] = chooser
         emit(pool.documentRef(tab) + mapOf("type" to "upload", "chooserId" to chooser.id, "accept" to params.acceptTypes.toList(), "multiple" to (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)))
@@ -70,19 +72,22 @@ internal class BrowserChrome(
   }
 
   private fun dialog(tab: NativeTab, view: WebView, type: String, message: String, result: JsResult, default: String? = null): Boolean {
-    if (!pool.isForeground || pool.ledger.state(tab.id) != TabState.LIVE || tab.view !== view) { result.cancel(); return true }
+    val person = tab.hostId != null && tab.interactive &&
+      tab.interactionOrigin.isPersonOwned(mountedInteractive = true, nowMs = SystemClock.uptimeMillis())
+    if ((!pool.isForeground && !person) || pool.ledger.state(tab.id) != TabState.LIVE || tab.view !== view) { result.cancel(); return true }
     val document = tab.documentId
     if (document == null || !tab.document.isDone) { result.cancel(); return true }
     val existing = dialogs[tab.id]
-    if (existing != null && existing.document == document) {
+    if (existing != null && existing.page.document == document) {
       existing.completion = { accept, text -> if (!accept) result.cancel() else if (result is JsPromptResult) result.confirm(text ?: "") else result.confirm() }
       existing.default = default
       return true
     }
     cancelDialog(tab)
-    val pending = Dialog(UUID.randomUUID().toString(), tab, document, { accept, text ->
+    val page = PageDialog(pool.gate.epoch, tab.generation, document, person)
+    val pending = Dialog(UUID.randomUUID().toString(), tab, page, { accept, text ->
       if (!accept) result.cancel() else if (result is JsPromptResult) result.confirm(text ?: "") else result.confirm()
-    }, pool.gate.epoch, default)
+    }, default)
     return present(pending,type,message)
   }
 
@@ -105,7 +110,7 @@ internal class BrowserChrome(
   private fun personAnswer(pending: Dialog, accept: Boolean, text: String?) { try { complete(pending, accept, text) } catch (_: BrowserFailure) { } }
   private fun complete(pending: Dialog, accept: Boolean, text: String?) {
     if (dialogs[pending.tab.id] !== pending) throw BrowserFailure("stale-dialog")
-    if (pool.gate.epoch != pending.epoch || pending.tab.documentId != pending.document) { cancelDialog(pending.tab); throw BrowserFailure("stale-dialog") }
+    if (!pending.page.current(pool.gate.epoch, pending.tab.generation, pending.tab.documentId)) { cancelDialog(pending.tab); throw BrowserFailure("stale-dialog") }
     dialogs.remove(pending.tab.id)
     pending.ui?.dismiss()
     pending.completion(accept, text ?: pending.default)
@@ -114,11 +119,12 @@ internal class BrowserChrome(
   fun protocolDialog(tab: NativeTab, pipe: String, params: org.json.JSONObject, completion: (Boolean, String?) -> Unit) {
     if (!pool.isForeground || pool.ledger.state(tab.id) != TabState.LIVE || tab.documentId == null || !tab.document.isDone) { completion(false,null); return }
     val existing = dialogs[tab.id]
-    if (existing != null && existing.document == tab.documentId) { existing.pipe = pipe; return }
+    if (existing != null && existing.page.document == tab.documentId) { existing.pipe = pipe; return }
     cancelDialog(tab)
     val kind = params.optString("type")
     if (kind !in setOf("alert", "confirm", "prompt", "beforeunload")) { completion(false,null); return }
-    present(Dialog(UUID.randomUUID().toString(), tab, tab.documentId!!, completion, pool.gate.epoch, params.optString("defaultPrompt"), pipe),kind,params.optString("message"))
+    val page = PageDialog(pool.gate.epoch, tab.generation, tab.documentId!!, false)
+    present(Dialog(UUID.randomUUID().toString(), tab, page, completion, params.optString("defaultPrompt"), pipe),kind,params.optString("message"))
   }
   fun cancelProtocol(tab: NativeTab, pipe: String) { if (dialogs[tab.id]?.pipe == pipe) cancelDialog(tab) }
   fun cancelDialogs() { dialogs.values.map { it.tab }.toList().forEach(::cancelDialog) }
@@ -129,9 +135,23 @@ internal class BrowserChrome(
   }
   fun hasDialog(tab: NativeTab) = dialogs.containsKey(tab.id)
   fun respond(input: DialogRecord) {
-    val tab = pool.check(input, true)
-    val pending = dialogs[tab.id]?.takeIf { it.id == input.dialogId } ?: throw BrowserFailure("stale-dialog")
-    complete(pending, input.accept, input.promptText)
+    pool.gate.execute(input.epoch) {
+      val execute: () -> Unit = {
+        val tab = pool.check(input, true)
+        val pending = dialogs[tab.id]?.takeIf { it.id == input.dialogId } ?: throw BrowserFailure("stale-dialog")
+        if (input.channelId != null) {
+          tab.interactionOrigin.recordRemoteInteraction(SystemClock.uptimeMillis())
+        }
+        complete(pending, input.accept, input.promptText)
+      }
+      val channelId = input.channelId
+      if (channelId != null) {
+        val authority = PhoneBrowserNative.authority ?: throw BrowserFailure("forbidden")
+        authority.withViewer(input.epoch, channelId, input.sessionId, true, execute)
+      } else {
+        execute()
+      }
+    }
   }
   fun upload(input: UploadRecord): List<Map<String, Any>> {
     val tab = pool.check(input, true)
@@ -159,11 +179,14 @@ internal class BrowserChrome(
   private fun cancelDialog(tab: NativeTab) {
     val old = dialogs.remove(tab.id) ?: return
     old.ui?.dismiss(); old.completion(false, null)
-    emit(pool.ref(tab) + mapOf("type" to "dialog", "documentId" to old.document, "geometryRevision" to tab.geometryRevision, "dialog" to null, "dialogId" to old.id))
+    emit(pool.ref(tab) + mapOf("type" to "dialog", "documentId" to old.page.document, "geometryRevision" to tab.geometryRevision, "dialog" to null, "dialogId" to old.id))
   }
   private fun cancelChooser(tab: NativeTab) { choosers.remove(tab.id)?.let { if (picker === it) picker = null; it.callback.onReceiveValue(null) } }
   fun retire(tab: NativeTab) { cancelDialog(tab); cancelChooser(tab) }
   fun suspend(tab: NativeTab) { cancelDialog(tab); if (choosers[tab.id]?.page?.survivesFence() != true) cancelChooser(tab) }
-  fun fence() { cancelDialogs(); choosers.values.filter { !it.page.survivesFence() }.map { it.tab }.forEach(::cancelChooser) }
+  fun fence(fullSuspend: Boolean = false, cancelPersonChooser: Boolean = false) {
+    dialogs.values.filter { it.page.shouldCancelOnFence(fullSuspend) }.map { it.tab }.toList().forEach(::cancelDialog)
+    choosers.values.filter { it.page.shouldCancelOnFence(fullSuspend, cancelPersonChooser) }.map { it.tab }.toList().forEach(::cancelChooser)
+  }
   fun stop() { dialogs.values.map { it.tab }.toList().forEach(::cancelDialog); choosers.values.map { it.tab }.toList().forEach(::cancelChooser) }
 }

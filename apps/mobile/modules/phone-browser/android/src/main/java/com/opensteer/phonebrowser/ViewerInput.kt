@@ -38,6 +38,8 @@ internal class ViewerInput(private val pool: PhoneBrowserPool, private val emit:
       tab.inputSequences.accept(input.channelId, input.message)
       channels.getOrPut(tab.id) { mutableSetOf() }.add(input.channelId)
       val browser = tab.view ?: throw BrowserFailure("target-suspended")
+      tab.interactionOrigin.beginRemoteAction(SystemClock.uptimeMillis())
+      try {
       when (type) {
         "input.pointer", "input.cancel" -> {
           if (message.optString("button", "left") !in setOf("left", "none")) throw BrowserFailure("unsupported-operation")
@@ -192,6 +194,9 @@ internal class ViewerInput(private val pool: PhoneBrowserPool, private val emit:
           if (!browser.dispatchKeyEvent(KeyEvent(action, code))) throw BrowserFailure("outcome-unknown")
         }
         else -> throw BrowserFailure("unsupported-operation")
+      }
+      } finally {
+        tab.interactionOrigin.endRemoteAction(SystemClock.uptimeMillis())
       }
       PhoneBrowserNative.authority?.viewerActor(input.epoch, input.channelId, input.sessionId)?.let { actor ->
         emit(pool.documentRef(tab) + mapOf("type" to "activity", "channelId" to input.channelId, "report" to mapOf("type" to "browser.activity", "actorToken" to actor, "surfaceId" to tab.id, "seq" to message.getLong("inputSequence"), "geometryRevision" to tab.geometryRevision, "pointer" to if (coordinates) mapOf("x" to message.getDouble("x"), "y" to message.getDouble("y")) else null)))

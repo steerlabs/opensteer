@@ -53,19 +53,19 @@ export async function holdDesktopRunnerIdle(
   ready: DesktopRunnerReady,
 ): Promise<{ current(): boolean; release(): Promise<void> } | null> {
   const until = performance.now() + holdMs;
-  const ask = (path: string) =>
-    fetch(`http://127.0.0.1:${ready.port}/${path}`, {
+  const ask = (path: "/hold" | "/release") =>
+    fetch(`http://127.0.0.1:${ready.port}${path}`, {
       headers: { authorization: `Bearer ${ready.token}` },
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(1_000),
     });
-  const response = await ask("hold").catch(() => null);
+  const response = await ask("/hold").catch(() => null);
   if (response?.status !== 204) return null;
   return {
     current: () => performance.now() < until,
     release: async () => {
-      if (performance.now() < until) await ask("release").catch(() => undefined);
+      if (performance.now() < until) await ask("/release").catch(() => undefined);
     },
   };
 }

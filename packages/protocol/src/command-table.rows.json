@@ -444,6 +444,29 @@
       }
     },
     {
+      "type": "thread.stop",
+      "family": "tasks",
+      "governs": "task and its delegated work ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "now",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "Only reaches tasks within the caller's access and mode",
+      "effect": {
+        "where": "database",
+        "why": "task-stop.ts:138 stops the admitted tree and records the receipt before dispatch",
+        "ongoing": false
+      }
+    },
+    {
       "type": "node.stop",
       "family": "tasks",
       "governs": "subagent ← `threadId`,`nodeId`",

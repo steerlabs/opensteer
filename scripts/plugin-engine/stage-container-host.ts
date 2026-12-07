@@ -1,9 +1,19 @@
 import { createRequire } from "node:module";
 import { access, cp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { stageSharpRuntime } from "../../apps/desktop/scripts/build-personal-runtime.js";
-import { stagePluginEngineRuntime } from "./stage-runtime.js";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/plugin-engine/stage-container-host.ts HOST_DIR\nStages the deployed Host's runtime. Replaces HOST_DIR/node_modules.",
+  );
+  process.exit(0);
+}
+
+// Imported after the help check, which then needs none of the build.
+const [{ stageSharpRuntime }, { stagePluginEngineRuntime }] = await Promise.all([
+  import("../../apps/desktop/scripts/build-personal-runtime.js"),
+  import("./stage-runtime.js"),
+]);
 const output = resolve(process.argv[2]!);
 if (output === process.cwd() || !process.argv[2])
   throw new Error("A deployed Host directory is required");

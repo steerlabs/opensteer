@@ -341,7 +341,7 @@ const nodeFacts = sql<NodeFacts | null>`case when kind = 'node' then (
   select jsonb_build_object('id',n.id,'runId',n.run_id,'attemptId',n.attempt_id,
     'parentNodeId',n.parent_node_id,'kind',n.kind,'title',n.title,'status',n.status,
     'model',n.model,'effort',n.effort,'phaseIndex',n.phase_index,'phases',n.phases,
-    'stopSupported',n.stop_supported,'stopping',n.stopping,'startedAt',n.started_at,
+    'awaited',n.awaited,'stopSupported',n.stop_supported,'stopping',n.stopping,'startedAt',n.started_at,
     'endedAt',n.ended_at,'prompt',left(n.prompt,1024),'result',left(n.result,2048),
     'inputTokens',n.input_tokens::text,'outputTokens',n.output_tokens::text,
     'cachedInputTokens',n.cached_input_tokens::text,'cacheWriteTokens',n.cache_write_tokens::text,

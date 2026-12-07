@@ -17,17 +17,30 @@ import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Effect, Result as Outcome, Schema } from "effect";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Digest, SecureRandom } from "effect/crypto";
-import {
-  CodeFiles,
-  SourceFiles,
-  splitSource,
-  toEffectRuntime,
-} from "@opensteer/plugin-engine-sdk/core";
-import { rewriteUpstreamSource } from "@opensteer/plugin-engine-catalog";
-import { startRuntimeCheck } from "./runtime-check.ts";
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm qualify:plugin-catalog CATALOG_DIR REPORT_DIR [--concurrency N] [--timeout SECONDS] [--rewrite]\nBuilds each catalog document in the engine sandbox and appends results to REPORT_DIR.",
+  );
+  process.exit(0);
+}
+
+// Imported after the help check, which then needs none of the engine.
+const [
+  { Effect, Result: Outcome, Schema },
+  NodeServices,
+  { Digest, SecureRandom },
+  { CodeFiles, SourceFiles, splitSource, toEffectRuntime },
+  { rewriteUpstreamSource },
+  { startRuntimeCheck },
+] = await Promise.all([
+  import("effect"),
+  import("@effect/platform-node/NodeServices"),
+  import("effect/crypto"),
+  import("@opensteer/plugin-engine-sdk/core"),
+  import("@opensteer/plugin-engine-catalog"),
+  import("./runtime-check.ts"),
+]);
 
 const repository = resolve(import.meta.dirname, "../..");
 const [catalogArgument, reportArgument, ...flags] = process.argv.slice(2);

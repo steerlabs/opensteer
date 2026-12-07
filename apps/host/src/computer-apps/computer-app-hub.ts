@@ -362,7 +362,7 @@ export interface ComputerAppHubOptions {
     serverId: IntegrationServerId,
     runnerId: RunnerId,
     launch: LocalMcpLaunch,
-  ) => { url: string; token: string } | undefined;
+  ) => { token: string } | undefined;
   readonly onPhoneDisplayCapability?: (status: PhoneDisplayCapabilityDiagnostic) => void;
   readonly onNativeMediaEvent?: (runnerId: ComputerTargetId, event: NativeMediaEvent) => void;
   readonly onDisplayEvent?: (

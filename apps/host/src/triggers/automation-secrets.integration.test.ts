@@ -319,11 +319,12 @@ describeStore("automation secrets through the one door", (it) => {
     const sentCommands: unknown[] = [];
     const dispatcher = new HostCommandDispatcher({
       automationSecrets,
+      attachments: { listForRun: async () => [] },
+      pluginVersions: async () => [],
       browser: { hasBrowserProfiles: async () => false } as never,
       catalogs: {} as never,
       executionLeaseMs: 60_000,
       onTriggerChanged: () => undefined,
-      publicUrl: new URL("https://secrets.opensteer.test"),
       runToolTokens: { issue: () => "tok" } as never,
       runners: {
         identityForEnvironment: () => ({
@@ -1379,7 +1380,6 @@ describeStore("automation secrets through the one door", (it) => {
         opensteer_command: (call) => commandTools.opensteer_command(call),
       },
       store,
-      publicUrl: new URL("https://secrets.opensteer.test"),
     });
     registerAgentToolRoute(app, {
       callers,

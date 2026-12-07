@@ -29,11 +29,15 @@ import { AttachmentCache } from "./attachments/attachment-cache.js";
 import {
   FileRunnerIdentityStore,
   RunnerDataDirectoryLock,
+  createHostTransport,
   providerContinuationIdentityProjector,
+  type HostTransport,
   type RunnerIdentity,
 } from "@opensteer/runner-client";
-import { cacheRunPlugins, prunePluginCache } from "./skills/plugin-cache.js";
+import { prunePluginCache } from "./skills/plugin-cache.js";
+import { PluginSyncManager, type PluginSyncPort } from "./skills/plugin-sync.js";
 import { cleanupPriorAutomationScripts } from "./agent/script-executor.js";
+import { cleanupPriorRunJournals } from "./runtime/run-journal.js";
 import { JsonRunnerLogger } from "./runtime/logger.js";
 import { AgentHomeManager, cleanupPriorRunInstructions } from "./folders/agent-home.js";
 import { MachineFactsSampler, type MachineFactsSource } from "./machine-facts.js";
@@ -182,7 +186,17 @@ export async function runRunnerDaemon(
   const logger = new JsonRunnerLogger();
   const lock = await RunnerDataDirectoryLock.acquire(config.dataDirectory);
   const shutdown = new AbortController();
-  const externalAbort = () => shutdown.abort(signal?.reason ?? new Error("Runner stopping"));
+  let started: StartedRunner | undefined;
+  let connection: ReconnectingHostConnection | undefined;
+  const externalAbort = () => {
+    const stop = () => shutdown.abort(signal?.reason ?? new Error("Runner stopping"));
+    const runtime = connection && started?.agents?.runtime;
+    if (runtime && !shutdown.signal.aborted) {
+      void runtime.drainTerminalJournals().then(stop, stop);
+    } else {
+      stop();
+    }
+  };
   if (signal?.aborted) externalAbort();
   else signal?.addEventListener("abort", externalAbort, { once: true });
   // Another process reclaimed the lease, so this Runner no longer owns its data
@@ -190,10 +204,19 @@ export async function runRunnerDaemon(
   lock.onLost((reason) => shutdown.abort(reason));
 
   const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
-  let started: StartedRunner | undefined;
-  let connection: ReconnectingHostConnection | undefined;
+  const hostTransport = createHostTransport({
+    hostOrigin: config.hostUrl,
+    mode: config.mode,
+  });
+  const pluginSync = new PluginSyncManager({
+    hostTransport,
+    logger,
+    requestSync: () => connection?.requestPluginSync(),
+    stateDirectory: resolve(config.dataDirectory, "private", "harness-state"),
+  });
   let desktopControl: Awaited<ReturnType<typeof startDesktopRunnerControl>> | undefined;
   let stopActivity: (() => void) | undefined;
+  let shuttingDown = false;
   let cgroups: LinuxExecutionCgroups | null = null;
   if (process.platform === "linux") {
     const candidateRoot = discoverDelegatedCgroupRoot({ env: environment });
@@ -223,7 +246,15 @@ export async function runRunnerDaemon(
     cgroups,
     dataDirectory: config.dataDirectory,
   });
+  const failures: unknown[] = [];
   try {
+    await cleanupPriorRunJournals(resolve(config.dataDirectory, "private", "harness-state")).catch(
+      (error: unknown) => {
+        logger.error("Prior Run event journal cleanup failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
     const identityStore = new FileRunnerIdentityStore({
       dataDirectory: config.dataDirectory,
       environmentless: !config.modules.includes("agents"),
@@ -246,9 +277,11 @@ export async function runRunnerDaemon(
           containment,
           earlierBootsContained: earlierBoots === "proven",
           environment,
+          hostTransport,
           identity,
           logger,
           machineFacts,
+          pluginSync,
           proveShutdown,
           signal: shutdown.signal,
           ...(options.phoneScreens ? { phoneScreens: options.phoneScreens } : {}),
@@ -256,6 +289,7 @@ export async function runRunnerDaemon(
       : await startReachOnlyRunner({
           applicationConfig,
           config,
+          hostTransport,
           logger,
           ...(options.phoneScreens ? { phoneScreens: options.phoneScreens } : {}),
         });
@@ -271,6 +305,7 @@ export async function runRunnerDaemon(
       bootId,
       config,
       containment,
+      hostTransport,
       updateHeld: () => desktopControl?.held() ?? false,
       ...(device ? { device } : {}),
       identity,
@@ -290,6 +325,7 @@ export async function runRunnerDaemon(
       ...(options.onRevoked ? { onRevoked: options.onRevoked } : {}),
       ...(options.onDeviceAsk ? { onDeviceAsk: options.onDeviceAsk } : {}),
       ...(options.onDeviceAskClear ? { onDeviceAskClear: options.onDeviceAskClear } : {}),
+      pluginSync,
       runtimeVersion: RUNTIME_VERSION,
       ...(started.shellModule ? { shellModule: started.shellModule } : {}),
     });
@@ -302,7 +338,17 @@ export async function runRunnerDaemon(
       notifyAwake: () => running.notifyAwake(),
       recheckEngines: () => running.recheckEngines(),
       wake: () => running.wake(),
-      attachMediaStreamPort: (stream, port) => running.attachMediaStreamPort(stream, port),
+      attachMediaStreamPort: (stream, port) => {
+        if (shuttingDown || shutdown.signal.aborted) {
+          try {
+            port.close?.();
+          } catch {
+            // Port already closed.
+          }
+          return;
+        }
+        running.attachMediaStreamPort(stream, port);
+      },
     });
     const onActivity = options.onActivity;
     if (runtime && onActivity) {
@@ -318,17 +364,39 @@ export async function runRunnerDaemon(
       await options.onStarted(desktopControl.ready);
     }
     await connection.run(shutdown.signal);
+  } catch (error) {
+    failures.push(error);
   } finally {
+    shuttingDown = true;
     signal?.removeEventListener("abort", externalAbort);
-    stopActivity?.();
-    desktopControl?.close();
-    connection?.close();
-    await readiness?.disconnected();
-    const proof = await started?.close();
-    if (options.onShutdown) await options.onShutdown(proof ?? (await containment.shutdownProof()));
-    await readiness?.settle();
-    await lock.release();
+    const cleanup = async <T>(work: () => T | Promise<T>): Promise<T | undefined> => {
+      try {
+        return await work();
+      } catch (error) {
+        failures.push(error);
+        return undefined;
+      }
+    };
+    try {
+      await cleanup(() => stopActivity?.());
+      await cleanup(() => desktopControl?.close());
+      await cleanup(() => connection?.close());
+      await cleanup(() => pluginSync.close());
+      await cleanup(() => readiness?.disconnected());
+    } finally {
+      try {
+        const proof = await cleanup(() => started?.close());
+        const onShutdown = options.onShutdown;
+        if (onShutdown)
+          await cleanup(async () => onShutdown(proof ?? (await containment.shutdownProof())));
+        await cleanup(() => readiness?.settle());
+      } finally {
+        await cleanup(() => lock.release());
+      }
+    }
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "Runner encountered multiple errors");
 }
 
 /**
@@ -346,9 +414,11 @@ async function startAgentsRunner(input: {
   readonly containment: ExecutionContainment;
   readonly earlierBootsContained: boolean;
   readonly environment: NodeJS.ProcessEnv;
+  readonly hostTransport: HostTransport;
   readonly identity: RunnerIdentity;
   readonly logger: JsonRunnerLogger;
   readonly machineFacts: MachineFactsSource;
+  readonly pluginSync: PluginSyncPort;
   readonly proveShutdown: boolean;
   readonly signal: AbortSignal;
 }): Promise<StartedRunner> {
@@ -358,9 +428,11 @@ async function startAgentsRunner(input: {
     config,
     containment,
     environment,
+    hostTransport,
     identity,
     logger,
     machineFacts,
+    pluginSync,
   } = input;
   await verifyNodeExecutable(config.nodeExecutable, { environment });
   const shellModule = config.modules.includes("shell")
@@ -377,6 +449,7 @@ async function startAgentsRunner(input: {
   const integrationsModule = config.modules.includes("integrations")
     ? await prepareIntegrationsModule({
         helperBinary: applicationConfig.nativeFsHelperBinary,
+        hostTransport,
         ...(config.computerUseBridge ? { computerUseBridge: config.computerUseBridge } : {}),
         dataDirectory: config.dataDirectory,
         platform: process.platform,
@@ -415,11 +488,7 @@ async function startAgentsRunner(input: {
   }
   const attachmentCache = new AttachmentCache({
     root: cacheRoot,
-    transport: {
-      ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
-      hostOrigin: config.hostUrl,
-      mode: config.mode,
-    },
+    hostTransport,
   });
   await attachmentCache.reset();
   const agentSkills = await loadAgentSkillBundle(execution.agentSkillsDirectory);
@@ -463,16 +532,17 @@ async function startAgentsRunner(input: {
       },
       logger,
     ),
-    plugins: cacheRunPlugins,
+    hostTransport,
+    pluginSync,
     logger,
     machineFacts,
     ...(memoryKills ? { memoryKills } : {}),
     maxConcurrentTriggerPrograms: config.maxConcurrentTriggerPrograms,
-    machineAccess: machineAccessRuntimeOptions(config, applicationConfig.nativeFsHelperBinary),
+    machineAccess: machineAccessRuntimeOptions(applicationConfig.nativeFsHelperBinary),
     mode: config.mode,
     nativeFsHelperBinary: applicationConfig.nativeFsHelperBinary,
     nodeExecutable: config.nodeExecutable,
-    privateStateDirectory: resolve(config.dataDirectory, "private", "harness-state"),
+    privateStateDirectory,
     projectContinuationIdentity: providerContinuationIdentityProjector(identity.privateKey),
     agentHome,
   });
@@ -487,9 +557,17 @@ async function startAgentsRunner(input: {
     },
     close: async () => {
       clearInterval(pluginPruner);
-      await messagingModule?.module.close();
-      await integrationsModule?.close?.();
-      return await runtime.close(input.proveShutdown);
+      let proof: RunnerShutdownProof | undefined;
+      try {
+        await messagingModule?.module.close();
+      } finally {
+        try {
+          await integrationsModule?.close?.();
+        } finally {
+          proof = await runtime.close(input.proveShutdown);
+        }
+      }
+      return proof;
     },
     ...(integrationsModule ? { integrationsModule } : {}),
     ...(messagingModule ? { messagingModule } : {}),
@@ -509,6 +587,7 @@ async function startReachOnlyRunner(input: {
   readonly applicationConfig: RunnerApplicationConfig;
   readonly phoneScreens?: PhoneScreenDriver;
   readonly config: RunnerConfig;
+  readonly hostTransport: HostTransport;
   readonly logger: JsonRunnerLogger;
 }): Promise<StartedRunner> {
   const shellModule = input.config.modules.includes("shell")
@@ -525,6 +604,7 @@ async function startReachOnlyRunner(input: {
   const integrationsModule = input.config.modules.includes("integrations")
     ? await prepareIntegrationsModule({
         helperBinary: input.applicationConfig.nativeFsHelperBinary,
+        hostTransport: input.hostTransport,
         ...(input.config.computerUseBridge
           ? { computerUseBridge: input.config.computerUseBridge }
           : {}),
@@ -565,13 +645,10 @@ async function startReachOnlyRunner(input: {
  * test harness substitutes another hook.
  */
 export function machineAccessRuntimeOptions(
-  config: Pick<ReturnType<typeof parseRunnerConfig>, "controlCaPath" | "hostUrl">,
   helperBinary: string,
 ): NonNullable<RunnerRuntimeOptions["machineAccess"]> {
   return {
-    ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
     helperBinary,
-    hostUrl: config.hostUrl,
     validationHook: harnessLaunchValidationHook,
   };
 }

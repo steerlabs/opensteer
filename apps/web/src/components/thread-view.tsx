@@ -46,6 +46,7 @@ import {
   showTaskComputerLabel,
   taskComputerRemoved,
   type ExecutionComputer,
+  taskWorkView,
   threadActivity,
   threadComposerPlaceholder,
   threadStartHold,
@@ -536,8 +537,6 @@ const ThreadView = memo(function ThreadView({
       ),
     [conversational, entries, inputQueue, thread.id],
   );
-  // The same answer every surface gives: what this Thread is doing, and
-  // which Run, if any, a Stop would reach.
   // This device's waiting messages, drawn where they will stand once sent. They
   // meet the Host's copies before the queue is taken out, so one the Host
   // already holds in its queue is drawn once, there.
@@ -576,10 +575,10 @@ const ThreadView = memo(function ThreadView({
         .toSorted((left, right) => left.runOrdinal - right.runOrdinal),
     [runQueue, thread.id],
   );
-  // The same answer every surface gives: what this Thread is doing, and
-  // which Run, if any, a Stop would reach.
   const activity = threadActivity({ entries, runQueue: runQueue, thread });
   const stopTarget = threadStopTarget({ runQueue: runQueue, thread });
+  const workView = taskWorkView(thread);
+  const stoppable = stopTarget !== null || (!conversational && workView.stoppable);
 
   /**
    * What a candidate AI would do to this conversation, decided before
@@ -1614,6 +1613,7 @@ const ThreadView = memo(function ThreadView({
                           key={thread.id}
                           attachmentReader={hostClient}
                           activity={activity}
+                          workLine={workView.line}
                           browserSessions={tabSource}
                           browserUses={scope.browserUses}
                           // A conversation (Opensteer, a direct message) reads as messages, each
@@ -1812,10 +1812,11 @@ const ThreadView = memo(function ThreadView({
                     }
                     readOnly={thread.status === "archived"}
                     onStop={
-                      stopTarget
+                      stoppable
                         ? async () => {
                             try {
-                              await hostClient.stopRun(thread.id);
+                              if (conversational) await hostClient.stopRun(thread.id);
+                              else await hostClient.stopTask(thread.id);
                             } catch (error) {
                               reportActionError(error);
                             }
@@ -1825,17 +1826,8 @@ const ThreadView = memo(function ThreadView({
                     placeholder={composerPlaceholder}
                     question={dockQuestion}
                     recipient={recipient}
-                    // A conversation's Stop ends the reply under way, and Chat's cards each
-                    // stop their own task. A task's strip stops the task; this stops only
-                    // the turn under way, which leaves a task paused.
-                    stopLabel={
-                      conversational
-                        ? "Stop the reply"
-                        : ownAssignment?.status === "open"
-                          ? "Pause this task"
-                          : "Stop the run"
-                    }
-                    running={stopTarget !== null}
+                    stopLabel={conversational ? "Stop the reply" : "Stop the task"}
+                    running={stoppable}
                     stopping={activity === "stopping"}
                     threadId={thread.id}
                     footerExtras={

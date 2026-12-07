@@ -3,8 +3,8 @@
 - **A filled value is readable in the page.** An agent that controls a page can read a field
   Opensteer just filled. Approval decides which login or card is released, to which site, each
   time. It does not hide the value afterwards.
-- **Saved logins and cards work only in the browser of the person's own Mac that hosts the Home.**
-  Not on a Cloud Computer, not on another device, not over `browser_connect`.
+- **Cards and browser sign-ins with saved logins require the Home Mac's main browser.** Runs can
+  also request saved logins for genuine Mac or phone apps without a browser tab.
 - **Auto asks the person** before a connected agent's direct effect.
 - **A repeat is recognised only with the same `operationKey` or `operationId`.** Without either,
   the key is the MCP call id, and a retried call is a new operation.
@@ -38,6 +38,11 @@
   called its tool.
 - **Opensteer can stop what happens next, not undo what was done.** That includes everything the
   person's own agents did for a connected agent with `tasks`, and anything an agent copied out.
+- **What ends a Run.** Opensteer does not cap a Run by turn count, wall-clock duration, or event
+  volume. Aside from the engine finishing or failing on its own, or a local Runner I/O failure,
+  Opensteer ends a Run only on person intent (Stop or Interrupt), lost authority (lease or grant),
+  proven engine death, or silence (background inactivity or a provider retry that goes silent past
+  its backoff window).
 - **What a confirmed Stop proves.** A confirmed Stop proves that the engine and every process of
   it that this device can attribute to the task have ended (on Linux, the process supervisor also
   acts as a child subreaper; on Windows, it uses a Job Object; on macOS, detached `setsid`
@@ -59,6 +64,11 @@
 - **Stop while watching** interrupts the picture until the viewer reconnects.
 - **A Mac's sleep notice** reaches the device Runners it serves, not the Runner of a Home on the
   same Mac, and ends only connected agents' computer-use scripts.
+- **Phone browser local offline standing lasts up to 30 minutes.** An already-open tab on the
+  phone's native browser can keep browsing locally for up to 30 minutes after losing contact with
+  the Home; a Home-side revocation that cannot reach the phone takes effect once the phone
+  reconnects or local standing expires. Explicit device removal, sign-out, or profile erasure on
+  the phone ends local standing immediately.
 - **Backups and the old VM.** "Last backup" is what the Cloud Computer reported. A replaced VM is
   deleted once the account issued the owner a sign-in to the new one, not once a session there is
   proved.
@@ -99,6 +109,9 @@
   keeps the runtime version but carries a newer standard interface than the active build,
   expo-updates passes over the older build at that launch; the next launch waits for it to
   download from the Home and opens it.
+- **An away Run may start with older instructions while the Home computer is offline.** The
+  Run uses the latest reported Agent home `AGENTS.md` snapshot. A missing file or a Home that
+  has yet to report a snapshot supplies no instructions. An unusable file report fails the Run.
 
 ## Not built, on purpose
 

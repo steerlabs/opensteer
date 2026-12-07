@@ -80,13 +80,12 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { RequestHold } from "./request-hold.js";
-import type { ConnectedAgentActivityTracker } from "./connected-agent-activity.js";
 import type { SavedLoginService } from "../browser/saved-logins.js";
 import type { PluginExecutions } from "../plugins/plugin-executions.js";
 import { mcpToolCallId } from "./call-id.js";
 import { agentToolFailure, internalToolFailureCode } from "./agent-tool-failure.js";
 import { lentDevice, lentNow } from "./lent-now.js";
-import { mcpResourceMetadataPath } from "./connections/connection-oauth.js";
+import { connectionCredentialPrefix } from "./connections/connection-authenticator.js";
 import {
   AgentCallerResolver,
   callerLineage,
@@ -98,6 +97,18 @@ import { toolAccess } from "./tool-access.js";
 import { toolOperationKey } from "./operations.js";
 import { browserConnectCompletedNext } from "./handlers/browser.js";
 import { endedScriptOutput } from "./handlers/direct.js";
+import {
+  isProxyDirectTool,
+  MAX_PROXY_SCHEMA_BYTES,
+  searchDeferredTools,
+  stripAntigravityToolSummary,
+  TOOL_CALL,
+  TOOL_SEARCH,
+  toolCallAnnotations,
+  toolCallDefinition,
+  toolSearchAnnotations,
+  toolSearchDefinition,
+} from "./tool-exposure.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import type { AgentToolHandlers, ToolCall } from "./handlers/types.js";
 import type { ObserveCommandEffect } from "../commands/dispatch.js";
@@ -286,6 +297,8 @@ async function receiptAfterAccessChange(
   }
 }
 const maximumTimerMs = 2_147_483_647;
+/** Session origin sentinel for Run, Trigger, and Watch callers whose Host is not pinned. */
+const internalRunSessionOrigin = "internal://run";
 interface McpSession {
   readonly responses: Set<ServerResponse>;
   /** Whose Home, and the connected agent whose lineage this session is under, if any. */
@@ -307,7 +320,6 @@ interface McpSession {
   lastSeenAt: number;
 }
 export class OpensteerMcpService {
-  readonly #runtimeOrigin: URL;
   readonly #sessions = new Map<string, McpSession>();
   readonly #activeSessions = new Set<McpSession>();
   /** Sessions whose authority ended, closing once the calls they were answering have answered. */
@@ -345,13 +357,8 @@ export class OpensteerMcpService {
       readonly requests: Pick<OpensteerStore["requests"], "get">;
       readonly database?: OpensteerStore["database"];
     };
-    readonly publicUrl: URL;
     readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
-    readonly connectedAgentActivity?: Pick<
-      ConnectedAgentActivityTracker,
-      "begin" | "end" | "clearConnection"
-    >;
     /** A failure the caller was told only that something went wrong. */
     readonly onToolError?: (error: unknown, tool: string) => void;
   };
@@ -368,17 +375,11 @@ export class OpensteerMcpService {
       readonly requests: Pick<OpensteerStore["requests"], "get">;
       readonly database?: OpensteerStore["database"];
     };
-    readonly publicUrl: URL;
     readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
-    readonly connectedAgentActivity?: Pick<
-      ConnectedAgentActivityTracker,
-      "begin" | "end" | "clearConnection"
-    >;
     readonly onToolError?: (error: unknown, tool: string) => void;
   }) {
     this.options = options;
-    this.#runtimeOrigin = options.publicUrl;
     this.#detachObserve = options.realtime?.observe((change) => {
       // Of the frames the Home sends its people, only this one follows a change to a connection's
       // standing (`revalidationFrames`); every other re-checks nothing.
@@ -390,22 +391,42 @@ export class OpensteerMcpService {
   }
   readonly #sweepTimer: ReturnType<typeof setInterval>;
   /**
-   * `connectionOrigin` is the approved connection route this request arrived
-   * on, which the connection routes validated; only connected agents use it,
-   * and Runs and programs stay on the runtime origin.
+   * Connected agents must carry the caller and origin authenticated by the
+   * connection route. Runs and programs can arrive on any Host without Origin.
    */
   async handle(
     request: IncomingMessage,
     response: ServerResponse,
     body: unknown,
     token: string,
-    connectionOrigin?: string,
   ): Promise<void> {
-    const origin = connectionOrigin ? new URL(connectionOrigin) : this.#runtimeOrigin;
+    const authenticatedRequest = request as IncomingMessage & { auth?: AuthInfo };
+    const routeAuth = authenticatedRequest.auth;
+    const routeCaller = routeAuth?.extra?.caller as AgentCaller | undefined;
+    const connectionOrigin = routeAuth?.extra?.connectionOrigin;
+    const connectionBinding =
+      routeAuth?.token === token &&
+      routeCaller?.kind === "connection" &&
+      typeof connectionOrigin === "string"
+        ? { caller: routeCaller, origin: new URL(connectionOrigin) }
+        : undefined;
+    const parsedConnectionOrigin = connectionBinding?.origin;
+    const sessionOrigin = parsedConnectionOrigin
+      ? parsedConnectionOrigin.origin
+      : internalRunSessionOrigin;
     try {
-      assertRequestOrigin(request, origin);
+      if (parsedConnectionOrigin) {
+        assertRequestOrigin(request, parsedConnectionOrigin);
+      } else if (request.headers.origin !== undefined) {
+        throw new Error("MCP request Origin is not allowed");
+      }
     } catch (error) {
       sendJsonRpcError(response, 403, safeMessage(error, safeMessageOptions));
+      return;
+    }
+    const wrongCredentialKind = "MCP credential kind is not allowed on this route";
+    if (!connectionBinding && token.startsWith(connectionCredentialPrefix)) {
+      sendJsonRpcError(response, 403, wrongCredentialKind);
       return;
     }
     // Before anything waits: a close missed here would leave this response open forever.
@@ -416,27 +437,20 @@ export class OpensteerMcpService {
     const ended = responseEnded(response);
     let authorization: AgentCaller;
     try {
-      authorization =
-        ((request as IncomingMessage & { auth?: AuthInfo }).auth?.extra?.caller as
-          AgentCaller | undefined) ?? (await this.options.callers.authenticate(token));
+      authorization = connectionBinding?.caller ?? (await this.options.callers.authenticate(token));
     } catch {
-      response.setHeader(
-        "www-authenticate",
-        connectionOrigin
-          ? `Bearer resource_metadata="${origin.origin}${mcpResourceMetadataPath}"`
-          : 'Bearer realm="opensteer-agent-tools"',
-      );
+      response.setHeader("www-authenticate", 'Bearer realm="opensteer-agent-tools"');
       sendJsonRpcError(response, 401, "Agent tools authorization is invalid or expired");
       return;
     }
-    if ((authorization.kind === "connection") !== (connectionOrigin !== undefined)) {
-      sendJsonRpcError(response, 403, "MCP request Host is not allowed");
+    if (authorization.kind === "connection" && !connectionBinding) {
+      sendJsonRpcError(response, 403, wrongCredentialKind);
       return;
     }
     await this.#sweep();
     if (disconnected.signal.aborted) return;
     // The SDK hands this to each tool call as its `authInfo`.
-    (request as IncomingMessage & { auth?: AuthInfo }).auth = {
+    authenticatedRequest.auth = {
       clientId: authorization.key,
       scopes: [],
       token,
@@ -461,7 +475,7 @@ export class OpensteerMcpService {
         existing &&
         (existing.key !== authorization.key ||
           existing.kind !== authorization.kind ||
-          existing.origin !== origin.origin)
+          existing.origin !== sessionOrigin)
       )
         existing = undefined;
       // A session's tools were listed for one authority; a changed grant or mode retires it.
@@ -483,7 +497,7 @@ export class OpensteerMcpService {
             await this.#closeSession(active, "changed");
         await this.#serveDetached(request, response, body, ended, {
           ...authorization,
-          origin,
+          connectionOrigin: parsedConnectionOrigin,
           token,
           sessionId,
         });
@@ -504,7 +518,7 @@ export class OpensteerMcpService {
         try {
           session = await this.#createSession({
             ...authorization,
-            origin,
+            connectionOrigin: parsedConnectionOrigin,
             token,
             ...(ephemeralConnectionInit ? { ephemeral: true } : {}),
           });
@@ -579,7 +593,7 @@ export class OpensteerMcpService {
     ended: Promise<void>,
     input: AgentCaller & {
       readonly token: string;
-      readonly origin: URL;
+      readonly connectionOrigin: URL | undefined;
       readonly sessionId: string;
     },
   ): Promise<void> {
@@ -624,7 +638,7 @@ export class OpensteerMcpService {
   async #createSession(
     input: AgentCaller & {
       readonly token: string;
-      readonly origin: URL;
+      readonly connectionOrigin: URL | undefined;
       readonly sessionId?: string;
       readonly ephemeral?: boolean;
     },
@@ -633,26 +647,30 @@ export class OpensteerMcpService {
     const longRequestHold =
       input.kind === "run" && (await this.options.longRequestHold?.(input)) === true;
     const enableJsonResponse = !longRequestHold;
+    const dnsRebindingOptions =
+      input.kind === "connection" && input.connectionOrigin
+        ? {
+            allowedHosts: [input.connectionOrigin.host],
+            allowedOrigins: [input.connectionOrigin.origin],
+            enableDnsRebindingProtection: true,
+          }
+        : {
+            enableDnsRebindingProtection: false,
+          };
     const transport = new StreamableHTTPServerTransport(
       input.sessionId
         ? {
-            allowedHosts: [input.origin.host],
-            allowedOrigins: [input.origin.origin],
-            enableDnsRebindingProtection: true,
+            ...dnsRebindingOptions,
             enableJsonResponse,
           }
         : input.ephemeral
           ? {
-              allowedHosts: [input.origin.host],
-              allowedOrigins: [input.origin.origin],
-              enableDnsRebindingProtection: true,
+              ...dnsRebindingOptions,
               enableJsonResponse,
               sessionIdGenerator: randomUUID,
             }
           : {
-              allowedHosts: [input.origin.host],
-              allowedOrigins: [input.origin.origin],
-              enableDnsRebindingProtection: true,
+              ...dnsRebindingOptions,
               enableJsonResponse,
               onsessionclosed: (closedId) => {
                 this.#sessions.delete(closedId);
@@ -679,7 +697,7 @@ export class OpensteerMcpService {
       authority: sessionAuthority(input),
       expiresAt: input.kind === "connection" ? (input.expiresAt ?? null) : null,
       token: input.token,
-      origin: input.origin.origin,
+      origin: input.connectionOrigin ? input.connectionOrigin.origin : internalRunSessionOrigin,
       key: input.key,
       kind: input.kind,
       lastSeenAt: Date.now(),
@@ -714,6 +732,7 @@ export class OpensteerMcpService {
     detachedSessionId?: string,
     longRequestHold = false,
   ): Promise<McpServer> {
+    const deferredProxy = caller.kind === "run" && caller.claims?.toolExposure === "deferred-proxy";
     const bindTool = (
       server: McpServer,
       toolName: string,
@@ -733,25 +752,31 @@ export class OpensteerMcpService {
           extra.requestId,
           toolName,
         );
-        const result = await this.callToolResult(extra.authInfo?.token ?? "", toolName, args, {
-          operationKey,
-          ...(call
-            ? {
-                keyed: (key: string) => (call.operationKey = key),
-                observeCommandEffect: (...effect: Parameters<ObserveCommandEffect>) => {
-                  call.commandEffect = effect;
-                },
-              }
-            : {}),
-          signal:
-            disconnected instanceof AbortSignal
-              ? AbortSignal.any([extra.signal, disconnected])
-              : extra.signal,
-          longRequestHold,
-          ...(extra.authInfo?.extra?.caller
-            ? { caller: extra.authInfo.extra.caller as AgentCaller }
-            : {}),
-        });
+        const cleanedArgs = deferredProxy ? stripAntigravityToolSummary(args) : args;
+        const result = await this.callToolResult(
+          extra.authInfo?.token ?? "",
+          toolName,
+          cleanedArgs,
+          {
+            operationKey,
+            ...(call
+              ? {
+                  keyed: (key: string) => (call.operationKey = key),
+                  observeCommandEffect: (...effect: Parameters<ObserveCommandEffect>) => {
+                    call.commandEffect = effect;
+                  },
+                }
+              : {}),
+            signal:
+              disconnected instanceof AbortSignal
+                ? AbortSignal.any([extra.signal, disconnected])
+                : extra.signal,
+            longRequestHold,
+            ...(extra.authInfo?.extra?.caller
+              ? { caller: extra.authInfo.extra.caller as AgentCaller }
+              : {}),
+          },
+        );
         return call?.ended
           ? receiptAfterAccessChange(result, await call.ended, call.commandEffect)
           : result;
@@ -824,6 +849,7 @@ export class OpensteerMcpService {
       { maxToolInputElements: 10_000 },
     );
     const advertisedTools: Tool[] = [];
+    const advertisedByName = new Map<string, Tool>();
     for (const tool of offered) {
       const annotations = agentToolAnnotations(tool);
       const registration = {
@@ -834,18 +860,165 @@ export class OpensteerMcpService {
         // refusal names its field; the SDK only hands the arguments through.
         inputSchema: z.looseObject({}),
       };
-      advertisedTools.push({
+      const advertised: Tool = {
         name: tool.name,
         ...registration,
         inputSchema: advertisedToolInputSchema(tool) as Tool["inputSchema"],
         execution: { taskSupport: "forbidden" },
-      });
+      };
+      advertisedTools.push(advertised);
+      advertisedByName.set(tool.name, advertised);
       bindTool(server, tool.name, registration);
     }
+
+    let listedTools: Tool[] = advertisedTools;
+    if (deferredProxy) {
+      const searchable = advertisedTools.map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema,
+      }));
+      server.registerTool(
+        TOOL_SEARCH,
+        {
+          annotations: toolSearchAnnotations,
+          description: toolSearchDefinition.description ?? "",
+          title: toolSearchAnnotations.title,
+          inputSchema: z.looseObject({}),
+        },
+        async (args, extra) => {
+          const call = extra.authInfo?.extra?.call as McpCall | undefined;
+          const record =
+            args && typeof args === "object" && !Array.isArray(args)
+              ? (args as Record<string, unknown>)
+              : undefined;
+          const query = typeof record?.query === "string" ? record.query.trim() : "";
+          const invalidQuery = (message: string) => ({
+            isError: true as const,
+            content: [{ type: "text" as const, text: message }],
+            structuredContent: { error: { code: "invalid_input", message } },
+          });
+          const result =
+            query.length === 0 || query.length > 500
+              ? invalidQuery("query must be a non-empty string up to 500 characters.")
+              : (() => {
+                  const tools = searchDeferredTools(searchable, query);
+                  if (tools === null) {
+                    return invalidQuery(
+                      "query must include letters or digits; try a tool name or keyword.",
+                    );
+                  }
+                  return {
+                    content: [{ type: "text" as const, text: JSON.stringify({ tools }) }],
+                    structuredContent: { tools },
+                  };
+                })();
+          return call?.ended ? receiptAfterAccessChange(result, await call.ended) : result;
+        },
+      );
+      server.registerTool(
+        TOOL_CALL,
+        {
+          annotations: toolCallAnnotations,
+          description: toolCallDefinition.description ?? "",
+          title: toolCallAnnotations.title,
+          inputSchema: z.looseObject({}),
+        },
+        async (args, extra) => {
+          const disconnected = extra.authInfo?.extra?.disconnected;
+          const call = extra.authInfo?.extra?.call as McpCall | undefined;
+          const record =
+            args && typeof args === "object" && !Array.isArray(args)
+              ? (args as Record<string, unknown>)
+              : undefined;
+          const innerName = typeof record?.name === "string" ? record.name.trim() : "";
+          const invalidProxy = (message: string) => ({
+            isError: true as const,
+            content: [{ type: "text" as const, text: message }],
+            structuredContent: { error: { code: "invalid_input", message } },
+          });
+          let result: Awaited<ReturnType<OpensteerMcpService["callToolResult"]>>;
+          if (innerName.length === 0) {
+            result = invalidProxy("name is required.");
+          } else if (innerName === TOOL_CALL || innerName === TOOL_SEARCH) {
+            result = invalidProxy(`Cannot invoke '${innerName}' via ${TOOL_CALL}.`);
+          } else {
+            const rawArgs = record?.arguments;
+            if (
+              rawArgs !== undefined &&
+              (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
+            ) {
+              result = invalidProxy("arguments must be a JSON object.");
+            } else {
+              const cleanedArgs = stripAntigravityToolSummary(rawArgs ?? {});
+              const operationKey = mcpToolCallId(
+                caller.key,
+                detachedSessionId ?? extra.sessionId,
+                extra.requestId,
+                innerName,
+              );
+              const activeCaller =
+                (extra.authInfo?.extra?.caller as AgentCaller | undefined) ?? caller;
+              result = await this.callToolResult(
+                extra.authInfo?.token ?? "",
+                innerName,
+                cleanedArgs,
+                {
+                  operationKey,
+                  ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
+                  signal:
+                    disconnected instanceof AbortSignal
+                      ? AbortSignal.any([extra.signal, disconnected])
+                      : extra.signal,
+                  longRequestHold,
+                  ...(extra.authInfo?.extra?.caller
+                    ? { caller: extra.authInfo.extra.caller as AgentCaller }
+                    : {}),
+                },
+              );
+              const expected = advertisedByName.get(innerName);
+              const innerSpec = toolNamed(innerName, activeCaller);
+              // Attach the expected schema as a separate text block only when input parsing failed,
+              // keeping the primary JSON error text intact and avoiding noise on semantic refusals.
+              if (
+                result.isError &&
+                expected &&
+                innerSpec &&
+                !innerSpec.input.safeParse(cleanedArgs).success &&
+                Array.isArray(result.content)
+              ) {
+                const hint = `Expected inputSchema: ${JSON.stringify(expected.inputSchema)}`;
+                const currentBytes = result.content.reduce(
+                  (total, part) =>
+                    total +
+                    (part.type === "text" && typeof part.text === "string"
+                      ? Buffer.byteLength(part.text, "utf8")
+                      : 0),
+                  0,
+                );
+                if (currentBytes + Buffer.byteLength(hint, "utf8") <= MAX_PROXY_SCHEMA_BYTES) {
+                  result = {
+                    ...result,
+                    content: [...result.content, { type: "text" as const, text: hint }],
+                  };
+                }
+              }
+            }
+          }
+          return call?.ended ? receiptAfterAccessChange(result, await call.ended) : result;
+        },
+      );
+      listedTools = [
+        ...advertisedTools.filter((tool) => isProxyDirectTool(tool.name)),
+        toolSearchDefinition,
+        toolCallDefinition,
+      ];
+    }
+
     // A grant may imply no tools at all; the list is still served, empty.
-    if (!advertisedTools.length) server.server.registerCapabilities({ tools: {} });
+    if (!listedTools.length) server.server.registerCapabilities({ tools: {} });
     server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: advertisedTools,
+      tools: listedTools,
     }));
     return server;
   }
@@ -1282,7 +1455,6 @@ export class OpensteerMcpService {
         }
       }
     }
-    let checkedTargets: readonly Thread[] = [];
     const check = async () => {
       identity.signal?.throwIfAborted();
       if (caller.kind === "connection") {
@@ -1296,7 +1468,6 @@ export class OpensteerMcpService {
         "delivery" in input &&
         input.delivery === "queue";
       const targets = await this.#targets(caller, tool, input, access !== "read" || queue);
-      checkedTargets = targets;
       toolAccess[queue ? "read" : access](caller, targets);
       if (
         caller.kind !== "connection" &&
@@ -1374,20 +1545,7 @@ export class OpensteerMcpService {
     };
     const perform = async () => {
       await check();
-      const activity =
-        caller.kind === "connection"
-          ? this.options.connectedAgentActivity?.begin(caller, tool.name, input, checkedTargets)
-          : undefined;
-      try {
-        const outcome = await invoke();
-        if (activity)
-          this.options.connectedAgentActivity?.end(activity, { kind: "returned", result: outcome });
-        return outcome;
-      } catch (error) {
-        // Failed or refused: what it set out to do is never told as done.
-        if (activity) this.options.connectedAgentActivity?.end(activity, { kind: "threw" });
-        throw error;
-      }
+      return invoke();
     };
     return resume && database
       ? withAgentOperationReceipt(database, resume, resume.taskId, perform)
@@ -1451,9 +1609,14 @@ export class OpensteerMcpService {
       // The same grant-derived set a lineage Run's dispatch plan carries.
       ...(grant ? { grant } : {}),
       ...(coveredPluginAccess ? { coveredPluginAccess } : {}),
+      ...(caller.kind === "run" && caller.claims?.capabilities
+        ? { capabilities: caller.claims.capabilities }
+        : {}),
       personalContext:
-        caller.kind === "connection" ||
-        lineageAllowsPersonalContext(caller.agentConnection ?? null),
+        caller.kind === "run" && caller.claims?.personalContext !== undefined
+          ? caller.claims.personalContext
+          : caller.kind === "connection" ||
+            lineageAllowsPersonalContext(caller.agentConnection ?? null),
     });
     const passwords = this.options.connectionPasswords;
     if (caller.kind !== "connection") return offered;
@@ -1619,8 +1782,6 @@ export class OpensteerMcpService {
   }
   /** Closes every session held by a connection or by work in its lineage. */
   async closeLineage(connectionId: string, minimumGrantRevision?: number): Promise<void> {
-    if (minimumGrantRevision === undefined)
-      this.options.connectedAgentActivity?.clearConnection(connectionId);
     await Promise.allSettled(
       [...this.#activeSessions]
         .filter(({ authority }) => {
@@ -1869,8 +2030,10 @@ function assertRequestOrigin(request: IncomingMessage, allowed: URL): void {
   if (singleHeader(request.headers.host) !== allowed.host) {
     throw new Error("MCP request Host is not allowed");
   }
-  const origin = singleHeader(request.headers.origin);
-  if (origin && origin !== allowed.origin) {
+  if (
+    request.headers.origin !== undefined &&
+    singleHeader(request.headers.origin) !== allowed.origin
+  ) {
     throw new Error("MCP request Origin is not allowed");
   }
 }

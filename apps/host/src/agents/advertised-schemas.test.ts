@@ -6,6 +6,68 @@ import { expect, it } from "vitest";
 import type { z } from "zod";
 import { measureMcpContext } from "./agent-context-budget.test-support.js";
 
+const schemaMapKeywords = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+]);
+const schemaArrayKeywords = new Set(["allOf", "anyOf", "oneOf", "prefixItems"]);
+const schemaValueKeywords = new Set([
+  "items",
+  "additionalItems",
+  "additionalProperties",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+  "contains",
+  "propertyNames",
+  "not",
+  "if",
+  "then",
+  "else",
+  "contentSchema",
+]);
+
+function assertCompactSchema(name: string, schema: Record<string, unknown>) {
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    expect(rec, `${name} should normalize oneOf to anyOf`).not.toHaveProperty("oneOf");
+    expect(rec, `${name} should not advertise pattern`).not.toHaveProperty("pattern");
+    expect(rec, `${name} should not advertise $schema`).not.toHaveProperty("$schema");
+    if (Array.isArray(rec.enum)) {
+      expect(
+        rec.enum.filter((item) => typeof item !== "string"),
+        `${name} non-string enum values`,
+      ).toEqual([]);
+    }
+    if (Array.isArray(rec.anyOf)) {
+      const keys = rec.anyOf.map((branch) => JSON.stringify(branch));
+      expect(new Set(keys).size, `${name} duplicate anyOf branches`).toBe(keys.length);
+    }
+    for (const [key, value] of Object.entries(rec)) {
+      if (
+        schemaMapKeywords.has(key) &&
+        value &&
+        typeof value === "object" &&
+        !Array.isArray(value)
+      ) {
+        for (const child of Object.values(value)) walk(child);
+      } else if (schemaArrayKeywords.has(key) && Array.isArray(value)) {
+        for (const item of value) walk(item);
+      } else if (schemaValueKeywords.has(key)) {
+        walk(value);
+      }
+    }
+  };
+  walk(schema);
+}
+
 it.each(["run", "program", "connection"] as const)(
   "advertises compact schemas for %s callers with full input validation",
   async (kind) => {
@@ -39,6 +101,23 @@ it.each(["run", "program", "connection"] as const)(
       expect(Object.keys(schema)).not.toEqual(
         expect.arrayContaining([expect.stringMatching(/^(?:oneOf|anyOf|allOf)$/u)]),
       );
+      assertCompactSchema(spec.name, schema);
+    }
+    if (kind === "run") {
+      // Lossless checks: nullable optional fields and per-variant union requirements survive intact.
+      const queueSchema = listed.find((t) => t.name === "opensteer_task_queue")!.inputSchema as {
+        properties: { beforeMessageId: { anyOf?: unknown[] } };
+      };
+      expect(queueSchema.properties.beforeMessageId.anyOf).toEqual([
+        { type: "string" },
+        { type: "null" },
+      ]);
+      const tabOpenSchema = listed.find((t) => t.name === "tab_open")!.inputSchema as {
+        properties: { target: { anyOf?: { required?: string[] }[] } };
+      };
+      expect(
+        tabOpenSchema.properties.target.anyOf?.some((v) => v.required?.includes("appId")),
+      ).toBe(true);
     }
     expect(context.toolsJson).not.toMatch(/"(?:pattern|\$schema)":/u);
   },

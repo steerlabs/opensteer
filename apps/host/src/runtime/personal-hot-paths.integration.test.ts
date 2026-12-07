@@ -59,6 +59,56 @@ const iterations = reportPath ? Number(process.env.OPENSTEER_HOT_PATH_ITERATIONS
 const warmups = iterations > 1 ? 4 : 0;
 
 it.skipIf(Boolean(reportPath))(
+  "refreshes a connected Run within its original capabilities after the owner widens its grant",
+  async () => {
+    const database = await cloneTestDatabase("host");
+    const close: (() => Promise<unknown>)[] = [() => database.drop()];
+    try {
+      const host = await startPrivateMachineHost(database.url, { logger: false });
+      close.unshift(() => host.close());
+      const runner = await connectCallerMachine(host, {
+        name: "Capability refresh",
+        token: host.hostingRunnerEnrollmentToken,
+      });
+      close.unshift(() => runner.close());
+      const agent = await connectAgent(host, { scope: "selected", tasks: true, resources: [] });
+      close.unshift(() => agent.close());
+      const executing = waitForExecute(runner.primary.socket);
+      void executing.catch(() => undefined);
+      const created = await agent.call("opensteer_task_create", {
+        title: "Maintain the Run tool ceiling",
+        message: "Work on it",
+        operationKey: "refresh-capability-ceiling",
+      });
+      expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
+      const run = await acceptCallerRun(host, runner, await executing);
+      const readCapabilities = () =>
+        JSON.parse(Buffer.from(run.toolsToken.split(".")[1]!, "base64url").toString()).capabilities;
+      const original = readCapabilities();
+      expect(original).toEqual({ apps: false, computerUse: false, pages: false, tabs: true });
+      expect(await run.refreshCredentials()).toBe("issued");
+      expect(readCapabilities()).toEqual(original);
+
+      const { grantRevision } = await host.store.database
+        .selectFrom("agentConnections")
+        .select("grantRevision")
+        .where("id", "=", agent.id)
+        .executeTakeFirstOrThrow();
+      await new AgentConnectionStore(host.store.database).update(host.ownerId, {
+        connectionId: agent.id,
+        expectedRevision: grantRevision,
+        grant: { scope: "everything" },
+      });
+      expect(await run.refreshCredentials()).toBe("issued");
+      expect(readCapabilities()).toEqual(original);
+      await run.complete();
+    } finally {
+      for (const step of close) await step();
+    }
+  },
+);
+
+it.skipIf(Boolean(reportPath))(
   "marks a task without an agent session Done within its query budget",
   async () => {
     const database = await cloneTestDatabase("host");
@@ -91,7 +141,8 @@ it.skipIf(Boolean(reportPath))(
         }),
       );
       expect(result.thread.doneAt).not.toBeNull();
-      expect(statements).toHaveLength(37);
+      // One work derivation and one final summary read publish the task's state at commit.
+      expect(statements).toHaveLength(39);
     } finally {
       trace.mockRestore();
       await host?.close();
@@ -223,7 +274,8 @@ it.skipIf(Boolean(reportPath))(
       const shell = await personal.api["personal.shell.get"]({});
       tracing = undefined;
       expect(shell).toMatchObject({ ok: true, data: { session: { role: "owner" } } });
-      expect(shellSql).toHaveLength(18);
+      // One work read covers the shell's task windows together.
+      expect(shellSql).toHaveLength(19);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -260,6 +312,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * attempts, and plugins as parts: startup reads placements, open attempts and pending data
  * removals through the one server path, with the old app, local server, package and installation
  * stores' reads gone, and the grant's server read names `transportId` and `launch`.
+ * Task work adds visibility-scoped work reads and counts outstanding delegations in the task windows.
  * A statement added, removed or changed on any of these paths fails it. Two paths pin
  * your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

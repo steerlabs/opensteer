@@ -18,6 +18,7 @@ import { VoiceCalls } from "../voice/voice-calls.js";
 
 import { appHostingGuide } from "@opensteer/agent-tools";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
+import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { hostCommandPlatform } from "@opensteer/shared/command";
 import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
 import {
@@ -60,6 +61,7 @@ import {
   type RequestPresentation,
   type HarnessId,
   type HarnessInstanceId,
+  type LiveItem,
   type RequestId,
   type RuntimeMode,
   type RunId,
@@ -77,7 +79,6 @@ import {
   HarnessSteerDeliveryUnknownError,
   HarnessStopUnprovenError,
   identifyModelServer,
-  EventBufferOverflowError,
   isHarnessLiveEvent,
   isOpenStopProven,
   LiveSessionDirectory,
@@ -117,9 +118,14 @@ import {
   type RunnerVoiceCommand,
   type RunnerVoiceResult,
   type RunWorkspace,
+  type RunAttachmentPlan,
 } from "@opensteer/protocol";
 import type { TriggerExecutionOutput } from "@opensteer/triggers";
-import type { ProviderContinuationIdentityProjector } from "@opensteer/runner-client";
+import {
+  HostTransportError,
+  type HostTransport,
+  type ProviderContinuationIdentityProjector,
+} from "@opensteer/runner-client";
 import { CommandLedger, type CommandDecision } from "../agent/command-ledger.js";
 import {
   runInstructionsDirectoryName,
@@ -130,10 +136,11 @@ import type { MachineFactsSource } from "../machine-facts.js";
 import { planAgentSkills, type AgentSkillBundle } from "../skills/agent-skills.js";
 import type { RunnerLogger } from "../host/host-connection.js";
 import {
-  cacheRunPlugins,
   launchPluginPackage,
   readComputerPluginPackage,
+  resolveCachedRunPlugins,
 } from "../skills/plugin-cache.js";
+import type { PluginSyncPort } from "../skills/plugin-sync.js";
 import { resolveSkillPlan } from "../skills/skill-plan.js";
 import { type AgentHomeSkills, discoverAgentHomeSkills } from "../skills/agent-home-skills.js";
 import {
@@ -183,14 +190,10 @@ import {
 } from "../harness/harness-provider-state.js";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { LiveProgressBuffer } from "./live-progress.js";
+import { RunJournal, RunJournalError } from "./run-journal.js";
 
 /** A Run's fresh capability tokens, or null once its grant has ended. */
-export type RefreshedRunCredentials =
-  | Extract<
-      Extract<HostToRunnerMessage, { readonly type: "host.grants.credentials" }>["result"],
-      { readonly status: "issued" }
-    >["credentials"]
-  | null;
+export type RefreshedRunCredentials = { readonly run: string } | null;
 
 /** Which engines a driver advertisement says this computer can run, and through what. */
 export type HarnessDriverAvailability = Pick<RunnerHarnessDriver, "driverKind" | "readiness"> & {
@@ -208,9 +211,13 @@ export type ProxyTokenRenewalResult = Pick<
 >;
 
 export interface RunnerMessageSink {
-  send(message: RunnerOperationalReport): Promise<void>;
+  send(
+    message: RunnerOperationalReport,
+    options?: { readonly waitForDelivery: true },
+  ): Promise<void>;
   /** Undefined when the Host gave no answer; the Run keeps its tokens and retries. */
   refreshRunCredentials?(runId: RunId): Promise<RefreshedRunCredentials | undefined>;
+  requestPluginSync?(): void;
   /** On-demand renewal of a watch or firing's Host capability token over the WebSocket. */
   renewProxyToken?(target: ProxyTokenRenewalTarget): Promise<ProxyTokenRenewalResult | undefined>;
   /** Uploads a recorded tool output image into Host-owned storage before the event is emitted. */
@@ -227,8 +234,14 @@ interface RunFolders {
 }
 
 export interface RunnerRuntimeOptions {
-  /** Execution leases only; request, engine and transport budgets stay real. */
+  /** Execution leases and activity checkpoints; request, engine and transport budgets stay real. */
   readonly executionClock?: Clock;
+  readonly backgroundActivityCheckpointMs?: number | undefined;
+  readonly journalShutdownDrainMs?: number | undefined;
+  readonly maxInFlightUnackedEvents?: number | undefined;
+  readonly maxInFlightUnackedBytes?: number | undefined;
+  readonly maxConnectionInFlightEvents?: number | undefined;
+  readonly maxConnectionInFlightBytes?: number | undefined;
   /**
    * How long a stopped Run's engine gets before its processes are ended, and
    * how long a session on a shared engine gets to settle its stop before the
@@ -257,7 +270,8 @@ export interface RunnerRuntimeOptions {
   readonly deploymentShape: RunnerConfig["deploymentShape"];
   readonly environmentId: RunnerCommand["environmentId"];
   readonly harnesses: HarnessRegistry;
-  readonly plugins: typeof cacheRunPlugins;
+  readonly hostTransport: HostTransport;
+  readonly pluginSync?: PluginSyncPort;
   readonly logger?: RunnerLogger;
   /** Shared live machine-facts sampler (provides macOS `vm_stat` available memory for warm-engine eviction). */
   readonly machineFacts?: MachineFactsSource;
@@ -277,12 +291,9 @@ export interface RunnerRuntimeOptions {
    * Trigger programs are refused as not ready, so the Home keeps them queued.
    */
   readonly maxConcurrentTriggerPrograms?: number;
-  readonly maxRunEventBytes?: number;
-  readonly maxRunEvents?: number;
+  readonly maxJournalMemoryBytes?: number;
   readonly machineAccess?: {
-    readonly controlCaPath?: string;
     readonly helperBinary: string;
-    readonly hostUrl: URL;
     readonly validationHook?: MachineAccessValidationHook;
   };
   readonly mode?: RuntimeMode;
@@ -332,21 +343,96 @@ interface HarnessAuthenticationEntry {
  * events by ordinal and its session binding. They survive a lost connection
  * and are replayed, in order, on the next one.
  */
-interface RunJournal {
-  readonly events: Map<number, { readonly bytes: number; readonly event: PendingAgentEvent }>;
-  bytes: number;
+interface RunReports {
+  readonly events: RunJournal;
+  readonly queue: MutationQueue;
   sessionBound: Extract<RunnerOperationalReport, { readonly type: "runner.session-bound" }> | null;
-  /** The session binding has been sent on the current connection. */
-  sessionBoundSent: boolean;
   /** Pre-start prompt-dispatched signal, cleared once a durable event supersedes it. */
   runWorking: Extract<RunnerOperationalReport, { readonly type: "runner.run-working" }> | null;
-  /** The working signal has been sent on the current connection. */
+  delivery?: RunDelivery;
+  discarded?: true;
+  readFailure?: { readonly ordinal: number; readonly attempts: number };
+  terminal: PendingAgentEvent | null;
+  terminalPending?: true;
+}
+
+interface RunDelivery {
+  readonly connection: RunnerMessageSink;
+  readonly replayBudget: RunReplayBudget;
+  readonly live: {
+    readonly beforeOrdinal: number;
+    readonly send: () => Promise<void>;
+    readonly done: () => void;
+  }[];
+  sessionBoundSent: boolean;
   runWorkingSent: boolean;
   /** The highest ordinal sent on the current connection, in order. */
   sentThrough: number;
-  /** Sends the journal in ordinal order; one at a time per Run. */
-  sending: Promise<void>;
-  terminal: boolean;
+  readonly unacked: Map<number, number>;
+  unackedBytes: number;
+  writingOrdinal?: number;
+  readRetry?: NodeJS.Timeout;
+  stopReceiptSent?: PendingAgentEvent;
+  sending?: Promise<void>;
+  failed?: true;
+}
+
+/** Reserves credit before the socket queues a frame and returns it on ACK. */
+class RunReplayBudget {
+  readonly #maxEvents: number;
+  readonly #maxBytes: number;
+  readonly #waiting = new Map<
+    RunDelivery,
+    { readonly bytes: number; readonly ready: PromiseWithResolvers<boolean> }
+  >();
+  #events = 0;
+  #bytes = 0;
+
+  constructor(maxEvents: number, maxBytes: number) {
+    this.#maxEvents = maxEvents;
+    this.#maxBytes = maxBytes;
+  }
+
+  reserve(delivery: RunDelivery, bytes: number): boolean | Promise<boolean> {
+    if (this.#waiting.size === 0 && this.#tryReserve(bytes)) return true;
+    const ready = Promise.withResolvers<boolean>();
+    this.#waiting.set(delivery, { bytes, ready });
+    return ready.promise;
+  }
+
+  cancel(delivery: RunDelivery): void {
+    const waiting = this.#waiting.get(delivery);
+    if (!waiting) return;
+    this.#waiting.delete(delivery);
+    waiting.ready.resolve(false);
+    this.#wake();
+  }
+
+  release(bytes: number): void {
+    this.#events -= 1;
+    this.#bytes -= bytes;
+    this.#wake();
+  }
+
+  #tryReserve(bytes: number): boolean {
+    // A single event can exceed an injected byte limit.
+    if (
+      this.#events >= this.#maxEvents ||
+      (this.#events > 0 && this.#bytes + bytes > this.#maxBytes)
+    )
+      return false;
+    this.#events += 1;
+    this.#bytes += bytes;
+    return true;
+  }
+
+  #wake(): void {
+    for (const [delivery, { bytes, ready }] of this.#waiting) {
+      if (!this.#tryReserve(bytes)) return;
+      this.#waiting.delete(delivery);
+      ready.resolve(true);
+    }
+  }
 }
 
 /** One Run executing on this Runner, as the computer it runs on may show it. */
@@ -370,12 +456,15 @@ interface ActiveRun {
   environment?: Readonly<Record<string, string>>;
   proxiedSecret?: string;
   redaction?: {
-    readonly agentToolsToken: string | undefined;
+    readonly runToken: string | undefined;
     readonly environment: Readonly<Record<string, string>> | undefined;
     readonly proxiedSecret: string | undefined;
     readonly value: RunDiagnosticRedaction;
   };
-  readonly journal: RunJournal;
+  readonly journal: RunReports;
+  journalError?: RunJournalError;
+  inBackground: boolean;
+  lastDurableActivityAt: number;
   /** Local time after which the Run stops unless the Host renews its lease. */
   leaseDeadline: number;
   /**
@@ -390,12 +479,9 @@ interface ActiveRun {
     readonly resolve: () => void;
   };
   readonly leaseMs: number;
-  emittedEventBytes: number;
-  emittedEvents: number;
   /** Streaming text not yet completed by a durable event. */
   readonly live: LiveProgressBuffer;
   assistantMessageId?: import("@opensteer/core").MessageId;
-  nextOrdinal: number;
   readonly cancelledRequestIds: Set<RequestId>;
   readonly pendingRequestIds: Set<RequestId>;
   requestAnswersRevoked?: true;
@@ -453,6 +539,14 @@ type ExecutionEndReport = Extract<
   }
 >;
 
+interface UnverifiedRunEnd {
+  /** A shared engine's stop that had not settled when the Run ended. */
+  readonly engineStopped?: { readonly done: boolean };
+  readonly journalUndeliverable?: true;
+  readonly scope: string;
+  readonly report: Extract<ExecutionEndReport, { type: "runner.event" }>;
+}
+
 interface ActiveTriggerProgram {
   readonly abort: AbortController;
   readonly command: Extract<RunnerCommand, { readonly type: "trigger.execute" }>;
@@ -460,26 +554,22 @@ interface ActiveTriggerProgram {
   task?: Promise<void>;
 }
 
-// Durable events only: streaming text travels as live progress and counts
-// against its own budget, which ends streaming rather than the Run.
 /**
  * The most Runs one Runner holds at once: running, plus ended ones whose events the Host has yet
  * to acknowledge. Not a limit on work: the heartbeat and the attach lists carry at most 1,000
  * Runs on the wire, and the attach list carries both, so a Run past them could not be reported.
  */
 export const maxRunningRuns = 1_000;
-const defaultMaxRunEvents = 10_000;
-const defaultMaxRunEventBytes = 64 * 1_024 * 1_024;
 const liveFlushIntervalMs = 50;
-/** Events a Run may hold for a Host it cannot reach before it stops itself. */
-const maxJournalBytes = 32 * 1_024 * 1_024;
 /** How long, and how much of, ended Runs' unacknowledged journals are kept. */
 const settledJournalRetentionMs = 24 * 60 * 60_000;
 const maxSettledJournalBytes = 64 * 1_024 * 1_024;
+const maxJournalReadFailures = 3;
+const journalReadRetryMs = 50;
 const liveMaxPendingBytes = 32 * 1_024;
 const liveMaxInFlightBytes = 256 * 1_024;
-const liveMaxSentBytes = 32 * 1_024 * 1_024;
-const terminalEventReserveBytes = pendingAgentEventMaxSerializedBytes;
+/** Wrapper bytes for `{"event":<json>,"type":"runner.event"}` minus the NDJSON newline. */
+const runnerEventEnvelopeOverheadBytes = 30;
 const runtimeTaskStopWaitMs = 30_000;
 /** How long a stopped Run's engine gets to wind down before the Runner ends its processes. */
 const executionStopGraceMs = 3_000;
@@ -504,7 +594,6 @@ const harnessAuthenticationLifetimeMs = 15 * 60_000;
  */
 const engineUpdateDeadlineMs = 15 * 60_000;
 const engineUpdateOutputGraceMs = 1_000;
-const requestCancellationReserveBytes = 2_048;
 const toolDeltaOmissionMarker = "\n… additional live output omitted; final tool output follows …\n";
 const toolDeltaContentMaxBytes = toolOutputTextMaxBytes - utf8ByteLength(toolDeltaOmissionMarker);
 
@@ -514,6 +603,8 @@ const terminalEventTypes = new Set<HarnessDurableEvent["type"]>([
   "run.interrupted",
 ]);
 
+class RunPreparationError extends Error {}
+
 export class RunnerRuntime {
   readonly appServers: AppServerManager;
   readonly #attachmentCache: AttachmentCache | undefined;
@@ -522,7 +613,6 @@ export class RunnerRuntime {
   readonly #dataDirectory: string;
   readonly #imageStore: ReturnType<typeof createToolImageStore>;
   #messagingWorkRoot: Promise<string> | undefined;
-  readonly #deploymentShape: RunnerConfig["deploymentShape"];
   readonly #environmentId: RunnerCommand["environmentId"];
   readonly #harnesses: HarnessRegistry;
   readonly #harnessAuthenticationLifetime = new AbortController();
@@ -542,15 +632,21 @@ export class RunnerRuntime {
   readonly #installationQueues = new Map<string, Promise<void>>();
   readonly #installationLifetime = new AbortController();
   readonly #installationTasks = new Set<Promise<void>>();
-  readonly #plugins: typeof cacheRunPlugins;
+  readonly #hostTransport: HostTransport;
+  readonly #pluginSync: PluginSyncPort | undefined;
   readonly #ledger = new CommandLedger();
   readonly #logger: RunnerLogger | undefined;
   readonly #safeMessageOptions: typeof safeMessageOptions;
   readonly #memoryKills: MemoryKills | undefined;
   readonly #engineKilled: (scope: string) => boolean;
   readonly #maxConcurrentTriggerPrograms: number;
-  readonly #maxRunEventBytes: number;
-  readonly #maxRunEvents: number;
+  readonly #maxJournalMemoryBytes: number | undefined;
+  readonly #maxInFlightUnackedEvents: number;
+  readonly #maxInFlightUnackedBytes: number;
+  readonly #maxConnectionInFlightEvents: number;
+  readonly #maxConnectionInFlightBytes: number;
+  readonly #backgroundActivityCheckpointMs: number;
+  readonly #journalShutdownDrainMs: number;
   readonly #credentialRefreshClock: Pick<Clock, "schedule">;
   readonly #executionClock: Clock | undefined;
   readonly #executionNow: () => number;
@@ -559,7 +655,6 @@ export class RunnerRuntime {
   readonly #uncontainedRetryMs: number;
   readonly #unprovenLastResortMs: number;
   readonly #machineAccess: RunnerRuntimeOptions["machineAccess"];
-  readonly #mode: RuntimeMode;
   readonly #privateStateDirectory: string;
   readonly #voice: VoiceCalls;
   readonly #modelServerHome: string | undefined;
@@ -570,6 +665,7 @@ export class RunnerRuntime {
   readonly #earlierBootsContained: boolean;
   /** Engines kept running between a Thread's Runs. */
   readonly #warm: WarmEnginePool;
+  readonly #pluginPackageLeases = new Map<string, () => Promise<void>>();
   /**
    * Threads whose last execution left processes or a shared engine session the
    * Runner could not prove ended. Nothing new starts on one until every pending
@@ -591,13 +687,16 @@ export class RunnerRuntime {
   /**
    * Runs that have ended but whose last events the Host has not acknowledged,
    * oldest first. They are kept for replay until it does, within
-   * `settledJournalRetentionMs` and `maxSettledJournalBytes`: a Host that was
-   * down restarts its leases at boot, so their outcomes still count when it
-   * returns.
+   * `settledJournalRetentionMs` and `maxSettledJournalBytes` after the lease expires.
+   * A Host that was down restarts its leases at boot, so the outcomes still
+   * count when it returns.
    */
   readonly #settledRuns = new Map<RunId, ActiveRun & { readonly settledAt: number }>();
+  readonly #journalCleanups = new Set<Promise<void>>();
+  #checkTerminalJournalDrain: (() => void) | undefined;
   /** The connection Runs report on, once the Host has reattached them to it. */
   #connection: RunnerMessageSink | null = null;
+  #replayBudget: RunReplayBudget | undefined;
   readonly #publishingImages = new Set<string>();
   readonly #imagePublishLifetime = new AbortController();
   /** When this Runner last announced its Runs; the answer's leases run from here. */
@@ -612,15 +711,7 @@ export class RunnerRuntime {
     string,
     Extract<ExecutionEndReport, { type: "runner.trigger-result" }>
   >();
-  readonly #unverifiedRunEnds = new Map<
-    string,
-    {
-      /** A shared engine's stop that had not settled when the Run ended. */
-      readonly engineStopped?: { readonly done: boolean };
-      readonly scope: string;
-      readonly report: Extract<ExecutionEndReport, { type: "runner.event" }>;
-    }
-  >();
+  readonly #unverifiedRunEnds = new Map<string, UnverifiedRunEnd>();
   readonly #agentHome: AgentHomeAccess;
   readonly #nativeFsHelperBinary: string | undefined;
   #hostSupportsRunRetry = true;
@@ -642,16 +733,29 @@ export class RunnerRuntime {
   ): void {
     this.#skillObserver = observer;
   }
-  async #scanAgentHomeSkills(path: string, bindingGeneration: number): Promise<AgentHomeSkills> {
+  async #scanAgentHomeSkills(
+    path: string,
+    bindingGeneration: number,
+    signal?: AbortSignal,
+  ): Promise<AgentHomeSkills> {
     let scan: AgentHomeSkills;
     try {
-      scan = await discoverAgentHomeSkills(path);
+      scan = await discoverAgentHomeSkills(path, signal);
     } catch (error) {
-      await this.#skillObserver?.(bindingGeneration, undefined).catch(() => undefined);
+      if (!signal?.aborted) this.#notifySkillObserver(bindingGeneration, undefined);
       throw error;
     }
-    await this.#skillObserver?.(bindingGeneration, scan).catch(() => undefined);
+    this.#notifySkillObserver(bindingGeneration, scan);
     return scan;
+  }
+  #notifySkillObserver(bindingGeneration: number, scan: AgentHomeSkills | undefined): void {
+    const observer = this.#skillObserver;
+    if (!observer) return;
+    void observer(bindingGeneration, scan).catch((error: unknown) => {
+      this.#logger?.error("Failed to report Agent home skills", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
   #settingsObserver: ((snapshot: AgentHomeSettingsRead) => Promise<void>) | undefined;
   #settingsHome: string | undefined;
@@ -723,6 +827,13 @@ export class RunnerRuntime {
       });
     });
   }
+  #readAgentHomeSettingsInBackground(path: string): void {
+    void this.#readAgentHomeSettings(path).catch((error: unknown) => {
+      this.#logger?.error("Failed to report Agent home settings", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
   #readAgentHomeSettings(path: string): Promise<void> {
     const known = this.#settingsHome === path;
     this.#settingsHome = path;
@@ -779,10 +890,10 @@ export class RunnerRuntime {
     this.#dataDirectory = resolve(options.dataDirectory);
     this.#nativeFsHelperBinary = options.nativeFsHelperBinary;
     this.#imageStore = createToolImageStore(this.#dataDirectory);
-    this.#deploymentShape = options.deploymentShape;
     this.#environmentId = options.environmentId;
     this.#harnesses = options.harnesses;
-    this.#plugins = options.plugins;
+    this.#hostTransport = options.hostTransport;
+    this.#pluginSync = options.pluginSync;
     this.#safeMessageOptions =
       options.networkSecrets === undefined
         ? safeMessageOptions
@@ -798,20 +909,15 @@ export class RunnerRuntime {
       1_000,
       "maxConcurrentTriggerPrograms",
     );
-    this.#maxRunEventBytes = boundedPositiveInteger(
-      options.maxRunEventBytes ?? defaultMaxRunEventBytes,
-      terminalEventReserveBytes * 2,
-      256 * 1_024 * 1_024,
-      "maxRunEventBytes",
-    );
-    this.#maxRunEvents = boundedPositiveInteger(
-      options.maxRunEvents ?? defaultMaxRunEvents,
-      2,
-      100_000,
-      "maxRunEvents",
-    );
+    this.#maxJournalMemoryBytes = options.maxJournalMemoryBytes;
+    this.#maxInFlightUnackedEvents = options.maxInFlightUnackedEvents ?? 256;
+    this.#maxInFlightUnackedBytes = options.maxInFlightUnackedBytes ?? 4 * 1_024 * 1_024;
+    this.#maxConnectionInFlightEvents = options.maxConnectionInFlightEvents ?? 512;
+    // Leave headroom in the 8 MiB socket queue for fences, heartbeats and control frames.
+    this.#maxConnectionInFlightBytes = options.maxConnectionInFlightBytes ?? 4 * 1_024 * 1_024;
+    this.#backgroundActivityCheckpointMs = options.backgroundActivityCheckpointMs ?? 15 * 60_000;
+    this.#journalShutdownDrainMs = options.journalShutdownDrainMs ?? 5_000;
     this.#machineAccess = options.machineAccess;
-    this.#mode = options.mode ?? "development";
     this.#privateStateDirectory = resolve(options.privateStateDirectory);
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
@@ -832,7 +938,7 @@ export class RunnerRuntime {
         privateStateDirectory: this.#privateStateDirectory,
         terminate: (executionId) => this.#containment.terminate(executionId),
         onStopped: (report) => this.#rememberEndReceipt(report),
-        transport: { mode: this.#mode },
+        hostTransport: this.#hostTransport,
         agentHome: options.agentHome,
       });
     this.#sessions = new LiveSessionDirectory(options.bootId);
@@ -848,7 +954,13 @@ export class RunnerRuntime {
           ? launchPluginPackage({
               stateDirectory: options.dataDirectory,
               digest: spec.snapshotDigest,
-              fetchSnapshot: () => readComputerPluginPackage(spec.packageSource, signal),
+              fetchSnapshot: () =>
+                readComputerPluginPackage(
+                  this.#hostTransport,
+                  spec.snapshotDigest!,
+                  spec.packageSource,
+                  signal,
+                ),
             })
           : options.agentHome.folder(spec.folder, spec.agentHome, {
               sourceOnTarget:
@@ -890,6 +1002,30 @@ export class RunnerRuntime {
 
   activeRunIds(): readonly RunId[] {
     return [...this.#runs.keys()];
+  }
+
+  /**
+   * A Run needs lease renewal while running or while it still has unsent
+   * journal events waiting to reach the Host. Once a settled Run's terminal
+   * event has been transmitted on the current connection, it leaves heartbeats
+   * so a silently dropped outcome can expire cleanly (while staying in attach
+   * inventory for replay on reconnect).
+   */
+  executionLeaseRunIds(): readonly RunId[] {
+    return [
+      ...[...this.#runs.values()].filter(({ journal }) => !journal.discarded),
+      ...[...this.#settledRuns.values()].filter(({ journal }) => {
+        if (journal.discarded) return false;
+        if (journal.terminalPending) return true;
+        if (journal.events.empty) return false;
+        const delivery = journal.delivery;
+        if (!delivery || delivery.connection !== this.#connection) return true;
+        return (
+          delivery.writingOrdinal !== undefined ||
+          delivery.sentThrough < journal.events.nextOrdinal - 1
+        );
+      }),
+    ].map(({ command }) => command.context.runId);
   }
 
   /** The Runs still doing work here; one being stopped is no longer listed. */
@@ -938,8 +1074,8 @@ export class RunnerRuntime {
   /** An unacknowledged terminal outcome, after execution and cleanup have settled. */
   settledRunEvent(runId: RunId): PendingAgentEvent | undefined {
     const active = this.#settledRuns.get(runId);
-    if (!active) return undefined;
-    return active.journal.terminal ? [...active.journal.events.values()].at(-1)?.event : undefined;
+    if (!active?.journal.terminal || active.journal.events.empty) return undefined;
+    return { ...active.journal.terminal, ordinal: active.journal.events.nextOrdinal - 1 };
   }
 
   activeTriggerOccurrenceIds(): readonly TriggerOccurrenceId[] {
@@ -2114,7 +2250,10 @@ export class RunnerRuntime {
         : `${command.occurrenceId}:${command.executionGeneration}`;
     const prior = this.#endedAttempts.get(key);
     if (prior) {
-      if (typeof prior !== "string") void sink.send(prior).catch(() => undefined);
+      if (typeof prior !== "string") {
+        if (prior.type === "runner.event") this.#sendRunEndReceipt(prior, sink);
+        else void sink.send(prior).catch(() => undefined);
+      }
       return { status: "accepted", stopState: prior === "never-seen" ? prior : "ended" };
     }
     if (command.type === "run.interrupt") {
@@ -2556,11 +2695,16 @@ export class RunnerRuntime {
    */
   revokeRuns(revocations: readonly { readonly reason: string; readonly runId: RunId }[]): void {
     for (const { reason, runId } of revocations) {
-      this.#settledRuns.delete(runId);
+      const settled = this.#settledRuns.get(runId);
+      if (settled) {
+        this.#settledRuns.delete(runId);
+        void this.#discardJournal(settled);
+      }
       const active = this.#runs.get(runId);
       if (!active) continue;
       active.revoked = true;
       active.live.close();
+      void this.#discardJournal(active);
       this.#endLocalAccess(active);
       active.abort.abort(new Error(reason));
     }
@@ -2693,7 +2837,10 @@ export class RunnerRuntime {
           const termination = await this.#containment
             .terminate(scope)
             .catch(() => "unknown" as const);
-          if (termination === "proven" && deleteProven) scopes.delete(scope);
+          if (termination === "proven" && deleteProven) {
+            scopes.delete(scope);
+            await this.#releaseScopedPluginPackages(scope);
+          }
         }),
       );
     };
@@ -2787,13 +2934,7 @@ export class RunnerRuntime {
         stillUnproven = true;
         continue;
       }
-      this.#unverifiedRunEnds.delete(key);
-      const report = {
-        ...pending.report,
-        event: { ...pending.report.event, emittedAt: new Date().toISOString() },
-      };
-      this.#rememberEndReceipt(report);
-      void this.#connection?.send(report).catch(() => undefined);
+      this.#confirmRunEnd(key, pending, this.#connection);
     }
     if (matchedUnverified) return { proven: !stillUnproven };
     // A Runner whose in-memory maps hold no record of the attempt has no evidence
@@ -2804,14 +2945,23 @@ export class RunnerRuntime {
   #flushUnverifiedRunEnds(threadId: ThreadId): void {
     for (const [key, pending] of this.#unverifiedRunEnds.entries()) {
       if (pending.report.event.threadId !== threadId) continue;
-      this.#unverifiedRunEnds.delete(key);
-      const report = {
-        ...pending.report,
-        event: { ...pending.report.event, emittedAt: new Date().toISOString() },
-      };
-      this.#rememberEndReceipt(report);
-      void this.#connection?.send(report).catch(() => undefined);
+      this.#confirmRunEnd(key, pending, this.#connection);
     }
+  }
+
+  #confirmRunEnd(key: string, pending: UnverifiedRunEnd, sink: RunnerMessageSink | null): void {
+    this.#unverifiedRunEnds.delete(key);
+    if (pending.journalUndeliverable) {
+      // Recovery can request proof through the Stop command even when event ordinals are missing.
+      this.#endedAttempts.set(key, "ended");
+      return;
+    }
+    const report = {
+      ...pending.report,
+      event: { ...pending.report.event, emittedAt: new Date().toISOString() },
+    };
+    this.#rememberEndReceipt(report);
+    this.#sendRunEndReceipt(report, sink);
   }
 
   /**
@@ -2994,14 +3144,16 @@ export class RunnerRuntime {
     { readonly type: "runner.executions.attach" }
   >["executions"] {
     this.#attachRequestedAt = this.#executionNow();
-    return [...this.#runs.values(), ...this.#settledRuns.values()].map((active) => ({
-      bindingGeneration: active.command.context.bindingGeneration,
-      environmentId: active.command.context.environmentId,
-      nextOrdinal: active.nextOrdinal,
-      runId: active.command.context.runId,
-      terminal: active.journal.terminal,
-      threadId: active.command.context.threadId,
-    }));
+    return [...this.#runs.values(), ...this.#settledRuns.values()]
+      .filter(({ journal }) => !journal.discarded)
+      .map(({ command: { context }, journal }) => ({
+        bindingGeneration: context.bindingGeneration,
+        environmentId: context.environmentId,
+        nextOrdinal: journal.events.nextOrdinal,
+        runId: context.runId,
+        terminal: journal.terminal !== null,
+        threadId: context.threadId,
+      }));
   }
 
   /**
@@ -3044,78 +3196,30 @@ export class RunnerRuntime {
     answer: Extract<HostToRunnerMessage, { readonly type: "host.executions.attached" }>,
     sink: RunnerMessageSink,
   ): Promise<void> {
+    if (this.#connection !== sink) this.#replayBudget = undefined;
     this.#connection = sink;
     const answered = new Set<RunId>();
     const revoked: { readonly reason: string; readonly runId: RunId }[] = [];
-    const resumed: Promise<void>[] = [];
+    const resumed: { readonly active: ActiveRun; readonly nextOrdinal: number }[] = [];
+    const deadline =
+      (this.#attachRequestedAt ?? this.#executionNow()) + leaseLeadMs(answer.leaseMs);
     for (const result of answer.results) {
       answered.add(result.runId);
       const active = this.#runs.get(result.runId) ?? this.#settledRuns.get(result.runId);
-      if (!active) continue;
+      if (!active || active.journal.discarded) continue;
       if (result.status === "revoked") {
         revoked.push({ reason: result.reason, runId: result.runId });
         continue;
       }
-      this.#grantLease(
-        active,
-        (this.#attachRequestedAt ?? this.#executionNow()) + leaseLeadMs(answer.leaseMs),
-      );
-      const { journal } = active;
-      for (const [ordinal, entry] of journal.events) {
-        if (ordinal >= result.nextOrdinal) continue;
-        journal.events.delete(ordinal);
-        journal.bytes -= entry.bytes;
-      }
-      if (!this.#hostSupportsRunRetry) {
-        // After a Host rollback, drop unacknowledged `run.retry` frames the
-        // older Host cannot parse and shift subsequent unacknowledged ordinals
-        // so ordinal continuity stays intact.
-        let nextOrdinal = result.nextOrdinal;
-        const retained: { readonly bytes: number; readonly event: PendingAgentEvent }[] = [];
-        let changed = false;
-        for (const [, entry] of [...journal.events.entries()].sort((a, b) => a[0] - b[0])) {
-          if (entry.event.type === "run.retry") {
-            changed = true;
-            continue;
-          }
-          const event =
-            entry.event.ordinal === nextOrdinal
-              ? entry.event
-              : { ...entry.event, ordinal: nextOrdinal };
-          const bytes =
-            event === entry.event ? entry.bytes : Buffer.byteLength(JSON.stringify(event), "utf8");
-          retained.push({ bytes, event });
-          nextOrdinal += 1;
-        }
-        if (changed) {
-          journal.events.clear();
-          journal.bytes = 0;
-          for (const entry of retained) {
-            journal.events.set(entry.event.ordinal, entry);
-            journal.bytes += entry.bytes;
-          }
-          active.nextOrdinal = nextOrdinal;
-        }
-      }
-      journal.sentThrough = result.nextOrdinal - 1;
-      journal.sessionBoundSent = false;
-      const firstOrdinal = active.command.context.firstOrdinal ?? 0;
-      if (result.nextOrdinal > firstOrdinal) {
-        journal.runWorking = null;
-      } else {
-        journal.runWorkingSent = false;
-      }
-      resumed.push(
-        this.#pumpJournal(active).then(() => {
-          if (this.#runs.has(result.runId)) active.live.resynchronize();
-          this.#releaseIfSettled(active);
-        }),
-      );
+      this.#grantLease(active, deadline);
+      this.#stopJournalDelivery(active);
+      resumed.push({ active, nextOrdinal: result.nextOrdinal });
     }
     // A Run the Host did not answer for is one it does not hold.
     for (const active of [...this.#runs.values(), ...this.#settledRuns.values()]) {
       const runId = active.command.context.runId;
-      if (!answered.has(runId)) revoked.push({ reason: "The Host does not hold this Run", runId });
+      if (!active.journal.discarded && !answered.has(runId))
+        revoked.push({ reason: "The Host does not hold this Run", runId });
     }
     if (revoked.length > 0) this.revokeRuns(revoked);
     if (answer.firingResults !== undefined) {
@@ -3138,8 +3242,46 @@ export class RunnerRuntime {
         if (result?.status === "revoked") this.#endedAttempts.delete(key);
       }
     }
-    await Promise.all(resumed);
+    // Journal I/O stays in Run order without holding the connection's command queue.
+    for (const { active, nextOrdinal } of resumed) {
+      const { journal } = active;
+      const current = () => this.#connection === sink && !journal.discarded;
+      const supportsRetry = this.#hostSupportsRunRetry;
+      void journal.queue
+        .run(async () => {
+          if (!current()) return;
+          await this.#acknowledgeJournal(active, nextOrdinal - 1);
+          // Older Hosts need the unacknowledged suffix rebased before replay.
+          while (current() && !supportsRetry) {
+            try {
+              await journal.events.stripRetries();
+              this.#alignRunEndReceipt(active);
+              break;
+            } catch (error) {
+              if (!(error instanceof RunJournalError)) throw error;
+              this.#recordJournalReadFailure(active, journal.events.firstOrdinal, error);
+            }
+          }
+          if (!current()) return;
+          const { runId, firstOrdinal = 0 } = active.command.context;
+          if (nextOrdinal > firstOrdinal) journal.runWorking = null;
+          this.#startJournalDelivery(active, sink);
+          this.#releaseIfSettled(active);
+          void this.#pumpJournal(active);
+          if (this.#runs.get(runId) === active) active.live.resynchronize();
+        })
+        .catch((error: unknown) => this.#logJournalError(active, error));
+    }
+    void this.#replayConnectionReports(sink).catch((error: unknown) => {
+      this.#logger?.error("Runner could not replay connection reports", {
+        error: safeMessage(error, this.#safeMessageOptions),
+      });
+    });
+  }
+
+  async #replayConnectionReports(sink: RunnerMessageSink): Promise<void> {
     for (const [driverKind, installation] of this.#pendingDriverInstallationAdvertisements) {
+      if (this.#connection !== sink) return;
       const operation = this.#driverInstallationOperations.get(driverKind);
       if (
         operation === installation &&
@@ -3151,6 +3293,7 @@ export class RunnerRuntime {
       }
     }
     for (const [driverKind, install] of this.#pendingDriverInstallAdvertisements) {
+      if (this.#connection !== sink) return;
       const operation = this.#driverInstallOperations.get(driverKind);
       if (
         operation === install &&
@@ -3161,9 +3304,14 @@ export class RunnerRuntime {
         await this.#publishDriverInstall(driverKind, install, sink);
       }
     }
+    if (this.#connection !== sink) return;
     await this.#publishPendingHarnessCatalogInvalidations(sink);
-    for (const report of this.#endedAttempts.values())
-      if (typeof report !== "string") void sink.send(report).catch(() => undefined);
+    if (this.#connection !== sink) return;
+    for (const report of this.#endedAttempts.values()) {
+      if (typeof report === "string") continue;
+      if (report.type === "runner.event") this.#sendRunEndReceipt(report, sink);
+      else void sink.send(report).catch(() => undefined);
+    }
   }
   #rememberEndReceipt(report: ExecutionEndReport): void {
     let key: string;
@@ -3179,6 +3327,49 @@ export class RunnerRuntime {
         break;
     }
     this.#endedAttempts.set(key, report);
+  }
+
+  /** The later stop confirmation follows the unproven end at its current ordinal. */
+  #alignRunEndReceipt(active: ActiveRun): void {
+    const {
+      journal,
+      command: { context },
+    } = active;
+    if (!journal.terminal) return;
+    const key = `${context.runId}:${context.bindingGeneration}`;
+    const pending = this.#unverifiedRunEnds.get(key);
+    const recorded = this.#endedAttempts.get(key);
+    const report =
+      pending?.report ??
+      (typeof recorded === "object" && recorded.type === "runner.event" ? recorded : undefined);
+    if (!report || report.event.ordinal === journal.events.nextOrdinal) return;
+    const rebased = { ...report, event: { ...report.event, ordinal: journal.events.nextOrdinal } };
+    if (pending) this.#unverifiedRunEnds.set(key, { ...pending, report: rebased });
+    else this.#endedAttempts.set(key, rebased);
+  }
+
+  #sendRunEndReceipt(
+    report: Extract<ExecutionEndReport, { type: "runner.event" }>,
+    sink: RunnerMessageSink | null,
+  ): void {
+    if (!sink || this.#connection !== sink) return;
+    const { runId, bindingGeneration } = report.event;
+    const active = this.#runs.get(runId) ?? this.#settledRuns.get(runId);
+    if (active?.command.context.bindingGeneration !== bindingGeneration) {
+      void sink.send(report).catch(() => undefined);
+      return;
+    }
+    // The journal pump sends this receipt after the unproven end it confirms.
+    void this.#pumpJournal(active);
+  }
+
+  async #deliverRunEndReceipt(active: ActiveRun, delivery: RunDelivery): Promise<void> {
+    const { runId, bindingGeneration } = active.command.context;
+    const report = this.#endedAttempts.get(`${runId}:${bindingGeneration}`);
+    if (typeof report !== "object" || report.type !== "runner.event") return;
+    if (delivery.stopReceiptSent === report.event) return;
+    delivery.stopReceiptSent = report.event;
+    await delivery.connection.send(report, { waitForDelivery: true });
   }
 
   resynchronizeLive(runId: RunId): void {
@@ -3207,16 +3398,44 @@ export class RunnerRuntime {
       const active = this.#runs.get(ack.runId) ?? this.#settledRuns.get(ack.runId);
       if (!active) continue;
       const { journal } = active;
-      for (const [ordinal, entry] of journal.events) {
-        if (ordinal > ack.throughOrdinal) continue;
-        journal.events.delete(ordinal);
-        journal.bytes -= entry.bytes;
-      }
-      if (ack.sessionBound) journal.sessionBound = null;
-      this.#releaseIfSettled(active);
+      void journal.queue
+        .run(async () => {
+          try {
+            await this.#acknowledgeJournal(active, ack.throughOrdinal);
+          } finally {
+            const { delivery } = journal;
+            if (delivery) {
+              for (const [ordinal, bytes] of delivery.unacked) {
+                if (ordinal >= journal.events.firstOrdinal) break;
+                this.#releaseReplayCredit(delivery, ordinal, bytes);
+              }
+            }
+            if (ack.sessionBound) journal.sessionBound = null;
+            this.#releaseIfSettled(active);
+            this.#checkTerminalJournalDrain?.();
+          }
+        })
+        .catch((error: unknown) => this.#logJournalError(active, error))
+        .then(() => void this.#pumpJournal(active));
     }
     for (const ack of firingAcks ?? []) {
       this.#endedAttempts.delete(`${ack.occurrenceId}:${ack.executionGeneration}`);
+    }
+  }
+
+  async #acknowledgeJournal(active: ActiveRun, throughOrdinal: number): Promise<void> {
+    const { journal } = active;
+    while (!journal.discarded) {
+      try {
+        const compactionError = await journal.events.acknowledge(throughOrdinal);
+        if (compactionError) this.#logJournalError(active, compactionError);
+        if (journal.readFailure && journal.readFailure.ordinal < journal.events.firstOrdinal)
+          delete journal.readFailure;
+        return;
+      } catch (error) {
+        if (!(error instanceof RunJournalError)) throw error;
+        this.#recordJournalReadFailure(active, journal.events.firstOrdinal, error);
+      }
     }
   }
 
@@ -3226,7 +3445,7 @@ export class RunnerRuntime {
   ): void {
     const deadline = Date.parse(renewal.heartbeatSentAt) + leaseLeadMs(renewal.leaseMs);
     for (const runId of renewal.runIds) {
-      const active = this.#runs.get(runId);
+      const active = this.#runs.get(runId) ?? this.#settledRuns.get(runId);
       if (active) this.#grantLease(active, deadline);
     }
   }
@@ -3237,6 +3456,7 @@ export class RunnerRuntime {
    * grant was measured from, and otherwise only ever extends the lease.
    */
   #grantLease(active: ActiveRun, deadline: number): void {
+    if (active.journal.discarded) return;
     active.leaseDeadline = active.leaseCorrelated
       ? Math.max(active.leaseDeadline, deadline)
       : deadline;
@@ -3244,69 +3464,259 @@ export class RunnerRuntime {
     active.leaseGrant.resolve();
   }
 
-  /**
-   * Sends a Run's journal on the current connection in ordinal order, from the
-   * last event sent. One send runs at a time per Run, so an event emitted
-   * during a replay can never overtake the ones being replayed.
-   */
-  #pumpJournal(active: ActiveRun): Promise<void> {
-    const { journal } = active;
-    journal.sending = journal.sending.then(async () => {
-      const connection = this.#connection;
-      if (!connection || active.revoked) return;
-      // A send that resolves after its connection was replaced counts for
-      // nothing: the new connection's attach answer says where to resume.
-      if (journal.sessionBound && !journal.sessionBoundSent) {
-        try {
-          await connection.send(journal.sessionBound);
-        } catch {
-          return;
-        }
-        if (this.#connection !== connection) return;
-        journal.sessionBoundSent = true;
-      }
-      if (
-        journal.runWorking &&
-        !journal.runWorkingSent &&
-        this.#hostSupportsRunWorking &&
-        !journal.terminal
-      ) {
-        try {
-          await connection.send(journal.runWorking);
-        } catch {
-          return;
-        }
-        if (this.#connection !== connection) return;
-        journal.runWorkingSent = true;
-      }
-      for (;;) {
-        if (this.#connection !== connection || active.revoked) return;
-        const next = journal.events.get(journal.sentThrough + 1);
-        if (!next) return;
-        try {
-          await connection.send({ event: next.event, type: "runner.event" });
-        } catch {
-          // The next connection replays from what the Host says it committed.
-          return;
-        }
-        if (this.#connection !== connection) return;
-        journal.sentThrough += 1;
-      }
-    });
-    return journal.sending;
+  #startJournalDelivery(active: ActiveRun, connection: RunnerMessageSink): void {
+    active.journal.delivery = {
+      connection,
+      replayBudget: (this.#replayBudget ??= new RunReplayBudget(
+        this.#maxConnectionInFlightEvents,
+        this.#maxConnectionInFlightBytes,
+      )),
+      live: [],
+      runWorkingSent: false,
+      sentThrough: active.journal.events.firstOrdinal - 1,
+      sessionBoundSent: false,
+      unacked: new Map(),
+      unackedBytes: 0,
+    };
   }
 
-  /** Sends one ephemeral message if a connection is up; a lost one costs nothing durable. */
-  async #transmit(message: RunnerOperationalReport): Promise<void> {
-    const connection = this.#connection;
-    if (!connection) return;
-    await connection.send(message).catch(() => undefined);
+  #stopJournalDelivery(active: ActiveRun): void {
+    const { delivery } = active.journal;
+    delete active.journal.delivery;
+    if (delivery) {
+      clearTimeout(delivery.readRetry);
+      delivery.replayBudget.cancel(delivery);
+      for (const [ordinal, bytes] of delivery.unacked) {
+        // A frame already queued on the socket keeps its credit until the write settles.
+        if (ordinal !== delivery.writingOrdinal)
+          this.#releaseReplayCredit(delivery, ordinal, bytes);
+      }
+      for (const item of delivery.live.splice(0)) item.done();
+    }
+  }
+
+  #releaseReplayCredit(delivery: RunDelivery, ordinal: number, bytes: number): void {
+    if (!delivery.unacked.delete(ordinal)) return;
+    delivery.unackedBytes -= bytes;
+    delivery.replayBudget.release(bytes);
+  }
+
+  #queueLive(active: ActiveRun, batches: readonly (readonly LiveItem[])[]): Promise<void> {
+    const { journal } = active;
+    const delivery = journal.delivery;
+    if (
+      batches.length === 0 ||
+      !delivery ||
+      delivery.connection !== this.#connection ||
+      delivery.failed
+    ) {
+      return Promise.resolve();
+    }
+    const { context } = active.command;
+    const assistantMessageId = active.assistantMessageId;
+    const done = Promise.withResolvers<void>();
+    delivery.live.push({
+      beforeOrdinal: journal.events.nextOrdinal,
+      done: done.resolve,
+      send: async () => {
+        for (const items of batches) {
+          if (journal.delivery !== delivery || this.#connection !== delivery.connection) return;
+          const report: RunnerOperationalReport = {
+            bindingGeneration: context.bindingGeneration,
+            environmentId: context.environmentId,
+            progress: { items: [...items], runId: context.runId, threadId: context.threadId },
+            ...(assistantMessageId ? { assistantMessageId } : {}),
+            type: "runner.live",
+          };
+          const bytes = Buffer.byteLength(JSON.stringify(report), "utf8");
+          const reserved = delivery.replayBudget.reserve(delivery, bytes);
+          if (reserved !== true && !(await reserved)) return;
+          try {
+            if (journal.delivery !== delivery || this.#connection !== delivery.connection) return;
+            await delivery.connection.send(report, { waitForDelivery: true });
+          } finally {
+            delivery.replayBudget.release(bytes);
+          }
+        }
+      },
+    });
+    void this.#pumpJournal(active);
+    return done.promise;
+  }
+
+  /** One pump per connection per Run. The journal queue is free during socket writes. */
+  #pumpJournal(active: ActiveRun): Promise<void> {
+    const { journal } = active;
+    const delivery = journal.delivery;
+    if (
+      !delivery ||
+      delivery.connection !== this.#connection ||
+      delivery.failed ||
+      delivery.readRetry
+    ) {
+      return Promise.resolve();
+    }
+    if (delivery.sending) return delivery.sending;
+    const current = () => journal.delivery === delivery && this.#connection === delivery.connection;
+    delivery.sending = Promise.resolve().then(async () => {
+      try {
+        while (current()) {
+          if (journal.sessionBound && !delivery.sessionBoundSent) {
+            await delivery.connection.send(journal.sessionBound, { waitForDelivery: true });
+            delivery.sessionBoundSent = true;
+            continue;
+          }
+          if (
+            journal.runWorking &&
+            !delivery.runWorkingSent &&
+            this.#hostSupportsRunWorking &&
+            !journal.terminal
+          ) {
+            await delivery.connection.send(journal.runWorking, { waitForDelivery: true });
+            delivery.runWorkingSent = true;
+            continue;
+          }
+          const ordinal = Math.max(delivery.sentThrough + 1, journal.events.firstOrdinal);
+          const live = delivery.live[0];
+          if (live && live.beforeOrdinal <= ordinal) {
+            try {
+              await live.send();
+            } finally {
+              delivery.live.shift();
+              live.done();
+            }
+            continue;
+          }
+          if (ordinal >= journal.events.nextOrdinal) {
+            if (journal.terminal) await this.#deliverRunEndReceipt(active, delivery);
+            return;
+          }
+          if (
+            delivery.unacked.size >= this.#maxInFlightUnackedEvents ||
+            delivery.unackedBytes >= this.#maxInFlightUnackedBytes
+          )
+            return;
+          let loaded: { readonly event: PendingAgentEvent; readonly bytes: number } | undefined;
+          try {
+            loaded = await journal.queue.run(() => journal.events.getWithBytes(ordinal));
+          } catch (error) {
+            if (!(error instanceof RunJournalError)) throw error;
+            if (current() && this.#recordJournalReadFailure(active, ordinal, error)) {
+              delivery.readRetry = setTimeout(() => {
+                delete delivery.readRetry;
+                if (current()) void this.#pumpJournal(active);
+              }, journalReadRetryMs);
+              delivery.readRetry.unref();
+            }
+            return;
+          }
+          if (!current()) return;
+          delete journal.readFailure;
+          if (
+            !loaded ||
+            ordinal < journal.events.firstOrdinal ||
+            (delivery.live[0] && delivery.live[0].beforeOrdinal <= ordinal)
+          )
+            continue;
+          const report = { event: loaded.event, type: "runner.event" } as const;
+          const bytes = loaded.bytes + runnerEventEnvelopeOverheadBytes;
+          // One event can exceed a configured byte window and still needs to make progress.
+          if (
+            delivery.unackedBytes > 0 &&
+            delivery.unackedBytes + bytes > this.#maxInFlightUnackedBytes
+          )
+            return;
+          const reserved = delivery.replayBudget.reserve(delivery, bytes);
+          if (reserved !== true && !(await reserved)) return;
+          if (
+            !current() ||
+            ordinal < journal.events.firstOrdinal ||
+            (delivery.live[0] && delivery.live[0].beforeOrdinal <= ordinal)
+          ) {
+            delivery.replayBudget.release(bytes);
+            continue;
+          }
+          delivery.unacked.set(ordinal, bytes);
+          delivery.unackedBytes += bytes;
+          delivery.writingOrdinal = ordinal;
+          try {
+            await delivery.connection.send(report, { waitForDelivery: true });
+            delivery.sentThrough = ordinal;
+          } catch (error) {
+            this.#releaseReplayCredit(delivery, ordinal, bytes);
+            throw error;
+          } finally {
+            delete delivery.writingOrdinal;
+            if (!current()) this.#releaseReplayCredit(delivery, ordinal, bytes);
+          }
+        }
+      } catch {
+        // The next connection starts from what the Host says it committed.
+        if (current()) {
+          delivery.failed = true;
+          for (const item of delivery.live.splice(0)) item.done();
+          this.#checkTerminalJournalDrain?.();
+        }
+      } finally {
+        delete delivery.sending;
+      }
+    });
+    return delivery.sending;
+  }
+
+  /** Keeps retries on the current prefix, even across reconnects. */
+  #recordJournalReadFailure(active: ActiveRun, ordinal: number, error: RunJournalError): boolean {
+    const { journal } = active;
+    if (journal.discarded) return false;
+    this.#logJournalError(active, error);
+    const previous = journal.readFailure;
+    const attempts = previous?.ordinal === ordinal ? previous.attempts + 1 : 1;
+    journal.readFailure = { ordinal, attempts };
+    if (attempts < maxJournalReadFailures) return true;
+
+    active.journalError = error;
+    // Stop advertising this Run before aborting it. Containment may still be settling.
+    void this.#discardJournal(active);
+    this.#endLocalAccess(active);
+    active.abort.abort(error);
+    const { runId, bindingGeneration } = active.command.context;
+    const key = `${runId}:${bindingGeneration}`;
+    const unverified = this.#unverifiedRunEnds.get(key);
+    if (unverified) this.#unverifiedRunEnds.set(key, { ...unverified, journalUndeliverable: true });
+    if (typeof this.#endedAttempts.get(key) === "object") this.#endedAttempts.set(key, "ended");
+    this.#settledRuns.delete(runId);
+    return false;
+  }
+
+  #logJournalError(active: ActiveRun, error: unknown): void {
+    this.#logger?.error("Run event journal I/O failed", {
+      error: this.#safeRunError(active, error),
+      runId: active.command.context.runId,
+    });
+  }
+
+  #discardJournal(active: ActiveRun): Promise<void> {
+    const { journal } = active;
+    journal.discarded = true;
+    this.#stopJournalDelivery(active);
+    this.#checkTerminalJournalDrain?.();
+    const cleanup = journal.queue
+      .run(() => journal.events.dispose())
+      .catch((error: unknown) => this.#logJournalError(active, error))
+      .finally(() => this.#journalCleanups.delete(cleanup));
+    this.#journalCleanups.add(cleanup);
+    return cleanup;
   }
 
   #releaseIfSettled(active: ActiveRun): void {
     const runId = active.command.context.runId;
     if (this.#settledRuns.get(runId) === active && journalSettled(active.journal)) {
       this.#settledRuns.delete(runId);
+      const delivery = active.journal.delivery;
+      if (delivery && delivery.connection === this.#connection && !delivery.failed) {
+        void this.#deliverRunEndReceipt(active, delivery).catch(() => undefined);
+      }
+      this.#stopJournalDelivery(active);
     }
   }
 
@@ -3342,15 +3752,19 @@ export class RunnerRuntime {
       active.abort.abort(new Error("The Run's execution lease ran out without the Host"));
     }
     let settledBytes = 0;
-    for (const active of this.#settledRuns.values()) settledBytes += active.journal.bytes;
+    for (const active of this.#settledRuns.values())
+      settledBytes += active.journal.events.retainedBytes;
     for (const [runId, active] of this.#settledRuns) {
+      // A completed Run must still be able to replay its outcome within its lease.
       if (
-        active.settledAt + settledJournalRetentionMs > now &&
-        settledBytes <= maxSettledJournalBytes
+        active.leaseDeadline > now ||
+        (active.settledAt + settledJournalRetentionMs > now &&
+          settledBytes <= maxSettledJournalBytes)
       )
-        break;
-      settledBytes -= active.journal.bytes;
+        continue;
+      settledBytes -= active.journal.events.retainedBytes;
       this.#settledRuns.delete(runId);
+      void this.#discardJournal(active);
     }
     if (this.#runs.size === 0 && this.#settledRuns.size === 0 && this.#stopLeaseWatchdog) {
       this.#stopLeaseWatchdog();
@@ -3360,26 +3774,53 @@ export class RunnerRuntime {
 
   async connectionLost(sink: RunnerMessageSink): Promise<void> {
     // Runs and automation firings keep executing across transient disconnects
-    // and Host restarts (T12): their results wait in memory and reattach on the
+    // and Host restarts (T12): their results wait in the journal and reattach on the
     // next connection. Watches and app servers belong to the connection that started them.
-    if (this.#connection === sink) this.#connection = null;
+    if (this.#connection === sink) {
+      this.#connection = null;
+      this.#replayBudget = undefined;
+      this.#checkTerminalJournalDrain?.();
+      for (const active of [...this.#runs.values(), ...this.#settledRuns.values()]) {
+        this.#stopJournalDelivery(active);
+      }
+    }
     const tasks: Promise<void>[] = [];
     tasks.push(this.#watchSupervisor.connectionLost(sink));
     tasks.push(this.appServers.stopAll());
     await Promise.allSettled(tasks);
   }
 
-  async close(proveTermination = false): Promise<RunnerShutdownProof | undefined> {
-    this.#imagePublishLifetime.abort();
+  /** Keeps the Host connection open briefly for ACKs of completed Runs. */
+  async drainTerminalJournals(): Promise<void> {
+    this.#stopWorkForShutdown();
+    const connection = this.#connection;
+    if (!connection || this.#journalShutdownDrainMs <= 0) return;
+    const drained = Promise.withResolvers<void>();
+    const check = () => {
+      if (
+        this.#connection !== connection ||
+        ![...this.#runs.values(), ...this.#settledRuns.values()].some(
+          ({ journal }) =>
+            !journal.discarded &&
+            !journal.delivery?.failed &&
+            (journal.terminalPending || (journal.terminal && !journal.events.empty)),
+        )
+      )
+        drained.resolve();
+    };
+    this.#checkTerminalJournalDrain = check;
+    check();
+    try {
+      await settlesWithin([drained.promise], this.#journalShutdownDrainMs);
+    } finally {
+      if (this.#checkTerminalJournalDrain === check) this.#checkTerminalJournalDrain = undefined;
+    }
+  }
+
+  #stopWorkForShutdown(): void {
     this.#draining = true;
-    await this.#cancelBackgroundText(() => true);
-    const voiceClosed = this.#voice.close();
-    const appsClosed = this.appServers.stopAll();
-    this.#stopLeaseWatchdog?.();
-    this.#stopLeaseWatchdog = undefined;
-    this.#harnessAuthenticationLifetime.abort(new Error("Runner is shutting down"));
-    this.#installationLifetime.abort(new Error("Runner is shutting down"));
     for (const active of this.#runs.values()) {
+      if (active.shutdown) continue;
       active.shutdown = true;
       this.#endLocalAccess(active);
       active.abort.abort(new Error("Runner is shutting down"));
@@ -3387,6 +3828,19 @@ export class RunnerRuntime {
     for (const active of this.#triggerPrograms.values()) {
       active.abort.abort(new Error("Runner is shutting down"));
     }
+  }
+
+  async close(proveTermination = false): Promise<RunnerShutdownProof | undefined> {
+    this.#imagePublishLifetime.abort();
+    this.#stopWorkForShutdown();
+    await this.#cancelBackgroundText(() => true);
+    const voiceClosed = this.#voice.close();
+    const appsClosed = this.appServers.stopAll();
+    this.#stopLeaseWatchdog?.();
+    this.#stopLeaseWatchdog = undefined;
+    this.#harnessAuthenticationLifetime.abort(new Error("Runner is shutting down"));
+    this.#installationLifetime.abort(new Error("Runner is shutting down"));
+    const runs = [...this.#runs.values(), ...this.#settledRuns.values()];
     await Promise.allSettled([
       voiceClosed,
       appsClosed,
@@ -3394,6 +3848,12 @@ export class RunnerRuntime {
         active.task ? [active.task] : [],
       ),
     ]);
+    await this.drainTerminalJournals();
+    this.#connection = null;
+    this.#replayBudget = undefined;
+    this.#settledRuns.clear();
+    for (const active of runs) void this.#discardJournal(active);
+    await Promise.all(this.#journalCleanups);
     await this.#watchSupervisor.close();
     await settlesWithin([...this.#harnessAuthenticationStartups], runtimeTaskStopWaitMs);
     await settlesWithin([...this.#installationTasks], runtimeTaskStopWaitMs);
@@ -3405,7 +3865,15 @@ export class RunnerRuntime {
     this.#uncontainedThreads.clear();
     if (this.#messagingWorkRoot)
       await rm(await this.#messagingWorkRoot, { recursive: true, force: true });
-    return proveTermination ? this.#containment.shutdownProof() : undefined;
+    if (!proveTermination) return undefined;
+    const proof = await this.#containment.shutdownProof();
+    if (proof.termination === "proven")
+      await Promise.all(
+        [...this.#pluginPackageLeases.keys()].map((scope) =>
+          this.#releaseScopedPluginPackages(scope),
+        ),
+      );
+    return proof;
   }
 
   activeWatchActivationIds(): readonly TriggerWatchActivationId[] {
@@ -3504,18 +3972,19 @@ export class RunnerRuntime {
       admittedAt: Date.now(),
       abort: new AbortController(),
       command,
-      emittedEventBytes: 0,
-      emittedEvents: 0,
+      inBackground: false,
+      lastDurableActivityAt: this.#executionNow(),
       journal: {
-        bytes: 0,
-        events: new Map(),
+        events: new RunJournal({
+          executionId: runExecutionId(context),
+          firstOrdinal,
+          maxMemoryBytes: this.#maxJournalMemoryBytes,
+          stateDirectory: this.#privateStateDirectory,
+        }),
+        queue: new MutationQueue(),
         runWorking: null,
-        runWorkingSent: false,
-        sending: Promise.resolve(),
-        sentThrough: firstOrdinal - 1,
         sessionBound: null,
-        sessionBoundSent: false,
-        terminal: false,
+        terminal: null,
       },
       leaseCorrelated: false,
       leaseGrant: Promise.withResolvers<void>(),
@@ -3525,25 +3994,10 @@ export class RunnerRuntime {
         flushIntervalMs: liveFlushIntervalMs,
         maxInFlightBytes: liveMaxInFlightBytes,
         maxPendingBytes: liveMaxPendingBytes,
-        maxSentBytes: liveMaxSentBytes,
-        send: async (items) => {
-          if (active.revoked) return;
-          await this.#transmit({
-            bindingGeneration: context.bindingGeneration,
-            environmentId: context.environmentId,
-            progress: {
-              items: [...items],
-              runId: context.runId,
-              threadId: context.threadId,
-            },
-            ...(active.assistantMessageId ? { assistantMessageId: active.assistantMessageId } : {}),
-            type: "runner.live",
-          });
-        },
+        send: (batches) => this.#queueLive(active, batches),
       }),
       containmentScope: runExecutionId(context),
       credentialLifetime: new AbortController(),
-      nextOrdinal: firstOrdinal,
       cancelledRequestIds: new Set(),
       pendingRequestIds: new Set(),
       saturatedToolDeltaCallIds: new Set(),
@@ -3553,12 +4007,14 @@ export class RunnerRuntime {
       toolDeltaBytes: new Map(),
       toolNodeIds: new Map(),
     };
+    this.#startJournalDelivery(active, this.#connection);
     this.#watchLeases();
     // The Host dispatches a Run's next attempt only once it has committed the
     // previous one's end, so nothing of that one is still owed.
     const settled = this.#settledRuns.get(command.context.runId);
     if (settled && settled.command.context.bindingGeneration < command.context.bindingGeneration) {
       this.#settledRuns.delete(command.context.runId);
+      void this.#discardJournal(settled);
     }
     if (context.voiceCall) {
       active.voiceCall = this.#voice.admit({
@@ -3659,13 +4115,9 @@ export class RunnerRuntime {
         await pendingTokenRenewal;
       };
       endpoints = await startProgramEndpoints({
-        capabilities: () => ({
-          browserCdp:
-            context.browserCdp && currentBrowserToken
-              ? { token: currentBrowserToken, url: context.browserCdp.url }
-              : null,
-          mcp: { token: currentMcpToken, url: context.mcp.url },
-        }),
+        browserCdp: context.browserCdp !== null,
+        hostTransport: this.#hostTransport,
+        mode: "trigger",
         resolveBrowserToken: async () => {
           await ensureFreshTokens();
           return currentBrowserToken ?? "";
@@ -3674,7 +4126,6 @@ export class RunnerRuntime {
           await ensureFreshTokens();
           return currentMcpToken;
         },
-        transport: { mode: this.#mode },
       });
       active.abort.signal.throwIfAborted();
       output = await this.#scriptExecutor.execute({
@@ -3761,7 +4212,6 @@ export class RunnerRuntime {
     let browserCdpRelay: BrowserCdpRelay | undefined;
     let credentialProxy: CredentialProxy | undefined;
     let machineAccessSetup: MachineAccessSetup | undefined;
-    let plugins: Awaited<ReturnType<typeof cacheRunPlugins>> | undefined;
     let terminal: HarnessDurableEvent | undefined;
     // The kernel's count of kills for memory as this Run starts: only a kill counted after it can
     // be this Run's. One synchronous read of a small kernel file, where there is one; no statement.
@@ -3770,6 +4220,9 @@ export class RunnerRuntime {
     let internalBinding: ReturnType<LiveSessionDirectory["acquire"]> | undefined;
     // An engine this Run took from the warm pool, or one it may leave there.
     let warmEngine: WarmEngine | undefined;
+    let releaseRunPlugins: (() => Promise<void>) | undefined;
+    const prepAbort = new AbortController();
+    const abortPreparation = () => prepAbort.abort(active.abort.signal.reason);
     let unlinkEngineLifetime: (() => void) | undefined;
     // A session still opening when the Run is stopped holds its conversation
     // until it settles; the end waits for it, within a bound.
@@ -3778,6 +4231,35 @@ export class RunnerRuntime {
     // Settles once a stopped Run's grace has passed and its processes have
     // been ended for it, so no wait on the engine outlasts that.
     const halted = this.#haltAfterGrace(active);
+    const step = async <T>(
+      name: string,
+      work: () => T | Promise<T>,
+      signal: AbortSignal = active.abort.signal,
+    ): Promise<T> => {
+      try {
+        return await work();
+      } catch (error) {
+        const message = this.#safeRunError(active, error);
+        if (!signal.aborted) {
+          this.#logger?.error("Run preparation failed", {
+            runId: context.runId,
+            threadId: context.threadId,
+            step: name,
+            detail: message,
+            ...(error instanceof HostTransportError
+              ? {
+                  kind: error.kind,
+                  method: error.method,
+                  route: error.route,
+                  status: error.status,
+                  code: error.code,
+                }
+              : {}),
+          });
+        }
+        throw new RunPreparationError(`${name}: ${message}`, { cause: error });
+      }
+    };
     try {
       // Delivery can outlast the durable lease. Only a grant measured from
       // this Runner's heartbeat or attach request permits execution to start.
@@ -3800,7 +4282,9 @@ export class RunnerRuntime {
         active.abort.abort(new Error("The Run's execution lease ran out without the Host"));
       }
       signal.throwIfAborted();
-      const baseEnvironment = await this.#harnessEnvironment(context.harness.driverKind);
+      const baseEnvironment = await step("Preparing engine environment", () =>
+        this.#harnessEnvironment(context.harness.driverKind),
+      );
       active.environment = baseEnvironment;
       // Before anything of the Run starts: an engine not shown to start
       // without the person's own configuration runs only their own tasks.
@@ -3809,24 +4293,29 @@ export class RunnerRuntime {
         environment: baseEnvironment,
         providerState: { kind: context.harness.stateKind },
       });
-      workspace = await this.#agentHome.prepare({
-        workspace: command.workspace,
-        ...(command.folder ? { taskFolder: command.folder } : {}),
-        personalContext: context.personalContext,
-        signal: active.abort.signal,
-      });
-      const adapter = await this.#harnesses.adapter(context.harnessInstanceId);
+      workspace = await step("Preparing workspace", () =>
+        this.#agentHome.prepare({
+          workspace: command.workspace,
+          ...(command.folder ? { taskFolder: command.folder } : {}),
+          personalContext: context.personalContext,
+          signal,
+        }),
+      );
+      const adapter = await step("Preparing AI engine", () =>
+        this.#harnesses.adapter(context.harnessInstanceId),
+      );
       sharedEngineProcess = adapter.capabilities.sharedEngineProcess === true && !context.voiceCall;
-      const transport = { deploymentShape: this.#deploymentShape, mode: this.#mode };
-      const credentials = new RunCredentials(context);
+      const credentials = new RunCredentials(context.runToken);
       active.credentials = credentials;
       this.#scheduleCredentialRefresh(active, context.credentialRefreshAfterMs);
       // Both state kinds resolve through the same store record, so a Run and an
       // inspection of the same profile always project one continuation
       // namespace instead of two derived from different identities.
-      const { providerState } = await prepareHarnessProviderState(
-        { ...context.harness, id: context.harnessInstanceId },
-        await this.#providerStateOptions(context.harness.driverKind),
+      const { providerState } = await step("Preparing provider state", async () =>
+        prepareHarnessProviderState(
+          { ...context.harness, id: context.harnessInstanceId },
+          await this.#providerStateOptions(context.harness.driverKind),
+        ),
       );
       if (!context.providerSessionId) {
         throw new OpensteerError({
@@ -3843,33 +4332,92 @@ export class RunnerRuntime {
           message: "Host did not provide a valid provider session state layout",
         });
       }
-      if (context.voiceCall) await this.#voice.ready();
-      const threadStateDirectory = context.voiceCall
-        ? join(this.#voice.directory, `call-${context.runId}`)
-        : context.providerSessionStateLayout === "thread"
-          ? join(this.#privateStateDirectory, "threads", context.threadId)
-          : join(this.#privateStateDirectory, "sessions", context.providerSessionId);
-      await mkdir(threadStateDirectory, { mode: 0o700, recursive: true });
-      await setPrivateDirectoryMode(threadStateDirectory);
-      const attachments = await this.#prepareAttachments(
-        context.attachments,
-        context.threadId,
-        context.harness.driverKind,
-        active.abort.signal,
+      const threadStateDirectory = await step("Preparing session storage", async () => {
+        if (context.voiceCall) await this.#voice.ready();
+        const directory = context.voiceCall
+          ? join(this.#voice.directory, `call-${context.runId}`)
+          : context.providerSessionStateLayout === "thread"
+            ? join(this.#privateStateDirectory, "threads", context.threadId)
+            : join(this.#privateStateDirectory, "sessions", context.providerSessionId);
+        await mkdir(directory, { mode: 0o700, recursive: true });
+        await setPrivateDirectoryMode(directory);
+        return directory;
+      });
+      const folders = await step("Preparing working directory", () =>
+        this.#runFolders(context, command.workspace.kind, workspace!),
       );
-      const attachmentRoot = this.#canDeliverMessageAttachments(context.harness.driverKind)
-        ? this.#attachmentCache?.root
-        : undefined;
-      if (attachmentRoot) await this.#attachmentCache?.directory(context.threadId);
-      const attachmentDirectory = attachmentRoot
-        ? join(attachmentRoot, context.threadId)
-        : undefined;
-      const attachmentContext = attachmentDirectory ? { attachmentDirectory } : {};
-      this.#requireInputAttachments(command.inputs, attachments);
-      this.#requireInputAttachments(command.reports.messages, attachments);
-      const folders = await this.#runFolders(context, command.workspace.kind, workspace);
       active.folders = folders;
       const { workingDirectory, writableRoots } = folders;
+      const machineAccess = this.#machineAccess;
+      if (signal.aborted) abortPreparation();
+      else signal.addEventListener("abort", abortPreparation, { once: true });
+      const prepStep = <T>(name: string, work: (signal: AbortSignal) => Promise<T>) =>
+        step(
+          name,
+          async () => {
+            prepAbort.signal.throwIfAborted();
+            const result = await work(prepAbort.signal);
+            prepAbort.signal.throwIfAborted();
+            return result;
+          },
+          prepAbort.signal,
+        );
+      const preparation = [
+        prepStep("Preparing attachments", async (signal) => {
+          const inputs = [...command.inputs, ...command.reports.messages];
+          const attachments = await this.#prepareAttachments(
+            active,
+            context.attachments,
+            context.threadId,
+            inputs,
+            signal,
+          );
+          const attachmentDirectory = this.#canDeliverMessageAttachments(context.harness.driverKind)
+            ? await this.#attachmentCache?.directory(context.threadId)
+            : undefined;
+          return { attachments, attachmentDirectory };
+        }),
+        prepStep("Preparing plugins", async (signal) => {
+          const plugins = await resolveCachedRunPlugins({
+            plan: context.plugins,
+            stateDirectory: this.#privateStateDirectory,
+            onMissing: ({ digest }) => this.#pluginSync?.ensure(digest),
+            signal,
+          });
+          if (plugins.directories.length) releaseRunPlugins = plugins.release;
+          return plugins;
+        }),
+        folders.agentHome
+          ? prepStep("Preparing Agent home skills", (signal) =>
+              this.#scanAgentHomeSkills(folders.agentHome!, context.bindingGeneration, signal),
+            )
+          : // No Agent home for this Run here: without personal context, or away from the Home.
+            Promise.resolve({
+              skills: [],
+              warnings: [],
+              digest: "no-agent-home-on-this-run",
+            }),
+        machineAccess
+          ? prepStep("Preparing machine access", () =>
+              planMachineAccess({
+                accessMode: context.accessMode,
+                environment: baseEnvironment,
+                helperBinary: machineAccess.helperBinary,
+                machineAccess: context.machineAccess,
+                requiresFullAccess: this.#harnesses.machineAccessRequiresFullAccess(
+                  context.harness.driverKind,
+                ),
+              }),
+            )
+          : Promise.resolve(undefined),
+      ] as const;
+      const [{ attachments, attachmentDirectory }, runSkills, homeSkills, machineAccessPlan] =
+        await Promise.all(preparation).catch(async (firstError: unknown) => {
+          prepAbort.abort(firstError);
+          await Promise.allSettled(preparation);
+          throw firstError;
+        });
+      const attachmentContext = attachmentDirectory ? { attachmentDirectory } : {};
       // Once taken, the idle engine remains this Run’s to reuse or retire.
       warmEngine = await this.#warm.take(context.threadId);
       // Low on memory, the other Threads' idle engines give it back before this Run uses it.
@@ -3886,19 +4434,12 @@ export class RunnerRuntime {
         await this.#retireWarmEngine(warmEngine);
         warmEngine = undefined;
       }
-      const runSkills = await this.#plugins({
-        plan: context.plugins,
-        signal: active.abort.signal,
-        stateDirectory: this.#privateStateDirectory,
-        threadId: context.threadId,
-      });
-      plugins = runSkills;
-      const homeSkills = folders.agentHome
-        ? await this.#scanAgentHomeSkills(folders.agentHome, context.bindingGeneration)
-        : // No Agent home for this Run here: without personal context, or away from the Home.
-          { skills: [], warnings: [], digest: "no-agent-home-on-this-run" };
+      const missingPlugins = [...new Set(runSkills.missing.map(({ name }) => name))];
+      const pluginNotice = missingPlugins.length
+        ? `Plugins still downloading to this computer and unavailable in this Run: ${missingPlugins.join(", ")}. Their skills and files will be available in a later Run.`
+        : undefined;
       if (folders.agentHome) {
-        await this.#readAgentHomeSettings(folders.agentHome);
+        this.#readAgentHomeSettingsInBackground(folders.agentHome);
         if (context.personalContext && context.agentTools.skills.includes("opensteer:memory")) {
           await this.#syncMemoryPassPrompts(folders.agentHome);
         }
@@ -3908,33 +4449,23 @@ export class RunnerRuntime {
           runId: context.runId,
         });
       }
-      const skills = await resolveSkillPlan({
-        bundled: planAgentSkills(
-          this.#agentSkills,
-          context.agentTools.skills.filter(
-            (skill) => context.personalContext || skill !== "opensteer:memory",
+      const skills = await step("Preparing skills", () =>
+        resolveSkillPlan({
+          bundled: planAgentSkills(
+            this.#agentSkills,
+            context.agentTools.skills.filter(
+              (skill) => context.personalContext || skill !== "opensteer:memory",
+            ),
           ),
-        ),
-        integration: runSkills.skills,
-        home: homeSkills.skills.filter(
-          (skill) => !context.plugins.skillPolicy?.disabledFullNames.includes(skill.fullName),
-        ),
-      });
+          integration: runSkills.skills,
+          home: homeSkills.skills.filter(
+            (skill) => !context.plugins.skillPolicy?.disabledFullNames.includes(skill.fullName),
+          ),
+        }),
+      );
       // An engine that outlives its Run serves the Thread's next one only when
       // everything it was started with is the same, the launch directory it
       // reaches other computers through included.
-      const machineAccess = this.#machineAccess;
-      const machineAccessPlan = machineAccess
-        ? await planMachineAccess({
-            accessMode: context.accessMode,
-            environment: baseEnvironment,
-            helperBinary: machineAccess.helperBinary,
-            machineAccess: context.machineAccess,
-            requiresFullAccess: this.#harnesses.machineAccessRequiresFullAccess(
-              context.harness.driverKind,
-            ),
-          })
-        : undefined;
       const machineAccessRoutes =
         machineAccessPlan && isMachineAccessRoutes(machineAccessPlan)
           ? machineAccessPlan
@@ -3952,6 +4483,7 @@ export class RunnerRuntime {
           providerSessionReference,
           skills,
           homeSkillsDigest: homeSkills.digest,
+          pluginsDigest: runSkills.digest,
           workspacePath,
           writableRoots,
         });
@@ -3978,8 +4510,6 @@ export class RunnerRuntime {
         });
       }
       if (warmEngine) {
-        await warmEngine.plugins.cleanup();
-        warmEngine = { ...warmEngine, plugins: runSkills };
         warmEngine.authority.credentials = credentials;
         warmEngine.credentialProxy.resume();
         warmEngine.browserCdpRelay.resume();
@@ -4015,70 +4545,91 @@ export class RunnerRuntime {
         unlinkEngineLifetime = () => signal.removeEventListener("abort", stopEngine);
         if (signal.aborted) stopEngine();
       }
-      if (!browserCdpRelay) {
-        browserCdpRelay = new BrowserCdpRelay({
-          url: context.browserCdp.url,
-          token: () => current().agentTools,
-          transport,
-        });
-      }
-      const browserCdpUrl = warmEngine?.browserCdpUrl ?? (await browserCdpRelay.start());
-      // The engine reaches the Host's tool endpoints only through this proxy,
-      // with a secret that works nowhere else; Host tokens stay here.
-      if (!credentialProxy) {
-        credentialProxy = new CredentialProxy({
-          routes: {
-            "agent-tools": {
-              token: () => current().agentTools,
-              upstream: context.agentTools.url,
-            },
-          },
-          transport,
-        });
-      }
-      const proxied = warmEngine?.proxied ?? (await credentialProxy.start());
-      active.browserCdpRelay = browserCdpRelay;
-      active.credentialProxy = credentialProxy;
       const warmScope = warmEngine?.scope ?? (warmKey ? `warm-${randomUUID()}` : undefined);
       if (warmScope) active.containmentScope = warmScope;
       let machineAccessUnavailable: MachineAccessUnavailableReason | undefined =
         machineAccessPlan && !isMachineAccessRoutes(machineAccessPlan)
           ? machineAccessPlan.reason
           : undefined;
-      // A warm engine keeps the launch directory it started with; its key
-      // says this Run's routes are the same. A new engine gets its own.
-      if (!warmEngine && machineAccess && machineAccessRoutes) {
-        const wrapModelCommand = await this.#harnesses.modelCommandLaunch(
-          context.harness.driverKind,
-          {
-            accessMode: context.accessMode,
-            ...attachmentContext,
-            environment: baseEnvironment,
-            providerState,
-            workspacePath: workingDirectory,
-            writableRoots,
-          },
-        );
-        const outcome = await setupMachineAccess({
-          environment: baseEnvironment,
-          ...(this.#logger ? { logger: this.#logger } : {}),
-          plan: machineAccessRoutes,
-          privateStateRoot: this.#dataDirectory,
-          ...(machineAccess.validationHook ? { validationHook: machineAccess.validationHook } : {}),
-          transport: {
-            controlCaPath: machineAccess.controlCaPath,
-            hostUrl: machineAccess.hostUrl,
-            mode: this.#mode,
-          },
-          // The setup probe runs where the harness will run, so what it
-          // proves is what the harness finds.
-          workspacePath: workingDirectory,
-          wrapModelCommand,
-          wrapProcessLaunch: this.#containment.wrap(active.containmentScope, (launch) => launch),
-        });
-        if (isMachineAccessSetup(outcome)) machineAccessSetup = outcome;
-        else machineAccessUnavailable = outcome.reason;
+      const [browserCdpResult, proxiedResult, machineAccessResult, sharedEngineResult] =
+        await Promise.allSettled([
+          warmEngine
+            ? Promise.resolve(warmEngine.browserCdpUrl)
+            : step("Starting browser relay", () => {
+                const relay = new BrowserCdpRelay({
+                  hostTransport: this.#hostTransport,
+                  mode: "run",
+                  token: () => current().run,
+                });
+                browserCdpRelay = relay;
+                return relay.start();
+              }),
+          // The proxy holds the Host token and gives the engine a loopback-only secret.
+          warmEngine
+            ? Promise.resolve(warmEngine.proxied)
+            : step("Starting local proxy", () => {
+                const proxy = new CredentialProxy({
+                  hostTransport: this.#hostTransport,
+                  routes: { "agent-tools": { token: () => current().run } },
+                });
+                credentialProxy = proxy;
+                return proxy.start();
+              }),
+          // A warm engine keeps the launch directory it started with; its key
+          // says this Run's routes are the same. A new engine gets its own.
+          !warmEngine && machineAccess && machineAccessRoutes
+            ? (async () => {
+                const wrapModelCommand = await step("Preparing machine access command", () =>
+                  this.#harnesses.modelCommandLaunch(context.harness.driverKind, {
+                    accessMode: context.accessMode,
+                    ...attachmentContext,
+                    environment: baseEnvironment,
+                    providerState,
+                    workspacePath: workingDirectory,
+                    writableRoots,
+                  }),
+                );
+                const outcome = await step("Starting machine access", () =>
+                  setupMachineAccess({
+                    environment: baseEnvironment,
+                    ...(this.#logger ? { logger: this.#logger } : {}),
+                    plan: machineAccessRoutes,
+                    privateStateRoot: this.#dataDirectory,
+                    ...(machineAccess.validationHook
+                      ? { validationHook: machineAccess.validationHook }
+                      : {}),
+                    hostTransport: this.#hostTransport,
+                    // The setup probe runs where the harness will run, so what it
+                    // proves is what the harness finds.
+                    workspacePath: workingDirectory,
+                    wrapModelCommand,
+                    wrapProcessLaunch: this.#containment.wrap(
+                      active.containmentScope,
+                      (launch) => launch,
+                    ),
+                  }),
+                );
+                if (isMachineAccessSetup(outcome)) machineAccessSetup = outcome;
+                return outcome;
+              })()
+            : Promise.resolve(undefined),
+          step("Preparing shared engine", () =>
+            this.#sharedEngineLaunch(context.harnessInstanceId, baseEnvironment),
+          ),
+        ]);
+      if (browserCdpResult.status === "rejected") throw browserCdpResult.reason;
+      if (proxiedResult.status === "rejected") throw proxiedResult.reason;
+      if (machineAccessResult.status === "rejected") throw machineAccessResult.reason;
+      if (sharedEngineResult.status === "rejected") throw sharedEngineResult.reason;
+      const browserCdpUrl = browserCdpResult.value;
+      const proxied = proxiedResult.value;
+      const machineAccessOutcome = machineAccessResult.value;
+      const sharedEngine = sharedEngineResult.value;
+      if (machineAccessOutcome && !isMachineAccessSetup(machineAccessOutcome)) {
+        machineAccessUnavailable = machineAccessOutcome.reason;
       }
+      if (browserCdpRelay) active.browserCdpRelay = browserCdpRelay;
+      if (credentialProxy) active.credentialProxy = credentialProxy;
       const launch = warmEngine ? warmEngine.machineAccess : machineAccessSetup;
       if (launch) active.machineAccessRelay = launch.relay;
       // The harness starts through the exact seam the probe went through, and
@@ -4103,10 +4654,6 @@ export class RunnerRuntime {
         ...runVariables,
         [executionScopeVariable]: this.#containment.scope(active.containmentScope),
       });
-      const sharedEngine = await this.#sharedEngineLaunch(
-        context.harnessInstanceId,
-        baseEnvironment,
-      );
       const machineAccessContext = context.machineAccess;
       if (context.voiceCall && !adapter.capabilities.voiceCalls)
         throw new OpensteerError({
@@ -4136,7 +4683,7 @@ export class RunnerRuntime {
         // Setup that was skipped or failed leaves nothing reachable, and the
         // model is told so, with the reason, rather than left with an earlier
         // Run's inventory.
-        machineAccessNotice:
+        machineAccessNotice: [
           launch && machineAccessRoutes
             ? machineAccessRoutes.notice
             : renderMachineAccessNotice(
@@ -4156,6 +4703,10 @@ export class RunnerRuntime {
                 },
                 machineAccessUnavailable,
               ),
+          pluginNotice,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         modelSelection: context.modelSelection,
         personalContext: context.personalContext,
         personLineage: context.personLineage,
@@ -4183,24 +4734,26 @@ export class RunnerRuntime {
       if (!context.providerSessionReference) assertFreshProviderSessionContext(sessionContext);
       const engineStart = warmEngine ? "warm" : "cold";
       if (warmEngine) {
-        warmEngine.session.rebind?.(sessionContext);
-        active.session = warmEngine.session;
+        const session = warmEngine.session;
+        await step("Rebinding AI engine", () => session.rebind?.(sessionContext));
+        active.session = session;
       } else {
-        opening = context.providerSessionReference
-          ? adapter.resumeSession(context.providerSessionReference, sessionContext)
-          : adapter.startSession(sessionContext);
-        active.session = await Promise.race([
-          opening,
-          halted.then(() => Promise.reject(active.abort.signal.reason)),
-        ]);
-        if (warmKey && warmScope && warmLifetime) {
+        active.session = await step("Starting AI engine", () => {
+          opening = context.providerSessionReference
+            ? adapter.resumeSession(context.providerSessionReference, sessionContext)
+            : adapter.startSession(sessionContext);
+          return Promise.race([
+            opening,
+            halted.then(() => Promise.reject(active.abort.signal.reason)),
+          ]);
+        });
+        if (warmKey && warmScope && warmLifetime && browserCdpRelay && credentialProxy) {
           warmEngine = {
             authority,
             browserCdpRelay,
             browserCdpUrl,
             credentialProxy,
             harnessInstanceId: context.harnessInstanceId,
-            plugins: runSkills,
             // The next Run continues the conversation this session now holds.
             // A launch that failed its probe matches no Run's plan, so the
             // next Run with routes tries again on an engine of its own.
@@ -4219,6 +4772,10 @@ export class RunnerRuntime {
             session: active.session,
             threadId: context.threadId,
           };
+          if (releaseRunPlugins) {
+            this.#pluginPackageLeases.set(warmScope, releaseRunPlugins);
+            releaseRunPlugins = undefined;
+          }
         }
       }
       if (
@@ -4239,7 +4796,11 @@ export class RunnerRuntime {
         !active.abort.signal.aborted
       ) {
         launch.relay.bind({
-          credentials,
+          credentials: {
+            get agentTools() {
+              return credentials.run;
+            },
+          },
           runId: context.runId,
           targets: machineAccessTargets(machineAccessRoutes),
         });
@@ -4259,7 +4820,7 @@ export class RunnerRuntime {
         threadId: context.threadId,
         type: "runner.session-bound",
       };
-      await this.#pumpJournal(active);
+      void this.#pumpJournal(active);
 
       const consume = this.#consumeHarnessEvents(active, active.session)
         .then((value) => {
@@ -4321,6 +4882,7 @@ export class RunnerRuntime {
         await Promise.race([active.session.stop(), halted]);
       }
       await Promise.race([consume, halted]);
+      if (active.journalError) throw active.journalError;
       if (consumptionError) throw consumptionError;
       terminal ??= active.abort.signal.aborted
         ? { data: { status: "interrupted" }, type: "run.interrupted" }
@@ -4329,46 +4891,49 @@ export class RunnerRuntime {
             "harness_protocol_error",
           );
     } catch (error) {
-      // Only an overflowing buffer spent the event budget; any other event the
-      // Runner could not take broke the harness protocol.
-      terminal = consumptionError
-        ? failureEvent(
-            this.#safeRunError(active, consumptionError),
-            consumptionError instanceof EventBufferOverflowError
-              ? "harness_event_budget_exceeded"
-              : "harness_protocol_error",
-          )
-        : active.abort.signal.aborted
-          ? { data: { status: "interrupted" }, type: "run.interrupted" }
-          : error instanceof EngineUnavailableForTaskError
-            ? failureEvent(
-                this.#scrubRunText(active, error.message),
-                "forbidden",
-                this.#scrubRunText(active, error.ownerMessage),
-              )
-            : failureEvent(
-                this.#safeRunError(active, error),
-                error instanceof OpensteerError && error.reason === "previous-stop-unconfirmed"
-                  ? runTerminationUnprovenCode
-                  : // Refusals, broken native sessions, and usage limits reach the Home
-                    // with their exact code so session recovery and UI classification fire.
-                    error instanceof OpensteerError &&
-                      (error.code === "forbidden" ||
-                        error.code === harnessSessionBrokenFailureCode ||
-                        error.code === harnessUsageLimitFailureCode)
-                    ? error.code
-                    : "runner_execution_error",
-                undefined,
-                error instanceof OpensteerError ? error.retryable : false,
-              );
+      const journalError =
+        active.journalError ??
+        (consumptionError instanceof RunJournalError ? consumptionError : undefined);
+      const cause = error instanceof RunPreparationError ? error.cause : error;
+      terminal = journalError
+        ? failureEvent(this.#safeRunError(active, journalError), "runner_journal_error")
+        : consumptionError
+          ? failureEvent(this.#safeRunError(active, consumptionError), "harness_protocol_error")
+          : active.abort.signal.aborted
+            ? { data: { status: "interrupted" }, type: "run.interrupted" }
+            : cause instanceof EngineUnavailableForTaskError
+              ? failureEvent(
+                  this.#safeRunError(active, error),
+                  "forbidden",
+                  this.#scrubRunText(active, cause.ownerMessage),
+                )
+              : failureEvent(
+                  this.#safeRunError(active, error),
+                  cause instanceof OpensteerError && cause.reason === "previous-stop-unconfirmed"
+                    ? runTerminationUnprovenCode
+                    : // Refusals, broken native sessions, and usage limits reach the Home
+                      // with their exact code so session recovery and UI classification fire.
+                      cause instanceof OpensteerError &&
+                        (cause.code === "forbidden" ||
+                          cause.code === harnessSessionBrokenFailureCode ||
+                          cause.code === harnessUsageLimitFailureCode)
+                      ? cause.code
+                      : "runner_execution_error",
+                  undefined,
+                  cause instanceof OpensteerError ? cause.retryable : false,
+                );
     } finally {
+      active.abort.signal.removeEventListener("abort", abortPreparation);
+      prepAbort.abort();
       // A Run without personal context had no Agent home: nothing of it is scanned after.
       if (workspace && this.#skillObserver && active.folders?.agentHome) {
         await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
           () => undefined,
         );
       }
-      if (active.folders?.agentHome) await this.#readAgentHomeSettings(active.folders.agentHome);
+      if (active.folders?.agentHome) {
+        this.#readAgentHomeSettingsInBackground(active.folders.agentHome);
+      }
       // Naming owns another process in this containment scope. It must exit
       // before stop, the single-tree warm check, or credential teardown.
       active.settling = true;
@@ -4413,11 +4978,15 @@ export class RunnerRuntime {
         termination = ended.termination;
         engineStopping = ended.proven ? undefined : ended.engineStopping;
         engineLastResort = ended.proven ? undefined : ended.lastResort;
-        await plugins?.cleanup().catch(() => undefined);
         await browserCdpRelay?.close().catch(() => undefined);
         await credentialProxy?.close().catch(() => undefined);
         await machineAccessSetup?.close().catch(() => undefined);
+        if (!ended.proven && releaseRunPlugins) {
+          this.#pluginPackageLeases.set(active.containmentScope, releaseRunPlugins);
+          releaseRunPlugins = undefined;
+        }
       }
+      if (releaseRunPlugins) await this.#releasePluginPackages(releaseRunPlugins);
       await this.#attachmentCache?.clear(context.threadId).catch(() => undefined);
       if (internalBinding) {
         this.#sessions.release({
@@ -4428,76 +4997,90 @@ export class RunnerRuntime {
       }
       delete active.folders;
       terminal ??= failureEvent("Runner execution ended unexpectedly", "runner_internal_error");
-      await this.#settleLiveStreams(active).catch(() => undefined);
-      if (active.interrupted)
-        terminal = { data: { status: "interrupted" }, type: "run.interrupted" };
-      // A Run whose engine the kernel killed for lack of memory says so, whatever
-      // its engine's driver made of the loss. What it did until then stands. The
-      // count is the whole Runner's: only a Run whose own engine a SIGKILL its
-      // supervisor did not send ended may claim one of the kills counted since it started.
-      // Known limit: an engine SIGKILLed by anything else (nothing else kills one so) in a Run in
-      // which some other process was killed for memory is told it ran out of memory too; the
-      // exact evidence, a cgroup per engine, is far more machinery than these words are worth.
-      // A warm engine's reused scope is the same limit.
-      if (
-        terminal.type === "run.failed" &&
-        this.#memoryKills &&
-        this.#engineKilled(this.#containment.scope(warmEngine?.scope ?? active.containmentScope)) &&
-        this.#memoryKills.claimKill(memoryKillsSince)
-      ) {
-        terminal = failureEvent(
-          "The Run's engine was stopped by the kernel for lack of memory",
-          runOutOfMemoryCode,
-          "This Run ran out of memory and was stopped. What it did before then stays as it is.",
+      if (!active.shutdown && !active.journal.discarded) active.journal.terminalPending = true;
+      try {
+        await this.#settleLiveStreams(active).catch(() => undefined);
+        if (active.interrupted)
+          terminal = { data: { status: "interrupted" }, type: "run.interrupted" };
+        // A Run whose engine the kernel killed for lack of memory says so, whatever
+        // its engine's driver made of the loss. What it did until then stands. The
+        // count is the whole Runner's: only a Run whose own engine a SIGKILL its
+        // supervisor did not send ended may claim one of the kills counted since it started.
+        // Known limit: an engine SIGKILLed by anything else (nothing else kills one so) in a Run in
+        // which some other process was killed for memory is told it ran out of memory too; the
+        // exact evidence, a cgroup per engine, is far more machinery than these words are worth.
+        // A warm engine's reused scope is the same limit.
+        if (
+          terminal.type === "run.failed" &&
+          this.#memoryKills &&
+          this.#engineKilled(
+            this.#containment.scope(warmEngine?.scope ?? active.containmentScope),
+          ) &&
+          this.#memoryKills.claimKill(memoryKillsSince)
+        ) {
+          terminal = failureEvent(
+            "The Run's engine was stopped by the kernel for lack of memory",
+            runOutOfMemoryCode,
+            "This Run ran out of memory and was stopped. What it did before then stays as it is.",
+          );
+        }
+        if (termination !== "proven") {
+          terminal = failureEvent(
+            "Stopping could not be confirmed. Something from this Run may still be running on that device.",
+            runTerminationUnprovenCode,
+          );
+          const key = `${context.runId}:${context.bindingGeneration}`;
+          this.#unverifiedRunEnds.set(key, {
+            ...(engineStopping ? { engineStopped: settledFlag(engineStopping) } : {}),
+            ...(active.journalError && active.journal.discarded
+              ? { journalUndeliverable: true }
+              : {}),
+            scope: warmEngine?.scope ?? active.containmentScope,
+            report: {
+              type: "runner.event",
+              event: PendingAgentEventV2Schema.parse({
+                type: "run.interrupted",
+                data: { status: "interrupted" },
+                runId: context.runId,
+                threadId: context.threadId,
+                environmentId: context.environmentId,
+                bindingGeneration: context.bindingGeneration,
+                ordinal: active.journal.events.nextOrdinal + 1,
+                emittedAt: new Date().toISOString(),
+              }),
+            },
+          });
+          // Hold the thread BEFORE emitting the unproven terminal event so no
+          // follow-up Run, firing, or Watch can slip into the gap, and cover
+          // both "unknown" and "unverifiable" containment proofs (W2).
+          this.#holdUncontainedThread(
+            context.threadId,
+            context.runId,
+            warmEngine?.scope ?? active.containmentScope,
+            engineStopping,
+            engineLastResort,
+          );
+        } else this.#endedAttempts.set(`${context.runId}:${context.bindingGeneration}`, "ended");
+        if (terminal.type === "run.failed") {
+          // The logger names the line `message`; the reason is `detail`.
+          this.#logger?.error("run.failed", {
+            code: terminal.data.code,
+            detail: this.#scrubRunText(active, terminal.data.ownerMessage ?? terminal.data.message),
+            driverKind: context.harness.driverKind,
+            harnessInstanceId: context.harnessInstanceId,
+            runId: context.runId,
+            threadId: context.threadId,
+          });
+        }
+        await this.#emit(active, terminal).catch((error: unknown) =>
+          this.#logJournalError(active, error),
         );
+      } finally {
+        if (active.journal.terminalPending) {
+          delete active.journal.terminalPending;
+          this.#checkTerminalJournalDrain?.();
+        }
       }
-      if (termination !== "proven") {
-        terminal = failureEvent(
-          "Stopping could not be confirmed. Something from this Run may still be running on that device.",
-          runTerminationUnprovenCode,
-        );
-        const key = `${context.runId}:${context.bindingGeneration}`;
-        this.#unverifiedRunEnds.set(key, {
-          ...(engineStopping ? { engineStopped: settledFlag(engineStopping) } : {}),
-          scope: warmEngine?.scope ?? active.containmentScope,
-          report: {
-            type: "runner.event",
-            event: PendingAgentEventV2Schema.parse({
-              type: "run.interrupted",
-              data: { status: "interrupted" },
-              runId: context.runId,
-              threadId: context.threadId,
-              environmentId: context.environmentId,
-              bindingGeneration: context.bindingGeneration,
-              ordinal: active.nextOrdinal + 1,
-              emittedAt: new Date().toISOString(),
-            }),
-          },
-        });
-        // Hold the thread BEFORE emitting the unproven terminal event so no
-        // follow-up Run, firing, or Watch can slip into the gap, and cover
-        // both "unknown" and "unverifiable" containment proofs (W2).
-        this.#holdUncontainedThread(
-          context.threadId,
-          context.runId,
-          warmEngine?.scope ?? active.containmentScope,
-          engineStopping,
-          engineLastResort,
-        );
-      } else this.#endedAttempts.set(`${context.runId}:${context.bindingGeneration}`, "ended");
-      if (terminal.type === "run.failed") {
-        // The logger names the line `message`; the reason is `detail`.
-        this.#logger?.error("run.failed", {
-          code: terminal.data.code,
-          detail: this.#scrubRunText(active, terminal.data.ownerMessage ?? terminal.data.message),
-          driverKind: context.harness.driverKind,
-          harnessInstanceId: context.harnessInstanceId,
-          runId: context.runId,
-          threadId: context.threadId,
-        });
-      }
-      await this.#emit(active, terminal).catch(() => undefined);
-      if (active.shutdown) await this.#pumpJournal(active).catch(() => undefined);
       active.voiceCall?.end();
       if (context.voiceCall)
         await rm(join(this.#voice.directory, `call-${context.runId}`), {
@@ -4511,17 +5094,19 @@ export class RunnerRuntime {
       }
       // The Thread is free for its next turn; what the Host has not yet
       // acknowledged of this one is kept until it does.
-      if (!active.revoked && !journalSettled(active.journal)) {
+      if (!active.journal.discarded && !journalSettled(active.journal)) {
         this.#settledRuns.set(
           context.runId,
           Object.assign(active, { settledAt: this.#executionNow() }),
         );
+      } else {
+        this.#stopJournalDelivery(active);
       }
     }
   }
 
   /**
-   * Keeps a warm engine for its Thread's next Run when this Run completed,
+   * Keeps a warm engine for its Thread's next Run after a completion or a recoverable failure when
    * the engine released everything of it, and its process tree is exactly
    * what the Runner launched. Its proxy and relay hold no authority while it
    * waits.
@@ -4532,9 +5117,12 @@ export class RunnerRuntime {
     terminal: HarnessDurableEvent | undefined,
   ): Promise<boolean> {
     if (
-      terminal?.type !== "run.completed" ||
+      (terminal?.type !== "run.completed" &&
+        !(terminal?.type === "run.failed" && terminal.data.retryable)) ||
       active.abort.signal.aborted ||
+      active.interrupted ||
       active.revoked ||
+      active.pendingRequestIds.size > 0 ||
       this.#draining ||
       !engine.credentialProxy.usable
     ) {
@@ -4548,7 +5136,13 @@ export class RunnerRuntime {
       return false;
     }
     // Revoked or stopped while the engine was being checked: it ends with the Run.
-    if (active.abort.signal.aborted || active.revoked || !engine.credentialProxy.usable) {
+    if (
+      active.abort.signal.aborted ||
+      active.interrupted ||
+      active.revoked ||
+      this.#draining ||
+      !engine.credentialProxy.usable
+    ) {
       return false;
     }
     // From here the engine is the pool's: nothing this Run does reaches it.
@@ -4573,10 +5167,10 @@ export class RunnerRuntime {
       scope: engine.scope,
       session: engine.session,
     });
-    await engine.plugins.cleanup().catch(() => undefined);
     await engine.browserCdpRelay.close().catch(() => undefined);
     await engine.credentialProxy.close().catch(() => undefined);
     await engine.machineAccess?.close().catch(() => undefined);
+    if (ended.proven) await this.#releaseScopedPluginPackages(engine.scope);
     if (!ended.proven && options?.holdThread !== false) {
       this.#holdUncontainedThread(
         engine.threadId,
@@ -4589,6 +5183,17 @@ export class RunnerRuntime {
     return ended;
   }
 
+  async #releaseScopedPluginPackages(scope: string): Promise<void> {
+    const release = this.#pluginPackageLeases.get(scope);
+    if (!release) return;
+    this.#pluginPackageLeases.delete(scope);
+    await this.#releasePluginPackages(release);
+  }
+
+  async #releasePluginPackages(release: () => Promise<void>): Promise<void> {
+    await release().catch(() => this.#logger?.error("Run plugin cache lease release failed"));
+  }
+
   async #consumeHarnessEvents(
     active: ActiveRun,
     session: HarnessSession,
@@ -4597,6 +5202,15 @@ export class RunnerRuntime {
       withStoredImages(session.events, this.#imageStore),
     )) {
       if (isHarnessLiveEvent(event)) {
+        if (
+          active.inBackground &&
+          !active.abort.signal.aborted &&
+          event.data.text.length > 0 &&
+          this.#executionNow() - active.lastDurableActivityAt >=
+            this.#backgroundActivityCheckpointMs
+        ) {
+          await this.#emitDurable(active, { type: "run.phase", data: { phase: "background" } });
+        }
         this.#appendLive(active, event);
         continue;
       }
@@ -4654,7 +5268,7 @@ export class RunnerRuntime {
       active.revoked ||
       active.journal.terminal ||
       active.journal.runWorking ||
-      active.nextOrdinal > firstOrdinal
+      active.journal.events.nextOrdinal > firstOrdinal
     ) {
       return;
     }
@@ -4665,7 +5279,6 @@ export class RunnerRuntime {
       threadId: context.threadId,
       type: "runner.run-working",
     };
-    active.journal.runWorkingSent = false;
     void this.#pumpJournal(active);
   }
 
@@ -4716,7 +5329,7 @@ export class RunnerRuntime {
    * the stream it completes starts again from nothing.
    */
   async #emitDurable(active: ActiveRun, event: HarnessDurableEvent): Promise<void> {
-    await active.live.flush();
+    void active.live.flush();
     await this.#emit(
       active,
       event.type === "assistant.message" && active.assistantMessageId
@@ -4756,7 +5369,7 @@ export class RunnerRuntime {
    * output does not, because only the tool may say how it ended.
    */
   async #settleLiveStreams(active: ActiveRun): Promise<void> {
-    await active.live.flush().catch(() => undefined);
+    void active.live.flush();
     for (const item of active.live.replacement()) {
       if (!item.text || item.op !== "replace") continue;
       const truncated = item.length > item.text.length;
@@ -4797,12 +5410,29 @@ export class RunnerRuntime {
   }
 
   async #emit(active: ActiveRun, original: HarnessDurableEvent): Promise<void> {
+    const { journal } = active;
+    const terminal = terminalEventTypes.has(original.type);
+    if (terminal) {
+      if ((active.shutdown && !journal.terminalPending) || journal.discarded) return;
+      journal.terminalPending = true;
+    }
+    try {
+      await journal.queue.run(() => this.#appendEvent(active, original));
+    } finally {
+      if (terminal) {
+        delete journal.terminalPending;
+        this.#checkTerminalJournalDrain?.();
+      }
+    }
+    void this.#pumpJournal(active);
+  }
+
+  async #appendEvent(active: ActiveRun, original: HarnessDurableEvent): Promise<void> {
     // The terminal event is a Run's last: an engine still reporting after the
     // Runner ended it for its stop is not heard.
-    if (active.revoked || active.journal.terminal) return;
+    if (active.journal.discarded || active.journal.terminal) return;
     if (original.type === "run.retry" && (!this.#hostSupportsRunRetry || active.interruptionCause))
       return;
-    if (active.shutdown && terminalEventTypes.has(original.type)) return;
     const outcome: HarnessDurableEvent =
       active.interruptionCause &&
       terminalEventTypes.has(original.type) &&
@@ -4823,50 +5453,31 @@ export class RunnerRuntime {
       data: event.data,
       emittedAt: new Date().toISOString(),
       environmentId: context.environmentId,
-      ordinal: active.nextOrdinal,
+      ordinal: active.journal.events.nextOrdinal,
       runId: context.runId,
       threadId: context.threadId,
       type: event.type,
     });
-    const bytes = Buffer.byteLength(JSON.stringify(pending), "utf8");
     const terminal = terminalEventTypes.has(event.type);
-    const pendingAfter = new Set(active.pendingRequestIds);
-    if (event.type === "request.opened") pendingAfter.add(event.data.request.id);
-    if (event.type === "request.cancelled") pendingAfter.delete(event.data.requestId);
-    // A Run that is ending still owes two statements after every other event:
-    // its usage, when the driver has it, and the terminal event itself.
-    const eventLimit = terminal
-      ? this.#maxRunEvents
-      : event.type === "run.usage"
-        ? this.#maxRunEvents - 1
-        : this.#maxRunEvents - 2 - pendingAfter.size;
-    const byteLimit = terminal
-      ? this.#maxRunEventBytes
-      : this.#maxRunEventBytes -
-        terminalEventReserveBytes -
-        pendingAfter.size * requestCancellationReserveBytes;
-    if (active.emittedEvents + 1 > eventLimit || active.emittedEventBytes + bytes > byteLimit) {
-      throw new Error("Harness exceeded the Runner's per-Run event budget");
+    try {
+      await active.journal.events.append(pending);
+    } catch (error) {
+      if (!terminal || !(error instanceof RunJournalError)) throw error;
+      this.#logJournalError(active, error);
+      active.journal.events.keepTerminal(pending);
     }
-    // Room is kept for the terminal event, so a Run whose Host has been out of
-    // reach too long still ends with a statement of why.
-    const journalLimit = terminal ? maxJournalBytes : maxJournalBytes - terminalEventReserveBytes;
-    if (active.journal.bytes + bytes > journalLimit) {
-      throw new Error("The Runner could not reach its Host to record this Run's events");
-    }
-    active.nextOrdinal += 1;
-    active.emittedEvents += 1;
-    active.emittedEventBytes += bytes;
-    active.journal.events.set(pending.ordinal, { bytes, event: pending });
-    active.journal.bytes += bytes;
+    active.lastDurableActivityAt = this.#executionNow();
+    if (event.type === "run.phase") active.inBackground = event.data.phase === "background";
     if (event.type === "run.started" || terminal) active.journal.runWorking = null;
-    if (terminal) active.journal.terminal = true;
+    if (terminal) {
+      active.journal.terminal = pending;
+      this.#alignRunEndReceipt(active);
+    }
     if (event.type === "request.opened") active.pendingRequestIds.add(event.data.request.id);
     if (event.type === "request.cancelled") {
       active.cancelledRequestIds.add(event.data.requestId);
       active.pendingRequestIds.delete(event.data.requestId);
     }
-    await this.#pumpJournal(active);
   }
 
   async #stopNode(
@@ -4906,13 +5517,7 @@ export class RunnerRuntime {
         const proof = await this.#containment.terminate(pending.scope).catch(() => "unknown");
         if (proof !== "proven" || pending.engineStopped?.done === false)
           return reject("conflict", "Run containment could not be verified", true);
-        this.#unverifiedRunEnds.delete(key);
-        const report = {
-          ...pending.report,
-          event: { ...pending.report.event, emittedAt: new Date().toISOString() },
-        };
-        this.#rememberEndReceipt(report);
-        void sink.send(report).catch(() => undefined);
+        this.#confirmRunEnd(key, pending, sink);
         return { status: "accepted" };
       }
     }
@@ -5047,21 +5652,19 @@ export class RunnerRuntime {
   #runRedactionContext(active: ActiveRun): RunDiagnosticRedaction {
     const rawEnvironment = active.environment;
     const proxiedSecret = active.proxiedSecret;
-    const agentToolsToken = active.credentials?.agentTools;
+    const runToken = active.credentials?.run;
     if (
       active.redaction &&
       active.redaction.environment === rawEnvironment &&
       active.redaction.proxiedSecret === proxiedSecret &&
-      active.redaction.agentToolsToken === agentToolsToken
+      active.redaction.runToken === runToken
     ) {
       return active.redaction.value;
     }
     const environment = rawEnvironment ?? process.env;
-    const tokens = [
-      proxiedSecret ?? "",
-      agentToolsToken ?? "",
-      active.command.context.agentTools.token,
-    ].filter(Boolean);
+    const tokens = [proxiedSecret ?? "", runToken ?? "", active.command.context.runToken].filter(
+      Boolean,
+    );
     const shortSecrets = [
       ...new Set([
         ...shortNamedSecrets(environment, 4),
@@ -5079,7 +5682,7 @@ export class RunnerRuntime {
     ].sort((left, right) => right.length - left.length);
     const value: RunDiagnosticRedaction = { secrets, shortSecrets };
     active.redaction = {
-      agentToolsToken,
+      runToken,
       environment: rawEnvironment,
       proxiedSecret,
       value,
@@ -5131,14 +5734,17 @@ export class RunnerRuntime {
     steer: NonNullable<HarnessSession["steer"]>,
   ): Promise<CommandDecision> {
     try {
-      const plan = active.command.context.attachments;
-      const attachments = await this.#prepareAttachments(
-        plan ? { ...plan, token: active.credentials?.attachments ?? plan.token } : undefined,
-        command.threadId,
-        active.command.context.harness.driverKind,
-        active.abort.signal,
-      );
-      this.#requireInputAttachments([command.input], attachments);
+      const hasArtifacts = command.input.content.some((part) => part.type === "artifact");
+      const attachments = hasArtifacts
+        ? await this.#prepareAttachments(
+            active,
+            this.#canDeliverMessageAttachments(active.command.context.harness.driverKind)
+              ? null
+              : undefined,
+            command.threadId,
+            [command.input],
+          )
+        : new Map<string, ResolvedAttachment>();
       await steer.call(active.session, {
         attachments,
         input: command.input,
@@ -5164,36 +5770,41 @@ export class RunnerRuntime {
   }
 
   async #prepareAttachments(
-    plan: Extract<RunnerCommand, { readonly type: "run.execute" }>["context"]["attachments"],
+    active: ActiveRun,
+    inventory: RunAttachmentPlan | null | undefined,
     threadId: ThreadId,
-    driverKind: HarnessId,
-    signal: AbortSignal,
-  ): Promise<ReadonlyMap<string, ResolvedAttachment>> {
-    if (!plan) return new Map();
-    if (!this.#canDeliverMessageAttachments(driverKind))
-      throw new Error(
-        "Runner attachment capability is not configured for this engine and boundary",
-      );
-    if (!this.#attachmentCache) throw new Error("Runner attachment cache is unavailable");
-    return this.#attachmentCache.prepare({ plan, threadId, signal });
-  }
-
-  #requireInputAttachments(
     inputs: readonly {
       readonly content: readonly { readonly type: string; readonly artifactId?: string }[];
     }[],
-    attachments: ReadonlyMap<string, ResolvedAttachment>,
-  ): void {
+    signal: AbortSignal = active.abort.signal,
+  ): Promise<ReadonlyMap<string, ResolvedAttachment>> {
+    const required = new Set<string>();
     for (const input of inputs) {
       for (const part of input.content) {
         if (part.type !== "artifact") continue;
-        if (!part.artifactId || !attachments.has(part.artifactId)) {
-          throw new Error(
-            `Attachment ${part.artifactId ?? "unknown"} is not authorized for this Run`,
-          );
-        }
+        if (!part.artifactId) throw new Error("Attachment unknown is not authorized for this Run");
+        required.add(part.artifactId);
       }
     }
+    const context = active.command.context;
+    let attachments: ReadonlyMap<string, ResolvedAttachment> = new Map();
+    if (inventory !== undefined) {
+      if (!this.#attachmentCache || !this.#canDeliverMessageAttachments(context.harness.driverKind))
+        throw new Error(
+          "Runner attachment capability is not configured for this engine and boundary",
+        );
+      attachments = await this.#attachmentCache.prepare({
+        inventory,
+        required,
+        signal,
+        threadId,
+        token: () => active.credentials?.run ?? context.runToken,
+      });
+    }
+    for (const id of required) {
+      if (!attachments.has(id)) throw new Error(`Attachment ${id} is not authorized for this Run`);
+    }
+    return attachments;
   }
 
   /**
@@ -5456,8 +6067,8 @@ function runExecutionId(context: {
   return `${context.runId}-${context.bindingGeneration}`;
 }
 
-function journalSettled(journal: RunJournal): boolean {
-  return journal.events.size === 0 && journal.sessionBound === null;
+function journalSettled(journal: RunReports): boolean {
+  return journal.events.empty && journal.sessionBound === null;
 }
 
 /** The durable bound on one reasoning block's text, in UTF-16 units. */

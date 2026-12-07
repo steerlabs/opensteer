@@ -59,6 +59,9 @@ it("matches the caller-visible MCP context byte budget", async () => {
       expect(bytes(context.toolsJson)).toBeLessThan(25_000);
     }
   }
+  const deferredProxy = await measureMcpContext("run", { toolExposure: "deferred-proxy" });
+  metrics["opensteer.run.deferredProxy.toolsJsonBytes"] = bytes(deferredProxy.toolsJson);
+  metrics["opensteer.run.deferredProxy.toolCount"] = deferredProxy.tools.length;
   const resourcesByCase = {
     chromeTabs: { kind: "chrome-tabs", sourceId: createId("browserSource") },
     tasksOnly: null,
@@ -115,8 +118,6 @@ it("matches the caller-visible MCP context byte budget", async () => {
   // production listTools entries its engine is told to enable.
   for (const [name, run] of Object.entries(runPlans)) {
     const plan = agentToolsPlanForRun({
-      url: "http://localhost/mcp",
-      token: "budget",
       purpose: "task",
       ...run,
     });
@@ -143,6 +144,18 @@ it("matches the caller-visible MCP context byte budget", async () => {
     expect(plan.skills.includes("opensteer:browser")).toBe(run.capabilities.pages);
     expect(plan.skills.includes("opensteer:computer-use")).toBe(run.capabilities.computerUse);
   }
+  const deferredProxyPlan = agentToolsPlanForRun({
+    purpose: "task",
+    ...runPlans["full-access"],
+    toolExposure: "deferred-proxy",
+  });
+  metrics["runPlan.deferredProxy.injectedTextBytes"] =
+    bytes(deferredProxyPlan.instructions) +
+    bytes(
+      await skillCatalog(
+        deferredProxyPlan.skills.map((skill) => OpensteerAgentSkillNameSchema.parse(skill)),
+      ),
+    );
   metrics["bundledSkills.catalogBytes"] = bytes(await skillCatalog(opensteerAgentSkillNames));
   metrics["bundledSkills.bodyBytes"] = 0;
   metrics["bundledSkills.referenceBytes"] = 0;

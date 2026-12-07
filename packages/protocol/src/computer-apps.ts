@@ -455,7 +455,7 @@ export const computerMcpLastOutputLabel = "Its last output: ";
 const McpSessionIdSchema = z.uuid();
 
 export const HostIntegrationsMcpOpenSchema = z.strictObject({
-  packageSource: z.strictObject({ url: z.url(), token: z.string().max(4096) }).optional(),
+  packageSource: z.strictObject({ token: z.string().max(4096) }).optional(),
   ...integrationsFrameBase,
   launch: LocalMcpLaunchSchema,
   serverId: z.union([AppIdSchema, IntegrationServerIdSchema]),
@@ -1038,6 +1038,8 @@ export const RunnerIntegrationsMediaStoppedSchema = z
     ...routedDeviceFields,
     type: z.literal("runner.integrations.media.stopped"),
     streamId: DisplayStreamIdSchema,
+    /** The terminal failure, when also reported on the media uplink. */
+    reason: DisplayStreamReasonSchema.optional(),
   })
   .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
 export type RunnerIntegrationsMediaStopped = z.infer<typeof RunnerIntegrationsMediaStoppedSchema>;

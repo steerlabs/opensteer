@@ -104,6 +104,12 @@ export const defaultTestExclude = [
 ];
 // The native-mac lane runs `node .github/scripts/ci-test-files.mjs darwin-only`.
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/ci-test-files.mjs darwin-only\nPrints the test files owned by the native macOS lane.",
+    );
+    process.exit(0);
+  }
   if (process.argv[2] !== "darwin-only") throw new Error("Usage: ci-test-files.mjs darwin-only");
   console.log(darwinOnlyTests.join("\n"));
 }

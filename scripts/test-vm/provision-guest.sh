@@ -1,4 +1,13 @@
 #!/bin/bash
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/test-vm/provision-guest.sh" \
+        "Installs tools and configures the disposable macOS VM guest."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 share='/Volumes/My Shared Files'
 mkdir -p "$HOME/.ssh" "$HOME/opensteer-tools"

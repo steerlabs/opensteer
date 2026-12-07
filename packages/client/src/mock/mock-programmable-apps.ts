@@ -153,6 +153,10 @@ function mockHtmlForPlugin(plugin: MockPagePluginRef): string {
 </html>`;
 }
 
+/**
+ * A task as an app may see it: one of the owner's listed tasks, never a connected agent's session
+ * task, which reads exactly as a task that does not exist (as the Home's bridge does).
+ */
 export class MockProgrammableApps {
   readonly #kv = new Map<string, Map<string, KvRow>>();
 

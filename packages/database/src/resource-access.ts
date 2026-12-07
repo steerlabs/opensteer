@@ -59,11 +59,12 @@ import {
   type EffectClass,
 } from "@opensteer/protocol/command-table";
 import { sql, type Kysely, type RawBuilder } from "kysely";
-import type { BridgeSenders, DatabaseSchema } from "./schema.js";
+import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
 import { connectionState, liveMcpParent } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
+import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 
 /**
  * Who an effect is for. A binding names an execution the Home issued (`run:`, `trigger:`,
@@ -83,6 +84,8 @@ export type AuthoritySubject =
       readonly delegated?: true;
       /** A durable effect's recorded task, which still limits the connection on reconciliation. */
       readonly threadId?: ThreadId;
+      /** Sender facts the Home recorded for an ingress command. */
+      readonly chat?: BridgeSenderContext;
     }
   | { readonly kind: "binding"; readonly bindingId: string };
 
@@ -2102,6 +2105,13 @@ export async function admitCommand(
         .where("id", "=", connectionId)
         .forShare()
         .executeTakeFirst();
+    if (input.subject.kind === "connection" && input.subject.chat)
+      await assertBridgeChatSender(
+        transaction,
+        input.ownerUserId,
+        input.subject.agentConnectionId,
+        input.subject.chat,
+      );
     const execution =
       reused ??
       (await admitExecutionWith(
@@ -2292,6 +2302,17 @@ export interface CommandHolder {
   readonly execution?: ExecutionAuthority;
 }
 
+/** A plugin acting with the owner's Home authority can read the owner's Agents directory. */
+export function pluginHoldsConnectionDirectory(
+  connection: AgentConnectionAuthority | undefined,
+): boolean {
+  return (
+    connection?.principalKind === "plugin" &&
+    connection.grant.scope === "everything" &&
+    connection.accessMode === "full-access"
+  );
+}
+
 /**
  * Whether a caller holds a command type at all: the one function the listing and the door both
  * ask, from the caller's live grant, before any input is read (rule 5). A selected grant holds a
@@ -2422,6 +2443,29 @@ export async function assertCommandAdmitted(
   });
 }
 
+/** Read worker reach under the same rules used to admit the root. */
+export async function admittedTaskStopThreads(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  threadIds: readonly ThreadId[],
+  execution: ExecutionAuthority | null,
+): Promise<ReadonlySet<ThreadId>> {
+  const threads = await commandTaskFacts(database, execution)
+    .where("id", "in", threadIds)
+    .where("createdBy", "=", ownerId)
+    .where("removedAt", "is", null)
+    .execute();
+  return new Set(
+    threads
+      .filter((thread) => {
+        if (!execution) return true;
+        const reach = commandTaskReach(execution, thread, "thread.stop");
+        return reach.reach && reach.ownWork;
+      })
+      .map(({ id }) => id),
+  );
+}
+
 function commandFaceFor(
   row: CommandRow,
   input: { readonly command: Command; readonly stored?: CommandStoredFace | undefined },
@@ -2495,6 +2539,57 @@ async function ownPluginStop(
     return run?.runId ?? undefined;
   }
   return undefined;
+}
+
+function commandTaskFacts(
+  database: Kysely<DatabaseSchema>,
+  execution: ExecutionAuthority | null,
+  origin?: string | null,
+) {
+  const ownTask = execution?.threadId;
+  const reader: TaskReader = ownTask ? { kind: "work", threadId: ownTask } : { kind: "person" };
+  return database
+    .selectFrom("threads")
+    .select(["id", "createdBy", "accessMode", "originConnectionId", "environmentId"])
+    .select(
+      readerSees(
+        reader,
+        sql`threads.origin_connection_id`,
+        ...(origin ? [sql`${origin}::text`] : []),
+      ).as("visible"),
+    );
+}
+
+function commandTaskReach(
+  execution: ExecutionAuthority,
+  thread: Pick<
+    ThreadRow,
+    "id" | "createdBy" | "accessMode" | "originConnectionId" | "environmentId"
+  > & {
+    readonly visible: boolean;
+  },
+  type: Command["type"],
+  origin?: string | null,
+): CommandReach {
+  if (thread.createdBy !== execution.ownerUserId || !thread.visible) return outOfReach;
+  const connection = execution.agentConnection;
+  const lineage = origin === undefined ? thread.originConnectionId : origin;
+  // A connection's direct session is its own task, even without Tasks in the grant.
+  if (connection && thread.id !== execution.threadId) {
+    if (!agentGrantAllowsTasks(connection.grant) || !sendEligible(connection, lineage))
+      return outOfReach;
+  }
+  const mode =
+    type === "thread.stop" && connection && lineage === connection.agentConnectionId
+      ? minThreadAccessMode(thread.accessMode, connection.accessMode)
+      : thread.accessMode;
+  return {
+    reach: true,
+    ownWork: threadAccessModeAtMost(mode, execution.mode),
+    ownLineage: lineage === (connection ? connection.agentConnectionId : null),
+    taskMode: thread.accessMode,
+    environmentId: thread.environmentId,
+  };
 }
 
 /**
@@ -2690,37 +2785,11 @@ async function commandReach(
     return pluginReach;
   }
   const own = (mode: ThreadAccessMode) => threadAccessModeAtMost(mode, execution.mode);
-  // What the caller may see, as the task reader has it (T3): work in a memory pass's own task tree
-  // sees only what ran with personal context; anything else reads exactly like nothing (rule 5).
-  const reader: TaskReader = ownTask ? { kind: "work", threadId: ownTask } : { kind: "person" };
   const task = async (threadId: string, origin?: string | null): Promise<CommandReach> => {
-    const thread = await database
-      .selectFrom("threads")
-      .select(["createdBy", "accessMode", "originConnectionId", "environmentId"])
-      .select(
-        readerSees(
-          reader,
-          sql`threads.origin_connection_id`,
-          ...(origin ? [sql`${origin}::text`] : []),
-        ).as("visible"),
-      )
+    const thread = await commandTaskFacts(database, execution, origin)
       .where("id", "=", threadId as ThreadId)
       .executeTakeFirst();
-    if (!thread || thread.createdBy !== owner || !thread.visible) return outOfReach;
-    const lineage = origin === undefined ? thread.originConnectionId : origin;
-    // A connection's own task (its direct session's) is its own, with or without Tasks.
-    if (connection && threadId !== ownTask) {
-      if (!agentGrantAllowsTasks(connection.grant)) return outOfReach;
-      if (!sendEligible(connection, lineage)) return outOfReach;
-    }
-    return {
-      reach: true,
-      ownWork: own(thread.accessMode),
-      // A connection's own lineage, or for your own agents the person's (no connection).
-      ownLineage: lineage === (connection ? connection.agentConnectionId : null),
-      taskMode: thread.accessMode,
-      environmentId: thread.environmentId,
-    };
+    return thread ? commandTaskReach(execution, thread, command.type, origin) : outOfReach;
   };
   const both = (left: CommandReach, right: CommandReach): CommandReach => ({
     reach: left.reach && right.reach,

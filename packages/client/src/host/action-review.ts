@@ -3,10 +3,12 @@ import { assignmentPresentation } from "./assignment-presentation.js";
 import { hostSnapshotStore } from "./host-snapshot-store.js";
 import { heldThread, taskCanBeDone } from "./task-list.js";
 import { threadStopTarget } from "./thread-activity.js";
+import { taskWorkView } from "./task-work-view.js";
 
 export type ReviewedAction =
   | { readonly kind: "stop-node"; readonly threadId: string; readonly nodeId: string }
   | { readonly kind: "stop-run"; readonly threadId: string }
+  | { readonly kind: "stop-task"; readonly threadId: string }
   | { readonly kind: "stop-assignment"; readonly assignmentId: string }
   | { readonly kind: "task-done"; readonly threadId: string; readonly done: boolean }
   | { readonly kind: "close-view"; readonly viewId: string; readonly generation: number };
@@ -83,11 +85,10 @@ function actionState(
   if (snapshot.connection !== "connected" || snapshot.session !== "authenticated" || !snapshot.user)
     return null;
   const viewer = snapshot.user.id;
+  const runQueue = detail?.runQueue ?? snapshot.runQueue;
   const stopTarget = (threadId: string) => {
     const thread = snapshot.threads.find((item) => item.id === threadId);
-    return thread
-      ? (threadStopTarget({ thread, runQueue: detail?.runQueue ?? snapshot.runQueue })?.id ?? null)
-      : null;
+    return thread ? (threadStopTarget({ thread, runQueue })?.id ?? null) : null;
   };
   switch (action.kind) {
     case "stop-node": {
@@ -104,6 +105,14 @@ function actionState(
     case "stop-run": {
       const runId = stopTarget(action.threadId);
       return runId ? JSON.stringify([viewer, action, runId]) : null;
+    }
+    case "stop-task": {
+      const thread = heldThread(snapshot, action.threadId);
+      if (!thread || thread.purpose === "voice") return null;
+      const runId = threadStopTarget({ thread, runQueue })?.id ?? null;
+      return runId !== null || taskWorkView(thread).stoppable
+        ? JSON.stringify([viewer, action, runId])
+        : null;
     }
     case "stop-assignment": {
       const assignment = snapshot.assignments[action.assignmentId];
@@ -162,6 +171,8 @@ async function performAction(client: HostClient, action: ReviewedAction): Promis
       return client.stopNode(action.threadId, action.nodeId);
     case "stop-run":
       return client.stopRun(action.threadId);
+    case "stop-task":
+      return client.stopTask(action.threadId);
     case "stop-assignment":
       return client.cancelAssignment(action.assignmentId);
     case "task-done":

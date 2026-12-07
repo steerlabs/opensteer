@@ -18,10 +18,8 @@ it("invalidates warm reuse for tool inventory, instructions, roots and discovere
       tools: ["opensteer_task_read"],
       instructions: "Task guide",
       skills: ["opensteer:memory"],
-      url: "http://127.0.0.1/mcp",
-      token: "first",
     },
-    browserCdp: { url: "http://127.0.0.1/cdp" },
+    runToken: "first",
   } as unknown as Parameters<typeof warmEngineKey>[0]["context"];
   const input = {
     context,
@@ -32,6 +30,7 @@ it("invalidates warm reuse for tool inventory, instructions, roots and discovere
     providerSessionReference: null,
     skills: undefined,
     homeSkillsDigest: "home:folder",
+    pluginsDigest: "[]",
     workspacePath: "/task",
     writableRoots: ["/task", "/agent-home"],
   };
@@ -69,9 +68,10 @@ it("invalidates warm reuse for tool inventory, instructions, roots and discovere
   ).not.toBe(
     warmEngineKey({ ...input, warmSelection: { model: true, options: ["effort", "fast"] } }),
   );
-  context.agentTools.token = "rotated";
+  context.runToken = "rotated";
   expect(warmEngineKey(input)).toBe(before);
   for (const change of [
+    { ...input, pluginsDigest: "[available]" },
     { ...input, baseEnvironment: { MODE: "changed" } },
     { ...input, providerSessionReference: "different-thread" },
     { ...input, context: { ...context, harnessInstanceId: createId("harnessInstance") } },

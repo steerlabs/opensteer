@@ -1,3 +1,7 @@
+import { generateKeyPairSync } from "node:crypto";
+import { SignedTokenService } from "../../identity/host-keys.js";
+import { createId } from "@opensteer/core";
+import { RunnerConnectionIdSchema } from "@opensteer/protocol";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,8 +14,18 @@ import {
   collectAppSources,
   ServerSources,
   type ServerSnapshotInput,
-  type ServerSourceOptions,
 } from "./server-source.js";
+const syncIdentity = {
+  runnerId: createId("runner"),
+  bootId: "test-boot",
+  connectionId: RunnerConnectionIdSchema.parse("rcn_00000000-0000-4000-8000-000000000000"),
+};
+const syncSigner = new SignedTokenService(generateKeyPairSync("ed25519"), {
+  deploymentId: createId("deployment"),
+  hostInstanceId: createId("hostInstance"),
+});
+const syncSnapshot = (sources: ServerSources, digest: string) =>
+  sources.syncSnapshot(sources.issueRunnerSyncToken(syncIdentity).token, digest);
 
 function fakeHomeFiles(
   tree: Record<string, string>,
@@ -147,22 +161,20 @@ describe("Run package authorization", () => {
   const pinned = (snapshotDirectory: string, pluginDigests: readonly string[]) =>
     new ServerSources({
       snapshotDirectory,
-      runner: {} as ServerSourceOptions["runner"],
+      runner: { tokens: syncSigner },
       canFetchSnapshot: async () => false,
-      runs: {
-        tokens: { authenticate: async () => ({ pluginDigests }) } as unknown as NonNullable<
-          ServerSourceOptions["runs"]
-        >["tokens"],
-        stillGranted: async () => true,
+      sync: {
+        isCurrent: (identity) => identity.connectionId === syncIdentity.connectionId,
+        versions: async () => pluginDigests.map((digest) => ({ digest })),
       },
     });
 
   it("refuses any digest outside the frozen pinned set, including an empty set", async () => {
     const digest = "a".repeat(64);
     for (const pluginDigests of [[], ["b".repeat(64)]])
-      await expect(
-        pinned("/unused", pluginDigests).snapshotForRun("token", digest),
-      ).rejects.toMatchObject({ code: "forbidden" });
+      await expect(syncSnapshot(pinned("/unused", pluginDigests), digest)).rejects.toMatchObject({
+        code: "not_found",
+      });
   });
 
   it("serves the pinned immutable whole package, retaining sibling files and file modes", async () => {
@@ -174,7 +186,14 @@ describe("Run package authorization", () => {
       const digest = pluginSnapshotDigest(await readPluginSnapshot(source));
       await rename(source, join(root, digest));
       const service = pinned(root, [digest]);
-      expect(await service.snapshotForRun("run", digest)).toEqual([
+      const previous = service.issueRunnerSyncToken({
+        ...syncIdentity,
+        connectionId: RunnerConnectionIdSchema.parse("rcn_00000000-0000-4000-8000-000000000001"),
+      });
+      await expect(service.syncSnapshot(previous.token, digest)).rejects.toMatchObject({
+        code: "not_found",
+      });
+      expect(await syncSnapshot(service, digest)).toEqual([
         {
           path: "sibling.sh",
           mode: 0o700,
@@ -183,9 +202,7 @@ describe("Run package authorization", () => {
       ]);
       // A package altered after it was stored is never delivered as the digest it no longer is.
       await writeFile(join(root, digest, "sibling.sh"), "echo altered", { mode: 0o700 });
-      await expect(service.snapshotForRun("run", digest)).rejects.toThrow(
-        "do not match its digest",
-      );
+      await expect(syncSnapshot(service, digest)).rejects.toThrow("That item is unavailable.");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -1,12 +1,53 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import {
-  createHostSelection,
   hostSnapshotStore,
+  memoizeSnapshotSelector,
   type HostSelectionEquality,
   type HostSnapshotSelector,
   type HostSnapshotSource,
 } from "../host/host-snapshot-store.js";
+
+interface SnapshotSource<Snapshot> {
+  readonly getSnapshot: () => Snapshot;
+  readonly getNotificationVersion?: () => number;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+export function useSnapshotSelector<Snapshot, Selection>(
+  source: SnapshotSource<Snapshot>,
+  selector: (snapshot: Snapshot) => Selection,
+  isEqual: HostSelectionEquality<Selection> = Object.is,
+): Selection {
+  const committed = useRef<{
+    readonly source: SnapshotSource<Snapshot>;
+    readonly value: Selection;
+  }>(undefined);
+  const notificationVersion = useRef(0);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      source.subscribe(() => {
+        notificationVersion.current += 1;
+        listener();
+      }),
+    [source],
+  );
+  const getSelection = useMemo(() => {
+    const select = memoizeSnapshotSelector(selector, isEqual, () =>
+      committed.current?.source === source ? committed.current : undefined,
+    );
+    return () =>
+      select(
+        source.getSnapshot(),
+        source.getNotificationVersion?.() ?? notificationVersion.current,
+      );
+  }, [source, selector, isEqual]);
+  const value = useSyncExternalStore(subscribe, getSelection, getSelection);
+  useEffect(() => {
+    committed.current = { source, value };
+  }, [source, value]);
+  return value;
+}
 
 export function useHostSelector<Selection>(
   hostClient: HostSnapshotSource,
@@ -14,14 +55,23 @@ export function useHostSelector<Selection>(
   isEqual: HostSelectionEquality<Selection> = Object.is,
 ): Selection {
   const store = hostSnapshotStore(hostClient);
-  // One reader for this mounted hook, kept across selector changes, so its kinds stay watched
-  // exactly while it is mounted.
-  const reader = useMemo(() => store.reader?.(), [store]);
-  const selection = useMemo(
-    () => createHostSelection(store, selector, isEqual, reader),
-    [isEqual, selector, store, reader],
-  );
-  return useSyncExternalStore(selection.subscribe, selection.getSnapshot, selection.getSnapshot);
+  const source = useMemo(() => {
+    const reader = store.reader?.();
+    if (!reader) return store;
+    return {
+      getSnapshot: () => reader.view(store.getSnapshot()),
+      getNotificationVersion: store.getNotificationVersion,
+      subscribe: (listener: () => void) => {
+        reader.open();
+        const unsubscribe = store.subscribe(listener);
+        return () => {
+          unsubscribe();
+          reader.close();
+        };
+      },
+    };
+  }, [store]);
+  return useSnapshotSelector(source, selector, isEqual);
 }
 
 const selectSnapshot = (snapshot: HostSnapshot) => snapshot;

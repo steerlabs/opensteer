@@ -36,7 +36,6 @@ export class RunnerMessagingConnection {
     const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
     this.#connection = new RunnerModuleConnection({
       bootId,
-      ...(options.config.controlCaPath ? { controlCaPath: options.config.controlCaPath } : {}),
       descriptor: (identity): RunnerDescriptor => ({
         bootId,
         capabilities: [],

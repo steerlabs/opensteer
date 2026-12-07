@@ -10,6 +10,10 @@ import os
 import stat
 import sys
 
+if __name__ == "__main__" and ("--help" in sys.argv[1:] or "-h" in sys.argv[1:]):
+    print('Usage: python3 scripts/mac-app-tree.py APP | --copy-acls SOURCE DESTINATION\nPrints the app inventory or copies ACLs from SOURCE to DESTINATION.')
+    sys.exit(0)
+
 libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
 libc.acl_get_link_np.argtypes = [ctypes.c_char_p, ctypes.c_int]
 libc.acl_get_link_np.restype = ctypes.c_void_p

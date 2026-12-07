@@ -1,4 +1,13 @@
 #!/bin/bash
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      printf '%s\n' \
+        "Usage: bash scripts/test-vm/provision-mobile.sh" \
+        "Installs Xcode and simulator prerequisites in a disposable Mac VM."
+      exit 0 ;;
+  esac
+done
 set -euo pipefail
 export PATH="$HOME/opensteer-tools:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 share='/Volumes/My Shared Files'

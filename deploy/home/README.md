@@ -44,7 +44,7 @@ To add a Linux server as a task-execution computer of an existing Home (rather t
 - **IPv6:** set `OPENSTEER_HOME_IPV6_ENABLED=true` before install to publish IPv6 Compose ports (IPv4 only by default).
 - **Resource caps (BYO only; Cloud Computers size automatically from RAM/CPU and require >= 3,584 MiB RAM):** `OPENSTEER_HOME_RUNNER_CPUS` (4), `OPENSTEER_HOME_RUNNER_MEMORY` (8 GiB), `OPENSTEER_HOME_BROWSER_CPUS` (2), `OPENSTEER_HOME_BROWSER_MEMORY` (4 GiB). Host/Postgres cap at 2 CPU / 2 GiB each; Caddy/egress/channel-runtime at 1 CPU / 512 MiB each (total ceilings 17.5 GiB).
 - **Browser static egress proxy (BYO):** pass `OPENSTEER_BROWSER_EGRESS_UPSTREAM_URL`, `OPENSTEER_BROWSER_EGRESS_UPSTREAM_USERNAME`, and `OPENSTEER_BROWSER_EGRESS_UPSTREAM_PASSWORD_FILE` at install. Task shells still use the VM's public IP; this is a browser setting, not a shell firewall boundary.
-- **Custom CA roots:** containers trust `/etc/ssl/certs` inside the image, not the host OS store. Add a Compose override with `NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE` mounted into containers (set `OPENSTEER_SYSTEM_CERTIFICATES=off` to restrict to Node's built-in store).
+- **CA roots:** Home Node services use Node's built-in roots and the container's system roots. The Home CLI loads only its explicit set of release Compose files. In a service's environment, `OPENSTEER_SYSTEM_CERTIFICATES=off` disables system roots. Explicit `NODE_EXTRA_CA_CERTS` still apply.
 - **Health problem reports (BYO):** off by default. To forward the 15-minute `Settings → General → Problems` report to your collector (`POST /v1/problem-reports`), set `OPENSTEER_HOME_PROBLEM_REPORTS_URL` (`https://`, or numeric loopback `127.0.0.0/8` / `[::1]`) and `OPENSTEER_HOME_PROBLEM_REPORTS_TOKEN` (16–512 printable chars; verify `Authorization: Bearer <token>` on your collector).
 
 ## Backup and restore
@@ -69,4 +69,4 @@ To restore on a destination prepared with the same hostname and release:
 1. Build and push all six `home` images in `deploy/container/docker-bake.hcl` for both `linux/amd64` and `linux/arm64`.
 2. Pin the multi-arch manifest-list `@sha256:` digests in the Home release manifest.
 3. Package and publish the standalone installer with its SHA-256: `bash deploy/home/package-installer.sh /path/to/opensteer-home-installer.sh`.
-4. Verify one `linux/amd64` Home end to end (local Colima verifier: `pnpm exec tsx scripts/verify-home-deployment.mjs`, requires >= 50 GiB free on Mac + Colima Docker FS).
+4. Verify one `linux/amd64` Home end to end on an x64 Linux host with `OPENSTEER_HOME_VERIFIER_TARGET=local pnpm exec tsx scripts/verify-home-deployment.mjs`. The default Colima target runs the ARM64 journey and only builds AMD64 images.

@@ -1,4 +1,4 @@
-import { requestTitleText, ThreadIdSchema } from "@opensteer/core";
+import { idleTaskWork, requestTitleText, ThreadIdSchema } from "@opensteer/core";
 import type {
   AgentCommandActivity,
   AgentOperationTarget,
@@ -16,6 +16,7 @@ import { joinSentenceParts, named, plainSentence, type SentencePart } from "./se
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { unwrapRpcResult } from "./host-session-client.js";
 import type { HostClient, ThreadSummary } from "./client.js";
+import { taskWorkView } from "./task-work-view.js";
 
 /** The connection a session belongs to, as a task row would carry it. */
 export type SessionConnection = Pick<AgentConnection, "id" | "label" | "clientName"> &
@@ -468,6 +469,7 @@ export function isConnectedAgentTask(thread: SessionTaskIdentity): boolean {
 export function sessionTaskView(input: {
   readonly thread: {
     readonly status: ThreadStatus;
+    readonly work?: ThreadSummary["work"] | undefined;
     readonly agentSessionId?: string | null | undefined;
   };
   readonly slot: AgentSessionSlot | null | undefined;
@@ -485,25 +487,28 @@ export function sessionTaskView(input: {
   const agentName = sessionAgentPart(agent);
   const ended = slot?.status === "ended";
   const endReason = slot?.endReason ?? "idle";
+  const work = taskWorkView({ work: thread.work ?? idleTaskWork });
   const state: SessionTaskState = ended
     ? slot.endReason === "stopped"
       ? "stopped"
       : "ended"
     : thread.status === "waiting"
       ? "waiting"
-      : thread.status === "running" && input.acting
+      : work.tone === "working" || (thread.status === "running" && input.acting)
         ? "working"
         : "idle";
   const statusLineParts: readonly SentencePart[] =
-    state === "working"
-      ? workSentence("work.working", { agent: agentName })
-      : state === "waiting"
-        ? workSentence("work.waiting", { agent: agentName })
-        : state === "idle"
-          ? workSentence("work.idle", { agent: agentName })
-          : endReason === "stopped"
-            ? [workWords("work.stopped")]
-            : workSentence(`work.ended.${endReason}`, { agent: agentName });
+    work.line !== null && state !== "waiting"
+      ? [work.line]
+      : state === "working"
+        ? workSentence("work.working", { agent: agentName })
+        : state === "waiting"
+          ? workSentence("work.waiting", { agent: agentName })
+          : state === "idle"
+            ? workSentence("work.idle", { agent: agentName })
+            : endReason === "stopped"
+              ? [workWords("work.stopped")]
+              : workSentence(`work.ended.${endReason}`, { agent: agentName });
   const noComposerParts = workSentence("work.noComposer", { agent: agentName });
   const stopLabelParts = workSentence("work.stop", { agent: agentName });
   const stopDetailParts = workSentence("work.stopDetail", { agent: agentName });
@@ -539,6 +544,7 @@ export function sessionTaskView(input: {
 export function sessionTaskRow(input: {
   readonly thread: {
     readonly status: ThreadStatus;
+    readonly work?: ThreadSummary["work"] | undefined;
     readonly agentSessionId?: string | null | undefined;
   };
   readonly slot: AgentSessionSlot | null | undefined;

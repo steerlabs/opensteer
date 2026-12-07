@@ -90,6 +90,20 @@ export { pluginAccessOffOrAllMigrationName } from "./plugin-access-off-or-all-mi
 export { pluginPartsContractMigrationName } from "./plugin-parts-contract-migration.js";
 export { pluginWorkflowAuthorityMigrationName } from "./plugin-workflow-authority-migration.js";
 export { uiBuildConnectionsMigrationName } from "./ui-build-connections-migration.js";
+import { TAB_PREVIEWS_SQL, tabPreviewsMigrationName } from "./tab-previews-migration.js";
+export { tabPreviewsMigrationName } from "./tab-previews-migration.js";
+import {
+  RETIRED_HARNESS_CONFIG_SQL,
+  retiredHarnessConfigMigrationName,
+} from "./retired-harness-config-migration.js";
+export { retiredHarnessConfigMigrationName } from "./retired-harness-config-migration.js";
+import {
+  agentHomeInstructionsMigrationName,
+  applyAgentHomeInstructions,
+} from "./agent-home-instructions-migration.js";
+import { TASK_WORK_SQL, taskWorkMigrationName } from "./task-work-migration.js";
+export const assignmentCancellationMigrationName = "0152_assignment_cancellation_scope";
+export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1368,14 +1382,55 @@ export function migrationProvider(options?: {
                   await sql.raw(APP_UNIFIED_HOSTED_PUBLISHING_SQL).execute(database);
                 },
               },
+              [tabPreviewsMigrationName]: {
+                async up(database) {
+                  await sql.raw(TAB_PREVIEWS_SQL).execute(database);
+                },
+              },
               [uiBuildsMigrationName]: {
                 async up(database) {
                   await sql.raw(UI_BUILDS_SQL).execute(database);
                 },
               },
               [pluginRegistryMigrationName]: { up: applyPluginRegistry },
+              [retiredHarnessConfigMigrationName]: {
+                async up(database) {
+                  await sql.raw(RETIRED_HARNESS_CONFIG_SQL).execute(database);
+                },
+              },
+              [agentHomeInstructionsMigrationName]: { up: applyAgentHomeInstructions },
               [pluginServerCutoverMigrationName]: { up: applyPluginServerCutover },
               [pluginConnectionsMigrationName]: { up: applyPluginConnections },
+              [taskWorkMigrationName]: {
+                async up(database) {
+                  await sql.raw(TASK_WORK_SQL).execute(database);
+                },
+              },
+              [assignmentCancellationMigrationName]: {
+                async up(database) {
+                  await sql`
+                    alter table delegations drop constraint delegations_check;
+                    create index delegations_parent_assignment on delegations(parent_assignment_id)
+                      where parent_assignment_id is not null;
+                    with recursive tree(id, root) as (
+                      select id, cancellation_root_id from delegations
+                        where cancellation_root_id is not null
+                      union
+                      select child.id, tree.root from delegations child
+                        join tree on child.parent_assignment_id = tree.id
+                        where (child.status = 'open'
+                          or (child.status in ('completed','failed') and child.result_status = 'pending')
+                          or (child.status = 'completed' and exists (
+                            select 1 from runs result_run where result_run.id = child.result_run_id
+                              and result_run.assignment_id = child.id
+                              and result_run.status in ('queued','starting','running','waiting'))))
+                    )
+                    update delegations d set cancellation_root_id = pending.root
+                      from (select distinct on (id) id, root from tree order by id, root) pending
+                      where d.id = pending.id and d.cancellation_root_id is null;
+                  `.execute(database);
+                },
+              },
               [pluginHostedVersionsMigrationName]: { up: applyPluginHostedVersions },
               [pluginFinalCutoverMigrationName]: { up: applyPluginFinalCutover },
               [pluginAccessOffOrAllMigrationName]: { up: applyPluginAccessOffOrAll },
@@ -1449,11 +1504,12 @@ async function migrateRegisteredLineage(
     const known = new Set(migrationNames);
     const applied = await sql<{
       name: string;
-    }>`select name from public.kysely_migration order by name`.execute(database);
+    }>`select name from public.kysely_migration order by timestamp, name`.execute(database);
     hasAppliedMigrations = applied.rows.length > 0;
     for (const { name } of applied.rows) appliedNames.add(name);
     const unknown = applied.rows.map((row) => row.name).filter((name) => !known.has(name));
     if (unknown.length) throw new MigrationLineageError(unknown);
+    assertMigrationOrder(migrationNames, [...appliedNames]);
     // Every migrated lineage has its Deployment row; a team server's is refused before any
     // migration, schema or data, or the personal conversion touches its database.
     if (hasAppliedMigrations) {
@@ -1493,11 +1549,49 @@ async function migrateRegisteredLineage(
           ),
       }
     : provider;
-  const result = await new Migrator({ db: database, provider: announced }).migrateToLatest();
+  const result = await new Migrator({
+    db: database,
+    provider: announced,
+    // Each parent could already have applied its half of the fork. The ledger check above
+    // permits that order and still rejects gaps within either parent or the shared sequence.
+    allowUnorderedMigrations: true,
+  }).migrateToLatest();
   const failure = result.results?.find((entry) => entry.status === "Error");
   if (result.error || failure)
     throw new Error(`Database migration failed${failure ? ` at ${failure.migrationName}` : ""}`, {
       cause: result.error,
     });
   return result;
+}
+
+const mainForkMigrations = [
+  tabPreviewsMigrationName,
+  retiredHarnessConfigMigrationName,
+  agentHomeInstructionsMigrationName,
+  taskWorkMigrationName,
+  assignmentCancellationMigrationName,
+];
+
+function assertMigrationOrder(registered: readonly string[], applied: readonly string[]): void {
+  const main = new Set(mainForkMigrations);
+  const beforeFork = (name: string) => name <= appUnifiedHostedPublishingMigrationName;
+  const fromMain = (name: string) => main.has(name);
+  const fromThin = (name: string) =>
+    !beforeFork(name) && !fromMain(name) && name <= uiBuildConnectionsMigrationName;
+  const afterFork = (name: string) => name > uiBuildConnectionsMigrationName;
+  const sorted = registered.toSorted();
+  for (const branch of [beforeFork, fromMain, fromThin, afterFork]) {
+    const sequence = sorted.filter(branch);
+    const history = applied.filter(branch);
+    const mismatch = history.find((name, index) => name !== sequence[index]);
+    if (mismatch) throw new MigrationLineageError([mismatch]);
+  }
+  const names = new Set(applied);
+  const missing = sorted.filter(
+    (name) =>
+      !names.has(name) &&
+      ((beforeFork(name) && applied.some((entry) => !beforeFork(entry))) ||
+        (!afterFork(name) && applied.some(afterFork))),
+  );
+  if (missing.length) throw new MigrationLineageError(missing);
 }

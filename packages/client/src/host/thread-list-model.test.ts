@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ModelSelectionSchema } from "@opensteer/core";
+import { idleTaskWork, ModelSelectionSchema } from "@opensteer/core";
 
 import { filterThreads, formatRelativeTime } from "./thread-list-model.js";
 import type { ThreadSummary } from "./client.js";
@@ -18,6 +18,7 @@ const claudeModelSelection = ModelSelectionSchema.parse({
 
 const threads: ThreadSummary[] = [
   {
+    work: idleTaskWork,
     lastVisitedAt: null,
     latestRunCompletedAt: null,
     purpose: "task",
@@ -48,6 +49,7 @@ const threads: ThreadSummary[] = [
     updatedAt: "2026-08-09T09:00:00.000Z",
   },
   {
+    work: idleTaskWork,
     lastVisitedAt: null,
     latestRunCompletedAt: null,
     purpose: "task",
@@ -78,6 +80,7 @@ const threads: ThreadSummary[] = [
     updatedAt: "2026-08-09T10:00:00.000Z",
   },
   {
+    work: idleTaskWork,
     lastVisitedAt: null,
     latestRunCompletedAt: null,
     purpose: "task",

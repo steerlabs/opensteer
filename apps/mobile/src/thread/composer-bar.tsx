@@ -159,8 +159,9 @@ const styles = StyleSheet.create({
   glyphMuted: { opacity: 0.45 },
   // Clear of the `+` before it, a gap from the words after it.
   restLeading: { marginLeft: space[2], marginRight: space[6] },
-  // Between the ends at rest nothing is drawn, and a touch there reaches the field.
-  middle: { flex: 1, justifyContent: "center", minWidth: 0 },
+  // Between the ends at rest nothing is drawn, and a touch there reaches the field. What the
+  // middle holds never reaches under the controls at either end.
+  middle: { flex: 1, justifyContent: "center", minWidth: 0, overflow: "hidden" },
   toolbar: {
     alignItems: "center",
     flexDirection: "row",

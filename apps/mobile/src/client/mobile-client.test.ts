@@ -20,11 +20,12 @@ import { createMockHostPort } from "./mock-host-port.js";
 import { mockDeploymentConnections } from "./mock-mode.js";
 import {
   HostClientRequestError,
+  HttpHostClient,
   createMemorySavedViews,
   hostMessageOutbox,
   createMessageOutboxStorage,
 } from "@opensteer/client/host";
-import { MockDesktopUpdates, MockHostClient } from "@opensteer/client/mock";
+import { MockDesktopUpdates, MockHostClient, MockPersonalSocket } from "@opensteer/client/mock";
 import {
   buildNativeIntegrationAuthorizationCallback,
   IntegrationAuthorizationCancelledError,
@@ -703,9 +704,14 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       const records = createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore });
       await records.write("account", JSON.stringify(legacyAccountCredential()));
       await records.write(`personal.${serverId}`, JSON.stringify(personalSession()));
-      secureStore.put(`opensteer.auth.${brokenRecord}`, "{}");
+      const restarted = new MemorySecureStore();
+      for (const key of secureStore.keys) restarted.put(key, secureStore.peek(key)!);
+      restarted.put(`opensteer.auth.${brokenRecord}`, "{}");
       const port = testPort({ held: false, realCredentials: true });
-      const { client } = open(port.factory, undefined, { accountOrigin, records });
+      const { client } = open(port.factory, undefined, {
+        accountOrigin,
+        records: createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore: restarted }),
+      });
       try {
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
           syncedDeploymentIds: [],
@@ -2481,6 +2487,104 @@ describe("MobileClient cold saved launch", () => {
     expect(port.verified).toHaveLength(1);
     client.dispose();
   });
+
+  it("hides and invalidates private saved tasks when a retried handshake reports HTTP 403", async () => {
+    const encrypted = savedViewFixture(savedViewCleanup);
+    const store = encrypted.open();
+    const write = vi.spyOn(store, "write");
+    const files = new MemoryPrivateFilesystem();
+    const records = createSecureRecordStore({
+      keyPrefix: "test",
+      secureStore: new MemorySecureStore(),
+    });
+    const base = testPort({ held: true, realCredentials: true });
+    const { client: first } = open(base.factory, files, { records, savedViewStore: store });
+    try {
+      await first.catalog.upsertAndSelect(
+        asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+      );
+      await first.initialize();
+      await first.sessions.save(personalSession());
+      await first.retrySelection();
+      await vi.waitFor(() => expect(first.savedViews.getSnapshot().tasks.source).toBe("live"));
+      await first.savedViews.flush();
+    } finally {
+      first.dispose();
+    }
+    const saved = {
+      ...write.mock.calls.at(-1)![0],
+      tasks: [
+        {
+          id: createId("thread"),
+          title: "Private saved task",
+          glyph: { icon: null, color: null },
+          group: "ready" as const,
+        },
+      ],
+    };
+    await store.write(saved, () => true);
+    expect(await encrypted.open().load(saved, () => true)).toEqual(saved);
+    base.streamCleared.length = 0;
+
+    let status = 503;
+    const diagnose = vi.fn(async () => new Response(null, { status }));
+    const { client } = open(
+      (input) => ({
+        ...base.factory(input),
+        attach: ({ connectionController, origin }) =>
+          new HttpHostClient({
+            baseUrl: origin,
+            ...(connectionController ? { connectionController } : {}),
+            fetch: diagnose,
+            webSocketFactory: () => {
+              const socket = new MockPersonalSocket(() => undefined);
+              queueMicrotask(() => socket.emit("error", {}));
+              return socket;
+            },
+          }),
+      }),
+      files,
+      { records, savedViewStore: store },
+    );
+    try {
+      await client.initialize();
+      await vi.waitFor(() =>
+        expect(client.savedViews.getSnapshot().tasks).toMatchObject({
+          source: "saved",
+          content: [{ title: "Private saved task" }],
+        }),
+      );
+      const connection = client.getSnapshot().selection.session!.connection;
+      expect(connection.getSnapshot().phase).toBe("recovering");
+      const taskSourceOnRefusal = vi.fn();
+      const unsubscribe = connection.subscribe(() => {
+        if (connection.getSnapshot().issue?.code === "access-lost")
+          taskSourceOnRefusal(client.savedViews.getSnapshot().tasks.source);
+      });
+      status = 403;
+      diagnose.mockClear();
+      connection.retry();
+      await vi.waitFor(() =>
+        expect(connection.getSnapshot()).toMatchObject({
+          phase: "blocked",
+          issue: { code: "access-lost" },
+        }),
+      );
+      unsubscribe();
+      expect(taskSourceOnRefusal.mock.calls).toEqual([["blocked"]]);
+      expect(diagnose).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ pathname: "/v1/rpc/personal.shell.get" }),
+        expect.anything(),
+      );
+      await vi.waitFor(async () =>
+        expect(await encrypted.open().load(saved, () => true)).toBeNull(),
+      );
+      expect(base.streamCleared).toContain(serverId);
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("does not revive old presentation or capture when local scope initialization crosses personal sign-out", async () => {
     const base = testPort({ held: true }),
       gate = deferred<void>(),
@@ -4455,4 +4559,112 @@ describe("durable mobile connection admission", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it("wakes the selected connection before waiting on an app-focus directory refresh", async () => {
+  const { client } = open(testPort({ held: true }).factory);
+  const refresh = Promise.withResolvers<void>();
+  try {
+    await client.catalog.upsert(asInput(testDeploymentConnection({ kind: "personal" })));
+    await client.initialize();
+    await vi.waitFor(() => expect(client.getSnapshot().selection.session).not.toBeNull());
+    const connection = client.getSnapshot().selection.session!.connection;
+    const order: string[] = [];
+    if (!("wake" in connection) || typeof connection.wake !== "function")
+      throw new Error("The selected connection cannot wake.");
+    const controller = connection as typeof connection & { wake(): void };
+    vi.spyOn(controller, "wake").mockImplementation(() => {
+      order.push("wake");
+    });
+    const request = vi.spyOn(client.directoryRefresh, "request").mockImplementation(async () => {
+      order.push("directory");
+      await refresh.promise;
+      return "refreshed";
+    });
+    const foreground = client.foregrounded();
+    expect(request).toHaveBeenCalledExactlyOnceWith("app-focus");
+    expect(order).toEqual(["wake", "directory"]);
+    refresh.resolve();
+    await foreground;
+  } finally {
+    refresh.resolve();
+    client.dispose();
+  }
+});
+
+it.each(["background", "freeze"] as const)(
+  "flushes pending drafts and checkpoints on %s without a debounce timer",
+  async (event) => {
+    const background = new Set<() => void>();
+    const freeze = new Set<() => void>();
+    const flushSavedState = vi.fn();
+    const { client, privateFiles } = open(
+      testPort({
+        held: true,
+        configureClient: (host) => {
+          Object.assign(host, { flushSavedState });
+        },
+      }).factory,
+      undefined,
+      {
+        lifecycle: {
+          getSnapshot: () => ({ network: "online", visibility: "foreground" }),
+          onNetworkChange: () => () => undefined,
+          onForeground: () => () => undefined,
+          onBackground: (listener) => {
+            background.add(listener);
+            return () => background.delete(listener);
+          },
+          onFreeze: (listener) => {
+            freeze.add(listener);
+            return () => freeze.delete(listener);
+          },
+        },
+      },
+    );
+    try {
+      await client.catalog.upsert(asInput(testDeploymentConnection({ kind: "personal" })));
+      await client.initialize();
+      await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+      vi.useFakeTimers();
+      const edit = client.drafts.writeDraft(
+        serverId,
+        "viewer",
+        "thread",
+        "held before suspension",
+        {
+          debounce: true,
+        },
+      );
+      expect(await privateFiles.readFile("/private/drafts.json", 16_384)).toBeNull();
+      for (const listener of event === "background" ? background : freeze) listener();
+      await edit;
+      const stored = (await privateFiles.readFile("/private/drafts.json", 16_384))!;
+      expect(new TextDecoder().decode(stored)).toContain("held before suspension");
+      expect(flushSavedState).toHaveBeenCalledTimes(1);
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("restores and attaches a remembered selection without rewriting its preference", async () => {
+  const files = new MemoryPrivateFilesystem();
+  await files.writeFileAtomic(
+    "/private/selection.json",
+    JSON.stringify({ schemaVersion: 1, selectedDeploymentId: serverId }),
+  );
+  const { client } = open(testPort({ held: true }).factory, files);
+  const writes = vi.spyOn(files, "writeFileAtomic");
+  try {
+    await client.catalog.upsert(asInput(testDeploymentConnection({ kind: "personal" })));
+    const boot = client.initialize();
+    expect(client.initialize()).toBe(boot);
+    await boot;
+    await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+    expect(writes.mock.calls.map(([path]) => path)).not.toContain("/private/selection.json");
+  } finally {
+    client.dispose();
+  }
 });

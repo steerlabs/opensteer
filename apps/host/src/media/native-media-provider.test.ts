@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createId, OpensteerError } from "@opensteer/core";
 import type { MediaDisplaySource } from "@opensteer/media";
+import { displayFirstFrameTimeoutMs } from "@opensteer/protocol";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
@@ -205,6 +206,71 @@ describe("NativeMediaProvider", () => {
     expect(f.starts()).toHaveLength(2);
     expect(f.starts()[1]!.streamId).not.toBe(first.streamId);
   });
+
+  it.each([
+    { stopDelayMs: 2_500, reason: "replacement starts" },
+    { stopDelayMs: null, reason: "capture-timeout" },
+  ])(
+    "gives a returning owner the picture deadline while a warm capture drains ($reason)",
+    async ({ stopDelayMs }) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const f = setup();
+      f.current(f.makeTab(windowId()).windowId);
+      try {
+        const auth = await f.authorize(f.owner);
+        if (!auth.allowed) throw new Error("Missing owner view authorization");
+        const warm = await f.attach(auth, 1);
+        const first = f.starts()[0]!;
+        warm.detach();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.messages.at(-1)).toMatchObject({
+          type: "host.integrations.media.demand",
+          warm: { sources: [f.owner] },
+        });
+        f.provider.onProducerFailure(
+          { stream: 1, targetKey: auth.targetKey, target: { kind: "display", source: f.owner } },
+          "encoder-failed",
+          true,
+        );
+
+        const settled = vi.fn();
+        const waiting = f.attach(await f.authorize(f.owner), 2).then(settled, settled);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(settled).not.toHaveBeenCalled();
+        expect(f.endDisplaySource).not.toHaveBeenCalled();
+        expect(f.starts()).toHaveLength(1);
+
+        if (stopDelayMs === null) {
+          await vi.advanceTimersByTimeAsync(displayFirstFrameTimeoutMs - 2_000);
+          await waiting;
+          expect(settled).toHaveBeenCalledExactlyOnceWith(new Error("capture-timeout"));
+          expect(f.endDisplaySource).toHaveBeenCalledExactlyOnceWith(
+            f.owner,
+            f.computerId,
+            "capture-timeout",
+          );
+        } else {
+          await vi.advanceTimersByTimeAsync(stopDelayMs - 2_000);
+          f.provider.handleEvent(f.computerId, {
+            ...f.fence,
+            type: "runner.integrations.media.stopped",
+            streamId: first.streamId,
+            reason: "encoder-failed",
+          });
+          await waiting;
+          expect(f.starts()[1]).toMatchObject({
+            stream: 2,
+            timeoutMs: displayFirstFrameTimeoutMs - stopDelayMs,
+          });
+          expect(f.starts()[1]!.streamId).not.toBe(first.streamId);
+          expect(f.endDisplaySource).not.toHaveBeenCalled();
+        }
+      } finally {
+        f.provider.close();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("closes only the aliases of the changed provider source", async () => {
     const f = setup();

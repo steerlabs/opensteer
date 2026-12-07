@@ -656,6 +656,22 @@ export class ThreadService {
         });
     }
   }
+  async stopTask(actor: ThreadActor, command: Command<"thread.stop">, door?: CommandAuthority) {
+    if (actor.kind !== "person" && (!door || !isCommandAuthority(door)))
+      throw new OpensteerError({
+        code: "internal",
+        message: "An agent's task stop goes through the command door",
+      });
+    return this.options.commands.stopTask({
+      ...command,
+      requestedBy: actor.userId,
+      subject: door?.subject ?? { kind: "person" },
+      authoritySource: door?.identity.authoritySource ?? {
+        kind: "user-session",
+        userId: actor.userId,
+      },
+    });
+  }
   async interrupt(actor: ThreadActor, command: Command<"run.interrupt">, door?: CommandAuthority) {
     if (actor.kind !== "person") await this.assertTarget(actor, command.threadId);
     const result = await this.options.commands.sendControl({

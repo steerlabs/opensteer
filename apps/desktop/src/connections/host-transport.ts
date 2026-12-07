@@ -68,6 +68,7 @@ export interface DesktopBrowserSocketObservation {
   readonly sessionId: BrowserSessionId;
   readonly mode: "control";
   readonly type: "admitted" | "closed";
+  readonly code?: number;
 }
 
 export type DesktopBrowserControlObservation =
@@ -741,29 +742,35 @@ export class DesktopHostTransport extends HostTransport {
         }
       }
     };
-    const observe = (type: DesktopBrowserSocketObservation["type"]) => {
-      if (browser)
-        for (const listener of this.#browserControlListeners) {
-          try {
-            listener({ connectionId, ownerId, ...browser, type });
-          } catch {
-            /* Observers cannot retain a socket. */
-          }
+    const observe = (type: DesktopBrowserSocketObservation["type"], code?: number) => {
+      if (!browser) return;
+      const event: DesktopBrowserSocketObservation = {
+        connectionId,
+        ownerId,
+        ...browser,
+        type,
+        ...(code === undefined ? {} : { code }),
+      };
+      for (const listener of this.#browserControlListeners) {
+        try {
+          listener(event);
+        } catch {
+          /* Observers cannot retain a socket. */
         }
-      if (browser)
-        for (const listener of this.#browserSocketListeners) {
-          try {
-            listener({ connectionId, ownerId, ...browser, type });
-          } catch {
-            // An observer cannot keep a renderer's socket alive.
-          }
+      }
+      for (const listener of this.#browserSocketListeners) {
+        try {
+          listener(event);
+        } catch {
+          // An observer cannot keep a renderer's socket alive.
         }
+      }
     };
-    const release = () => {
+    const release = (code?: number) => {
       if (closed) return;
       closed = true;
       this.#sockets.delete(connectionId);
-      observe("closed");
+      observe("closed", code);
       if (realtimeOpened) {
         realtimeOpened = false;
         observeRealtime("closed");
@@ -785,9 +792,9 @@ export class DesktopHostTransport extends HostTransport {
     // believes open, and nothing it does will replace it.
     const end = (code: number, reason: string, initiator: SocketEndInitiator): void => {
       if (closed) return;
-      release();
       const closeCode = Number.isInteger(code) && code >= 0 && code <= 4_999 ? code : 1_006;
       const closeReason = boundedMessage(reason);
+      release(closeCode);
       deliver({ code: closeCode, reason: closeReason, type: "close" });
       diagnose("desktop.host-socket.closed", {
         code: closeCode,

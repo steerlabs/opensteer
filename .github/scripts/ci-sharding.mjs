@@ -1,10 +1,10 @@
 /** Weight in ms for a file without a recorded duration; also each recorded file's startup allowance. */
 export const unknownDuration = { tests: 1_500, integration: 3_000 };
 
-// Total duration alone can put a bulk seed beside several browser/runtime or
-// migration suites, exhausting their operation budgets. No suite needs this today.
+// Parity builds plugins and enrolls computers in one setup hook. Keep it away
+// from long-running suites that can occupy the other workers for the whole hook.
 export const integrationContention = {
-  files: [],
+  files: ["apps/host/src/commands/tool-parity.integration.test.ts"],
   maxCompanionDuration: 30_000,
 };
 

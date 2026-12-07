@@ -135,8 +135,16 @@ class SessionClientAction<I, O> implements ClientAction<I, O> {
               operation: "action",
               label: this.#spec.label,
             });
+            const kind =
+              issue?.code === "not-sent"
+                ? ("not-sent" as const)
+                : failure.kind === "cancelled" ||
+                    failure.outcomeUnknown ||
+                    issue?.code === "unconfirmed"
+                  ? ("unconfirmed" as const)
+                  : ("rejected" as const);
             return {
-              kind: failure.kind === "rejection" ? ("rejected" as const) : ("unconfirmed" as const),
+              kind,
               issue: issue && {
                 ...issue,
                 ...(this.#spec.done ? { done: this.#spec.done } : {}),

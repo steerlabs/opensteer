@@ -83,7 +83,8 @@ describe("one tab list", () => {
     expect(new Set(members.tabIds.map((id) => row(id).dataset.kind))).toEqual(
       new Set(["page", "window", "phone", "plugin"]),
     );
-    expect(element(".side-section--tabs .side-list").lastElementChild?.className).toContain(
+    // New tab follows the list, outside it: it never scrolls away with the rows.
+    expect(element(".side-section--tabs .side-list").nextElementSibling?.className).toContain(
       "side-new",
     );
     // A tab the Host cannot show says why, in its row.

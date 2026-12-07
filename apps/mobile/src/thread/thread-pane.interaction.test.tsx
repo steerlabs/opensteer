@@ -42,6 +42,7 @@ import {
   AssignmentSummarySchema,
   BrowserPageContentPartSchema,
   createId,
+  idleTaskWork,
   RunIdSchema,
   TabIdSchema,
   PlaceEnteredEventViewSchema,
@@ -159,6 +160,7 @@ const harness = vi.hoisted(() => ({
     readonly onScroll?: (event: object) => void;
     readonly onScrollBeginDrag?: () => void;
     readonly onScrollEndDrag?: () => void;
+    readonly onTouchCancel?: () => void;
     readonly onMomentumScrollBegin?: () => void;
     readonly onMomentumScrollEnd?: () => void;
     readonly onViewableItemsChanged?: (info: {
@@ -572,7 +574,8 @@ vi.mock("../ui/mobile-client-context.js", () => ({
     },
   }),
   // Home's context line names the computer from its row.
-  useMobileState: () => ({ rows: [{ deploymentId, name: "Studio Mac" }] }),
+  useMobileSelector: (select: (snapshot: unknown) => unknown) =>
+    select({ rows: [{ deploymentId, name: "Studio Mac" }] }),
   useSelectedHostClient: () => harness.activeHost,
 }));
 vi.mock("../ui/notifications-context.js", () => ({
@@ -1171,6 +1174,7 @@ function snapshotFor(input: {
   readonly queue?: readonly ThreadInputQueue["items"][number][];
   readonly requests?: readonly Request[];
   readonly run: { readonly id: string; readonly status: "running" | "waiting" } | null;
+  readonly work?: HostSnapshot["threads"][number]["work"];
   readonly threadId: string;
 }): TranscriptFixtureSnapshot {
   const status = input.run === null ? "idle" : input.run.status;
@@ -1225,7 +1229,12 @@ function snapshotFor(input: {
     threadVisits: {},
     threads: base.threads.map((thread) =>
       thread.id === input.threadId
-        ? { ...thread, inputQueuePaused: input.paused ?? false, status }
+        ? {
+            ...thread,
+            inputQueuePaused: input.paused ?? false,
+            status,
+            work: input.work ?? idleTaskWork,
+          }
         : thread,
     ),
     transcripts: { ...base.transcripts, [input.threadId]: [...input.entries] },
@@ -1297,6 +1306,10 @@ function fakeHost(initial: FixtureHostSnapshot) {
   // What the Host answers the next "Load earlier" with: the transcript with that page merged in.
   let earlierPage: TranscriptFixtureSnapshot | null = null;
   const listeners = new Set<() => void>();
+  const transcriptListeners = new Set<() => void>();
+  const publishTranscript = () => {
+    for (const listener of transcriptListeners) listener();
+  };
   const runPlaces = new RunPlaceStore();
   const placeActivity = new PlaceActivityStore();
   // This device's view of each page tab, bound once it is activated here.
@@ -1336,12 +1349,14 @@ function fakeHost(initial: FixtureHostSnapshot) {
       : { type: command.type, message: { id: createId("message") } },
   );
   const stopRun = vi.fn(async (_threadId: string) => undefined);
+  const stopTask = vi.fn(async (_threadId: string) => undefined);
   const resumeThreadInputQueue = vi.fn(async (_threadId: string) => undefined);
   const loadEarlierTranscript = vi.fn(
     async (_threadId: string, _options?: { readonly throughItemId?: string }) => {
       if (earlierPage !== null) {
         snapshot = { ...earlierPage, deploymentId };
         earlierPage = null;
+        publishTranscript();
         for (const listener of listeners) listener();
       }
       return true;
@@ -1423,14 +1438,19 @@ function fakeHost(initial: FixtureHostSnapshot) {
     const next = buildTranscriptView(value, id);
     if (
       existing &&
+      existing.runQueue.length === next.runQueue.length &&
+      existing.runQueue.every((run, index) => run === next.runQueue[index])
+    )
+      next.runQueue = existing.runQueue;
+    if (
+      existing &&
       existing.entries === next.entries &&
       existing.requests === next.requests &&
       existing.inputQueue === next.inputQueue &&
       existing.synchronized === next.synchronized &&
       existing.hasMore === next.hasMore &&
       existing.cuts === next.cuts &&
-      existing.runQueue.length === next.runQueue.length &&
-      existing.runQueue.every((run, index) => run === next.runQueue[index])
+      existing.runQueue === next.runQueue
     )
       return existing;
     views.set(id, next);
@@ -1444,8 +1464,8 @@ function fakeHost(initial: FixtureHostSnapshot) {
     getThreadTranscript: (id: string) => {
       return {
         subscribe: (listener: () => void) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
+          transcriptListeners.add(listener);
+          return () => transcriptListeners.delete(listener);
         },
         getSnapshot: () => transcriptView(snapshot, id),
       };
@@ -1516,6 +1536,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
     steerThreadInput: vi.fn(async () => undefined),
     stopRun,
+    stopTask,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -1585,15 +1606,18 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
     loadEarlierTranscript,
     loadDeferredWork,
+    publishTranscript,
     move(next: FixtureHostSnapshot) {
       snapshot = { ...next, deploymentId } as TranscriptFixtureSnapshot;
       act(() => {
+        publishTranscript();
         for (const listener of listeners) listener();
       });
     },
     resumeThreadInputQueue,
     stopComputerSession,
     stopRun,
+    stopTask,
   };
 }
 
@@ -1798,6 +1822,31 @@ function sent(dispatch: ReturnType<typeof fakeHost>["dispatch"]): readonly strin
 }
 
 const queueControls = ["Queued", "Paused", "Resume", "Steer", "Up next", "Edit", "Remove"] as const;
+
+it("holds the transcript list across cut bookkeeping and unrelated draft edits", async () => {
+  const snapshot = snapshotFor({ entries: [], run: null, threadId: workId });
+  const host = fakeHost(snapshot);
+  const { drafts } = await mount(host, workId);
+  const before = harness.list;
+  expect(before).not.toBeNull();
+  harness.cuts++;
+  act(host.publishTranscript);
+  expect(harness.list === before).toBe(true);
+  await act(async () => {
+    const written = drafts.writeDraft(deploymentId, userId, otherWorkId, "Draft in another task");
+    await drafts.flush();
+    await written;
+  });
+  expect(harness.list === before).toBe(true);
+  host.move(
+    snapshotFor({
+      entries: [wrote("A new reply", createId("run"), workId)],
+      run: null,
+      threadId: workId,
+    }),
+  );
+  expect(harness.list === before).toBe(false);
+});
 
 describe("a conversation with a page", () => {
   const page = includedPage;
@@ -2062,6 +2111,7 @@ describe("a conversation with a page", () => {
     const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
     const first = await mount(host, workId, { draftPage: included, files });
     await type(first.container, "Message", "Explain this");
+    await act(async () => first.drafts.flush());
     await act(async () => first.root.render(<div />));
     expect(host.dispatch).not.toHaveBeenCalled();
     // Coming back, after a restart even, the words and the page are both still there.
@@ -2300,7 +2350,7 @@ it("renders this thread's transcript, stream, requests, input queue, run queue a
     waiting.body,
   );
   await move({ runQueue: [] });
-  expect(hasButton(container, "Stop this run")).toBe(false);
+  expect(hasButton(container, "Stop the task")).toBe(false);
   await move({
     threads: snapshot.threads.map((thread) =>
       thread.id === workId ? { ...thread, status: "archived" } : thread,
@@ -2751,6 +2801,34 @@ describe("a link into Chat", () => {
     expect(harness.scrollToOffset).toHaveBeenCalled();
   });
 
+  it("keeps native drag ownership across a long pause until a touch is cancelled", async () => {
+    const host = fakeHost(
+      snapshotFor({ entries: chatAtWork().entries, run: null, threadId: conversationId }),
+    );
+    await mount(host, conversationId);
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        harness.list?.onLayout?.({ nativeEvent: { layout: { height: 600, width: 390 } } });
+        harness.list?.onScrollBeginDrag?.();
+        vi.advanceTimersByTime(4_000);
+      });
+      harness.scrollToOffset.mockClear();
+      act(() => harness.list?.onContentSizeChange?.(390, 2_000));
+      expect(harness.scrollToOffset).not.toHaveBeenCalled();
+      act(() => {
+        harness.list?.onTouchCancel?.();
+        harness.list?.onContentSizeChange?.(390, 2_100);
+      });
+      expect(harness.scrollToOffset).toHaveBeenCalledExactlyOnceWith({
+        animated: false,
+        offset: 1_500,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps paging earlier through a drag up while the rows above update in place", async () => {
     const chat = chatAtWork();
     const host = fakeHost(
@@ -3162,6 +3240,53 @@ describe("a link to an approval", () => {
     expect(harness.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 2 }));
   });
 
+  it.each(["onScrollEndDrag", "onTouchCancel"] as const)(
+    "holds a delayed receipt through an active drag until %s",
+    async (endDrag) => {
+      const first = joinedExchange("Plan the trip", "Also book the hotel", "Booked both.");
+      const second = exchange("Send Maya the agenda", "Sent it.");
+      const host = fakeHost(
+        snapshotFor({
+          earlier: true,
+          entries: second.entries,
+          run: null,
+          threadId: conversationId,
+        }),
+      );
+      host.holdEarlier(
+        snapshotFor({
+          entries: [...first.entries, ...second.entries],
+          run: null,
+          threadId: conversationId,
+        }),
+      );
+      const release = Promise.withResolvers<void>();
+      const loadEarlier = host.loadEarlierTranscript.getMockImplementation()!;
+      host.loadEarlierTranscript.mockImplementationOnce(async (...args) => {
+        await release.promise;
+        return loadEarlier(...args);
+      });
+      await mount(host, conversationId, { requestId: first.receipt.requestId });
+      expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(1);
+      act(() => harness.list?.onScrollBeginDrag?.());
+      release.resolve();
+      await settle();
+      expect(harness.scrollToIndex).not.toHaveBeenCalled();
+      expect(harness.navigate).not.toHaveBeenCalled();
+
+      act(() => harness.list?.[endDrag]?.());
+      expect(harness.scrollToIndex).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ index: 2 }),
+      );
+      expect(harness.navigate).toHaveBeenCalledExactlyOnceWith(
+        "ConversationActivity",
+        expect.objectContaining({ messageId: first.receipt.id }),
+      );
+      act(() => harness.list?.[endDrag]?.());
+      expect(harness.scrollToIndex).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("leaves an approval still waiting in the composer, and moves nothing once it is answered", async () => {
     const runId = createId("run");
     const ask = said("Send Maya the agenda", runId);
@@ -3478,6 +3603,7 @@ describe("a reply at work on a Mac", () => {
         machines,
         offline,
         run: { id: runId, status: "running" },
+        work: { ...idleTaskWork, phase: "background" },
         threadId: conversationId,
       });
 
@@ -3914,12 +4040,33 @@ describe("a task", () => {
         'button[aria-description="Hides this reply\'s steps"][aria-expanded="true"]',
       ),
     ).not.toBeNull();
-    expect(button(container, "Stop this run").dataset["kind"]).toBe("stop");
+    expect(button(container, "Stop the task").dataset["kind"]).toBe("stop");
     expect(hasButton(container, "Stop the reply")).toBe(false);
     expect(headers.at(-1)?.title).toBe(base.threads.find(({ id }) => id === workId)?.title);
   });
 
-  it("says an offline Stop didn't go out beside it, and lets the line go with the run", async () => {
+  it.each([false, true])(
+    "stops a parent with delegated work and own Run active: %s",
+    async (active) => {
+      const task = taskAtWork();
+      const work = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } };
+      const host = fakeHost(
+        snapshotFor({
+          entries: active ? task.entries : [],
+          run: active ? { id: task.runId, status: "running" } : null,
+          threadId: workId,
+          work,
+        }),
+      );
+      const { container } = await mount(host, workId);
+      expect(text(container)).toContain("Waiting on 2 tasks");
+      await press(container, "Stop the task");
+      expect(host.stopTask).toHaveBeenCalledExactlyOnceWith(workId);
+      expect(host.stopRun).not.toHaveBeenCalled();
+    },
+  );
+
+  it("says an offline task Stop didn't go out", async () => {
     const task = taskAtWork();
     const running = snapshotFor({
       entries: task.entries,
@@ -3929,71 +4076,90 @@ describe("a task", () => {
     const host = fakeHost({ ...running, network: "offline" });
     const { container } = await mount(host, workId);
 
-    await press(container, "Stop this run");
-    expect(host.stopRun).not.toHaveBeenCalled();
+    await press(container, "Stop the task");
+    expect(host.stopTask).not.toHaveBeenCalled();
     expect(text(container)).toContain("Not stopped");
-
-    // Back online the line still says what that tap came to, until the run ends by itself.
-    host.move({ ...running, network: "online" });
-    await settle();
-    host.move(snapshotFor({ entries: task.entries, run: null, threadId: workId }));
-    await settle();
-    expect(hasButton(container, "Stop this run")).toBe(false);
-    expect(text(container)).not.toContain("Not stopped");
   });
 
-  it("keeps a lost Stop reply uncertain while the original run is still active", async () => {
+  it("keeps a task Stop uncertain when only its own Run is known to be stopping", async () => {
     const task = taskAtWork();
-    const running = snapshotFor({
+    const work = { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 1 } };
+    const running = {
       entries: task.entries,
-      run: { id: task.runId, status: "running" },
+      run: { id: task.runId, status: "running" as const },
       threadId: workId,
+      work,
+    };
+    const host = fakeHost(snapshotFor(running));
+    host.stopTask.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const { container } = await mount(host, workId);
+    await press(container, "Stop the task");
+    expect(text(container)).toContain("Couldn't confirm");
+
+    const [ask, , ...rest] = task.entries;
+    host.move(
+      snapshotFor({
+        ...running,
+        entries: [ask!, ran(task.runId, { stopping: true }), ...rest],
+      }),
+    );
+    await settle();
+    expect(text(container)).toContain("Couldn't confirm");
+  });
+
+  it("keeps a lost reply Stop uncertain until the original Run starts stopping", async () => {
+    const chat = chatAtWork();
+    const running = snapshotFor({
+      entries: chat.entries,
+      run: { id: chat.runB, status: "running" },
+      threadId: conversationId,
     });
     const host = fakeHost(running);
     host.stopRun.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-    const { container } = await mount(host, workId);
-    await press(container, "Stop this run");
-    expect(host.stopRun).toHaveBeenCalledExactlyOnceWith(workId);
+    const { container } = await mount(host, conversationId);
+    await press(container, "Stop the reply");
+    expect(host.stopRun).toHaveBeenCalledExactlyOnceWith(conversationId);
     expect(text(container)).toContain("Couldn't confirm");
     host.move({ ...running, network: "offline" });
     host.move(running);
     await settle();
     expect(text(container)).toContain("Couldn't confirm");
     expect(text(container)).not.toContain("Not stopped");
-    // The stop fact lands after the reconnection's check: it settles the line by itself.
-    const [ask, , ...rest] = task.entries;
+
     host.move(
       snapshotFor({
-        entries: [ask!, ran(task.runId, { stopping: true }), ...rest],
-        run: { id: task.runId, status: "running" },
-        threadId: workId,
+        entries: chat.entries.map((entry) =>
+          entry.kind === "run" && entry.runId === chat.runB ? { ...entry, stopping: true } : entry,
+        ),
+        run: { id: chat.runB, status: "running" },
+        threadId: conversationId,
       }),
     );
     await settle();
     expect(text(container)).not.toContain("Couldn't confirm");
   });
 
-  it("settles an unconfirmed Stop for its original run when a different run starts", async () => {
-    const task = taskAtWork();
+  it("settles an unconfirmed reply Stop when a different Run starts", async () => {
+    const chat = chatAtWork();
     const running = snapshotFor({
-      entries: task.entries,
-      run: { id: task.runId, status: "running" },
-      threadId: workId,
+      entries: chat.entries,
+      run: { id: chat.runB, status: "running" },
+      threadId: conversationId,
     });
     const host = fakeHost(running);
     host.stopRun.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-    const { container } = await mount(host, workId);
-    await press(container, "Stop this run");
+    const { container } = await mount(host, conversationId);
+    await press(container, "Stop the reply");
     expect(text(container)).toContain("Couldn't confirm");
     const next = snapshotFor({
-      entries: task.entries,
+      entries: chat.entries,
       run: { id: createId("run"), status: "running" },
-      threadId: workId,
+      threadId: conversationId,
     });
     host.move({ ...running, network: "offline" });
     host.move(next);
     await settle();
-    expect(hasButton(container, "Stop this run")).toBe(true);
+    expect(hasButton(container, "Stop the reply")).toBe(true);
     expect(text(container)).not.toContain("Not stopped");
     expect(text(container)).not.toContain("Couldn't confirm");
   });
@@ -6272,9 +6438,13 @@ it("says a refused Home draft isn't saved, before and after the computer answers
     ),
   );
   await type(container, "Message", "Book the flights");
+  await act(async () => drafts.flush());
   expect(text(container)).not.toContain("Couldn't save this draft");
   files.full = true;
   await type(container, "Message", "Book the flights for Friday");
+  await act(async () => {
+    await expect(drafts.flush()).rejects.toThrow("This device has no space left.");
+  });
   expect(
     container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value,
   ).toBe("Book the flights for Friday");
@@ -6297,6 +6467,7 @@ it("says a refused Home draft isn't saved, before and after the computer answers
   expect(text(container)).toContain("Couldn't save this draft on this device.");
   files.full = false;
   await type(container, "Message", "Book the flights for Friday morning");
+  await act(async () => drafts.flush());
   expect(text(container)).not.toContain("Couldn't save this draft");
   const relaunched = createThreadDraftStore({
     filePath: "/private/new-task.json",
@@ -6353,6 +6524,7 @@ describe("a new task Ask started", () => {
       ]),
     );
     await type(first.container, "Message", "Compare these");
+    await act(async () => first.drafts.flush());
     expect(text(first.container)).toContain("Research page");
     await act(async () => first.root.render(<div />));
 

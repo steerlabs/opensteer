@@ -17,7 +17,7 @@ export const AppRuntimeSpecSchema = z.strictObject({
     .string()
     .regex(/^[a-f0-9]{64}$/u)
     .optional(),
-  packageSource: z.strictObject({ url: z.url(), token: z.string().min(1).max(8192) }).optional(),
+  packageSource: z.strictObject({ token: z.string().min(1).max(8192) }).optional(),
 
   command: z.string().min(1).max(16_384),
   prepare: AppServerPrepareSchema.optional(),

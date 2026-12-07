@@ -1,3 +1,5 @@
+import { useShowsLive } from "../ui/connection-live.js";
+import { useSessionRow } from "../thread/agent-session-hooks.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useHostSelector, useHostSnapshot } from "@opensteer/client/react";
 import {
@@ -196,6 +198,9 @@ function NeedsYouRow(props: {
     () => onOpen(entry.navigationThreadId, entry.request.id),
     [entry.navigationThreadId, entry.request.id, onOpen],
   );
+  const row = waitingRow(entry, props.listed);
+  const live = useShowsLive(client.connection);
+  const session = useSessionRow(agentRequest ? null : client, row.threadId);
   if (agentRequest) {
     return (
       <ConnectedAgentLine
@@ -212,9 +217,12 @@ function NeedsYouRow(props: {
   return (
     <TaskRowView
       ask={requestTitleText(entry.request.presentation)}
+      hostClient={client}
+      live={live}
       onOpen={open}
       onSetDone={props.onSetDone}
-      row={waitingRow(entry, props.listed)}
+      row={row}
+      session={session}
       selected={false}
       shelf="open"
       time={null}

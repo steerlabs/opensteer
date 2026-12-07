@@ -265,7 +265,6 @@ const HostEnvironmentSchema = z.object({
     "Workspace payload retention must be at most 30 days",
   ),
   OPENSTEER_CANONICAL_ORIGIN: z.url(),
-  OPENSTEER_RUNTIME_ORIGIN: optionalUrl,
   OPENSTEER_SIGNUP_POLICY: z.enum(["closed", "invite-only", "open"]).default("invite-only"),
   OPENSTEER_MANAGED_HOME_ID: z.preprocess(
     (value) => (value === "" ? undefined : value),
@@ -422,7 +421,6 @@ export interface HostConfig {
   };
   readonly privateKeyPath: string | undefined;
   readonly publicKeyPath: string | undefined;
-  readonly runtimeOrigin: URL;
   readonly webDistribution?: {
     readonly directory: string;
     readonly expectedHostVersion: string;
@@ -630,13 +628,6 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     parsed.OPENSTEER_CANONICAL_ORIGIN,
     "OPENSTEER_CANONICAL_ORIGIN",
   );
-  const runtimeOrigin = originUrl(
-    parsed.OPENSTEER_RUNTIME_ORIGIN ?? parsed.OPENSTEER_CANONICAL_ORIGIN,
-    "OPENSTEER_RUNTIME_ORIGIN",
-  );
-  requireSecureServiceUrl(parsed.OPENSTEER_MODE, runtimeOrigin.origin, "OPENSTEER_RUNTIME_ORIGIN", {
-    allowLoopback: isLoopbackBindAddress(parsed.OPENSTEER_BIND_ADDRESS),
-  });
   const exposure = deriveHostExposure({
     bindAddress: parsed.OPENSTEER_BIND_ADDRESS,
     canonicalOrigin,
@@ -782,7 +773,6 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
       : { trustedProxy: parsed.OPENSTEER_TRUSTED_PROXY }),
     privateKeyPath: parsed.OPENSTEER_HOST_PRIVATE_KEY_PATH,
     publicKeyPath: parsed.OPENSTEER_HOST_PUBLIC_KEY_PATH,
-    runtimeOrigin,
     ...(configuredWebDistributionValues === 3
       ? {
           webDistribution: {
@@ -972,7 +962,6 @@ const RunnerEnvironmentSchema = z.object({
   // does not depend on the wire schemas.
   OPENSTEER_COMPUTER_USE_BRIDGE_TOKEN: z.string().min(32).max(4_096).optional(),
   OPENSTEER_COMPUTER_USE_BRIDGE_URL: z.url().optional(),
-  OPENSTEER_RUNNER_CONTROL_CA_PATH: optionalPath,
   OPENSTEER_RUNNER_DATA_DIR: z.string().min(1).default(".opensteer/runner"),
   OPENSTEER_RUNNER_ENROLLMENT_TOKEN: z.string().min(32).max(4_096).optional(),
   OPENSTEER_RUNNER_ENROLLMENT_TOKEN_FD: z.preprocess(
@@ -1025,7 +1014,6 @@ export interface RunnerConfig {
    * than ignored until something asks for a Mac.
    */
   readonly computerUseBridge?: { readonly token: string; readonly url: URL } | undefined;
-  readonly controlCaPath: string | undefined;
   readonly dataDirectory: string;
   readonly deploymentShape: DeploymentShape;
   readonly enrollmentToken: string | undefined;
@@ -1117,7 +1105,6 @@ export function parseRunnerConfig(
     // same environment as an agent one must not open it.
     browserBridge: modules.includes("browser") ? runnerBrowserBridge(parsed) : undefined,
     computerUseBridge: runnerComputerUseBridge(parsed),
-    controlCaPath: parsed.OPENSTEER_RUNNER_CONTROL_CA_PATH,
     dataDirectory: parsed.OPENSTEER_RUNNER_DATA_DIR,
     deploymentShape,
     enrollmentToken,

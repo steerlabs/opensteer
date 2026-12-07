@@ -1,35 +1,21 @@
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.js";
 import type { ItemTextStore } from "../host/item-text-store.js";
 import { emptyThreadView } from "../host/scoped-thread-reader.js";
 import { cardWithProgress, type AgentCard } from "../host/subagent-model.js";
 
+import { useSnapshotSelector } from "./use-host-snapshot.js";
+
 export type ThreadTranscriptSnapshot = typeof emptyThreadView;
+
+const selectTranscript = (view: ThreadTranscriptSnapshot) => view;
 
 export function useThreadTranscript(
   client: HostClient | null,
   threadId: string | null | undefined,
   observed = true,
 ) {
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      if (!client || !threadId) return () => {};
-      const release = observed ? client.observeThread(threadId) : undefined;
-      const unsubscribe = client.getThreadTranscript(threadId)?.subscribe(listener);
-      return () => {
-        unsubscribe?.();
-        release?.();
-      };
-    },
-    [client, observed, threadId],
-  );
-  const read = useCallback(
-    () =>
-      (threadId ? client?.getThreadTranscript(threadId)?.getSnapshot() : undefined) ??
-      emptyThreadView,
-    [client, threadId],
-  );
-  return useSyncExternalStore(subscribe, read, read);
+  return useThreadTranscriptSelector(client, threadId, selectTranscript, Object.is, observed);
 }
 
 /**
@@ -56,40 +42,16 @@ export function useThreadTranscriptSelector<Selection>(
     },
     [client, observed, threadId],
   );
-  const cache = useRef<{
-    hasValue: boolean;
-    lastView: ThreadTranscriptSnapshot | null;
-    lastSelector: ((view: ThreadTranscriptSnapshot) => Selection) | null;
-    lastIsEqual: ((left: Selection, right: Selection) => boolean) | null;
-    value: Selection | undefined;
-  }>({ hasValue: false, lastView: null, lastSelector: null, lastIsEqual: null, value: undefined });
-  const read = useCallback(() => {
-    const view =
-      (threadId ? client?.getThreadTranscript(threadId)?.getSnapshot() : undefined) ??
-      emptyThreadView;
-    const held = cache.current;
-    if (
-      held.hasValue &&
-      held.lastView === view &&
-      held.lastSelector === selector &&
-      held.lastIsEqual === isEqual
-    ) {
-      return held.value as Selection;
-    }
-    const next = selector(view);
-    if (held.hasValue && held.lastIsEqual === isEqual && isEqual(held.value as Selection, next)) {
-      held.lastView = view;
-      held.lastSelector = selector;
-      return held.value as Selection;
-    }
-    held.hasValue = true;
-    held.lastView = view;
-    held.lastSelector = selector;
-    held.lastIsEqual = isEqual;
-    held.value = next;
-    return next;
-  }, [client, isEqual, selector, threadId]);
-  return useSyncExternalStore(subscribe, read, read);
+  const source = useMemo(
+    () => ({
+      subscribe,
+      getSnapshot: () =>
+        (threadId ? client?.getThreadTranscript(threadId)?.getSnapshot() : undefined) ??
+        emptyThreadView,
+    }),
+    [client, subscribe, threadId],
+  );
+  return useSnapshotSelector(source, selector, isEqual);
 }
 
 export function useItemText(store: ItemTextStore | undefined, itemId: string | undefined) {

@@ -23,6 +23,10 @@
     "p95": 0.8,
     "runs": 30
   },
+  "electron-contract": {
+    "p95": 3.5,
+    "runs": 0
+  },
   "integration": {
     "p95": 8.5,
     "runs": 30

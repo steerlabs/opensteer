@@ -15,6 +15,8 @@ import {
 import {
   PluginStore,
   TabStore,
+  connectionStandsAsAdmitted,
+  pluginHoldsConnectionDirectory,
   type OpensteerStore,
   type PluginHostingStore,
 } from "@opensteer/database";
@@ -25,10 +27,11 @@ import { PluginHomeTools, type PluginHomeToolService } from "./plugin-home-tools
 import type { PluginOwnerApi } from "./plugin-owner-api.js";
 import { callOwnPluginTool } from "./plugin-own-tools.js";
 import { tabReadAuthority } from "../tabs/tab-authority.js";
+import { pluginConnectionReads } from "./plugin-connection-reads.js";
 
 /** `plugin`: the page's own plugin said its data changed (`ctx.opensteer.changed()`). */
 export type AppBridgeEventKind =
-  "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv" | "plugin";
+  "tasks" | "tabs" | "requests" | "apps" | "automations" | "connections" | "kv" | "plugin";
 
 export interface AppBridgeInfo {
   readonly available: true;
@@ -211,6 +214,35 @@ export class AppBridgeService {
         if (deleted) this.#notifyKv(appId);
         return { deleted };
       }
+      case "connections.list":
+      case "connections.activity": {
+        const caller = await this.#homeTools.caller(binding);
+        if (!caller || !pluginHoldsConnectionDirectory(caller.agentConnection)) throw unavailable();
+        const connections = pluginConnectionReads(this.#store.database);
+        const output = await (async () => {
+          if (envelope.method === "connections.list") {
+            parseOrBadRequest(z.strictObject({}), params);
+            return { connections: await connections.list(userId) };
+          }
+          const { connectionId, before } = parseOrBadRequest(
+            z.strictObject({
+              connectionId: z.string().min(1).max(255),
+              before: z.string().max(255).optional(),
+            }),
+            params,
+          );
+          return connections.activity(userId, connectionId, before);
+        })();
+        if (
+          !(await connectionStandsAsAdmitted(this.#store.database, {
+            agentConnection: caller.agentConnection ?? null,
+            ownerUserId: userId,
+            subject: { kind: "connection", agentConnectionId: caller.connectionId },
+          }))
+        )
+          throw unavailable();
+        return output;
+      }
       case "home.tools.list": {
         parseOrBadRequest(z.strictObject({}), params);
         return { tools: await this.#homeTools.list(binding) };
@@ -354,6 +386,12 @@ export class AppBridgeService {
         ) {
           const active = await currentCaller();
           if (!active) return;
+          if (
+            checkConnection &&
+            subscribed("connections") &&
+            pluginHoldsConnectionDirectory(active.agentConnection)
+          )
+            kinds.add("connections");
           if (active.grant.scope === "selected") {
             // Check only the identities that changed. No event runs the Home list tools.
             const database = this.#store.database;

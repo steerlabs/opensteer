@@ -73,6 +73,12 @@ export async function runCheckSteps(options: {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: pnpm check\nLocks the checkout and runs typecheck, build, lint, format checks and unit tests.",
+    );
+    process.exit(0);
+  }
   const root = path.resolve(import.meta.dirname, "..");
   const stop = new AbortController();
   const interrupt = () => stop.abort(new Error("Checks interrupted"));

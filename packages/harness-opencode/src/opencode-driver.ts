@@ -129,7 +129,11 @@ import {
   type OpencodeMessageInfo,
   type OpencodePart,
 } from "./protocol.js";
-import { opencodeDisableEnvironment, OpencodeServer } from "./server.js";
+import {
+  opencodeDisableEnvironment,
+  OpencodeServer,
+  type OpencodeServerOptions,
+} from "./server.js";
 import {
   opencodeApiKeySetupMethodId,
   opencodeCompatibleSourceId,
@@ -189,7 +193,11 @@ const OpencodeAuthDocumentSchema = z.record(
   z.looseObject({ key: z.string().max(8_192).optional(), type: z.string().max(64) }),
 );
 
+const interruptTimeoutMs = 30_000;
+
 export interface OpencodeHarnessDependencies {
+  readonly transport?: OpencodeServerOptions["transport"];
+  readonly interruptTimeoutMs?: number;
   /** The `opencode` binary this distribution staged. */
   readonly executable: string;
   /** Arguments that precede `serve`; the tests point the driver at a fake server. */
@@ -445,7 +453,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
       server = await OpencodeServer.start({
         ...(this.#dependencies.arguments ? { args: this.#dependencies.arguments } : {}),
         cacheHome: opencodeCacheHome(context.providerState),
-        config,
+        transport: this.#dependencies.transport,
         configHome: opencodeInspectionConfigHome(context.providerState),
         dataHome: opencodeDataHome(context.providerState),
         environment: context.environment,
@@ -819,6 +827,7 @@ type OpencodePendingRequest = OpencodePendingApproval | OpencodePendingQuestion;
 class OpencodeHarnessSession implements HarnessSession {
   readonly events: AsyncIterable<HarnessEvent>;
   readonly #config: OpencodeHarnessConfig;
+  readonly #interruptTimeoutMs: number;
   readonly #sourceId: string;
   readonly #log: HarnessLog | undefined;
   #context: HarnessSessionContext;
@@ -845,18 +854,17 @@ class OpencodeHarnessSession implements HarnessSession {
     config: OpencodeHarnessConfig,
     sourceId: string,
     context: HarnessSessionContext,
+    stopTimeoutMs: number,
     onClose: (session: OpencodeHarnessSession) => void,
     log?: HarnessLog,
   ) {
     this.#config = config;
+    this.#interruptTimeoutMs = stopTimeoutMs;
     this.#sourceId = sourceId;
     this.#log = log;
     this.#context = context;
     this.#onClose = onClose;
-    this.#publisher = new TurnPublisher({
-      maxBytes: config.maxEventBytes,
-      maxItems: config.maxEventItems,
-    });
+    this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
     this.#abortListener = () => void this.stop();
     context.signal.addEventListener("abort", this.#abortListener, { once: true });
@@ -877,7 +885,14 @@ class OpencodeHarnessSession implements HarnessSession {
         message: "OpenCode session was cancelled before startup",
       });
     }
-    const session = new OpencodeHarnessSession(config, sourceId, context, onClose, log);
+    const session = new OpencodeHarnessSession(
+      config,
+      sourceId,
+      context,
+      dependencies.interruptTimeoutMs ?? interruptTimeoutMs,
+      onClose,
+      log,
+    );
     try {
       await session.#initialize(dependencies, mode);
       return session;
@@ -935,7 +950,7 @@ class OpencodeHarnessSession implements HarnessSession {
           const failure = new OpensteerError({
             code: "harness_error",
             message: formatRetryBudgetMessage(record, active.retry.budgetMs),
-            retryable: false,
+            retryable: true,
           });
           if (this.#server) {
             const server = this.#server;
@@ -1224,7 +1239,7 @@ class OpencodeHarnessSession implements HarnessSession {
     this.#server = await OpencodeServer.start({
       ...(dependencies.arguments ? { args: dependencies.arguments } : {}),
       cacheHome: opencodeCacheHome(context.providerState),
-      config: this.#config,
+      transport: dependencies.transport,
       configHome,
       dataHome: opencodeDataHome(context.providerState),
       disableModelsFetch: this.#sourceId === opencodeCompatibleSourceId,
@@ -2051,7 +2066,7 @@ class OpencodeHarnessSession implements HarnessSession {
       await Promise.race([
         active.completion.promise,
         new Promise<void>((resolveTimer) => {
-          timer = setTimeout(resolveTimer, this.#config.interruptTimeoutMs);
+          timer = setTimeout(resolveTimer, this.#interruptTimeoutMs);
           timer.unref?.();
         }),
       ]);

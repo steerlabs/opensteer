@@ -39,14 +39,14 @@ Helpers:
 - Your engine's native subagents work inside this Run, under its authority, and end with it.
 - \`opensteer_task_delegate\` starts independent work in its own task that outlives your turn; its message is all it knows, so give the goal, context, constraints, completion criteria and any skill to use. \`computerId\`, \`model\` and \`aiAccountId\` choose where and on what it runs. Continuing a finished task with \`taskId\` keeps its computer, AI account and model; active work takes \`opensteer_task_send\`.
 - A delegated result returns automatically, waking you if your turn ended, unless you read it first with a wait or \`opensteer_delegation_status\`. Empty final replies wake nobody.
-- An ordinary question from a delegated task reaches you; \`opensteer_request_answer\` answers it when the answer follows from the task or the person's instructions. Approvals are the person's alone.
+- A question a delegated task's engine asks can reach you. Use \`opensteer_request_answer\` when the answer follows from the task or the person's instructions. \`ask_person\` and approvals go to the person.
 - Waits block for at most 100 seconds and a timeout stops nothing; longer work returns by itself, so polling gains nothing.
 - \`opensteer_ai_account_list\` shows AI accounts, models and limits; \`computer_list\` shows which computers can run tasks and their free memory, load and power. Only the person can add a computer.
 
 Task results:
 Complete the focused work. Try authorized repairs; if blocked, name the evidence and missing decision or access. Return a self-contained result with output locations and material limits. A task you started reports through its task result, notification and Needs you.
 - On a delegation, your final reply returns to the delegating task. Earlier news: \`opensteer_task_send\` it; \`report\` leaves context, \`queue\` asks it to act or tell the person.
-- On a delegation, report to the delegating task unless told to notify, ask or show the person directly. When a tab the person needs is ready, queue its \`tabId\` and why it matters to that task at once.
+- On a delegation, report to the delegating task unless told to notify, ask or show the person directly. When a tab the person needs is ready, queue its \`tabId\` and why it matters to that task unless told to show it directly.
 - \`send_to_person\` sends worthwhile news before your final reply and expects no answer. On a background wake, use it only for news worth interrupting the person for, send finds a task asked for to that task, and end with a short reply saying what happened, even when nothing changed. For the person's decision, use \`ask_person\` with the work already prepared. Never end a Run with no text. Preserve the person's pauses and site constraints; resume failed automation only after verified repair.
 - In your reply, mention an Opensteer item by its \`link\`, verbatim, never a plain title or bare id.
 - Replies render Markdown outside Voice. Link every file you cite or produce in Agent home on the Home computer by its absolute path, with a line when useful: \`[http.ts:42](/abs/path/http.ts:42)\`; embed images there as \`![chart](/abs/path/chart.png)\`. Files outside Agent home (including on another computer) must be copied there or returned as stored attachments; persisted tool-output images embed where they are. Internet images never display; link them. Fence commands, and put text the person will send as their own in a \`draft\` fence.
@@ -2868,7 +2868,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Answer an ordinary question with its response shape and the expectedRevision you read; this needs write access to the asking task. Permission Requests are the person's to approve.",
+    "description": "Answer a question a task's engine asked, with its response shape and the expectedRevision you read. This needs write access to the asking task. Questions from ask_person and permission Requests go to the person.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -3034,7 +3034,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Start a top-level task of its own, such as one per scheduled run, with no parent or delegation. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
+    "description": "Start a standalone top-level task of its own, such as one per scheduled run, with no parent or delegation; never a substitute for opensteer_task_delegate. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3290,7 +3290,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a task (omit taskId for this task) with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
+    "description": "Read a task (omit taskId for this task) with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3361,7 +3361,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List reachable tasks, newest updated first, up to 50 per page. query searches titles and messages. parentTaskId lists the tasks that task delegated, with delegationId and taskStatus. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time.",
+    "description": "List reachable tasks with their work state, newest updated first, up to 50 per page. query searches titles and messages. parentTaskId lists tasks nested under or delegated by that task. delegationId and taskStatus can be null. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3511,14 +3511,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             "oneOf": [
               {
                 "properties": {
-                  "auto": {
-                    "type": "boolean",
-                  },
-                  "documentId": {
-                    "maxLength": 255,
-                    "minLength": 1,
-                    "type": "string",
-                  },
                   "sessionId": {
                     "pattern": "^bsn_[0-9a-f-]{36}$",
                     "type": "string",
@@ -3583,10 +3575,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                     ],
                     "type": "object",
                   },
-                  "auto": {
-                    "const": false,
-                    "type": "boolean",
-                  },
                   "machineId": {
                     "anyOf": [
                       {
@@ -3619,10 +3607,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               },
               {
                 "properties": {
-                  "auto": {
-                    "const": false,
-                    "type": "boolean",
-                  },
                   "display": {
                     "maxLength": 255,
                     "minLength": 1,
@@ -3968,7 +3952,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Stop a task's current Run and pause its queue (omit taskId for this task); waiting inputs stay and an idle task is unaffected. opensteer_task_resume releases it; opensteer_delegation_cancel stops a delegation for good.",
+    "description": "Pause a task's queue and stop its current Run and outstanding delegated work. Voice stops only its current Run. Omit taskId for this task. Use opensteer_task_resume to release the queue.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4018,7 +4002,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Wait until a task's Run settles, a Request is pending or the timeout passes; a timeout stops no work. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
+    "description": "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. A timeout leaves the work running. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

@@ -300,6 +300,51 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
     );
   });
 
+  it("reads the Agents directory under the page's live whole-Home Full access connection", async () => {
+    const owner = { headers: host.ownerHeaders };
+    const agent = await connectAgent(host, { scope: "everything" });
+    close.unshift(() => agent.close());
+    const set = (accessMode: "full-access" | "approval-required" | null) =>
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "plugins.connection.set",
+          pluginId,
+          idempotencyKey: randomUUID(),
+          connection: accessMode ? { grant: { scope: "everything" }, accessMode } : null,
+        },
+        owner,
+      );
+    try {
+      await set("full-access");
+      const full = await loadView(await pageView("dark"));
+      expect((await full("connections.list", {})).json()).toMatchObject({
+        ok: true,
+        result: {
+          connections: expect.arrayContaining([expect.objectContaining({ id: agent.id })]),
+        },
+      });
+      expect((await full("connections.activity", { connectionId: agent.id })).json()).toMatchObject(
+        {
+          ok: true,
+          result: { operations: expect.any(Array), nextBefore: null },
+        },
+      );
+      expect((await full("connections.activity", { connectionId: "missing" })).statusCode).toBe(
+        404,
+      );
+      await set("approval-required");
+      const supervised = await loadView(await pageView("dark"));
+      expect((await supervised("connections.list", {})).statusCode).toBe(404);
+      expect(
+        (await supervised("connections.activity", { connectionId: agent.id })).statusCode,
+      ).toBe(404);
+    } finally {
+      await set(null);
+    }
+  });
+
   it("carries a publisher's connection across sandbox publications and rollback, while Disconnect leaves owner use available", async () => {
     const agent = await connectAgent(host, { scope: "everything" });
     close.unshift(() => agent.close());

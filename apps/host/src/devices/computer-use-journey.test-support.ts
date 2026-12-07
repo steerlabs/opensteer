@@ -1530,7 +1530,7 @@ export async function openGateway(
   });
   await service.handle(
     {
-      headers: { host: "opensteer.example.test", origin: "https://opensteer.example.test" },
+      headers: { host: "opensteer.example.test" },
       method: "POST",
     } as never,
     {

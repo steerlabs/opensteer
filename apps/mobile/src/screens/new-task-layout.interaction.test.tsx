@@ -168,11 +168,11 @@ vi.mock("../ui/mobile-client-context.js", async (actual) => ({
   ...(await actual<typeof import("../ui/mobile-client-context.js")>()),
   useMobileClient: () => ({
     drafts: {
-      getVersion: () => 0,
+      getKeyVersion: () => 0,
       readDictatedText: () => null,
       readDraft: () => (typed.text === null ? null : { text: typed.text }),
       readDraftUnsaved: () => false,
-      subscribe: () => () => undefined,
+      subscribeKey: () => () => undefined,
       writeDraft: async (_deployment: string, _user: string, _key: string, text: string) => {
         typed.text = text;
       },

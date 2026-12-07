@@ -1,3 +1,4 @@
+import { useDraftVersion } from "./use-draft-version.js";
 import { useThreadTranscript } from "@opensteer/client/react";
 import type { ClientScope } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
@@ -43,15 +44,7 @@ import {
 } from "@opensteer/core";
 import type { HarnessModelDescriptor } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
 import {
@@ -68,7 +61,7 @@ import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.j
 import { NativeMenu, type NativeMenuOption, type NativeMenuSection } from "./composer-menu.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
-import { ComputerBadge } from "./computer-pill.js";
+import { ComputerBadge } from "./computer-badge.js";
 import {
   attachmentKey,
   draftAttachmentPart,
@@ -99,7 +92,7 @@ import { setTaskDone, useTaskDoneLine } from "../threads/task-row.js";
  * it will stand; nothing about it waits in the bar. Only a failure to write it
  * down here is said beside the bar, and the draft stays.
  */
-export function Composer(props: {
+export const Composer = memo(function Composer(props: {
   /** Whether its pane is in front; one stacked out of sight holds no subscription. */
   readonly observed?: boolean;
   readonly variant?: "conversation" | "work";
@@ -152,7 +145,7 @@ export function Composer(props: {
   /** Focus after a quote or an edit has been saved in this draft. */
   readonly focusDraft?: number;
   readonly running: boolean;
-  readonly stopRunId: string | null;
+  readonly replyStopRunId: string | null;
   readonly runStopping: boolean;
   /** Names what Stop stops, where more than one thing on screen can be stopped. */
   readonly stopLabel?: string;
@@ -174,7 +167,7 @@ export function Composer(props: {
   const notifications = useMobileNotifications();
   const { deploymentId, drafts, hostClient, threadId } = props;
   const userId = props.user.id;
-  useSyncExternalStore(drafts.subscribe, drafts.getVersion);
+  useDraftVersion(drafts, deploymentId, userId, threadId);
   const draft = drafts.readDraft(deploymentId, userId, threadId);
   const text = draft?.text ?? "";
   // The caret, as state only so an `@` it follows opens the reference picker.
@@ -184,45 +177,47 @@ export function Composer(props: {
   const [sending, setSending] = useState(false);
   // What Send came to, beside the bar: a message that couldn't be written down here.
   const [failure, setFailure] = useState<ActionLineValue | null>(null);
-  const stopAction = useScreenAction<string, void>(
+  const stopAction = useScreenAction<string | null, void>(
     props.hostClient,
-    `run-stop:${threadId}:${props.stopRunId ?? ""}`,
+    props.replyStopRunId ? `run-stop:${threadId}:${props.replyStopRunId}` : `task-stop:${threadId}`,
     {
-      label: "stop this run",
+      label: props.replyStopRunId ? "stop the reply" : "stop the task",
       done: "stopped",
-      // Stop ends the task's current work, whichever Run that is by the time it lands.
-      execute: async () => {
+      execute: async (runId) => {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-        await props.hostClient.stopRun(threadId);
+        if (runId === null) await hostClient.stopTask(threadId);
+        else await hostClient.stopRun(threadId);
       },
-      reconcile: async (runId) => {
-        const detail = props.hostClient.getThreadTranscript(threadId)?.getSnapshot();
-        if (!detail?.synchronized) return null;
-        const running = detail.runQueue.some(
-          (run) => run.id === runId && run.threadId === threadId,
-        );
-        return !running || runStopRequested(detail.entries, runId)
-          ? { kind: "confirmed", value: undefined }
-          : null;
-      },
+      ...(props.replyStopRunId !== null && {
+        reconcile: async (runId: string | null) => {
+          if (runId === null) return null;
+          const detail = hostClient.getThreadTranscript(threadId)?.getSnapshot();
+          if (!detail?.synchronized) return null;
+          const running = detail.runQueue.some(
+            (run) => run.id === runId && run.threadId === threadId,
+          );
+          return !running || runStopRequested(detail.entries, runId)
+            ? { kind: "confirmed" as const, value: undefined }
+            : null;
+        },
+      }),
     },
   );
   const stopping = stopAction.running;
-  // The fact that the run stopped can land just after the connection is back,
-  // after the ready revision's check: it settles the line as it arrives.
-  const { stopRunId } = props;
+  // A reply Stop can settle from that Run’s evidence. The task Stop covers its whole tree.
+  const { replyStopRunId } = props;
   const detail = useThreadTranscript(props.hostClient, threadId, props.observed ?? true);
   const stopEvidence =
-    stopRunId !== null &&
+    replyStopRunId !== null &&
     detail.synchronized &&
-    (!detail.runQueue.some((run) => run.id === stopRunId && run.threadId === threadId) ||
-      runStopRequested(detail.entries, stopRunId));
+    (!detail.runQueue.some((run) => run.id === replyStopRunId && run.threadId === threadId) ||
+      runStopRequested(detail.entries, replyStopRunId));
   const stopUnconfirmed = stopAction.state.outcome?.kind === "unconfirmed";
   const { reconcile: reconcileStop } = stopAction;
   useEffect(() => {
     if (stopUnconfirmed && stopEvidence) void reconcileStop();
   }, [reconcileStop, stopEvidence, stopUnconfirmed]);
-  const reopenLine = useTaskDoneLine(threadId);
+  const reopenLine = useTaskDoneLine(hostClient, threadId);
   const [draftFailure, setDraftFailure] = useState<string | null>(null);
   const draftNotice = drafts.readDraftUnsaved(deploymentId, userId, threadId)
     ? "This draft could not be saved on this phone."
@@ -351,7 +346,9 @@ export function Composer(props: {
   const changeText = (next: string): void => {
     draftText.current = next;
     speech.syncDraftText(next);
-    void drafts.writeDraft(deploymentId, userId, threadId, next).catch(() => undefined);
+    void drafts
+      .writeDraft(deploymentId, userId, threadId, next, { debounce: true })
+      .catch(() => undefined);
   };
   const editText = (next: string): void => {
     changeText(next);
@@ -527,8 +524,8 @@ export function Composer(props: {
   };
 
   const stop = async (): Promise<void> => {
-    if (stopping || props.runStopping || !props.stopRunId) return;
-    await stopAction.run(props.stopRunId);
+    if (stopping || props.runStopping || !props.running) return;
+    await stopAction.run(props.replyStopRunId);
   };
 
   // Not the connection: offline, an answer is tapped and said not to have gone out.
@@ -963,7 +960,7 @@ export function Composer(props: {
       )}
     </View>
   );
-}
+});
 
 /**
  * The field's padding, the same above and below. One 24-point body line plus

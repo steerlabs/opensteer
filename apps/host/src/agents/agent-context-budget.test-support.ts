@@ -11,6 +11,7 @@ export async function measureMcpContext(
   options?: {
     grant?: AgentGrant;
     accessMode?: ThreadAccessMode;
+    toolExposure?: "deferred-proxy";
     /** The consent the connection gave: the current one unless said. */
     consentVersion?: number;
     connectionPasswords?: ConstructorParameters<
@@ -27,7 +28,6 @@ export async function measureMcpContext(
     },
   );
   const service = new OpensteerMcpService({
-    publicUrl: new URL("http://localhost"),
     handlers: unavailable as never,
     ...(options?.connectionPasswords === undefined
       ? {}
@@ -39,7 +39,12 @@ export async function measureMcpContext(
     kind,
     key: "context-budget",
     accessMode: options?.accessMode ?? "full-access",
-    ...(kind === "run" ? { thread: {} } : {}),
+    ...(kind === "run"
+      ? {
+          thread: {},
+          ...(options?.toolExposure ? { claims: { toolExposure: options.toolExposure } } : {}),
+        }
+      : {}),
     ...(kind === "connection"
       ? {
           grant: options?.grant ?? { scope: "everything" },

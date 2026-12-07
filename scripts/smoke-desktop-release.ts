@@ -21,11 +21,17 @@ import {
   probeObserverPython,
   resolveObserverPython,
 } from "./smoke-desktop-release-python.js";
-import {
-  assertEphemeralRunner,
-  personalSelectionReady,
-  personalSetupIntent,
-} from "./smoke-desktop-release-profile.js";
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm exec tsx scripts/smoke-desktop-release.ts --executable PATH [--artifacts-dir DIR] [--install-in-applications]\nLaunches packaged Desktop with isolated data. Only disposable CI runners may install the test copy in /Applications.",
+  );
+  process.exit(0);
+}
+
+// Imported after the help check: it reaches the protocol and client packages.
+const { assertEphemeralRunner, personalSelectionReady, personalSetupIntent } =
+  await import("./smoke-desktop-release-profile.js");
 
 const { values } = parseArgs({
   options: {

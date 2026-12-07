@@ -18,7 +18,14 @@ import {
   scheduleRequestsDecided,
   settlePluginSchedule,
 } from "../packages/database/src/index.js";
-import { RunPluginsPlanSchema, type HostApiServerContext } from "../packages/protocol/src/index.js";
+import {
+  hostInternalRoutePaths,
+  HostPluginsSyncSchema,
+  RunPluginsPlanSchema,
+  RunnerConnectionIdSchema,
+  type HostApiServerContext,
+} from "../packages/protocol/src/index.js";
+import { createHostTransport } from "../packages/runner-client/src/index.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { engineSigningSecret } from "apps/contracts";
 import { queryPath, mutatePath, subscribePath, versionPath, assetsPath } from "apps/ui/contracts";
@@ -45,10 +52,10 @@ import {
 import { ServerSources } from "../apps/host/src/plugins/parts/server-source.js";
 import { EngineHome, sandboxHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { registerPluginWebhookRoutes } from "../apps/host/src/plugins/plugin-webhook-routes.js";
-import { cacheRunPlugins } from "../apps/runner/src/skills/plugin-cache.js";
+import { resolveCachedRunPlugins } from "../apps/runner/src/skills/plugin-cache.js";
+import { PluginSyncManager } from "../apps/runner/src/skills/plugin-sync.js";
 import { engineDemand } from "../apps/host/src/plugins/engine-storage.js";
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
-import { RunCapabilityTokenService } from "../apps/host/src/agents/run-capability.js";
 import { SignedTokenService } from "../apps/host/src/identity/host-keys.js";
 
 import { mutationIdempotencyKey } from "../packages/client/src/host/host-session-client.js";
@@ -1330,26 +1337,29 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   const started = await port.startTask(task.threadId, "Use the plugin skill");
   const scope = await store.runCapabilityScope(started.run.id);
   if (!scope) throw new Error("Run has no active grant");
-  const signed = new SignedTokenService(generateKeyPairSync("ed25519"), {
+  const tokens = new SignedTokenService(generateKeyPairSync("ed25519"), {
     deploymentId: personal.deploymentId,
     hostInstanceId: personal.hostInstanceId,
   });
-  const tokens = new RunCapabilityTokenService({
-    audience: "opensteer-plugin-packages",
-    authorizer: store,
-    tokens: signed,
-  });
-  const token = tokens.issue({ ...scope, pluginDigests: versions.map((entry) => entry.digest) });
-  // The Run's side of the package store: no computer fetches a server's package here.
+  const bootId = `rbt_${randomUUID()}`;
+  const connectionId = RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`);
+  const identity = { runnerId: scope.runnerId, bootId, connectionId };
   const packages = new ServerSources({
     snapshotDirectory: join(directory, "plugins/data/packages"),
-    runner: { tokens: signed, publicUrl: new URL("http://localhost:8799") },
+    runner: { tokens },
     canFetchSnapshot: async () => false,
-    runs: { tokens, stillGranted: async () => true },
+    sync: {
+      isCurrent: (runner) =>
+        runner.runnerId === identity.runnerId &&
+        runner.bootId === identity.bootId &&
+        runner.connectionId === identity.connectionId,
+      versions: async () => versions,
+    },
   });
+  const syncCredential = packages.issueRunnerSyncToken(identity);
   const app = Fastify();
-  app.get<{ Params: { digest: string } }>("/packages/:digest", async (request) =>
-    packages.snapshotForRun(
+  app.get<{ Params: { digest: string } }>(hostInternalRoutePaths.plugins, async (request) =>
+    packages.syncSnapshot(
       request.headers.authorization?.slice("Bearer ".length) ?? "",
       request.params.digest,
     ),
@@ -1358,18 +1368,38 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   testContext.onTestFinished(() => app.close());
   const address = app.server.address();
   if (!address || typeof address === "string") throw new Error("No package server");
-  const plan = RunPluginsPlanSchema.parse({
-    token,
-    url: `http://127.0.0.1:${address.port}/packages`,
-    versions,
+  const stateDirectory = join(directory, "runner");
+  const syncManager = new PluginSyncManager({
+    hostTransport: createHostTransport({
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+      mode: "development",
+    }),
+    stateDirectory,
+    requestSync: () => undefined,
   });
-  const cached = await cacheRunPlugins({
-    plan,
-    stateDirectory: join(directory, "runner"),
-    signal: new AbortController().signal,
-    threadId: task.threadId,
+  testContext.onTestFinished(() => syncManager.close());
+  syncManager.apply(
+    HostPluginsSyncSchema.parse({
+      type: "host.plugins.sync",
+      manifestId: randomUUID(),
+      chunkIndex: 0,
+      chunkCount: 1,
+      runnerId: scope.runnerId,
+      bootId,
+      connectionId,
+      connectionLeaseId: `rls_${randomUUID()}`,
+      connectionGeneration: 1,
+      token: syncCredential.token,
+      tokenExpiresAt: syncCredential.tokenExpiresAt,
+      versions,
+    }),
+  );
+  const plan = RunPluginsPlanSchema.parse({ versions });
+  const cached = await vi.waitFor(async () => {
+    const resolved = await resolveCachedRunPlugins({ plan, stateDirectory });
+    expect(resolved.missing).toEqual([]);
+    return resolved;
   });
-  testContext.onTestFinished(() => cached.cleanup());
   expect(cached.skills).toMatchObject([
     { fullName: "skills-fixture:demo", plugin: "skills-fixture", localName: "demo" },
   ]);

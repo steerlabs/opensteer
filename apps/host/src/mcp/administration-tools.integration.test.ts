@@ -165,7 +165,6 @@ function fixture() {
   const mcp = new OpensteerMcpService({
     callers: { authenticate: async () => caller },
     handlers: handlers as unknown as AgentToolHandlers,
-    publicUrl: new URL("http://127.0.0.1"),
     store: {} as never,
   });
   const inputs = {

@@ -91,7 +91,13 @@ describe("task mark patches", () => {
       };
       const result = withThreadState(snapshot, (name) =>
         name.id === thread.id
-          ? { title: name.title, icon: "plane", status: "idle", inputQueuePaused: true }
+          ? {
+              title: name.title,
+              icon: "plane",
+              status: "idle",
+              work: thread.work,
+              inputQueuePaused: true,
+            }
           : name,
       );
       expect(result.threads[0]?.icon).toBe("plane");

@@ -1760,7 +1760,6 @@ describe("real Chromium pages follow the person's view", () => {
         );
         return state.ready === "complete" && state.href === url;
       });
-      const metricsAt = performance.now();
       await session.agent(
         "Emulation.setDeviceMetricsOverride",
         {
@@ -1770,7 +1769,8 @@ describe("real Chromium pages follow the person's view", () => {
         },
         agentSession,
       );
-      await waitFor(() => session.pictures(root).some(atPhoneSize(metricsAt)), 5_000);
+      // Painting the button gives Chromium new content to cast. The static page
+      // may have no raw screencast frame at the new size before that paint.
       const placedAt = performance.now();
       await session.read(
         root,

@@ -4,6 +4,7 @@ import { memoryCheckpointStorage } from "../test-support/memory-checkpoint-stora
 import {
   createPersonalStreamCache,
   personalCacheFormat,
+  preparePersonalCheckpoint,
   type PersonalStreamCheckpoint,
 } from "./personal-stream-cache.js";
 
@@ -121,4 +122,132 @@ test("a clear in one process refuses another's later write and a fresh load of a
   expect(
     (await fresh.load({ ...identity, scopeKey: `thread:${threadId}` }))?.cursor.afterSequence,
   ).toBe("4");
+});
+
+test("reads a saved detail and shell without waiting for a slow commit", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const detail = checkpoint(`thread:${threadId}`, "1");
+  const shell = { ...checkpoint("shell", "1"), kind: "shell" } as PersonalStreamCheckpoint;
+  await cache.commit(detail, () => true, 0);
+  await cache.commit(shell, () => true, 0);
+  const write = storage.write;
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  storage.write = async (...args) => {
+    started.resolve();
+    await release.promise;
+    return write(...args);
+  };
+  const committing = cache.commit(checkpoint(`thread:${threadId}`, "2"), () => true, 0);
+  await started.promise;
+  try {
+    expect(await cache.load(detail.scope)).toEqual(detail);
+    expect(await cache.latestShell(deploymentId)).toEqual(shell);
+  } finally {
+    release.resolve();
+  }
+  await committing;
+  expect((await cache.load(detail.scope))?.cursor.afterSequence).toBe("2");
+});
+
+test.each(["viewer", "deployment", "all"] as const)(
+  "blocks a revoked %s's reads immediately while an unrelated write holds the queue",
+  async (scope) => {
+    const storage = memoryCheckpointStorage();
+    const cache = createPersonalStreamCache(storage);
+    const detail = checkpoint(`thread:${threadId}`, "1");
+    const shell = { ...checkpoint("shell", "1"), kind: "shell" } as PersonalStreamCheckpoint;
+    const other = {
+      ...detail,
+      scope: { ...detail.scope, deploymentId: createId("deployment") },
+    };
+    await cache.commit(detail, () => true, 0);
+    await cache.commit(shell, () => true, 0);
+    await cache.commit(other, () => true, 0);
+    const write = storage.write;
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    storage.write = async (...args) => {
+      started.resolve();
+      await release.promise;
+      return write(...args);
+    };
+    const committing = cache.commit(other, () => true, 0);
+    await started.promise;
+    const purge =
+      scope === "viewer"
+        ? cache.removeViewer(identity)
+        : scope === "deployment"
+          ? cache.removeDeployment(deploymentId)
+          : cache.clear();
+    try {
+      expect(await cache.load(detail.scope)).toBeNull();
+      expect(await cache.latestShell(deploymentId)).toBeNull();
+      expect(await cache.latestShell()).toBeNull();
+      if (scope !== "all") expect(await cache.load(other.scope)).toEqual(other);
+      expect(storage.values.size).toBe(3);
+    } finally {
+      release.resolve();
+      await Promise.all([committing, purge]);
+    }
+  },
+);
+
+test("rejects reads that crossed a completed purge even if storage already returned the old fence", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const detail = checkpoint(`thread:${threadId}`, "1");
+  const shell = { ...checkpoint("shell", "1"), kind: "shell" } as PersonalStreamCheckpoint;
+  await cache.commit(detail, () => true, 0);
+  await cache.commit(shell, () => true, 0);
+  const oldFence = await storage.fences();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  storage.fences = async () => {
+    if (++reads === 2) started.resolve();
+    await release.promise;
+    return oldFence;
+  };
+  const loading = cache.load(detail.scope);
+  const latest = cache.latestShell(deploymentId);
+  await started.promise;
+  try {
+    await cache.removeViewer(identity);
+  } finally {
+    release.resolve();
+  }
+  expect(await Promise.all([loading, latest])).toEqual([null, null]);
+});
+
+test("keeps a failed purge blocked until a successful purge covers its scope", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const detail = checkpoint(`thread:${threadId}`, "1");
+  await cache.commit(detail, () => true, 0);
+  const clear = storage.clear;
+  storage.clear = async () => {
+    throw new Error("Protected files are unavailable.");
+  };
+  await expect(cache.removeViewer(identity)).rejects.toThrow("unavailable");
+  expect(await cache.load(detail.scope)).toBeNull();
+  storage.clear = clear;
+  await cache.removeDeployment(deploymentId);
+  await cache.commit(detail, () => true, await cache.fence(identity));
+  expect(await cache.load(detail.scope)).toEqual(detail);
+});
+
+test("refuses a prepared payload after its writer's fence was cleared", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage);
+  const old = checkpoint(`thread:${threadId}`, "1");
+  const fence = await cache.fence(identity);
+  const prepared = preparePersonalCheckpoint(old, fence)!;
+  await Promise.all([
+    cache.removeViewer(identity),
+    cache.commit(old, () => true, fence, undefined, prepared),
+  ]);
+  expect(await cache.load(old.scope)).toBeNull();
+  expect(storage.values.size).toBe(0);
 });

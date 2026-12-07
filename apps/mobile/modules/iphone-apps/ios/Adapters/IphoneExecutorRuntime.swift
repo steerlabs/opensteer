@@ -44,11 +44,39 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
   private var browserErasureInFlight = false
   private var enrollmentStopped = false
   private var lifecycleReady = false
+  private var lifecycleSubscribed = false
+  private var lifecycleUnsubscribe: (() -> Void)?
+  private var terminateUnsubscribe: (() -> Void)?
 
   private init() {
     // The executor exists before JS. A locked phone defers Keychain reads until
     // an active/unlocked callback; no missing-identity conclusion is drawn.
     loadIdentity()
+  }
+
+  func startLifecycle() {
+    lock.lock()
+    if lifecycleSubscribed { lock.unlock(); return }
+    lifecycleSubscribed = true
+    lock.unlock()
+    let unsubscribe = IphoneLifecycleMonitor.shared.subscribe { [weak self] state in
+      guard let self else { return }
+      switch state.phase {
+      case .active: self.becameActive()
+      case .interrupted: self.browserBecameInactive(reason: "interrupted")
+      case .background: self.enteredBackground()
+      }
+    }
+    let terminate = IphoneLifecycleMonitor.shared.onTerminate { [weak self] in
+      self?.terminate()
+    }
+    lock.lock()
+    lifecycleUnsubscribe = unsubscribe
+    terminateUnsubscribe = terminate
+    lock.unlock()
+    if IphoneLifecycleMonitor.shared.current.phase == .active {
+      becameActive()
+    }
   }
 
   func setObserver(_ observer: (([String: Any?]) -> Void)?) {
@@ -173,7 +201,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
   }
 
   func enteredBackground() {
-    browserBecameInactive()
+    browserBecameInactive(reason: "background")
     lock.lock()
     foreground = false
     gate?.background()
@@ -377,9 +405,9 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     return ids
   }
 
-  func browserBecameInactive() {
+  func browserBecameInactive(reason: String = "interrupted") {
     lock.lock(); browserActive = false; lock.unlock()
-    IphoneBrowserTransport.shared.offline(reason: "background")
+    IphoneBrowserTransport.shared.offline(reason: reason)
     Task { await reportBrowser(readiness: "unavailable") }
   }
 
@@ -413,7 +441,12 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
 
   func setBrowserForeground(epoch: Int, active: Bool) throws {
     guard epoch == IphoneBrowserTransport.shared.connection.epoch else { throw PhoneBrowserFailure.forbidden }
-    if !active { IphoneBrowserTransport.shared.offline(reason: "background"); return }
+    if !active {
+      // Never allow a stale JS setForeground(false) to disconnect an active UIApplication.
+      guard IphoneLifecycleMonitor.shared.current.phase != .active else { return }
+      IphoneBrowserTransport.shared.offline(reason: "background")
+      return
+    }
     lock.lock(); let allowed = foreground && browserActive && identity?.browserErasurePending != true; lock.unlock()
     guard allowed else { throw PhoneBrowserFailure.forbidden }
     if !IphoneBrowserTransport.shared.connection.publishCurrent(), IphoneBrowserTransport.shared.browserDescriptor() != nil { reconnect() }
@@ -1005,7 +1038,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     primaryLeaseEnd = 0
     primaryFence = nil
     lock.unlock()
-    IphoneBrowserTransport.shared.offline(reason: "primary-closed")
+    IphoneBrowserTransport.shared.offlineIfActive(reason: "primary-closed")
     stream?.cancel(with: .goingAway, reason: nil)
     primary?.cancel(with: .goingAway, reason: nil)
     session?.invalidateAndCancel()

@@ -8,7 +8,10 @@ import {
   migrationProvider,
   pluginConnectionsMigrationName,
 } from "../packages/database/src/index.js";
-import { commandRequestsMigrationName } from "../packages/database/src/migrations.js";
+import {
+  assignmentCancellationMigrationName,
+  commandRequestsMigrationName,
+} from "../packages/database/src/migrations.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import {
   liveRequest,
@@ -36,6 +39,7 @@ import {
 import { bridgeConnectionsMigrationName } from "../packages/database/src/bridge-connections-migration.js";
 import { chatRoutesEndMigrationName } from "../packages/database/src/chat-routes-end-migration.js";
 import { appUnifiedHostedPublishingMigrationName } from "../packages/database/src/app-unified-hosted-migration.js";
+import { taskWorkMigrationName } from "../packages/database/src/task-work-migration.js";
 import { OpensteerStore } from "../packages/database/src/store.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
 import { TabStore } from "../packages/database/src/tab-store.js";
@@ -308,10 +312,15 @@ test("carries a person's work from a database the released Home last migrated th
       "0145_temporary_computers",
       "0146_sidebar_is_parentless_task_contract",
       appUnifiedHostedPublishingMigrationName,
+      "0148_tab_previews",
       "0148_ui_builds_contract",
       "0149_plugin_registry",
+      "0149_strip_retired_harness_config_keys",
+      "0150_agent_home_instructions",
       "0150_plugin_server_cutover",
       pluginConnectionsMigrationName,
+      taskWorkMigrationName,
+      assignmentCancellationMigrationName,
       "0152_hosted_plugin_versions_contract",
       "0153_plugin_final_cutover_contract",
       "0154_plugin_access_off_or_all",

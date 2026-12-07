@@ -387,7 +387,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
         .where("threadId", "=", threadId)
         .where("type", "=", "run.interrupt")
         .executeTakeFirstOrThrow(),
-    ).toMatchObject({ authoritySource: { kind: "connection" } });
+    ).toMatchObject({ authoritySource: { kind: "mcp", callerKind: "connection" } });
     const stopReplay = await agent.client.callTool({
       name: "opensteer_task_interrupt",
       arguments: { taskId: threadId },
@@ -1105,7 +1105,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
           .where("runId", "=", f.run.id)
           .where("type", "=", "run.interrupt")
           .executeTakeFirstOrThrow(),
-      ).toMatchObject({ authoritySource: { kind: "thread-agent", runId: f.run.id } });
+      ).toMatchObject({ authoritySource: { kind: "mcp", callerKind: "run" } });
     } finally {
       detach();
     }
@@ -2367,8 +2367,6 @@ describeStore("connection grants and lineage", (it) => {
       },
       runners: { identityForEnvironment: () => identity, reconcileWatches },
       browser: { hasBrowserProfiles: async () => false },
-      browserCdpUrl: "wss://host.test",
-      mcpUrl: "https://host.test",
       controlTokens: { issue },
       watchBrowserTokens: { issue },
       onChanged: () => undefined,

@@ -43,8 +43,8 @@ Workflows run on the default branch (`main`) in `steerlabs/opensteer` (`.github/
   Verify Stable and immutable insider provenance name the same source SHA and inspect the rebuilt
   launch-check evidence and draft before repeating with `-f publish=true` (waits for Tim's `publish`
   environment approval).
-- **Previous-release baseline**: Personal epoch 53 started fresh; Hosts and apps inside each other's
-  personal API window attach from version 58 on. Once a public release on the current epoch ships,
+- **Previous-release baseline**: Hosts and apps attach when their Host API windows overlap
+  (`packages/deployment-authority/src/authority.ts`). Once a public release on the current epoch ships,
   changes preserving compatibility need a released-client journey with CI fetching that commit in
   shallow checkouts.
 

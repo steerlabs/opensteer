@@ -221,7 +221,7 @@ export async function runTabRestoreTrial(input: {
     );
   };
   const newTab = async () => {
-    await click('button[aria-label="New tab"]');
+    await click(".side-new__main");
     await wait(
       async () =>
         Boolean(

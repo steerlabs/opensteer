@@ -1,3 +1,4 @@
+import { useDraftVersion } from "../thread/use-draft-version.js";
 import {
   classifyClientFailure,
   clientScopeKey,
@@ -25,7 +26,6 @@ import {
   isHostRefusal,
   mutationIdempotencyKey,
   resolveExecutionSelection,
-  sameStableHostSnapshot,
   selectionForExecutionComputer,
   taskStarters,
   threadPlacementOptions,
@@ -33,19 +33,12 @@ import {
   type HostSnapshot,
   type ExecutionSelection,
 } from "@opensteer/client/host";
-import { useHostSelector, useHostSnapshot } from "@opensteer/client/react";
+import { useHostSelector } from "@opensteer/client/react";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import type { MobileClientState } from "../client/mobile-client.js";
 import type { RootParamList } from "../navigation.js";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import * as Haptics from "expo-haptics";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
@@ -77,7 +70,7 @@ import {
 import { FirstMessageStarted, type FirstMessageSent } from "../thread/first-message-started.js";
 import { useDraftPlaces } from "../thread/shelf/use-composer-shelf.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { bubbleSettleMs, exit } from "../ui/motion.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { homeDraftId } from "../home/home-draft.js";
@@ -147,19 +140,24 @@ function NewTask(props: {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
   const drafts = client.drafts;
-  const { snapshot } = useHostSnapshot(props.hostClient, sameNewTaskSnapshot);
+  const snapshot = useHostSelector(props.hostClient, selectNewTaskHost, sameNewTaskHost);
   const { deploymentId, hostClient, onClearFolder, onStarted, userId } = props;
   const draftId = homeDraftId;
   const draftKey = newTaskDraftKey(draftId);
-  useSyncExternalStore(drafts.subscribe, drafts.getVersion);
+  useDraftVersion(drafts, deploymentId, userId, draftKey);
   const draft = drafts.readDraft(deploymentId, userId, draftKey);
-  const agentHome = snapshot.personalSettings?.agentHome.path ?? null;
+  const { agentHome } = snapshot;
   const activeFolder = props.folder ? normalizeThreadFolder(props.folder) : null;
   const normalizedAgentHome = agentHome ? normalizeThreadFolder(agentHome) : null;
   const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
   const text = draft?.text ?? "";
   const { scope, phase, readyRevision } = useClientConnection(hostClient.connection);
-  const computer = useMobileState().rows.find((row) => row.deploymentId === deploymentId);
+  const selectComputerName = useCallback(
+    ({ rows }: MobileClientState) =>
+      rows.find((row) => row.deploymentId === deploymentId)?.name ?? null,
+    [deploymentId],
+  );
+  const computerName = useMobileSelector(selectComputerName);
   const scopeKey = clientScopeKey(scope);
   const savedStart = drafts.readTaskStart(deploymentId, userId, draftKey);
   const held = scopeKey && savedStart?.ownerScope === scopeKey ? savedStart : null;
@@ -266,14 +264,14 @@ function NewTask(props: {
   const blocker = firstMessageBlocker({
     attachmentsReady:
       staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
-    accountsKnown: snapshot.loadedResources.includes("harness"),
+    accountsKnown: snapshot.accountsKnown,
     execution,
   });
 
   const changeText = (next: string): void => {
     setLine(null);
     // A refused save keeps the words on screen; the store says it is unsaved.
-    void drafts.writeDraft(deploymentId, userId, draftKey, next).catch(noop);
+    void drafts.writeDraft(deploymentId, userId, draftKey, next, { debounce: true }).catch(noop);
   };
 
   /**
@@ -675,15 +673,6 @@ function NewTask(props: {
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
-      computerPicker={
-        computers.length > 1
-          ? {
-              computers,
-              onSelect: selectComputer,
-              selectedEnvironmentId: execution.environmentId,
-            }
-          : undefined
-      }
       draft={{ drafts, key: draftKey }}
       voice={props.voice === true}
       onVoiceLine={setLine}
@@ -751,12 +740,25 @@ function NewTask(props: {
             context={
               <HomeContextLine
                 agentHome={selectedComputer === null || selectedComputer.home ? agentHome : null}
-                name={selectedComputer?.name ?? computer?.name ?? null}
+                choice={
+                  computers.length > 1
+                    ? {
+                        computers,
+                        disabledReason:
+                          otherStart === null ? null : "Wait for the current change to finish.",
+                        onSelect: selectComputer,
+                        selectedEnvironmentId: execution.environmentId,
+                      }
+                    : undefined
+                }
+                detail={selectedComputer?.detail}
+                name={selectedComputer?.name ?? computerName}
                 status={
-                  phase !== "ready"
+                  phase !== "ready" || (selectedComputer && !selectedComputer.online)
                     ? "offline"
-                    : selectedComputer && !selectedComputer.online
-                      ? "offline"
+                    : selectedComputer &&
+                        (!selectedComputer.canExecuteTasks || selectedComputer.agentsStopped)
+                      ? "unavailable"
                       : "live"
                 }
               />
@@ -839,13 +841,13 @@ export function HeldNewTaskPane(props: {
   const { drafts } = useMobileClient();
   const { connection, deploymentId, userId } = props;
   const draftKey = newTaskDraftKey(homeDraftId);
-  useSyncExternalStore(drafts.subscribe, drafts.getVersion);
+  useDraftVersion(drafts, deploymentId, userId, draftKey);
   const text = drafts.readDraft(deploymentId, userId, draftKey)?.text ?? "";
   const input = useRef<ComposerEditorHandle>(null);
   const [line, setLine] = useState<ActionLineValue | null>(null);
   const changeText = (next: string): void => {
     setLine(null);
-    void drafts.writeDraft(deploymentId, userId, draftKey, next).catch(noop);
+    void drafts.writeDraft(deploymentId, userId, draftKey, next, { debounce: true }).catch(noop);
   };
   const send = (): void => {
     const state = connection?.getSnapshot() ?? null;
@@ -930,16 +932,28 @@ class NotStarted extends Error {
   }
 }
 
-/**
- * What a new task reads — Agent home, the AI it would start on and whether
- * the Host can take it — and nothing a streamed token elsewhere changes.
- */
-function sameNewTaskSnapshot(previous: HostSnapshot, next: HostSnapshot): boolean {
+function selectNewTaskHost(snapshot: HostSnapshot) {
+  return {
+    accountsKnown: snapshot.loadedResources.includes("harness"),
+    agentHome: snapshot.personalSettings?.agentHome.path ?? null,
+    environments: snapshot.environments,
+    executionPreferences: snapshot.executionPreferences,
+    harnesses: snapshot.harnesses,
+    machines: snapshot.machines,
+  };
+}
+
+function sameNewTaskHost(
+  left: ReturnType<typeof selectNewTaskHost>,
+  right: ReturnType<typeof selectNewTaskHost>,
+): boolean {
   return (
-    sameStableHostSnapshot(previous, next) &&
-    previous.executionPreferences === next.executionPreferences &&
-    previous.personalSettings === next.personalSettings &&
-    previous.loadedResources === next.loadedResources
+    left.accountsKnown === right.accountsKnown &&
+    left.agentHome === right.agentHome &&
+    left.environments === right.environments &&
+    left.executionPreferences === right.executionPreferences &&
+    left.harnesses === right.harnesses &&
+    left.machines === right.machines
   );
 }
 

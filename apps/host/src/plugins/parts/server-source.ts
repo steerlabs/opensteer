@@ -10,7 +10,6 @@ import {
   type LocalServerPackageRegistration,
 } from "@opensteer/agent-plugins";
 import {
-  agentGrantAccess,
   AppIdSchema,
   appFolderSegments,
   refused,
@@ -18,10 +17,10 @@ import {
   type ComputerFolder,
   type RunnerId,
 } from "@opensteer/core";
-import type { OpensteerStore, PluginStore } from "@opensteer/database";
+import type { PluginStore } from "@opensteer/database";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
-import type { AppRuntimeSpec } from "@opensteer/protocol";
+import { RunnerConnectionIdSchema, type AppRuntimeSpec } from "@opensteer/protocol";
 import {
   hostedAppMaxFileCount,
   hostedAppMaxUnpackedBytes,
@@ -34,7 +33,6 @@ import { basename, join, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import { z } from "zod";
 import type { AgentHomeFiles } from "../../threads/agent-home-files.js";
-import type { RunCapabilityTokenService } from "../../agents/run-capability.js";
 import { SignedTokenClaimsSchema, type SignedTokenService } from "../../identity/host-keys.js";
 
 export interface ServerSnapshotInput {
@@ -175,10 +173,17 @@ export async function collectAppSources(
   return collected;
 }
 
-export type PluginPackagesTokenService = RunCapabilityTokenService<"opensteer-plugin-packages">;
-type PackageScope = Awaited<ReturnType<PluginPackagesTokenService["authenticate"]>>;
-
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+const syncIdentity = z.object({
+  runnerId: RunnerIdSchema,
+  bootId: z.string().min(1).max(255),
+  connectionId: RunnerConnectionIdSchema,
+});
+const syncClaims = SignedTokenClaimsSchema.extend({
+  aud: z.literal("opensteer-plugin-sync"),
+  ...syncIdentity.shape,
+});
+type SyncIdentity = z.infer<typeof syncIdentity>;
 const snapshotClaims = z.discriminatedUnion("aud", [
   SignedTokenClaimsSchema.extend({
     aud: z.literal("computer-plugin-package"),
@@ -199,11 +204,11 @@ export type SnapshotClaims = z.infer<typeof snapshotClaims>;
 
 export interface ServerSourceOptions {
   readonly snapshotDirectory: string;
-  readonly runner: { readonly tokens: SignedTokenService; readonly publicUrl: URL };
+  readonly runner: { readonly tokens: SignedTokenService };
   readonly canFetchSnapshot: (claims: SnapshotClaims) => Promise<boolean>;
-  readonly runs?: {
-    readonly tokens: PluginPackagesTokenService;
-    readonly stillGranted: (scope: PackageScope, digest: string) => Promise<boolean>;
+  readonly sync?: {
+    readonly isCurrent: (identity: SyncIdentity) => boolean;
+    readonly versions: () => Promise<readonly { readonly digest: string }[]>;
   };
   /** The packages whose versions name them without a digest format. */
   readonly packages?: Pick<PluginStore, "packagesWithoutFormat" | "renamePackage">;
@@ -289,10 +294,6 @@ export class ServerSources {
       | Omit<Extract<SnapshotClaims, { aud: "computer-plugin-package" }>, keyof TokenTimes>,
   ) {
     return {
-      url: new URL(
-        `/internal/v1/computer-plugin-packages/${claims.digest}`,
-        this.options.runner.publicUrl,
-      ).toString(),
       token: this.options.runner.tokens.issue(claims, 300),
     };
   }
@@ -304,23 +305,41 @@ export class ServerSources {
     return this.#files(digest);
   }
 
-  async snapshotForRun(token: string, digest: string) {
-    const runs = this.options.runs;
-    if (!runs) throw refused("forbidden", "Package is not pinned to this Run");
-    const scope = await runs.tokens.authenticate(token);
-    if (
-      !digestSchema.safeParse(digest).success ||
-      !scope.pluginDigests?.includes(digest) ||
-      !(await runs.stillGranted(scope, digest))
-    )
-      throw refused("forbidden", "Package is not pinned to this Run");
-    return this.#files(digest);
+  issueRunnerSyncToken(identity: SyncIdentity) {
+    const { tokens } = this.options.runner;
+    const token = tokens.issue(
+      { aud: "opensteer-plugin-sync", ...syncIdentity.parse(identity) },
+      900,
+    );
+    const { exp } = tokens.verify(token, syncClaims);
+    return { token, tokenExpiresAt: new Date(exp * 1_000).toISOString() };
+  }
+
+  async syncSnapshot(token: string, digest: string) {
+    const {
+      sync,
+      runner: { tokens },
+    } = this.options;
+    try {
+      const identity = tokens.verify(token, syncClaims);
+      if (
+        sync?.isCurrent(identity) &&
+        digestSchema.safeParse(digest).success &&
+        (await sync.versions()).some((version) => version.digest === digest)
+      ) {
+        const files = await this.#files(digest);
+        if (sync.isCurrent(identity)) return files;
+      }
+    } catch {
+      // Unavailable packages and invalid sync credentials have the same response.
+    }
+    throw refused("not_found", "That item is unavailable.");
   }
 
   async stream(token: string, digest: string, computer = false) {
     const files = await (computer
       ? this.computerSnapshot(token, digest)
-      : this.snapshotForRun(token, digest));
+      : this.syncSnapshot(token, digest));
     return Readable.from(
       (function* () {
         yield "[";
@@ -341,30 +360,3 @@ export class ServerSources {
 }
 
 type TokenTimes = typeof SignedTokenClaimsSchema.shape;
-
-export function packageStillGranted(options: {
-  readonly store: Pick<OpensteerStore, "admitExecution">;
-  readonly installed: (
-    owner: PackageScope["requestedBy"],
-  ) => Promise<readonly { readonly id: string; readonly digest: string }[]>;
-}) {
-  return async (scope: PackageScope, digest: string) => {
-    const execution = await options.store
-      .admitExecution({
-        ownerUserId: scope.requestedBy,
-        subject: { kind: "binding", bindingId: `run:${scope.runId}` },
-      })
-      .catch(() => null);
-    if (!execution) return false;
-    const grant = execution.agentConnection?.grant;
-    if (grant?.scope !== "selected") return true;
-    return (await options.installed(scope.requestedBy)).some(
-      (plugin) =>
-        plugin.digest === digest &&
-        agentGrantAccess(grant, {
-          kind: "plugin",
-          target: { kind: "installed", pluginId: plugin.id },
-        }) !== null,
-    );
-  };
-}

@@ -1,3 +1,7 @@
+import { generateKeyPairSync } from "node:crypto";
+import { SignedTokenService } from "../../identity/host-keys.js";
+import { createId } from "@opensteer/core";
+import { RunnerConnectionIdSchema } from "@opensteer/protocol";
 import {
   pluginPackageFormat,
   pluginSnapshotDigest,
@@ -12,7 +16,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { tabDatabaseFixture } from "../../tabs/tab-service.integration.test-support.js";
-import { ServerSources, type ServerSourceOptions } from "./server-source.js";
+import { ServerSources } from "./server-source.js";
+const syncIdentity = {
+  runnerId: createId("runner"),
+  bootId: "test-boot",
+  connectionId: RunnerConnectionIdSchema.parse("rcn_00000000-0000-4000-8000-000000000000"),
+};
+const syncSigner = new SignedTokenService(generateKeyPairSync("ed25519"), {
+  deploymentId: createId("deployment"),
+  hostInstanceId: createId("hostInstance"),
+});
+const syncSnapshot = (sources: ServerSources, digest: string) =>
+  sources.syncSnapshot(sources.issueRunnerSyncToken(syncIdentity).token, digest);
 
 const integration = describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL);
 integration("a package stored before its version recorded the format of its digest", () => {
@@ -94,21 +109,19 @@ integration("a package stored before its version recorded the format of its dige
     const sources = (pluginDigests: readonly string[]) =>
       new ServerSources({
         snapshotDirectory: packages,
-        runner: {} as ServerSourceOptions["runner"],
+        runner: { tokens: syncSigner },
         canFetchSnapshot: async () => false,
-        runs: {
-          tokens: { authenticate: async () => ({ pluginDigests }) } as unknown as NonNullable<
-            ServerSourceOptions["runs"]
-          >["tokens"],
-          stillGranted: async () => true,
+        sync: {
+          isCurrent: (identity) => identity.connectionId === syncIdentity.connectionId,
+          versions: async () => pluginDigests.map((digest) => ({ digest })),
         },
         packages: store,
       });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       // What the update leaves: the Run that pins the package cannot read it.
-      await expect(sources([skills.digest]).snapshotForRun("run", skills.digest)).rejects.toThrow(
-        "do not match its digest",
+      await expect(syncSnapshot(sources([skills.digest]), skills.digest)).rejects.toThrow(
+        "That item is unavailable.",
       );
       expect(await store.packagesWithoutFormat()).toEqual(
         [lost, server.digest, skills.digest].toSorted(),
@@ -165,9 +178,9 @@ integration("a package stored before its version recorded the format of its dige
       ]);
       // (The store reads a folder's entries together: their order is not part of a package.)
       expect(
-        (
-          await sources(installed.map(({ digest }) => digest)).snapshotForRun("run", skills.today)
-        ).toSorted((left, right) => left.path.localeCompare(right.path)),
+        (await syncSnapshot(sources(installed.map(({ digest }) => digest)), skills.today)).toSorted(
+          (left, right) => left.path.localeCompare(right.path),
+        ),
       ).toEqual([
         { path: "run.sh", mode: 0o700, content: Buffer.from("echo").toString("base64") },
         {

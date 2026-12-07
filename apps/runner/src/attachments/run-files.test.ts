@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import {
   mkdir,
   mkdtemp,
@@ -32,7 +33,10 @@ async function fixture() {
     helperBinary: fileURLToPath(
       new URL("../../native-fs-helper/opensteer-native-fs", import.meta.url),
     ),
-    transport: { mode: "development", hostOrigin: new URL("http://localhost") },
+    hostTransport: createHostTransport({
+      mode: "development",
+      hostOrigin: new URL("http://localhost"),
+    }),
   });
   const controller = new AbortController();
   return {

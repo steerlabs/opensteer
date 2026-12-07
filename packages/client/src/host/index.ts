@@ -46,6 +46,7 @@ export * from "./browser-presentation.js";
 export * from "./surfaces.js";
 export * from "./task-family.js";
 export * from "./task-list.js";
+export { taskWorkView, type TaskWorkView } from "./task-work-view.js";
 export { compareTaskOrder } from "./task-entries.js";
 export * from "./icon-art.js";
 export * from "./thread-unread.js";
@@ -116,6 +117,7 @@ export * from "./connected-agent-options.js";
 export * from "./automatic-models.js";
 
 export * from "./browser-tab-picture.js";
+export * from "./tab-preview.js";
 export * from "./browser-view-state.js";
 export * from "./media-targets.js";
 export * from "./browser-sleep.js";

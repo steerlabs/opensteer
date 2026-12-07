@@ -25,6 +25,7 @@ import {
   browserHostMethods,
   type BrowserActionBindingSchema,
   type BrowserActionResult,
+  type BrowserAttachTicketClaims,
   type BrowserClientMessage,
   type BrowserRuntimeServerMessage,
   type HeldLocalProfile,
@@ -54,9 +55,18 @@ import {
   type NativeTabMetadata,
   type PhoneBrowserNativeEvent,
   type PhoneBrowserNativePort,
+  type PhoneLifecyclePhase,
+  type PhoneLifecycleState,
   type PhoneRelayCommand,
 } from "./native-port.js";
-import { isLive, type PhoneChannel, type PhoneSession, type PhoneTab } from "./state.js";
+import {
+  isLive,
+  publishNativeLifecycle,
+  resetNativeLifecycle,
+  type PhoneChannel,
+  type PhoneSession,
+  type PhoneTab,
+} from "./state.js";
 
 export interface PhoneBrowserClock {
   readonly now: () => number;
@@ -69,6 +79,17 @@ const systemClock: PhoneBrowserClock = {
     return () => clearTimeout(timer);
   },
 };
+export const OFFLINE_STANDING_TTL_MS = 30 * 60_000;
+
+export type PhoneOfflineStanding = "online" | "offline-covered" | "offline-expired";
+
+interface PhonePreviewIdentity {
+  readonly deploymentId: string;
+  readonly surfaceId: string;
+  readonly generation: number;
+  readonly documentId: string;
+}
+
 export interface PhoneTabPresentation {
   readonly surfaceId: string;
   readonly nativeGeneration: number;
@@ -84,6 +105,8 @@ export interface PhoneTabPresentation {
   readonly documentId: string;
   readonly geometryRevision: number;
   readonly dialog: PhoneTab["dialog"];
+  readonly offlineStanding: PhoneOfflineStanding;
+  readonly offlineStandingUntil: number | null;
 }
 export interface PhonePresentationAdmission {
   readonly sessionId: string;
@@ -140,6 +163,7 @@ export class PhoneBrowserManager {
   readonly #channels = new Map<string, PhoneChannel>();
   readonly #tabs = new Map<string, PhoneTab>();
   readonly #profiles = new Map<string, HeldLocalProfile>();
+  readonly #erasingProfiles = new Set<string>();
   readonly #attachments = new Map<string, AgentAttachment>();
   readonly #cdp = new Map<string, Promise<PhoneCdpSession>>();
   readonly #listeners = new Map<string, Set<() => void>>();
@@ -149,12 +173,13 @@ export class PhoneBrowserManager {
   readonly #tabTurns = new Map<string, number>();
   readonly #retaining = new Set<string>();
   readonly #inputSequences = new Map<string, { generation: number; sequence: number }>();
-  readonly #answeredDialogs = new Set<string>();
+  readonly #dialogAnswers = new WeakMap<PhoneTab, Map<string, "pending" | "answered">>();
   readonly #actionRequests = new Map<string, Promise<void>>();
   readonly #opening = new Set<string>();
   readonly #clipboard = new Map<string, { tab: PhoneTab; documentId: string }>();
   readonly #retiredConnections = new Set<string>();
   readonly #localIntents = new Map<string, Set<symbol>>();
+  readonly #offlineTabs = new WeakSet<PhoneTab>();
   #inventoryConnection: string | null = null;
   readonly #unsubscribe: () => void;
   #qualification: NativeQualification | null = null;
@@ -164,10 +189,12 @@ export class PhoneBrowserManager {
   #epoch: number;
   #abort = new AbortController();
   #cancelLease: (() => void) | null = null;
-  #foreground = false;
-  #lifecycle: Promise<void> = Promise.resolve();
-  #transitions = 0;
+  #lifecyclePhase: PhoneLifecyclePhase = "active";
+  #lifecycleSeq = -1;
+  #wakeInitialization: (() => void) | null = null;
   #disposed = false;
+  #disposal: Promise<void> | null = null;
+  #offlineCover: { tab: PhoneTab; deadline: number; cancel: () => void } | null = null;
   #visible: string | null = null;
   #covered: { tabId: string; owner: CoveredOwner | null } | null = null;
   #selected: { admission: PhonePresentationAdmission; hostId: string } | null = null;
@@ -191,15 +218,40 @@ export class PhoneBrowserManager {
   }
 
   async initialize(): Promise<void> {
-    const epoch = this.#epoch;
-    this.#qualification = await this.#bounded(epoch, () =>
-      this.#native.initialize({
-        epoch,
-        deploymentId: this.#deploymentId,
-        runnerId: this.#runnerId,
-      }),
-    );
-    await this.#readProfiles(epoch);
+    const current = this.#native.currentLifecycle?.();
+    if (current && current.seq > this.#lifecycleSeq) this.#publishLifecycle(current);
+    if (this.#lifecycleSeq < 0) this.#lifecycleSeq = 0;
+    while (!this.#disposed) {
+      if (this.#lifecyclePhase !== "active") {
+        await new Promise<void>((resolve) => (this.#wakeInitialization = resolve));
+        continue;
+      }
+      let epoch = this.#epoch;
+      try {
+        const qualification = await this.#bounded(
+          epoch,
+          () =>
+            this.#native.initialize({
+              epoch,
+              deploymentId: this.#deploymentId,
+              runnerId: this.#runnerId,
+            }),
+          undefined,
+          false,
+          { mayAdvanceEpoch: true },
+        );
+        const currentEpoch = this.#native.currentEpoch?.() ?? qualification.epoch;
+        if (currentEpoch !== undefined && currentEpoch > this.#epoch) this.#epoch = currentEpoch;
+        epoch = this.#epoch;
+        this.#qualification = qualification;
+        await this.#readProfiles(epoch);
+        await this.#inventory();
+        return;
+      } catch (error) {
+        if (epoch === this.#epoch || this.#disposed) throw error;
+      }
+    }
+    this.#assertEpoch(this.#epoch);
   }
 
   get descriptor() {
@@ -214,27 +266,105 @@ export class PhoneBrowserManager {
     this.#presentations.get(surfaceId) ?? null;
 
   hasLiveSession(sessionId: string): boolean {
-    return this.#foreground && !!this.#sessions.get(sessionId)?.channels.size;
+    return (
+      !this.#disposed &&
+      this.#lifecyclePhase === "active" &&
+      !!this.#sessions.get(sessionId)?.channels.size
+    );
   }
 
   localPresentation(deploymentId: string, surfaceId: string): PhonePresentationAdmission | null {
     const tab = this.#tabs.get(surfaceId);
+    const session = tab && this.#sessions.get(tab.sessionId);
     if (
       deploymentId !== this.#deploymentId ||
       !tab ||
-      tab.state === "closed" ||
-      !this.#qualification
+      !session ||
+      !this.#qualification ||
+      this.#localStanding(tab) === "offline-expired"
     )
       return null;
-    const identity = this.#sessions.get(tab.sessionId)?.claims.identity;
-    if (!identity) return null;
+    const identity = session.claims.identity;
     return {
-      sessionId: tab.sessionId,
+      sessionId: session.claims.sessionId,
       surfaceId,
       runtimeId: this.#qualification.runtimeId,
       bindingId: identity.kind === "profile-local" ? identity.binding.bindingId : null,
       targetControl: 1,
     };
+  }
+
+  #hasPersonChannel(session: PhoneSession): boolean {
+    return [...session.channels].some((id) => {
+      const channel = this.#channels.get(id);
+      return channel && isPersonUsable(channel.claims);
+    });
+  }
+
+  #localStanding(tab: PhoneTab): PhoneOfflineStanding {
+    const standing = this.#offlineStanding(tab);
+    if (standing !== "online") return standing;
+    const session = this.#sessions.get(tab.sessionId);
+    return this.#connection &&
+      this.#connection.deadline > this.#clock.now() &&
+      this.#capability &&
+      Date.parse(this.#capability.expiresAt) > this.#clock.now() &&
+      session &&
+      this.#hasPersonChannel(session)
+      ? "online"
+      : "offline-expired";
+  }
+
+  #offlineStanding(tab: PhoneTab): PhoneOfflineStanding {
+    const session = this.#sessions.get(tab.sessionId);
+    const identity = session?.claims.identity;
+    if (
+      this.#disposed ||
+      this.#lifecyclePhase === "background" ||
+      tab.state === "closed" ||
+      !session ||
+      session.closing ||
+      (identity?.kind === "profile-local" && this.#profileErased(identity.binding))
+    )
+      return "offline-expired";
+    if (
+      this.#offlineCover?.tab === tab &&
+      this.#offlineCover.deadline > this.#clock.now() &&
+      tab.state === "live-visible"
+    )
+      return "offline-covered";
+    return this.#offlineTabs.has(tab) ? "offline-expired" : "online";
+  }
+
+  #clearOfflineCover(): void {
+    this.#offlineCover?.cancel();
+    this.#offlineCover = null;
+  }
+
+  #coverOffline(tab: PhoneTab): void {
+    this.#offlineTabs.add(tab);
+    const deadline = this.#clock.now() + OFFLINE_STANDING_TTL_MS;
+    const cancel = this.#clock.schedule(deadline, () => {
+      if (this.#offlineCover?.tab !== tab) return;
+      this.#clearOfflineCover();
+      this.#publishTab(tab);
+      void this.#coveredTurn(async () => {
+        if (this.#localStanding(tab) === "offline-expired") await this.#retain(tab);
+      }).catch(() => undefined);
+    });
+    this.#offlineCover = { tab, deadline, cancel };
+  }
+
+  #profileErased(binding: LocalProfileBinding): boolean {
+    return (
+      this.#erasingProfiles.has(binding.bindingId) ||
+      this.#profiles.get(binding.bindingId)?.phase === "deleted"
+    );
+  }
+
+  #assertProfileAvailable(claims: BrowserAttachTicketClaims): void {
+    if (claims.identity.kind === "profile-local" && this.#profileErased(claims.identity.binding))
+      throw new PhoneBrowserError("target-closed", "The browser profile has been erased.");
   }
 
   subscribeTab = (surfaceId: string, listener: () => void): (() => void) => {
@@ -261,58 +391,129 @@ export class PhoneBrowserManager {
     };
   }
 
-  /**
-   * Leaving fences at once. Native hears each transition in the order asked,
-   * and a connection that arrives meanwhile waits for it, since fencing would
-   * refuse a pending activation. Asked again for the state it is moving to, it
-   * joins that transition; an activation native refused is not kept as forward.
-   */
-  setForeground(active: boolean): Promise<void> {
-    if (this.#disposed || this.#foreground === active) return this.#lifecycle;
-    this.#foreground = active;
-    const asked = ++this.#transitions;
-    let departed: Promise<void> | undefined;
-    if (!active) {
-      const leaving = this.#connection;
-      if (leaving) this.#retiredConnections.add(connectionKey(leaving.fence));
-      departed = this.#invalidate("inactive").then(() => {
-        if (this.#connection === leaving) this.#connection = null;
+  isPreviewCurrent(input: PhonePreviewIdentity): boolean {
+    const tab = this.#tabs.get(input.surfaceId);
+    const session = tab && this.#sessions.get(tab.sessionId);
+    const identity = session?.claims.identity;
+    return (
+      !this.#disposed &&
+      this.#lifecyclePhase === "active" &&
+      input.deploymentId === this.#deploymentId &&
+      !!tab &&
+      tab.state !== "closed" &&
+      !session?.closing &&
+      identity?.kind === "profile-local" &&
+      !!identity.binding.bindingId &&
+      !this.#profileErased(identity.binding) &&
+      !!input.documentId &&
+      tab.metadata.generation === input.generation &&
+      tab.metadata.documentId === input.documentId
+    );
+  }
+
+  async captureLocalPreview(surfaceId: string): Promise<{
+    readonly uri: string;
+    readonly bytes: Uint8Array;
+    readonly width: number;
+    readonly height: number;
+    readonly deploymentId: string;
+    readonly generation: number;
+    readonly documentId: string;
+  } | null> {
+    const tab = this.#localTab(surfaceId);
+    if (!tab || typeof this.#native.capturePreview !== "function") return null;
+    const { generation, documentId } = tab.metadata;
+    const deploymentId = this.#deploymentId;
+    const identity = { deploymentId, surfaceId, generation, documentId };
+    if (!this.isPreviewCurrent(identity)) return null;
+    const epoch = this.#epoch;
+    try {
+      const result = await this.#native.capturePreview({
+        epoch,
+        surfaceId,
+        maxWidth: 512,
+        quality: 60,
+        expectedGeneration: generation,
+        expectedDocumentId: documentId,
       });
+      if (!result?.base64 || epoch !== this.#epoch || !this.isPreviewCurrent(identity)) return null;
+      const raw = globalThis.atob(result.base64);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return {
+        uri: `data:image/jpeg;base64,${result.base64}`,
+        bytes,
+        width: result.width,
+        height: result.height,
+        deploymentId,
+        generation,
+        documentId,
+      };
+    } catch {
+      return null;
     }
-    const transition = this.#lifecycle.then(async () => {
-      await departed;
-      try {
-        await this.#native.setForeground({ epoch: this.#epoch, active });
-      } catch (error) {
-        if (active && asked === this.#transitions) this.#foreground = false;
-        throw error;
-      }
-    });
-    this.#lifecycle = transition.catch(() => undefined);
-    return transition;
+  }
+
+  #publishLifecycle(state: PhoneLifecycleState): void {
+    this.#lifecyclePhase = state.phase;
+    this.#lifecycleSeq = state.seq;
+    publishNativeLifecycle(state);
+    if (state.phase === "active") {
+      this.#wakeInitialization?.();
+      this.#wakeInitialization = null;
+    }
+  }
+
+  async #handleLifecycle(state: PhoneLifecycleState): Promise<void> {
+    if (state.seq <= this.#lifecycleSeq) return;
+    const previous = this.#lifecyclePhase;
+    this.#publishLifecycle(state);
+    if (previous === state.phase) return;
+    if (state.phase === "active") {
+      if (this.#qualification) await this.#trimRetained();
+      return;
+    }
+    this.#retireConnection();
+    // Native already applied the phase. Advance the shared epoch without setting native foreground.
+    await this.#invalidate(
+      state.phase === "background" ? "lifecycle-background" : "lifecycle-interrupted",
+      { preserveLocal: state.phase === "interrupted", nativeParked: state.phase === "background" },
+    );
   }
 
   async presentTab(admission: PhonePresentationAdmission, hostId: string): Promise<void> {
     const epoch = this.#epoch;
-    const session = this.#sessions.get(admission.sessionId);
-    const binding = session?.claims.identity;
+    const current = this.localPresentation(this.#deploymentId, admission.surfaceId);
     if (
-      !session?.channels.size ||
-      ![...session.channels].some((id) => this.#channels.get(id)?.claims.access === "read-write") ||
-      admission.runtimeId !== this.#qualification?.runtimeId ||
-      admission.targetControl !== 1 ||
-      admission.bindingId !== (binding?.kind === "profile-local" ? binding.binding.bindingId : null)
+      !current ||
+      admission.sessionId !== current.sessionId ||
+      admission.runtimeId !== current.runtimeId ||
+      admission.targetControl !== current.targetControl ||
+      admission.bindingId !== current.bindingId
     )
       throw new PhoneBrowserError("forbidden", "A Host-admitted local presentation is required.");
+    const session = this.#requireSession(admission.sessionId);
     const tab = this.#requireTab(session, admission.surfaceId);
-    this.#selected = { admission, hostId };
     const turn = this.#presentationTurn
       .catch(() => undefined)
       .then(async () => {
         this.#assertEpoch(epoch);
+        const canMount = () => {
+          const standing = this.#localStanding(tab);
+          return (
+            this.#lifecyclePhase === "active" &&
+            (standing === "online" ||
+              (standing === "offline-covered" && this.#selected?.hostId === hostId))
+          );
+        };
+        if (!canMount())
+          throw new PhoneBrowserError("target-suspended", "The browser tab cannot be mounted now.");
         const previous = this.#visible ? this.#tabs.get(this.#visible) : undefined;
         if (previous && previous !== tab) await this.#retain(previous);
         this.#assertEpoch(epoch);
+        if (!canMount())
+          throw new PhoneBrowserError("target-suspended", "The browser tab cannot be mounted now.");
+        this.#selected = { admission, hostId };
         if (this.#covered?.tabId === tab.id) this.#covered = null;
         this.#visible = tab.id;
         try {
@@ -326,7 +527,8 @@ export class PhoneBrowserManager {
           );
           await this.#publish(session);
         } catch (error) {
-          if (epoch === this.#epoch) await this.#invalidate("presentation-failed", error);
+          if (epoch === this.#epoch)
+            await this.#invalidate("presentation-failed", { cause: error });
           throw error;
         }
       });
@@ -345,72 +547,141 @@ export class PhoneBrowserManager {
     });
   }
 
-  /**
-   * The person's own Back on the page this screen shows: a step through its history on the phone,
-   * with no Host round trip. A tab that is not on the screen, or has nowhere to go back to, is left.
-   */
-  async goBack(surfaceId: string): Promise<void> {
+  #localTab(surfaceId: string): PhoneTab | undefined {
     const tab = this.#tabs.get(surfaceId);
-    if (!tab || this.#visible !== surfaceId || !tab.metadata.canGoBack) return;
-    this.#assertLive(tab);
-    await this.#tabOperation(tab, () => this.#native.navigate({ ...this.#ref(tab), kind: "back" }));
+    return tab &&
+      tab.state === "live-visible" &&
+      this.#visible === surfaceId &&
+      !this.#retaining.has(surfaceId) &&
+      this.#localStanding(tab) !== "offline-expired"
+      ? tab
+      : undefined;
+  }
+
+  #requireLocalTab(surfaceId: string): PhoneTab {
+    const tab = this.#localTab(surfaceId);
+    if (!tab)
+      throw new PhoneBrowserError("target-suspended", "The local browser tab is unavailable.");
+    return tab;
+  }
+
+  async go(surfaceId: string, url: string): Promise<void> {
+    const tab = this.#requireLocalTab(surfaceId);
+    await this.#native.navigate({
+      ...this.#ref(tab),
+      kind: "go",
+      url: phoneNavigationUrl(url),
+      navigationId: this.#uuid(),
+    });
+  }
+
+  async goBack(surfaceId: string): Promise<void> {
+    const tab = this.#localTab(surfaceId);
+    if (tab?.metadata.canGoBack) await this.#native.navigate({ ...this.#ref(tab), kind: "back" });
+  }
+
+  async goForward(surfaceId: string): Promise<void> {
+    const tab = this.#requireLocalTab(surfaceId);
+    if (tab.metadata.canGoForward)
+      await this.#native.navigate({ ...this.#ref(tab), kind: "forward" });
+  }
+
+  async reload(surfaceId: string, options?: { readonly ignoreCache?: boolean }): Promise<void> {
+    const tab = this.#requireLocalTab(surfaceId);
+    await this.#native.navigate({
+      ...this.#ref(tab),
+      kind: "reload",
+      ...(options?.ignoreCache === undefined ? {} : { ignoreCache: options.ignoreCache }),
+    });
+  }
+
+  async stop(surfaceId: string): Promise<void> {
+    const tab = this.#requireLocalTab(surfaceId);
+    await this.#native.navigate({ ...this.#ref(tab), kind: "stop" });
+  }
+
+  async respondDialog(
+    surfaceId: string,
+    input: { readonly dialogId: string; readonly accept: boolean; readonly promptText?: string },
+  ): Promise<void> {
+    const tab = this.#requireLocalTab(surfaceId);
+    await this.#dialog(tab, input.dialogId, input.accept, input.promptText);
   }
 
   async eraseDeployment(): Promise<readonly HeldLocalProfile[]> {
-    await this.#invalidate("deployment-removed");
-    this.#connection = null;
-    this.#foreground = false;
-    await this.#native.setForeground({ epoch: this.#epoch, active: false });
+    await this.#dispose("deployment-removed");
     const entries = await this.#native.eraseDeployment({
       epoch: this.#epoch,
       deploymentId: this.#deploymentId,
     });
     this.#profiles.clear();
     for (const entry of entries) this.#profiles.set(entry.binding.bindingId, entry);
-    for (const tab of this.#tabs.values()) {
-      tab.state = "closed";
-      this.#publishTab(tab);
-    }
-    this.#sessions.clear();
-    this.#selected = null;
-    // The caller may forget enrollment only after this resolves; pending-restart remains explicit.
     return entries;
   }
 
-  async dispose(): Promise<void> {
-    if (this.#disposed) return;
-    await this.#invalidate("disposed");
+  dispose(): Promise<void> {
+    return this.#dispose("disposed");
+  }
+
+  #dispose(reason: "disposed" | "deployment-removed"): Promise<void> {
+    if (this.#disposal) return this.#disposal;
     this.#disposed = true;
     this.#unsubscribe();
-    await this.#native.setForeground({ epoch: this.#epoch, active: false });
+    this.#wakeInitialization?.();
+    this.#wakeInitialization = null;
+    this.#retireConnection();
+    this.#disposal = this.#invalidate(reason);
+    if (this.#lifecycleSeq >= 0) resetNativeLifecycle();
+    return this.#disposal;
   }
 
   async handleEvent(event: PhoneBrowserNativeEvent): Promise<void> {
     if (this.#disposed) return;
+    if (event.type === "lifecycle") {
+      await this.#handleLifecycle(event);
+      return;
+    }
     if (event.type === "connection") {
-      await this.#lifecycle;
-      if (this.#disposed) return;
       if (event.state === "offline") {
-        if (!this.#connection || !sameRunnerAuxiliaryFence(this.#connection.fence, event.fence))
+        const nativeFenced = event.epoch !== undefined;
+        if (event.epoch !== undefined && event.epoch > this.#epoch) this.#epoch = event.epoch;
+        if (
+          !this.#connection ||
+          !event.fence ||
+          !sameRunnerAuxiliaryFence(this.#connection.fence, event.fence)
+        )
           return;
-        if (this.#connection) this.#retiredConnections.add(connectionKey(this.#connection.fence));
-        await this.#invalidate("connection-lost");
-        this.#connection = null;
+        this.#retireConnection();
+        const nativeParked = event.parked ?? true;
+        await this.#invalidate("connection-lost", {
+          preserveLocal: !nativeParked,
+          nativeParked,
+          nativeFenced,
+        });
         return;
       }
       if (
-        !this.#foreground ||
+        this.#lifecyclePhase !== "active" ||
+        (event.epoch !== undefined && event.epoch < this.#epoch) ||
         event.fence.runnerId !== this.#runnerId ||
-        event.fence.module !== "browser"
+        event.fence.module !== "browser" ||
+        this.#retiredConnections.has(connectionKey(event.fence)) ||
+        event.leaseDeadline <= this.#clock.now()
       )
         return;
-      if (this.#retiredConnections.has(connectionKey(event.fence))) return;
-      if (event.leaseDeadline <= this.#clock.now()) return;
+      const previousEpoch = this.#epoch;
+      if (event.epoch !== undefined && event.epoch > this.#epoch) this.#epoch = event.epoch;
       if (this.#connection && sameRunnerAuxiliaryFence(this.#connection.fence, event.fence)) {
         this.#connection.deadline = event.leaseDeadline;
       } else {
-        if (this.#connection) this.#retiredConnections.add(connectionKey(this.#connection.fence));
-        await this.#invalidate("connection-replaced");
+        if (this.#connection) {
+          this.#retireConnection();
+          await this.#invalidate("connection-replaced", {
+            preserveLocal: true,
+            nativeFenced: event.epoch !== undefined && event.epoch > previousEpoch,
+          });
+        }
+        if (this.#disposed || this.#lifecyclePhase !== "active") return;
         this.#capabilityHighWater = 0;
         this.#connection = { fence: { ...event.fence }, deadline: event.leaseDeadline };
       }
@@ -422,7 +693,7 @@ export class PhoneBrowserManager {
       await this.#relay(event.message, event.authorityHandle);
       return;
     }
-    if (event.epoch !== this.#epoch || !this.#foreground) return;
+    if (event.epoch !== this.#epoch || this.#lifecyclePhase === "background") return;
     if (event.type === "memoryPressure") {
       const retained = [...this.#tabs.values()]
         .filter((tab) => tab.state === "retained")
@@ -445,16 +716,22 @@ export class PhoneBrowserManager {
           tab.metadata.generation !== reference.generation
         )
           continue;
-        tab.state = "discarded";
         tab.dialog = null;
-        if (this.#covered?.tabId === tab.id) this.#covered = null;
-        if (this.#visible === tab.id) this.#visible = null;
+        if (event.reloading === true) {
+          tab.metadata = { ...tab.metadata, loading: true, navigationFailed: false };
+        } else {
+          tab.state = "discarded";
+          if (this.#offlineCover?.tab === tab) this.#clearOfflineCover();
+          if (this.#covered?.tabId === tab.id) this.#covered = null;
+          if (this.#visible === tab.id) this.#visible = null;
+        }
         this.#publishTab(tab);
         await this.#publish(this.#requireSession(tab.sessionId));
       }
       return;
     }
     if (event.type === "cdpEvent") {
+      if (this.#lifecyclePhase !== "active") return;
       for (const pending of this.#cdp.values())
         void pending
           .then((cdp) => cdp.nativeEvent(event.pipeHandle, event.method, event.params))
@@ -462,6 +739,7 @@ export class PhoneBrowserManager {
       return;
     }
     if (event.type === "agentEvent") {
+      if (this.#lifecyclePhase !== "active") return;
       const attachment = this.#attachments.get(event.attachmentId);
       const id =
         event.event.type === "surface.changed"
@@ -522,11 +800,7 @@ export class PhoneBrowserManager {
     }
     if ("documentId" in event && event.documentId !== tab.metadata.documentId) return;
     if (event.type === "dialog") {
-      if (
-        event.dialog &&
-        this.#answeredDialogs.has(`${tab.id}:${event.documentId}:${event.dialog.id}`)
-      )
-        return;
+      if (event.dialog && this.#dialogAnswers.get(tab)?.get(event.dialog.id) === "answered") return;
       if (!event.dialog && tab.dialog?.id !== event.dialogId) return;
       tab.dialog = event.dialog;
       this.#publishTab(tab);
@@ -575,7 +849,7 @@ export class PhoneBrowserManager {
     if (!connection || !sameRunnerAuxiliaryFence(connection.fence, message)) return;
     const epoch = this.#epoch;
     try {
-      if (!this.#foreground || connection.deadline <= this.#clock.now())
+      if (this.#lifecyclePhase !== "active" || connection.deadline <= this.#clock.now())
         throw new PhoneBrowserError("forbidden", "The browser connection expired.");
       if (message.type === "browser.health.request") {
         await this.#sendRelay({
@@ -614,7 +888,7 @@ export class PhoneBrowserManager {
           ) {
             for (const channel of this.#channels.values())
               channel.capability = capabilityReference(lease);
-          } else await this.#invalidate("capability-replaced");
+          } else if (this.#capability) await this.#invalidate("capability-replaced");
         }
         this.#capability = lease;
         this.#capabilityHighWater = lease.capabilityGeneration;
@@ -639,12 +913,7 @@ export class PhoneBrowserManager {
           await this.#attach(message);
         } else if (message.type === "browser.profile.delete") {
           this.#assertBinding(message.binding);
-          for (const session of this.#sessions.values())
-            if (
-              session.claims.identity.kind === "profile-local" &&
-              session.claims.identity.binding.bindingId === message.binding.bindingId
-            )
-              await this.#endSession(session);
+          await this.#revokeProfile(message.binding.bindingId);
           const state = await this.#bounded(epoch, () =>
             this.#native.eraseProfile({
               epoch,
@@ -652,6 +921,13 @@ export class PhoneBrowserManager {
               deletionId: message.deletionId,
             }),
           );
+          this.#profiles.set(message.binding.bindingId, {
+            phase: "deleted",
+            binding: message.binding,
+            deletionId: message.deletionId,
+            erasure: state,
+          });
+          this.#inventoryConnection = null;
           await this.#sendRelay({ ...message, type: "browser.profile.delete.result", state });
           await this.#inventory();
         } else if (message.type === "browser.close") {
@@ -700,7 +976,7 @@ export class PhoneBrowserManager {
         }
       }
     } catch (error) {
-      if (this.#connection !== connection || !this.#foreground) return;
+      if (this.#connection !== connection || this.#lifecyclePhase !== "active") return;
       if (message.type === "browser.client-message") {
         const channel = this.#channels.get(message.channelId);
         if (channel) {
@@ -773,9 +1049,12 @@ export class PhoneBrowserManager {
       throw new PhoneBrowserError("forbidden", "The channel already exists.");
     const { claims, permit } = await this.#verified(message.attachHandle, epoch);
     if (claims.identity.kind === "profile-local") this.#assertBinding(claims.identity.binding);
+    this.#assertProfileAvailable(claims);
     let session = this.#sessions.get(claims.sessionId);
     const starting = this.#sessionStarts.get(claims.sessionId);
     if (starting) session = await starting;
+    this.#assertEpoch(epoch);
+    this.#assertProfileAvailable(claims);
     if (
       session &&
       (session.claims.subject !== claims.subject ||
@@ -788,7 +1067,18 @@ export class PhoneBrowserManager {
       throw new PhoneBrowserError("forbidden", "The session binding changed.");
     if (session?.closing)
       throw new PhoneBrowserError("target-closed", "The browser session is closing.");
-    if (claims.initialNavigation) {
+    // A reconnect consumes a fresh ticket for the existing session. Its original navigation
+    // already has an outcome, so rebinding the channel never submits it again.
+    if (claims.reattach) {
+      if (!session) throw new PhoneBrowserError("target-closed", "The browser session has ended.");
+      if (
+        (claims.initialSurfaceId !== undefined && claims.initialSurfaceId !== session.initialId) ||
+        (claims.initialNavigation &&
+          JSON.stringify(claims.initialNavigation) !==
+            JSON.stringify(session.claims.initialNavigation))
+      )
+        throw new PhoneBrowserError("forbidden", "The session's initial opening changed.");
+    } else if (claims.initialNavigation) {
       const key = JSON.stringify([claims.subject, claims.initialNavigation.operationKey]);
       const fingerprint = JSON.stringify({
         sessionId: claims.sessionId,
@@ -821,6 +1111,8 @@ export class PhoneBrowserManager {
           this.#sessionStarts.delete(claims.sessionId);
       }
     }
+    this.#assertEpoch(epoch);
+    this.#assertProfileAvailable(claims);
     session.allocationPermit = permit;
     const channel: PhoneChannel = {
       id: message.channelId,
@@ -834,6 +1126,14 @@ export class PhoneBrowserManager {
     };
     this.#channels.set(channel.id, channel);
     session.channels.add(channel.id);
+    if (isPersonUsable(claims)) {
+      const covered = this.#offlineCover?.tab;
+      if (covered?.sessionId === session.claims.sessionId) this.#clearOfflineCover();
+    }
+    for (const tab of session.tabs.values()) {
+      this.#offlineTabs.delete(tab);
+      this.#publishTab(tab);
+    }
     const first = session.activeId ? session.tabs.get(session.activeId) : undefined;
     await this.#sendRelay({
       ...this.#connection!.fence,
@@ -870,7 +1170,7 @@ export class PhoneBrowserManager {
   }
 
   async #startSession(
-    claims: z.infer<typeof BrowserAttachTicketClaimsSchema>,
+    claims: BrowserAttachTicketClaims,
     permit: string,
     epoch: number,
   ): Promise<PhoneSession> {
@@ -900,23 +1200,31 @@ export class PhoneBrowserManager {
       revision: 0,
       closing: false,
     };
+    this.#assertProfileAvailable(claims);
     const deadline = Math.min(
       this.#clock.now() + claims.remainingBudgetMs,
       Date.parse(claims.operationExpiresAt),
     );
-    await this.#bounded(
-      epoch,
-      () =>
-        this.#createTab(
-          session,
-          session.initialId,
-          claims.initialNavigation?.url ?? "about:blank",
-          claims.viewport,
-          claims.initialNavigation?.navigationId,
-        ),
-      Math.max(0, deadline - this.#clock.now()),
-    );
+    this.#assertEpoch(epoch);
     this.#sessions.set(claims.sessionId, session);
+    try {
+      await this.#bounded(
+        epoch,
+        () =>
+          this.#createTab(
+            session,
+            session.initialId,
+            claims.initialNavigation?.url ?? "about:blank",
+            claims.viewport,
+            claims.initialNavigation?.navigationId,
+          ),
+        Math.max(0, deadline - this.#clock.now()),
+      );
+    } catch (error) {
+      if (!session.tabs.size && this.#sessions.get(claims.sessionId) === session)
+        this.#sessions.delete(claims.sessionId);
+      throw error;
+    }
     return session;
   }
 
@@ -1089,7 +1397,7 @@ export class PhoneBrowserManager {
     this.#assertLive(tab);
     this.#admitInput(tab, message);
     if (message.type === "dialog.respond") {
-      await this.#dialog(tab, message.dialogId, message.accept, message.promptText);
+      await this.#dialog(tab, message.dialogId, message.accept, message.promptText, channel.id);
       return;
     }
     if (message.type === "cursor.reset") {
@@ -1101,6 +1409,7 @@ export class PhoneBrowserManager {
       await this.#tabOperation(tab, () =>
         this.#native.navigate({
           ...this.#ref(tab),
+          channelId: channel.id,
           kind: navigation.type.slice(11) as "go" | "back" | "forward" | "reload" | "stop",
           ...("url" in navigation ? { url: phoneNavigationUrl(navigation.url) } : {}),
           ...("ignoreCache" in navigation && navigation.ignoreCache !== undefined
@@ -1396,7 +1705,7 @@ export class PhoneBrowserManager {
               dialog: tab.dialog,
             };
           else if (action.type === "dialog.respond") {
-            await this.#dialog(tab, action.dialogId, action.accept, action.promptText);
+            await this.#dialog(tab, action.dialogId, action.accept, action.promptText, channel.id);
             result = { type: "dialog.respond" };
           } else {
             if (tab.dialog) {
@@ -1541,7 +1850,7 @@ export class PhoneBrowserManager {
           execute: (tab, work, independent) => this.#tabOperation(tab, work, { independent }),
           dialog: (tab, accept, promptText) => {
             if (!tab.dialog) throw new PhoneBrowserError("stale-dialog", "No dialog is open.");
-            return this.#dialog(tab, tab.dialog.id, accept, promptText);
+            return this.#dialog(tab, tab.dialog.id, accept, promptText, channel.id);
           },
         });
       });
@@ -1555,27 +1864,50 @@ export class PhoneBrowserManager {
     dialogId: string,
     accept: boolean,
     promptText?: string,
+    channelId?: string,
   ): Promise<void> {
-    const key = `${tab.id}:${tab.metadata.documentId}:${dialogId}`;
-    if (tab.dialog?.id !== dialogId || this.#answeredDialogs.has(key))
+    const reference = this.#ref(tab);
+    let answers = this.#dialogAnswers.get(tab);
+    if (tab.dialog?.id !== dialogId || answers?.has(dialogId))
       throw new PhoneBrowserError("stale-dialog", "The dialog was already answered.");
-    this.#answeredDialogs.add(key);
-    await this.#bounded(this.#epoch, () =>
-      this.#native.respondDialog({
-        ...this.#ref(tab),
-        dialogId,
-        accept,
-        ...(promptText === undefined ? {} : { promptText }),
-      }),
-    );
-    tab.dialog = null;
-    this.#publishTab(tab);
-    this.#dialogEvents(tab);
-    await this.#broadcast(this.#requireSession(tab.sessionId), {
-      type: "browser.dialog.changed",
-      surfaceId: BrowserSurfaceIdSchema.parse(tab.id),
-      dialog: null,
-    });
+    if (!answers) this.#dialogAnswers.set(tab, (answers = new Map()));
+    const currentAnswers = answers;
+    currentAnswers.set(dialogId, "pending");
+    let submitted = false;
+    const submit = async () => {
+      submitted = true;
+      try {
+        await this.#native.respondDialog({
+          ...reference,
+          ...(channelId === undefined ? {} : { channelId }),
+          dialogId,
+          accept,
+          ...(promptText === undefined ? {} : { promptText }),
+        });
+      } catch (error) {
+        if (!(error instanceof PhoneBrowserError && error.code === "outcome-unknown"))
+          currentAnswers.delete(dialogId);
+        throw error;
+      }
+      const session = this.#sessions.get(tab.sessionId);
+      if (!session || this.#dialogAnswers.get(tab) !== currentAnswers) return;
+      currentAnswers.set(dialogId, "answered");
+      if (tab.dialog?.id !== dialogId) return;
+      tab.dialog = null;
+      this.#publishTab(tab);
+      this.#dialogEvents(tab);
+      await this.#broadcast(session, {
+        type: "browser.dialog.changed",
+        surfaceId: BrowserSurfaceIdSchema.parse(tab.id),
+        dialog: null,
+      });
+    };
+    try {
+      if (channelId === undefined) await submit();
+      else await this.#bounded(reference.epoch, submit, 20_000, () => submitted);
+    } finally {
+      if (!submitted) currentAnswers.delete(dialogId);
+    }
   }
 
   #admitInput(tab: PhoneTab, message: BrowserClientMessage): void {
@@ -1625,14 +1957,16 @@ export class PhoneBrowserManager {
     BrowserSurfaceIdSchema.parse(id);
     if (session.closing)
       throw new PhoneBrowserError("target-closed", "The browser session is closing.");
-    if (url !== "about:blank") phoneNavigationUrl(url);
+    phoneNavigationUrl(url);
     const retained = this.#tabs.get(id);
     const previous = retained ? this.#sessions.get(retained.sessionId) : undefined;
+    const adoptLive = !!retained && isLive(retained);
     const restore =
       retained &&
       previous &&
+      !previous.closing &&
       !previous.channels.size &&
-      !isLive(retained) &&
+      previous.claims.subject === session.claims.subject &&
       previous !== session &&
       previous.claims.identity.kind === "profile-local" &&
       session.claims.identity.kind === "profile-local" &&
@@ -1640,6 +1974,7 @@ export class PhoneBrowserManager {
         JSON.stringify(session.claims.identity.binding);
     if (session.closed.has(id) || (retained && !restore) || this.#opening.has(id))
       throw new PhoneBrowserError("target-closed", "The surface ID was already used.");
+    this.#assertProfileAvailable(session.claims);
     const epoch = this.#epoch;
     this.#opening.add(id);
     const metadata = await this.#bounded(epoch, () =>
@@ -1656,28 +1991,21 @@ export class PhoneBrowserManager {
                 sessionId: retained.sessionId,
                 generation: retained.metadata.generation,
               },
+              ...(adoptLive ? { adoptLive: true } : {}),
             }
-          : {}),
+          : { url, ...(navigationId ? { navigationId } : {}) }),
         viewport,
-        url,
-        ...(navigationId ? { navigationId } : {}),
       }),
     ).finally(() => this.#opening.delete(id));
-    if (restore) {
-      previous.tabs.delete(id);
-      if (!previous.tabs.size) {
-        this.#sessions.delete(previous.claims.sessionId);
-        await this.#native.finishSessionFiles({ epoch, sessionId: previous.claims.sessionId });
-      }
-      const selected = this.#selected;
-      if (selected?.admission.surfaceId === id)
-        this.#selected = {
-          ...selected,
-          admission: { ...selected.admission, sessionId: session.claims.sessionId },
-        };
-    }
-    if (session.closed.has(id) || session.closing) {
+    if (
+      session.closed.has(id) ||
+      session.closing ||
+      (session.claims.identity.kind === "profile-local" &&
+        this.#profileErased(session.claims.identity.binding))
+    ) {
       session.closed.add(id);
+      if (restore && this.#tabs.get(id) === retained)
+        await this.#closeTab(previous, retained, true);
       await this.#native.destroyTab({
         epoch,
         sessionId: session.claims.sessionId,
@@ -1685,6 +2013,22 @@ export class PhoneBrowserManager {
         generation: metadata.generation,
       });
       throw new PhoneBrowserError("target-closed", "The tab closed while opening.");
+    }
+    if (restore) {
+      if (this.#offlineCover?.tab === retained) this.#clearOfflineCover();
+      if (this.#visible === id) this.#visible = null;
+      if (this.#covered?.tabId === id) this.#covered = null;
+      previous.tabs.delete(id);
+      if (previous.activeId === id) previous.activeId = previous.tabs.keys().next().value ?? null;
+      this.#dialogAnswers.delete(retained);
+      const selected = this.#selected;
+      if (selected?.admission.surfaceId === id)
+        this.#selected = adoptLive
+          ? null
+          : {
+              ...selected,
+              admission: { ...selected.admission, sessionId: session.claims.sessionId },
+            };
     }
     const tab = this.#newTab(
       session,
@@ -1697,6 +2041,10 @@ export class PhoneBrowserManager {
     if (restore && retained.state === "discarded") {
       tab.state = "discarded";
       this.#publishTab(tab);
+    }
+    if (restore && !previous.tabs.size) {
+      this.#sessions.delete(previous.claims.sessionId);
+      await this.#native.finishSessionFiles({ epoch, sessionId: previous.claims.sessionId });
     }
     await this.#trimRetained();
     return tab;
@@ -1755,7 +2103,7 @@ export class PhoneBrowserManager {
         error instanceof PhoneBrowserError &&
         error.code === "timeout"
       )
-        await this.#invalidate("presentation-timeout", error);
+        await this.#invalidate("presentation-timeout", { cause: error });
       throw error;
     } finally {
       admitted = false;
@@ -1902,18 +2250,28 @@ export class PhoneBrowserManager {
         presentationGeneration: tab.presentationGeneration,
       });
       this.#assertEpoch(reference.epoch);
-      await this.#native.suspendTab({ ...reference, state: "retained" });
-      this.#assertEpoch(reference.epoch);
+      const interrupted = this.#lifecyclePhase === "interrupted";
+      if (!interrupted) {
+        await this.#native.suspendTab({ ...reference, state: "retained" });
+        this.#assertEpoch(reference.epoch);
+      }
       if (this.#sessions.get(tab.sessionId)?.closed.has(tab.id)) return;
       if (this.#visible === tab.id) this.#visible = null;
       if (this.#covered?.tabId === tab.id) this.#covered = null;
       tab.state = "retained";
+      if (this.#offlineCover?.tab === tab) this.#clearOfflineCover();
       tab.dialog = null;
       tab.lastUsed = ++this.#lru;
       this.#publishTab(tab);
-      await this.#trimRetained();
+      if (interrupted) {
+        // A native fence parks the now-unmounted view even while foreground-only APIs are paused.
+        await this.#invalidate("local-presentation-parked");
+      } else {
+        await this.#trimRetained();
+      }
     } catch (error) {
-      if (reference.epoch === this.#epoch) await this.#invalidate("retain-failed", error);
+      if (reference.epoch === this.#epoch)
+        await this.#invalidate("retain-failed", { cause: error });
       throw error;
     } finally {
       this.#retaining.delete(tab.id);
@@ -1927,6 +2285,7 @@ export class PhoneBrowserManager {
     this.#assertEpoch(reference.epoch);
     if (this.#sessions.get(tab.sessionId)?.closed.has(tab.id)) return;
     tab.state = "discarded";
+    if (this.#offlineCover?.tab === tab) this.#clearOfflineCover();
     tab.dialog = null;
     if (this.#covered?.tabId === tab.id) this.#covered = null;
     this.#publishTab(tab);
@@ -1942,6 +2301,7 @@ export class PhoneBrowserManager {
   async #closeTab(session: PhoneSession, tab: PhoneTab, nativeClosed = false): Promise<void> {
     if (session.closed.has(tab.id)) return;
     session.closed.add(tab.id);
+    if (this.#offlineCover?.tab === tab) this.#clearOfflineCover();
     session.tabs.delete(tab.id);
     this.#tabs.delete(tab.id);
     this.#localIntents.delete(tab.id);
@@ -1949,6 +2309,7 @@ export class PhoneBrowserManager {
     session.revision++;
     tab.state = "closed";
     tab.dialog = null;
+    this.#dialogAnswers.delete(tab);
     if (this.#visible === tab.id) this.#visible = null;
     if (this.#covered?.tabId === tab.id) this.#covered = null;
     if (session.activeId === tab.id) session.activeId = session.tabs.keys().next().value ?? null;
@@ -1968,6 +2329,17 @@ export class PhoneBrowserManager {
   async #closeChannel(channel: PhoneChannel): Promise<void> {
     this.#channels.delete(channel.id);
     channel.session.channels.delete(channel.id);
+    const releaseLocal = isPersonUsable(channel.claims) && !this.#hasPersonChannel(channel.session);
+    if (releaseLocal) {
+      if (this.#offlineCover?.tab.sessionId === channel.session.claims.sessionId)
+        this.#clearOfflineCover();
+    }
+    const offline = channel.session.channels.size === 0;
+    if (releaseLocal || offline) {
+      for (const tab of channel.session.tabs.values()) {
+        this.#publishTab(tab);
+      }
+    }
     const covered = this.#covered;
     await this.#releaseCovered({ channel });
     if (covered && !covered.owner && channel.subscriptions.has(covered.tabId))
@@ -1984,6 +2356,10 @@ export class PhoneBrowserManager {
     for (const stream of channel.media)
       await this.#native.stopMedia({ epoch: this.#epoch, stream }).catch(() => undefined);
     await this.#native.closeChannel({ epoch: this.#epoch, channelId: channel.id, code: 1000 });
+    if (releaseLocal && this.#visible && !this.#hasPersonChannel(channel.session)) {
+      const visible = channel.session.tabs.get(this.#visible);
+      if (visible) await this.#retain(visible);
+    }
     if (!channel.session.channels.size) {
       for (const tab of channel.session.tabs.values()) await this.#retain(tab);
       if (channel.session.claims.identity.kind === "fresh") {
@@ -2020,6 +2396,7 @@ export class PhoneBrowserManager {
       return false;
     if (metadata.documentId !== tab.metadata.documentId) {
       tab.dialog = null;
+      this.#dialogAnswers.delete(tab);
       tab.editingContextId = null;
       for (const [key, entry] of this.#clipboard)
         if (entry.tab === tab) this.#clipboard.delete(key);
@@ -2036,22 +2413,29 @@ export class PhoneBrowserManager {
       if (channel) this.#tabStream(channel).publisher.mark(tab.id);
     }
 
-    this.#presentations.set(tab.id, {
-      surfaceId: tab.id,
-      nativeGeneration: tab.metadata.generation,
-      state: tab.state,
-      live: isLive(tab),
-      mount: tab.state === "live-visible",
-      title: tab.metadata.title,
-      url: tab.metadata.url,
-      loading: tab.metadata.loading,
-      navigationFailed: tab.metadata.navigationFailed,
-      canGoBack: tab.metadata.canGoBack,
-      canGoForward: tab.metadata.canGoForward,
-      documentId: tab.metadata.documentId,
-      geometryRevision: tab.metadata.geometryRevision,
-      dialog: tab.dialog,
-    });
+    if (tab.state === "closed") this.#presentations.delete(tab.id);
+    else {
+      const offlineStanding = this.#offlineStanding(tab);
+      this.#presentations.set(tab.id, {
+        surfaceId: tab.id,
+        nativeGeneration: tab.metadata.generation,
+        state: tab.state,
+        live: isLive(tab),
+        mount: tab.state === "live-visible" && this.#localStanding(tab) !== "offline-expired",
+        title: tab.metadata.title,
+        url: tab.metadata.url,
+        loading: tab.metadata.loading,
+        navigationFailed: tab.metadata.navigationFailed,
+        canGoBack: tab.metadata.canGoBack,
+        canGoForward: tab.metadata.canGoForward,
+        documentId: tab.metadata.documentId,
+        geometryRevision: tab.metadata.geometryRevision,
+        dialog: tab.dialog,
+        offlineStanding,
+        offlineStandingUntil:
+          offlineStanding === "offline-covered" ? this.#offlineCover!.deadline : null,
+      });
+    }
     for (const listener of this.#listeners.get(tab.id) ?? []) listener();
     for (const [attachmentId, attachment] of this.#attachments) {
       if (attachment.channel.session.claims.sessionId !== tab.sessionId) continue;
@@ -2205,6 +2589,19 @@ export class PhoneBrowserManager {
     });
   }
 
+  async #revokeProfile(bindingId: string): Promise<void> {
+    this.#erasingProfiles.add(bindingId);
+    const sessions = [...this.#sessions.values()].filter(
+      ({ claims }) =>
+        claims.identity.kind === "profile-local" && claims.identity.binding.bindingId === bindingId,
+    );
+    const covered = this.#offlineCover?.tab;
+    if (covered && sessions.some((session) => session.tabs.has(covered.id)))
+      this.#clearOfflineCover();
+    for (const session of sessions) for (const tab of session.tabs.values()) this.#publishTab(tab);
+    await Promise.all(sessions.map((session) => this.#endSession(session)));
+  }
+
   async #readProfiles(epoch: number): Promise<void> {
     const profiles = await this.#bounded(epoch, () =>
       this.#native.listProfiles({ epoch, deploymentId: this.#deploymentId }),
@@ -2214,15 +2611,28 @@ export class PhoneBrowserManager {
       this.#assertBinding(profile.binding);
       this.#profiles.set(profile.binding.bindingId, profile);
     }
+    await Promise.all(
+      profiles
+        .filter(
+          ({ phase, binding }) =>
+            phase === "deleted" && !this.#erasingProfiles.has(binding.bindingId),
+        )
+        .map(({ binding }) => this.#revokeProfile(binding.bindingId)),
+    );
+    this.#assertEpoch(epoch);
   }
 
   async #inventory(): Promise<void> {
     if (!this.#connection || !this.#qualification || !this.descriptor) return;
     const connection = connectionKey(this.#connection.fence);
     if (this.#inventoryConnection === connection) return;
-    await this.#readProfiles(this.#epoch);
+    const epoch = this.#epoch;
+    const fence = this.#connection.fence;
+    await this.#readProfiles(epoch);
+    this.#assertEpoch(epoch);
+    if (this.#connection?.fence !== fence) return;
     await this.#sendRelay({
-      ...this.#connection.fence,
+      ...fence,
       module: "browser",
       type: "browser.profile.inventory",
       storageInstanceId: this.#qualification.storageInstanceId,
@@ -2354,6 +2764,7 @@ export class PhoneBrowserManager {
     work: () => Promise<Result>,
     timeout = 20_000,
     write: boolean | (() => boolean) = false,
+    { mayAdvanceEpoch = false }: { mayAdvanceEpoch?: boolean } = {},
   ): Promise<Result> {
     this.#assertEpoch(epoch);
     const signal = this.#abort.signal;
@@ -2381,13 +2792,26 @@ export class PhoneBrowserManager {
       );
     });
     try {
-      const result = await Promise.race([Promise.resolve().then(work), interruption]);
-      this.#assertEpoch(epoch);
+      const result = await Promise.race([
+        Promise.resolve().then(() => {
+          signal.throwIfAborted();
+          this.#assertEpoch(epoch);
+          return work();
+        }),
+        interruption,
+      ]);
+      if (mayAdvanceEpoch) signal.throwIfAborted();
+      this.#assertEpoch(mayAdvanceEpoch ? this.#epoch : epoch);
       return result;
     } finally {
       cancelTimer();
       signal.removeEventListener("abort", abort);
     }
+  }
+
+  #retireConnection(): void {
+    if (this.#connection) this.#retiredConnections.add(connectionKey(this.#connection.fence));
+    this.#connection = null;
   }
 
   #armLease(): void {
@@ -2398,14 +2822,46 @@ export class PhoneBrowserManager {
     );
     if (Number.isFinite(deadline))
       this.#cancelLease = this.#clock.schedule(deadline, () => {
-        if (this.#connection) this.#retiredConnections.add(connectionKey(this.#connection.fence));
-        void this.#invalidate("lease-expired").catch(() => undefined);
-        this.#connection = null;
+        this.#retireConnection();
+        void this.#invalidate("lease-expired", { preserveLocal: true }).catch(() => undefined);
       });
   }
 
-  async #invalidate(reason: string, cause?: unknown): Promise<void> {
-    this.#epoch = this.#native.fence(reason);
+  async #invalidate(
+    reason: string,
+    {
+      preserveLocal = false,
+      nativeParked = false,
+      nativeFenced = false,
+      cause,
+    }: {
+      preserveLocal?: boolean;
+      nativeParked?: boolean;
+      nativeFenced?: boolean;
+      cause?: unknown;
+    } = {},
+  ): Promise<void> {
+    const visible = this.#visible ? this.#tabs.get(this.#visible) : undefined;
+    const session = visible && this.#sessions.get(visible.sessionId);
+    const keepVisible =
+      preserveLocal &&
+      this.#lifecyclePhase !== "background" &&
+      visible?.state === "live-visible" &&
+      session &&
+      !session.closing &&
+      (session.claims.identity.kind !== "profile-local" ||
+        !this.#profileErased(session.claims.identity.binding)) &&
+      (this.#hasPersonChannel(session) ||
+        (this.#offlineCover?.tab === visible && this.#offlineCover.deadline > this.#clock.now()));
+    if (keepVisible) {
+      if (!this.#offlineCover) this.#coverOffline(visible);
+    } else {
+      this.#clearOfflineCover();
+      this.#visible = null;
+      this.#selected = null;
+    }
+
+    if (!nativeFenced) this.#epoch = Math.max(this.#epoch, this.#native.fence(reason));
     const epoch = this.#epoch;
     this.#abort.abort(cause);
     this.#abort = new AbortController();
@@ -2425,23 +2881,50 @@ export class PhoneBrowserManager {
     this.#tabTurns.clear();
     this.#retaining.clear();
     this.#cdp.clear();
-    this.#visible = null;
     this.#covered = null;
     for (const session of this.#sessions.values()) session.channels.clear();
     for (const tab of this.#tabs.values()) {
-      if (isLive(tab)) {
-        tab.state = "retained";
-        tab.lastUsed = ++this.#lru;
+      if (!keepVisible || tab !== visible) {
+        if (isLive(tab)) {
+          tab.state = "retained";
+          tab.lastUsed = ++this.#lru;
+        }
+        tab.dialog = null;
       }
-      tab.dialog = null;
       this.#publishTab(tab);
     }
-    for (const session of this.#sessions.values())
-      if (session.claims.identity.kind === "fresh")
-        for (const tab of session.tabs.values()) await this.#closeTab(session, tab);
-    await this.#trimRetained();
+    if (this.#disposed || reason === "lifecycle-background" || reason === "capability-revoked") {
+      const closing = [...this.#sessions.values()].filter(
+        (session) => this.#disposed || session.claims.identity.kind === "fresh",
+      );
+      await Promise.all(
+        closing.flatMap((session) =>
+          [...session.tabs.values()].map((tab) => this.#closeTab(session, tab)),
+        ),
+      );
+    }
+    // A remote fence can leave the person-visible view mounted in native.
+    if (
+      visible &&
+      !keepVisible &&
+      visible.state === "retained" &&
+      !nativeParked &&
+      epoch === this.#epoch
+    ) {
+      await this.#native.unmountTab({
+        ...this.#ref(visible),
+        presentationGeneration: visible.presentationGeneration,
+      });
+      await this.#native.suspendTab({ ...this.#ref(visible), epoch, state: "retained" });
+    }
+    if (this.#disposed) return;
     this.#assertEpoch(epoch);
+    if (this.#lifecyclePhase === "active" && !nativeParked) await this.#trimRetained();
   }
+}
+
+function isPersonUsable(claims: BrowserAttachTicketClaims): boolean {
+  return claims.access === "read-write" && (claims.actor ?? claims.creationOrigin) === "person";
 }
 
 function capabilityReference(lease: BrowserCapabilityLease): BrowserCapabilityReference {
@@ -2482,8 +2965,19 @@ function phoneBrowserMessage(error: unknown): string {
 }
 
 function phoneNavigationUrl(value: string): string {
-  const url = new URL(value);
-  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password)
+  if (value === "about:blank") return value;
+  let url: URL | undefined;
+  try {
+    url = new URL(value);
+  } catch {
+    // Invalid strings and unsupported URLs share the navigation refusal.
+  }
+  if (
+    !url ||
+    (url.protocol !== "https:" && url.protocol !== "http:") ||
+    url.username ||
+    url.password
+  )
     throw new PhoneBrowserError(
       "unsupported-operation",
       "Navigation requires HTTP(S) without credentials.",

@@ -12,6 +12,7 @@ import {
 
 /** Bytes one live frame may carry, well inside the Runner's frame limit. */
 const liveFrameMaxBytes = 512 * 1_024;
+const nothingToFlush = Promise.resolve();
 
 interface LiveStream {
   readonly key: LiveStreamKey;
@@ -40,12 +41,8 @@ export interface LiveProgressBufferOptions {
   readonly maxInFlightBytes: number;
   /** Unsent text past which the buffer sends at once rather than waiting. */
   readonly maxPendingBytes: number;
-  /**
-   * Total progress one Run may send. Past it the Run keeps running and keeps
-   * its durable events; readers simply see completions without streaming.
-   */
-  readonly maxSentBytes: number;
-  readonly send: (items: readonly LiveItem[]) => Promise<void>;
+  /** Enqueues a flush in order and resolves after it leaves the delivery queue. */
+  readonly send: (batches: readonly (readonly LiveItem[])[]) => Promise<void>;
 }
 
 /**
@@ -53,21 +50,16 @@ export interface LiveProgressBufferOptions {
  *
  * Deltas arrive a few characters at a time. Sending each would cost a frame,
  * and on the Host a fan-out, per token, so they are coalesced on a short clock
- * and sent as appends that name the offset they continue. Every send is
- * serialized on one tail so frames leave in the order text arrived, and the
- * Runtime flushes before each durable event of the Run so a completion never
- * overtakes the text it completes.
+ * and sent as appends that name the offset they continue. The Runtime queues a
+ * flush before each durable event so a completion never overtakes its text.
  */
 export class LiveProgressBuffer {
   readonly #options: LiveProgressBufferOptions;
   readonly #streams = new Map<string, LiveStream>();
   #pendingBytes = 0;
   #inFlightBytes = 0;
-  #sentBytes = 0;
-  #exhausted = false;
   #closed = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #tail: Promise<void> = Promise.resolve();
 
   constructor(options: LiveProgressBufferOptions) {
     this.#options = options;
@@ -91,13 +83,12 @@ export class LiveProgressBuffer {
     if (key.stream === "tool" && key.nodeId !== undefined) stream.nodeId = key.nodeId;
     stream.length += text.length;
     stream.tail = appendLiveStreamTail(stream.tail, text);
-    if (this.#exhausted) return;
     if (!stream.resync) {
       stream.pending += text;
       this.#pendingBytes += Buffer.byteLength(text, "utf8");
     }
     if (this.#pendingBytes >= this.#options.maxPendingBytes) {
-      void this.flush().catch(() => undefined);
+      void this.flush();
       return;
     }
     this.#schedule();
@@ -115,9 +106,9 @@ export class LiveProgressBuffer {
       length: bounded.length,
       tail: bounded,
       pending: "",
-      resync: !this.#exhausted,
+      resync: true,
     });
-    if (!this.#exhausted) this.#schedule();
+    this.#schedule();
   }
 
   /**
@@ -133,14 +124,14 @@ export class LiveProgressBuffer {
   }
 
   /**
-   * Sends whatever is unsent, after everything sent before it. A caller that
-   * awaits it, such as a durable event about to be sent, waits for all of it.
+   * Queues whatever is unsent. The delivery pump owns the network wait.
    */
   flush(): Promise<void> {
     if (this.#timer) {
       clearTimeout(this.#timer);
       this.#timer = undefined;
     }
+    if (!this.#hasUnsent()) return nothingToFlush;
     if (this.#inFlightBytes >= this.#options.maxInFlightBytes) {
       // The connection is behind. Queueing more text would only grow memory;
       // each stream with unsent text is replaced whole once it catches up.
@@ -150,21 +141,21 @@ export class LiveProgressBuffer {
         stream.resync = true;
       }
       this.#pendingBytes = 0;
-      // Once the backlog has gone, send what replaces the dropped text.
-      return this.#tail.then(() => this.flush());
+      // A completed send schedules the replacement without adding waiters here.
+      return nothingToFlush;
     }
     const items = this.#takePending();
-    if (items.length === 0) return this.#tail;
     const bytes = items.reduce((total, item) => total + itemBytes(item), 0);
+    const batches = this.#takeBatches(items);
+    if (batches.length === 0) return nothingToFlush;
     this.#inFlightBytes += bytes;
-    const send = this.#tail
-      .then(() => this.#sendBatches(items))
+    return this.#options
+      .send(batches)
+      .catch(() => undefined)
       .finally(() => {
         this.#inFlightBytes -= bytes;
         if (this.#hasUnsent()) this.#schedule();
       });
-    this.#tail = send.catch(() => undefined);
-    return send;
   }
 
   /**
@@ -180,13 +171,13 @@ export class LiveProgressBuffer {
    * readers need: nothing the old connection carried can be assumed received.
    */
   resynchronize(): void {
-    if (this.#closed || this.#exhausted) return;
+    if (this.#closed) return;
     for (const stream of this.#streams.values()) {
       stream.pending = "";
       stream.resync = true;
     }
     this.#pendingBytes = 0;
-    void this.flush().catch(() => undefined);
+    void this.flush();
   }
 
   /** Stops accepting text and forgets what was not sent. */
@@ -202,13 +193,13 @@ export class LiveProgressBuffer {
     if (this.#closed || this.#timer) return;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
-      void this.flush().catch(() => undefined);
+      void this.flush();
     }, this.#options.flushIntervalMs);
     this.#timer.unref?.();
   }
 
   #hasUnsent(): boolean {
-    if (this.#closed || this.#exhausted) return false;
+    if (this.#closed) return false;
     for (const stream of this.#streams.values()) {
       if (stream.resync || stream.pending) return true;
     }
@@ -243,38 +234,25 @@ export class LiveProgressBuffer {
     return items;
   }
 
-  async #sendBatches(items: readonly LiveItem[]): Promise<void> {
+  #takeBatches(items: readonly LiveItem[]): LiveItem[][] {
+    const batches: LiveItem[][] = [];
     let batch: LiveItem[] = [];
     let batchBytes = 0;
-    const sendBatch = async () => {
-      if (batch.length === 0) return;
-      const sending = batch;
-      batch = [];
-      batchBytes = 0;
-      await this.#options.send(sending);
-    };
     for (const item of items) {
-      if (this.#exhausted || this.#closed) return;
       const bytes = itemBytes(item);
-      if (this.#sentBytes + bytes > this.#options.maxSentBytes) {
-        // Streaming stops for the rest of this Run; completions still arrive.
-        this.#exhausted = true;
-        for (const stream of this.#streams.values()) stream.pending = "";
-        this.#pendingBytes = 0;
-        await sendBatch();
-        return;
-      }
       if (
         batch.length > 0 &&
         (batch.length >= liveProgressMaxItems || batchBytes + bytes > liveFrameMaxBytes)
       ) {
-        await sendBatch();
+        batches.push(batch);
+        batch = [];
+        batchBytes = 0;
       }
       batch.push(item);
       batchBytes += bytes;
-      this.#sentBytes += bytes;
     }
-    await sendBatch();
+    if (batch.length !== 0) batches.push(batch);
+    return batches;
   }
 }
 

@@ -4,6 +4,7 @@ import { HarnessRegistry } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
 import {
   FileRunnerIdentityStore,
+  createHostTransport,
   providerContinuationIdentityProjector,
 } from "@opensteer/runner-client";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
@@ -63,6 +64,10 @@ async function boot(input: Boot) {
     }
   });
   const config: RunnerConfig = { ...input.config, hostUrl: new URL(input.config.hostUrl) };
+  const hostTransport = createHostTransport({
+    hostOrigin: config.hostUrl,
+    mode: "development",
+  });
   const containment = new ExecutionContainment({
     bootId: input.bootId,
     dataDirectory: config.dataDirectory,
@@ -102,17 +107,12 @@ async function boot(input: Boot) {
     agentSkills: input.agentSkills,
     attachmentCache: new AttachmentCache({
       root: input.attachmentRoot,
-      transport: { hostOrigin: config.hostUrl, mode: "development" },
+      hostTransport,
     }),
     browserHarnessExecutable: "/opt/opensteer/browser-harness",
     deploymentShape: config.deploymentShape,
     harnesses: registry,
-    plugins: async () => ({
-      cleanup: async () => undefined,
-      digest: "none",
-      directories: [],
-      skills: [],
-    }),
+    hostTransport,
     maxConcurrentTriggerPrograms: 1,
     mode: "development",
     nativeFsHelperBinary: input.nativeFsHelperBinary,
@@ -163,6 +163,7 @@ async function boot(input: Boot) {
       : { agentsStoppedSince: input.agentsStoppedSince }),
     bootId: RunnerBootIdSchema.parse(input.bootId),
     config,
+    hostTransport,
     identity,
     identityStore,
     logger,

@@ -220,8 +220,8 @@ export function requestDecision(request: Pick<RequestView, "id" | "reviewedRevis
 
 export interface ThreadSummary {
   /**
-   * The Home's revision of this task's row: it moves whenever the Home publishes the task, as it
-   * does when one of a connected agent's operations on it starts or ends. Absent from older reads.
+   * The Home's revision of this task's row. Work can change at that same revision.
+   * The revision is absent from reads of a bare Thread.
    */
   revision?: string | undefined;
   returnHint?: import("@opensteer/core").CompactionReturnHint | null | undefined;
@@ -271,6 +271,8 @@ export interface ThreadSummary {
   purpose: import("@opensteer/core").TaskPurpose;
   runnerLabel: string;
   status: ThreadStatus;
+  /** Work the Home reports for this task and its delegated tasks. */
+  work: import("@opensteer/core").TaskWork;
   title: string;
   unread: boolean;
   updatedAt: string;
@@ -881,13 +883,6 @@ export interface HostSnapshot {
    * then sends every session's state again).
    */
   readonly agentLiveWork?: Readonly<Record<string, import("@opensteer/core").AgentLiveWork>>;
-  /**
-   * Witnessed MCP activity across all connected-agent tools, by connection id (`host.connected-agent-activity`).
-   * Kept in the Home's memory only and dropped as each socket attaches.
-   */
-  readonly connectedAgentActivity?: Readonly<
-    Record<string, import("@opensteer/core").ConnectedAgentActivity>
-  >;
   readonly savedViewReadiness?: SavedViewReadiness;
   /**
    * Per conversation this client shows, whether its browser usage has been
@@ -1309,6 +1304,8 @@ export interface HostClient extends TabsClient {
    * Returns the release; holds are counted.
    */
   observeThread(threadId: string): () => void;
+  /** Starts a local checkpoint read for a likely navigation without observing the Thread. */
+  warmThreadCheckpoint?(threadId: string): void;
   watchNode(threadId: string, nodeId: string): import("./node-detail.js").NodeDetailSubscription;
   /** Starts a Thread and remembers its selection and access mode as the person's latest choice. */
   createThread(input: CreateThreadInput, expectedLogin?: ClientScope): Promise<ThreadSummary>;
@@ -1500,6 +1497,24 @@ export interface HostClient extends TabsClient {
    */
   readBrowserTabStill(tabId: string, have?: string): Promise<BrowserTabStillResult>;
   /**
+   * Direct authenticated HTTP image source for a persisted tab preview (`tab.preview`), keyed by
+   * content-addressed `ref` for zero-RPC, offline-capable disk caching.
+   */
+  tabPreviewSource?(
+    tabId: string,
+    preview: import("@opensteer/core").TabPreview,
+  ): import("./tab-preview.js").TabPreviewSource | null;
+  /**
+   * Uploads a tab preview image (JPEG/WebP/PNG) captured on this device (e.g. local phone WebView
+   * tab) to the Host's persistent preview store.
+   */
+  uploadTabPreview?(
+    tabId: string,
+    bytes: Uint8Array,
+    mediaType: "image/webp" | "image/jpeg" | "image/png",
+    options?: { readonly generation?: number },
+  ): Promise<import("@opensteer/core").TabPreview | null>;
+  /**
    * Only a person's explicit Retry may reopen a terminal realtime refusal.
    * When `resources` is named, reads each kind fresh from the Host and resolves
    * once those inventories have installed into the snapshot.
@@ -1529,6 +1544,7 @@ export interface HostClient extends TabsClient {
   steerThreadInput(threadId: string, messageId: string): Promise<void>;
   /** Stops the task's current work: the Run under way when the Host receives it. */
   stopRun(threadId: string, expectedRunId?: string): Promise<void>;
+  stopTask(threadId: string): Promise<void>;
   stopNode(threadId: string, nodeId: string): Promise<void>;
   subscribe(listener: () => void): () => void;
   /** Moves a Thread to another access mode; remembered once the Host accepts. */

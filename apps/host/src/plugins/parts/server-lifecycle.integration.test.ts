@@ -136,7 +136,7 @@ async function fixture(test: TestContext) {
   const keys = generateKeyPairSync("ed25519");
   const sources = new ServerSources({
     snapshotDirectory: "/tmp/server-lifecycle-unused",
-    runner: { tokens: new SignedTokenService(keys, home), publicUrl: new URL("http://127.0.0.1") },
+    runner: { tokens: new SignedTokenService(keys, home) },
     canFetchSnapshot: async () => false,
   });
   /** A server part as a Home's start makes it: nothing in memory, only what the database holds. */

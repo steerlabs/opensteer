@@ -58,7 +58,7 @@ import { MockSignInPage } from "./mock-sign-in-page.js";
 export const mockIphoneRunnerId = "rnr_55555555-5555-4555-8555-555555555555";
 
 const iconData =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAU0lEQVR42mNgoBW4WR7+//+HZ2AMYpOkEYaRDYBhojXjMgCnIeiK8BmA1RBsGtExTgOw2YzuArxewWUjIUw9Ayj2AsWBSJVopDghUSUpUyUzkQoAuzfTiPwBxfcAAAAASUVORK5CYII=";
 const historyIconRef = "2640059609118b695c139804676372eca75c30d30e5906775902d13e44f5356c";
 const emptyWatch: BrowserWatchState = { error: null, status: "unavailable" };
 /** How long a mock page takes to load, long enough to see its tab's spinner. */

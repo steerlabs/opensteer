@@ -213,6 +213,7 @@ function OptionField(props: {
       accessibilityHint={`Choose ${option.label.toLocaleLowerCase()}`}
       accessibilityLabel={`${option.label}: ${option.valueLabel}`}
       disabledReason={props.disabledReason}
+      fill
       onPresent={noop}
       onSettle={noop}
       options={option.choices.map((value) => ({

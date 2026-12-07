@@ -61,7 +61,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { isRecord } from "@opensteer/shared/isRecord";
-import { GrokHarnessConfigSchema, type GrokHarnessConfig } from "./config.js";
+import { GrokHarnessConfigSchema } from "./config.js";
 import {
   completeGrokModelCatalog,
   grokModelsFromInitializeMetadata,
@@ -115,6 +115,9 @@ const grokAccessModes = [
   "full-access",
 ] as const satisfies readonly ThreadAccessMode[];
 
+const commandTimeoutMs = 30_000;
+const initializeTimeoutMs = 20_000;
+
 export interface GrokHarnessDependencies {
   readonly executable: string;
   readonly fetch?: typeof fetch;
@@ -148,11 +151,11 @@ export class GrokHarnessDriver implements HarnessDriver {
 
   async inspect(context: HarnessInspectionContext): Promise<HarnessInspectionResult> {
     assertGrokSource(context.sourceId);
-    const config = GrokHarnessConfigSchema.parse(context.config);
+    GrokHarnessConfigSchema.parse(context.config);
     const runtime = grokInstalledRuntime();
     let version: string;
     try {
-      const output = await runGrokCommand(this.#dependencies, config, context, ["--version"]);
+      const output = await runGrokCommand(this.#dependencies, context, ["--version"]);
       version = parseGrokVersion(output.stdout);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -173,7 +176,7 @@ export class GrokHarnessDriver implements HarnessDriver {
     const environment = await grokProcessEnvironment(context.environment, context.providerState);
     const initialized = await inspectGrokAcp(
       this.#dependencies,
-      config,
+
       context.workingDirectory,
       environment.values,
       context.signal,
@@ -187,7 +190,7 @@ export class GrokHarnessDriver implements HarnessDriver {
     this.#modelEfforts.set(context.providerState.continuationKey, modelEfforts);
     let modelResult = await runGrokCommand(
       this.#dependencies,
-      config,
+
       context,
       ["models"],
       environment.values,
@@ -197,7 +200,7 @@ export class GrokHarnessDriver implements HarnessDriver {
     if (!authenticated && /not authenticated|not logged in/iu.test(modelResult.output)) {
       modelResult = await runGrokCommand(
         this.#dependencies,
-        config,
+
         context,
         ["models"],
         environment.values,
@@ -315,7 +318,7 @@ export class GrokHarnessDriver implements HarnessDriver {
         executable: this.#dependencies.executable,
         signal: context.signal,
       }),
-      timeoutMs: GrokHarnessConfigSchema.parse(context.config).commandTimeoutMs,
+      timeoutMs: commandTimeoutMs,
     });
   }
 
@@ -335,15 +338,16 @@ export class GrokHarnessDriver implements HarnessDriver {
         executable: this.#dependencies.executable,
         signal: context.signal,
       }),
-      timeoutMs: GrokHarnessConfigSchema.parse(context.config).commandTimeoutMs,
+      timeoutMs: commandTimeoutMs,
     });
   }
 
   async create(context: HarnessDriverCreateContext): Promise<HarnessAdapter> {
     assertGrokSource(context.sourceId);
+    GrokHarnessConfigSchema.parse(context.config);
     return new GrokHarnessAdapter(
       context.instanceId,
-      GrokHarnessConfigSchema.parse(context.config),
+
       this.#dependencies,
       this.#modelEfforts,
     );
@@ -390,7 +394,7 @@ class GrokHarnessAdapter implements HarnessAdapter {
 
   constructor(
     instanceId: HarnessInstanceId,
-    config: GrokHarnessConfig,
+
     dependencies: Required<GrokHarnessDependencies>,
     modelEfforts: ReadonlyMap<
       string,
@@ -436,8 +440,7 @@ class GrokHarnessAdapter implements HarnessAdapter {
           executable: dependencies.executable,
         };
       },
-      maxEventBytes: config.maxEventBytes,
-      maxEventItems: config.maxEventItems,
+
       policy: {
         accessModeIds: {
           "approval-required": "default",
@@ -452,7 +455,7 @@ class GrokHarnessAdapter implements HarnessAdapter {
         clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
         clientInfo: { name: "opensteer", version: "0.0.0" },
         eagerAuthentication: true,
-        initializeDeadlineMs: config.initializeTimeoutMs,
+        initializeDeadlineMs: initializeTimeoutMs,
         initializeMetadata: { clientType: "extension" },
         model: {
           effortMetadataKey: "reasoningEffort",
@@ -815,7 +818,7 @@ async function generateGrokText(
 
 async function inspectGrokAcp(
   dependencies: Required<GrokHarnessDependencies>,
-  config: GrokHarnessConfig,
+
   cwd: string,
   environment: Readonly<Record<string, string>>,
   signal: AbortSignal,
@@ -845,7 +848,7 @@ async function inspectGrokAcp(
   try {
     return await client.initialize({
       capabilities: { elicitation: false, fileSystem: "none", terminal: false },
-      deadlineMs: config.initializeTimeoutMs,
+      deadlineMs: initializeTimeoutMs,
       info: { name: "opensteer", version: "0.0.0" },
       metadata: { clientType: "extension" },
       signal,
@@ -951,7 +954,7 @@ export function parseGrokDeviceChallenge(
 
 async function runGrokCommand(
   dependencies: Required<GrokHarnessDependencies>,
-  config: GrokHarnessConfig,
+
   context: Pick<HarnessInspectionContext, "environment" | "signal" | "workingDirectory">,
   args: readonly string[],
   environment: Readonly<Record<string, string>> = context.environment,
@@ -968,7 +971,7 @@ async function runGrokCommand(
   const stderr = collectStreamText(process.stderr);
   let exit: Awaited<SupervisedProcess["exited"]>;
   try {
-    exit = await withTimeout(process.exited, config.commandTimeoutMs, {
+    exit = await withTimeout(process.exited, commandTimeoutMs, {
       signal: context.signal,
       timeoutError: () =>
         new OpensteerError({ code: "timeout", message: "Grok command timed out" }),

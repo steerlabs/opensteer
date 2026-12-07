@@ -27,7 +27,6 @@ export * from "./use-personal-remote-access.js";
 export * from "./use-remote-access.js";
 export * from "./use-app-view.js";
 export * from "./use-connected-agent-history.js";
-export * from "./use-connected-agent-row-distinctions.js";
 export * from "./use-connected-agent-sessions.js";
 export * from "./use-session-stop.js";
 export * from "./use-connected-agents.js";
@@ -45,6 +44,7 @@ export * from "./use-viewer-grace.js";
 export * from "./use-tabs.js";
 export * from "./use-browser-tab-icon.js";
 export * from "./use-browser-tab-still.js";
+export * from "./use-tab-preview.js";
 export * from "./use-syncing-placeholder.js";
 export * from "./use-tab-filter.js";
 

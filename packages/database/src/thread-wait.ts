@@ -10,6 +10,7 @@ import {
   SequenceSchema,
 } from "@opensteer/core";
 import type { Kysely } from "kysely";
+import { runHoldsCompletion } from "./work-predicates.js";
 import "./connection.js";
 import type { DatabaseSchema } from "./schema.js";
 import { publishedMessagePredicate } from "./message-visibility.js";
@@ -80,6 +81,7 @@ export function readThreadWaitSnapshot(
       let runQuery = tx
         .selectFrom("runs")
         .select(["id", "status"])
+        .select(runHoldsCompletion().as("holdsCompletion"))
         .where("threadId", "=", input.threadId);
       if (input.assignmentId) runQuery = runQuery.where("assignmentId", "=", input.assignmentId);
       const run = await (
@@ -110,7 +112,8 @@ export function readThreadWaitSnapshot(
       return {
         ...(run
           ? {
-              run,
+              run: { id: run.id, status: run.status },
+              runHoldsCompletion: run.holdsCompletion,
             }
           : {}),
         ...(pendingRequest

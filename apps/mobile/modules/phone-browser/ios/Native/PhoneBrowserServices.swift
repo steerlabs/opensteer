@@ -13,10 +13,11 @@ final class PhoneBrowserServices: IphoneBrowserServices, @unchecked Sendable {
   @MainActor func install() throws {
     guard !installed else { return }
     let pool = PhoneBrowserPool.shared
-    try pool.gate.adopt(IphoneBrowserTransport.shared.connection.epoch)
+    try pool.gate.adopt(IphoneBrowserTransport.shared.connection.currentEpoch)
     try PhoneBrowserNative.setAdmission(self, epoch: pool.gate.current)
     try PhoneBrowserNative.setCaptureSink(self, epoch: pool.gate.current)
     IphoneBrowserTransport.shared.register(self)
+    try pool.gate.adopt(IphoneBrowserTransport.shared.connection.currentEpoch)
     installed = true
   }
 
@@ -24,24 +25,24 @@ final class PhoneBrowserServices: IphoneBrowserServices, @unchecked Sendable {
     lock.lock(); record = value; lock.unlock()
   }
 
-  func fence(epoch: Int, reason: String) {
+  @discardableResult func fence(epoch: Int, reason: String) -> Bool {
     try? PhoneBrowserPool.epochGate.adopt(epoch)
-    Task { @MainActor in
-      let pool = PhoneBrowserPool.shared
-      guard pool.gate.current == epoch else { return }
-      pool.media.fence()
-      pool.invalidateWork(before: epoch + 1)
-      for tab in pool.tabs.values where pool.state.tabs[tab.id] == .live {
-        if pool.foreground { pool.preserveScroll(tab) }
-        tab.webView?.removeFromSuperview()
-        for discarded in (try? pool.state.suspend(tab.id)) ?? [] { pool.releaseView(discarded) }
+    let fullSuspend = BrowserFenceDisposition.requiresFullSuspend(reason: reason)
+    PhoneBrowserPool.fenceTracker.record(epoch: epoch, reason: reason, fullSuspend: fullSuspend)
+    if Thread.isMainThread {
+      MainActor.assumeIsolated { PhoneBrowserPool.shared.flushPendingFence() }
+    } else {
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated { PhoneBrowserPool.shared.flushPendingFence() }
       }
     }
+    return fullSuspend
   }
 
   func detachAgent(epoch: Int, attachmentId: String) {
-    Task { @MainActor in
+    let run: @MainActor () -> Void = {
       let pool = PhoneBrowserPool.shared
+      pool.flushPendingFence()
       guard pool.gate.current == epoch else { return }
       for tab in pool.tabs.values {
         let operations = Set(tab.agentOwners.compactMap { $0.value == attachmentId ? $0.key : nil })
@@ -52,6 +53,11 @@ final class PhoneBrowserServices: IphoneBrowserServices, @unchecked Sendable {
           tab.pendingCalls.removeValue(forKey: call)?(BrowserRefusal.outcomeUnknown)
         }
       }
+    }
+    if Thread.isMainThread {
+      MainActor.assumeIsolated(run)
+    } else {
+      DispatchQueue.main.async { MainActor.assumeIsolated(run) }
     }
   }
 
@@ -89,6 +95,12 @@ final class PhoneBrowserServices: IphoneBrowserServices, @unchecked Sendable {
 
   func viewer(channelId: String, sessionId: String, epoch: Int, control: Bool) throws {
     try IphoneBrowserTransport.shared.connection.checkViewer(epoch: epoch, channelId: channelId, sessionId: sessionId, control: control)
+  }
+
+  func performViewer<Result>(channelId: String, sessionId: String, epoch: Int, control: Bool, _ body: () throws -> Result) throws -> Result {
+    try IphoneBrowserTransport.shared.connection.performAuthorizedViewer(
+      epoch: epoch, channelId: channelId, sessionId: sessionId, control: control, body
+    )
   }
 
   func routes(sessionId: String, tabId: String, actorToken: String?) -> [PhoneBrowserEventRoute] {

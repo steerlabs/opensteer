@@ -8,7 +8,15 @@
  */
 export type ClientNetworkState = "offline" | "online" | "unknown";
 export type ClientVisibility = "background" | "foreground";
-export type ClientNetworkPath = "changed" | "same";
+export type ClientNetworkPath = "changed" | "reachable" | "same";
+
+export interface RealtimeLiveness {
+  readonly idleMs: number;
+  readonly deadlineMs: number;
+  readonly urgentDeadlineMs?: number;
+  readonly openDeadlineMs?: number;
+  readonly diagnosticCooldownMs?: number;
+}
 
 export interface ClientLifecycleSnapshot {
   readonly network: ClientNetworkState;
@@ -24,9 +32,9 @@ export interface ClientLifecycle {
    * state differs from the last one. A Wi-Fi to cellular handover is `online`
    * on both sides of the move and still invalidates every open socket, so
    * `changed` says the platform saw a move and the client replaces its sockets.
-   * Phones also report paths that did not move, for reasons that leave sockets
-   * working, and a move between two Wi-Fi networks can look the same: `same`
-   * is delivered rather than filtered out, and the client asks its sockets.
+   * `reachable` says an unchanged transport regained internet access.
+   * Phones also report updates that look the same, including moves between
+   * Wi-Fi networks. `same` lets the client probe a socket or wake a retry.
    */
   onNetworkChange(
     listener: (state: ClientNetworkState, path: ClientNetworkPath) => void,
@@ -68,6 +76,9 @@ export const browserViewerGraceMs = 30_000;
 
 /** A probe that goes unanswered this long means the socket is dead. */
 export const socketProbeDeadlineMs = 3_000;
+
+/** Time for the WebSocket opening handshake, before waiting for the Host to attach. */
+export const realtimeOpenDeadlineMs = 5_000;
 
 /**
  * How long a connection may be down before a person is told. A reconnect

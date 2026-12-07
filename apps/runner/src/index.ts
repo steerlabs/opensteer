@@ -18,6 +18,7 @@ export * from "./attachments/attachment-cache.js";
 export { RunFiles } from "./attachments/run-files.js";
 export * from "./skills/skill-plan.js";
 export * from "./skills/agent-home-skills.js";
+export * from "./skills/plugin-sync.js";
 export * from "./settings/memory-pass-prompts.js";
 export * from "./browser/browser-cdp-relay.js";
 export * from "./shell/machine-access-setup.js";

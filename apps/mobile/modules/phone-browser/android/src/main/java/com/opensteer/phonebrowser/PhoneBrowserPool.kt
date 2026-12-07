@@ -39,6 +39,7 @@ internal data class BrowserAnchor(val marker: String?, val top: Double, val hori
 
 internal class NativeTab(val id: String, val profileName: String, var url: String, val width: Int, val height: Int) {
   val pageClose = PageClose()
+  val interactionOrigin = TabInteractionOrigin()
   var lastPicture: Bitmap? = null
   @Volatile var downloadRequestUrl = ""
   @Volatile var downloadRequestMethod = ""
@@ -127,7 +128,10 @@ internal class PhoneBrowserPool(
   fun detach(host: PhoneBrowserPoolHost) {
     if (hosts[host.hostId] !== host) return
     hostReady[host.hostId] = CompletableFuture()
-    tabs.values.filter { it.view?.parent === host.frame }.forEach { moveCovered(it) }
+    tabs.values.filter { it.view?.parent === host.frame }.forEach { tab ->
+      if (foreground) moveCovered(tab)
+      else { tab.view?.let(::detachView); tab.hostId = null }
+    }
   }
 
   fun <Result> ui(epoch: Int, action: () -> Result): Result {
@@ -423,8 +427,19 @@ internal class PhoneBrowserPool(
       val host = hosts[hostId] ?: throw BrowserFailure("host-not-ready")
       if (!host.isAttachedToWindow) throw BrowserFailure("host-not-ready")
       val browser = tab.view!!
-      detachView(browser)
-      host.present(tab, browser)
+      val needsReattach = MountAttachmentPolicy.needsReattach(
+        cachedTabId = host.currentTabId(),
+        requestedTabId = tab.id,
+        cachedHostId = tab.hostId,
+        requestedHostId = hostId,
+        actualParentMatchesHost = host.isPresenting(tab, browser),
+      )
+      if (needsReattach) {
+        detachView(browser)
+        host.present(tab, browser)
+      } else {
+        host.ensurePresented(tab, browser)
+      }
       size(browser, host.pageSize.first, host.pageSize.second)
       tab.hostId = hostId
       tab.presentationGeneration = generation
@@ -495,6 +510,20 @@ internal class PhoneBrowserPool(
     tab.hostId = null
   }
 
+  /** Cleanly parks a still-live profile tab into RETAINED state for replacement-session adoption, preserving its live WebView and document. */
+  fun parkLiveForAdoption(tab: NativeTab) {
+    onSuspended?.invoke(tab)
+    tab.live = false
+    tab.connection?.finishComposingText(); tab.connection = null; tab.inputSequences.clear()
+    tab.view?.let { browser ->
+      val scale = browser.scale.toDouble().coerceAtLeast(0.01)
+      tab.anchor = BrowserAnchor(null, 0.0, browser.scrollX / scale, browser.scrollY / scale, browser.width / scale, browser.height / scale)
+      detachView(browser)
+    }
+    tab.hostId = null
+    ledger.retain(tab.id).forEach { discarded -> destroyView(tabs.getValue(discarded)) }
+  }
+
   private fun moveCovered(tab: NativeTab) {
     if (!foreground) throw BrowserFailure("foreground-required")
     val browser = tab.view ?: return
@@ -563,6 +592,9 @@ internal class PhoneBrowserPool(
   fun personReload(tab: NativeTab): Boolean {
     val browser = tab.view ?: return false
     if (tabs[tab.id] !== tab || ledger.state(tab.id) != TabState.LIVE || tab.creating) return false
+    if (tab.interactionOrigin.activeRemoteActions == 0) {
+      tab.interactionOrigin.recordPersonTouch(SystemClock.uptimeMillis())
+    }
     tab.navigationId = null
     retireDocument(tab)
     browser.reload()
@@ -654,20 +686,37 @@ internal class PhoneBrowserPool(
     destroyView(tab); ledger.discard(tabId); changed(tab)
   }
 
+  fun applyFence(fullSuspend: Boolean, onRemoteFenceTab: (NativeTab) -> Unit = {}) {
+    rendererWaits.values.forEach { it.ready.completeExceptionally(BrowserFailure("forbidden")) }; rendererWaits.clear()
+    val exemptTabId = if (!fullSuspend) {
+      tabs.values.firstOrNull { ledger.state(it.id) == TabState.LIVE && it.hostId != null && it.interactive }?.id
+    } else null
+    val plan = ledger.applyFence(exemptTabId)
+    plan.exempted?.let { id ->
+      tabs[id]?.let { tab ->
+        tab.connection?.finishComposingText(); tab.connection = null; tab.inputSequences.clear()
+        onRemoteFenceTab(tab)
+      }
+    }
+    for (id in plan.suspended) {
+      val tab = tabs[id] ?: continue
+      tab.live = false; onSuspended?.invoke(tab)
+      tab.connection?.finishComposingText(); tab.connection = null; tab.inputSequences.clear()
+      tab.view?.let { browser ->
+        val scale = browser.scale.toDouble().coerceAtLeast(0.01)
+        tab.anchor = BrowserAnchor(null, 0.0, browser.scrollX / scale, browser.scrollY / scale, browser.width / scale, browser.height / scale)
+        detachView(browser)
+      }; tab.hostId = null
+    }
+    for (id in plan.discarded) {
+      tabs[id]?.let(::destroyView)
+    }
+  }
+
   fun foreground(active: Boolean) {
     foreground = active
     if (!active) {
-      rendererWaits.values.forEach { it.ready.completeExceptionally(BrowserFailure("forbidden")) }; rendererWaits.clear()
-      tabs.values.filter { ledger.state(it.id) == TabState.LIVE }.forEach {
-        it.live = false; onSuspended?.invoke(it)
-        it.connection?.finishComposingText(); it.connection = null; it.inputSequences.clear()
-        it.view?.let { browser ->
-          val scale = browser.scale.toDouble().coerceAtLeast(0.01)
-          it.anchor = BrowserAnchor(null, 0.0, browser.scrollX / scale, browser.scrollY / scale, browser.width / scale, browser.height / scale)
-          detachView(browser)
-        }; it.hostId = null
-        ledger.retain(it.id).forEach { id -> destroyView(tabs.getValue(id)) }
-      }
+      applyFence(fullSuspend = true)
     } else schedulePictures()
   }
 
@@ -716,6 +765,7 @@ internal class PhoneBrowserPool(
 
   private fun destroyView(tab: NativeTab) {
     tab.live = false
+    tab.interactionOrigin.reset()
     onViewDestroyed?.invoke(tab)
     tab.targetPath = null
     tab.connection?.finishComposingText(); tab.connection = null; tab.editor = null; tab.compositionStart = null

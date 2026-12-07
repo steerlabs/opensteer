@@ -2,7 +2,7 @@ import Foundation
 
 public protocol IphoneBrowserServices: AnyObject {
   var qualification: [String: Any] { get }
-  func fence(epoch: Int, reason: String)
+  @discardableResult func fence(epoch: Int, reason: String) -> Bool
   func detachAgent(epoch: Int, attachmentId: String)
   func eraseDeployment(_ deploymentId: String, completion: @escaping (Bool) -> Void)
 }
@@ -90,9 +90,9 @@ public final class IphoneBrowserTransport: @unchecked Sendable {
     return epoch
   }
 
-  private func fenceServices(epoch: Int, reason: String) {
+  @discardableResult private func fenceServices(epoch: Int, reason: String) -> Bool {
     lock.lock(); let services = services; lock.unlock()
-    services?.fence(epoch: epoch, reason: reason)
+    return services?.fence(epoch: epoch, reason: reason) ?? true
   }
 
   private func detachServices(epoch: Int, attachmentId: String) {
@@ -103,6 +103,18 @@ public final class IphoneBrowserTransport: @unchecked Sendable {
   func offline(reason: String) {
     connection.offline(reason: reason)
     lock.lock(); socket?.cancel(with: .goingAway, reason: nil); socket = nil; stream = nil; lock.unlock()
+  }
+
+  /// Takes the browser transport offline only if a browser stream is currently active, so closing
+  /// primary sockets before any browser stream was established does not spuriously advance the
+  /// browser epoch or break an in-progress cold-start qualification.
+  @discardableResult func offlineIfActive(reason: String) -> Bool {
+    lock.lock()
+    let hasSocket = socket != nil || stream != nil
+    lock.unlock()
+    guard hasSocket || connection.hasActiveStream else { return false }
+    offline(reason: reason)
+    return true
   }
 
   /// Takes the stream offline only while it is still `expected`: a replaced connection's late

@@ -20,7 +20,6 @@ export const browserRuntimeEnvironmentKeys = {
   profileRoot: "OPENSTEER_BROWSER_PROFILE_ROOT",
   proxyUrl: "OPENSTEER_BROWSER_PROXY_URL",
   relayHostUrl: "OPENSTEER_BROWSER_RELAY_HOST_URL",
-  runnerControlCaPath: "OPENSTEER_RUNNER_CONTROL_CA_PATH",
   runtimeDataDirectory: "OPENSTEER_BROWSER_RUNTIME_DATA_DIR",
   runtimeId: "OPENSTEER_BROWSER_RUNTIME_ID",
 } as const;
@@ -47,7 +46,6 @@ export interface BrowserRuntimeConfig {
   relay:
     | {
         readonly bridgeToken: string;
-        readonly controlCaPath: string | undefined;
         readonly dataDirectory: string;
         readonly enrollmentToken: string | undefined;
         readonly hostUrl: URL;
@@ -105,7 +103,6 @@ export function readBrowserRuntimeConfig(
               "OPENSTEER_BROWSER_RELAY_HOST_URL requires OPENSTEER_BROWSER_BRIDGE_TOKEN.",
             );
           })(),
-        controlCaPath: optional(environment[browserRuntimeEnvironmentKeys.runnerControlCaPath]),
         dataDirectory: absolutePath(
           required(environment, browserRuntimeEnvironmentKeys.runtimeDataDirectory),
           browserRuntimeEnvironmentKeys.runtimeDataDirectory,
@@ -156,7 +153,6 @@ export function readBrowserRuntimeConfig(
   }
   if (relay) {
     validateRunnerTransport({
-      ...(relay.controlCaPath ? { controlCaPath: relay.controlCaPath } : {}),
       hostOrigin: relay.hostUrl,
       mode: relay.mode,
     });

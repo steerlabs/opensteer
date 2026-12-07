@@ -9,9 +9,12 @@ import {
   writePluginSnapshot,
 } from "@opensteer/agent-plugins";
 import type { HarnessSkill } from "@opensteer/harness";
-import type { RunPluginsPlan } from "@opensteer/protocol";
+import { hostInternalRoutePaths, hostRoute, type RunPluginsPlan } from "@opensteer/protocol";
+import type { HostTransport } from "@opensteer/runner-client";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { z } from "zod";
+
+type PinnedPlugin = RunPluginsPlan["versions"][number];
 
 const snapshotSchema = z
   .array(
@@ -35,36 +38,53 @@ const snapshotSchema = z
   )
   .max(maximumPluginPackageFiles);
 const pending = new Map<string, Promise<string>>();
-const verified = new Set<string>();
+const verified = new Map<string, { readonly device: number; readonly inode: number }>();
 const retentionMs = 30 * 24 * 60 * 60 * 1000;
 
 export async function readComputerPluginPackage(
-  source: { readonly url: string; readonly token: string } | undefined,
+  transport: Pick<HostTransport, "fetch"> | undefined,
+  digest: string,
+  source: { readonly token: string } | undefined,
   signal?: AbortSignal,
 ): Promise<unknown> {
   if (!source) throw new Error("Package source is unavailable");
-  const response = await fetch(source.url, {
-    headers: { authorization: `Bearer ${source.token}` },
-    redirect: "error",
-    signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
-  });
-  if (!response.ok) throw new Error(`Plugin package fetch failed: ${response.status}`);
+  if (!transport) throw new Error("Host transport is unavailable");
+  const transferSignal = AbortSignal.any([
+    AbortSignal.timeout(30_000),
+    ...(signal ? [signal] : []),
+  ]);
+  const response = await transport.fetch(
+    hostRoute(hostInternalRoutePaths.computerPluginPackages, { digest }),
+    { headers: { authorization: "Bearer " + source.token }, signal: transferSignal },
+  );
   return JSON.parse(
     Buffer.from(
       await readBoundedResponse(response, {
         maximumBytes: 96 * 1024 * 1024,
         sizeError: () => new Error("Package too large"),
-        ...(signal ? { signal } : {}),
+        signal: transferSignal,
       }),
     ).toString("utf8"),
   ) as unknown;
 }
 
-export interface CachedRunPlugins {
-  readonly cleanup: () => Promise<void>;
-  readonly digest: string;
-  readonly directories: readonly string[];
-  readonly skills: readonly HarnessSkill[];
+/** Checks disk only. Packages are atomically published after snapshot verification. */
+async function isCachedPackage(root: string, digest: string): Promise<boolean> {
+  try {
+    const stat = await lstat(root);
+    if (stat.isDirectory() && !stat.isSymbolicLink()) {
+      const identity = verified.get(root);
+      if (identity?.device !== stat.dev || identity.inode !== stat.ino) {
+        await readVerifiedPluginSnapshot(root, digest);
+        verified.set(root, { device: stat.dev, inode: stat.ino });
+      }
+      return true;
+    }
+  } catch {
+    // Missing and invalid snapshots are both cache misses.
+  }
+  verified.delete(root);
+  return false;
 }
 
 export async function fetchPluginPackage(input: {
@@ -77,17 +97,7 @@ export async function fetchPluginPackage(input: {
   let operation = pending.get(root);
   if (!operation) {
     operation = (async () => {
-      try {
-        const stat = await lstat(root);
-        if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Invalid cached package");
-        if (verified.has(root)) return root;
-        await readVerifiedPluginSnapshot(root, input.digest);
-        verified.add(root);
-        return root;
-      } catch {
-        // Missing or invalid entries, including symlinks, are rebuilt below.
-      }
-      verified.delete(root);
+      if (await isCachedPackage(root, input.digest)) return root;
       await rm(root, { recursive: true, force: true });
       const files = snapshotSchema
         .parse(await input.fetchSnapshot())
@@ -113,8 +123,7 @@ export async function fetchPluginPackage(input: {
       } finally {
         await rm(stage, { recursive: true, force: true });
       }
-      await readVerifiedPluginSnapshot(root, input.digest);
-      verified.add(root);
+      if (!(await isCachedPackage(root, input.digest))) throw new Error("Invalid cached package");
       return root;
     })();
     pending.set(root, operation);
@@ -174,10 +183,19 @@ export async function retainPluginPackages(
   stateDirectory: string,
   digests: readonly string[],
 ): Promise<() => Promise<void>> {
+  return retainSelectedPluginPackages(stateDirectory, () => digests);
+}
+
+async function retainSelectedPluginPackages(
+  stateDirectory: string,
+  select: () => readonly string[] | Promise<readonly string[]>,
+): Promise<() => Promise<void>> {
   const unlock = await cacheLock(stateDirectory);
+  let digests: readonly string[];
   const leases: string[] = [];
   try {
-    for (const digest of new Set(digests)) {
+    digests = [...new Set(await select())];
+    for (const digest of digests) {
       if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error("Invalid plugin digest");
       const directory = join(stateDirectory, "plugin-cache-references", digest);
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -185,9 +203,13 @@ export async function retainPluginPackages(
       await writeFile(lease, "", { flag: "wx", mode: 0o600 });
       leases.push(lease);
     }
+  } catch (error) {
+    await Promise.allSettled(leases.map((lease) => rm(lease, { force: true })));
+    throw error;
   } finally {
     await unlock();
   }
+  if (leases.length === 0) return async () => {};
   let released = false;
   return async () => {
     if (released) return;
@@ -270,73 +292,80 @@ async function pruneUnreferenced(stateDirectory: string, now: number): Promise<v
     if (!processAlive(launch)) await rm(join(launches, launch), { recursive: true, force: true });
 }
 
-export async function cacheRunPlugins(input: {
+export async function resolveCachedRunPlugins(input: {
   readonly plan: RunPluginsPlan;
   readonly stateDirectory: string;
-  readonly signal: AbortSignal;
-  readonly threadId: string;
-}): Promise<CachedRunPlugins> {
-  const cleanup = await retainPluginPackages(
-    input.stateDirectory,
-    input.plan.versions.map((v) => v.digest),
-  );
+  readonly onMissing?: (version: PinnedPlugin) => void;
+  readonly signal?: AbortSignal;
+}): Promise<{
+  skills: HarnessSkill[];
+  directories: string[];
+  missing: readonly PinnedPlugin[];
+  digest: string;
+  release: () => Promise<void>;
+}> {
+  const { plan, stateDirectory, signal } = input;
+  signal?.throwIfAborted();
+  if (!plan.versions.length)
+    return { digest: "[]", directories: [], missing: [], skills: [], release: async () => {} };
+
+  const skills: HarnessSkill[] = [];
+  const directories = new Set<string>();
+  const missing: PinnedPlugin[] = [];
+  const available: PinnedPlugin[] = [];
+  // Selection and lease creation share the pruner's lock.
+  const release = await retainSelectedPluginPackages(stateDirectory, async () => {
+    for (const version of plan.versions) {
+      signal?.throwIfAborted();
+      if (!/^[a-f0-9]{64}$/u.test(version.digest)) throw new Error("Invalid plugin digest");
+      const root = join(stateDirectory, "plugins", version.digest);
+      if (await isCachedPackage(root, version.digest)) available.push(version);
+      else missing.push(version);
+    }
+    return available.map(({ digest }) => digest);
+  });
   try {
-    await prunePluginCache(input.stateDirectory);
-    const skills: HarnessSkill[] = [];
-    const directories: string[] = [];
-    for (const version of input.plan.versions) {
-      const root = await fetchPluginPackage({
-        ...input,
-        digest: version.digest,
-        fetchSnapshot: async () => {
-          const response = await fetch(`${input.plan.url}/${version.digest}`, {
-            headers: { authorization: `Bearer ${input.plan.token}` },
-            redirect: "error",
-            signal: AbortSignal.any([input.signal, AbortSignal.timeout(30_000)]),
-          });
-          if (!response.ok) throw new Error(`Plugin package fetch failed: ${response.status}`);
-          return JSON.parse(
-            Buffer.from(
-              await readBoundedResponse(response, {
-                maximumBytes: 96 * 1024 * 1024,
-                sizeError: () => new Error("Plugin package too large"),
-              }),
-            ).toString("utf8"),
-          ) as unknown;
-        },
-      });
-      directories.push(root);
-      for (const entry of await readdir(join(root, "skills"), { withFileTypes: true }).catch(
-        (error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return [];
-          throw error;
-        },
-      )) {
+    signal?.throwIfAborted();
+    for (const version of missing) input.onMissing?.(version);
+    for (const version of available) {
+      signal?.throwIfAborted();
+      const root = join(stateDirectory, "plugins", version.digest);
+      directories.add(root);
+      for (const entry of (
+        await readdir(join(root, "skills"), { withFileTypes: true }).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return [];
+            throw error;
+          },
+        )
+      ).sort((a, b) => a.name.localeCompare(b.name))) {
+        signal?.throwIfAborted();
         if (
           entry.isDirectory() &&
           (await lstat(join(root, "skills", entry.name, "SKILL.md")).then(
-            (s) => s.isFile(),
+            (stat) => stat.isFile(),
             () => false,
           ))
-        )
+        ) {
           skills.push({
             plugin: version.name,
             localName: entry.name,
             fullName: `${version.name}:${entry.name}`,
             path: join(root, "skills", entry.name),
           });
+        }
       }
     }
+    signal?.throwIfAborted();
     return {
-      cleanup,
-      digest: JSON.stringify(
-        [...input.plan.versions].sort((a, b) => a.pluginId.localeCompare(b.pluginId)),
-      ),
-      directories: [...new Set(directories)],
+      digest: JSON.stringify(available.sort((a, b) => a.pluginId.localeCompare(b.pluginId))),
+      directories: [...directories],
+      missing,
       skills,
+      release,
     };
   } catch (error) {
-    await cleanup();
+    await release().catch(() => undefined);
     throw error;
   }
 }

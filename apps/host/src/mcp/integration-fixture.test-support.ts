@@ -15,7 +15,7 @@ type TriggerScope = TriggerCapabilityClaims<"opensteer-trigger-integration-tools
 /** The device tools over MCP, with the device services a test built behind them. */
 export function createIntegrationMcpFixture(options: {
   readonly platform: Pick<DeviceServicesTestHarness, "access" | "devices">;
-  readonly publicUrl: URL;
+  readonly publicUrl?: URL;
   readonly runTokens: { authenticate(token: string): Promise<RunCapabilityClaims<string>> };
   readonly triggerTokens: { authenticate(token: string): Promise<TriggerScope> };
 }) {
@@ -47,7 +47,6 @@ export function createIntegrationMcpFixture(options: {
   });
   return new OpensteerMcpService({
     handlers,
-    publicUrl: options.publicUrl,
     store: {
       requests: { get: async () => null },
       getThreadForOwner: Reflect.get(unavailable, "getThreadForOwner"),

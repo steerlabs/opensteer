@@ -93,7 +93,6 @@ describeStore("plugin connections", (test) => {
         callers,
         handlers: {},
         store,
-        publicUrl: new URL("https://fixture.invalid"),
       });
       const bound = await mcp.pluginCaller(f.userId, child!.id);
       const offered = await mcp.listInternalTools(bound);

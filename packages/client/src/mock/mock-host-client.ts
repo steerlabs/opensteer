@@ -1,4 +1,5 @@
 import { hostApiVersion } from "@opensteer/deployment-authority";
+import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { chatParityProvider } from "./chat-parity.js";
 import { ItemTextStore } from "../host/item-text-store.js";
@@ -199,6 +200,7 @@ import {
   RequestIdSchema,
   RequestSchema,
   ResolvedRequestSchema,
+  RunIdSchema,
   RunSchema,
   RunnerIdSchema,
   SequenceSchema,
@@ -420,6 +422,7 @@ import {
   type MockPlacesWorld,
 } from "./mock-places.js";
 import { mockGeneratedTaskIcon, seedMockTaskMarks } from "./mock-task-marks.js";
+import { idleTaskWork, taskWorkOutstanding, type TaskWork } from "@opensteer/core";
 import { withToolStep } from "./mock-tool-step.js";
 
 async function* binaryChunks(body: Blob, signal?: AbortSignal): AsyncIterable<Uint8Array> {
@@ -1893,6 +1896,7 @@ export interface MockHostClientOptions {
   referenceResolveFailureId?: ReferenceId;
   /** `seeded`, or one task holding a single scene of the subagent design. */
   subagents?: "seeded" | "absent" | MockSubagentScene;
+  taskWork?: "seeded";
   desktopUpdates?: MockDesktopUpdateScenario;
   /** The plugin side's state, as the web's `?mock-plugins=` picks it. */
   plugins?: MockPluginScenario;
@@ -2234,7 +2238,10 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     "needsYou.get": async (input) =>
       rpcSuccess(mockNeedsYou(client.getSnapshot(), input.before, input.limit)),
     "connections.activity": async (input) =>
-      rpcSuccess({ ...client.agentActivity({ connectionId: input.connectionId }), commands: [] }),
+      rpcSuccess({
+        ...client.agentActivity({ connectionId: input.connectionId, before: input.before }),
+        commands: [],
+      }),
     "threads.activity": async (input) =>
       rpcSuccess({ ...client.agentActivity({ threadId: input.threadId }), commands: [] }),
     "connections.list": async (input) => {
@@ -3655,6 +3662,8 @@ async function executeMockCommand(
     case "node.stop":
       await client.stopNode(command.threadId, command.nodeId);
       return rpcSuccess({ type: command.type, wasDuplicate: false });
+    case "thread.stop":
+      return rpcSuccess({ type: command.type, ...(await client.stopTask(command.threadId)) });
     case "run.interrupt":
       await client.stopRun(command.threadId, command.runId);
       return rpcSuccess({ type: command.type, wasDuplicate: false });
@@ -3862,6 +3871,7 @@ function mockTaskPageEntry({ thread, failure, lastReply }: TaskEntry) {
     externalWork: thread.externalWork,
     runQueued: thread.runQueued,
     retry: thread.retry ?? null,
+    work: thread.work,
   });
 }
 
@@ -3870,6 +3880,7 @@ function mockRecentTask(thread: ThreadSummary) {
     thread.doneAt === null &&
     thread.status !== "running" &&
     thread.status !== "waiting" &&
+    !taskWorkOutstanding(thread.work) &&
     !isConnectedAgentTask(thread)
   );
 }
@@ -4840,6 +4851,47 @@ export class MockHostClient implements HostClient {
     this.#places.subscribeWatch(sessionId, surfaceId, listener);
   readonly readBrowserTabIcon = (tabId: string, iconRef: string) =>
     this.#places.icon(tabId, iconRef, this.getSnapshot().tabs.get(tabId as TabId));
+  readonly #uploadedTabPreviews = new Map<
+    string,
+    { readonly ref: string; readonly uri: string; readonly width: number; readonly height: number }
+  >();
+  readonly tabPreviewSource = (
+    tabId: string,
+    preview: import("@opensteer/core").TabPreview,
+  ): import("../host/tab-preview.js").TabPreviewSource | null => {
+    const uploaded = this.#uploadedTabPreviews.get(tabId);
+    if (uploaded && uploaded.ref === preview.ref) {
+      return {
+        uri: uploaded.uri,
+        cacheKey: `${this.getSnapshot().deploymentId ?? "mock"}:${tabId}:${preview.ref}`,
+        width: uploaded.width,
+        height: uploaded.height,
+      };
+    }
+    return null;
+  };
+  readonly uploadTabPreview = async (
+    tabId: string,
+    bytes: Uint8Array,
+    mediaType: "image/webp" | "image/jpeg" | "image/png",
+  ): Promise<import("@opensteer/core").TabPreview | null> => {
+    const tab = this.getSnapshot().tabs.get(tabId as TabId);
+    if (!tab || (tab.kind === "page" && tab.profile === null)) return null;
+    const base64Url = encodeBase64Url(bytes);
+    const base64 =
+      base64Url.replaceAll("-", "+").replaceAll("_", "/") +
+      "=".repeat((4 - (base64Url.length % 4)) % 4);
+    const ref = `mock_${bytes.byteLength}_${Date.now().toString(36)}`;
+    const width = 512;
+    const height = 384;
+    this.#uploadedTabPreviews.set(tabId, {
+      ref,
+      uri: `data:${mediaType};base64,${base64}`,
+      width,
+      height,
+    });
+    return { ref, width, height };
+  };
   readonly readBrowserTabStill = (tabId: string, have?: string) =>
     this.#places.still(tabId, have, this.getSnapshot().tabs.get(tabId as TabId));
   readonly retainBrowserWatch = (sessionId: string, surfaceId: string): (() => void) =>
@@ -5321,13 +5373,6 @@ export class MockHostClient implements HostClient {
     this.#state.mockAgentWork(options);
   }
 
-  /** Publishes witnessed MCP activity for connected agents, matching `host.connected-agent-activity`. */
-  mockConnectedAgentActivity(
-    notices: readonly import("@opensteer/core").ConnectedAgentActivity[],
-  ): void {
-    this.#state.mockConnectedAgentActivity(notices);
-  }
-
   /** For tests and journeys: the task's work takes this tab up now. */
   mockAgentTakesTab(tabId: string, threadId: string): void {
     this.#state.mockAgentTakesTab(tabId, threadId);
@@ -5400,7 +5445,11 @@ export class MockHostClient implements HostClient {
   }
 
   /** The preview's direct operations, newest first, as the Home's activity reads page them. */
-  agentActivity(filter: { readonly threadId?: string; readonly connectionId?: string }) {
+  agentActivity(filter: {
+    readonly threadId?: string;
+    readonly connectionId?: string;
+    readonly before?: string | undefined;
+  }) {
     return this.#state.agentActivity(filter);
   }
 
@@ -6026,6 +6075,14 @@ export class MockHostClient implements HostClient {
     )
       throw new Error("This browser does not support reloading without cache.");
     this.#places.command(sessionId, command);
+  }
+
+  async stopTask(threadId: string): Promise<void> {
+    await this.dispatch({
+      idempotencyKey: `mock-task-stop:${crypto.randomUUID()}`,
+      threadId,
+      type: "thread.stop",
+    });
   }
 
   async stopNode(threadId: string, nodeId: string): Promise<void> {
@@ -6692,16 +6749,27 @@ class MockHostState {
   }
 
   /** The preview's direct operations, newest first, as the Home's activity reads page them. */
-  agentActivity(filter: { readonly threadId?: string; readonly connectionId?: string }) {
+  /** Newest first, 50 a page; `before` is the `nextBefore` of the page above, as the Home pages. */
+  agentActivity(filter: {
+    readonly threadId?: string;
+    readonly connectionId?: string;
+    readonly before?: string | undefined;
+  }) {
+    const key = (operation: AgentOperationView) => `${operation.createdAt}|${operation.id}`;
     const operations = this.#agentOperations
       .filter(
         ({ operation, connectionId }) =>
           (filter.threadId === undefined || operation.taskId === filter.threadId) &&
-          (filter.connectionId === undefined || connectionId === filter.connectionId),
+          (filter.connectionId === undefined || connectionId === filter.connectionId) &&
+          (filter.before === undefined || key(operation) < filter.before),
       )
       .map(({ operation }) => operation)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-    return { operations: operations.slice(0, 50), nextBefore: null };
+    const page = operations.slice(0, 50);
+    return {
+      operations: page,
+      nextBefore: operations.length > page.length ? key(page.at(-1)!) : null,
+    };
   }
   listConnections(includeRevoked = false) {
     return this.connections
@@ -7968,6 +8036,15 @@ class MockHostState {
       ),
     };
     this.seedChatTasks();
+    if (!firstRun && options.taskWork === "seeded") {
+      this.snapshot = {
+        ...this.snapshot,
+        threads: [
+          ...this.snapshot.threads,
+          ...mockWorkThreads(this.snapshot.threads[0]!, this.now()),
+        ],
+      };
+    }
     this.snapshot = {
       ...this.snapshot,
       threads: this.snapshot.threads.map((thread) => ({
@@ -8504,18 +8581,6 @@ class MockHostState {
       agentLiveWork,
       ...(pooled ? { browserPools: pooled } : {}),
     });
-  }
-
-  /** Publishes witnessed MCP activity for connected agents, matching `host.connected-agent-activity`. */
-  mockConnectedAgentActivity(
-    notices: readonly import("@opensteer/core").ConnectedAgentActivity[],
-  ): void {
-    const next = { ...this.snapshot.connectedAgentActivity };
-    for (const notice of notices) {
-      if (notice.cleared || !notice.items.length) delete next[notice.connectionId];
-      else next[notice.connectionId] = notice;
-    }
-    this.update({ ...this.snapshot, connectedAgentActivity: next });
   }
 
   /** The task's work takes this tab up now, as the Home publishes it: held, acting, since now. */
@@ -13228,6 +13293,7 @@ class MockHostState {
       pendingRequests: 0,
       purpose: "task",
       status: "idle",
+      work: idleTaskWork,
       title: (input.title ? outsideName(input.title, 240) : "") || "New task",
       icon: null,
       color: this.allocateMarkColor("thread"),
@@ -14096,6 +14162,52 @@ class MockHostState {
     });
   }
 
+  async stopTask(threadId: string) {
+    if (!this.snapshot.threads.some(({ id }) => id === threadId))
+      throw new Error("Thread not found.");
+    const reached = new Set([threadId]);
+    for (const parent of reached) {
+      for (const edge of this.assignments.values()) {
+        if (
+          edge.parentThreadId === parent &&
+          (edge.status === "open" ||
+            ((edge.status === "completed" || edge.status === "failed") &&
+              edge.returnStatus === "pending"))
+        )
+          reached.add(edge.workerThreadId);
+      }
+    }
+    const interruptedRunIds = [];
+    for (const id of reached) {
+      const thread = this.snapshot.threads.find((item) => item.id === id);
+      if (!thread || thread.purpose === "voice") continue;
+      const runId =
+        this.activeRuns.get(id)?.id ??
+        threadStopTarget({ runQueue: this.snapshot.runQueue, thread })?.id;
+      if (runId) {
+        await this.stopRun(id, runId);
+        interruptedRunIds.push(RunIdSchema.parse(runId));
+      } else if (!thread.inputQueuePaused) {
+        this.update(
+          this.withInputQueue(
+            {
+              ...this.snapshot,
+              threads: this.snapshot.threads.map((item) =>
+                item.id === id ? { ...item, inputQueuePaused: true } : item,
+              ),
+            },
+            id,
+          ),
+        );
+      }
+    }
+    return {
+      interruptedRunIds: interruptedRunIds.sort(),
+      stopRequested: false,
+      wasDuplicate: false,
+    };
+  }
+
   async stopRun(threadId: string, expectedRunId?: string): Promise<void> {
     const active = this.activeRuns.get(threadId);
     const thread = this.snapshot.threads.find(({ id }) => id === threadId);
@@ -14916,7 +15028,11 @@ class MockHostState {
 
   private activeTaskEntries(tasks: TaskListState | null): readonly TaskEntry[] {
     const entries = (tasks?.entries ?? []).filter(
-      ({ thread }) => thread.status === "running" || thread.status === "waiting",
+      ({ thread }) =>
+        thread.doneAt === null &&
+        (thread.status === "running" ||
+          thread.status === "waiting" ||
+          taskWorkOutstanding(thread.work)),
     );
     const held = this.snapshot.activeTasks;
     return held.length === entries.length && held.every((entry, index) => entry === entries[index])
@@ -15337,7 +15453,10 @@ function firstRunWorld(snapshot: HostSnapshot): HostSnapshot {
 }
 
 function withMockThreadMarks(
-  threads: readonly (Omit<ThreadSummary, "icon" | "color" | "doneAt" | "doneReason" | "askedAt"> & {
+  threads: readonly (Omit<
+    ThreadSummary,
+    "icon" | "color" | "doneAt" | "doneReason" | "askedAt" | "work"
+  > & {
     readonly doneAt?: string | null;
     readonly doneReason?: ThreadSummary["doneReason"];
   })[],
@@ -15345,10 +15464,42 @@ function withMockThreadMarks(
   return threads.map((thread, index) => ({
     ...thread,
     askedAt: thread.createdAt,
+    work: idleTaskWork,
     doneAt: thread.doneAt ?? null,
     doneReason: thread.doneReason ?? null,
     icon: thread.purpose === "voice" ? null : mockGeneratedTaskIcon(thread.title),
     color: markColorAllocationOrder[index % markColorAllocationOrder.length]!,
+  }));
+}
+
+function mockWorkThreads(template: ThreadSummary, now: Date): ThreadSummary[] {
+  const scenes: readonly [string, ThreadSummary["status"], TaskWork][] = [
+    ["Review checkout changes", "running", { ...idleTaskWork, phase: "background", subagents: 2 }],
+    ["Plan the launch", "idle", { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } }],
+    [
+      "Gather customer feedback",
+      "idle",
+      { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, stalled: 1 } },
+    ],
+    ["Preview the storefront", "running", { ...idleTaskWork, phase: "commands", commands: 1 }],
+  ];
+  const at = now.toISOString();
+  return scenes.map(([title, status, work]) => ({
+    ...template,
+    id: createId("thread"),
+    title,
+    status,
+    work,
+    createdAt: at,
+    askedAt: at,
+    updatedAt: at,
+    pendingRequests: 0,
+    parentThreadId: null,
+    listed: true,
+    inputQueuePaused: false,
+    unread: false,
+    doneAt: null,
+    doneReason: null,
   }));
 }
 

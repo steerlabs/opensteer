@@ -17,7 +17,6 @@ import {
   type HarnessProcessLaunchWrapper,
 } from "@opensteer/harness";
 import type { CodexLaunch } from "./codex-driver.js";
-import type { CodexHarnessConfig } from "./config.js";
 import {
   isMethodMessage,
   isResponseMessage,
@@ -38,9 +37,20 @@ interface PendingRequest {
   readonly timeout?: NodeJS.Timeout;
 }
 
+export const codexTransportDefaults = {
+  // One shared app-server carries every task of an account.
+  maxProtocolLineBytes: 128 * 1_024 * 1_024,
+  maxStderrBytes: 1_024 * 1_024,
+  maxWriteBufferBytes: 4 * 1_024 * 1_024,
+  requestTimeoutMs: 30_000,
+  shutdownGraceMs: 5_000,
+  startupTimeoutMs: 15_000,
+};
+export type CodexTransport = typeof codexTransportDefaults;
+
 export interface CodexStdioClientOptions {
   readonly appServerArgs?: readonly string[];
-  readonly config: CodexHarnessConfig;
+  readonly transport?: Partial<CodexTransport> | undefined;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly launch: CodexLaunch;
@@ -71,7 +81,7 @@ export class CodexStdioClient {
   readonly #abortSignal: AbortSignal;
   readonly #child: ChildProcessWithoutNullStreams;
   readonly #process: SupervisedProcess;
-  readonly #config: CodexHarnessConfig;
+  readonly #transport: CodexTransport;
   readonly #exit: Promise<ProcessExit>;
   readonly #onFailure: CodexStdioClientOptions["onFailure"];
   readonly #onMethodMessage: CodexStdioClientOptions["onMethodMessage"];
@@ -95,12 +105,12 @@ export class CodexStdioClient {
 
   private constructor(options: CodexStdioClientOptions) {
     this.#abortSignal = options.signal;
-    this.#config = options.config;
+    this.#transport = { ...codexTransportDefaults, ...options.transport };
     this.#onFailure = options.onFailure;
     this.#onMethodMessage = options.onMethodMessage;
     this.#onRequestTimeout = options.onRequestTimeout;
     this.#redactions = options.redactions;
-    this.#stderr = new ByteTail(options.config.maxStderrBytes);
+    this.#stderr = new ByteTail(this.#transport.maxStderrBytes);
     this.#stderrSecrets = engineDiagnosticSecrets(options.environment, 4);
     const launch = {
       args: [
@@ -176,7 +186,7 @@ export class CodexStdioClient {
       throw toCodexProcessError(error, "Failed to spawn Codex app-server");
     }
     try {
-      await withTimeout(client.#spawned, options.config.startupTimeoutMs, {
+      await withTimeout(client.#spawned, client.#transport.startupTimeoutMs, {
         timeoutError: () =>
           new OpensteerError({
             code: "timeout",
@@ -208,7 +218,7 @@ export class CodexStdioClient {
   async request(
     method: string,
     params: unknown,
-    timeoutMs: number | null = this.#config.requestTimeoutMs,
+    timeoutMs: number | null = this.#transport.requestTimeoutMs,
   ): Promise<unknown> {
     return await this.#request(method, params, timeoutMs);
   }
@@ -289,7 +299,7 @@ export class CodexStdioClient {
     });
   }
 
-  close(graceMs = this.#config.shutdownGraceMs): Promise<void> {
+  close(graceMs = this.#transport.shutdownGraceMs): Promise<void> {
     this.#closePromise ??= this.#close(graceMs);
     return this.#closePromise;
   }
@@ -312,7 +322,7 @@ export class CodexStdioClient {
 
   async #readStdout(): Promise<void> {
     try {
-      const framer = new JsonLineFramer(this.#config.maxProtocolLineBytes);
+      const framer = new JsonLineFramer(this.#transport.maxProtocolLineBytes);
       for await (const chunk of this.#child.stdout) {
         for (const line of framer.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))) {
           this.#processLine(line);
@@ -366,7 +376,7 @@ export class CodexStdioClient {
     // A message that could never fit fails alone; nothing was sent of it.
     if (
       data.byteLength >
-      Math.min(this.#config.maxProtocolLineBytes, this.#config.maxWriteBufferBytes)
+      Math.min(this.#transport.maxProtocolLineBytes, this.#transport.maxWriteBufferBytes)
     ) {
       throw protocolError(
         `Outbound Codex app-server message of ${data.byteLength} bytes exceeds the write limit`,
@@ -375,7 +385,7 @@ export class CodexStdioClient {
     // Several conversations write to one process: a full buffer waits its turn.
     while (
       this.#queuedWriteBytes > 0 &&
-      this.#queuedWriteBytes + data.byteLength > this.#config.maxWriteBufferBytes
+      this.#queuedWriteBytes + data.byteLength > this.#transport.maxWriteBufferBytes
     ) {
       await this.#writeTail;
       this.#assertUsable();
@@ -446,7 +456,7 @@ export class CodexStdioClient {
       }
     }
     const redacted = safeMessage(new Error(stderr), stderrSafeMessageOptions);
-    const bounded = new ByteTail(this.#config.maxStderrBytes);
+    const bounded = new ByteTail(this.#transport.maxStderrBytes);
     bounded.append(Buffer.from(redacted, "utf8"));
     return bounded.toBuffer().toString("utf8").trim();
   }

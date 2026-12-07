@@ -1,3 +1,5 @@
+import { apiVersionHeaders } from "@opensteer/deployment-authority";
+import { BoundedInboxOverflowError } from "@opensteer/shared/boundedAsyncInbox";
 import {
   ignoreForeignTestRequest,
   probeTestServer,
@@ -15,6 +17,7 @@ import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { openRunnerAuxiliaryStream, type OpenedAuxiliaryStream } from "./auxiliary-stream.js";
+import { createHostTransport } from "./host-transport.js";
 
 const servers: ReturnType<typeof createServer>[] = [];
 const sockets = new Set<Socket>();
@@ -91,6 +94,46 @@ describe("openRunnerAuxiliaryStream", () => {
       }
     },
   );
+
+  it("routes upgrades through HostTransport with apiVersionHeaders, Origin stripped, and no permessage-deflate", async () => {
+    const upgradeHeaders = Promise.withResolvers<import("node:http").IncomingHttpHeaders>();
+    const server = createServer((_request, response) => {
+      response.writeHead(404).end();
+    });
+    server.on("upgrade", (request, transport) => {
+      transport.on("error", () => transport.destroy());
+      upgradeHeaders.resolve(request.headers);
+      transport.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Test server did not bind TCP");
+    const hostOrigin = new URL(`http://127.0.0.1:${address.port}`);
+    const hostTransport = createHostTransport({ hostOrigin, mode: "development" });
+    await expect(
+      openRunnerAuxiliaryStream({
+        bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+        headers: { Origin: "https://evil.example", "x-custom": "aux" },
+        hostOrigin,
+        hostTransport,
+        mode: "development",
+        module: "shell",
+        onFrame: async () => undefined,
+        privateKey: generateKeyPairSync("ed25519").privateKey,
+        runnerId: createId("runner"),
+        signal: new AbortController().signal,
+        ticket: "aaaa.bbbb.cccc",
+      }),
+    ).rejects.toThrow("Unexpected server response: 403");
+    const headers = await upgradeHeaders.promise;
+    expect(headers.origin).toBeUndefined();
+    expect(headers["x-custom"]).toBe("aux");
+    expect(headers["sec-websocket-extensions"]).toBeUndefined();
+    for (const [key, value] of Object.entries(apiVersionHeaders())) {
+      expect(headers[key.toLowerCase()]).toBe(value);
+    }
+  });
 
   it("preserves negotiated profile preparation on the bundled Runner stream", async () => {
     const modern = await openTestStream({ leaseMs: 60_000, browser: true });
@@ -169,6 +212,174 @@ describe("openRunnerAuxiliaryStream", () => {
 
     stream.close();
   });
+  it("delivers frames sent immediately after welcome strictly after async onAttach completes", async () => {
+    const events: string[] = [];
+    const tickets: string[] = [];
+    const attachStarted = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const opening = openTestStream({
+      leaseMs: 60_000,
+      browser: true,
+      afterWelcome: (fence) => ({
+        ...fence,
+        type: "browser.media.uplink",
+        ticket: "initial-media-ticket",
+      }),
+      onAttach: async () => {
+        events.push("attach:start");
+        attachStarted.resolve();
+        await releaseAttach.promise;
+        events.push("attach:done");
+      },
+      onFrame: async (frame) => {
+        const parsed = JSON.parse(frame.toString("utf8")) as { type: string; ticket?: string };
+        events.push(`frame:${parsed.type}`);
+        if (parsed.ticket) tickets.push(parsed.ticket);
+      },
+    });
+    try {
+      await attachStarted.promise;
+      // The trailing frame arrived in the same TCP chunk as welcome and must wait for onAttach.
+      expect(tickets).toEqual([]);
+      releaseAttach.resolve();
+      const opened = await opening;
+      try {
+        await waitFor(() => tickets.length === 1);
+        expect(tickets).toEqual(["initial-media-ticket"]);
+        expect(events).toEqual(["attach:start", "attach:done", "frame:browser.media.uplink"]);
+      } finally {
+        opened.close();
+      }
+    } finally {
+      releaseAttach.resolve();
+      await opening.catch(() => undefined);
+    }
+  });
+
+  it("closes with 1009 and rejects without draining when post-welcome frames overflow during onAttach", async () => {
+    const received: string[] = [];
+    let invalidated = false;
+    const attachStarted = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const closeCode = Promise.withResolvers<number>();
+    const welcomed = Promise.withResolvers<{
+      readonly sendFrames: (frames: readonly unknown[]) => void;
+      readonly fence: Record<string, unknown>;
+    }>();
+    const opening = openTestStream({
+      leaseMs: 60_000,
+      browser: true,
+      onWelcomed: (fence, sendFrames) => welcomed.resolve({ fence, sendFrames }),
+      onClientCloseCode: (code) => closeCode.resolve(code),
+      onAttach: async () => {
+        attachStarted.resolve();
+        await releaseAttach.promise;
+      },
+      onFrame: async (frame) => {
+        received.push(frame.toString("utf8"));
+      },
+      onInvalidated: () => {
+        invalidated = true;
+      },
+    });
+    try {
+      const [{ fence, sendFrames }] = await Promise.all([welcomed.promise, attachStarted.promise]);
+      sendFrames(
+        Array.from({ length: 65 }, (_, index) => ({
+          ...fence,
+          type: "browser.media.uplink",
+          ticket: `ticket-${index}`,
+        })),
+      );
+      expect(await closeCode.promise).toBe(1009);
+      releaseAttach.resolve();
+      await expect(opening).rejects.toBeInstanceOf(BoundedInboxOverflowError);
+      expect(invalidated).toBe(true);
+      expect(received).toEqual([]);
+    } finally {
+      releaseAttach.resolve();
+      await opening.catch(() => undefined);
+    }
+  });
+
+  it("does not drain buffered frames and cleans up if signal aborts during onAttach", async () => {
+    const received: string[] = [];
+    let invalidated = false;
+    const attachStarted = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const shutdown = new AbortController();
+    const opening = openTestStream({
+      leaseMs: 60_000,
+      browser: true,
+      signal: shutdown.signal,
+      afterWelcome: (fence) => ({
+        ...fence,
+        type: "browser.media.uplink",
+        ticket: "must-not-deliver",
+      }),
+      onAttach: async () => {
+        attachStarted.resolve();
+        await releaseAttach.promise;
+      },
+      onFrame: async (frame) => {
+        received.push(frame.toString("utf8"));
+      },
+      onInvalidated: () => {
+        invalidated = true;
+      },
+    });
+    try {
+      await attachStarted.promise;
+      shutdown.abort();
+      releaseAttach.resolve();
+      await expect(opening).rejects.toThrow("The module stream was aborted");
+      expect(invalidated).toBe(true);
+      expect(received).toEqual([]);
+    } finally {
+      shutdown.abort();
+      releaseAttach.resolve();
+      await opening.catch(() => undefined);
+    }
+  });
+
+  it("does not drain buffered frames and cleans up if the socket closes during onAttach", async () => {
+    const received: string[] = [];
+    const invalidated = Promise.withResolvers<void>();
+    const attachStarted = Promise.withResolvers<void>();
+    const releaseAttach = Promise.withResolvers<void>();
+    const welcomed = Promise.withResolvers<() => void>();
+    const opening = openTestStream({
+      leaseMs: 60_000,
+      browser: true,
+      afterWelcome: (fence) => ({
+        ...fence,
+        type: "browser.media.uplink",
+        ticket: "must-not-deliver-after-close",
+      }),
+      onWelcomed: (_fence, _sendFrames, destroy) => welcomed.resolve(destroy),
+      onAttach: async () => {
+        attachStarted.resolve();
+        await releaseAttach.promise;
+      },
+      onFrame: async (frame) => {
+        received.push(frame.toString("utf8"));
+      },
+      onInvalidated: () => {
+        invalidated.resolve();
+      },
+    });
+    try {
+      const [destroy] = await Promise.all([welcomed.promise, attachStarted.promise]);
+      destroy();
+      await invalidated.promise;
+      releaseAttach.resolve();
+      await expect(opening).rejects.toThrow(/closed/iu);
+      expect(received).toEqual([]);
+    } finally {
+      releaseAttach.resolve();
+      await opening.catch(() => undefined);
+    }
+  });
 });
 
 /**
@@ -183,7 +394,33 @@ async function openTestStream(options: {
   readonly passwords?: boolean;
   readonly screenDrivers?: boolean;
   readonly browser?: boolean;
+  readonly afterWelcome?: (fence: {
+    readonly auxiliaryStreamId: string;
+    readonly bootId: string;
+    readonly connectionGeneration: number;
+    readonly connectionId: string;
+    readonly connectionLeaseId: string;
+    readonly module: string;
+    readonly runnerId: string;
+  }) => unknown;
+  readonly onWelcomed?: (
+    fence: {
+      readonly auxiliaryStreamId: string;
+      readonly bootId: string;
+      readonly connectionGeneration: number;
+      readonly connectionId: string;
+      readonly connectionLeaseId: string;
+      readonly module: string;
+      readonly runnerId: string;
+    },
+    sendFrames: (frames: readonly unknown[]) => void,
+    destroy: () => void,
+  ) => void;
+  readonly onClientCloseCode?: (code: number) => void;
+  readonly onAttach?: (stream: OpenedAuxiliaryStream["stream"]) => Promise<void> | void;
+  readonly onFrame?: (frame: Buffer, isBinary: boolean) => Promise<void>;
   readonly onInvalidated?: () => void;
+  readonly signal?: AbortSignal;
 }): Promise<OpenedAuxiliaryStream> {
   const module = options.browser
     ? ("browser" as const)
@@ -225,22 +462,47 @@ async function openTestStream(options: {
     // Welcome acknowledges the Runner's proof. Two expired timers can send
     // challenge and welcome in one read, before a welcome listener exists.
     socket.once("data", () => {
-      socket.write(
-        webSocketTextFrame({
-          auxiliaryStreamId,
-          bootId,
-          connectionGeneration: 1,
-          connectionId,
-          connectionLeaseId,
-          heartbeatIntervalMs: 1_000,
-          ...(options.passwords ? { loginText: 1, passwordSignIn: 2 } : {}),
-          ...(options.screenDrivers ? { screenDrivers: 1 } : {}),
-          module,
-          runnerId,
-          serverTime: new Date().toISOString(),
-          streamLeaseExpiresAt: new Date(Date.now() + options.leaseMs).toISOString(),
-          type: "host.auxiliary.welcome",
-        }),
+      const fence = {
+        auxiliaryStreamId,
+        bootId,
+        connectionGeneration: 1,
+        connectionId,
+        connectionLeaseId,
+        module,
+        runnerId,
+      };
+      const welcomeFrame = webSocketTextFrame({
+        ...fence,
+        heartbeatIntervalMs: 1_000,
+        ...(options.passwords ? { loginText: 1, passwordSignIn: 2 } : {}),
+        ...(options.screenDrivers ? { screenDrivers: 1 } : {}),
+        serverTime: new Date().toISOString(),
+        streamLeaseExpiresAt: new Date(Date.now() + options.leaseMs).toISOString(),
+        type: "host.auxiliary.welcome",
+      });
+      const trailingFrames = options.afterWelcome
+        ? [webSocketTextFrame(options.afterWelcome(fence))]
+        : [];
+      if (options.onClientCloseCode) {
+        let received = Buffer.alloc(0);
+        socket.on("data", (chunk: Buffer) => {
+          received = Buffer.concat([received, chunk]);
+          const code = parseMaskedCloseCode(received);
+          if (code !== undefined) options.onClientCloseCode?.(code);
+        });
+      }
+      // Write welcome and any post-welcome frames in one TCP chunk, matching loopback coalescing.
+      socket.write(Buffer.concat([welcomeFrame, ...trailingFrames]));
+      options.onWelcomed?.(
+        fence,
+        (frames) => {
+          if (!socket.destroyed) {
+            socket.write(Buffer.concat(frames.map((frame) => webSocketTextFrame(frame))));
+          }
+        },
+        () => {
+          socket.destroy();
+        },
       );
     });
     socket.write(
@@ -264,11 +526,12 @@ async function openTestStream(options: {
     hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
     mode: "development",
     module,
-    onFrame: async () => undefined,
+    ...(options.onAttach ? { onAttach: options.onAttach } : {}),
+    onFrame: options.onFrame ?? (async () => undefined),
     ...(options.onInvalidated ? { onInvalidated: options.onInvalidated } : {}),
     privateKey: generateKeyPairSync("ed25519").privateKey,
     runnerId,
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
     ticket: "aaaa.bbbb.cccc",
   });
 }
@@ -282,6 +545,35 @@ function webSocketTextFrame(value: unknown): Buffer {
   header[1] = 126;
   header.writeUInt16BE(payload.byteLength, 2);
   return Buffer.concat([header, payload]);
+}
+
+function parseMaskedCloseCode(buffer: Buffer): number | undefined {
+  let offset = 0;
+  while (offset + 2 <= buffer.byteLength) {
+    const opcode = buffer[offset]! & 0x0f;
+    const masked = (buffer[offset + 1]! & 0x80) !== 0;
+    let payloadLength = buffer[offset + 1]! & 0x7f;
+    let headerBytes = 2;
+    if (payloadLength === 126) {
+      if (offset + 4 > buffer.byteLength) return undefined;
+      payloadLength = buffer.readUInt16BE(offset + 2);
+      headerBytes = 4;
+    } else if (payloadLength === 127) {
+      return undefined;
+    }
+    const maskOffset = offset + headerBytes;
+    const payloadOffset = maskOffset + (masked ? 4 : 0);
+    if (payloadOffset + payloadLength > buffer.byteLength) return undefined;
+    if (opcode === 0x08 && payloadLength >= 2) {
+      const b0 = masked ? buffer[payloadOffset]! ^ buffer[maskOffset]! : buffer[payloadOffset]!;
+      const b1 = masked
+        ? buffer[payloadOffset + 1]! ^ buffer[maskOffset + 1]!
+        : buffer[payloadOffset + 1]!;
+      return (b0 << 8) | b1;
+    }
+    offset = payloadOffset + payloadLength;
+  }
+  return undefined;
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {

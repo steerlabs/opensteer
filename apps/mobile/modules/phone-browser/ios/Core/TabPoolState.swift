@@ -2,6 +2,18 @@ public enum TabResidency: String, Codable, Sendable {
   case live, retained, discarded
 }
 
+public struct TabFencePlan: Equatable, Sendable {
+  public let suspended: [String]
+  public let evicted: [String]
+  public let exempted: String?
+
+  public init(suspended: [String], evicted: [String], exempted: String?) {
+    self.suspended = suspended
+    self.evicted = evicted
+    self.exempted = exempted
+  }
+}
+
 public struct TabPoolState: Sendable {
   public private(set) var tabs: [String: TabResidency] = [:]
   public private(set) var retained: [String] = []
@@ -63,5 +75,29 @@ public struct TabPoolState: Sendable {
     if let covered { released.append(covered) }
     for tab in released { try? discard(tab) }
     return released
+  }
+
+  /// Synchronously suspends live tabs on a fence.
+  /// When `exemptVisibleTab` is provided and matches the currently visible tab, that tab stays
+  /// `.live` while every other `.live` tab is suspended to `.retained` (evicting oldest retained
+  /// tabs past `retainedLimit`). On background/teardown fences pass `nil` to suspend all live tabs.
+  public mutating func applyFence(exemptVisibleTab: String? = nil) -> TabFencePlan {
+    var suspended: [String] = []
+    var evicted: [String] = []
+    var exempted: String? = nil
+    let liveTabs = tabs.compactMap { id, residency -> String? in
+      residency == .live ? id : nil
+    }.sorted()
+    for id in liveTabs {
+      if let exempt = exemptVisibleTab, id == exempt, visible == id {
+        exempted = id
+        continue
+      }
+      suspended.append(id)
+      if let released = try? suspend(id) {
+        evicted.append(contentsOf: released)
+      }
+    }
+    return TabFencePlan(suspended: suspended, evicted: evicted, exempted: exempted)
   }
 }

@@ -72,6 +72,7 @@ export type AgentThreads = Pick<
   | "move"
   | "configure"
   | "interrupt"
+  | "stopTask"
 >;
 
 const agentTabTypes: ReadonlySet<CommandType> = new Set([
@@ -94,6 +95,7 @@ const agentThreadTypes: ReadonlySet<CommandType> = new Set([
   "thread.input.move",
   "thread.execution.update",
   "run.interrupt",
+  "thread.stop",
 ]);
 
 /** An agent's command the door admitted: the agent and the authority it was admitted under. */
@@ -188,6 +190,8 @@ async function threadCommand(
   door: CommandAuthority,
 ) {
   switch (command.type) {
+    case "thread.stop":
+      return { type: command.type, ...(await threads.stopTask(agent, command, door)) };
     case "thread.create":
       return threads.create(agent, command, {}, door);
     case "thread.rename": {

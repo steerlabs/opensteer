@@ -71,6 +71,12 @@ export function checkStableApi(root = process.cwd()) {
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/ci-stable-api.mjs\nChecks that stable Home API operations stay compatible with released clients.",
+    );
+    process.exit(0);
+  }
   const { tag, personal } = checkStableApi();
   console.log(
     personal

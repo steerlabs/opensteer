@@ -1,0 +1,117 @@
+import { expect, test, vi } from "vitest";
+import { createBrowsingChoiceStorage } from "./browsing-choice-storage.js";
+
+const prior = "opensteer.browse-with.v1:prior";
+const other = "opensteer.browse-with.v1:other";
+const next = "opensteer.browse-with.v1:next";
+
+test("holds edits across a transient read failure and merges them with existing choices", () => {
+  let bytes = JSON.stringify({ [prior]: "mobile", [other]: "desktop" });
+  const file = {
+    exists: true,
+    get size() {
+      return bytes.length;
+    },
+    textSync: vi
+      .fn(() => bytes)
+      .mockImplementationOnce(() => {
+        throw new Error("file protection refused the read");
+      })
+      .mockImplementationOnce(() => {
+        throw new Error("file protection refused the read");
+      }),
+    create: vi.fn(),
+    writeSync: vi.fn((value: string) => {
+      bytes = value;
+    }),
+  };
+  const storage = createBrowsingChoiceStorage(file);
+  expect(storage.getItem(prior)).toBeNull();
+  storage.removeItem(other);
+  expect(file.writeSync).not.toHaveBeenCalled();
+  storage.setItem(next, "phone");
+  expect(JSON.parse(bytes)).toEqual({ [prior]: "mobile", [next]: "phone" });
+  expect(storage.keys()).toEqual([prior, next]);
+  expect(storage.getItem(prior)).toBe("mobile");
+  expect(storage.getItem(other)).toBeNull();
+  expect(file.textSync).toHaveBeenCalledTimes(3);
+});
+
+test.each(["missing", "oversize", "corrupt"] as const)(
+  "caches confirmed %s files as empty and serves subsequent reads from memory",
+  (condition) => {
+    const size = vi.fn(() => (condition === "oversize" ? 65_537 : 10));
+    const file = {
+      exists: condition !== "missing",
+      get size() {
+        return size();
+      },
+      textSync: vi.fn(() => {
+        if (condition === "missing") throw new Error("ENOENT: no such file or directory");
+        return "not json";
+      }),
+      create: vi.fn(),
+      writeSync: vi.fn(),
+    };
+    const storage = createBrowsingChoiceStorage(file);
+    expect(storage.keys()).toEqual([]);
+    expect(storage.getItem(prior)).toBeNull();
+    expect(size).toHaveBeenCalledTimes(1);
+    expect(file.textSync).toHaveBeenCalledTimes(condition === "oversize" ? 0 : 1);
+  },
+);
+
+test("preserves prior choices when a protected file briefly reports that it does not exist", () => {
+  let readable = false;
+  let bytes = JSON.stringify({ [prior]: "mobile" });
+  const file = {
+    get exists() {
+      return readable;
+    },
+    get size() {
+      return readable ? bytes.length : 0;
+    },
+    textSync() {
+      if (!readable) throw new Error("You don’t have permission to view this file.");
+      return bytes;
+    },
+    create: vi.fn(),
+    writeSync(value: string) {
+      bytes = value;
+    },
+  };
+  const storage = createBrowsingChoiceStorage(file);
+  storage.setItem(next, "phone");
+  expect(JSON.parse(bytes)).toEqual({ [prior]: "mobile" });
+  readable = true;
+  storage.setItem(other, "desktop");
+  expect(JSON.parse(bytes)).toEqual({ [prior]: "mobile", [next]: "phone", [other]: "desktop" });
+  expect(file.create).not.toHaveBeenCalled();
+});
+
+test("retries a read and merges pending choices when another file appeared before creation", () => {
+  let bytes = JSON.stringify({ [prior]: "mobile" });
+  const file = {
+    exists: false,
+    size: 0,
+    textSync: vi
+      .fn(() => bytes)
+      .mockImplementationOnce(() => {
+        throw new Error(
+          "The file “browsing-choices.json” couldn’t be opened because there is no such file.",
+        );
+      }),
+    create: vi.fn(() => {
+      throw new Error("File already exists.");
+    }),
+    writeSync(value: string) {
+      bytes = value;
+    },
+  };
+  const storage = createBrowsingChoiceStorage(file);
+  expect(storage.keys()).toEqual([]);
+  expect(() => storage.setItem(next, "phone")).toThrow("already exists");
+  expect(file.create).toHaveBeenCalledExactlyOnceWith({ intermediates: true, overwrite: false });
+  expect(storage.getItem(next)).toBe("phone");
+  expect(JSON.parse(bytes)).toEqual({ [prior]: "mobile", [next]: "phone" });
+});

@@ -950,7 +950,12 @@ export interface RunTable {
   bindingGeneration: Generated<number | null>;
   /** `background` once its engine finished a turn with background work still running. */
   phase: Generated<"turn" | "background">;
-  /** When that background work is stopped; set the first time the Run goes to the background. */
+  /**
+   * In the background phase: whether the work left running holds the task's completion, as its
+   * engine says. False when only commands nobody awaits remain.
+   */
+  backgroundHoldsCompletion: Generated<boolean>;
+  /** Background inactivity deadline (`runBackgroundMaxMs` since last durable progress while in `background`); null during foreground turns. */
   backgroundDeadlineAt: Generated<Date | null>;
   /** The reply its channel was sent when a turn ended in the background. */
   turnReplyMessageId: Generated<MessageId | null>;
@@ -1026,6 +1031,8 @@ export interface RunAttemptTable {
  */
 export interface ExecutionNodeTable {
   stopSupported: Generated<boolean>;
+  /** A background command the agent waits on; it alone among commands holds completion. */
+  awaited: Generated<boolean>;
   stopping: Generated<boolean>;
   id: ExecutionNodeId;
   runId: RunId;
@@ -2279,6 +2286,19 @@ export interface DatabaseSchema {
     fileError: JsonColumn<import("@opensteer/protocol").AgentHomeSettingsError> | null;
     settings: JsonColumn<import("@opensteer/core").AgentHomeSettings>;
   };
+  agentHomeInstructions: {
+    computerId: RunnerId;
+    environmentId: EnvironmentId;
+    bootId: string;
+    connectionGeneration: number;
+    connectionId: string;
+    connectionLeaseId: string;
+    readSequence: number;
+    readAt: Timestamp;
+    fileStatus: "present" | "missing" | "unusable";
+    fileText: Buffer | null;
+    fileError: Buffer | null;
+  };
 
   personalSettings: PersonalSettingsTable;
   clientSyncState: ClientSyncStateTable;
@@ -2705,6 +2725,9 @@ export interface PersonalTabTable {
   pageBinding: JsonColumn<import("@opensteer/core").PageBinding | null>;
   favicon: string | null;
   iconRef: string | null;
+  previewRef: string | null;
+  previewWidth: number | null;
+  previewHeight: number | null;
   openerTabId: import("@opensteer/core").TabId | null;
   openedBy: JsonColumn<import("@opensteer/core").TabOpenedBy>;
   generation: Generated<number>;

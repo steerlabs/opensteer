@@ -18,6 +18,7 @@ const progressIntervalMs = 1_000;
 
 /** What an engine said about a subagent when it first saw it. */
 export interface SubagentStart {
+  readonly awaited?: boolean;
   /** A subagent unless named a background task, such as a shell left running. */
   readonly kind?: ExecutionNodeKind;
   readonly stopSupported?: boolean;
@@ -45,6 +46,8 @@ export interface SubagentStart {
 
 interface LiveNode {
   readonly nodeId: ExecutionNodeId;
+  readonly kind: ExecutionNodeKind;
+  awaited: boolean;
   originCallId: string | null;
   parentNodeId: ExecutionNodeId | null;
   result: string | null;
@@ -94,6 +97,11 @@ export class SubagentNodes {
     return this.#live.get(key)?.originCallId;
   }
 
+  /** The kind and completion flag of the running node, if one is. */
+  state(key: string): Readonly<Pick<LiveNode, "kind" | "awaited">> | undefined {
+    return this.#live.get(key);
+  }
+
   /** The running node for `key`, opened now if nothing announced it yet. */
   ensure(key: string, start: SubagentStart): ExecutionNodeId {
     return this.#live.get(key)?.nodeId ?? this.open(key, start);
@@ -106,6 +114,8 @@ export class SubagentNodes {
   open(key: string, start: SubagentStart): ExecutionNodeId {
     if (this.#live.has(key)) this.complete(key, "completed");
     const node: LiveNode = {
+      awaited: start.awaited ?? false,
+      kind: start.kind ?? "subagent",
       effort: start.effort?.trim() || null,
       model: start.model ?? null,
       nodeId: createId("executionNode"),
@@ -126,7 +136,8 @@ export class SubagentNodes {
     this.#publish({
       data: {
         ...(node.effort ? { effort: node.effort } : {}),
-        kind: start.kind ?? "subagent",
+        ...(start.awaited === undefined ? {} : { awaited: node.awaited }),
+        kind: node.kind,
         ...(node.stopSupported ? { stopSupported: true } : {}),
         model: node.model,
         nativeRef: start.nativeRef ?? node.nodeId,
@@ -147,6 +158,7 @@ export class SubagentNodes {
   update(
     key: string,
     update: {
+      readonly awaited?: boolean;
       readonly stopSupported?: boolean;
       readonly effort?: string | null;
       readonly model?: string | null;
@@ -174,6 +186,9 @@ export class SubagentNodes {
         : undefined;
     const phases = update.phases ? phaseTitles(update.phases) : null;
     const changed = {
+      ...(update.awaited !== undefined && update.awaited !== node.awaited
+        ? { awaited: update.awaited }
+        : {}),
       ...(update.stopSupported !== undefined && update.stopSupported !== node.stopSupported
         ? { stopSupported: update.stopSupported }
         : {}),

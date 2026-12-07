@@ -4,6 +4,13 @@
 // OPENSTEER_MAC_BENCH_OUT=<scratch directory>
 import { spawn } from "node:child_process";
 
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  console.log(
+    "Usage: pnpm bench:mac-display\nRuns the offscreen macOS VideoToolbox display benchmark.\nConfigure OPENSTEER_MAC_BENCH_SCENARIO, _FPS, _DURATION, _OUT or _LEGACY.",
+  );
+  process.exit(0);
+}
+
 if (process.platform !== "darwin")
   throw new Error("Mac display benchmark requires macOS VideoToolbox");
 const child = spawn(

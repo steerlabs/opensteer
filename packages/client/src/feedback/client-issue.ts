@@ -18,6 +18,7 @@ export type ClientIssueCode =
   | "unconfirmed"
   | "message-removed-locally"
   | "rejected"
+  | "action-failed"
   | "login-storage-unavailable"
   | "draft-changed"
   | "draft-previous-login"
@@ -31,6 +32,7 @@ export type ClientIssueCode =
 export interface ClientIssue {
   readonly code: ClientIssueCode;
   readonly reason?: string;
+  readonly retryable?: boolean;
   readonly name?: string;
   readonly target?: "computer";
   readonly route?: "same-computer" | "private-network" | "connect";
@@ -84,10 +86,29 @@ export function clientIssueFromFailure(
       resource: context.label,
       reason: failure.reason,
     };
-  if (failure.reason === "outcome-unknown") return { code: "unconfirmed", action: context.label };
-  return failure.kind === "rejection"
-    ? { code: "rejected", reason: failure.reason, action: context.label }
-    : { code: "unconfirmed", action: context.label };
+  if (
+    failure.outcomeUnknown ||
+    failure.reason === "outcome-unknown" ||
+    failure.kind === "transport" ||
+    failure.kind === "protocol" ||
+    failure.kind === "unexpected"
+  )
+    return { code: "unconfirmed", action: context.label };
+  if (failure.kind === "rejection") {
+    return { code: "rejected", reason: failure.reason, action: context.label };
+  }
+  if (
+    failure.kind === "service" &&
+    (failure.code === "runner_offline" || Boolean(unreachableSource(failure.reason)))
+  ) {
+    return {
+      code: "action-failed",
+      action: context.label,
+      reason: failure.reason,
+      ...(failure.retryable ? { retryable: true } : {}),
+    };
+  }
+  return { code: "unconfirmed", action: context.label };
 }
 
 const browserPoolRefusals: Readonly<Record<string, string>> = {
@@ -163,6 +184,12 @@ const rejectionReasons: Readonly<Record<string, string>> = {
 /** A read the Host answered, saying a source beyond it can't be reached now. */
 const unreachableSources: Readonly<Record<string, string>> = {
   "plugin-catalog-unavailable": "The plugin catalog can't be reached right now.",
+  runner_offline: "The computer is unavailable right now.",
+  "runner-unavailable": "The computer is unavailable right now.",
+  "transport-disconnected": "The computer's connection was interrupted.",
+  "primary-lost": "The computer's connection was interrupted.",
+  "device-restarting": "The computer is restarting.",
+  "target-suspended": "The browser tab is temporarily suspended.",
 };
 const unreachableSource = (reason: string | undefined) =>
   reason && Object.hasOwn(unreachableSources, reason) ? unreachableSources[reason] : undefined;
@@ -256,6 +283,12 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
       return result(`Removed here. If it already reached ${name}, it may still appear.`);
     case "unconfirmed":
       return result(`Couldn't confirm ${issue.happened ?? "this change"}.`, "check");
+    case "action-failed":
+      return result(
+        `Couldn't ${issue.action ?? "complete this action"}.`,
+        issue.retryable ? "retry" : null,
+        unreachableSource(issue.reason) ?? rejectionDetail(issue.reason) ?? null,
+      );
     case "rejected": {
       const reason = rejectionDetail(issue.reason);
       return result(

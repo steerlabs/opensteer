@@ -44,6 +44,7 @@ jobs:
       native-windows: ${{ steps.changes.outputs.native-windows }}
       android: ${{ steps.changes.outputs.android }}
       browser-journeys: ${{ steps.changes.outputs.browser-journeys }}
+      electron-contract: ${{ steps.changes.outputs.electron-contract }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -623,6 +624,42 @@ jobs:
           name: browser-journeys-${{ matrix.shard }}-${{ github.sha }}
           path: ${{ runner.temp }}/evidence
           if-no-files-found: error
+  electron-contract:
+    needs: changes
+    if: ${{ always() && !cancelled() && needs.changes.outputs.electron-contract != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        with:
+          go: "false"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package.json') }}
+      - run: mkdir -p "$RUNNER_TEMP/evidence"
+      - name: Install Electron binary
+        shell: bash
+        run: (cd apps/desktop && electron_config_cache="$HOME/.cache/electron" node node_modules/electron/install.js) 2>&1 | tee "$RUNNER_TEMP/evidence/electron-install.log"
+      - name: Run Electron capture lifecycle contract
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+            pnpm --filter @opensteer/desktop run test:electron-capture-lifecycle:build
+            xvfb-run -a -s "-screen 0 1280x1024x24" pnpm --filter @opensteer/desktop exec electron .electron-capture-lifecycle/electron-capture-lifecycle-smoke.mjs
+          } 2>&1 | tee "$RUNNER_TEMP/evidence/electron-capture-lifecycle.log"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: electron-contract-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/evidence
+          if-no-files-found: error
   Check:
     timeout-minutes: 5
     if: always()
@@ -640,6 +677,7 @@ jobs:
       - native-windows
       - android
       - browser-journeys
+      - electron-contract
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

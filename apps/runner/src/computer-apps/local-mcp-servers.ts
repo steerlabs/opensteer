@@ -25,6 +25,7 @@ import {
   type RunnerIntegrationsMcpMessage,
   type RunnerIntegrationsMcpOpened,
 } from "@opensteer/protocol";
+import type { HostTransport } from "@opensteer/runner-client";
 
 export type LocalMcpFrame =
   | { readonly type: "runner.integrations.plugin-data.removed"; readonly pluginId: string }
@@ -75,25 +76,35 @@ interface Opening {
  */
 export class LocalMcpServers {
   readonly #stateDirectory: string | undefined;
+  readonly #hostTransport: HostTransport | undefined;
   readonly #sessions = new Map<string, Session>();
   readonly #opening = new Map<string, Opening>();
   readonly #closing = new Map<string, { session: Session; done: Promise<void> }>();
   /** Bumped by every attach and detach; work begun under another one stops. */
   #generation = 0;
   #send: ((frame: LocalMcpFrame) => Promise<void>) | undefined;
+  #attachedHostTransport: HostTransport | undefined;
 
-  constructor(options: { readonly stateDirectory?: string } = {}) {
+  constructor(
+    options: {
+      readonly stateDirectory?: string;
+      readonly hostTransport?: HostTransport;
+    } = {},
+  ) {
     this.#stateDirectory = options.stateDirectory;
+    this.#hostTransport = options.hostTransport;
   }
-  attach(send: (frame: LocalMcpFrame) => Promise<void>): void {
+  attach(send: (frame: LocalMcpFrame) => Promise<void>, hostTransport?: HostTransport): void {
     this.detach();
     this.#send = send;
+    this.#attachedHostTransport = hostTransport;
   }
 
   /** The stream ended: every session ends with it, and every program it started. */
   detach(): void {
     this.#generation += 1;
     this.#send = undefined;
+    this.#attachedHostTransport = undefined;
     for (const [sessionId, session] of this.#sessions) {
       this.#sessions.delete(sessionId);
       session.closing = true;
@@ -132,10 +143,13 @@ export class LocalMcpServers {
       try {
         if (!this.#stateDirectory || !launch.pluginId)
           throw new Error("Plugin cache is unavailable");
+        const hostTransport = this.#hostTransport ?? this.#attachedHostTransport;
+        const packageDigest = launch.packageDigest;
         const copy = await launchPluginPackage({
           stateDirectory: this.#stateDirectory,
-          digest: launch.packageDigest,
-          fetchSnapshot: () => readComputerPluginPackage(frame.packageSource),
+          digest: packageDigest,
+          fetchSnapshot: () =>
+            readComputerPluginPackage(hostTransport, packageDigest, frame.packageSource),
         });
         releasePackage = copy.remove;
         if (cancelled()) {

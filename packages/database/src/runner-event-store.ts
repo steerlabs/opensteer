@@ -1,3 +1,4 @@
+import { runLiveAssignment } from "./work-predicates.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -72,8 +73,9 @@ import {
   settleFinishChildren,
 } from "./run-finalization.js";
 import {
-  runAssignmentAcceptsRequests,
+  runAssignmentAcceptsWork,
   assignmentActivityEventsForRun,
+  settleAssignmentAfterRun,
 } from "./assignment-store.js";
 import { requestInsert } from "./request-store.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
@@ -661,7 +663,7 @@ async function applyEventProjection(
       const accepted =
         !event.runId ||
         ((await runHasActiveGrant(transaction, event.runId)) &&
-          (await runAssignmentAcceptsRequests(transaction, event.runId)));
+          (await runAssignmentAcceptsWork(transaction, event.runId)));
       const request = event.data.request;
       const presentation =
         request.kind === "harness.approval"
@@ -713,7 +715,7 @@ async function applyEventProjection(
       }
       break;
     case "run.phase":
-      await projectRunPhase(transaction, event, links);
+      await projectRunPhase(transaction, mutation, event, links, run);
       break;
     case "node.started":
       if (event.data.parentNodeId)
@@ -905,11 +907,14 @@ async function applyEventProjection(
 /**
  * A turn ended with background work still running, or another turn began in
  * the same Run. A channel hears each turn's reply when that turn ends, once,
- * rather than only when the Run does. The background deadline is set the
- * first time and never moved.
+ * rather than only when the Run does. Entering `background` — or receiving a
+ * coalesced `background` activity checkpoint while already in `background` —
+ * sets a fresh inactivity deadline (`runBackgroundMaxMs` from now); returning
+ * to an active foreground turn (`turn`) clears it.
  */
 async function projectRunPhase(
   transaction: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
   event: Extract<
     PendingAgentEvent,
     {
@@ -917,13 +922,23 @@ async function projectRunPhase(
     }
   >,
   links: ChannelLinks,
+  run: Pick<
+    RunRow,
+    | "assignmentId"
+    | "backgroundHoldsCompletion"
+    | "phase"
+    | "replyTarget"
+    | "threadId"
+    | "turnReplyMessageId"
+  >,
 ): Promise<void> {
   const background = event.data.phase === "background";
-  const run = await transaction
-    .selectFrom("runs")
-    .select(["backgroundDeadlineAt", "replyTarget", "threadId", "turnReplyMessageId"])
-    .where("id", "=", event.runId)
-    .executeTakeFirstOrThrow();
+  const phaseChanged = event.data.phase !== run.phase;
+  const holdsCompletion = background
+    ? (event.data.holdsCompletion ?? (phaseChanged || run.backgroundHoldsCompletion))
+    : run.backgroundHoldsCompletion;
+  const completionChanged = holdsCompletion !== run.backgroundHoldsCompletion;
+  const now = executionDate(transaction);
   const replyTarget = run.replyTarget ? ReplyTargetSchema.parse(run.replyTarget) : null;
   const reply =
     background && replyTarget?.kind === "channel"
@@ -936,14 +951,9 @@ async function projectRunPhase(
   await transaction
     .updateTable("runs")
     .set({
-      phase: event.data.phase,
-      ...(background && run.backgroundDeadlineAt === null
-        ? {
-            backgroundDeadlineAt: new Date(
-              executionDate(transaction).getTime() + runBackgroundMaxMs,
-            ),
-          }
-        : {}),
+      ...(phaseChanged ? { phase: event.data.phase } : {}),
+      ...(completionChanged ? { backgroundHoldsCompletion: holdsCompletion } : {}),
+      backgroundDeadlineAt: background ? new Date(now.getTime() + runBackgroundMaxMs) : null,
       ...(deliver
         ? {
             turnReplyMessageId: reply.id,
@@ -952,6 +962,30 @@ async function projectRunPhase(
     })
     .where("id", "=", event.runId)
     .execute();
+  const wakingAssignment =
+    run.assignmentId && background && phaseChanged
+      ? await transaction
+          .selectFrom("delegations")
+          .select("id")
+          .where("id", "=", run.assignmentId)
+          .where("resultRunId", "=", event.runId)
+          .where(runLiveAssignment())
+          .executeTakeFirst()
+      : undefined;
+  if (wakingAssignment)
+    await lockRunProjectionRows(transaction, {
+      runIds: [event.runId],
+      threadIds: [run.threadId],
+    });
+  if (run.assignmentId && background && !holdsCompletion && (phaseChanged || completionChanged)) {
+    await settleAssignmentAfterRun(transaction, {
+      assignmentId: run.assignmentId,
+      failureSummary: null,
+      finishedAt: now,
+      run: { id: event.runId, threadId: run.threadId },
+      status: "completed",
+    });
+  }
   if (deliver && replyTarget?.kind === "channel") {
     await enqueueChannelReply(transaction, {
       content: reply.content,
@@ -959,6 +993,17 @@ async function projectRunPhase(
       links,
       messageId: reply.id,
       threadId: run.threadId,
+    });
+  }
+  if (wakingAssignment)
+    await deliverConversationInputsInTransaction(transaction, event.runId, true);
+  if (completionChanged) mutation.ownWorkChanged(run.threadId);
+  if (phaseChanged || completionChanged) {
+    await projectThreadState(transaction, run.threadId, new Date(event.emittedAt));
+    await recordExecutionRunChange(transaction, mutation, {
+      runId: event.runId,
+      threadId: run.threadId,
+      transition: background ? "background" : "foreground",
     });
   }
 }
@@ -1254,18 +1299,36 @@ export async function commitRunnerEvent(
           );
           duplicateRunUsage = projection.duplicateRunUsage;
           revokedGrants = projection.revokedGrants;
+          // While a Run waits in the background phase, every non-terminal durable progress event
+          // pushes its inactivity deadline forward (reusing the already-held Run row lock).
+          // `run.phase` sets or clears the deadline in `projectRunPhase`; `run.started` on a
+          // recovery attempt does not extend silence until real work lands.
+          if (
+            run.phase === "background" &&
+            event.type !== "run.phase" &&
+            event.type !== "run.started"
+          ) {
+            const freshDeadline = new Date(executionDate(tx).getTime() + runBackgroundMaxMs);
+            await tx
+              .updateTable("runs")
+              .set({ backgroundDeadlineAt: freshDeadline })
+              .where("id", "=", run.id)
+              .where((eb) =>
+                eb.or([
+                  eb("backgroundDeadlineAt", "is", null),
+                  eb("backgroundDeadlineAt", "<", new Date(freshDeadline.getTime() - 60_000)),
+                ]),
+              )
+              .execute();
+          }
           const transition =
             event.type === "run.started"
               ? "started"
-              : event.type === "run.phase"
-                ? event.data.phase === "background"
-                  ? "background"
-                  : "foreground"
-                : event.type === "run.status" ||
-                    event.type === "request.opened" ||
-                    event.type === "request.cancelled"
-                  ? "status"
-                  : null;
+              : event.type === "run.status" ||
+                  event.type === "request.opened" ||
+                  event.type === "request.cancelled"
+                ? "status"
+                : null;
           if (transition) {
             // The Run change below publishes the Run queue with the Run's new revision.
             await projectThreadState(tx, run.threadId, new Date(event.emittedAt));
@@ -1274,7 +1337,7 @@ export async function commitRunnerEvent(
               threadId: run.threadId,
               transition,
             });
-            if (event.type !== "run.phase") await assignmentActivityEventsForRun(tx, run.id);
+            await assignmentActivityEventsForRun(tx, run.id);
           }
           if (
             event.type === "run.context-measured" ||

@@ -10,7 +10,8 @@ import {
   type ComposerToken,
 } from "@opensteer/client/references";
 import {
-  useEffect,
+  memo,
+  useLayoutEffect,
   useImperativeHandle,
   useReducer,
   useRef,
@@ -82,7 +83,7 @@ const theme = JSON.stringify({
  * (`ComposerRevision`). A `restore` with a newer generation is a parent reset —
  * a sent message leaving the field — and wins over keystrokes it never saw.
  */
-export function ComposerEditor(props: ComposerEditorProps): ReactNode {
+export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditorProps): ReactNode {
   const native = useRef<NativeComposerEditorRef>(null);
   const revision = useRef(new ComposerRevision()).current;
   const [, render] = useReducer((tick: number) => tick + 1, 0);
@@ -119,15 +120,28 @@ export function ComposerEditor(props: ComposerEditorProps): ReactNode {
 
   const selection = requestedSelection.current;
   const stamp = revision.stamp(text, selection);
-  const documentJson = JSON.stringify({
-    value: text,
-    selection: stamp.isNativeEcho ? null : selection,
-    tokens: tokens.map(nativeToken),
-    eventCount: stamp.eventCount,
-    isNativeEcho: stamp.isNativeEcho,
-    generation: stamp.generation,
-  });
-  useEffect(() => {
+  const sentDocument = useRef<{
+    readonly json: string;
+    readonly generation: number;
+    readonly tokens: readonly ComposerToken[];
+  }>(undefined);
+  const sent = sentDocument.current;
+  // Native already has these words and the caret. Send an echo only when
+  // native needs chip metadata, including when the last chip is removed.
+  const documentJson =
+    stamp.isNativeEcho &&
+    sent?.generation === stamp.generation &&
+    (sent.tokens === tokens || (sent.tokens.length === 0 && tokens.length === 0))
+      ? sent.json
+      : JSON.stringify({
+          value: text,
+          selection: stamp.isNativeEcho ? null : selection,
+          tokens: tokens.map(nativeToken),
+          eventCount: stamp.eventCount,
+          isNativeEcho: stamp.isNativeEcho,
+          generation: stamp.generation,
+        });
+  useLayoutEffect(() => {
     // A payload native will apply is what it now holds; a lagging one it will refuse.
     if (
       !stamp.isNativeEcho &&
@@ -140,8 +154,18 @@ export function ComposerEditor(props: ComposerEditorProps): ReactNode {
         composing: false,
       };
     revision.settle(stamp, text, selection);
-    // Settled once per payload native received.
-  }, [documentJson]);
+    if (stamp.isNativeEcho || stamp.eventCount === revision.eventCount)
+      sentDocument.current = { json: documentJson, generation: stamp.generation, tokens };
+  }, [
+    documentJson,
+    revision,
+    selection,
+    stamp.eventCount,
+    stamp.generation,
+    stamp.isNativeEcho,
+    text,
+    tokens,
+  ]);
 
   const deliver = (state: NativeComposerState): boolean => {
     if (!revision.accept(state)) return false;
@@ -259,7 +283,7 @@ export function ComposerEditor(props: ComposerEditorProps): ReactNode {
       })}
     />
   );
-}
+});
 
 /** Lowers the keyboard: React Native's `Keyboard.dismiss` reaches only its own `TextInput`s. */
 /** Puts the keyboard away; settles once it is down, or soon after if it never says so. */

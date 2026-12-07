@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import { agentTools } from "@opensteer/agent-tools";
 import {
   HarnessIdSchema,
@@ -218,11 +219,9 @@ describe("RunnerRuntime output image publishing", () => {
         harnesses: registry,
         nativeFsHelperBinary: testNativeFsHelperBinary,
         nodeExecutable: process.execPath,
-        plugins: async () => ({
-          cleanup: async () => undefined,
-          digest: "none",
-          directories: [],
-          skills: [],
+        hostTransport: createHostTransport({
+          mode: "development",
+          hostOrigin: new URL("https://host.example"),
         }),
         privateStateDirectory,
         projectContinuationIdentity: providerContinuationIdentityProjector(
@@ -239,6 +238,13 @@ describe("RunnerRuntime output image publishing", () => {
         send: async (message) => {
           reports.push(message);
           if (message.type === "runner.event") {
+            runtime.acknowledge([
+              {
+                runId: message.event.runId,
+                throughOrdinal: message.event.ordinal,
+                sessionBound: true,
+              },
+            ]);
             timeline.push(`event:${message.event.type}`);
             if (message.event.type === "run.completed" || message.event.type === "run.failed") {
               settled.resolve();
@@ -265,22 +271,14 @@ describe("RunnerRuntime output image publishing", () => {
           agentTools: {
             instructions: "Host Opensteer instructions",
             skills: ["opensteer:skills"],
-            token: "opaque-agent-tools-token",
             tools: agentTools
               .filter((tool) => tool.callers.includes("run"))
               .map(({ name }) => name),
             toolsRevision: "test-tools-v1",
-            url: "https://host.example/internal/v1/mcp",
           },
           assignment: null,
           bindingGeneration: 1,
-          browserCdp: { url: "https://host.example/internal/v1/browser-cdp" },
-          egress: {
-            maxRequestBytes: 8 * 1024 * 1024,
-            maxResponseBytes: 8 * 1024 * 1024,
-            relayToken: "opaque-relay-token",
-            relayUrl: "https://host.example/internal/v1/egress/relay",
-          },
+          runToken: "opaque-agent-tools-token",
           environmentId,
           executionLeaseMs: 90_000,
           harness: {
@@ -304,8 +302,6 @@ describe("RunnerRuntime output image publishing", () => {
           personalContext: true,
           personLineage: true,
           plugins: {
-            token: "plugin-cache-token",
-            url: "https://host.example/internal/v1/plugin-cache",
             versions: [],
           },
           providerSessionId: createId("providerSession"),

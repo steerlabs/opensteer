@@ -273,6 +273,7 @@ describe("safe client issues", () => {
       "not-sent",
       "unconfirmed",
       "rejected",
+      "action-failed",
       "login-storage-unavailable",
       "draft-unsaved",
       "storage-unavailable",
@@ -337,6 +338,81 @@ describe("safe client issues", () => {
       action: "check",
     });
   });
+
+  it.each([
+    [400, "bad_request", undefined, "rejected", "Couldn't open this tab.", null],
+    [403, "forbidden", undefined, "rejected", "Not changed. You don't have access.", null],
+    [409, "conflict", "unsupported-operation", "rejected", "Couldn't open this tab.", null],
+    [
+      503,
+      "runner_offline",
+      "target-suspended",
+      "action-failed",
+      "Couldn't open this tab.",
+      "retry",
+    ],
+    [503, "runner_offline", undefined, "action-failed", "Couldn't open this tab.", "retry"],
+    [
+      500,
+      "internal",
+      "transport-unreachable",
+      "unconfirmed",
+      "Couldn't confirm this change.",
+      "check",
+    ],
+    [502, "internal", undefined, "unconfirmed", "Couldn't confirm this change.", "check"],
+  ] as const)(
+    "describes action failure %s %s %s according to the outcome",
+    (status, code, reason, issueCode, title, action) => {
+      const error = new HostClientRequestError({
+        code,
+        status,
+        message: "Private Host details",
+        ...(reason ? { reason } : {}),
+        retryable: status === 503,
+      });
+      const issue = clientIssue(error, { operation: "action", label: "open this tab" });
+      expect(issue?.code).toBe(issueCode);
+      expect(presentClientIssue(issue!)).toMatchObject({ title, action });
+    },
+  );
+
+  it("keeps transport loss and unclassified mid-action errors unconfirmed while structured runner_offline stays action-failed", () => {
+    expect(
+      clientIssue(new Error("Lost acknowledgement"), {
+        operation: "action",
+        label: "open this tab",
+      })?.code,
+    ).toBe("unconfirmed");
+    expect(
+      clientIssue(
+        new HostClientRequestError({
+          code: "runner_offline",
+          status: 503,
+          message: "Offline",
+          retryable: true,
+        }),
+        { operation: "action", label: "open this tab" },
+      )?.code,
+    ).toBe("action-failed");
+  });
+
+  it.each(["invalid-response", "response-too-large"])(
+    "leaves the action unconfirmed when the response is %s",
+    (reason) => {
+      const error = new HostClientRequestError({
+        code: "internal",
+        status: 502,
+        reason,
+        message: "The response could not be read.",
+        retryable: false,
+      });
+      expect(clientIssue(error, { operation: "action", label: "open this tab" })?.code).toBe(
+        "unconfirmed",
+      );
+      expect(clientIssue(error, { operation: "read", label: "tabs" })?.code).toBe("read-failed");
+    },
+  );
 
   it.each([
     [
