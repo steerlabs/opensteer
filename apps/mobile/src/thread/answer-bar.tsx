@@ -12,9 +12,11 @@ import { useQuestionAnswering } from "./use-question-answering.js";
  * The composer while a question is open: what is typed here is the answer to
  * the question in view on the card above, never a message, so the Thread's
  * draft is exactly where it was when the question has gone. An unreachable
- * computer never locks it: Answer then says "Not sent" on the card above.
+ * computer never locks it: Answer then says "Not sent" on the card above. An
+ * asleep main computer does: Stop and Answer wait, with `awayReason` saying why.
  */
 export function AnswerBar(props: {
+  readonly awayReason: string | null;
   readonly canRespond: boolean;
   readonly canStartResponse: () => boolean;
   readonly gate: ThreadMutationGate;
@@ -41,7 +43,7 @@ export function AnswerBar(props: {
         !hasAnswer && draft.typed.trim() === "" && props.onStop !== null ? (
           <ComposerAction
             busy={props.stopBusy}
-            disabled={props.stopBusy}
+            disabled={props.stopBusy || props.awayReason !== null}
             kind="stop"
             label={props.stopLabel}
             onPress={props.onStop}
