@@ -97,6 +97,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     count: 1,
     reason: "Structured stderr log when loading a profile's extensions fails, never drawn.",
   },
+  "apps/desktop/src/chrome-native-host/server.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/computer-app-setup-guide.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/computer-use/computer-use-bridge-server.ts": {
     count: 5,

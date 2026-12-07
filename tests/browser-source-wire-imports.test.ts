@@ -10,8 +10,10 @@ const nodeBuiltins = new Set([...builtinModules, ...builtinModules.map((name) =>
  * The extension<->Host contract must not move when the monorepo does: a shipped
  * extension bundles whatever these sources import. Each entry is one directory
  * and the bare specifiers its sources may name besides relative files; tests
- * may also use Vitest and Node builtins.
+ * may also use Vitest and Node builtins, and the packages a Home signs with, so
+ * a test can stand in for the Home. Tests are never bundled.
  */
+const homeSigners = new Set(["@opensteer/core", "@opensteer/deployment-authority"]);
 const boundaries: readonly { readonly root: string; readonly allowed: RegExp }[] = [
   // The one test for an address of this Home (rule 1's page rule) is shared by every browser; it
   // imports nothing, so it cannot carry the monorepo into the extension (asserted below).
@@ -30,7 +32,10 @@ describe.each(boundaries)("$root", ({ root, allowed }) => {
           (specifier) =>
             !specifier.startsWith(".") &&
             !allowed.test(specifier) &&
-            !(file.endsWith(".test.ts") && (specifier === "vitest" || nodeBuiltins.has(specifier))),
+            !(
+              file.endsWith(".test.ts") &&
+              (specifier === "vitest" || nodeBuiltins.has(specifier) || homeSigners.has(specifier))
+            ),
         )
         .map((specifier) => `${file}: ${specifier}`),
     );
