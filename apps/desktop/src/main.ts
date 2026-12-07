@@ -16,10 +16,12 @@ import { macPresencePrompt } from "./app/presence-prompt.js";
 import {
   AccountDeploymentAbandonResponseSchema,
   AccountDeploymentRestoreResponseSchema,
+  AccountTransferViewSchema,
   TransferClaimSchema,
   accountDeploymentAbandonPath,
   accountDeploymentRestorePath,
   accountTransferClaimPath,
+  accountTransferPath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { AccountDeploymentMainComputerFacts } from "@opensteer/client/connections";
 import {
@@ -1561,7 +1563,17 @@ async function runDesktop(
    */
   const mainComputerMove = new MainComputerMove({
     account: {
+      identity: () => {
+        const identity = nativeAuth.accountIdentity();
+        return identity ? { issuer: identity.issuer, subject: identity.subject } : null;
+      },
       read: async () => listedOf((await accountDirectory.readMainComputers())[0]),
+      transfer: async (transferId) =>
+        AccountTransferViewSchema.parse(
+          await accountDirectory.accountRequest(accountTransferPath(transferId), {
+            method: "GET",
+          }),
+        ),
       claim: async (transferId, body) =>
         TransferClaimSchema.parse(await accountPost(accountTransferClaimPath(transferId), body)),
       restore: async (deploymentId) =>
@@ -1618,8 +1630,8 @@ async function runDesktop(
         await personal.start();
       },
       hostState: (hostInstanceId) => personal.hostState(hostInstanceId),
-      discard: async (hostInstanceId) => {
-        await personal.discardAdopted(hostInstanceId);
+      park: async (hostInstanceId) => {
+        await personal.parkAdopted(hostInstanceId);
         // Back to a device of that Opensteer, and whatever Home this Mac kept before is back.
         await localRunner.reconcile().catch(() => undefined);
         void personal

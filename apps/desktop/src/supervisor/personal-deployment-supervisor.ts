@@ -886,10 +886,10 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   }
 
   /**
-   * Removes the Home adopted as `hostInstanceId` when it never became the main computer, and
-   * puts back whatever adopting set aside. Any other Home is left as it is.
+   * Stops the Home adopted as `hostInstanceId` and keeps it aside, never deleted, when the move
+   * ended without it, and puts back whatever adopting set aside. Any other Home is left as it is.
    */
-  discardAdopted(hostInstanceId: string): Promise<void> {
+  parkAdopted(hostInstanceId: string): Promise<void> {
     const shelf = this.#shelf;
     if (!shelf) return Promise.reject(new Error("Moving Opensteer isn't available."));
     return this.#mutations.run(async () => {
@@ -900,7 +900,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         this.#desiredRunning = false;
         await this.#stopChildren();
       }
-      await shelf.discardAdopted(hostInstanceId);
+      await shelf.parkAdopted(hostInstanceId);
       this.#configuredManifestLookup = undefined;
       this.#setStatus({
         components: stoppedComponents(this.#status.components),

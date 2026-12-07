@@ -43,7 +43,8 @@ describe("the move's files on this Mac", () => {
   it("keeps the record, the key and the token readable only by this user, and removes them", async () => {
     const files = new NativeMoveFiles({ dataDirectory: directory });
     await files.writeRecord({
-      schemaVersion: 1,
+      schemaVersion: 2,
+      account: { issuer: "https://account.example", subject: "acct_one" },
       kind: "change",
       deploymentId: "dep_one",
       transferId: "dtr_1",
@@ -54,7 +55,7 @@ describe("the move's files on this Mac", () => {
     });
     await files.writeSecret("dtr_1", "completion-token", "otc_token");
     await files.writeSecret("dtr_1", "data-key", "key");
-    expect(await mode(path.join(directory, "main-computer-move.v1.json"))).toBe(0o600);
+    expect(await mode(path.join(directory, "main-computer-move.v2.json"))).toBe(0o600);
     expect(await mode(files.path("dtr_1", "completion-token"))).toBe(0o600);
     expect(await mode(files.path("dtr_1", "data-key"))).toBe(0o600);
     expect(await mode(path.dirname(files.path("dtr_1", "data-key")))).toBe(0o700);

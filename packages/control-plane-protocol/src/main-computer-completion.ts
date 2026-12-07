@@ -93,6 +93,20 @@ export type AccountDeploymentAbandonResponse = z.infer<
 /** The owner's own view of one transfer; `DELETE` cancels it before the flip. */
 export const accountTransferPath = (transferId: string) =>
   `/v1/account/transfers/${encodeURIComponent(transferId)}`;
+/**
+ * `GET accountTransferPath`: one transfer of the owner's, in whatever state, final ones included.
+ * A Mac moving Opensteer onto itself reads it before setting aside anything it made: only a
+ * transfer that ended without that Mac is a reason to. Another account's transfer is `not_found`.
+ */
+export const AccountTransferViewSchema = z.strictObject({
+  transferId: TransferIdSchema,
+  deploymentId: DeploymentIdSchema,
+  kind: TransferKindSchema,
+  state: TransferStateSchema,
+  /** For `completed`: the Host instance that completed it, now the main computer's. */
+  completedHostInstanceId: HostInstanceIdSchema.nullable(),
+});
+export type AccountTransferView = z.infer<typeof AccountTransferViewSchema>;
 /** A Mac claims a `ready` transfer it will adopt, with a recent sign-in. */
 export const accountTransferClaimPath = (transferId: string) =>
   `${accountTransferPath(transferId)}/claim`;

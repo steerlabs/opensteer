@@ -14,8 +14,9 @@ const manifestName = "personal-deployment.v1.json";
  * - Opensteer moved to another computer: its record and folder become `*.moved-<host instance>`.
  * - Opensteer is being adopted here: whatever is in the new Home's way (an older Home's record
  *   and folder, a non-empty Agent home) becomes `*.before-<new host instance>`.
- * - That adoption stopped: the Home it made is removed, its Agent home is kept aside as
- *   `*.unfinished-<new host instance>`, and what was set aside for it is put back.
+ * - That adoption stopped: the Home it made (record, folder, Agent home) is kept aside as
+ *   `*.unfinished-<new host instance>`, and what was set aside for it is put back. Its Host may
+ *   have started and written work there, so it is never deleted either.
  */
 export class PersonalHomeShelf {
   readonly #dataDirectory: string;
@@ -82,18 +83,20 @@ export class PersonalHomeShelf {
   }
 
   /**
-   * Removes the Home made with `hostInstanceId`, only when this Mac's record still names it, and
-   * puts back what was set aside for it. Any other Home is left exactly as it is.
+   * Sets the Home made with `hostInstanceId` aside, only when this Mac's record still names it,
+   * and puts back what was set aside for it. Any other Home is left exactly as it is.
    */
-  async discardAdopted(hostInstanceId: string): Promise<void> {
+  async parkAdopted(hostInstanceId: string): Promise<void> {
     const label = `.before-${hostInstanceId}`;
+    const parked = `.unfinished-${hostInstanceId}`;
     const current = await this.current();
     if (current?.hostInstanceId === hostInstanceId) {
-      await rm(this.#root(current.deploymentId), { force: true, recursive: true });
-      await rm(this.manifestPath, { force: true });
-      await syncDirectory(this.#dataDirectory);
+      // The record goes first: once it is gone, nothing on this Mac starts that Home again.
+      await moveAside(this.manifestPath, `${this.manifestPath}${parked}`);
+      const root = this.#root(current.deploymentId);
+      await moveAside(root, `${root}${parked}`);
       if (!(await emptyOrAbsent(this.#agentHome)))
-        await moveAside(this.#agentHome, `${this.#agentHome}.unfinished-${hostInstanceId}`);
+        await moveAside(this.#agentHome, `${this.#agentHome}${parked}`);
       else await rm(this.#agentHome, { force: true, recursive: true });
     }
     await moveAside(`${this.manifestPath}${label}`, this.manifestPath);

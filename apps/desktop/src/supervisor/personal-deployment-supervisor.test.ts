@@ -2969,7 +2969,7 @@ describe("this Mac's own Opensteer moving", () => {
     return {
       current: vi.fn(async () => current),
       clearForAdoption: vi.fn(async () => undefined),
-      discardAdopted: vi.fn(async () => undefined),
+      parkAdopted: vi.fn(async () => undefined),
       setAsideMoved: vi.fn(async () => undefined),
     };
   }
