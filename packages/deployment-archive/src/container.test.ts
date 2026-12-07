@@ -1,0 +1,236 @@
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
+import { gzipSync } from "node:zlib";
+import { Header, list } from "tar";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  ArchiveFormatError,
+  packArchive,
+  unpackArchive,
+  type ArchiveManifest,
+  type ArchiveTreeRoot,
+  type ArchiveUnpackTargets,
+} from "./index.js";
+
+const manifest: ArchiveManifest = {
+  format: 1,
+  deploymentId: "dep_00000000-0000-4000-8000-000000000001" as ArchiveManifest["deploymentId"],
+  archiveId: "arc_00000000-0000-4000-8000-000000000002",
+  createdAt: "2026-12-01T00:00:00.000Z",
+  quiesced: true,
+  source: {
+    hostInstanceId:
+      "hst_00000000-0000-4000-8000-000000000003" as ArchiveManifest["source"]["hostInstanceId"],
+    epoch: 1,
+    shape: { kind: "personal" },
+    hostVersion: "1.2.3",
+    verificationKeys: [{ algorithm: "Ed25519", spki: "MCowBQYDK2VwAyEA" }],
+  },
+  database: { postgresMajor: 18, latestMigration: "0154_deployment_epoch" },
+};
+
+let root: string;
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "deployment-archive-"));
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+function targetsUnder(
+  directory: string,
+  seen: { dump?: Buffer; key?: Buffer; manifest?: ArchiveManifest } = {},
+): ArchiveUnpackTargets {
+  const trees = Object.fromEntries(
+    (
+      [
+        "host/plugins",
+        "host/attachments",
+        "host/apps",
+        "host/media-blobs",
+        "host/output-images",
+        "agent-home",
+      ] as const
+    ).map((name) => [name, join(directory, name.replace("/", "-"))]),
+  ) as Record<ArchiveTreeRoot, string>;
+  return {
+    onManifest: async (value) => {
+      seen.manifest = value;
+    },
+    database: async (dump) => {
+      seen.dump = await buffer(dump);
+    },
+    trees,
+    onCredentialKey: async (key) => {
+      seen.key = key;
+    },
+  };
+}
+
+async function sourceArchive(): Promise<Buffer> {
+  const plugins = join(root, "source", "plugins");
+  const home = join(root, "source", "home");
+  await mkdir(join(plugins, "data", "packages"), { recursive: true });
+  await writeFile(join(plugins, "data", "packages", "a.json"), "{}");
+  await mkdir(join(home, "deep", "x".repeat(120)), { recursive: true });
+  await writeFile(join(home, "deep", "x".repeat(120), "notes.md"), "hello", { mode: 0o640 });
+  await writeFile(join(home, "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
+  await writeFile(join(home, "big.bin"), Buffer.alloc(5 * 1024 * 1024, 7));
+  await symlink("/etc/passwd", join(home, "link"));
+  await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+  await mkdir(join(root, "spool"));
+  const { stream, report } = packArchive({
+    manifest,
+    databaseDumpPath: join(root, "dump"),
+    trees: [
+      { root: "host/plugins", directory: plugins },
+      { root: "host/attachments", directory: join(root, "source", "missing") },
+      { root: "agent-home", directory: home },
+    ],
+    credentialKey: Buffer.alloc(32, 9),
+    spoolDirectory: join(root, "spool"),
+  });
+  const archive = await buffer(stream);
+  expect(report.skipped).toEqual(["agent-home/link"]);
+  expect(await readdir(join(root, "spool"))).toEqual([]);
+  return archive;
+}
+
+describe("the plaintext container", () => {
+  it("is a standard gzip tar in its fixed order and unpacks with modes kept", async () => {
+    const archive = await sourceArchive();
+    const listed: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const parser = list({ onReadEntry: (entry) => listed.push(entry.path) });
+      parser.on("end", resolve).on("error", reject);
+      parser.end(archive);
+    });
+    expect(listed[0]).toBe("manifest.json");
+    expect(listed[1]).toBe("database.dump");
+    expect(listed.at(-1)).toBe("keys/credential-key");
+    expect(listed).toContain(`agent-home/deep/${"x".repeat(120)}/notes.md`);
+
+    const seen: { dump?: Buffer; key?: Buffer; manifest?: ArchiveManifest } = {};
+    const out = join(root, "out");
+    const read = await unpackArchive(Readable.from([archive]), targetsUnder(out, seen));
+    expect(read).toEqual(manifest);
+    expect(seen.dump?.toString()).toBe("PGDMP-fake");
+    expect(seen.key).toEqual(Buffer.alloc(32, 9));
+    const home = join(out, "agent-home");
+    expect(await readFile(join(home, "deep", "x".repeat(120), "notes.md"), "utf8")).toBe("hello");
+    expect((await stat(join(home, "run.sh"))).mode & 0o777).toBe(0o755);
+    expect((await stat(join(home, "deep", "x".repeat(120), "notes.md"))).mode & 0o777).toBe(0o640);
+    expect((await readFile(join(home, "big.bin"))).equals(Buffer.alloc(5 * 1024 * 1024, 7))).toBe(
+      true,
+    );
+    expect(await readFile(join(out, "host-plugins", "data", "packages", "a.json"), "utf8")).toBe(
+      "{}",
+    );
+    await expect(stat(join(home, "link"))).rejects.toThrow();
+  });
+
+  it("never overwrites a file already in a target", async () => {
+    const archive = await sourceArchive();
+    const out = join(root, "out");
+    await mkdir(join(out, "agent-home"), { recursive: true });
+    await writeFile(join(out, "agent-home", "run.sh"), "mine");
+    await expect(unpackArchive(Readable.from([archive]), targetsUnder(out))).rejects.toThrow(
+      /EEXIST/u,
+    );
+    expect(await readFile(join(out, "agent-home", "run.sh"), "utf8")).toBe("mine");
+  });
+
+  it("refuses before writing anything when the manifest is refused", async () => {
+    const archive = await sourceArchive();
+    const out = join(root, "out");
+    const targets = targetsUnder(out);
+    await expect(
+      unpackArchive(Readable.from([archive]), {
+        ...targets,
+        onManifest: async () => {
+          throw new Error("Update Opensteer on this computer");
+        },
+      }),
+    ).rejects.toThrow("Update Opensteer");
+    await expect(readdir(out)).rejects.toThrow(/ENOENT/u);
+  });
+
+  it("refuses an archive cut short", async () => {
+    const archive = await sourceArchive();
+    const raw = await buffer(
+      Readable.from([archive]).pipe((await import("node:zlib")).createGunzip()),
+    );
+    const cut = gzipSync(raw.subarray(0, raw.length - 2048));
+    await expect(
+      unpackArchive(Readable.from([cut]), targetsUnder(join(root, "out"))),
+    ).rejects.toThrow(ArchiveFormatError);
+  });
+
+  describe("refuses unsafe entries", () => {
+    const entry = (
+      path: string,
+      type: "File" | "Directory" | "SymbolicLink" | "Link" | "CharacterDevice" | "FIFO",
+      body: Buffer = Buffer.alloc(0),
+      linkpath?: string,
+    ) => {
+      const head = Buffer.alloc(512);
+      new Header({
+        path,
+        type,
+        mode: 0o644,
+        size: type === "File" ? body.length : 0,
+        ...(linkpath ? { linkpath } : {}),
+      }).encode(head, 0);
+      const pad = Buffer.alloc((512 - (body.length % 512)) % 512);
+      return Buffer.concat([
+        head,
+        type === "File" ? body : Buffer.alloc(0),
+        type === "File" ? pad : Buffer.alloc(0),
+      ]);
+    };
+    const prefix = () => {
+      const json = Buffer.from(JSON.stringify(manifest));
+      return Buffer.concat([
+        entry("manifest.json", "File", json),
+        entry("database.dump", "File", Buffer.from("x")),
+      ]);
+    };
+    const archiveOf = (...entries: Buffer[]) =>
+      gzipSync(Buffer.concat([prefix(), ...entries, Buffer.alloc(1024)]));
+
+    it.each([
+      ["an absolute path", entry("/etc/passwd", "File", Buffer.from("x"))],
+      ["a parent segment", entry("agent-home/../../escape", "File", Buffer.from("x"))],
+      ["a path outside the roots", entry("host/keys/host-private.pem", "File", Buffer.from("x"))],
+      ["a symlink", entry("agent-home/link", "SymbolicLink", undefined, "/etc/passwd")],
+      ["a hard link", entry("agent-home/link", "Link", undefined, "agent-home/run.sh")],
+      ["a device", entry("agent-home/tty", "CharacterDevice")],
+      ["a fifo", entry("agent-home/pipe", "FIFO")],
+      ["a second manifest", entry("manifest.json", "File", Buffer.from("{}"))],
+    ])("%s", async (_name, bad) => {
+      const out = join(root, "out");
+      await expect(
+        unpackArchive(Readable.from([archiveOf(bad)]), targetsUnder(out)),
+      ).rejects.toThrow(ArchiveFormatError);
+      await expect(stat(join(root, "escape"))).rejects.toThrow();
+    });
+
+    it("an archive that does not start with its manifest", async () => {
+      const bad = gzipSync(
+        Buffer.concat([entry("database.dump", "File", Buffer.from("x")), Buffer.alloc(1024)]),
+      );
+      await expect(
+        unpackArchive(Readable.from([bad]), targetsUnder(join(root, "out"))),
+      ).rejects.toThrow(ArchiveFormatError);
+    });
+
+    it("an archive with no credential key", async () => {
+      await expect(
+        unpackArchive(Readable.from([archiveOf()]), targetsUnder(join(root, "out"))),
+      ).rejects.toThrow(/credential key/u);
+    });
+  });
+});
