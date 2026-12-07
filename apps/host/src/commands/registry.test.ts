@@ -43,7 +43,7 @@ const { personActor } = await import("./actor.js");
 
 /** Where the person's `commands.dispatch` sent each type before the door existed. */
 const expectedFamily = (type: CommandType): string => {
-  if (type === "ui.publish" || type === "ui.activate") return "ui";
+  if (type.startsWith("ui.")) return "ui";
   if (type === "request.command.approve") return "command-requests";
   if (type === "computer.view.close" || type === "computer.view.renew") return "computer-views";
   if (type.startsWith("plugins.")) return "plugins";
@@ -102,9 +102,9 @@ describe("the command registry", () => {
       secretDigestKey: Buffer.alloc(32, 0x33),
     });
     // Every plugin command goes through the door to the owner API, for the person and for an
-    // admitted agent alike, as do the two ui commands; every other family is the person's.
+    // admitted agent alike, as do the ui commands; every other family is the person's.
     const agentHandler = (type: CommandType) =>
-      type.startsWith("plugins.") || type === "ui.publish" || type === "ui.activate";
+      type.startsWith("plugins.") || type.startsWith("ui.");
     for (const type of Object.keys(commandTable) as CommandType[]) {
       routed.family.length = 0;
       expect(registry[type].accepts, type).toBe(agentHandler(type) ? "any" : "person");
