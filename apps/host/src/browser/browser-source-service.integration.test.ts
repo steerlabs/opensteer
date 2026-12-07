@@ -935,7 +935,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         tabId,
         threadId: run.threadId,
         deploymentId: personal.deploymentId,
-        vaultRunnerId: run.runnerId,
       },
       connection,
       complete: run.complete,
@@ -1514,6 +1513,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     await expect(
       passwords.request({
         ...ready.agent,
+        vaultRunnerId: target.computer!.runnerId,
         callId: randomUUID(),
         site: "https://invalid-requester.test",
         reason: "",
