@@ -222,9 +222,7 @@ export function DeploymentGate(props: {
         line={refused}
         name={row.name}
         secondary={away}
-        unreachable={
-          <GateAsleepLine deploymentId={deploymentId} macHome={isMacHomeRow(row)} name={row.name} />
-        }
+        unreachable={<GateAsleepLine deploymentId={deploymentId} macHome={isMacHomeRow(row)} />}
         signIn={{
           busy: working,
           label: deploymentRecoveryLabel(row),

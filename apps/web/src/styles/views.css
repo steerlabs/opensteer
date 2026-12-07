@@ -957,13 +957,6 @@ label.machine-access__grant-head {
   overflow-wrap: anywhere;
 }
 
-.settings-remote-access__choices {
-  display: flex;
-  padding: var(--space-14);
-  flex-direction: column;
-  gap: var(--space-8);
-}
-
 /* Why a control beside it is refused. Quiet, and only present while true. */
 .card__row-reason {
   display: block;
@@ -1370,23 +1363,6 @@ label.machine-access__grant-head {
 .settings-private-origin {
   gap: var(--space-14);
   border-top: 1px solid var(--line);
-}
-
-/* The state that is applied, on the left, and the way to change it, on the
-   right: a status is a word beside the buttons, never a bar across the card. */
-.settings-remote-access__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-  padding: var(--space-14) var(--space-16);
-  border-top: 1px solid var(--line);
-}
-
-.settings-remote-access__actions .form-actions {
-  flex-wrap: wrap;
-  margin-left: auto;
 }
 
 .settings-footnote a {
@@ -1871,16 +1847,6 @@ label.machine-access__grant-head {
 
   .option-row {
     padding: var(--space-12) var(--space-14);
-  }
-
-  .settings-remote-access__actions .form-actions {
-    align-items: stretch;
-    flex-direction: column-reverse;
-  }
-
-  .settings-remote-access__actions .btn {
-    min-height: var(--touch-target);
-    width: 100%;
   }
 
   /* An engine row's resting action is one icon button; keep it on the row

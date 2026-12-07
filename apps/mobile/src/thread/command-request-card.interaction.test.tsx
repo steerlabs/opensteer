@@ -188,10 +188,10 @@ describe("a command an agent proposed, on the phone", () => {
     expect(row("/grant/resources/0/access")).toEqual(["Access", '"use"']);
     expect(node.querySelectorAll('[data-testid^="command-row:"]')).toHaveLength(10);
     expect(node.textContent).toContain(
-      "The connected agent says (its own words, not checked by the Home)",
+      "The connected agent says (its own words, not checked by Opensteer)",
     );
     expect(node.textContent).toContain(
-      "Approve runs it as you, exactly as shown. Decline tells the agent no.",
+      "Allow runs it as you, exactly as shown. Not now tells the agent no.",
     );
   });
 
@@ -203,11 +203,11 @@ describe("a command an agent proposed, on the phone", () => {
       outcome: { status: "unknown" },
     } as never);
     const node = await mount(host);
-    await press(node, "Approve");
+    await press(node, "Allow");
     await act(async () => {
       vi.advanceTimersByTime(999);
     });
-    await press(node, "Approve");
+    await press(node, "Allow");
     expect(dispatch).not.toHaveBeenCalled();
     // Another proposal in the same place waits its own second.
     const other = { ...request, id: "req_00000000-0000-4000-8000-000000000002" } as RequestView;
@@ -216,10 +216,10 @@ describe("a command an agent proposed, on the phone", () => {
     await act(async () => {
       vi.advanceTimersByTime(1);
     });
-    await press(node, "Approve");
+    await press(node, "Allow");
     expect(dispatch).not.toHaveBeenCalled();
     await arm();
-    await press(node, "Approve");
+    await press(node, "Allow");
     expect(dispatch).toHaveBeenCalledOnce();
     expect(dispatch).toHaveBeenCalledWith({
       type: "request.command.approve",
@@ -229,10 +229,10 @@ describe("a command an agent proposed, on the phone", () => {
     });
     await act(async () => undefined);
     expect(node.textContent).toContain(
-      "Approved, but the Home cannot tell whether it happened. It will not run it again; check it before it is done again.",
+      "Allowed, but Opensteer cannot tell whether it happened. It will not run it again; check it before it is done again.",
     );
     expect(node.textContent).not.toMatch(/failed/iu);
-    expect(node.querySelector('button[aria-label="Approve"]')).toBeNull();
+    expect(node.querySelector('button[aria-label="Allow"]')).toBeNull();
   });
 
   it("keeps Approve inert until the arguments were scrolled to their end, and says there is more", async () => {
@@ -245,17 +245,17 @@ describe("a command an agent proposed, on the phone", () => {
     await render(host, request);
     await measure(320, 2_000);
     await arm();
-    expect(node.textContent).toContain("More below. Scroll to the end to approve.");
-    await press(node, "Approve");
+    expect(node.textContent).toContain("More below. Scroll to the end to allow.");
+    await press(node, "Allow");
     expect(dispatch).not.toHaveBeenCalled();
     await measure(320, 2_000, 1_680);
     expect(node.textContent).not.toContain("More below.");
-    await press(node, "Approve");
+    await press(node, "Allow");
     expect(dispatch).toHaveBeenCalledOnce();
     // The sentence and the buttons are outside what scrolls.
     const rows = node.querySelector('[data-testid="command-rows"]')!;
     expect(rows.textContent).not.toContain("Change a connected agent's access");
-    expect(rows.querySelector('button[aria-label="Approve"]')).toBeNull();
+    expect(rows.querySelector('button[aria-label="Allow"]')).toBeNull();
   });
 
   it("arms a new revision of a short card after its wait, with no new measurement, and never before (C6)", async () => {
@@ -264,7 +264,7 @@ describe("a command an agent proposed, on the phone", () => {
     const node = await mount(host);
     await arm();
     const approve = () =>
-      node.querySelector<HTMLButtonElement>('button[aria-label="Approve"]')?.disabled;
+      node.querySelector<HTMLButtonElement>('button[aria-label="Allow"]')?.disabled;
     expect(approve()).toBe(false);
     // The same Request, a new revision: inert on its first render, then ready once it waited.
     await render(host, { ...request, reviewedRevision: "8" } as RequestView);
@@ -287,7 +287,7 @@ describe("a command an agent proposed, on the phone", () => {
       },
     } as unknown as RequestView;
     const node = await mount(host, secret);
-    expect(node.querySelector('button[aria-label="Approve"]')).toBeNull();
+    expect(node.querySelector('button[aria-label="Allow"]')).toBeNull();
     expect(node.querySelector("input")).toBeNull();
     await press(node, "Open Plugins");
     expect(navigation.navigate).toHaveBeenCalledWith("SettingsPlugins", { deploymentId: "dep_1" });
@@ -348,16 +348,16 @@ describe("a command an agent proposed, on the phone", () => {
     vi.useFakeTimers();
     let node = await mount(host);
     await arm();
-    await press(node, "Approve");
+    await press(node, "Allow");
     await vi.waitFor(() =>
-      expect(node.textContent).toContain("Approved, but the Home refused it, so nothing changed."),
+      expect(node.textContent).toContain("Allowed, but Opensteer refused it, so nothing changed."),
     );
     vi.useRealTimers();
     act(() => root?.unmount());
     document.body.replaceChildren();
     dispatch.mockReset().mockResolvedValue({ type: "request.respond" } as never);
     node = await mount(host);
-    await press(node, "Decline");
+    await press(node, "Not now");
     await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
     expect(dispatch).toHaveBeenCalledWith({
       type: "request.respond",

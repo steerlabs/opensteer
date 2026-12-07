@@ -1,4 +1,4 @@
-import { requestDecision } from "@opensteer/client/host";
+import { agentAskAnswers, requestDecision } from "@opensteer/client/host";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { Request } from "@opensteer/core";
 import {
@@ -26,7 +26,6 @@ export function CardUseRequestBody({
   readonly disabled: boolean;
   readonly request: Request;
 }) {
-  const oneTime = request.originatingAgentSessionId != null;
   const pending = request.status === "pending";
   const chooser = useHostSignIn(client, pending && !disabled ? request.id : null);
   const [chosenId, setChosenId] = useState<string | null>(null);
@@ -166,7 +165,7 @@ export function CardUseRequestBody({
       {error ? <p role="alert">{error}</p> : null}
       <div className="action-buttons">
         <button className="btn" disabled={locked} onClick={() => void respond(false)}>
-          {oneTime ? "Don't allow" : "Don’t allow"}
+          {agentAskAnswers.notNow}
         </button>
         {chosen ? (
           <button
@@ -175,7 +174,7 @@ export function CardUseRequestBody({
             disabled={locked || expired}
             onClick={() => void respond(true)}
           >
-            {oneTime ? "Allow once" : "Allow card use"}
+            {agentAskAnswers.allow}
           </button>
         ) : null}
       </div>

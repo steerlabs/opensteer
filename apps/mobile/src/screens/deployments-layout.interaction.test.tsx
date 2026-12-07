@@ -226,7 +226,7 @@ describe("a Home's status in the list", () => {
 });
 
 describe("what a Home's row says", () => {
-  const remoteAccessOff = "Remote access is off. Turn it on in Opensteer on that Mac.";
+  const remoteAccessOff = "Sign in to Opensteer on that Mac to use it from here.";
   for (const phone of layoutPhones)
     for (const fontScale of layoutTextSizes)
       it(`reads whole, never cut short, on ${phone.name} at text size ${fontScale}`, async () => {

@@ -103,7 +103,7 @@ export function remoteAccessSections(
             key: "private",
             kind: "button" as const,
             label:
-              view.state === "on-private" ? "Private network address" : "Use a private network",
+              view.state === "on-private" ? "Your own network address" : "Use your own network",
             ...(view.state === "on-private"
               ? addressDetail(view.address ?? "")
               : { detail: "Your own VPN or network, instead of your Opensteer account" }),
@@ -123,7 +123,7 @@ export function remoteAccessSections(
   return [
     {
       key: "remote",
-      title: `${input.computer} · Remote access`,
+      title: input.computer,
       rows,
       footer: {
         text: view.sentence,

@@ -86,24 +86,24 @@ export function addDeviceGuideSections(input: {
     },
     {
       key: "agent-phone",
-      title: "Android Agent Phone",
+      title: "A phone only agents use",
       rows: [
         {
           key: "instructions",
           kind: "text",
           label:
-            "Connect your Android phone by USB to one of your Macs. Open Devices there and choose Set up Agent Phone.",
+            "Plug a spare Android phone into one of your Macs by USB. Open Devices there, choose Add device, then Add a phone only agents use.",
         },
       ],
     },
     {
       key: "server",
-      title: "Linux server",
+      title: "Linux computer",
       rows: [
         {
           key: "instructions",
           kind: "text",
-          label: "Create a command above, then run it on the server you want to add.",
+          label: "Create a command above, then run it on the Linux computer you want to add.",
         },
       ],
     },

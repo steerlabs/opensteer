@@ -32,6 +32,7 @@ import { act, ActionNotDone, failureWords } from "../use-action.js";
 import { AreaHeader, NewTaskMark } from "../workspace/conversation-header.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { useComposerContext } from "../workspace/composer-context.js";
+import { PhoneCard } from "./phone-card.js";
 import { TasksHome } from "./tasks-home.js";
 import { belongsToPreviousLogin, heldTaskStart } from "./task-start.js";
 import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
@@ -479,6 +480,7 @@ function NewTaskComposer({
         selection={selection}
       />
       <SignInInvite />
+      <PhoneCard />
     </>
   );
 }

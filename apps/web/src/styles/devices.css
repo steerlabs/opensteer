@@ -989,3 +989,45 @@ a.devices-row:focus-visible {
   justify-content: flex-end;
   gap: var(--space-8);
 }
+
+/* ---- On the New task page of a computer with no phone yet: one code to scan ---- */
+.phone-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+  margin-top: var(--space-16);
+  padding: var(--space-14) var(--space-16);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.phone-card .setup-scan__svg {
+  flex: none;
+  width: 96px;
+  height: 96px;
+  border-radius: var(--radius-sm);
+}
+
+.phone-card__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.phone-card__title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.phone-card__body {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.phone-card__dismiss {
+  align-self: flex-start;
+}

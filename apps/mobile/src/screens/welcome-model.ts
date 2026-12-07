@@ -1,4 +1,5 @@
 import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
+import { mainComputerAwayWords } from "@opensteer/client/feedback";
 import { accountSignInProviderLabel, type AccountSignInProvider } from "@opensteer/core";
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { Share } from "react-native";
@@ -119,9 +120,11 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
     const first = unavailableEntries[0];
     if (first !== undefined) {
       const entry = accountDirectoryUnavailablePresentation(first);
+      // Not answering is the main computer asleep; anything else is said by its own reason.
+      const away = first.reason === "host-unavailable" ? mainComputerAwayWords(first.name) : null;
       return {
         account: null,
-        detail: `${entry.detail} ${welcomeCopy.unreachableConnects}`,
+        detail: away?.detail ?? `${entry.detail} ${welcomeCopy.unreachableConnects}`,
         failure: props.failure,
         footer: null,
         macLink: null,
@@ -130,8 +133,7 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
         signInLine: null,
         signedInAs: props.signedInAs ?? null,
         switchSignIn: null,
-        title:
-          unavailableEntries.length === 1 ? `Can't reach ${first.name}` : "Can't reach Opensteer",
+        title: away?.title ?? `Can't reach ${first.name}`,
       };
     }
     return {

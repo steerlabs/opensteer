@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "../host/agent-ask.js";
 import type {
   ComputerAppIdentity,
   ComputerUseAppApproval,
@@ -466,7 +467,7 @@ export function computerUsePendingAction(pending: Pick<ComputerUsePendingApp, "r
   readonly label: string;
 } {
   return pending.request.threadId
-    ? { busyLabel: "Declining…", label: "Decline" }
+    ? { busyLabel: "Declining…", label: agentAskAnswers.notNow }
     : { busyLabel: "Cancelling…", label: "Cancel" };
 }
 

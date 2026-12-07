@@ -67,7 +67,7 @@ describe("header", () => {
   it("says this Mac has no Home yet, with no switches, Right now or Needs you", async () => {
     const view = await render(bridge(menuBarStates.noHome));
     try {
-      expect(view.text()).toContain("This Mac isn’t connected to a Home yet.");
+      expect(view.text()).toContain("This Mac isn’t in an Opensteer yet.");
       expect(view.node.querySelector("#menu-bar-this-mac")).toBeNull();
       expect(view.text()).not.toContain("Right now");
       expect(view.text()).not.toContain("need");
@@ -77,9 +77,12 @@ describe("header", () => {
   });
 
   it.each([
-    ["localHome", ["Home: MacBook Pro", "This Mac is your Home · Running"]],
-    ["remoteHome", ["Home: Office Mini", "Connected"]],
-    ["twoHomes", ["Home: MacBook Pro", "Home: Office Mini", "Can’t reach Office Mini"]],
+    ["localHome", ["Main computer: MacBook Pro", "This Mac is your main computer · Running"]],
+    ["remoteHome", ["Main computer: Office Mini", "Connected"]],
+    [
+      "twoHomes",
+      ["Main computer: MacBook Pro", "Main computer: Office Mini", "Office Mini is asleep"],
+    ],
   ] as const)("says which Home this Mac works for: %s", async (state, lines) => {
     const view = await render(bridge(menuBarStates[state]));
     try {
@@ -92,8 +95,8 @@ describe("header", () => {
   it("says a Home is unreachable and that Stop still works", async () => {
     const view = await render(bridge(menuBarStates.unreachable));
     try {
-      expect(view.text()).toContain("Can’t reach Office Mini");
-      expect(view.text()).toContain("Works even while Office Mini is unreachable.");
+      expect(view.text()).toContain("Office Mini is asleep");
+      expect(view.text()).toContain("Works even while Office Mini is asleep.");
     } finally {
       await view.close();
     }
@@ -329,7 +332,7 @@ describe("Stop everything", () => {
       expect(view.text()).toContain("Couldn’t confirm everything stopped");
       expect(view.button("Resume")).toBeUndefined();
       expect(view.node.querySelector('[role="alert"]')?.textContent).toMatch(
-        /didn’t stop \(tasks on this Mac’s Home\)\. Press Stop everything to try again\./,
+        /didn’t stop \(tasks on your main computer\)\. Press Stop everything to try again\./,
       );
       await act(async () => view.button("Stop everything on this Mac")!.click());
       expect(value.stop).toHaveBeenCalledOnce();
@@ -389,7 +392,7 @@ describe("Stop everything", () => {
         problem: null,
         confirmed: null,
         waiting:
-          "Agents on this Mac are stopped. Checking that this Mac’s Home stopped everything too…",
+          "Agents on this Mac are stopped. Checking that your main computer stopped everything too…",
       },
     };
     const overdueState: MenuBarStatus = {
@@ -397,7 +400,7 @@ describe("Stop everything", () => {
       stop: {
         ...checkingState.stop,
         waiting:
-          "Agents on this Mac are stopped. Couldn’t confirm yet that this Mac’s Home stopped everything. Still checking.",
+          "Agents on this Mac are stopped. Couldn’t confirm yet that your main computer stopped everything. Still checking.",
         waitingOverdue: true,
       },
     };
@@ -405,7 +408,7 @@ describe("Stop everything", () => {
     const view = await render(value);
     try {
       expect(view.text()).toContain(
-        "Agents on this Mac are stopped. Checking that this Mac’s Home stopped everything too…",
+        "Agents on this Mac are stopped. Checking that your main computer stopped everything too…",
       );
       expect(view.text()).not.toContain("Couldn’t");
       expect(view.text()).not.toMatch(/Stopped everything on this Mac at/);
@@ -414,7 +417,7 @@ describe("Stop everything", () => {
 
       await act(async () => value.push(overdueState));
       expect(view.node.querySelector('[role="alert"]')?.textContent).toBe(
-        "Agents on this Mac are stopped. Couldn’t confirm yet that this Mac’s Home stopped everything. Still checking.",
+        "Agents on this Mac are stopped. Couldn’t confirm yet that your main computer stopped everything. Still checking.",
       );
       expect(view.text()).not.toMatch(/Stopped everything on this Mac at/);
       expect(view.button("Resume")).toBeDefined();

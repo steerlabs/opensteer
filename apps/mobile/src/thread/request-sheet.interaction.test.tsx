@@ -246,8 +246,8 @@ afterEach(() => {
  * How a saved-password sign-in Request could mislead on a phone:
  * - it falls through to "Answer this on a computer" instead of naming the Mac
  *   where the sign-in waits, or calls that Mac "this Mac";
- * - it offers anything but Don’t Allow, or the privacy line does not name the site;
- * - Don’t Allow sends `request.respond`, which the Host refuses for this kind;
+ * - it offers anything but Not now, or the privacy line does not name the site;
+ * - Not now sends `request.respond`, which the Host refuses for this kind;
  * - a retried decline mints a second idempotency key;
  * - the agent's reason is shown twice, or unlabelled as if Opensteer said it.
  */
@@ -279,7 +279,7 @@ describe("RequestSheetContent computer owner approvals", () => {
           null,
         );
         expect(document.querySelectorAll('[aria-label="Close"]')).toHaveLength(1);
-        expect(text()).toContain("Don't allow");
+        expect(text()).toContain("Not now");
         await click("Allow");
         expect(dispatch).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -317,7 +317,7 @@ describe("RequestSheetContent computer owner approvals", () => {
       const review = computerAppReview(request);
       await render(surface(request), dispatch, { review });
       await click("Allow");
-      expect(text()).toContain("Don't allow");
+      expect(text()).toContain("Allow macos-app?");
       if (way === "the bar's Back") await click("Back");
       else
         await act(async () => {
@@ -325,7 +325,7 @@ describe("RequestSheetContent computer owner approvals", () => {
           await Promise.resolve();
         });
       // The Request again, under its own bar, and its Allow opens a fresh review.
-      expect(text()).not.toContain("Don't allow");
+      expect(text()).not.toContain("Allow macos-app?");
       expect(document.querySelector('[data-testid="sheet-bar"] [aria-label="Back"]')).toBeNull();
       expect(hardwareBack.handlers.size).toBe(0);
       expect(button("Allow").disabled).toBe(false);
@@ -456,7 +456,7 @@ describe("saved card consent", () => {
       }));
       await render(surface(request), dispatch, { passwordRead });
       expect(text()).not.toContain("Sign in to");
-      await click("Allow card use");
+      await click("Allow");
       expect(authenticatePasswordApproval).toHaveBeenCalledWith("card");
       expect(dispatch).not.toHaveBeenCalled();
       if (mode === "settled")
@@ -602,7 +602,7 @@ describe("RequestSheetContent saved-password sign-ins", () => {
     expect(text()).not.toContain("this Mac");
     expect(text()).not.toContain("Answer this on a computer");
 
-    await click("Don’t Allow");
+    await click("Not now");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({
       idempotencyKey: expect.any(String),
       expectedRevision: reviewedRevision,
@@ -657,7 +657,7 @@ describe("RequestSheetContent saved-password sign-ins", () => {
     expect(passwordRead).toHaveBeenCalledTimes(1);
   });
 
-  it("offers only Allow once when a connected agent asks for a saved login", async () => {
+  it("offers only Allow when a connected agent asks for a saved login", async () => {
     const dispatch = vi.fn(async () => ({
       type: "browser.password-sign-in.respond",
       status: "fulfilled",
@@ -686,7 +686,7 @@ describe("RequestSheetContent saved-password sign-ins", () => {
     };
     await render(surface(request), dispatch, { passwordRead });
     expect(text()).not.toContain("from now on");
-    await click("Allow once");
+    await click("Allow");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         decision: expect.objectContaining({ kind: "approve", remember: false }),
@@ -750,9 +750,9 @@ describe("RequestSheetContent saved-password sign-ins", () => {
       .mockResolvedValueOnce({ status: "declined", type: "browser.password-sign-in.respond" });
     await render(surface(passwordSignInRequest()), dispatch);
 
-    await click("Don’t Allow");
+    await click("Not now");
     expect(text()).toContain("Couldn't confirm your answer was sent.");
-    await click("Don’t Allow");
+    await click("Not now");
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(dispatch.mock.calls[0]?.[0].idempotencyKey).toBe(
       dispatch.mock.calls[1]?.[0].idempotencyKey,
@@ -1003,9 +1003,8 @@ describe("RequestSheetContent external requests", () => {
     expect(text()).toContain("Allow on this device");
     expect(text()).toContain("Can see and control. You can give agents access to Studio here.");
     expect(text()).not.toContain("that Mac");
-    expect(text()).not.toContain("Not now");
 
-    await click("Don’t Allow");
+    await click("Not now");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({
       idempotencyKey: expect.any(String),
       expectedRevision: reviewedRevision,
@@ -1088,7 +1087,7 @@ describe("RequestSheetContent external requests", () => {
     expect(text()).toContain("from Work Chrome.");
     expect(button("Allow").disabled).toBe(false);
 
-    await click("Don’t Allow");
+    await click("Not now");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         decision: { decision: "decline" },
@@ -1262,7 +1261,7 @@ async function click(label: string): Promise<void> {
 
 function button(label: string): HTMLButtonElement {
   const buttons = [...document.querySelectorAll("button")];
-  // "Allow" is not "Don’t Allow", which now stands first on the line.
+  // "Allow" is not "Not now", which now stands first on the line.
   const target =
     buttons.find(
       (candidate) =>
@@ -1329,7 +1328,7 @@ describe("RequestSheetContent answers", () => {
         detail: "pnpm test",
         kind: "choice",
         options: [
-          { hint: "allow-once", id: "allow", label: "Allow once" },
+          { hint: "allow-once", id: "allow", label: "Allow" },
           { hint: "allow-for-run", id: "run", label: "Allow for this Run" },
           { hint: "reject-once", id: "reject", label: "Reject" },
         ],
@@ -1351,7 +1350,7 @@ describe("RequestSheetContent answers", () => {
       presentation: {
         kind: "choice",
         options: [
-          { hint: "allow-once", id: "allow", label: "Allow once" },
+          { hint: "allow-once", id: "allow", label: "Allow" },
           { hint: "reject-once", id: "reject", label: "Reject" },
         ],
         title: "Run this command?",
@@ -1619,7 +1618,7 @@ it.each(["live", "durable"] as const)(
       mode,
       presentation: {
         kind: "choice" as const,
-        options: [{ id: "allow", hint: "allow-once" as const, label: "Allow once" }],
+        options: [{ id: "allow", hint: "allow-once" as const, label: "Allow" }],
         risk: "medium" as const,
         title: "Read memory source?",
       },
@@ -1634,7 +1633,7 @@ it.each(["live", "durable"] as const)(
             },
             presentation: {
               kind: "choice" as const,
-              options: [{ id: "accept", hint: "allow-once" as const, label: "Allow once" }],
+              options: [{ id: "accept", hint: "allow-once" as const, label: "Allow" }],
               risk: "medium" as const,
               title: "Read memory source?",
               plugin: {
@@ -1674,7 +1673,7 @@ it.each(["live", "durable"] as const)(
     const dispatch = vi.fn(async () => undefined);
     await render(question!.surface, dispatch);
     // A plugin's approval reads as the system's Allow on a phone.
-    await click(mode === "durable" ? "Allow" : "Allow once");
+    await click(mode === "durable" ? "Allow" : "Allow");
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "request.respond", requestId: request.id }),
     );

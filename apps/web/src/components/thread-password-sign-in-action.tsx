@@ -1,4 +1,4 @@
-import { requestDecision } from "@opensteer/client/host";
+import { agentAskAnswers, requestDecision } from "@opensteer/client/host";
 import {
   useEffect,
   useId,
@@ -328,7 +328,7 @@ export function PasswordSignInRequestBody({
         )}
         <div className="sign-in-card__answers">
           <button className="btn" disabled={locked} onClick={decline} type="button">
-            {busy === "decline" ? "Declining…" : oneTime ? "Don't allow" : "Don’t allow"}
+            {busy === "decline" ? "Declining…" : agentAskAnswers.notNow}
           </button>
           {offer ? (
             <>
@@ -350,7 +350,7 @@ export function PasswordSignInRequestBody({
                 type="button"
               >
                 <Icon name="key" />
-                {oneTime ? "Allow once" : "Allow"}
+                {agentAskAnswers.allow}
               </button>
             </>
           ) : null}

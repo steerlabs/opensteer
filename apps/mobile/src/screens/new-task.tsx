@@ -5,7 +5,7 @@ import {
   type ClientConnection,
 } from "@opensteer/client/connections";
 import { clientIssue, clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
-import { useClientConnection } from "@opensteer/client/react";
+import { useClientConnection, useMainComputerAway } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { notSent, notSentIssue } from "../ui/connection-live.js";
@@ -263,12 +263,16 @@ function NewTask(props: {
     [hostClient, snapshot.environments, snapshot.executionPreferences, snapshot.harnesses],
   );
   const { placements, selection } = execution;
-  const blocker = firstMessageBlocker({
-    attachmentsReady:
-      staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
-    accountsKnown: snapshot.accountsKnown,
-    execution,
-  });
+  // While the main computer is asleep no task can start: Send says so, in the one shared line.
+  const away = useMainComputerAway(hostClient.connection);
+  const blocker = away
+    ? { choose: false, reason: away.title }
+    : firstMessageBlocker({
+        attachmentsReady:
+          staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
+        accountsKnown: snapshot.accountsKnown,
+        execution,
+      });
 
   const changeText = (next: string): void => {
     setLine(null);
@@ -851,6 +855,7 @@ export function HeldNewTaskPane(props: {
   const draftKey = newTaskDraftKey(homeDraftId);
   useDraftVersion(drafts, deploymentId, userId, draftKey);
   const text = drafts.readDraft(deploymentId, userId, draftKey)?.text ?? "";
+  const away = useMainComputerAway(connection);
   const input = useRef<ComposerEditorHandle>(null);
   const [line, setLine] = useState<ActionLineValue | null>(null);
   const changeText = (next: string): void => {
@@ -870,7 +875,7 @@ export function HeldNewTaskPane(props: {
     <FirstMessageComposer
       attach={false}
       avoidKeyboard={props.avoidKeyboard}
-      blocker={null}
+      blocker={away ? { choose: false, reason: away.title } : null}
       draft={{ drafts, key: draftKey }}
       execution={heldExecution}
       held={false}

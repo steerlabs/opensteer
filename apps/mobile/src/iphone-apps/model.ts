@@ -1,4 +1,4 @@
-import { presentClientIssue } from "@opensteer/client/feedback";
+import { mainComputerAwayWords, presentClientIssue } from "@opensteer/client/feedback";
 import {
   computerAppAccessLabel,
   type IntegrationAccess,
@@ -201,14 +201,8 @@ export function addIphoneFailureText(
 ): string {
   switch (failure.kind) {
     case "remote-access-off":
-      return `Turn on remote access on ${opensteer} first, then try again.`;
     case "host-unreachable":
-      return presentClientIssue({
-        code: "not-sent",
-        done: "added",
-        name: opensteer,
-        reason: "unreachable",
-      }).title;
+      return `${mainComputerAwayWords(opensteer).title}. Try again when it wakes.`;
     case "host-mismatch":
       return `That address now belongs to a different Opensteer, so this ${noun} didn't connect. Try again later.`;
     case "too-long":
@@ -256,13 +250,13 @@ export function iphoneStatusLine(
 ): IphoneStatusLine {
   switch (snapshot.issue) {
     case "remote-access-off":
-      return { text: `${opensteer} has remote access turned off`, tone: "amber" };
+      return { text: mainComputerAwayWords(opensteer).title, tone: "amber" };
     case "needs-update":
       return { text: `Update Opensteer on this ${noun}`, tone: "amber" };
     case "protocol-error":
       return { text: `Update Opensteer here and on ${opensteer}, then reopen it`, tone: "amber" };
     case "host-unreachable":
-      return { text: `Can't reach ${opensteer} · Trying again`, tone: "amber" };
+      return { text: mainComputerAwayWords(opensteer).title, tone: "amber" };
     case "host-mismatch":
       return {
         text: `That address now belongs to a different Opensteer, so this ${noun} didn't connect.`,
@@ -289,7 +283,7 @@ export function iphoneStatusLine(
     case "connecting":
       return { text: `Connecting to ${opensteer}…`, tone: "amber" };
     case "retrying":
-      return { text: `Can't reach ${opensteer} · Trying again`, tone: "amber" };
+      return { text: mainComputerAwayWords(opensteer).title, tone: "amber" };
     case "background":
     case "none":
     case "stopped":

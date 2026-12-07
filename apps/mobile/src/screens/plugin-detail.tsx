@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import {
   pluginEmptyToolsText,
   activatePluginVersion,
@@ -199,7 +200,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
               {
                 key: `${run.id}:approve`,
                 kind: "button",
-                label: "Approve",
+                label: agentAskAnswers.allow,
                 disabled: action.pending !== null,
                 onPress: () =>
                   action.run(`accept:${run.id}`, () =>
@@ -209,8 +210,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
               {
                 key: `${run.id}:decline`,
                 kind: "button",
-                label: "Decline",
-                destructive: true,
+                label: agentAskAnswers.notNow,
                 disabled: action.pending !== null,
                 onPress: () =>
                   action.run(`decline:${run.id}`, () =>

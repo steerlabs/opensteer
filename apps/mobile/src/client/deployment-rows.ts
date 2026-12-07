@@ -237,7 +237,7 @@ export function deploymentStatusDetail(row: DeploymentRow): string | null {
     case "unavailable":
       return isMacHomeRow(row)
         ? row.remoteAccessOff === true
-          ? "Remote access is off. Turn it on in Opensteer on that Mac."
+          ? "Sign in to Opensteer on that Mac to use it from here."
           : "That computer is asleep or off its network."
         : "Opensteer on this computer can’t be reached right now.";
     case "unverified":

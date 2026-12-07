@@ -455,50 +455,6 @@
 
 /* Devices → Computers: the same flat groups as every other page. */
 
-/* ---- Remote access ---- */
-
-.settings-remote {
-  align-items: flex-start;
-}
-
-.settings-remote .card__row-title .status-dot {
-  margin-inline-end: var(--space-2);
-}
-
-.settings-remote__dot--ok {
-  background: var(--green);
-}
-
-.settings-remote__dot--busy {
-  background: var(--amber);
-}
-
-.settings-remote__dot--error {
-  background: var(--red);
-}
-
-.settings-remote__address {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  margin-top: var(--space-4);
-}
-
-.settings-remote__address code {
-  overflow-wrap: anywhere;
-  font-size: var(--text-sm);
-}
-
-.settings-remote__actions {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.settings-remote__private .text-input {
-  flex: 1;
-  min-width: 0;
-}
-
 .settings-steps {
   display: grid;
   gap: var(--space-6);
@@ -694,15 +650,6 @@ html.electron-shell .settings-navigation__header :is(a, button) {
 @media (max-width: 600px) {
   .settings-layout .card__row {
     padding: var(--space-12);
-  }
-
-  .settings-remote {
-    flex-wrap: wrap;
-  }
-
-  .settings-remote__actions {
-    flex: 1 1 100%;
-    flex-direction: row;
   }
 }
 

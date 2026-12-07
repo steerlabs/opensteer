@@ -100,9 +100,9 @@ export const connectedAgentsCopy = {
   "agents.section.waiting": "Waiting to connect",
   "agents.waiting.asked": "asked {time} ago",
   "agents.waiting.askedNow": "asked just now",
-  "remoteAccess.strip.off": "Remote access is off",
+  "remoteAccess.strip.off": "Opensteer can’t be reached from other devices",
   "remoteAccess.strip.offDetail": "Turn on access from anywhere so agents can reach Opensteer.",
-  /** The web's words for the same strip; the phone still says "Remote access is off". */
+  /** The web's words for the same strip. */
   "reach.strip.off": "Opensteer can’t be reached from other devices",
   "remoteAccess.strip.on": "Turn on",
   "remoteAccess.strip.signIn": "Sign in to turn on",
@@ -111,7 +111,7 @@ export const connectedAgentsCopy = {
   "remoteAccess.strip.stalled": "Can’t reach Opensteer right now.",
   "remoteAccess.panel.title": "Turn on access from anywhere",
   "remoteAccess.panel.detail": "So Claude, ChatGPT and others can reach Opensteer.",
-  "remoteAccess.unreadable": "Couldn’t check Remote access",
+  "remoteAccess.unreadable": "Couldn’t check whether other devices can use Opensteer",
 
   "consent.origin.destination": "Access goes to {origin}. Anyone who runs that service gets it.",
   "consent.origin.localDestination":

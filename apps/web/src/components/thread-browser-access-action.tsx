@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import { requestDecision } from "@opensteer/client/host";
 import {
   browserAccessChoices,
@@ -248,7 +249,7 @@ export function BrowserAccessBody({
       </ActionNote>
       <div className="action-buttons">
         <button className="btn" disabled={pending} onClick={onDecline} type="button">
-          Not now
+          {agentAskAnswers.notNow}
         </button>
         <button
           className="btn btn--primary"
@@ -256,7 +257,11 @@ export function BrowserAccessBody({
           onClick={onGrant}
           type="button"
         >
-          {pending ? "Continuing…" : selection?.kind === "new" ? "Create profile" : "Use profile"}
+          {pending
+            ? "Continuing…"
+            : selection?.kind === "new"
+              ? "Create profile"
+              : agentAskAnswers.allow}
         </button>
       </div>
     </>

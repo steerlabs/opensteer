@@ -260,7 +260,8 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
   it("names the site and the Chrome it signs in with", async () => {
     candidates = [{ name: "Chrome on Mac", sourceId: macId, status: "available" }];
     await render({ profileName: "Personal" });
-    expect(text()).toContain("Sign in to github.com");
+    // While it waits, the head is the question itself.
+    expect(text()).toContain("Use your Chrome sign-in for github.com?");
     expect(text()).toContain("Using your Chrome on Mac sign-in · saves to Personal");
     expect(primaryButton()).toBe("Allow");
     await click("Allow");

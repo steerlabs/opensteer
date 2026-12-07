@@ -6,8 +6,8 @@ import { connectionIssueKey, shellIssue } from "./connection-live.js";
 /**
  * What a bar says while its connection is still trying on its own:
  * "Reconnecting…" in the header, never a capsule over the words. Only the
- * connection's own trying is said there ("Reconnecting…", "Can't reach Mac
- * mini", "Offline"): the Home keeps asking, and nothing waits on the person.
+ * connection's own trying is said there ("Reconnecting…", "Mac mini is
+ * asleep", "Offline"): the Home keeps asking, and nothing waits on the person.
  * Whatever does wait on them (signing in, an update, lost access) stays the
  * pill's, which floats where every screen shows it.
  */

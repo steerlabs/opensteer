@@ -176,17 +176,6 @@ const config: ExpoConfig = {
       { faceIDPermission: "Opensteer uses Face ID to confirm using your saved logins and cards." },
     ],
     ["@config-plugins/react-native-webrtc", { cameraPermission }],
-    // Listed so prebuild does not apply it with defaults: nothing in Opensteer uses
-    // expo-camera or barcode scanning anymore.
-    [
-      "expo-camera",
-      {
-        barcodeScannerEnabled: false,
-        cameraPermission: false,
-        microphonePermission: false,
-        recordAudioAndroid: false,
-      },
-    ],
     "./plugins/with-apple-data.cjs",
     "./plugins/with-dictation.cjs",
     "./plugins/with-notification-preview.cjs",

@@ -306,14 +306,7 @@ describe("the asleep moment on the gate", () => {
   const line = (
     homeKind: "mac" | "cloud" | "server",
     deploymentId = "dep_00000000-0000-4000-8000-000000000001",
-  ) => (
-    <GateAsleepLine
-      deploymentId={deploymentId}
-      homeKind={homeKind}
-      macName="Studio Mac"
-      onOpen={() => undefined}
-    />
-  );
+  ) => <GateAsleepLine deploymentId={deploymentId} homeKind={homeKind} onOpen={() => undefined} />;
   const mountPlain = async (element: ReactNode) => {
     const container = document.createElement("div");
     document.body.append(container);
@@ -322,7 +315,7 @@ describe("the asleep moment on the gate", () => {
     return container;
   };
 
-  it("adds the line and the offer under an unreachable Mac Home, and nothing for this computer or offline", async () => {
+  it("says the Mac Home is asleep with the offer under it, and nothing for this computer or offline", async () => {
     const gate = await mountPlain(
       <ConnectionGateView
         connection={connection(unreachable)}
@@ -330,9 +323,9 @@ describe("the asleep moment on the gate", () => {
         unreachableAside={line("mac")}
       />,
     );
-    expect(gate.textContent).toContain(
-      "Studio Mac isn’t reachable. It may be asleep or offline. Agents can’t use it until it’s back.",
-    );
+    expect(gate.textContent).toContain("Studio Mac is asleep");
+    expect(gate.textContent).toContain("Opensteer continues when it wakes.");
+    expect(gate.textContent).not.toContain("Try again");
     expect(gate.textContent).toContain("Keep agents working while your Mac sleeps");
     act(() => root?.unmount());
     localStorage.clear();
@@ -346,7 +339,8 @@ describe("the asleep moment on the gate", () => {
         unreachableAside={line("mac")}
       />,
     );
-    expect(same.textContent).not.toContain("asleep or offline");
+    expect(same.textContent).not.toContain("asleep");
+    expect(same.textContent).not.toContain("Keep agents working");
     act(() => root?.unmount());
     const offline = await mountPlain(
       <ConnectionGateView
@@ -358,7 +352,7 @@ describe("the asleep moment on the gate", () => {
         unreachableAside={line("mac")}
       />,
     );
-    expect(offline.textContent).not.toContain("asleep or offline");
+    expect(offline.textContent).not.toContain("Keep agents working");
   });
 
   it("never appears for a Cloud Computer or a server", async () => {
@@ -386,15 +380,15 @@ describe("the asleep moment on the gate", () => {
     act(() => root?.unmount());
     vi.setSystemTime(new Date("2026-12-04T12:00:01.000Z"));
     const later = await mountPlain(line("mac", "dep_00000000-0000-4000-8000-000000000002"));
-    expect(later.textContent).toContain("isn’t reachable");
+    expect(later.textContent).toContain("Keep agents working while your Mac sleeps");
   });
 
   it("shows once in 14 days even without Not now: a second moment stays quiet", async () => {
     const first = await mountPlain(line("mac"));
-    expect(first.textContent).toContain("isn’t reachable");
+    expect(first.textContent).toContain("Keep agents working while your Mac sleeps");
     act(() => root?.unmount());
     const again = await mountPlain(line("mac"));
-    expect(again.textContent).toContain("isn’t reachable");
+    expect(again.textContent).toContain("Keep agents working while your Mac sleeps");
     act(() => root?.unmount());
     const other = await mountPlain(line("mac", "dep_00000000-0000-4000-8000-000000000003"));
     expect(other.textContent).toBe("");
