@@ -558,6 +558,7 @@ describe("DeploymentAccessService", () => {
       });
       const createdReady = { ...readyPersonalStatus, deploymentId: created.id };
       const fixture = fakePorts({
+        accountFree: true,
         deployments: [],
         personal: {
           ...personalStatus,
@@ -1465,6 +1466,35 @@ describe("DeploymentAccessService", () => {
     service.dispose();
   });
 
+  it("sets up an Opensteer and connects an address only as signing in allows", async () => {
+    const fresh = {
+      ...personalStatus,
+      canStart: true,
+      deploymentId: null,
+      state: "stopped" as const,
+      step: null,
+    };
+    const fixture = fakePorts({ personal: fresh });
+    const service = new DeploymentAccessService(fixture.ports);
+    await service.initialize();
+    // Signed out where an account service exists: nothing is set up and no address is tried.
+    await expect(service.createPersonalDeployment()).rejects.toThrow("not available");
+    await expect(
+      service.connectPrivate({ kind: "address", origin: "https://studio.example.test" }),
+    ).rejects.toThrow("not available");
+    expect(fixture.ports.personal.start).not.toHaveBeenCalled();
+    expect(fixture.ports.direct.connect).not.toHaveBeenCalled();
+    fixture.emitAccount(signedInAccount());
+    await settle();
+    await expect(service.createPersonalDeployment()).resolves.toBeUndefined();
+    expect(fixture.ports.personal.start).toHaveBeenCalledOnce();
+    // Signed in, an address is still never how a device joins.
+    await expect(
+      service.connectPrivate({ kind: "address", origin: "https://studio.example.test" }),
+    ).rejects.toThrow("not available");
+    service.dispose();
+  });
+
   it("starts a setup again that failed before its Deployment was listed, and only then", async () => {
     const failed = {
       ...personalStatus,
@@ -1479,7 +1509,7 @@ describe("DeploymentAccessService", () => {
       state: "repair-required" as const,
       step: null,
     };
-    const fixture = fakePorts({ personal: failed });
+    const fixture = fakePorts({ accountFree: true, personal: failed });
     const service = new DeploymentAccessService(fixture.ports);
     await service.initialize();
     // Nothing is listed to retry through, so setting up again is the way on.
@@ -1488,6 +1518,7 @@ describe("DeploymentAccessService", () => {
     service.dispose();
 
     const listed = fakePorts({
+      accountFree: true,
       deployments: [deployment({ id: failed.deploymentId, onThisComputer: true })],
       personal: failed,
     });
@@ -1705,7 +1736,7 @@ describe("DeploymentAccessService", () => {
     };
     /** This Mac's Home is set up and reported ready, while its setup is still finishing. */
     async function settingUp() {
-      const fixture = fakePorts();
+      const fixture = fakePorts({ accountFree: true });
       const started = deferred<typeof readyPersonalStatus>();
       vi.mocked(fixture.ports.personal.start).mockReturnValueOnce(started.promise);
       fixture.personalAccountStatus.mockResolvedValue(unlinked);
@@ -1841,8 +1872,12 @@ describe("DeploymentAccessService", () => {
   describe("the same request, by what it asks for", () => {
     const origin = (name: string) => `https://${name}.example.test`;
 
-    async function listing(deployments: CatalogProjection["deployments"], signedIn = false) {
-      const fixture = fakePorts({ deployments });
+    async function listing(
+      deployments: CatalogProjection["deployments"],
+      signedIn = false,
+      accountFree = false,
+    ) {
+      const fixture = fakePorts({ accountFree, deployments });
       const service = new DeploymentAccessService(fixture.ports, fixture.options);
       await service.initialize();
       if (signedIn) {
@@ -1899,7 +1934,8 @@ describe("DeploymentAccessService", () => {
     });
 
     it("connects each address asked, in order, and the same address once", async () => {
-      const { fixture, service } = await listing([]);
+      // Addresses are entered only in a development build with no account service.
+      const { fixture, service } = await listing([], false, true);
       const connect = vi.mocked(fixture.ports.direct.connect);
       const catalog = await fixture.ports.catalog.read();
       const [first, second] = held(connect, 2);
@@ -2728,6 +2764,8 @@ function fakePorts(
     readonly personal?: DeploymentAccessPorts["personal"]["status"];
     readonly joined?: readonly string[];
     readonly selectedDeploymentId?: string;
+    /** A development build with no account service: setting up needs no sign-in. */
+    readonly accountFree?: boolean;
   } = {},
 ) {
   let joined: ReadonlySet<string> = new Set(options.joined ?? []);
@@ -2788,7 +2826,7 @@ function fakePorts(
   );
   const ports: DeploymentAccessPorts = {
     account: {
-      available: true,
+      available: !options.accountFree,
       beginReauthorization: vi.fn(async () => authorizing),
       beginSignIn,
       currentState,

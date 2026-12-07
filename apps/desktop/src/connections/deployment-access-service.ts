@@ -579,6 +579,9 @@ export class DeploymentAccessService {
 
   async connectPrivate(input: DesktopConnectPrivateDeploymentInput): Promise<void> {
     this.#assertActive();
+    // Signing in is how a device joins Opensteer: an address is entered only in a development
+    // build with no account service.
+    if (this.#ports.account.available) throw operationUnavailable("connectPrivate");
     await this.#catalogMutation(
       {
         kind: "direct-connect",
@@ -590,6 +593,10 @@ export class DeploymentAccessService {
 
   async createPersonalDeployment(input: DesktopCreatePersonalDeploymentInput = {}): Promise<void> {
     this.#assertActive();
+    // An Opensteer is set up for the account signed in here; only a development build with no
+    // account service sets one up without.
+    if (this.#ports.account.available && this.#account.status !== "signed-in")
+      throw operationUnavailable("createPersonalDeployment");
     const personal = this.#personalSetup();
     // A setup that stopped before its Deployment was listed has nothing to
     // retry through the list, so starting it again here is its way on.

@@ -259,7 +259,8 @@ export function DesktopWelcome({
     );
   }
 
-  // A build with no Opensteer account to sign in to: the welcome as it always was.
+  // A development build with no Opensteer account service. A packaged build always has one (its
+  // release manifest requires it), and the Mac app refuses these paths whenever one exists.
   if (!account.available) {
     return (
       <OnboardingCard

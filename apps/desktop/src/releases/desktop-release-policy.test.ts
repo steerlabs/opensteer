@@ -358,6 +358,19 @@ it("stages updates only for Mac arm64", () => {
   ])
     expect(stageDesktopUpdatePolicy(release, os!, arch!, undefined).updates).toBeUndefined();
 });
+it("never stages a release without the account service its sign-in needs", () => {
+  const { accountUrl: _account, ...release } = readEmbeddedDesktopRelease(
+    path.join(import.meta.dirname, "desktop-release.json"),
+  );
+  for (const os of ["darwin", "linux", "win32"])
+    expect(() => stageDesktopUpdatePolicy(release, os, "arm64", undefined)).toThrow(
+      "account address",
+    );
+  // A development package runs without one, on purpose.
+  expect(stageDesktopUpdatePolicy(release, "development", "arm64", undefined)).not.toHaveProperty(
+    "accountUrl",
+  );
+});
 it("validates app-update.yml against the staged policy", async () => {
   const release = readEmbeddedDesktopRelease(
     path.join(import.meta.dirname, "desktop-release.json"),
