@@ -16,6 +16,11 @@ export const presenceProofLifetimeMs = 2 * 60_000;
 export const presenceRecentSignInMs = 5 * 60_000;
 /** The refusal reason a client answers by proving presence and sending the command once more. */
 export const presenceRequiredReason = "presence-required";
+/**
+ * What a proof for downloading a copy of the whole Opensteer is bound to, in place of a command's
+ * type (its input is empty). That route is not a command, so it names its own action.
+ */
+export const archiveDownloadPresenceAction = "opensteer.archive.download";
 
 export const PresenceProofSchema = z.strictObject({
   issuedAt: z.iso.datetime({ offset: true }),
