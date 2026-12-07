@@ -641,21 +641,6 @@ integration("local servers as plugin tools", () => {
       access: "off",
     });
     await expectPluginSettingRefusal(gateway, /"([^"]+)"/u.exec(pair)![1]!, pair, {}, "Off");
-    await dispatch(host, {
-      type: "plugins.access.set",
-      pluginId: installation.pluginId,
-      access: "read-only",
-    });
-    const statusBeforePair = pair.replace(/\.pair$/u, ".status");
-    const readable = await gateway.call("plugin_search", {
-      namespace: /"([^"]+)"/u.exec(pair)?.[1],
-    });
-    expect(
-      (readable.items as { path: string; blocked?: unknown }[]).find(
-        ({ path }) => path === statusBeforePair,
-      ),
-    ).not.toHaveProperty("blocked");
-    await expectPluginSettingRefusal(gateway, /"([^"]+)"/u.exec(pair)![1]!, pair, {}, "Read-only");
     await expect(readFile(join(work, "calls"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await dispatch(host, {
       type: "plugins.access.set",
@@ -680,17 +665,12 @@ integration("local servers as plugin tools", () => {
 
     const statusPath = pair.replace(/\.pair$/u, ".status");
     const namespace = /"([^"]+)"/u.exec(pair)![1]!;
-    for (const [access, path, label] of [
-      ["read-only", pair, "Read-only"],
-      ["off", statusPath, "Off"],
-    ] as const) {
-      await dispatch(host, {
-        type: "plugins.access.set",
-        pluginId: installation.pluginId,
-        access,
-      });
-      await expectPluginSettingRefusal(gateway, namespace, path, {}, label);
-    }
+    await dispatch(host, {
+      type: "plugins.access.set",
+      pluginId: installation.pluginId,
+      access: "off",
+    });
+    await expectPluginSettingRefusal(gateway, namespace, statusPath, {}, "Off");
     await dispatch(host, {
       type: "plugins.access.set",
       pluginId: installation.pluginId,

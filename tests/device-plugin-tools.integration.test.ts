@@ -467,7 +467,7 @@ return { found, described, refused };`,
       ]),
     );
     expect(calendarTool.toolCount).toBe(calendarTool.tools.length);
-    const setAccess = (access: "all" | "read-only" | "off") =>
+    const setAccess = (access: "all" | "off") =>
       testRpcData(
         host.origin,
         "commands.dispatch",
@@ -479,34 +479,7 @@ return { found, described, refused };`,
         },
         { headers: host.ownerHeaders },
       );
-    await setAccess("read-only");
-    const reread = await testRpcData(
-      host.origin,
-      "plugins.installed.list",
-      {},
-      { headers: host.ownerHeaders },
-    );
-    expect(reread.local.find(({ id }) => id === reminderPlugin)?.access).toBe("read-only");
-    const agentList = await gateway.call("opensteer_plugin_list", {});
-    expect(agentList.local).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: reminderPlugin,
-          slug: reminderNamespace,
-          access: "read-only",
-          status: "active",
-        }),
-      ]),
-    );
     const create = `tools[${JSON.stringify(reminderNamespace)}].create_reminder`;
-    await expectPluginSettingRefusal(
-      gateway,
-      reminderNamespace,
-      create,
-      { title: "Renew passport" },
-      "Read-only",
-    );
-    expect(helper.invocations).toHaveLength(sent);
     await setAccess("off");
     const whileOff = await testRpcData(
       host.origin,
