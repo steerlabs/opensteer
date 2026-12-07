@@ -595,7 +595,6 @@ async function world(key: string, sequencer: Sequencer, seed: number) {
         resolve: () => ({
           runtimeId: "pool-runtime",
           placementKey: "pool-test",
-          main: true,
           surfaceState: 1,
           tabRestoreVersion: true,
           sharedControl: true,
