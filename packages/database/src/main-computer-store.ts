@@ -7,6 +7,7 @@ import {
 } from "@opensteer/core";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { sql, type Kysely, type Selectable } from "kysely";
+import { withDatabaseTransaction } from "./connection.js";
 import type { DatabaseSchema, MainComputerTable } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 
@@ -23,11 +24,16 @@ export type MainComputerRow = Selectable<MainComputerTable>;
 
 /** The one reading of the row; the SQL twin is `homeWorkHeld` in `resource-access.ts`. */
 export function mainComputerStanding(
-  row: Pick<MainComputerRow, "leaseUntil" | "sealedAt" | "supersededEpoch"> | undefined,
+  row:
+    | Pick<MainComputerRow, "leaseUntil" | "sealedAt" | "supersededEpoch"> & {
+        readonly pendingCompletionTransferId?: string | null;
+      }
+    | undefined,
   now: Date,
 ): MainComputerStanding {
   if (!row) return "ok";
   if (row.supersededEpoch !== null) return "moved";
+  if (row.pendingCompletionTransferId != null) return "waiting-to-confirm";
   if (row.sealedAt !== null) return "moving";
   if (!row.leaseUntil || row.leaseUntil.getTime() <= now.getTime()) return "waiting-to-confirm";
   return "ok";
@@ -148,10 +154,83 @@ export async function recordSuperseded(
       supersededEpoch: sql<number>`coalesce(superseded_epoch, ${input.epoch})`,
       supersededAt: sql<Date>`coalesce(superseded_at, ${input.at})`,
       leaseUntil: null,
+      pendingCompletionTransferId: null,
+      pendingCompletionToken: null,
       updatedAt: new Date(),
     })
     .where("singletonKey", "=", "primary")
     .execute();
+}
+
+/**
+ * The Account confirmed this computer as the new main computer: store its returned credential as
+ * the active Account link, take its first lease from the answer, and delete the pending completion
+ * record — all in one transaction in lock order (`main_computer` -> `personal_remote_account_link`).
+ */
+export async function recordTransferCompleted(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly transferId: string;
+    readonly deploymentCredential: string;
+    readonly leaseUntil: Date;
+    readonly renewedAt: Date;
+    readonly issuer?: string;
+  },
+): Promise<boolean> {
+  const now = new Date();
+  return withDatabaseTransaction(database, async (transaction) => {
+    const updated = await transaction
+      .updateTable("mainComputer")
+      .set({
+        pendingCompletionTransferId: null,
+        pendingCompletionToken: null,
+        leaseUntil: input.leaseUntil,
+        leaseRenewedAt: input.renewedAt,
+        updatedAt: now,
+      })
+      .where("singletonKey", "=", "primary")
+      .where("supersededEpoch", "is", null)
+      .where("pendingCompletionTransferId", "=", input.transferId)
+      .executeTakeFirst();
+    if (updated.numUpdatedRows === 0n) return false;
+    await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
+      transaction,
+    );
+    const existing = await transaction
+      .selectFrom("personalRemoteAccountLink")
+      .select("singletonKey")
+      .where("singletonKey", "=", "opensteer-account")
+      .executeTakeFirst();
+    if (existing) {
+      await transaction
+        .updateTable("personalRemoteAccountLink")
+        .set({
+          hostCredential: input.deploymentCredential,
+          state: "active",
+          accountOperation: null,
+          updatedAt: now,
+        })
+        .where("singletonKey", "=", "opensteer-account")
+        .executeTakeFirstOrThrow();
+    } else if (input.issuer) {
+      await transaction
+        .insertInto("personalRemoteAccountLink")
+        .values({
+          singletonKey: "opensteer-account",
+          challengeId: input.transferId,
+          grantId: input.transferId,
+          issuer: input.issuer,
+          hostCredential: input.deploymentCredential,
+          linkGeneration: "1",
+          state: "active",
+          subject: input.transferId,
+          linkedAt: now,
+          updatedAt: now,
+        })
+        .executeTakeFirstOrThrow();
+    }
+    return true;
+  });
 }
 
 /** Admission closes: nothing more starts here until `unsealMainComputer` for the same transfer. */

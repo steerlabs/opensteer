@@ -968,6 +968,7 @@ export function homeWorkHeld(): RawBuilder<boolean> {
   return sql<boolean>`exists (
     select 1 from main_computer held_home
     where held_home.superseded_epoch is not null
+      or held_home.pending_completion_transfer_id is not null
       or held_home.sealed_at is not null
       or held_home.lease_until is null
       or held_home.lease_until <= statement_timestamp())`;

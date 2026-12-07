@@ -6,9 +6,11 @@ import {
   type MainComputerKind,
   type TransferView,
 } from "@opensteer/control-plane-protocol/main-computer";
+import type { HostTransferCompletionProof } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
 import { mainComputerStanding, type MainComputerStanding } from "@opensteer/database";
-import type { MainComputerAccount } from "./main-computer-account-client.js";
+import { AccountRequestError } from "../access/account-directory-client.js";
+import { accountUnavailable, type MainComputerAccount } from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
 
 export interface LeaseKeeperClock {
@@ -25,7 +27,8 @@ export const systemLeaseClock: LeaseKeeperClock = {
 
 export interface LeaseKeeperOptions {
   readonly state: MainComputerState;
-  readonly account: Pick<MainComputerAccount, "lease">;
+  readonly account: Pick<MainComputerAccount, "lease"> &
+    Partial<Pick<MainComputerAccount, "completeTransfer">>;
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
   /** Whether this Home is signed in to an Opensteer account now. */
@@ -33,6 +36,12 @@ export interface LeaseKeeperOptions {
   readonly kind: MainComputerKind;
   /** This computer's name when no device of the Home names it yet (the host name). */
   readonly fallbackName: () => string;
+  /** Signed Host discovery envelope presented when completing an adopted move at the Account. */
+  readonly completionProof?: () => HostTransferCompletionProof;
+  /** Account issuer fallback when storing the credential from a completed transfer. */
+  readonly completionIssuer?: () => Promise<string | null>;
+  /** Fired once an adopted target completes its transfer and installs its Account credential. */
+  readonly onTransferCompleted?: () => void;
   readonly clock?: LeaseKeeperClock;
   /** The Home went from not starting work to starting it (renewed, or a seal undone elsewhere). */
   readonly onWorkMayStart?: () => void;
@@ -93,7 +102,7 @@ export class MainComputerLeaseKeeper {
       this.#standing = "moved";
       return;
     }
-    if (row) await this.#adoptPersistedLease(row);
+    if (row && !row.pendingCompletionTransferId) await this.#adoptPersistedLease(row);
     const timeout = this.#options.bootTimeoutMs ?? 20_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -144,6 +153,15 @@ export class MainComputerLeaseKeeper {
     clearTimeout(this.#timer);
     let next = hostLeaseRenewIntervalMilliseconds;
     try {
+      const existing = await this.#options.state.read();
+      if (existing?.pendingCompletionTransferId && existing.pendingCompletionToken) {
+        await this.#completePendingTransfer(
+          existing.pendingCompletionTransferId,
+          existing.pendingCompletionToken,
+        );
+        this.#failures = 0;
+        return;
+      }
       const managed = await this.#managed();
       if (!managed) return;
       const epoch = await this.#options.state.epoch();
@@ -173,6 +191,73 @@ export class MainComputerLeaseKeeper {
       if (!this.#closed && !this.#superseded)
         this.#timer = setTimeout(() => void this.renewNow(), next);
     }
+  }
+
+  /**
+   * Completes an adopted move/restore at the Account before this Host may start any work.
+   * Retrying is safe when the Account cannot be reached; a definitive refusal (cancelled transfer
+   * or moved epoch) marks this Home `moved` for good so it never starts work.
+   */
+  async #completePendingTransfer(transferId: string, completionToken: string): Promise<void> {
+    if (!this.#options.account.completeTransfer || !this.#options.completionProof)
+      throw new Error("Transfer completion is not configured on this Host");
+    const epoch = await this.#options.state.epoch();
+    const name = ((await this.#options.state.computerName()) ?? this.#options.fallbackName())
+      .trim()
+      .slice(0, 120);
+    const sentWall = this.#clock.wall();
+    const sentMonotonic = this.#clock.monotonic();
+    let answer;
+    try {
+      answer = await this.#options.account.completeTransfer(transferId, {
+        completionToken,
+        hostInstanceId: this.#options.hostInstanceId,
+        epoch,
+        proof: this.#options.completionProof(),
+        mainComputer: { kind: this.#options.kind, name: name || "Main computer" },
+      });
+    } catch (error) {
+      if (this.#closed) return;
+      if (
+        !accountUnavailable(error) &&
+        error instanceof AccountRequestError &&
+        error.status >= 400 &&
+        error.status < 500
+      ) {
+        // The transfer was cancelled or the epoch already moved: this Home must never start work.
+        const movedEpoch = Math.max(epoch + 1, 2);
+        await this.#options.state.recordSuperseded({
+          epoch: movedEpoch,
+          at: new Date(this.#clock.wall()),
+        });
+        this.#superseded = true;
+        this.#monotonicEnd = null;
+        clearTimeout(this.#expiryTimer);
+        this.#standing = "moved";
+        this.#options.onSuperseded?.(movedEpoch);
+        return;
+      }
+      throw error;
+    }
+    if (this.#closed) return;
+    if (answer.epoch !== epoch)
+      throw new Error(
+        `The Account completed the move at epoch ${answer.epoch}, but this Home adopted epoch ${epoch}`,
+      );
+    const lifetime = answer.leaseSeconds * 1_000 - hostLeaseClockMarginMilliseconds;
+    const leaseUntil = sentWall + lifetime;
+    const issuer = await this.#options.completionIssuer?.().catch(() => null);
+    const recorded = await this.#options.state.recordTransferCompleted({
+      transferId,
+      deploymentCredential: answer.deploymentCredential,
+      leaseUntil: new Date(leaseUntil),
+      renewedAt: new Date(sentWall),
+      ...(issuer ? { issuer } : {}),
+    });
+    if (!recorded) return;
+    this.#holdUntil(sentMonotonic + lifetime, leaseUntil);
+    await this.#refreshStanding();
+    this.#options.onTransferCompleted?.();
   }
 
   /** Signed in now, or held a lease before: a Home that ever was managed stays managed. */

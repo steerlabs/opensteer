@@ -7,6 +7,7 @@ import {
   recordBackupRunning,
   recordLeaseRenewed,
   recordSuperseded,
+  recordTransferCompleted,
   sealMainComputer,
   unsealMainComputer,
   writeMainComputerChange,
@@ -24,6 +25,13 @@ export interface MainComputerState {
   recordLeaseRenewed(input: { readonly leaseUntil: Date; readonly renewedAt: Date }): Promise<void>;
   endLease(now: Date): Promise<void>;
   recordSuperseded(input: { readonly epoch: number; readonly at: Date }): Promise<void>;
+  recordTransferCompleted(input: {
+    readonly transferId: string;
+    readonly deploymentCredential: string;
+    readonly leaseUntil: Date;
+    readonly renewedAt: Date;
+    readonly issuer?: string;
+  }): Promise<boolean>;
   seal(input: { readonly transferId: string; readonly at: Date }): Promise<void>;
   unseal(transferId: string): Promise<boolean>;
   recordBackupRunning(at: Date | null): Promise<void>;
@@ -47,6 +55,7 @@ export function databaseMainComputerState(database: Kysely<DatabaseSchema>): Mai
     recordLeaseRenewed: (input) => recordLeaseRenewed(database, input),
     endLease: (now) => endLease(database, now),
     recordSuperseded: (input) => recordSuperseded(database, input),
+    recordTransferCompleted: (input) => recordTransferCompleted(database, input),
     seal: (input) => sealMainComputer(database, input),
     unseal: (transferId) => unsealMainComputer(database, transferId),
     recordBackupRunning: (at) => recordBackupRunning(database, at),

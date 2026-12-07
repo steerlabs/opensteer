@@ -210,6 +210,14 @@ export interface DeploymentAdoptOptions {
    * (`OPENSTEER_CREDENTIAL_KEY_PATH=desktop`): the app keeps it, never the Host's data folder.
    */
   readonly credentialKeyOut?: string;
+  /**
+   * Pending transfer completion for an account-managed move/restore: stored durably so the target
+   * Host completes the transfer at the Account before starting any work. Never logged.
+   */
+  readonly completion?: {
+    readonly transferId: string;
+    readonly completionToken: string;
+  };
   readonly now?: () => Date;
 }
 
@@ -340,6 +348,7 @@ export async function adoptDeployment(
           environmentId,
         },
         ...(options.promoteRunnerId ? { promoteRunnerId: options.promoteRunnerId } : {}),
+        ...(options.completion ? { completion: options.completion } : {}),
         links: { threadUrl: (threadId) => `${origin}/tasks/${threadId}` },
       },
       options.now?.() ?? new Date(),

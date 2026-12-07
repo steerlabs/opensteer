@@ -8,6 +8,10 @@ import type {
   HostTransferBeginRequest,
   TransferView,
 } from "@opensteer/control-plane-protocol/main-computer";
+import type {
+  HostTransferCompleteRequest,
+  HostTransferCompleteResponse,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { MainComputerRow } from "@opensteer/database";
 import type { MainComputerAccount } from "./main-computer-account-client.js";
 import { MainComputerAccountUnreachable } from "./main-computer-account-client.js";
@@ -18,6 +22,7 @@ export class MemoryMainComputerState implements MainComputerState {
   row: MainComputerRow | undefined;
   deploymentEpoch = 1;
   name: string | null = "Tim's MacBook Pro";
+  credential: string | null = null;
   readonly writes: string[] = [];
 
   async read() {
@@ -38,6 +43,8 @@ export class MemoryMainComputerState implements MainComputerState {
       lastBackupAt: null,
       backupStartedAt: null,
       change: null,
+      pendingCompletionTransferId: null,
+      pendingCompletionToken: null,
       updatedAt: new Date(),
     };
   }
@@ -56,6 +63,29 @@ export class MemoryMainComputerState implements MainComputerState {
     this.row.supersededEpoch ??= input.epoch;
     this.row.supersededAt ??= input.at;
     this.row.leaseUntil = null;
+    this.row.pendingCompletionTransferId = null;
+    this.row.pendingCompletionToken = null;
+  }
+  async recordTransferCompleted(input: {
+    readonly transferId: string;
+    readonly deploymentCredential: string;
+    readonly leaseUntil: Date;
+    readonly renewedAt: Date;
+    readonly issuer?: string;
+  }) {
+    this.writes.push(`transfer-completed:${input.transferId}`);
+    if (
+      !this.row ||
+      this.row.supersededEpoch !== null ||
+      this.row.pendingCompletionTransferId !== input.transferId
+    )
+      return false;
+    this.row.pendingCompletionTransferId = null;
+    this.row.pendingCompletionToken = null;
+    this.row.leaseUntil = input.leaseUntil;
+    this.row.leaseRenewedAt = input.renewedAt;
+    this.credential = input.deploymentCredential;
+    return true;
   }
   async seal(input: { readonly transferId: string; readonly at: Date }) {
     this.writes.push(`seal:${input.transferId}`);
@@ -196,6 +226,24 @@ export class FakeMainComputerAccount implements MainComputerAccount {
     this.#reach("transfer.cancel");
     if (this.transfer?.transferId === transferId)
       this.transfer = { ...this.transfer, state: "cancelled" };
+  }
+  readonly completions: { transferId: string; request: HostTransferCompleteRequest }[] = [];
+  completeResponse: HostTransferCompleteResponse | null = null;
+  completeError: Error | null = null;
+  async completeTransfer(
+    transferId: string,
+    request: HostTransferCompleteRequest,
+  ): Promise<HostTransferCompleteResponse> {
+    this.#reach("transfer.complete");
+    this.completions.push({ transferId, request });
+    if (this.completeError) throw this.completeError;
+    return (
+      this.completeResponse ?? {
+        deploymentCredential: `cred_${transferId}`,
+        epoch: request.epoch,
+        leaseSeconds: this.leaseSeconds,
+      }
+    );
   }
 }
 

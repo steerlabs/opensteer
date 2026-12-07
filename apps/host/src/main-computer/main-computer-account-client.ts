@@ -28,6 +28,13 @@ import {
   type HostLeaseResponse,
   type HostTransferBeginRequest,
 } from "@opensteer/control-plane-protocol/main-computer";
+import {
+  HostTransferCompleteRequestSchema,
+  HostTransferCompleteResponseSchema,
+  hostTransferCompletePath,
+  type HostTransferCompleteRequest,
+  type HostTransferCompleteResponse,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
 import { AccountRequestError } from "../access/account-directory-client.js";
 
 /** Where this Home's Account is and the credential it signs in with; null when not linked. */
@@ -53,6 +60,10 @@ export interface MainComputerAccount {
   ): Promise<{ readonly transferId: string; readonly state: string }>;
   attachTransferArchive(transferId: string, backupId: string): Promise<void>;
   cancelTransfer(transferId: string): Promise<void>;
+  completeTransfer(
+    transferId: string,
+    request: HostTransferCompleteRequest,
+  ): Promise<HostTransferCompleteResponse>;
 }
 
 /** The Account could not be reached, or did not answer in time: nothing is known of the effect. */
@@ -79,13 +90,17 @@ const partUploadTimeoutMs = 10 * 60 * 1_000;
  */
 export class MainComputerAccountClient implements MainComputerAccount {
   readonly #accountLink: () => Promise<MainComputerAccountLink | null>;
+  readonly #accountIssuer: () => Promise<string | null>;
   readonly #fetch: typeof globalThis.fetch;
 
   constructor(options: {
     readonly accountLink: () => Promise<MainComputerAccountLink | null>;
+    /** Where the Account lives even before this Host holds a credential (target move completion). */
+    readonly accountIssuer?: () => Promise<string | null>;
     readonly fetch?: typeof globalThis.fetch;
   }) {
     this.#accountLink = options.accountLink;
+    this.#accountIssuer = options.accountIssuer ?? (async () => (await options.accountLink())?.issuer ?? null);
     this.#fetch = options.fetch ?? globalThis.fetch;
   }
 
@@ -184,6 +199,28 @@ export class MainComputerAccountClient implements MainComputerAccount {
     await this.#json("DELETE", hostTransferPath(transferId), null, "Transfer cancel", true);
   }
 
+  async completeTransfer(
+    transferId: string,
+    request: HostTransferCompleteRequest,
+  ): Promise<HostTransferCompleteResponse> {
+    const issuer = await this.#accountIssuer();
+    if (!issuer)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This computer has no Opensteer account address to complete the move with.",
+      });
+    return HostTransferCompleteResponseSchema.parse(
+      await this.#request(
+        issuer,
+        null,
+        "POST",
+        hostTransferCompletePath(transferId),
+        HostTransferCompleteRequestSchema.parse(request),
+        "Transfer complete",
+      ),
+    );
+  }
+
   async #json(
     method: "DELETE" | "POST",
     path: string,
@@ -197,13 +234,25 @@ export class MainComputerAccountClient implements MainComputerAccount {
         code: "conflict",
         message: "This computer is not signed in to an Opensteer account.",
       });
+    return this.#request(link.issuer, link.hostCredential, method, path, body, label, allowEmpty);
+  }
+
+  async #request(
+    issuer: string,
+    credential: string | null,
+    method: "DELETE" | "POST",
+    path: string,
+    body: unknown,
+    label: string,
+    allowEmpty = false,
+  ): Promise<unknown> {
     let response: Response;
     try {
-      response = await this.#fetch(new URL(path, link.issuer), {
+      response = await this.#fetch(new URL(path, issuer), {
         ...(body === null ? {} : { body: JSON.stringify(body) }),
         headers: {
           accept: "application/json",
-          authorization: `Bearer ${link.hostCredential}`,
+          ...(credential !== null ? { authorization: `Bearer ${credential}` } : {}),
           ...(body === null ? {} : { "content-type": "application/json" }),
         },
         method,

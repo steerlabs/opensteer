@@ -192,6 +192,9 @@ export interface MainComputerTable {
   backupStartedAt: NullableTimestamp;
   /** The move this Home started, step by step (`MainComputerChangeRecord`). */
   change: JsonColumn<Record<string, unknown>> | null;
+  /** Durable pending completion written by `deployment-transfer adopt` until the Account confirms. */
+  pendingCompletionTransferId: Generated<string | null>;
+  pendingCompletionToken: Generated<string | null>;
   updatedAt: Generated<Date>;
 }
 

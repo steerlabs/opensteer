@@ -27,9 +27,12 @@ export async function applyMainComputer(database: Kysely<unknown>): Promise<void
       last_backup_at timestamptz,
       backup_started_at timestamptz,
       change jsonb check (change is null or jsonb_typeof(change) = 'object'),
+      pending_completion_transfer_id text,
+      pending_completion_token text,
       updated_at timestamptz not null default now(),
       check ((sealed_transfer_id is null) = (sealed_at is null)),
-      check ((superseded_epoch is null) = (superseded_at is null))
+      check ((superseded_epoch is null) = (superseded_at is null)),
+      check ((pending_completion_transfer_id is null) = (pending_completion_token is null))
     );
 
     alter table trigger_occurrences

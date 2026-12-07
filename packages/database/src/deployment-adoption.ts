@@ -113,6 +113,14 @@ export interface DeploymentAdoptionInput {
   };
   /** This computer is already a device of this Opensteer: its Runner becomes the main one. */
   readonly promoteRunnerId?: RunnerId;
+  /**
+   * Present when moving or restoring an account-managed Opensteer: the adopted Home starts with
+   * no active Account credential and holds all work until it completes this transfer at the Account.
+   */
+  readonly completion?: {
+    readonly transferId: string;
+    readonly completionToken: string;
+  };
   readonly links: ChannelLinks;
 }
 
@@ -155,8 +163,10 @@ export async function completeDeploymentAdoption(
   );
   return withDatabaseTransaction(database, async (transaction) => {
     let rebound: Omit<DeploymentAdoptionReport, keyof typeof settled> | undefined;
-    // The Personal mutation fence first, as in every Personal write, then the identity lock.
+    // The Personal mutation fence first, as in every Personal write, then main_computer, then
+    // rebind/identity, then personal_remote_account_link (strictly following databaseLockOrder).
     await repairPersonalStateInMigration(transaction, async () => {
+      await resetAdoptedMainComputer(transaction, input.completion, now);
       await sql`select pg_advisory_xact_lock(hashtextextended('opensteer-deployment-identity', 0))`.execute(
         transaction,
       );
@@ -184,11 +194,65 @@ export async function completeDeploymentAdoption(
           supersededAt: now,
         })
         .execute();
+      if (input.completion) {
+        // The target starts with no Account credential from the source; completion installs the new one.
+        await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
+          transaction,
+        );
+        await transaction
+          .updateTable("personalRemoteAccountLink")
+          .set({
+            hostCredential: "",
+            state: "activating",
+            accountOperation: null,
+            updatedAt: now,
+          })
+          .where("singletonKey", "=", "opensteer-account")
+          .execute();
+      }
       rebound = { epoch, ...computers };
     });
     await sql`drop table ${sql.table(adoptionMarker)}`.execute(transaction);
     return { ...settled, ...rebound! };
   });
+}
+
+/**
+ * Clears the source computer's lease, seal, supersession and in-progress move state from an
+ * adopted database, preserving `last_backup_at`. When `completion` is given, records the durable
+ * pending completion so the target Host holds all work until the Account confirms it.
+ */
+async function resetAdoptedMainComputer(
+  transaction: Transaction<DatabaseSchema>,
+  completion: DeploymentAdoptionInput["completion"],
+  now: Date,
+): Promise<void> {
+  const cleared = {
+    leaseUntil: null,
+    leaseRenewedAt: null,
+    sealedTransferId: null,
+    sealedAt: null,
+    supersededEpoch: null,
+    supersededAt: null,
+    backupStartedAt: null,
+    change: null,
+    pendingCompletionTransferId: completion?.transferId ?? null,
+    pendingCompletionToken: completion?.completionToken ?? null,
+    updatedAt: now,
+  };
+  if (completion) {
+    await transaction
+      .insertInto("mainComputer")
+      .values({ singletonKey: "primary", ...cleared })
+      .onConflict((conflict) => conflict.column("singletonKey").doUpdateSet(cleared))
+      .execute();
+    return;
+  }
+  await transaction
+    .updateTable("mainComputer")
+    .set(cleared)
+    .where("singletonKey", "=", "primary")
+    .execute();
 }
 
 /** The restored Deployment, still the archive's and still mid-adoption. */

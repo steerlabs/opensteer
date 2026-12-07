@@ -1,4 +1,9 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
+import {
+  HostDiscoveryDocumentSchema,
+  hostDiscoverySigningBytes,
+} from "@opensteer/deployment-authority";
 import { describe, expect, it } from "vitest";
 import {
   MainComputerAccountClient,
@@ -109,5 +114,61 @@ describe("MainComputerAccountClient", () => {
     expect(
       accountUnavailable(await busy.account.abortBackup("bkp_1").catch((cause: unknown) => cause)),
     ).toBe(true);
+  });
+
+  it("completes a transfer without a Host bearer credential using the account issuer", async () => {
+    const requests: { url: string; method: string; auth: string | null; body: unknown }[] = [];
+    const account = new MainComputerAccountClient({
+      accountLink: async () => null,
+      accountIssuer: async () => "https://account.example",
+      fetch: (async (input: URL, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        requests.push({
+          url: input.toString(),
+          method: init.method ?? "GET",
+          auth: headers.get("authorization"),
+          body: typeof init.body === "string" ? JSON.parse(init.body) : null,
+        });
+        return json({ deploymentCredential: "cred_target", epoch: 2, leaseSeconds: 3600 });
+      }) as typeof globalThis.fetch,
+    });
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const document = HostDiscoveryDocumentSchema.parse({
+      canonicalOrigin: "http://127.0.0.1:4310",
+      deploymentId,
+      hostInstanceId,
+      hostKey: { algorithm: "Ed25519" },
+      deploymentShape: { kind: "personal" },
+    });
+    const proof = {
+      document,
+      publicKey: {
+        algorithm: "Ed25519" as const,
+        spki: publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+      },
+      signature: sign(null, hostDiscoverySigningBytes(document), privateKey).toString("base64url"),
+    };
+    const answer = await account.completeTransfer("trf/9", {
+      completionToken: "tok_secret",
+      hostInstanceId,
+      epoch: 2,
+      proof,
+      mainComputer: { kind: "mac", name: "Studio Mac" },
+    });
+    expect(answer).toEqual({ deploymentCredential: "cred_target", epoch: 2, leaseSeconds: 3600 });
+    expect(requests).toEqual([
+      {
+        url: "https://account.example/v1/host/transfers/trf%2F9/complete",
+        method: "POST",
+        auth: null,
+        body: {
+          completionToken: "tok_secret",
+          hostInstanceId,
+          epoch: 2,
+          proof,
+          mainComputer: { kind: "mac", name: "Studio Mac" },
+        },
+      },
+    ]);
   });
 });

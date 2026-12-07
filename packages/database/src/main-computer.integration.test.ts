@@ -14,6 +14,7 @@ import {
   readMainComputer,
   recordLeaseRenewed,
   recordSuperseded,
+  recordTransferCompleted,
   sealMainComputer,
   unsealMainComputer,
 } from "./main-computer-store.js";
@@ -447,5 +448,79 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
         }),
       ).toEqual({ answer: "not_found" });
     }
+  });
+
+  it("holds all work while a target transfer completion is pending, then installs the credential and first lease atomically", async ({
+    storeFixture,
+  }) => {
+    const { database, store, createRunFixture, enqueueHumanTrigger } = storeFixture;
+    const fixture = await createRunFixture("main-computer-complete");
+    const { command } = await enqueueHumanTrigger({
+      content: [{ type: "text", text: "Wait for transfer completion" }],
+      idempotencyKey: "main-computer-complete",
+      requestedBy: fixture.userId,
+      threadId: fixture.threadId,
+    });
+    const now = new Date();
+    await database
+      .insertInto("personalRemoteAccountLink")
+      .values({
+        singletonKey: "opensteer-account",
+        challengeId: "chl_old",
+        grantId: "grt_old",
+        issuer: "https://account.example",
+        hostCredential: "",
+        linkGeneration: "1",
+        state: "activating",
+        subject: "acc_owner",
+        linkedAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await database
+      .insertInto("mainComputer")
+      .values({
+        singletonKey: "primary",
+        leaseUntil: new Date(now.getTime() + hour),
+        pendingCompletionTransferId: "trf_target",
+        pendingCompletionToken: "tok_target_secret",
+        change: null,
+      })
+      .execute();
+
+    // Even if leaseUntil were set, pending completion holds everything as waiting-to-confirm.
+    expect(mainComputerStatus(await readMainComputer(database), now)?.state).toBe(
+      "waiting-to-confirm",
+    );
+    expect((await store.listPendingCommands()).some(({ id }) => id === command.id)).toBe(false);
+    await expect(assertHomeMayStartWork(database)).rejects.toMatchObject({
+      reason: homeWaitingReason,
+      standing: "waiting-to-confirm",
+    });
+
+    const completed = await recordTransferCompleted(database, {
+      transferId: "trf_target",
+      deploymentCredential: "cred_new_target",
+      leaseUntil: new Date(now.getTime() + hour),
+      renewedAt: now,
+    });
+    expect(completed).toBe(true);
+    const row = await readMainComputer(database);
+    expect(row?.pendingCompletionTransferId).toBeNull();
+    expect(row?.pendingCompletionToken).toBeNull();
+    expect(mainComputerStatus(row, now)?.state).toBe("ok");
+    const link = await database
+      .selectFrom("personalRemoteAccountLink")
+      .select(["hostCredential", "state", "issuer", "subject"])
+      .where("singletonKey", "=", "opensteer-account")
+      .executeTakeFirstOrThrow();
+    expect(link).toEqual({
+      hostCredential: "cred_new_target",
+      state: "active",
+      issuer: "https://account.example",
+      subject: "acc_owner",
+    });
+    expect((await store.listPendingCommands()).some(({ id }) => id === command.id)).toBe(true);
+    await expect(assertHomeMayStartWork(database)).resolves.toBeUndefined();
   });
 });

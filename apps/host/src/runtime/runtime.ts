@@ -4773,8 +4773,18 @@ export async function createHostRuntime(
     // server (neither the desktop app's nor a Cloud Computer's) has none and is never held by one.
     const mainComputerKind = config.mainComputer ?? null;
     const mainComputerState = databaseMainComputerState(database);
+    const mainComputerAccountIssuer = async () => {
+      if (config.personalAccountIssuer?.origin) return config.personalAccountIssuer.origin;
+      const row = await database
+        .selectFrom("personalRemoteAccountLink")
+        .select("issuer")
+        .where("singletonKey", "=", "opensteer-account")
+        .executeTakeFirst();
+      return row?.issuer ?? null;
+    };
     const mainComputerAccount = new MainComputerAccountClient({
       ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
+      accountIssuer: mainComputerAccountIssuer,
       accountLink: async () => {
         const row = await database
           .selectFrom("personalRemoteAccountLink")
@@ -4882,6 +4892,12 @@ export async function createHostRuntime(
           hostInstanceId: deployment.activeHostInstanceId,
           kind: mainComputerKind,
           fallbackName: () => hostname(),
+          completionProof: () => discoveryEnvelope,
+          completionIssuer: mainComputerAccountIssuer,
+          onTransferCompleted: () => {
+            void ownerProfile.refresh().catch(reportOwnerProfileError);
+            mainComputerBackups?.wake();
+          },
           linked: async () =>
             (await database
               .selectFrom("personalRemoteAccountLink")

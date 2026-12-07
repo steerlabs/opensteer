@@ -1,10 +1,16 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import {
   hostLeaseClockMarginMilliseconds,
   hostLeaseRenewIntervalMilliseconds,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import { mainComputerStanding } from "@opensteer/database";
+import {
+  HostDiscoveryDocumentSchema,
+  hostDiscoverySigningBytes,
+} from "@opensteer/deployment-authority";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AccountRequestError } from "../access/account-directory-client.js";
 import { MainComputerLeaseKeeper } from "./lease-keeper.js";
 import {
   FakeMainComputerAccount,
@@ -14,6 +20,25 @@ import {
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
+
+function makeProof() {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const document = HostDiscoveryDocumentSchema.parse({
+    canonicalOrigin: "http://127.0.0.1:4310",
+    deploymentId,
+    hostInstanceId,
+    hostKey: { algorithm: "Ed25519" },
+    deploymentShape: { kind: "personal" },
+  });
+  return {
+    document,
+    publicKey: {
+      algorithm: "Ed25519" as const,
+      spki: publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+    },
+    signature: sign(null, hostDiscoverySigningBytes(document), privateKey).toString("base64url"),
+  };
+}
 
 function keeper(
   input: {
@@ -27,6 +52,7 @@ function keeper(
   const account = input.account ?? new FakeMainComputerAccount();
   const clock = input.clock ?? new ManualLeaseClock();
   const events: string[] = [];
+  const proof = makeProof();
   const instance = new MainComputerLeaseKeeper({
     state,
     account,
@@ -35,6 +61,9 @@ function keeper(
     hostInstanceId,
     kind: "mac",
     fallbackName: () => "host.local",
+    completionProof: () => proof,
+    completionIssuer: async () => "https://account.example",
+    onTransferCompleted: () => events.push("transfer-completed"),
     linked: async () => input.linked ?? true,
     onWorkMayStart: () => events.push("work-may-start"),
     onSuperseded: (epoch) =>
@@ -43,7 +72,7 @@ function keeper(
     retryBaseMs: 1_000,
   });
   const standing = async () => mainComputerStanding(await state.read(), new Date(clock.wall()));
-  return { state, account, clock, events, keeper: instance, standing };
+  return { state, account, clock, events, keeper: instance, standing, proof };
 }
 
 describe("MainComputerLeaseKeeper", () => {
@@ -162,5 +191,93 @@ describe("MainComputerLeaseKeeper", () => {
     expect(account.calls).toHaveLength(calls);
     expect(await again.standing()).toBe("moved");
     again.keeper.close();
+  });
+
+  it("completes a pending adopted move before work starts, stores the credential, takes the first lease, and deletes the pending record", async () => {
+    const state = new MemoryMainComputerState();
+    state.deploymentEpoch = 2;
+    await state.ensure();
+    state.row!.pendingCompletionTransferId = "trf_move";
+    state.row!.pendingCompletionToken = "tok_secret_move";
+    const account = new FakeMainComputerAccount();
+    account.epoch = 2;
+    const { clock, keeper: lease, standing, events, proof } = keeper({
+      state,
+      account,
+      linked: false,
+    });
+    expect(await standing()).toBe("waiting-to-confirm");
+    const sent = clock.wall();
+    await lease.start();
+    expect(account.completions).toEqual([
+      {
+        transferId: "trf_move",
+        request: {
+          completionToken: "tok_secret_move",
+          hostInstanceId,
+          epoch: 2,
+          proof,
+          mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
+        },
+      },
+    ]);
+    expect(state.credential).toBe("cred_trf_move");
+    expect(state.row!.pendingCompletionTransferId).toBeNull();
+    expect(state.row!.pendingCompletionToken).toBeNull();
+    expect(state.row!.leaseUntil?.getTime()).toBe(
+      sent + 3_600_000 - hostLeaseClockMarginMilliseconds,
+    );
+    expect(await standing()).toBe("ok");
+    expect(events).toEqual(["work-may-start", "transfer-completed"]);
+    lease.close();
+  });
+
+  it("retries a pending completion when the Account is unreachable, keeping the Home waiting-to-confirm until it succeeds", async () => {
+    const state = new MemoryMainComputerState();
+    state.deploymentEpoch = 2;
+    await state.ensure();
+    state.row!.pendingCompletionTransferId = "trf_retry";
+    state.row!.pendingCompletionToken = "tok_retry";
+    const account = new FakeMainComputerAccount();
+    account.epoch = 2;
+    account.reachable = false;
+    const { keeper: lease, standing, events } = keeper({ state, account, linked: false });
+    await lease.start();
+    expect(await standing()).toBe("waiting-to-confirm");
+    expect(state.row!.pendingCompletionTransferId).toBe("trf_retry");
+    expect(events).toEqual([]);
+
+    account.reachable = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await standing()).toBe("ok");
+    expect(state.credential).toBe("cred_trf_retry");
+    expect(state.row!.pendingCompletionTransferId).toBeNull();
+    expect(events).toEqual(["work-may-start", "transfer-completed"]);
+    lease.close();
+  });
+
+  it("reports moved and never starts work if the Account refuses completion (cancelled or epoch moved)", async () => {
+    const state = new MemoryMainComputerState();
+    state.deploymentEpoch = 2;
+    await state.ensure();
+    state.row!.pendingCompletionTransferId = "trf_cancelled";
+    state.row!.pendingCompletionToken = "tok_cancelled";
+    const account = new FakeMainComputerAccount();
+    account.completeError = new AccountRequestError({
+      request: "Transfer complete returned HTTP 409",
+      status: 409,
+    });
+    const { keeper: lease, standing, events } = keeper({ state, account, linked: false });
+    await lease.start();
+    expect(await standing()).toBe("moved");
+    expect(lease.superseded).toBe(true);
+    expect(state.row!.pendingCompletionTransferId).toBeNull();
+    expect(state.row!.pendingCompletionToken).toBeNull();
+    expect(state.credential).toBeNull();
+    expect(events).toEqual(["superseded:3:3"]);
+    const calls = account.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * hostLeaseRenewIntervalMilliseconds);
+    expect(account.calls).toHaveLength(calls);
+    lease.close();
   });
 });
