@@ -203,10 +203,13 @@ it("preserves false switches in old-shaped updates and fingerprints stale retry 
     revision: 2,
     changed: { shell: true, browser: false, apps: false, agents: false },
   });
-  expect(deviceAccess((await policy(target.runnerId)).accessPolicy)).toEqual({
+  // What the person allowed, kept as stored; "Let agents use this device" is still off.
+  expect(deviceAllowed((await policy(target.runnerId)).accessPolicy)).toEqual({
+    use: false,
     browser: false,
     apps: false,
     files: true,
+    commands: true,
     agents: true,
   });
   expect(await store.updateMachineAccessPolicy(request)).toMatchObject({
@@ -229,6 +232,7 @@ it("preserves false switches in old-shaped updates and fingerprints stale retry 
 it("applies initial access only on first redemption and conflicts when replayed with different switches", async () => {
   const target = await device({ browser: false, apps: true, files: true });
   expect((await policy(target.runnerId)).accessPolicy).toEqual({
+    use: false,
     browser: false,
     apps: true,
     reach: "owner",
@@ -244,10 +248,12 @@ it("applies initial access only on first redemption and conflicts when replayed 
     policy: { ...machineAccessPolicyDefault, browser: true, apps: false },
   });
   await store.enrollRunnerConnection(target.connection);
-  expect(deviceAccess((await policy(target.runnerId)).accessPolicy)).toEqual({
+  expect(deviceAllowed((await policy(target.runnerId)).accessPolicy)).toEqual({
+    use: false,
     browser: true,
     apps: false,
     files: false,
+    commands: false,
     agents: true,
   });
   await expect(
@@ -259,7 +265,7 @@ it("applies initial access only on first redemption and conflicts when replayed 
 });
 
 it("stores a computer's Agents switch at enrollment and keeps it across old-shaped updates", async () => {
-  const target = await device({ browser: true, apps: true, files: true, agents: false });
+  const target = await device({ use: true, browser: true, apps: true, files: true, agents: false });
   expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(false);
   const kept = await store.updateMachineAccessPolicy({
     allowDeployment: true,
@@ -282,10 +288,11 @@ it("stores a computer's Agents switch at enrollment and keeps it across old-shap
   expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(true);
 });
 
-it("retains usable shell defaults when Files starts off and its master switch turns on", async () => {
+it("keeps Run commands with Files when Files starts off and its master switch turns on", async () => {
   const target = await device({ browser: true, apps: true, files: false });
   const saved = (await policy(target.runnerId)).accessPolicy;
-  expect(saved).toMatchObject({ reach: "nobody", commands: true, forwarding: true, shares: [] });
+  // Run commands, omitted, follows Files: off with it.
+  expect(saved).toMatchObject({ reach: "nobody", commands: false, forwarding: true, shares: [] });
   await store.updateMachineAccessPolicy({
     allowDeployment: true,
     ownerId: fixture.userId,
@@ -295,7 +302,7 @@ it("retains usable shell defaults when Files starts off and its master switch tu
   });
   expect((await policy(target.runnerId)).accessPolicy).toMatchObject({
     reach: "owner",
-    commands: true,
+    commands: false,
     forwarding: true,
     shares: [],
   });

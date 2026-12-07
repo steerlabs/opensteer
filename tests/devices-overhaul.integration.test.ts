@@ -43,6 +43,7 @@ import {
   configurePersonalRemoteAccess,
   createMachineAccessDatabase,
   nativeFsHelperBinary,
+  ownerSignedInMomentsAgo,
   startPersonalMachineHost,
 } from "../apps/host/src/runtime/personal-machine.test-support.js";
 import {
@@ -308,14 +309,18 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
       .selectAll()
       .where("id", "=", current.id)
       .executeTakeFirstOrThrow();
+    const clonedIds = new Map<object, string>();
     const cloneSession = async () => {
       const token = randomUUID();
+      const id = createId("authSession");
       await home.runtime.store.database
         .insertInto("authSessions")
-        .values({ ...originalSession, id: createId("authSession"), token, deviceId: null })
+        .values({ ...originalSession, id, token, deviceId: null, signedInAt: null })
         .execute();
       const cookie = `opensteer.session=${encodeURIComponent(`${token}.${createHmac("sha256", home.config.authSecret).update(token).digest("base64")}`)}`;
-      return { ...home.ownerHeaders, cookie };
+      const headers = { ...home.ownerHeaders, cookie };
+      clonedIds.set(headers, id);
+      return headers;
     };
     const otherHeaders = await cloneSession();
     const shortHeaders = await cloneSession();
@@ -495,6 +500,20 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     console.info(
       "STEP 6a: empty membership + older empty catalog waits; restored catalog reconnects same key without resetting switches",
     );
+    // Another sign-in removing this Mac needs the person present; a sign-in moments ago is that.
+    await expect(
+      testRpcData(
+        home.origin,
+        "commands.dispatch",
+        { type: "machine.revoke", machineId: runnerId, idempotencyKey: "remove" },
+        { headers: otherHeaders },
+      ),
+    ).rejects.toThrow(/presence-required/u);
+    await home.runtime.store.database
+      .updateTable("authSessions")
+      .set({ signedInAt: new Date() })
+      .where("id", "=", clonedIds.get(otherHeaders)! as never)
+      .execute();
     await testRpcData(
       home.origin,
       "commands.dispatch",
@@ -746,6 +765,7 @@ it.each(["before", "after"] as const)(
       await service.setUpDevice(input);
       const prepared = await service.prepareDeviceSetup(input);
       expect(prepared.runnerId).not.toBe(neverIssued.runnerId);
+      await ownerSignedInMomentsAgo(home);
       const command = {
         type: "runner.enrollment.createLocal" as const,
         name: "Prepared Mac",
@@ -986,6 +1006,7 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
       token: home.hostingRunnerEnrollmentToken,
     });
     closers.unshift(() => caller.close());
+    await ownerSignedInMomentsAgo(home);
     const minted = await testRpcData(
       home.origin,
       "commands.dispatch",
@@ -994,7 +1015,8 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
         name: "Browser Mac",
         allowedModules: ["browser"],
         idempotencyKey: "browser-enroll",
-        access: { browser: true, apps: false, files: false },
+        // "Let agents use this device" on, so its agents may ask for Browser once it is off.
+        access: { use: true, browser: true, apps: false, files: false },
       },
       { headers: home.ownerHeaders },
     );

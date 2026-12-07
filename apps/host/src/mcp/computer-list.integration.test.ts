@@ -289,7 +289,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
           computerId: id,
           online: true,
           capabilities: ["filesystem"],
-          deviceCapabilities: { browser: { supported: true } },
+          deviceCapabilities: [expect.objectContaining({ id: "browser", state: "ready" })],
           drivers: [{ runnerName: `Computer ${id}` }],
         });
     } finally {

@@ -254,6 +254,33 @@ function testAuthenticatedSession(userId: UserId): AuthenticatedSession {
   };
 }
 
+/**
+ * The owner's test session, signed in moments ago: presence where no device can prompt, as a
+ * command whose row says `presence` needs (removing a device).
+ */
+async function signedInMomentsAgo(userId: UserId): Promise<void> {
+  const session = testAuthenticatedSession(userId);
+  const now = new Date();
+  await personalFixture.database
+    .insertInto("authSessions")
+    .values({
+      id: session.id,
+      userId,
+      token: crypto.randomUUID(),
+      expiresAt: new Date(session.expiresAt),
+      absoluteExpiresAt: new Date(session.absoluteExpiresAt),
+      createdAt: now,
+      updatedAt: now,
+      lastSeenAt: now,
+      deviceLabel: "Test",
+      ipAddress: null,
+      userAgent: null,
+      signedInAt: now,
+    })
+    .onConflict((conflict) => conflict.column("id").doUpdateSet({ signedInAt: now }))
+    .execute();
+}
+
 function rpcData(response: LightMyRequestResponse): Readonly<Record<string, unknown>> {
   const body = response.json<{ data?: Readonly<Record<string, unknown>>; ok: boolean }>();
   expect(body.ok).toBe(true);
@@ -910,6 +937,7 @@ describe("rpc envelope", () => {
       store: { removeDevice } as never,
     });
     try {
+      await signedInMomentsAgo(ownerId);
       const response = await injectRpcRequest(app, "commands.dispatch", {
         idempotencyKey: "member-revokes-own-computer",
         machineId: runnerId,
@@ -985,6 +1013,7 @@ describe("rpc envelope", () => {
       store: { removeDevice } as never,
     });
     try {
+      await signedInMomentsAgo(ownerId);
       const response = await injectRpcRequest(app, "commands.dispatch", {
         idempotencyKey: "administrator-revokes-personal-main",
         machineId: runnerId,
@@ -1079,10 +1108,14 @@ describe("rpc envelope", () => {
         ownerReachAvailable: true,
         revision: 3,
       });
-      expect(machines.find((machine) => machine.id === withoutShell)).toMatchObject({
+      const old = machines.find((machine) => machine.id === withoutShell) as unknown as {
+        readonly capabilities: readonly { readonly id: string }[];
+      };
+      expect(old).toMatchObject({
         access: { activeSessions: [], ownerReachAvailable: true, revision: 3 },
-        capabilities: { files: { supported: false, state: "unsupported" } },
       });
+      // A computer that does not report Files has no entry for it.
+      expect(old.capabilities.map(({ id }) => id)).not.toContain("files");
     } finally {
       await app.close();
     }
@@ -1242,6 +1275,7 @@ describe("rpc envelope", () => {
       } as never,
     });
     try {
+      await signedInMomentsAgo(ownerId);
       const response = await injectRpcRequest(app, "commands.dispatch", {
         idempotencyKey: "revoke-records-revocation",
         machineId: runnerId,
