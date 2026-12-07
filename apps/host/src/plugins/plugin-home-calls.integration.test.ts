@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import type { AgentGrant } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { hostApiVersion } from "@opensteer/deployment-authority";
+import type { HostToRunnerMessage } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
@@ -13,6 +15,7 @@ import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import { traceQueries } from "../runtime/trace-queries.test-support.js";
 import {
   connectCallerMachine,
+  rejectRunsExcept,
   startPrivateMachineHost,
 } from "../runtime/private-machine-host.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
@@ -31,6 +34,7 @@ interface PluginFixture {
   pluginFixtureRegistry(
     waiting?: () => void,
     catalogFiles?: readonly { readonly path: string; readonly content: string }[],
+    handle?: (request: IncomingMessage, response: ServerResponse) => boolean,
   ): Promise<{ readonly origin: string; readonly address: string; close(): Promise<void> }>;
 }
 const pluginFixture = () =>
@@ -115,11 +119,9 @@ const flow = workflow({ input: object({ title: string() }) }, async (ctx, { titl
     args: JSON.stringify({ mode: "async", message: "From a step", title }),
     key: "",
   }));
-// A step.do whose first attempt fails after its first Home call, told apart by the time a prior
-// step recorded (a checkpoint, so it holds however the engine retries); the retry makes the same
-// call again, then one more.
+// The fixture asks the first attempt to fail after its Home call. The retry makes the same call
+// again, then one more.
 const stepFlow = workflow({ input: object({ title: string() }) }, async (ctx, { title }) => {
-  const began = await ctx.step.do("began", async () => Date.now());
   return ctx.step.do("create", { retries: { limit: 2, delay: "3 seconds" } }, async (step) => {
     const create = (name) =>
       step.opensteer.home.tools.call("opensteer_task_create", {
@@ -128,7 +130,8 @@ const stepFlow = workflow({ input: object({ title: string() }) }, async (ctx, { 
         title: name,
       });
     await create(title);
-    if (Date.now() - began < 2000) throw new Error("The first attempt fails after its call");
+    const attempt = await step.fetch("https://api.fixture.invalid/workflow-step-attempt", { method: "POST" });
+    if (await attempt.text() === "retry") throw new Error("The first attempt fails after its call");
     await create(title + " retried");
     return "done";
   });
@@ -158,11 +161,24 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
   const close: (() => Promise<unknown>)[] = [];
   let host: Awaited<ReturnType<typeof startPrivateMachineHost>>;
   let pluginId: string;
+  let stepAttempts = 0;
+  const runnerCommands: { readonly at: string; readonly threadId: string }[] = [];
+  let runnerClose:
+    { readonly at: string; readonly code: number; readonly reason: string } | undefined;
   beforeAll(async () => {
     const database = await cloneTestDatabase("host");
     close.unshift(async () => database.drop?.());
     const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
-    const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
+    const registry = await pluginFixtureRegistry(
+      undefined,
+      pluginFixtureFiles(1),
+      (request, response) => {
+        if (request.method !== "POST" || request.url !== "/workflow-step-attempt") return false;
+        stepAttempts += 1;
+        response.end(stepAttempts === 1 ? "retry" : "continue");
+        return true;
+      },
+    );
     close.unshift(() => registry.close());
     const relay = new RunFileRelay();
     let homeFiles: HomeFilesTransport;
@@ -188,6 +204,19 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     const machine = await connectCallerMachine(host, {
       name: "Home computer",
       token: host.hostingRunnerEnrollmentToken,
+    });
+    rejectRunsExcept(machine.primary, () => false);
+    machine.primary.socket.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString()) as HostToRunnerMessage;
+      if (frame.type === "host.command" && frame.command.type === "run.execute") {
+        runnerCommands.push({
+          at: new Date().toISOString(),
+          threadId: frame.command.context.threadId,
+        });
+      }
+    });
+    machine.primary.socket.once("close", (code, reason) => {
+      runnerClose = { at: new Date().toISOString(), code, reason: reason.toString() };
     });
     close.unshift(() => machine.close());
     // Published as the person would: the sandbox source is a folder in Agent home.
@@ -275,6 +304,19 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       .where("threadId", "=", task!.id)
       .executeTakeFirstOrThrow();
     expect(receipt.createdAt.getTime()).toBeLessThanOrEqual(task!.createdAt.getTime());
+    // This fixture never runs the harness. The Runner must answer its dispatch so it stays
+    // connected for later Home calls, even when the suite runs past the acknowledgement deadline.
+    await vi.waitFor(
+      async () => {
+        const run = await host.store.database
+          .selectFrom("runs")
+          .select("status")
+          .where("threadId", "=", task!.id)
+          .executeTakeFirstOrThrow();
+        expect(run, JSON.stringify({ runnerCommands, runnerClose })).toEqual({ status: "failed" });
+      },
+      { timeout: 20_000 },
+    );
   });
 
   it("answers one keyed call once across invocations", async () => {
@@ -792,13 +834,14 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
             owner(),
           );
           throw new Error(
-            `${String(error)} first=${first.length} read=${JSON.stringify(read)} runs=${JSON.stringify(
+            `${String(error)} first=${first.length} runner=${JSON.stringify({ runnerCommands, runnerClose })} read=${JSON.stringify(read)} runs=${JSON.stringify(
               (runs.rows as Record<string, unknown>[]).map(({ encrypted: _, ...row }) => row),
             )}`,
           );
         });
       // The failed attempt's call and the retry's first call are one call: one task.
       expect(await tasksTitled("Do task")).toHaveLength(1);
+      expect(stepAttempts).toBe(2);
     },
   );
 
