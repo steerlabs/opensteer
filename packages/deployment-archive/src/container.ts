@@ -1,4 +1,4 @@
-import { constants as fsConstants, existsSync, type BigIntStats, type Stats } from "node:fs";
+import { constants as fsConstants, existsSync, type BigIntStats } from "node:fs";
 import { lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
@@ -451,13 +451,15 @@ async function* fileEntry(
     if (!(await stillInPlace(directory))) throw moved(entry);
     const stat = await assertHardLinkInsideTree(entry, handle, rawStat, context);
     if (Number(stat.size) <= inMemoryFileBytes) {
-      const { bytes, version } = await steadily(entry, handle, (size) => readWhole(handle, size));
+      const { bytes, version } = await steadily(entry, handle, (size) =>
+        readWhole(entry, handle, size),
+      );
       context.report.files += 1;
       context.report.bytes += bytes.byteLength;
       yield header({
         path: entry,
         type: "File",
-        mode: version.mode,
+        mode: Number(version.mode),
         size: bytes.byteLength,
         mtime: version.mtime,
       });
@@ -471,15 +473,17 @@ async function* fileEntry(
     const target = spooled;
     const { version } = await steadily(entry, handle, async (size) => {
       await rm(target, { force: true });
-      await copyHandle(handle, size, target);
+      await copyHandle(entry, handle, size, target);
       return null;
     });
     const copy = await open(spooled, fsConstants.O_RDONLY | noFollowFlag());
     try {
       const size = (await copy.stat()).size;
+      if (size !== Number(version.size))
+        throw new Error(`${entry} changed size while it was being archived; export again`);
       context.report.files += 1;
       context.report.bytes += size;
-      yield* handleEntry(entry, copy, size, version.mode, version.mtime);
+      yield* handleEntry(entry, copy, size, Number(version.mode), version.mtime);
     } finally {
       await copy.close();
     }
@@ -489,39 +493,50 @@ async function* fileEntry(
   }
 }
 
-/** Reads `read` until the file is the same before and after it, a few times at most. */
+/**
+ * Reads `read` until the file is the same before and after it, a few times at most. A file whose
+ * size changes mid-read fails immediately rather than emitting partial or mismatched bytes.
+ */
 async function steadily<Value>(
   entry: string,
   handle: FileHandle,
   read: (size: number) => Promise<Value>,
-): Promise<{ readonly bytes: Value; readonly version: Stats }> {
+): Promise<{ readonly bytes: Value; readonly version: BigIntStats }> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const before = await handle.stat();
-    const bytes = await read(before.size);
-    const after = await handle.stat();
-    if (
-      after.size === before.size &&
-      after.mtimeMs === before.mtimeMs &&
-      after.ctimeMs === before.ctimeMs
-    )
+    const before = await handle.stat({ bigint: true });
+    const bytes = await read(Number(before.size));
+    const after = await handle.stat({ bigint: true });
+    if (after.size !== before.size)
+      throw new Error(`${entry} changed size while it was being archived; export again`);
+    if (after.mtimeNs === before.mtimeNs && after.ctimeNs === before.ctimeNs)
       return { bytes, version: after };
   }
   throw new Error(`${entry} kept changing while it was being archived; export again`);
 }
 
-/** Exactly `size` bytes from the start of `handle`, refusing a file that shrank under it. */
-async function readWhole(handle: FileHandle, size: number): Promise<Buffer> {
+/** Exactly `size` bytes from the start of `handle`, refusing a file that shrank or grew under it. */
+async function readWhole(entry: string, handle: FileHandle, size: number): Promise<Buffer> {
   const bytes = Buffer.alloc(size);
   let offset = 0;
   while (offset < size) {
     const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
-    if (bytesRead === 0) break;
+    if (bytesRead === 0)
+      throw new Error(`${entry} changed size while it was being archived; export again`);
     offset += bytesRead;
   }
-  return bytes.subarray(0, offset);
+  const probe = Buffer.allocUnsafe(1);
+  const extra = await handle.read(probe, 0, 1, size);
+  if (extra.bytesRead > 0)
+    throw new Error(`${entry} changed size while it was being archived; export again`);
+  return bytes;
 }
 
-async function copyHandle(handle: FileHandle, size: number, target: string): Promise<void> {
+async function copyHandle(
+  entry: string,
+  handle: FileHandle,
+  size: number,
+  target: string,
+): Promise<void> {
   const output = await open(
     target,
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
@@ -537,10 +552,15 @@ async function copyHandle(handle: FileHandle, size: number, target: string): Pro
         Math.min(buffer.length, size - position),
         position,
       );
-      if (bytesRead === 0) break;
+      if (bytesRead === 0)
+        throw new Error(`${entry} changed size while it was being archived; export again`);
       await writeAll(output, buffer.subarray(0, bytesRead));
       position += bytesRead;
     }
+    const probe = Buffer.allocUnsafe(1);
+    const extra = await handle.read(probe, 0, 1, size);
+    if (extra.bytesRead > 0)
+      throw new Error(`${entry} changed size while it was being archived; export again`);
   } finally {
     await output.close();
   }

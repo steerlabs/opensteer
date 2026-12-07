@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import {
+  appendFile,
   chmod,
   link,
   mkdir,
@@ -10,6 +11,7 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -329,6 +331,110 @@ describe("the plaintext container", () => {
       ),
     ).rejects.toThrow(/agent-home\/linked\.pem.*hard-linked outside the archived tree/u);
     expect(Buffer.concat(chunks).includes(Buffer.from("PRIVATE"))).toBe(false);
+  });
+
+  it("omits a file whose directory entry vanishes mid-walk without failing the backup", async () => {
+    const home = join(root, "vanish-home");
+    await mkdir(home);
+    const keepPath = join(home, "a-keep.txt");
+    const vanishPath = join(home, "b-vanish.txt");
+    await writeFile(keepPath, "kept");
+    await writeFile(vanishPath, "transient");
+    await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+    await mkdir(join(root, "spool"));
+
+    // Delete b-vanish.txt while a-keep.txt is being read (after readdir already listed both).
+    const probe = await open(keepPath, "r");
+    const prototype = Object.getPrototypeOf(probe) as FileHandle;
+    await probe.close();
+    const originalRead = prototype.read;
+    let deleted = false;
+    const spy = vi.spyOn(prototype, "read").mockImplementation(async function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      const result = await (originalRead as (...values: unknown[]) => Promise<unknown>).apply(
+        this,
+        args,
+      );
+      if (!deleted) {
+        deleted = true;
+        await rm(vanishPath, { force: true });
+      }
+      return result as never;
+    });
+    try {
+      const output = new PassThrough();
+      const archived = buffer(output);
+      const report = await packArchive(
+        {
+          manifest: { ...manifest, trees: ["agent-home"] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: home }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        output,
+      );
+      const archive = await archived;
+      expect(report.files).toBe(1);
+      const out = join(root, "vanish-out");
+      await unpackPlain(Readable.from([archive]), out);
+      expect(await readFile(join(out, "agent-home", "a-keep.txt"), "utf8")).toBe("kept");
+      await expect(stat(join(out, "agent-home", "b-vanish.txt"))).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("fails naming the path when a file shrinks or grows mid-read", async () => {
+    for (const mode of ["shrink", "grow"] as const) {
+      const home = join(root, `mutate-${mode}`);
+      await mkdir(home);
+      const target = join(home, "changing.txt");
+      await writeFile(target, "0123456789");
+      await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+      await mkdir(join(root, `spool-${mode}`));
+
+      const probe = await open(target, "r");
+      const prototype = Object.getPrototypeOf(probe) as FileHandle;
+      await probe.close();
+      const originalRead = prototype.read;
+      let mutated = false;
+      const spy = vi.spyOn(prototype, "read").mockImplementation(async function (
+        this: FileHandle,
+        ...args: unknown[]
+      ) {
+        const position = args[3] as number | null | undefined;
+        // Mutate the target file on its first positioned read (inside readWhole).
+        if (!mutated && position === 0) {
+          mutated = true;
+          if (mode === "shrink") await truncate(target, 3);
+          else await appendFile(target, "extra-bytes");
+        }
+        return (originalRead as (...values: unknown[]) => Promise<unknown>).apply(
+          this,
+          args,
+        ) as never;
+      });
+      try {
+        const output = new Writable({ write: (_chunk, _encoding, callback) => callback() });
+        await expect(
+          packArchive(
+            {
+              manifest: { ...manifest, trees: ["agent-home"] },
+              databaseDumpPath: join(root, "dump"),
+              trees: [{ root: "agent-home", directory: home }],
+              credentialKey: Buffer.alloc(32, 9),
+              spoolDirectory: join(root, `spool-${mode}`),
+            },
+            output,
+          ),
+        ).rejects.toThrow(/agent-home\/changing\.txt changed size while it was being archived/u);
+      } finally {
+        spy.mockRestore();
+      }
+    }
   });
 
   it("skips symlinked folders, fifos and sockets without archiving outside data", async () => {

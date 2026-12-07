@@ -162,6 +162,16 @@
   added again. The devices' apps do not yet say why they were refused.
 - **The old computer's messaging service is removed** by either kind of move; the new computer's
   Host enrolls its own.
+- **A live backup is not a filesystem snapshot of every folder.** The database dump is one
+  consistent PostgreSQL snapshot, Host deletions of database-referenced files (`host/attachments`,
+  `host/apps`, `host/media-blobs`) wait until the archive walk finishes, and a file whose size
+  changes while it is being read fails the backup (a file removed before the walker opens it is
+  simply omitted). Browser profiles are not archived and stay on each computer. Concurrent writes
+  to `agent-home` (by running tasks or the person) or to `host/plugins` (such as a plugin install
+  or removal in progress) are not frozen against the database snapshot, so files across those trees
+  can come from different moments during the walk. A Change seals Opensteer's own work before
+  exporting, which stops tasks and automations from writing, though external processes on the
+  computer and person-initiated plugin or file writes outside the seal are not locked out.
 
 ## Moving Opensteer onto a Mac, and away from it
 
