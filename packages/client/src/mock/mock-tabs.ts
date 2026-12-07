@@ -516,13 +516,15 @@ export class MockTabCatalog {
       const plugin = this.#plugins?.().find((value) => value.id === native.pluginId);
       const serverState = plugin?.server?.state;
       state =
-        serverState === "stopped"
-          ? unavailable("app-stopped", "App stopped")
-          : serverState === "failed"
-            ? unavailable("app-failed", "App failed to start")
-            : serverState === "offline"
-              ? unavailable("computer-offline", "Computer offline")
-              : { state: "open" };
+        plugin?.access === "off"
+          ? unavailable("plugin-off", "This plugin is turned off.")
+          : serverState === "stopped"
+            ? unavailable("plugin-stopped", "This plugin's server is stopped.")
+            : serverState === "failed"
+              ? unavailable("plugin-failed", "This plugin's server failed to start.")
+              : serverState === "offline"
+                ? unavailable("computer-offline", "Computer offline")
+                : { state: "open" };
     } else if (!machine || machine.status !== "online")
       state = unavailable("computer-offline", "Computer offline");
     else if (native.closedWindow) state = unavailable("window-closed", "Window closed");

@@ -96,6 +96,8 @@ const registry = agentCommandRegistry(
       active: null,
     }),
   },
+  undefined,
+  { commandOpen: async () => ({ type: "tab.open", tab: {} as never }) },
 );
 
 /** The door with the rule as admission, for a thing in or outside the caller's own lineage. */

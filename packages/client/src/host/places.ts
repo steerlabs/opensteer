@@ -48,7 +48,7 @@ export interface PlaceItem {
   readonly device: { readonly machineId: string; readonly name: string };
   readonly occupants: readonly PlaceOccupant[];
   readonly availability: "ready" | "unavailable";
-  /** Why the tab cannot be shown now, as the Host words it ("Window closed", "App stopped"). */
+  /** Why the tab cannot be shown now, as the Host words it ("Window closed", "This plugin's server is stopped."). */
   readonly unavailableReason: string | null;
   readonly asleep: boolean;
 }

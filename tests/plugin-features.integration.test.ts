@@ -318,7 +318,7 @@ beforeEach(async (testContext) => {
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},
-    changed: () => states.emit("ownerChanged"),
+    changed: (_owner, change) => states.emit("ownerChanged", change),
     pages,
     webhooks: { service, origin: () => service.webhookOrigin() },
   });
@@ -841,15 +841,50 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     owner,
   );
   expect(second.status, JSON.stringify(second)).toBe("installed");
-  await api.command(
-    {
-      type: "plugins.version.activate",
-      pluginId: fixture.plugin,
-      version: 1,
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
+  // An engine-backed activation names the plugin, and reloads its page, as every backing does.
+  const activated: unknown[] = [];
+  const recordActivation = (change: unknown) => activated.push(change);
+  states.on("ownerChanged", recordActivation);
+  try {
+    await api.command(
+      {
+        type: "plugins.version.activate",
+        pluginId: fixture.plugin,
+        version: 1,
+        idempotencyKey: randomUUID(),
+      },
+      context,
+    );
+  } finally {
+    states.off("ownerChanged", recordActivation);
+  }
+  expect(activated).toEqual([{ pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] }]);
+  // Off takes the open page away at once: the notice reloads it, and the page reads as Off.
+  const turned: unknown[] = [];
+  const recordAccess = (change: unknown) => turned.push(change);
+  states.on("ownerChanged", recordAccess);
+  try {
+    for (const access of ["off", "all"] as const) {
+      await api.command(
+        {
+          type: "plugins.access.set",
+          pluginId: fixture.plugin,
+          access,
+          idempotencyKey: randomUUID(),
+        },
+        context,
+      );
+      expect(await api.pageState(personal.userId, fixture.plugin)).toMatchObject({
+        state: access === "off" ? "off" : "open",
+      });
+    }
+  } finally {
+    states.off("ownerChanged", recordAccess);
+  }
+  expect(turned).toEqual([
+    { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
+    { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
+  ]);
   expect((await api.detail(personal.userId, fixture.plugin)).plugin.activeVersion).toBe(
     fixture.version,
   );

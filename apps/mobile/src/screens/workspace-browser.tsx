@@ -298,7 +298,12 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
   if (tab.state === "unavailable" && !nativeOffline)
     return (
       <Screen>
-        <UnavailableTab hostClient={hostClient} key={tab.tabId} tab={tab} />
+        <UnavailableTab
+          deploymentId={route.deploymentId}
+          hostClient={hostClient}
+          key={tab.tabId}
+          tab={tab}
+        />
       </Screen>
     );
   // One mounted screen across tab changes in place, so the page's companion stays.
@@ -344,10 +349,15 @@ const retriable: ReadonlySet<TabUnavailableCode> = new Set(["paused", "protected
 
 /**
  * A tab that cannot open now says why. One paused or protected may be asked
- * again, which is the person's Open; otherwise closing it is all that is left.
+ * again. A stopped plugin's server is managed in its settings.
  */
-function UnavailableTab(props: { readonly hostClient: HostClient; readonly tab: Tab }): ReactNode {
-  const { hostClient, tab } = props;
+function UnavailableTab(props: {
+  readonly deploymentId: string;
+  readonly hostClient: HostClient;
+  readonly tab: Tab;
+}): ReactNode {
+  const { deploymentId, hostClient, tab } = props;
+  const navigation = useNavigation();
   const closing = useTabClose(hostClient, tab.tabId);
   const retrying = useScreenAction(
     hostClient,
@@ -368,10 +378,20 @@ function UnavailableTab(props: { readonly hostClient: HostClient; readonly tab: 
     tab.unavailableCode !== undefined && retriable.has(tab.unavailableCode)
       ? { label: retrying.running ? "Trying…" : "Try again", onPress: retry }
       : null;
+  const pluginId = tab.pluginId;
+  const settings =
+    tab.unavailableCode === "plugin-stopped" && pluginId
+      ? {
+          label: "Plugin settings",
+          onPress: () =>
+            navigation.dispatch(StackActions.push("PluginDetail", { deploymentId, pluginId })),
+        }
+      : null;
+  const action = settings ?? again;
   return (
     <TabStatus
-      action={again ?? close}
-      also={again === null ? undefined : close}
+      action={action ?? close}
+      also={action === null ? undefined : close}
       detail={closing.failure ?? retrying.line?.text ?? null}
       title={tab.unavailableReason ?? "This tab can’t open right now"}
     />
@@ -411,7 +431,12 @@ function ViewedTab(
   if (!available && reconnect.state !== "reconnecting" && reconnect.state !== "timed-out")
     return (
       <Screen>
-        <UnavailableTab hostClient={props.hostClient} key={props.tab.tabId} tab={props.tab} />
+        <UnavailableTab
+          deploymentId={props.route.deploymentId}
+          hostClient={props.hostClient}
+          key={props.tab.tabId}
+          tab={props.tab}
+        />
       </Screen>
     );
   if (viewer === null)

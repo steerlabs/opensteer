@@ -1,4 +1,5 @@
-import { type Tab, type ThreadId } from "@opensteer/core";
+import { OpensteerError, type Tab, type TabTarget, type ThreadId } from "@opensteer/core";
+import type { AuthoritySubject } from "@opensteer/database";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type {
   AgentSessionService,
@@ -38,10 +39,18 @@ export class TabToolHandlers {
   readonly #tabs: TabServicePort;
   readonly #sessions: AgentSessionService | undefined;
   readonly #lending: LendingReader | undefined;
-  constructor(tabs: TabServicePort, sessions?: AgentSessionService, lending?: LendingReader) {
+  readonly #sessionTask: ((sessionId: string) => Promise<ThreadId | undefined>) | undefined;
+  constructor(
+    tabs: TabServicePort,
+    sessions?: AgentSessionService,
+    lending?: LendingReader,
+    /** A connected agent's direct session's task, which a tab it opens there belongs to. */
+    sessionTask?: (sessionId: string) => Promise<ThreadId | undefined>,
+  ) {
     this.#tabs = tabs;
     this.#sessions = sessions;
     this.#lending = lending;
+    this.#sessionTask = sessionTask;
   }
   /**
    * The person's Devices a tab may name to this caller: of what its connection lineage is lent
@@ -92,6 +101,29 @@ export class TabToolHandlers {
       operationId(caller, operationKey, "tab_open"),
     );
     return { tab: tabForCaller(await this.#visible(caller), tab) };
+  }
+  /**
+   * `tab.open` from the agents' command door, after its admission: as the subject the door
+   * admitted (a connected agent's live session opens it in its task), read as `tab_open` reads it.
+   */
+  async commandOpen(
+    caller: AgentCaller,
+    subject: AuthoritySubject,
+    command: { readonly target: TabTarget; readonly idempotencyKey: string },
+  ) {
+    let tabActor = actor(caller);
+    if (subject.kind === "binding" && subject.bindingId.startsWith("session:")) {
+      const taskId = await this.#sessionTask?.(subject.bindingId.slice("session:".length));
+      if (!taskId)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      tabActor = {
+        kind: "browser-binding",
+        authority: { agentBindingId: subject.bindingId, ownerId: caller.userId },
+        threadId: taskId,
+      };
+    }
+    const { tab } = await this.#tabs.open(tabActor, command.target, command.idempotencyKey);
+    return { type: "tab.open" as const, tab: tabForCaller(await this.#visible(caller), tab) };
   }
   async tab_close({ caller, input, operationKey }: ToolCall<"tab_close">) {
     return this.#tabs.close(

@@ -184,7 +184,6 @@ export class PluginRegistryStore {
       backendId,
       kind,
       pendingKey: key,
-      restoreVersion: null,
     };
     const pluginId = kind === "app" ? backendId : packagePluginId(backendId);
     const now = new Date();
@@ -229,7 +228,6 @@ export class PluginRegistryStore {
         sql<string>`plugin.source->'serverPreparation'->>'backendId'`.as("backendId"),
         sql<"app" | "local-server">`plugin.source->'serverPreparation'->>'kind'`.as("kind"),
         sql<string>`plugin.source->'serverPreparation'->>'key'`.as("pendingKey"),
-        sql<null>`null`.as("restoreVersion"),
       ])
       .where(sql<boolean>`plugin.source ? 'serverPreparation'`)
       .execute();

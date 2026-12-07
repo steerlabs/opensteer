@@ -143,6 +143,7 @@ import {
   type EnvironmentId,
   type RunId,
   type RunnerId,
+  type AgentSessionId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -839,16 +840,30 @@ export async function createHostRuntime(
       listHarnessCatalogs: store.listHarnessCatalogs.bind(store),
     };
     const pluginSettings = new PluginSettingsStore(database);
-    const pluginsChanged = (_owner?: UserId, change?: PluginChange) => {
+    /**
+     * One plugin change notice for every backing: the plugins whose records changed, and those
+     * whose served page changed and reloads. A change that names no plugin rereads every one.
+     */
+    const pluginsNoticed = (viewers: readonly UserId[], change: PluginChange = {}) => {
       // A plugin's tab shows its page: a change to the plugin is a change to its tab.
-      if (!change?.categories) tabs?.pluginsChanged(change?.pluginIds ?? []);
-      announceResources(
-        ...(change?.categories?.map((category) => pluginCategoryResources[category]) ?? ["plugin"]),
-      );
+      tabs?.pluginsChanged(change.pluginIds ?? []);
+      if (!viewers.length) return;
+      realtime.sendToUsers([...viewers], {
+        type: "host.plugins-changed",
+        ...(change.pluginIds ? { pluginIds: change.pluginIds } : {}),
+        ...(change.viewPluginIds ? { viewPluginIds: change.viewPluginIds } : {}),
+      });
+    };
+    const pluginsChanged = (owner?: UserId, change?: PluginChange) => {
+      if (change?.categories)
+        announceResources(
+          ...change.categories.map((category) => pluginCategoryResources[category]),
+        );
+      else pluginsNoticed(owner ? [owner] : [], change);
     };
     const notices = createPluginChangeNotices(
       (target) => pluginSettings.affectedViewers(target),
-      () => pluginsChanged(),
+      (viewers) => pluginsNoticed(viewers),
     );
     pluginChangeNotices = notices;
     const connectionStore = new AgentConnectionStore(database);
@@ -4139,6 +4154,7 @@ export async function createHostRuntime(
       cancelPlugin: (owner, plugin) =>
         pluginExecutions?.cancelPlugin(owner, plugin) ?? Promise.resolve(),
       changed: pluginsChanged,
+      pagePublished: () => personalTelemetry?.emitFeature("app_publish"),
     });
     pluginTabPages = pluginOwnerApi;
     await pluginOwnerApi.recoverServerPublications();
@@ -4220,10 +4236,29 @@ export async function createHostRuntime(
       },
       onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
     });
+    const tabTools = new TabToolHandlers(
+      tabs,
+      agentSessions,
+      (owner, grant) => grantedDeviceApprovals(store.database, owner, grant),
+      async (sessionId) =>
+        (
+          await database
+            .selectFrom("agentSessions")
+            .select("threadId")
+            .where("id", "=", sessionId as AgentSessionId)
+            .executeTakeFirst()
+        )?.threadId,
+    );
     const commandTools = new CommandTools({
       database,
       reads: () => personReadHandlers,
-      registry: agentCommandRegistry(administration.service, triggerTools, ui, pluginOwnerApi),
+      registry: agentCommandRegistry(
+        administration.service,
+        triggerTools,
+        ui,
+        pluginOwnerApi,
+        tabTools,
+      ),
       requests: () => commandRequestsForTools,
       sessions: agentSessions,
       administration,
@@ -4258,9 +4293,7 @@ export async function createHostRuntime(
         administration,
         commands: commandTools,
         plugins: pluginTools,
-        tabs: new TabToolHandlers(tabs, agentSessions, (owner, grant) =>
-          grantedDeviceApprovals(store.database, owner, grant),
-        ),
+        tabs: tabTools,
         discoverSources: { tabs, browserSources, store },
         browser: new BrowserToolHandlers({
           sessions: agentSessions,

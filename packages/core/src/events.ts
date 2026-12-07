@@ -1,10 +1,8 @@
 import { DeviceIdSchema } from "./devices.js";
 import { TabIdSchema } from "./ids.js";
-import { PluginIdSchema } from "./plugin-id.js";
 import { CompactionReturnHintSchema } from "./idle-compaction.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { AppNameSchema } from "./apps.js";
 
 import { z } from "zod";
 import {
@@ -197,12 +195,6 @@ const placeSiteSchema = z
   }, "Site must be an origin");
 
 const eventDataSchemas = {
-  /** A Run published a plugin version with a page. */
-  "plugin.published": z.strictObject({
-    pluginId: PluginIdSchema,
-    version: z.number().int().positive(),
-    title: AppNameSchema,
-  }),
   "place.entered": z.strictObject({
     tabId: TabIdSchema,
     title: z.string().max(1024),
@@ -478,11 +470,7 @@ const eventDataSchemas = {
  * the Host holds.
  */
 // Place entries are exclusively Host-authored.
-const {
-  "place.entered": _hostPlaceEntered,
-  "plugin.published": _hostPluginPublished,
-  ...runnerWritableEventDataSchemas
-} = eventDataSchemas;
+const { "place.entered": _hostPlaceEntered, ...runnerWritableEventDataSchemas } = eventDataSchemas;
 const runnerEventDataSchemas = {
   ...runnerWritableEventDataSchemas,
   "run.completed": eventDataSchemas["run.completed"].omit({
@@ -526,7 +514,6 @@ const runnerEventDataSchemas = {
 } as const;
 
 const eventDataViewSchemas = {
-  "plugin.published": z.object(eventDataSchemas["plugin.published"].shape),
   "place.entered": z.object({
     ...eventDataSchemas["place.entered"].shape,
   }),
@@ -729,7 +716,6 @@ export const AgentEventSchema = z
     makeEventVariant("thread.continuation-established"),
     makeEventVariant("thread.access-mode-updated"),
     PlaceEnteredEventSchema,
-    makeEventVariant("plugin.published").extend({ runId: RunIdSchema }),
   ])
   .refine(
     (event) =>
@@ -787,7 +773,6 @@ export const AgentEventViewSchema = z
     makeEventViewVariant("thread.continuation-established"),
     makeEventViewVariant("thread.access-mode-updated"),
     PlaceEnteredEventViewSchema,
-    makeEventViewVariant("plugin.published").extend({ runId: RunIdSchema }),
   ])
   .refine(
     (event) =>

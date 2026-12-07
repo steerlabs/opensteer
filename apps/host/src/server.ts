@@ -899,8 +899,8 @@ export async function createHostServer(
     registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
   const deviceRpcOptions: DeviceRpcOptions = {
     pluginsChanged: (viewers) => {
-      if (!viewers.length) return;
-      dependencies.resourceRevisions.bump("plugin");
+      if (viewers.length)
+        dependencies.realtime.sendToUsers(viewers, { type: "host.plugins-changed" });
     },
     authenticator: dependencies.authenticator,
     definitions: dependencies.integrations.definitions,

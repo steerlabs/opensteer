@@ -3,7 +3,21 @@ import { act } from "react";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { placeList } from "@opensteer/client/host";
 import type { MockHostClient } from "@opensteer/client/mock";
-import { click, client, element, mount } from "./workspace.interaction.test-support.js";
+import { click, client, element, goTo, mount } from "./workspace.interaction.test-support.js";
+
+it("links a stopped plugin tab to its settings", async () => {
+  const pluginId = "app_10000000-0000-4000-8000-000000000003";
+  await mount("/");
+  await act(async () => {
+    const tab = await client.openTab({ kind: "plugin", pluginId });
+    goTo!(`/?panel=browser&tab=${tab.tabId}`);
+  });
+  const state = await vi.waitFor(() => element(".place--opensteer-app:not([hidden]) .place-state"));
+  expect(state.textContent).toContain("This plugin's server is stopped.");
+  expect(state.querySelector("a")?.getAttribute("href")).toBe(
+    `/settings/plugins/installed/${pluginId}`,
+  );
+});
 
 /*
  * Ways selecting a tab can fail: activation repeats on every republished row,

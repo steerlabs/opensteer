@@ -1,7 +1,7 @@
 import { OpensteerError } from "@opensteer/core";
 import type { DatabaseSchema } from "@opensteer/database";
 import type { HostApiCommand } from "@opensteer/protocol";
-import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
+import { commandTable, type Command, type CommandType } from "@opensteer/protocol/command-table";
 import type { Kysely } from "kysely";
 import {
   agentAdministrationTypes,
@@ -10,6 +10,7 @@ import {
 } from "../administration/administration-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
+import type { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { commandAttempts } from "./command-effect.js";
 import {
   agentCommandAdmission,
@@ -50,6 +51,7 @@ export function agentCommandRegistry(
   automations?: AgentAutomationExecutor,
   ui?: Pick<UiBuildService, "command">,
   plugins?: PluginOwnerApi,
+  tabs?: Pick<TabToolHandlers, "commandOpen">,
 ): CommandRegistry {
   const personOnly = {
     accepts: "person" as const,
@@ -65,6 +67,25 @@ export function agentCommandRegistry(
       type,
       uiCommandHandler(type, ui) ??
         (plugins && pluginServerCommandHandler(type, plugins)) ??
+        (tabs && type === "tab.open"
+          ? {
+              accepts: "any" as const,
+              run: async (
+                actor: { readonly kind: string },
+                command: unknown,
+                { authority }: { readonly authority: CommandAuthority | null },
+              ) => {
+                if (actor.kind === "person" || !authority)
+                  throw new OpensteerError({ code: "internal", message: "Not the person's door" });
+                // Opened as the subject the door admitted; the tab authority admits it again.
+                return tabs.commandOpen(
+                  actor as AgentCaller,
+                  authority.subject,
+                  command as Command<"tab.open">,
+                );
+              },
+            }
+          : undefined) ??
         (agentAdministrationTypes.has(type)
           ? {
               accepts: "any" as const,
