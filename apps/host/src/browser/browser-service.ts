@@ -785,7 +785,6 @@ export interface BrowserRuntimeTarget {
   readonly personFill?: PersonFillVersion | undefined;
   readonly placementKey: string;
   readonly runtimeId: string;
-  readonly main?: boolean;
   readonly localProfileStorage?: { storageInstanceId: string; engine: BrowserEngine };
   /** The Runtime accepts `state.import`; one that predates it is never sent the frame. */
   readonly stateImport?: boolean;
@@ -902,6 +901,8 @@ type LoginLeaseValidator = (input: {
   bindingId?: string;
   profileId?: BrowserProfileId | null;
   tabId?: BrowserSurfaceId;
+  /** The Mac whose browser fills; null when no Runner relays it. */
+  vaultRunnerId: RunnerId | null;
 }) => boolean | Promise<boolean>;
 
 export interface BrowserSignInTarget {
@@ -916,9 +917,8 @@ export interface BrowserSignInTarget {
   readonly profileName: string | null;
   readonly live: boolean;
   readonly stateImport: boolean;
-  readonly main: boolean;
   readonly engine?: BrowserEngine;
-  /** The session's browser runs saved-password sign-ins on its computer. */
+  /** The session's browser fills saved logins and cards from its own Mac's vault. */
   readonly cardFill?: boolean;
   readonly signIn: boolean;
   /** The computer that runs the session's browser, when a Runner relays it. */
@@ -7890,9 +7890,17 @@ export class BrowserService {
                       : command.parameters,
                   )
                 : null;
-            if (lease && broker.live && this.#resolveTarget(placementOf(record))?.main !== true)
+            // A browser on no Mac with Passwords has no vault to fill from.
+            if (
+              lease &&
+              broker.live &&
+              !(command.method === "Opensteer.fillCard" ? broker.cardFill : broker.signIn)
+            )
               return {
-                result: Promise.resolve({ status: "unavailable", reason: "main-browser-required" }),
+                result: Promise.resolve({
+                  status: "unavailable",
+                  reason: "no-passwords-in-this-browser",
+                }),
               };
             const fillAllowed = async () =>
               lease?.success &&
@@ -7903,6 +7911,7 @@ export class BrowserService {
                 loginRef: lease.data.loginRef,
                 sessionId: record.id,
                 deploymentId: this.#deploymentId,
+                vaultRunnerId: broker.computer?.runnerId ?? null,
                 ...(input.agentBindingId.startsWith("session:")
                   ? {
                       bindingId: input.agentBindingId,
@@ -8522,7 +8531,6 @@ export class BrowserService {
       signIn: broker?.signIn ?? false,
       computer: broker?.computer ?? null,
       stateImport: broker?.stateImport ?? false,
-      main: target?.main === true,
       ...(target?.localProfileStorage ? { engine: target.localProfileStorage.engine } : {}),
     };
   }
@@ -9866,9 +9874,7 @@ export class BrowserService {
         ...(poolFence ? { pool: poolFence } : {}),
         access: "read-write",
         ...(target.passkeys && this.#passkeys ? { passkeys: 1 } : {}),
-        ...(target.personFill && target.main === true && this.#personal
-          ? { personFillVersion: target.personFill }
-          : {}),
+        ...(target.personFill && this.#personal ? { personFillVersion: target.personFill } : {}),
         ...(target.navigationVersion ? { navigationVersion: 1 } : {}),
         ...(target.navigationAttributionVersion ? { navigationAttributionVersion: 1 } : {}),
         ...(target.popupFollowVersion ? { popupFollowVersion: 1 } : {}),
@@ -10064,8 +10070,8 @@ export class BrowserService {
             computer: target.computer ?? null,
             connectTimeoutMs: this.#connectTimeoutMs,
             fileStaging: target.fileStaging === true,
-            cardFill: target.main === true && target.cardFill === true,
-            signIn: target.main === true && target.signIn === true,
+            cardFill: target.cardFill === true,
+            signIn: target.signIn === true,
             stateImport: target.stateImport === true,
             onState: (state) => {
               // Abort waits on the ready frame, so a held row lock must not outlive the attach deadline.

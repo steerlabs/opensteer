@@ -2,6 +2,7 @@ import {
   OpensteerError,
   type DeploymentId,
   type RunId,
+  type RunnerId,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
@@ -63,6 +64,7 @@ export class SavedLoginService {
   readonly #onLoginSaved: (offer: PasswordsOffer) => Promise<void>;
   readonly #stoppedByPerson: (threadId: ThreadId) => Promise<boolean>;
   readonly #lineageScope: (ownerId: UserId, runId: RunId) => Promise<string | undefined>;
+  readonly #appVault: (ownerId: UserId) => Promise<RunnerId | null>;
   readonly #now: () => number;
   readonly #offers: PasswordsOffers;
   readonly #calls = new Map<string, number[]>();
@@ -86,6 +88,11 @@ export class SavedLoginService {
      * connection, grant revision and execution; undefined for the person's own work.
      */
     readonly lineageScope?: (ownerId: UserId, runId: RunId) => Promise<string | undefined>;
+    /**
+     * The Mac whose vault serves a genuine Mac or phone app (no browser tab): the Home's own
+     * computer, or null when that computer is not a Mac with Passwords.
+     */
+    readonly appVault: (ownerId: UserId) => Promise<RunnerId | null>;
     readonly onError?: (error: unknown) => void;
     readonly now?: () => number;
   }) {
@@ -96,11 +103,12 @@ export class SavedLoginService {
     this.#onLoginSaved = options.onLoginSaved;
     this.#stoppedByPerson = options.stoppedByPerson;
     this.#lineageScope = options.lineageScope ?? (async () => undefined);
+    this.#appVault = options.appVault;
     this.#now = options.now ?? Date.now;
     this.#offers = new PasswordsOffers({
       now: this.#now,
       onError: options.onError ?? (() => {}),
-      probe: (ownerId, site) => this.#passwords.probe(ownerId, site),
+      probe: (offer) => this.#passwords.probe(offer.ownerId, offer.vaultRunnerId, offer.site),
       wake: (offer) => this.#wake(offer),
     });
   }
@@ -117,24 +125,22 @@ export class SavedLoginService {
     const site = parseSignInSite(input.site);
     const target = input.target;
     if (await this.#refusesSite(site)) return unavailable(site, "not-allowed");
-    if (!target.main) return unavailable(site, "main-browser-required");
-    if (input.credential === "card" ? !target.cardFill || !target.computer : !target.signIn)
-      return unavailable(site, "runtime-outdated");
+    const vaultRunnerId = browserVault(target, input.credential);
+    if (!vaultRunnerId) return unavailable(site, "no-passwords-in-this-browser");
     if (!this.#passwords.requestForSession) return unavailable(site, "unsupported");
     if (!(await input.scope.authorized(input.scope.tabGeneration)))
       return unavailable(site, "stopped");
     if (input.credential === "card") {
-      const available = await this.#passwords.probeCard(input.ownerId);
+      const available = await this.#passwords.probeCard(input.ownerId, vaultRunnerId);
       if (available !== "has-card")
         return { status: "unavailable" as const, site, reason: available };
     } else {
-      const available = await this.#passwords.probe(input.ownerId, site);
+      const available = await this.#passwords.probe(input.ownerId, vaultRunnerId, site);
       if (available !== "has-login") return unavailable(site, availabilityReason(available));
     }
     return this.#passwords.requestForSession({
-      ...(input.credential === "card"
-        ? { credential: "card" as const, cardRunnerId: target.computer!.runnerId }
-        : {}),
+      ...(input.credential === "card" ? { credential: "card" as const } : {}),
+      vaultRunnerId,
       site,
       ownerId: input.ownerId,
       reason: input.reason,
@@ -169,17 +175,21 @@ export class SavedLoginService {
     if (input.tabId !== undefined && !target?.live) return unavailable(site, "session-closed");
     const key = offerKey(input.threadId, site);
     const result = (this.#turns.get(key) ?? Promise.resolve()).then(async () => {
-      const result = await this.#signIn({ ...input, site }, target);
-      this.#offers.note(
-        {
-          ownerId: input.ownerId,
-          runId: input.runId,
-          tabId: input.tabId ?? null,
-          site,
-          threadId: input.threadId,
-        },
-        result,
-      );
+      const vaultRunnerId =
+        target === null ? await this.#appVault(input.ownerId) : browserVault(target, "login");
+      const result = await this.#signIn({ ...input, site }, target, vaultRunnerId);
+      if (vaultRunnerId)
+        this.#offers.note(
+          {
+            ownerId: input.ownerId,
+            runId: input.runId,
+            tabId: input.tabId ?? null,
+            site,
+            threadId: input.threadId,
+            vaultRunnerId,
+          },
+          result,
+        );
       return result;
     });
     const settled = Promise.allSettled([this.#signIns.get(key), result]).then(() => undefined);
@@ -209,15 +219,21 @@ export class SavedLoginService {
       });
     const target = await check();
     if (!target?.live) return unavailable("session-closed");
-    if (!target.main) return unavailable("main-browser-required");
-    const frozenInput = { ...input, sessionId: target.sessionId, surfaceId: target.tabId };
-    const availability = await this.#passwords.probeCard(input.ownerId);
+    const vaultRunnerId = browserVault(target, "card");
+    if (!vaultRunnerId) return unavailable("no-passwords-in-this-browser");
+    const frozenInput = {
+      ...input,
+      sessionId: target.sessionId,
+      surfaceId: target.tabId,
+      vaultRunnerId,
+    };
+    const availability = await this.#passwords.probeCard(input.ownerId, vaultRunnerId);
     const current = await check(target.sessionId);
     if (
       !current?.live ||
       current.sessionId !== target.sessionId ||
       current.tabId !== target.tabId ||
-      current.computer?.runnerId !== target.computer?.runnerId
+      current.computer?.runnerId !== vaultRunnerId
     )
       return unavailable("session-closed");
     switch (availability) {
@@ -235,11 +251,10 @@ export class SavedLoginService {
       default:
         return unavailable("passwords-not-responding");
     }
-    if (!current.cardFill || !target.computer) return unavailable("runtime-outdated");
+    if (!current.cardFill) return unavailable("no-passwords-in-this-browser");
     const result = await this.#passwords.requestCard({
       ...frozenInput,
       site,
-      cardRunnerId: target.computer.runnerId,
       admitStart: () => this.#admit(input.runId, input.deploymentId, site),
     });
     const after = await check(target.sessionId);
@@ -248,7 +263,7 @@ export class SavedLoginService {
       after.sessionId !== target.sessionId ||
       after.tabId !== target.tabId ||
       !after.cardFill ||
-      after.computer?.runnerId !== target.computer.runnerId
+      after.computer?.runnerId !== vaultRunnerId
     )
       return unavailable("session-closed");
     return result;
@@ -259,6 +274,11 @@ export class SavedLoginService {
     return this.#offers.sweep();
   }
 
+  /** A removed Mac's vault answers nothing more: the sign-ins waiting on it end with it. */
+  forgetVault(runnerId: RunnerId): void {
+    this.#offers.forgetVault(runnerId);
+  }
+
   close(): void {
     this.#offers.close();
   }
@@ -266,6 +286,7 @@ export class SavedLoginService {
   async #signIn(
     input: SavedLoginInput & { readonly site: string },
     target: BrowserSignInTarget | null,
+    vaultRunnerId: RunnerId | null,
   ): Promise<SavedLoginResult> {
     const { site } = input;
     const sessionId = target?.sessionId ?? null;
@@ -284,14 +305,16 @@ export class SavedLoginService {
         });
     };
     await check();
-    const call = {
-      ...input,
-      arrivedAt: Date.now(),
-      ...(target ? { sessionId: target.sessionId, surfaceId: target.tabId } : {}),
-    };
-    const fillsHere =
-      sessionId === null || (input.loginFill && !!target?.live && target.main && target.signIn);
-    const joined = fillsHere ? this.#passwords.join(call) : null;
+    const call = vaultRunnerId
+      ? {
+          ...input,
+          vaultRunnerId,
+          arrivedAt: Date.now(),
+          ...(target ? { sessionId: target.sessionId, surfaceId: target.tabId } : {}),
+        }
+      : null;
+    const fillsHere = sessionId === null || (input.loginFill && !!target?.live);
+    const joined = call && fillsHere ? this.#passwords.join(call) : null;
     if (joined) return joined;
     const prior = await this.#requests.findByCallIdentity({
       callId: input.callId,
@@ -311,10 +334,11 @@ export class SavedLoginService {
     }
     if (sessionId !== null) {
       if (!target?.live) return unavailable(site, "session-closed");
-      if (!target.main) return unavailable(site, "main-browser-required");
-      if (!target.signIn || !input.loginFill) return unavailable(site, "runtime-outdated");
+      if (!call) return unavailable(site, "no-passwords-in-this-browser");
+      if (!input.loginFill) return unavailable(site, "runtime-outdated");
     }
-    const availability = await this.#passwords.probe(input.ownerId, site);
+    if (!call) return unavailable(site, "unsupported");
+    const availability = await this.#passwords.probe(input.ownerId, call.vaultRunnerId, site);
     await check();
     if (availability !== "has-login") return unavailable(site, availabilityReason(availability));
     return this.#passwords.request({
@@ -360,6 +384,12 @@ export class SavedLoginService {
     });
     return result;
   }
+}
+
+/** The Mac whose vault fills this browser, or null when it is not on a Mac with Passwords. */
+function browserVault(target: BrowserSignInTarget, credential: "login" | "card"): RunnerId | null {
+  const fills = credential === "card" ? target.cardFill === true : target.signIn;
+  return fills && target.computer ? target.computer.runnerId : null;
 }
 
 function offerKey(threadId: ThreadId, site: string): string {

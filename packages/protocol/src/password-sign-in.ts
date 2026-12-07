@@ -93,8 +93,11 @@ export const SavedLoginUnavailableReasonSchema = z.enum([
   "passwords-off",
   "passwords-not-set-up",
   "passwords-not-responding",
-  /** Saved logins fill websites only in the hosting computer's own browser. */
-  "main-browser-required",
+  /**
+   * Saved logins and cards belong to each Mac, and this browser is not on a Mac that
+   * has them (a Cloud Computer or Linux browser).
+   */
+  "no-passwords-in-this-browser",
   "unsupported",
   "runtime-outdated",
   "session-closed",

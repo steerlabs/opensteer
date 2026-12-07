@@ -374,8 +374,8 @@ function savedLoginUnavailableMessage(
       return wordsOnly(passwordSignInResponseMessage({ outcome: "interrupted" }, { site }));
     case "busy":
       return sentence`Another agent is waiting for you to allow this site. Try again later`;
-    case "main-browser-required":
-      return sentence`Saved logins fill only in the browser on the computer that runs Opensteer`;
+    case "no-passwords-in-this-browser":
+      return sentence`Saved passwords and cards belong to each Mac, and this browser isn’t on a Mac that has them`;
     case "unsupported":
     case "session-closed":
     case "runtime-outdated":

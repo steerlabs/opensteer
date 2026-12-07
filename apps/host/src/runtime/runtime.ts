@@ -1666,26 +1666,15 @@ export async function createHostRuntime(
       undefined;
     const passwordSignIns = new PasswordSignInService({
       authority: computerApps,
-      resolveAuthority: async (ownerId) => {
-        let after: RunnerId | undefined;
-        do {
-          const page = await store.listRunners({
-            ownerId,
-            includeDeployment: true,
-            limit: 100,
-            ...(after ? { after } : {}),
-          });
-          const runner = page.runners.find(
-            (runner) =>
-              runner.kind === "main" &&
-              runner.ownerKind === "deployment" &&
-              runner.revokedAt === null &&
-              computerApps.passwordSignInSupported(runner.id),
-          );
-          if (runner) return { name: runner.name, runnerId: runner.id };
-          after = page.nextCursor ?? undefined;
-        } while (after);
-        return null;
+      resolveVault: async (ownerId, runnerId) => {
+        const [runner] = (
+          await store.listRunners({ ownerId, ids: [runnerId], includeDeployment: true, limit: 1 })
+        ).runners;
+        return runner?.id === runnerId &&
+          runner.revokedAt === null &&
+          computerApps.passwordSignInSupported(runner.id)
+          ? { name: runner.name, runnerId: runner.id }
+          : null;
       },
       describe: async ({ ownerId, threadId }) => ({
         deploymentId: deployment.id,
@@ -1736,6 +1725,27 @@ export async function createHostRuntime(
     const savedLogins = new SavedLoginService({
       passwords: passwordSignIns,
       browser,
+      // An app has no browser to name its Mac: the Home's own computer's vault serves it.
+      appVault: async (ownerId) => {
+        let after: RunnerId | undefined;
+        do {
+          const page = await store.listRunners({
+            ownerId,
+            includeDeployment: true,
+            limit: 100,
+            ...(after ? { after } : {}),
+          });
+          const runner = page.runners.find(
+            (runner) =>
+              runner.kind === "main" &&
+              runner.ownerKind === "deployment" &&
+              runner.revokedAt === null,
+          );
+          if (runner) return runner.id;
+          after = page.nextCursor ?? undefined;
+        } while (after);
+        return null;
+      },
       lineageScope: async (ownerId, runId) => {
         const { agentConnection } = await store.admitExecution({
           ownerUserId: ownerId,
@@ -2270,6 +2280,7 @@ export async function createHostRuntime(
         case "runnerRevoked":
           // Whoever removed it, and whether it was connected or not.
           temporaryComputers.forget(reaction.runnerId);
+          savedLogins.forgetVault(reaction.runnerId);
           void runnerRegistry?.revoke(reaction.runnerId).catch(reportMutationFailure);
           break;
         case "authorityChanged":
