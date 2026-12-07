@@ -10,7 +10,6 @@ import {
   noFollowFlag,
   setPrivateHandleMode,
 } from "@opensteer/shared/privateFiles";
-import type { RunnerLogger } from "../host/host-connection.js";
 
 export type ReadyRunnerAttachment = ReadyAttachment;
 export interface ResolvedRunnerAttachment {
@@ -24,11 +23,6 @@ interface AttachmentPreparation {
   readonly token: () => string;
   readonly inventory: RunAttachmentPlan | null;
   readonly required: ReadonlySet<string>;
-}
-
-interface Reconcile {
-  readonly abort: AbortController;
-  readonly done: Promise<void>;
 }
 
 interface VerifiedFile {
@@ -69,19 +63,12 @@ function matchesVerifiedFile(file: VerifiedFile, sha256: string, stat: Stats): b
 export class AttachmentCache {
   readonly #root: string;
   readonly #hostTransport: HostTransport;
-  readonly #logger: RunnerLogger | undefined;
   readonly #preparations = new Map<string, Promise<void>>();
-  readonly #reconciles = new Map<string, Reconcile>();
   readonly #verifiedFiles = new Map<string, VerifiedFile>();
 
-  constructor(options: {
-    readonly root: string;
-    readonly hostTransport: HostTransport;
-    readonly logger?: RunnerLogger;
-  }) {
+  constructor(options: { readonly root: string; readonly hostTransport: HostTransport }) {
     this.#root = resolve(options.root);
     this.#hostTransport = options.hostTransport;
-    this.#logger = options.logger;
   }
 
   get root(): string {
@@ -91,7 +78,6 @@ export class AttachmentCache {
   /** The Host is authoritative; a new Runner reconstructs this disposable cache. */
   async reset(): Promise<void> {
     await Promise.all(this.#preparations.values());
-    await Promise.all([...this.#reconciles.keys()].map((id) => this.#cancelReconcile(id)));
     this.#verifiedFiles.clear();
     await rm(this.#root, { force: true, recursive: true });
     await ensurePrivateDirectory(this.#root);
@@ -122,35 +108,20 @@ export class AttachmentCache {
       input.signal.throwIfAborted();
       const directory = await this.directory(input.threadId);
       let inventory = new Map<string, ReadyRunnerAttachment>();
-      let complete = input.inventory?.complete ?? false;
-      for (const attachment of input.inventory?.inventory ?? [])
-        this.#addAttachment(inventory, input.threadId, attachment);
-      // A partial envelope may omit referenced files. A steer has no envelope.
-      if (!input.inventory || (!complete && [...input.required].some((id) => !inventory.has(id)))) {
+      if (input.inventory?.complete) {
+        for (const attachment of input.inventory.inventory)
+          this.#addAttachment(inventory, input.threadId, attachment);
+      } else {
         inventory = await this.#list(input);
-        complete = true;
       }
-      if (complete) await this.#prune(directory, inventory, input.signal);
-      const required = await this.#download(
-        directory,
-        [...inventory.values()].filter((file) => input.required.has(file.id)),
-        input,
-      );
-      const remaining = [...inventory.values()].filter((file) => !input.required.has(file.id));
-      if (!complete || remaining.length > 0) this.#reconcile(directory, input, remaining, complete);
-      return required;
+      await this.#prune(directory, inventory, input.signal);
+      return await this.#download(directory, [...inventory.values()], input);
     });
   }
 
   async #serialize<T>(threadId: string, work: () => Promise<T>): Promise<T> {
-    // Cancel now as well as after the prior foreground preparation settles,
-    // since that preparation may still be about to launch a reconcile.
-    this.#reconciles.get(threadId)?.abort.abort();
     const prior = this.#preparations.get(threadId) ?? Promise.resolve();
-    const result = prior.then(async () => {
-      await this.#cancelReconcile(threadId);
-      return work();
-    });
+    const result = prior.then(() => work());
     const done = result.then(
       () => undefined,
       () => undefined,
@@ -161,53 +132,6 @@ export class AttachmentCache {
     } finally {
       if (this.#preparations.get(threadId) === done) this.#preparations.delete(threadId);
     }
-  }
-
-  async #cancelReconcile(threadId: string): Promise<void> {
-    const previous = this.#reconciles.get(threadId);
-    previous?.abort.abort();
-    await previous?.done;
-  }
-
-  #reconcile(
-    directory: string,
-    input: AttachmentPreparation,
-    remaining: readonly ReadyRunnerAttachment[],
-    complete: boolean,
-  ): void {
-    const abort = new AbortController();
-    const signal = AbortSignal.any([abort.signal, input.signal]);
-    const scoped = { ...input, signal };
-    const done = Promise.resolve()
-      .then(async () => {
-        signal.throwIfAborted();
-        if (complete) {
-          await this.#download(directory, remaining, scoped);
-          return;
-        }
-        const inventory = await this.#list(scoped);
-        await this.#prune(directory, inventory, signal);
-        await this.#download(
-          directory,
-          [...inventory.values()].filter((file) => !input.required.has(file.id)),
-          scoped,
-        );
-      })
-      .catch((error: unknown) => {
-        if (!signal.aborted) {
-          this.#logger?.error("Attachment cache reconcile failed", {
-            threadId: input.threadId,
-            ...(error instanceof HostTransportError
-              ? { kind: error.kind, status: error.status, code: error.code, route: error.route }
-              : {}),
-          });
-        }
-      })
-      .finally(() => {
-        if (this.#reconciles.get(input.threadId)?.abort === abort)
-          this.#reconciles.delete(input.threadId);
-      });
-    this.#reconciles.set(input.threadId, { abort, done });
   }
 
   async #list(input: AttachmentPreparation): Promise<Map<string, ReadyRunnerAttachment>> {
@@ -306,7 +230,13 @@ export class AttachmentCache {
     this.#verifiedFiles.delete(path);
     await rm(path, { force: true });
 
-    const temporary = `${path}.${randomUUID()}.partial`;
+    // Stage outside the Thread directory so readers never see partial files.
+    const stagingDirectory = join(this.#root, ".staging");
+    await ensurePrivateDirectory(
+      stagingDirectory,
+      "Attachment cache staging path is not a directory",
+    );
+    const temporary = join(stagingDirectory, `${randomUUID()}.partial`);
     const route = hostRoute(runnerFileRoutePaths.attachmentContent, {
       attachmentId: attachment.id,
     });

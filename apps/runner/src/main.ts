@@ -489,7 +489,6 @@ async function startAgentsRunner(input: {
   const attachmentCache = new AttachmentCache({
     root: cacheRoot,
     hostTransport,
-    logger,
   });
   await attachmentCache.reset();
   const agentSkills = await loadAgentSkillBundle(execution.agentSkillsDirectory);

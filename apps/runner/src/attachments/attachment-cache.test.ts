@@ -45,16 +45,12 @@ function response(body: Buffer | object): IncomingMessage {
   return Object.assign(Readable.from([bytes]), { statusCode: 200 }) as unknown as IncomingMessage;
 }
 
-async function fixture(
-  request: HostTransport["request"],
-  logger?: ConstructorParameters<typeof AttachmentCache>[0]["logger"],
-) {
+async function fixture(request: HostTransport["request"]) {
   const root = await mkdtemp(join(tmpdir(), "opensteer-attachment-test-"));
   roots.push(root);
   return new AttachmentCache({
     root,
     hostTransport: { ...host, request },
-    ...(logger ? { logger } : {}),
   });
 }
 
@@ -85,38 +81,37 @@ describe("Runner attachment delivery", () => {
     expect(await readdir(directory)).toEqual([]);
   });
 
-  it("only waits for referenced files and cancels prior background reconcile on the next prepare", async () => {
-    const extra = { ...attachment, id: createId("attachment") };
-    const extraStarted = Promise.withResolvers<AbortSignal>();
-    const extraAborted = Promise.withResolvers<void>();
+  it("materializes all inline inventory files before returning and stages partials outside the Thread directory", async () => {
+    const extra = { ...attachment, id: createId("attachment"), name: "earlier.bin" };
+    const extraStarted = Promise.withResolvers<void>();
+    const releaseExtra = Promise.withResolvers<void>();
     const request = vi.fn<HostTransport["request"]>(async (path, init) => {
       expect(init?.headers).toEqual({ authorization: "Bearer current-run-token" });
       if (path.includes(extra.id)) {
-        const signal = init!.signal!;
-        extraStarted.resolve(signal);
-        return new Promise((_, reject) => {
-          signal.addEventListener(
-            "abort",
-            () => {
-              extraAborted.resolve();
-              reject(signal.reason);
-            },
-            { once: true },
-          );
-        });
+        extraStarted.resolve();
+        await releaseExtra.promise;
+        return response(bytes);
       }
       expect(path).toBe(`/v1/runner/attachments/${attachment.id}/content`);
       return response(bytes);
     });
     const cache = await fixture(request);
-    const result = await cache.prepare(prepare({ complete: true, inventory: [attachment, extra] }));
-    expect([...result.keys()]).toEqual([attachment.id]);
+    const directory = await cache.directory(attachment.threadId);
+    const preparation = cache.prepare(
+      prepare({ complete: true, inventory: [attachment, extra] }, [attachment.id]),
+    );
+    await extraStarted.promise;
+    // Partial files are staged outside the Thread directory so readers never see them.
+    expect(await readdir(join(directory, extra.id))).toEqual([]);
+    releaseExtra.resolve();
+    const result = await preparation;
+    expect([...result.keys()].sort()).toEqual([attachment.id, extra.id].sort());
     expect(await readFile(result.get(attachment.id)!.path)).toEqual(bytes);
-    const signal = await extraStarted.promise;
-    expect(signal.aborted).toBe(false);
+    expect(await readFile(result.get(extra.id)!.path)).toEqual(bytes);
+    expect(request).toHaveBeenCalledTimes(2);
+    // Prunes files no longer in the complete inline inventory on the next prepare.
     await cache.prepare(prepare({ complete: true, inventory: [attachment] }));
-    await extraAborted.promise;
-    expect(await readdir(await cache.directory(attachment.threadId))).toEqual([attachment.id]);
+    expect(await readdir(directory)).toEqual([attachment.id]);
     expect(request).toHaveBeenCalledTimes(2);
   });
 
@@ -145,8 +140,8 @@ describe("Runner attachment delivery", () => {
     expect((await result).size).toBe(5);
   });
 
-  it("reconciles partial inventory in the background and prunes removed files", async () => {
-    const extra = { ...attachment, id: createId("attachment") };
+  it("pages incomplete inventory, prunes removed files, and downloads all authorized files before returning", async () => {
+    const extra = { ...attachment, id: createId("attachment"), name: "older.bin" };
     const page = Promise.withResolvers<IncomingMessage>();
     const request = vi.fn<HostTransport["request"]>(async (path) =>
       path === "/v1/runner/attachments" ? page.promise : response(bytes),
@@ -155,17 +150,17 @@ describe("Runner attachment delivery", () => {
     const directory = await cache.directory(attachment.threadId);
     const removed = createId("attachment");
     await mkdir(join(directory, removed));
-    const result = await cache.prepare(prepare({ complete: false, inventory: [attachment] }));
-    expect([...result.keys()]).toEqual([attachment.id]);
+    const preparation = cache.prepare(prepare({ complete: false, inventory: [attachment] }));
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
     expect(await readdir(directory)).toContain(removed);
     page.resolve(response({ attachments: [attachment, extra], nextCursor: null }));
-    await vi.waitFor(async () => {
-      expect(await readFile(join(directory, extra.id, extra.name))).toEqual(bytes);
-      expect(await readdir(directory)).not.toContain(removed);
-    });
+    const result = await preparation;
+    expect([...result.keys()].sort()).toEqual([attachment.id, extra.id].sort());
+    expect(await readFile(join(directory, extra.id, extra.name))).toEqual(bytes);
+    expect(await readdir(directory)).not.toContain(removed);
     expect(request.mock.calls.map(([path]) => path)).toEqual([
-      `/v1/runner/attachments/${attachment.id}/content`,
       "/v1/runner/attachments",
+      `/v1/runner/attachments/${attachment.id}/content`,
       `/v1/runner/attachments/${extra.id}/content`,
     ]);
     await cache.clear(attachment.threadId);
@@ -227,7 +222,7 @@ describe("Runner attachment delivery", () => {
       expect(await readdir(directory)).toContain(removed);
       nextPage.resolve(response({ attachments: [attachment], nextCursor: null }));
       const resolved = await preparation;
-      expect([...resolved.keys()]).toEqual([attachment.id]);
+      expect(resolved.size).toBe(101);
       expect(await readFile(resolved.get(attachment.id)!.path)).toEqual(bytes);
       expect(await readdir(directory)).not.toContain(removed);
     } finally {
@@ -253,22 +248,5 @@ describe("Runner attachment delivery", () => {
       `/v1/runner/attachments/${attachment.id}/content`,
     ]);
     expect(await readdir(join(directory, attachment.id))).toEqual([]);
-  });
-
-  it("logs unsuccessful background downloads without failing preparation", async () => {
-    const log = vi.fn();
-    const request = vi.fn<HostTransport["request"]>(async () => {
-      throw new Error("transport-private-detail");
-    });
-    const cache = await fixture(request, { error: log, info: vi.fn() });
-    await expect(
-      cache.prepare(prepare({ complete: true, inventory: [attachment] }, [])),
-    ).resolves.toEqual(new Map());
-    await vi.waitFor(() =>
-      expect(log).toHaveBeenCalledExactlyOnceWith("Attachment cache reconcile failed", {
-        threadId: attachment.threadId,
-      }),
-    );
-    await cache.clear(attachment.threadId);
   });
 });
