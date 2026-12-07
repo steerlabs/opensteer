@@ -20,6 +20,10 @@ export function MobileNotificationsProvider(props: {
   );
 }
 
+export function useOptionalMobileNotifications(): MobileNotifications | null {
+  return useContext(MobileNotificationsContext);
+}
+
 export function useMobileNotifications(): MobileNotifications {
   const notifications = useContext(MobileNotificationsContext);
   if (notifications === null) {

@@ -41,12 +41,16 @@ export function GeneralSettingsForm(
   const quietTasks = props.quietTasks ?? null;
   return (
     <>
-      <Section title="Home">
+      <Section title="Main computer">
         <LinkRow
           detail={props.deployment.status}
-          onPress={props.onDeploymentAction}
+          {...(props.onDeploymentAction !== undefined
+            ? {
+                onPress: props.onDeploymentAction,
+                trailing: props.deployment.action.label,
+              }
+            : {})}
           title={props.deployment.title}
-          trailing={props.deployment.action.label}
         />
       </Section>
       {update === null ? null : (
