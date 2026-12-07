@@ -452,9 +452,10 @@ export class PluginHosting {
     const ownerId = accessOwner(actor);
     const appId = parseAppId(command.pluginId);
     return this.#locks.run(appId, async () => {
-      await this.#readmitCommandActor(actor, ownerId, command);
+      const ownStopId = await this.#readmitCommandActor(actor, ownerId, command);
       const app = await this.#plugin(ownerId, appId);
       const attempt = await openHostedAttempt(this.#database, appId);
+      if (ownStopId !== undefined && attempt?.id !== ownStopId) return;
       if (!app.hosted && !attempt) return;
       const hostedApps = this.#options.hostedApps;
       if (!hostedApps) throw signedOut("Sign in to your Opensteer account to manage shared apps.");
@@ -464,7 +465,8 @@ export class PluginHosting {
         this.#options.changed(ownerId, app.id);
       }
       const removeIfNeverLive =
-        command.removeIfNeverLive ?? (!app.hosted?.live && app.hosted?.status === "draft");
+        ownStopId === undefined &&
+        (command.removeIfNeverLive ?? (!app.hosted?.live && app.hosted?.status === "draft"));
       let cancelled: Awaited<ReturnType<HostedAppsClientPort["cancel"]>>;
       try {
         cancelled = await hostedApps.cancel(app.id, {
@@ -1211,7 +1213,7 @@ export class PluginHosting {
     actor: HostingActor,
     ownerId: UserId,
     command: Command,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     if (actor.kind !== "agent") return;
     const admission = await admitCommand(this.#database, {
       ownerUserId: ownerId,
@@ -1227,6 +1229,7 @@ export class PluginHosting {
         }),
       );
     }
+    return admission.ownStopId;
   }
 
   async #replayAccessCommand<Result>(identity: CommandIdentity): Promise<Result | undefined> {

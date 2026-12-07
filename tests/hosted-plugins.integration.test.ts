@@ -420,6 +420,13 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
             (error: { code?: string }) =>
               error instanceof OperationOutcomeUnknown ? "unknown" : (error.code ?? "error"),
           ),
+        updateGrant: (grant: AgentGrant) =>
+          connections.update(ownerId, {
+            connectionId: connection.id,
+            expectedRevision: caller.grantRevision,
+            grant,
+            accessMode: "approval-required",
+          }),
         /** Sends a publish and answers its attempt's operation ID. */
         async publish(command: Parameters<typeof dispatchCommand>[1]) {
           const outcome = await dispatchCommand(caller, command, door);
@@ -1493,11 +1500,12 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       expect(await narrowed.answer(remove("narrowed-remove"))).toBe("not_found");
 
       // Read-only: its own lineage does not make it a writer.
-      const reader = await h.agent({
+      const readGrant = {
         scope: "selected",
         tasks: false,
         resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
-      });
+      } satisfies AgentGrant;
+      const reader = await h.agent(readGrant);
       await reader.owns(pluginId);
       expect(await reader.answer(deploy("reader"))).toBe("forbidden");
       expect(await reader.answer(remove("reader-remove"))).toBe("forbidden");
@@ -1523,7 +1531,29 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       expect((await h.settledAttempt(inFlight.operationId)).outcome).toBe("cancelled");
       // Its first pin reads Agent home, which a selected grant never reaches; the version the
       // person pinned above ships again without it.
-      expect(await writer.answer({ ...deploy("writer"), version: 1 })).toBe("done");
+      const ownUpload = gate();
+      h.setHook(async ({ path }) => {
+        if (path !== "upload") return;
+        ownUpload.arrive();
+        await ownUpload.opened;
+      });
+      try {
+        const ownAttempt = await writer.publish({ ...deploy("writer"), version: 1 });
+        await ownUpload.reached;
+        expect((await writer.updateGrant(readGrant)).narrowed).toBe(true);
+        expect(
+          await writer.answer({ ...cancel("reader-remove-draft"), removeIfNeverLive: true }),
+        ).toBe("forbidden");
+        expect(await writer.answer(cancel("reader-cancel-own"))).toBe("done");
+        expect(await h.settledAttempt(ownAttempt.operationId)).toMatchObject({
+          connectionId: writer.id,
+          outcome: "cancelled",
+        });
+        expect(await h.cloud(pluginId)).not.toBeNull();
+      } finally {
+        ownUpload.release();
+        h.setHook(undefined);
+      }
     } finally {
       await h.close();
     }

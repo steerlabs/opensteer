@@ -1976,6 +1976,8 @@ export interface CommandAdmission {
   readonly reason?: CommandAskReason;
   /** Null for the person, who is admitted by the session and reads nothing. */
   readonly execution: ExecutionAuthority | null;
+  /** The exact attempt or run a reader can stop in its own lineage. */
+  readonly ownStopId?: string;
 }
 
 /** The store's own view of what a two-faced command does, reported inside its transaction. */
@@ -2089,10 +2091,11 @@ export async function admitCommand(
       )
     )
       return { execution, reach: outOfReach, unavailable: true };
-    // A plugin the person turned Off refuses every agent command about it, as its tools do; only
-    // the switch itself is the rule's to decide.
+    // A plugin the person turned Off refuses agent commands about it, except deciding the switch
+    // itself or stopping a reader's own work.
     if (
       reach.reach &&
+      reach.ownStopId === undefined &&
       governed.kind === "plugin" &&
       governed.id !== null &&
       input.command.type !== "plugins.access.set" &&
@@ -2170,6 +2173,8 @@ export async function admitCommand(
   // The same holding rule the listing reads, where it is admitted (and readmitted at the effect).
   if (connection && !lineageAllowsPersonalContext(connection) && anyoneChatHoldsNo(row))
     return { answer: "not_found", face: undefined, execution };
+  if (reach.ownStopId !== undefined)
+    return { answer: "now", face, execution, ownStopId: reach.ownStopId };
   const scope = effectiveGrantScope(execution);
   const caller: CommandRuleCaller = {
     connection: scope ? { grant: scope } : null,
@@ -2405,6 +2410,8 @@ interface CommandReach {
   readonly taskMode?: ThreadAccessMode;
   /** The governed thing's lineage is the caller's own; undefined where it has none. */
   readonly ownLineage?: boolean;
+  /** The in-lineage work a reader can stop without changing the plugin's standing state. */
+  readonly ownStopId?: string;
   /** The face the stored state shows, where the Home read it while finding the thing. */
   readonly face?: number;
   /** The governed task's environment, read where it is in reach. */
@@ -2425,6 +2432,36 @@ function commandCallerKey(execution: ExecutionAuthority): string | null {
     return execution.subject.bindingId;
   }
   return null;
+}
+
+/** Read the lineage of the work being stopped, which can differ from the plugin's origin. */
+async function ownPluginStop(
+  database: Kysely<DatabaseSchema>,
+  command: Command,
+  connectionId: string,
+): Promise<string | undefined> {
+  if (command.type === "plugins.hosted.cancel" && command.removeIfNeverLive !== true) {
+    const attempt = await database
+      .selectFrom("pluginServerAttempts")
+      .select("id")
+      .where("backend", "=", "hosted")
+      .where("resourceId", "=", command.pluginId)
+      .where("connectionId", "=", connectionId)
+      .where("terminalEvidenceAt", "is", null)
+      .executeTakeFirst();
+    return attempt?.id;
+  }
+  if (command.type === "plugins.workflow.stop") {
+    const run = await database
+      .selectFrom("pluginWorkflowAuthority")
+      .select("runId")
+      .where("pluginId", "=", command.pluginId)
+      .where("runId", "=", command.runId)
+      .where("starterConnectionId", "=", connectionId)
+      .executeTakeFirst();
+    return run?.runId ?? undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -2468,6 +2505,11 @@ async function commandReach(
         (face === undefined || index === face) && (effect !== "read" || also !== undefined),
     )
   ) {
+    const shape = face === undefined ? undefined : row.faces[face];
+    if (connection && shape?.class === "narrow" && shape.also === undefined) {
+      const ownStopId = await ownPluginStop(database, command, connection.agentConnectionId);
+      if (ownStopId !== undefined) return { ...inReach, ownLineage: true, ownStopId };
+    }
     const name = resource.kind === "plugin" ? "This plugin" : "This item";
     throw forbidden(`${name} is shared for reading only.`);
   }

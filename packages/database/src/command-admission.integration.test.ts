@@ -1046,7 +1046,7 @@ describeStore("one admission for Home commands", (it) => {
     expect(await activate(`connection:${withIt.id}`)).toBe("ask");
   });
 
-  it("refuses every write face on a plugin shared for reading only", async ({ storeFixture }) => {
+  it("limits read grants to reads and stops of their own plugin work", async ({ storeFixture }) => {
     const { f, database, connect } = await setup(storeFixture);
     await seedRetainedPackage(database, {
       ownerId: f.userId,
@@ -1055,13 +1055,33 @@ describeStore("one admission for Home commands", (it) => {
       digest: "b".repeat(64),
     });
     const granted = (access: "read" | "read-write") =>
-      connect({
-        scope: "selected",
-        tasks: true,
-        resources: [{ kind: "plugin", target: { kind: "installed", pluginId: "board" }, access }],
-      });
+      connect(
+        {
+          scope: "selected",
+          tasks: true,
+          resources: [{ kind: "plugin", target: { kind: "installed", pluginId: "board" }, access }],
+        },
+        access === "read" ? "approval-required" : "full-access",
+      );
     const reads = await granted("read");
     const writes = await granted("read-write");
+    await database
+      .updateTable("plugins")
+      .set({ originConnectionId: reads.id })
+      .where("id", "=", "board")
+      .execute();
+    await database
+      .insertInto("pluginScheduleAuthority")
+      .values({
+        pluginId: "board",
+        scheduleName: "daily",
+        enablerThreadId: null,
+        enablerConnectionId: reads.id,
+        modeCeiling: "full-access",
+        admittedGrantRevision: 1,
+        updatedAt: new Date(),
+      })
+      .execute();
     const commands = (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
       const row = commandTable[type] as CommandRow;
       if (row.scope !== "nameable") return [];
@@ -1082,12 +1102,38 @@ describeStore("one admission for Home commands", (it) => {
         subject: commandSubject(`connection:${connectionId}`),
         command,
       });
-    commands.push({
-      type: "plugins.access.set",
-      pluginId: "board",
-      access: "off",
-      idempotencyKey: randomUUID(),
-    });
+    const sharedNarrowing = [
+      { type: "plugins.access.set", access: "off" },
+      { type: "plugins.connection.set", connection: null },
+      { type: "plugins.schedule.configure", schedule: "daily", enabled: false },
+    ] as const;
+    for (const fields of sharedNarrowing)
+      commands.push({ ...fields, pluginId: "board", idempotencyKey: randomUUID() });
+    expect(
+      new Set(
+        commands.flatMap((command) => {
+          const face = commandFace(command);
+          return face !== undefined && commandTable[command.type].faces[face]?.class === "narrow"
+            ? [command.type]
+            : [];
+        }),
+      ),
+    ).toEqual(
+      new Set(
+        Object.entries(commandTable).flatMap(([type, entry]) => {
+          const row = entry as CommandRow;
+          return row.scope === "nameable" &&
+            row.governsKinds.includes("plugin") &&
+            row.faces.some((face) => face.class === "narrow")
+            ? [type]
+            : [];
+        }),
+      ),
+    );
+    const readOnlyRefusal = {
+      code: "forbidden",
+      message: "This plugin is shared for reading only.",
+    };
     expect(commands.map(({ type }) => type)).toContain("plugins.share.grant");
     for (const command of commands) {
       const row = commandTable[command.type] as CommandRow;
@@ -1095,12 +1141,68 @@ describeStore("one admission for Home commands", (it) => {
       if (face !== undefined && row.faces[face]?.class === "read") {
         await expect(admit(reads.id, command)).resolves.toMatchObject({ answer: "now" });
       } else {
-        await expect.soft(admit(reads.id, command), command.type).rejects.toMatchObject({
-          code: "forbidden",
-          message: "This plugin is shared for reading only.",
-        });
+        await expect
+          .soft(admit(reads.id, command), command.type)
+          .rejects.toMatchObject(readOnlyRefusal);
       }
     }
+    const operation = randomUUID();
+    const runId = `wfr_${randomUUID()}`;
+    await database
+      .insertInto("pluginServerAttempts")
+      .values({
+        id: operation,
+        connectionId: reads.id,
+        admittedGrantRevision: 1,
+        admittedAccessMode: "full-access",
+        threadId: null,
+        backend: "hosted",
+        resourceId: "board",
+        generation: 1,
+        runnerId: null,
+        runnerBootId: null,
+        runnerConnectionId: null,
+        sourceDigest: "a".repeat(64),
+      })
+      .execute();
+    await database
+      .insertInto("pluginWorkflowAuthority")
+      .values({
+        id: randomUUID(),
+        pluginId: "board",
+        startKey: null,
+        runId,
+        starterConnectionId: reads.id,
+        starterThreadId: null,
+        modeCeiling: "full-access",
+        admittedGrantRevision: 1,
+        createdAt: new Date(),
+      })
+      .execute();
+    const cancel = {
+      type: "plugins.hosted.cancel",
+      pluginId: "board",
+      idempotencyKey: randomUUID(),
+    } as const;
+    const stop = {
+      type: "plugins.workflow.stop",
+      pluginId: "board",
+      runId,
+      idempotencyKey: randomUUID(),
+    } as const;
+    const otherReader = await granted("read");
+    for (const [command, workId] of [
+      [cancel, operation],
+      [stop, runId],
+    ] as const) {
+      await expect
+        .soft(admit(reads.id, command))
+        .resolves.toMatchObject({ answer: "now", ownStopId: workId });
+      await expect(admit(otherReader.id, command)).rejects.toMatchObject(readOnlyRefusal);
+    }
+    await expect(admit(reads.id, { ...cancel, removeIfNeverLive: true })).rejects.toMatchObject(
+      readOnlyRefusal,
+    );
     for (const type of ["plugins.rename", "plugins.share.grant", "plugins.share.revoke"] as const) {
       const command = commands.find((command) => command.type === type)!;
       await expect(admit(writes.id, command)).resolves.not.toMatchObject({ answer: "not_found" });
