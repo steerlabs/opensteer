@@ -17,6 +17,9 @@
   plugin whose server is a launched or attached MCP server, get no share link; their detail
   shows no `share`. A cloud copy shipped from an earlier version keeps its links until the person
   turns them off or removes the copy, and the detail lists them.
+- **A plugin page opened without its own address has no bridge.** When the Home cannot give the
+  viewer the page's own origin (Safari on a loopback Home, for one), the page opens at its
+  capability path and `opensteer.info()` reads unavailable: no own-tool or Home calls, no events.
 - **A batch of direct plugin calls uses one runtime.** Call a composite plugin's sandbox tools
   and server tools in separate operations.
 - **A plugin keeps its sandbox once it has one.** Publishing or activating a later version
