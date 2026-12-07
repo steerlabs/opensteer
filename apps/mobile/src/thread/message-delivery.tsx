@@ -103,10 +103,11 @@ export const MessageDelivery = memo(function MessageDelivery(props: {
   /** The refusal in full, "Not sent. Message is too long."; shown only when rejected. */
   readonly rejection?: string | null;
   readonly onAction?: ((action: MessageDeliveryAction) => void) | undefined;
-  readonly copy?: Partial<typeof defaultCopy>;
+  /** What a waiting message says instead of "Waiting to send", such as while the main computer is asleep. */
+  readonly waiting?: string | null | undefined;
   readonly style?: ViewStyle;
 }): ReactNode {
-  const copy = { ...defaultCopy, ...props.copy };
+  const copy = props.waiting ? { ...defaultCopy, waiting: props.waiting } : defaultCopy;
   const unconfirmed = props.unconfirmed === true;
   const quiet = useQuietMoment(props.phase === "sending" ? props.since : null, quietMs);
   const dimmed = props.phase === "waiting" || (props.phase === "sending" && !quiet);

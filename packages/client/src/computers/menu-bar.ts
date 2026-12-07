@@ -6,6 +6,7 @@ import type {
 } from "@opensteer/protocol";
 import { agentWho, agentWhoName } from "../host/agent-identity.js";
 import { deviceCapabilitiesView, isHomeDevice } from "./devices.js";
+import { mainComputerAwayWords } from "../feedback/client-issue.js";
 import { menuBarWords } from "./menu-bar-copy.js";
 
 export const menuBarMaxHomes = 3;
@@ -572,7 +573,7 @@ function deviceStatus(
       ? {
           tone: "attention",
           reachable: false,
-          status: menuBarWords("menubar.status.unreachable", { home: home.name }),
+          status: mainComputerAwayWords(home.name).title,
         }
       : { tone: "off", reachable: true, status: menuBarWords("menubar.status.paused") };
   if (home.runner === "running")
@@ -581,7 +582,7 @@ function deviceStatus(
     return {
       tone: "attention",
       reachable: false,
-      status: menuBarWords("menubar.status.unreachable", { home: home.name }),
+      status: mainComputerAwayWords(home.name).title,
     };
   return { tone: "busy", reachable: false, status: menuBarWords("menubar.status.reconnecting") };
 }

@@ -214,14 +214,14 @@ describe("menu bar state from this Mac alone", () => {
     unsubscribe();
     const status = await menu.status();
     expect(status.homes.map((home) => home.status)).toEqual([
-      "This Mac is your Home · Running",
-      "Can’t reach Office",
+      "This Mac is your main computer · Running",
+      "Office is asleep",
     ]);
     expect(status.rightNow.map((row) => [row.actor.label, row.using])).toEqual([
       ["Book flights", "Notes"],
       ["An agent", "A browser profile"],
     ]);
-    expect(status.stop.offline).toBe("Works even while Office is unreachable.");
+    expect(status.stop.offline).toBe("Works even while Office is asleep.");
     expect(status.needsYou).toBeNull();
     fake.release();
     void reading;

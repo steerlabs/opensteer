@@ -60,7 +60,6 @@ import {
   pluginAuthorizationCompletionPath,
   subscribePluginSignInReturns,
 } from "./integrations/plugin-sign-in-surface.js";
-import { hostsDeployment } from "@opensteer/client/computers";
 import { UnreachableHomeLine } from "./components/asleep-moment.js";
 import { DevicePage } from "./components/devices/device-page.js";
 import { OtherDevicePage } from "./components/devices/other-device-page.js";
@@ -167,14 +166,11 @@ export function App({
         desktopBridge={desktopBridge}
         home={() => {
           const identity = snapshot.identityConfig;
-          const name =
-            snapshot.machines.find(hostsDeployment)?.name ?? identity?.deployment.name ?? null;
-          return identity && snapshot.deploymentId && name
+          return identity && snapshot.deploymentId
             ? {
                 exposure: identity.exposure,
                 deploymentId: snapshot.deploymentId,
                 hostedHere: false,
-                macName: name,
                 portalOrigin: identity.portalOrigin,
               }
             : null;

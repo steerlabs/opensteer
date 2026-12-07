@@ -357,7 +357,7 @@ describe("mobile task mark review journeys", () => {
     },
   );
 
-  it("says the Home still trying under the title, and offers to try now from its menu", async () => {
+  it("says the main computer is asleep under the title, with nothing to press", async () => {
     const host = await client();
     const thread = host.getSnapshot().threads.find(({ purpose }) => purpose === "task")!;
     const retry = vi.fn();
@@ -397,13 +397,14 @@ describe("mobile task mark review journeys", () => {
       headerTitle: () => ReactNode;
     };
     const container = render(options.headerTitle());
-    expect(container.textContent).toContain("Can't reach Studio Mac");
+    expect(container.textContent).toContain("Studio Mac is asleep");
     expect(container.textContent).not.toContain("Studio Mac offline");
     expect(container.querySelector('[aria-label$="Actions"]')?.getAttribute("aria-label")).toBe(
-      "Tokyo flights, Can't reach Studio Mac. Actions",
+      "Tokyo flights, Studio Mac is asleep. Actions",
     );
-    await press(container, "Try connecting now");
-    expect(retry).toHaveBeenCalledOnce();
+    // Asleep has nothing to press: Opensteer continues when it wakes.
+    expect(container.querySelector('[aria-label="Try connecting now"]')).toBeNull();
+    expect(retry).not.toHaveBeenCalled();
     // The client's own connection again, for its disposal.
     Reflect.deleteProperty(host, "connection");
   });

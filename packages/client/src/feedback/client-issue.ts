@@ -148,7 +148,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "browser-input-overload": "The page isn't responding.",
   "browser-capture-limit": "Too many pages are being watched.",
   "browser-input-owner-conflict": "Someone else is using this page.",
-  "personal-remote-access-off": "Turn on Remote access to add a computer.",
+  "personal-remote-access-off": "Sign in on your main computer first, then add this one.",
   "device-offline": "Open Opensteer on the device and keep it open, then try again.",
   "device-asleep": "This device is asleep. Wait until it wakes, then try again.",
   "computer-app-connecting": "Opensteer on the device is still connecting. Try again in a moment.",
@@ -226,6 +226,54 @@ export function clientDisplayName(
   return sentenceStart ? `Y${fallback.slice(1)}` : fallback;
 }
 
+/**
+ * The one way every app says the main computer can't be reached from here: it is asleep, and
+ * Opensteer continues when it wakes. Screens never write their own words for this. The account
+ * does not say apart a main computer that signed out from one that is asleep, so both read as
+ * asleep.
+ */
+export interface MainComputerAwayWords {
+  /** "Studio Mac is asleep" */
+  readonly title: string;
+  readonly detail: string;
+  /** What a message written meanwhile says instead of "Waiting to send". */
+  readonly waiting: string;
+}
+
+/** `name` is the main computer's own name; without a safe one, "your computer". */
+export function mainComputerAwayWords(name: string | null | undefined): MainComputerAwayWords {
+  return {
+    title: `${clientDisplayName(name, "computer", true)} is asleep`,
+    detail: "Opensteer continues when it wakes.",
+    waiting: `Sends when ${clientDisplayName(name)} wakes`,
+  };
+}
+
+type AwayState = Pick<
+  import("../connections/connection-controller.js").ClientConnectionState,
+  "issue" | "name" | "phase" | "route" | "showInterruption"
+>;
+
+/**
+ * The words for this connection while its main computer is away (it can't be reached, past the
+ * quiet moment, and it is not Opensteer on this very computer failing to answer); null otherwise.
+ */
+export function mainComputerAwayFor(state: AwayState): MainComputerAwayWords | null {
+  const issue = state.issue;
+  const away =
+    state.showInterruption &&
+    state.phase !== "ready" &&
+    issue?.code === "connection" &&
+    issue.reason === "unreachable" &&
+    (state.route ?? issue.route) !== "same-computer";
+  return away ? mainComputerAwayWords(state.name) : null;
+}
+
+function awayPresentation(name: string | null | undefined): ClientIssuePresentation {
+  const { title, detail } = mainComputerAwayWords(name);
+  return { title, detail, action: null };
+}
+
 export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation {
   const name = clientDisplayName(issue.name, issue.target);
   const subject = clientDisplayName(issue.name, issue.target, true);
@@ -239,12 +287,9 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
       return issue.reason === "offline"
         ? result("Offline")
         : issue.reason === "unreachable"
-          ? result(
-              issue.route === "same-computer"
-                ? "Opensteer isn't responding"
-                : `Can't reach ${name}`,
-              "retry",
-            )
+          ? issue.route === "same-computer"
+            ? result("Opensteer isn't responding", "retry")
+            : awayPresentation(issue.name)
           : result("Reconnecting…");
     case "sign-in":
       return result("Signed out", "sign-in");
@@ -278,7 +323,9 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
       return issue.reason === undefined
         ? result(`Not ${issue.done ?? "changed"}.`, "retry")
         : result(
-            `Not ${issue.done ?? "changed"}. ${issue.reason === "offline" ? "You're offline." : `Can't reach ${name}.`}`,
+            issue.reason === "offline"
+              ? `Not ${issue.done ?? "changed"}. You're offline.`
+              : mainComputerAwayWords(issue.name).title,
           );
     case "message-removed-locally":
       return result(`Removed here. If it already reached ${name}, it may still appear.`);
@@ -338,15 +385,9 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
 }
 
 /** `computer` is the verified name of the computer the message went to, when the issue has none. */
-export function presentMessageDelivery(
-  phase: "waiting" | "sending" | "rejected",
-  issue?: ClientIssue,
-  computer?: string | null,
-): string {
+export function presentMessageDelivery(issue?: ClientIssue, computer?: string | null): string {
   if (issue?.code === "unconfirmed")
     return presentClientIssue({ happened: "this message was sent", ...issue }).title;
-  if (phase === "sending") return "Sending…";
-  if (phase === "waiting") return "Waiting to send";
   return `Not sent. ${presentMessageRejection(
     issue && !issue.name && computer ? { ...issue, name: computer } : issue,
   )}`;
@@ -445,11 +486,7 @@ export function presentConnectionGate(
             detail: "Opensteer on this computer isn't responding right now.",
             action: "retry",
           }
-        : {
-            title: `Can't reach ${name}`,
-            detail: "Make sure it's on and connected to the internet.",
-            action: "retry",
-          };
+        : awayPresentation(state.name);
     if (state.phase === "connecting")
       return {
         title: presentConnectionStarting(state.name, state.target),
@@ -510,11 +547,7 @@ export function presentConnectionDetail(
                   "Opensteer on this computer isn't responding right now. Opensteer keeps trying.",
                 action: "retry",
               }
-            : {
-                title: "Can't reach it",
-                detail: "Make sure it's on and connected to the internet. Opensteer keeps trying.",
-                action: "retry",
-              }
+            : awayPresentation(issue.name)
           : {
               title: "Reconnecting…",
               detail:

@@ -8,7 +8,6 @@ import { cloudSuggestionQuietMs } from "./cloud-computer.js";
 import { computerStatus } from "./computers.js";
 import { devicesCopy, deviceWords, homeKeptWords, type DevicesCopyId } from "./devices-copy.js";
 import {
-  asleepGateLine,
   asleepToolFailure,
   cloudSuggestionDismissed,
   cloudSuggestionShown,
@@ -455,11 +454,6 @@ describe("the asleep moment", () => {
       expect(
         cloudSuggestionVisible({ homeKind: kind, memory: null, moment: "gate:1", now: at }),
       ).toBe(false);
-    expect(asleepGateLine({ macName: "Studio Mac", homeKind: "mac" })).toBe(
-      "Studio Mac isn’t reachable. It may be asleep or offline. Agents can’t use it until it’s back.",
-    );
-    expect(asleepGateLine({ macName: "Studio Mac", homeKind: "cloud" })).toBeNull();
-    expect(asleepGateLine({ macName: "Studio Mac", homeKind: "server" })).toBeNull();
   });
 
   it("shows at most once in 14 days, staying with the moment it first showed in", () => {

@@ -320,8 +320,8 @@ describe("Welcome and root states", () => {
           }),
         ),
       );
-      expect(container.textContent).toContain("Can't reach Tim's MacBook Pro");
-      expect(container.textContent).toContain("It connects by itself when it returns.");
+      expect(container.textContent).toContain("Tim's MacBook Pro is asleep");
+      expect(container.textContent).toContain("Opensteer continues when it wakes.");
       expect(buttons().map((item) => item.textContent)).toEqual(["Try again", "Sign out"]);
       expect(container.textContent).not.toMatch(/Get Opensteer|Cloud Computer|Add|Create/iu);
       await click("Try again");

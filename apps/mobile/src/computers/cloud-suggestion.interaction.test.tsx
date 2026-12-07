@@ -71,10 +71,9 @@ function moment(props: {
 
 describe("the asleep moment on the phone", () => {
   it("shows on the gate for a Mac Home, with the link and Not now, and remembers it showed", async () => {
-    await show(<GateAsleepLine deploymentId="dep_1" macHome name="Studio Mac" />);
-    expect(text()).toContain(
-      "Studio Mac isn’t reachable. It may be asleep or offline. Agents can’t use it until it’s back.",
-    );
+    await show(<GateAsleepLine deploymentId="dep_1" macHome />);
+    // The gate itself says it is asleep; under it, only the offer.
+    expect(text()).not.toContain("asleep");
     await act(async () => button("Keep agents working while your Mac sleeps")?.click());
     expect(store.navigated).toEqual(["CloudComputer"]);
     expect(JSON.parse(store.items.get(cloudSuggestionStorageKey)!)).toMatchObject({
@@ -84,7 +83,7 @@ describe("the asleep moment on the phone", () => {
   });
 
   it("never shows on the gate of a server or a Cloud Computer", async () => {
-    await show(<GateAsleepLine deploymentId="dep_1" macHome={false} name="Opensteer" />);
+    await show(<GateAsleepLine deploymentId="dep_1" macHome={false} />);
     expect(text()).toBe("");
     for (const homeKind of ["server", "cloud"] as const) {
       await show(moment({ homeKind, moment: `gate:${homeKind}` }));

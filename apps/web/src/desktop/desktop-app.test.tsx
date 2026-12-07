@@ -1481,9 +1481,9 @@ describe("the main computer's entry screens", () => {
     await act(async () => mac.button("Add this Mac").click());
     await mac.emit(snapshot({ ...first, revision: 3 }));
     expect(mac.text()).toContain("This Mac is added to Opensteer");
-    expect(mac.text()).toContain("Your main computer isn’t reachable right now");
+    expect(mac.text()).toContain("Your computer is asleep");
     expect(mac.text()).toContain("It connects by itself when your main computer is back.");
-    expect(mac.text()).toContain("Cloud Computer is asleep.");
+    expect(mac.text()).toContain("Opensteer continues when it wakes.");
     expect(mac.text()).not.toContain("another");
     expect(mac.bridge.select).not.toHaveBeenCalled();
     await mac.emit(

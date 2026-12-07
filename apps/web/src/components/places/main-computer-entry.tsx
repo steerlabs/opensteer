@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { mainComputerAwayWords } from "@opensteer/client/feedback";
 import type {
   DeploymentAccessSnapshot,
   DesktopMainComputerStanding,
@@ -301,15 +302,8 @@ export function AddThisMacScreen({
         title="This Mac is added to Opensteer"
       >
         <div aria-live="polite" className="place-card" role="status">
-          <p className="place-card__title">
-            {computer ?? "Your main computer"} isn’t reachable right now
-          </p>
-          <p className="place-card__body">
-            {row?.statusInfo.reason ??
-              (computer
-                ? `${computer} is asleep, or Opensteer isn’t open on it.`
-                : "It may be asleep, or Opensteer isn’t open on it.")}
-          </p>
+          <p className="place-card__title">{mainComputerAwayWords(computer).title}</p>
+          <p className="place-card__body">{mainComputerAwayWords(computer).detail}</p>
           <button
             className="btn btn--small btn--ghost"
             disabled={pending}

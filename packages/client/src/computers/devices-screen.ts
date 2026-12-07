@@ -477,16 +477,6 @@ export const cloudSuggestionWords: CloudSuggestionWords = {
   notNowDetail: cloudWords("cloud.notNowDetail"),
 };
 
-/** The gate's line when a Mac Home can't be reached; null for any other Home. */
-export function asleepGateLine(input: {
-  readonly macName: string;
-  readonly homeKind: HomeKind | null;
-}): string | null {
-  return input.homeKind === "mac" || input.homeKind === "this-mac"
-    ? deviceWords("asleep.gate", { device: input.macName })
-    : null;
-}
-
 /**
  * A tool call the Home refused because the Device it needed is asleep: the Home's own
  * `computer_asleep` code, never a guess from words. Names the Device the Home's refusal

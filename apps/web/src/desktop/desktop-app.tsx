@@ -635,7 +635,6 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
                 exposure: selected.access === "native" ? "networked" : "loopback",
                 deploymentId: selected.id,
                 hostedHere: selected.onThisComputer,
-                macName: selected.name,
                 portalOrigin: hostClient?.getSnapshot().identityConfig?.portalOrigin ?? null,
               }
             : null

@@ -18,7 +18,11 @@ import {
 import { ActionLine } from "./action-line.js";
 import { MessageDelivery } from "./message-delivery.js";
 import { Refusal, useAction } from "./use-action.js";
-import { TranscriptImageContext, useClientConnectionName } from "@opensteer/client/react";
+import {
+  TranscriptImageContext,
+  useClientConnectionName,
+  useMainComputerAway,
+} from "@opensteer/client/react";
 import { AssetImage } from "./asset-image.js";
 import {
   compactionDisclosure,
@@ -3085,6 +3089,7 @@ function OwnMessage({
   const message = useTranscriptMessage(client, threadId, previewMessage, open);
   const outbox = client ? hostMessageOutbox(client) : null;
   const computer = useClientConnectionName(client?.connection ?? null);
+  const away = useMainComputerAway(client?.connection ?? null);
   const local = message.localDelivery;
   const sendKey = message.clientSendKey ?? message.id;
   const deliveryFeedback = useContext(DeliveryFeedback);
@@ -3162,13 +3167,10 @@ function OwnMessage({
       unconfirmed={unconfirmed}
       onAction={(action) => void takeBack.run(action)}
       phase={local?.phase ?? "delivered"}
-      rejection={
-        local?.phase === "rejected"
-          ? presentMessageDelivery("rejected", local.issue, computer)
-          : null
-      }
+      rejection={local?.phase === "rejected" ? presentMessageDelivery(local.issue, computer) : null}
       showStatus={statusShown}
       since={since}
+      waiting={away?.waiting}
     >
       <div
         className={queued ? "msg--user-row msg--queued" : "msg--user-row"}

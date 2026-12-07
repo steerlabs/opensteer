@@ -60,8 +60,6 @@ export const devicesCopy = {
   "home.address": "Address",
   "home.version": "Version",
   "home.owner": "Signed in as owner",
-  "asleep.gate":
-    "{device} isn’t reachable. It may be asleep or offline. Agents can’t use it until it’s back.",
   "asleep.activity": "Couldn’t reach {device}: asleep",
   "asleep.someDevice": "a device",
 } as const;

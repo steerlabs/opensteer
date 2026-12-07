@@ -1,4 +1,5 @@
 import { DeploymentIdSchema } from "@opensteer/core";
+import { mainComputerAwayWords } from "@opensteer/client/feedback";
 import { useId, useState } from "react";
 import { usePersonalRemoteAccess } from "@opensteer/client/react";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
@@ -168,8 +169,7 @@ function useRemoteAccessOff(): boolean {
 function RemoteAccessOffNotice({ homeName }: { readonly homeName: string }) {
   return useRemoteAccessOff() ? (
     <p className="notice" role="status">
-      {homeName} isn’t reachable from other devices right now. Make sure it’s awake and online, then
-      try again.
+      {mainComputerAwayWords(homeName).title}. {mainComputerAwayWords(homeName).detail}
     </p>
   ) : null;
 }
