@@ -5,6 +5,7 @@ import { AgentConnectionStore, PluginHostingStore, PluginStore } from "@openstee
 import { sql } from "kysely";
 import { expect, it, vi, type TestContext } from "vitest";
 import { z } from "zod";
+import { CommandTools } from "../mcp/handlers/commands.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import { pluginFixture, runnerHome, stdio } from "./parts/server-runner.test-support.js";
 
@@ -857,10 +858,86 @@ it(
       });
       expect(narrowed).toMatchObject({ ok: true });
       const answered = await installing;
-      // The install happened: its answer says so, or says it is unknown, and never that it failed.
       expect(await installed()).toEqual([{ activeVersion: 1 }]);
       expect(answered.isError, JSON.stringify(answered.structuredContent)).not.toBe(true);
-      expect(["done", "unknown"]).toContain(answered.structuredContent?.status);
+      expect(answered.structuredContent).toEqual({
+        status: "unknown",
+        next: "Opensteer could not confirm whether the command ran.",
+      });
+    } finally {
+      release.resolve();
+    }
+  },
+);
+
+it.for(["done", "failed"] as const)(
+  "redacts a catalog install that the command door settled as %s before access changed",
+  { timeout: 240_000 },
+  async (status, test) => {
+    const { host } = await publishingHome(test);
+    const agent = await connectAgent(host, { scope: "everything" });
+    test.onTestFinished(() => agent.close());
+    if (status === "failed")
+      vi.spyOn(host.runtime.plugins, "install").mockResolvedValueOnce({
+        status: "build-error",
+        error: { message: "Private build diagnostic" },
+      });
+    const settled = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const command = CommandTools.prototype.opensteer_command;
+    vi.spyOn(CommandTools.prototype, "opensteer_command").mockImplementationOnce(async function (
+      this: CommandTools,
+      call,
+    ) {
+      try {
+        return await command.call(this, call);
+      } finally {
+        settled.resolve();
+        await release.promise;
+      }
+    });
+    const installing = agent.call("opensteer_command", {
+      command: {
+        type: "plugins.install",
+        source: { kind: "catalog", catalogId: "fixture" },
+        idempotencyKey: randomUUID(),
+      },
+    });
+    try {
+      await Promise.race([settled.promise, installing]);
+      expect(
+        await host.store.database
+          .selectFrom("commandAttempts")
+          .select("state")
+          .where("connectionId", "=", agent.id)
+          .where("type", "=", "plugins.install")
+          .execute(),
+      ).toEqual([{ state: status }]);
+      const narrowed = await host.api["commands.dispatch"]({
+        type: "connection.update",
+        connectionId: agent.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [] },
+        idempotencyKey: randomUUID(),
+      });
+      expect(narrowed).toMatchObject({ ok: true });
+      const answered = await installing;
+      if (status === "done") {
+        expect(answered.isError).not.toBe(true);
+        expect(answered.structuredContent).toEqual({
+          status: "done",
+          result: { type: "plugins.install" },
+        });
+      } else {
+        expect(answered.isError).toBe(true);
+        expect(answered.structuredContent).toEqual({
+          error: {
+            code: "access_changed",
+            message: "The person changed this agent's access.",
+            next: "Call again; it now answers under the changed access.",
+          },
+        });
+      }
     } finally {
       release.resolve();
     }

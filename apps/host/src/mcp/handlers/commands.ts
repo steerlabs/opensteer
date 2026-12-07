@@ -251,7 +251,8 @@ export class CommandTools {
     caller,
     input,
     operationKey,
-    registerCommandReceipt,
+    signal,
+    observeCommandEffect,
   }: ToolCall<"opensteer_command">) {
     const requests = this.#requests();
     if ((input.command === undefined) === (input.withdraw === undefined))
@@ -289,7 +290,8 @@ export class CommandTools {
       return tooled(
         await dispatchCommand(caller, command, {
           ...this.#door(caller, origin, task.id, reason),
-          registerReceipt: registerCommandReceipt,
+          observeEffect: observeCommandEffect,
+          signal,
         }),
       );
     }
@@ -299,7 +301,8 @@ export class CommandTools {
     return tooled(
       await dispatchCommand(caller, command, {
         ...this.#connectionDoor(caller, input.taskId, reason),
-        registerReceipt: registerCommandReceipt,
+        observeEffect: observeCommandEffect,
+        signal,
       }),
     );
   }

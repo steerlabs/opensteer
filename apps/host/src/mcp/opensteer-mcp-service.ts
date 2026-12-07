@@ -100,7 +100,7 @@ import { browserConnectCompletedNext } from "./handlers/browser.js";
 import { endedScriptOutput } from "./handlers/direct.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import type { AgentToolHandlers, ToolCall } from "./handlers/types.js";
-import type { RegisterCommandReceipt } from "../commands/dispatch.js";
+import type { ObserveCommandEffect } from "../commands/dispatch.js";
 
 /**
  * The tool a name resolves to for this caller. `discover` exists only for a connected agent;
@@ -180,7 +180,7 @@ const retiringRefusalGraceMs = 1_000;
 interface McpCall {
   readonly stop: AbortController;
   operationKey?: string;
-  commandReceipt?: Parameters<RegisterCommandReceipt>;
+  commandEffect?: Parameters<ObserveCommandEffect>;
   ended?: Promise<AgentAccessChange>;
 }
 
@@ -191,16 +191,27 @@ interface McpCall {
  * script output, result body, diagnostics or target names. A call with no operation (a read, a
  * wait, discover) gets the Home's words alone.
  */
-function receiptAfterAccessChange(
+async function receiptAfterAccessChange(
   result: Awaited<ReturnType<OpensteerMcpService["callToolResult"]>>,
   change: AgentAccessChange,
+  commandEffect?: McpCall["commandEffect"],
 ) {
+  if (commandEffect) {
+    const [type, readStatus] = commandEffect;
+    const status = await readStatus();
+    if (status === "done") return agentToolRecordResult({ status, result: { type } });
+    if (status === "unknown")
+      return agentToolRecordResult({
+        status,
+        next: "Opensteer could not confirm whether the command ran.",
+      });
+  }
   const words = agentAccessChangeWords[change];
   const receipt = result.structuredContent as Record<string, unknown> | undefined;
   const taskId = ThreadIdSchema.safeParse(receipt?.taskId).data;
   const operationId = AgentOperationIdSchema.safeParse(receipt?.operationId).data;
   const status = receipt?.status;
-  if (!taskId || !operationId)
+  if (commandEffect || !taskId || !operationId)
     return agentToolFailureResult({
       code: "access_changed",
       message: words.message,
@@ -727,8 +738,8 @@ export class OpensteerMcpService {
           ...(call
             ? {
                 keyed: (key: string) => (call.operationKey = key),
-                registerCommandReceipt: (...receipt: Parameters<RegisterCommandReceipt>) => {
-                  call.commandReceipt = receipt;
+                observeCommandEffect: (...effect: Parameters<ObserveCommandEffect>) => {
+                  call.commandEffect = effect;
                 },
               }
             : {}),
@@ -741,18 +752,9 @@ export class OpensteerMcpService {
             ? { caller: extra.authInfo.extra.caller as AgentCaller }
             : {}),
         });
-        // After the session's authority ends, only the effect's receipt is visible. A command
-        // can read its own commit evidence even when the transport aborted the tool's wait.
-        if (!call?.ended) return result;
-        if (call.commandReceipt) {
-          const [type, committed] = call.commandReceipt;
-          return agentToolRecordResult(
-            (await committed().catch(() => false))
-              ? { status: "done", result: { type } }
-              : { status: "unknown", next: "Opensteer could not confirm whether the command ran." },
-          );
-        }
-        return receiptAfterAccessChange(result, await call.ended);
+        return call?.ended
+          ? receiptAfterAccessChange(result, await call.ended, call.commandEffect)
+          : result;
       });
     };
 
@@ -865,7 +867,7 @@ export class OpensteerMcpService {
       readonly longRequestHold?: boolean;
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
-      readonly registerCommandReceipt?: RegisterCommandReceipt;
+      readonly observeCommandEffect?: ObserveCommandEffect;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
     },
@@ -971,8 +973,8 @@ export class OpensteerMcpService {
             operationKey: identity.operationKey,
             signal,
             ...(identity.keyed ? { keyed: identity.keyed } : {}),
-            ...(identity.registerCommandReceipt
-              ? { registerCommandReceipt: identity.registerCommandReceipt }
+            ...(identity.observeCommandEffect
+              ? { observeCommandEffect: identity.observeCommandEffect }
               : {}),
             ...(pluginHome ? { resolveCaller } : {}),
             ...(identity.hold === false ? { hold: false as const } : {}),
@@ -1105,7 +1107,7 @@ export class OpensteerMcpService {
       readonly resolveCaller?: () => Promise<AgentCaller>;
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
-      readonly registerCommandReceipt?: RegisterCommandReceipt;
+      readonly observeCommandEffect?: ObserveCommandEffect;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
     },
@@ -1331,8 +1333,8 @@ export class OpensteerMcpService {
         input,
         operationKey: key,
         ...(identity.signal ? { signal: identity.signal } : {}),
-        ...(identity.registerCommandReceipt
-          ? { registerCommandReceipt: identity.registerCommandReceipt }
+        ...(identity.observeCommandEffect
+          ? { observeCommandEffect: identity.observeCommandEffect }
           : {}),
         ...(identity.hold === false ? { hold: false as const } : {}),
       };

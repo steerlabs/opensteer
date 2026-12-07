@@ -43,6 +43,7 @@ export type CommandEffectOutcome<T> =
   | { readonly status: "failed"; readonly error: unknown; readonly receipt?: FailedReceipt }
   /** It may have happened: never failed, never completed, never retried by the Home. */
   | { readonly status: "unknown"; readonly error: unknown; readonly receipt?: IncompleteReceipt };
+export type CommandEffectStatus = CommandEffectOutcome<unknown>["status"];
 
 type DoneReceipt = Extract<CommandRequestOutcome, { status: "done" }>;
 type FailedReceipt = Extract<CommandRequestOutcome, { status: "failed" }> & {
@@ -234,13 +235,18 @@ export async function runCommandEffect<T>(input: {
   readonly attempt: CommandAttemptInput;
   readonly readmit?: ((transaction: Kysely<DatabaseSchema>) => Promise<void>) | undefined;
   readonly act: (replaying: boolean) => Promise<T>;
+  /** The effect's known status, even if writing the attempt's receipt is still in progress. */
+  readonly onStatus?: (status: CommandEffectStatus) => void;
   /** Runs a lost attempt receipt's one later write (default: after 30 seconds). */
   readonly later?: LaterWork;
 }): Promise<CommandEffectOutcome<T>> {
   const outside = commandEffect(input.row) === "outside";
   const begun =
     (outside || input.record) && input.attempts
-      ? await input.attempts.begin(input.attempt, input.readmit)
+      ? await input.attempts.begin(input.attempt, input.readmit).catch((error: unknown) => {
+          input.onStatus?.("failed");
+          throw error;
+        })
       : null;
   // One key, one attempt (K1): one that is running or may have happened is not sent again.
   if (begun?.kind === "prior" && begun.state !== "done")
@@ -249,8 +255,10 @@ export async function runCommandEffect<T>(input: {
   if (begun?.kind === "prior" && policy && typeof policy !== "function") {
     const receipt = begun.outcome;
     const result = receipt?.status === "done" ? policy.replay(receipt.result) : undefined;
-    if (receipt?.status === "done" && result?.type === input.attempt.type)
+    if (receipt?.status === "done" && result?.type === input.attempt.type) {
+      input.onStatus?.("done");
       return { status: "done", output: result as T, receipt };
+    }
     return {
       status: "unknown",
       error: new Error("The original command result was not recorded."),
@@ -266,7 +274,8 @@ export async function runCommandEffect<T>(input: {
   // the row stays `running` until the Home's startup recovery settles it `unknown`: still true to
   // rule 4 (it may have happened, and nothing runs it again), and to rule 3 (a Disconnect waiting
   // on it shows no end until there is evidence). No retry loop.
-  const settle = async (state: "done" | "failed" | "unknown", receipt?: Receipt) => {
+  const settle = async (state: CommandEffectStatus, receipt?: Receipt) => {
+    input.onStatus?.(state);
     if (!id || !input.attempts) return;
     const attempts = input.attempts;
     const warn = (error: unknown) =>
