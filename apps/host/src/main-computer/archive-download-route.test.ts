@@ -90,4 +90,40 @@ describe("the Opensteer archive download", () => {
       "opensteer-2027-01-02.tar",
     );
   });
+
+  it("refuses GET requests and connected agent tokens before exporting", async () => {
+    const exports: { quiesced?: boolean }[] = [];
+    const { app } = server(exports);
+    expect((await app.inject({ method: "GET", url: archiveDownloadPath })).statusCode).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: archiveDownloadPath,
+          headers: { authorization: "Bearer ost_mcp_agent_token" },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(exports).toEqual([]);
+  });
+
+  it("handles an immediate export failure without an uncaught stream error", async () => {
+    const app = Fastify();
+    apps.push(app);
+    registerArchiveDownload(
+      app,
+      {
+        authenticateSession: async () => ({ user: { id: owner } }) as never,
+      },
+      async () => undefined,
+      async () => {
+        throw new Error("pg_dump unavailable");
+      },
+    );
+    app.setErrorHandler((_error, _request, reply) => {
+      void reply.status(500).send({});
+    });
+    const response = await app.inject({ method: "POST", url: archiveDownloadPath });
+    expect(response.statusCode).toBe(500);
+  });
 });

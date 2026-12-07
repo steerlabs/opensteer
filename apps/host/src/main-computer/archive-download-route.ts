@@ -33,9 +33,14 @@ export function registerArchiveDownload(
     reply.raw.once("close", () => {
       if (!reply.raw.writableFinished) abandon();
     });
-    void exportArchive(body).catch((error: unknown) => {
-      request.log.warn({ err: error }, "The Opensteer archive download failed");
-      body.destroy(error instanceof Error ? error : new Error(String(error)));
+    // Start exporting on the next tick so Fastify attaches its stream error listener first.
+    queueMicrotask(() => {
+      void Promise.resolve()
+        .then(() => exportArchive(body))
+        .catch((error: unknown) => {
+          request.log.warn({ err: error }, "The Opensteer archive download failed");
+          body.destroy(error instanceof Error ? error : new Error(String(error)));
+        });
     });
     return reply
       .header("cache-control", "no-store")
