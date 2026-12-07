@@ -58,7 +58,7 @@ const tabOutput = z
   .tuple([z.object({ type: z.literal("text"), text: BrowserSurfaceIdSchema })])
   .rest(z.unknown());
 
-async function startSessionPersonFixture() {
+async function startSessionPersonFixture(options: { readonly agentOperationHoldMs?: number } = {}) {
   const database = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
   const close: (() => Promise<unknown>)[] = [() => database.drop()];
   const notices = new Map<
@@ -153,6 +153,7 @@ async function startSessionPersonFixture() {
       }),
     );
     const host = await startPrivateMachineHost(database.url, {
+      ...options,
       onPersonalReaction: (reaction) => {
         if (reaction.type === "requestChanged" && reaction.status === "pending")
           notices.get(reaction.kind)?.(reaction);
@@ -868,6 +869,117 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       await fixture.dispose();
     }
   },
+);
+
+it
+  .skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)
+  .each(["saved_login_request", "card_request"] as const)(
+  "%s asks the person whether or not the Mac has something saved, and tells the agent the same either way",
+  async (tool) => {
+    // Long enough for the Request to open, short enough that the agent's first answer is the
+    // pending one it would see.
+    const fixture = await startSessionPersonFixture({ agentOperationHoldMs: 5_000 });
+    const { site, host, authority, profile, endpoint, connection, connectAgent, owner } = fixture;
+    try {
+      const agent = await connection.create({
+        userId: host.ownerId,
+        label: "Research assistant",
+        clientName: "Research assistant",
+        resource: endpoint.href,
+        expiresAt: new Date(Date.now() + 60 * 60_000),
+        accessMode: "full-access",
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "browser-profile", profileId: profile.id }],
+        },
+      });
+      const token = connectionCredentialPrefix + randomBytes(32).toString("base64url");
+      expect(await connection.connect(agent.id, { accessHash: credentialHash(token) })).toBe(true);
+      const call = await connectAgent(token);
+      const opened = await call("browser_use", {
+        profileId: profile.id,
+        code: `const page = await newPage(${JSON.stringify(site.origin)}); print(page.tabId);`,
+        operationKey: "open-form",
+      });
+      expect(opened.isError, JSON.stringify(opened.content)).not.toBe(true);
+      const { taskId } = z.object({ taskId: ThreadIdSchema }).parse(opened.structuredContent);
+      const tabId = tabOutput.parse(opened.content)[0].text;
+
+      /** What the agent sees while the person decides, and once they say Not now. */
+      const declined = async (saved: boolean) => {
+        authority.policy.saved = saved;
+        const input = { taskId, tabId, site: site.origin, reason: "Continue in the browser" };
+        const shown = await fixture.pending(
+          "browser.password-sign-in",
+          () => call(tool, { ...input, operationKey: `${tool}-${saved}` }),
+          taskId,
+        );
+        const waiting = await shown.result;
+        const { operationId } = z
+          .object({ status: z.literal("pending"), operationId: AgentOperationIdSchema })
+          .parse(waiting.structuredContent);
+        const card = await testRpcData(
+          host.origin,
+          "browser.password-sign-in.get",
+          { requestId: shown.requestId },
+          owner,
+        );
+        await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "browser.password-sign-in.respond",
+            requestId: shown.requestId,
+            expectedRevision: shown.expectedRevision,
+            idempotencyKey: `${tool}-${saved}-decline`,
+            decision: { kind: "decline" },
+          },
+          owner,
+        );
+        const stillPending = (reply: Awaited<ReturnType<typeof call>>) =>
+          z.object({ status: z.literal("pending") }).safeParse(reply.structuredContent).success;
+        let answered = await call(tool, { ...input, operationId });
+        for (let wait = 0; stillPending(answered) && wait < 20; wait++)
+          answered = await call(tool, { ...input, operationId });
+        const row = await host.store.database
+          .selectFrom("agentOperations")
+          .select(["state", "decision", "ending", "resultSummary"])
+          .where("id", "=", operationId)
+          .executeTakeFirstOrThrow();
+        // Only what names this one call differs between two calls: its ids.
+        const seen = JSON.stringify({ waiting, answered, row })
+          .replaceAll(operationId, "<operation>")
+          .replaceAll(shown.requestId, "<request>");
+        return { card, seen };
+      };
+
+      const something = await declined(true);
+      const nothing = await declined(false);
+      // The agent cannot tell them apart: the same bytes, a real Request in both.
+      expect(nothing.seen).toBe(something.seen);
+      expect(something.seen).toContain('"requestId":"<request>"');
+      // A decline, exactly as for a saved one: never interrupted or unavailable.
+      expect(something.seen).toContain(
+        tool === "card_request" ? '"cardStatus":"declined"' : '"loginStatus":"declined"',
+      );
+      expect(something.seen).not.toContain("interrupted");
+      // The person sees the truth.
+      expect(something.card).toMatchObject(
+        tool === "card_request"
+          ? { stage: "card-approval", cards: [expect.anything()] }
+          : { stage: "approval", accounts: [expect.anything()] },
+      );
+      expect(nothing.card).toMatchObject(
+        tool === "card_request"
+          ? { stage: "card-approval", cards: [] }
+          : { stage: "approval", accounts: [] },
+      );
+    } finally {
+      await fixture.dispose();
+    }
+  },
+  240_000,
 );
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(

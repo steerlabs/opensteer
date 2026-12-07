@@ -541,6 +541,8 @@ export interface HostRuntimeOptions {
   readonly runCapabilityLifetimeSeconds?: number;
   /** How long a temporary computer may be gone before it is removed; tests shorten it. */
   readonly temporaryComputerGraceMs?: number;
+  /** How long a connected agent's call waits on the person before it answers pending; tests shorten it. */
+  readonly agentOperationHoldMs?: number;
   /** Issue and verify Run capabilities in domain time; transport/session tokens stay real. */
   readonly runCapabilityNow?: () => number;
   /** Target polling and idle-park timings for a pooled Cloud Computer; tests shorten them. */
@@ -4213,6 +4215,9 @@ export async function createHostRuntime(
     });
     const agentSessions = new AgentSessionService({
       store,
+      ...(options.agentOperationHoldMs === undefined
+        ? {}
+        : { holdMs: options.agentOperationHoldMs }),
       closeBinding: (bindingId, reason) => {
         browser.closeStandardCdpForBinding(bindingId, reason);
         void pluginExecutions?.stopSession(bindingId).catch(reportAgentSessionError);
