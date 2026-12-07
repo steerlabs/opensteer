@@ -1,0 +1,148 @@
+import {
+  encodePresenceProof,
+  presenceInputDigest,
+  presenceRequiredReason,
+  type PresenceProof,
+} from "@opensteer/core";
+import { hostApi } from "@opensteer/protocol";
+import { HostClientRequestError } from "./client.js";
+
+/**
+ * Presence on this side: the Home refuses a command that needs the person present with
+ * `presence-required`; this asks the device to prove it (Touch ID, Face ID, the device passcode)
+ * and sends the command once more with the proof. It is the one place a client makes one: no
+ * screen builds a proof.
+ */
+
+/** What the device is asked to sign, and the words its prompt shows. */
+export interface PresenceAsk {
+  readonly sessionId: string;
+  /** The command's type, as the Home will run it. */
+  readonly command: string;
+  readonly inputDigest: string;
+  /** The action in plain words, after "Confirm it's you to …": "remove Tim's iMac". */
+  readonly reason: string;
+}
+
+/**
+ * A device's proof; `cancelled` when the person cancelled the prompt; `unavailable` when this
+ * device cannot prompt at all (no device identity, no Touch ID and no password prompt).
+ */
+export type PresenceAnswer = PresenceProof | "cancelled" | "unavailable";
+export type PresenceProver = (ask: PresenceAsk) => Promise<PresenceAnswer>;
+
+/** The person cancelled the prompt: nothing happened, and nothing is shown as an error. */
+export class PresenceCancelledError extends Error {
+  constructor() {
+    super("Cancelled.");
+    this.name = "PresenceCancelledError";
+  }
+}
+
+export function isPresenceCancelled(error: unknown): error is PresenceCancelledError {
+  return error instanceof PresenceCancelledError;
+}
+
+/** The one sentence when this device cannot prove the person present. */
+export const presenceSignInAgainMessage = "Sign in again to continue.";
+
+export function signInAgainToContinue(): HostClientRequestError {
+  return new HostClientRequestError({
+    code: "forbidden",
+    reason: presenceRequiredReason,
+    status: 403,
+    message: presenceSignInAgainMessage,
+  });
+}
+
+function isPresenceRequired(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { readonly reason?: unknown }).reason === presenceRequiredReason
+  );
+}
+
+/** A command as the Home runs it: its type and its input. */
+export interface PresenceSubject {
+  readonly type: string;
+  readonly input: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The command a proof is for. An approval of an agent's proposal runs the proposal the Home
+ * stored, so the proof is for that, read as the Home reads it; anything else is itself.
+ */
+export function presenceSubject(
+  command: { readonly type: string } & Readonly<Record<string, unknown>>,
+  proposal: (requestId: string) => { readonly type: string; readonly command: unknown } | null,
+): PresenceSubject | null {
+  if (command.type !== "request.command.approve") return { type: command.type, input: command };
+  const stored = proposal(String(command.requestId));
+  if (!stored) return null;
+  const parsed = hostApi["commands.dispatch"].payload.safeParse({
+    ...(stored.command as Record<string, unknown>),
+    type: stored.type,
+    idempotencyKey: "proposal",
+  });
+  return parsed.success
+    ? { type: stored.type, input: parsed.data as Readonly<Record<string, unknown>> }
+    : null;
+}
+
+/** The action in plain words for the device's prompt. */
+export function presenceReason(
+  subject: PresenceSubject,
+  deviceName: (deviceId: string) => string | null,
+): string {
+  switch (subject.type) {
+    case "machine.revoke": {
+      const name = deviceName(String(subject.input.machineId));
+      return name ? `remove ${name}` : "remove this device";
+    }
+    case "connection.token.create":
+      return "show an agent's access token";
+    case "runner.enrollment.createLocal":
+      return "add a computer";
+    case "runner.enrollment.createPhone":
+      return "add a phone";
+    default:
+      return "continue";
+  }
+}
+
+/**
+ * Sends a command; if the Home asks for the person present, asks this device to prove it and
+ * sends it once more with the proof. Cancelling the prompt ends it quietly
+ * (`PresenceCancelledError`); a device that cannot prompt, or a proof refused again, says
+ * "Sign in again to continue."
+ */
+export async function sendWithPresence<T>(input: {
+  readonly sessionId: string | null;
+  readonly prover: PresenceProver | undefined;
+  readonly subject: () => PresenceSubject | null;
+  readonly reason: (subject: PresenceSubject) => string;
+  readonly send: (presence?: string) => Promise<T>;
+}): Promise<T> {
+  try {
+    return await input.send();
+  } catch (error) {
+    if (!isPresenceRequired(error)) throw error;
+  }
+  const subject = input.subject();
+  if (!input.prover || !input.sessionId || !subject) throw signInAgainToContinue();
+  const answer = await input.prover({
+    sessionId: input.sessionId,
+    command: subject.type,
+    inputDigest: presenceInputDigest(subject.input),
+    reason: input.reason(subject),
+  });
+  if (answer === "cancelled") throw new PresenceCancelledError();
+  if (answer === "unavailable") throw signInAgainToContinue();
+  try {
+    return await input.send(encodePresenceProof(answer));
+  } catch (error) {
+    if (isPresenceRequired(error)) throw signInAgainToContinue();
+    throw error;
+  }
+}

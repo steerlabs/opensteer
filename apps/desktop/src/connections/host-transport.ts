@@ -3,7 +3,7 @@ import { forEachBoundedResponseChunk, readBoundedResponse } from "@opensteer/sha
 import { streamBoundedResponse } from "@opensteer/shared/responseStream";
 import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { attachmentMaxBytes, type DeploymentId } from "@opensteer/core";
+import { attachmentMaxBytes, presenceHeader, type DeploymentId } from "@opensteer/core";
 import {
   hostApi,
   hostApiCurrentHeader,
@@ -434,6 +434,7 @@ export class DesktopHostTransport extends HostTransport {
       if (value !== null) headers[field] = value;
     }
     const expectedSession = request.headers.get(expectedMutationSessionHeader);
+    const presence = request.headers.get(presenceHeader);
     const summary = anyHome || (request.method === "POST" && pathname === "/v1/rpc/attention.get");
     // Every wait before the exchange ends with the caller's signal, too.
     const transport = await untilAborted(this.#transport(deploymentId, summary), signal);
@@ -480,8 +481,11 @@ export class DesktopHostTransport extends HostTransport {
       headers: {
         ...headers,
         additional:
-          expectedSession && pathname === "/v1/rpc/commands.dispatch"
-            ? { [expectedMutationSessionHeader]: expectedSession }
+          pathname === "/v1/rpc/commands.dispatch"
+            ? {
+                ...(expectedSession ? { [expectedMutationSessionHeader]: expectedSession } : {}),
+                ...(presence ? { [presenceHeader]: presence } : {}),
+              }
             : {},
       },
       method: request.method,
