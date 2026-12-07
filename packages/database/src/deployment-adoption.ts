@@ -72,15 +72,34 @@ export async function databaseIsEmpty(database: Kysely<DatabaseSchema>): Promise
   return result.rows[0]?.count === "0" && schemas.rows[0]?.count === "0";
 }
 
-/** Marks the database as an adoption in progress. Refused unless the database is empty. */
+/**
+ * Marks the database as an adoption of `archiveId` in progress. Refused unless the database is
+ * empty, or holds only what an unfinished adoption of this same archive left: that is discarded
+ * and the adoption starts again ("resumed"). An unfinished adoption of another archive is refused.
+ */
 export async function beginDeploymentAdoption(
   database: Kysely<DatabaseSchema>,
   archiveId: string,
-): Promise<void> {
-  await withDatabaseTransaction(database, async (transaction) => {
+): Promise<"started" | "resumed"> {
+  return withDatabaseTransaction(database, async (transaction) => {
     await sql`select pg_advisory_xact_lock(hashtextextended('opensteer-deployment-identity', 0))`.execute(
       transaction,
     );
+    let resumed = false;
+    if (await deploymentAdoptionUnfinished(transaction)) {
+      // Read through the camel-case plugin, like every row here.
+      const marker = await sql<{
+        archiveId: string;
+      }>`select archive_id from ${sql.table(adoptionMarker)}`.execute(transaction);
+      const unfinished = marker.rows[0]?.archiveId;
+      if (unfinished !== archiveId)
+        throw new OpensteerError({
+          code: "conflict",
+          message: `A move of another archive (${unfinished ?? "unknown"}) to this computer did not finish. Adopt that archive again, or move this computer's database, Opensteer folders and credential key aside first.`,
+        });
+      await discardAdoptedObjects(transaction);
+      resumed = true;
+    }
     if (!(await databaseIsEmpty(transaction)))
       throw new OpensteerError({
         code: "conflict",
@@ -92,7 +111,59 @@ export async function beginDeploymentAdoption(
     await sql`insert into ${sql.table(adoptionMarker)} (archive_id) values (${archiveId})`.execute(
       transaction,
     );
+    return resumed ? "resumed" : "started";
   });
+}
+
+/**
+ * What an unfinished adoption put in the database: the marker was made when the database held no
+ * relation and no schema but `public`, so every relation, routine and type outside an extension,
+ * and every schema but `public`, came from it. Extensions are left as they are: one that was here
+ * before is not this adoption's, and a restore creates its own only if missing.
+ */
+async function discardAdoptedObjects(transaction: Transaction<DatabaseSchema>): Promise<void> {
+  const systemSchema = sql`n.nspname in ('pg_catalog', 'information_schema', 'pg_toast')
+    or n.nspname like 'pg_temp_%' or n.nspname like 'pg_toast_temp_%'`;
+  const outsideExtensions = (catalog: string, column: string) =>
+    sql`not exists (select 1 from pg_depend d where d.classid = ${sql.raw(`'${catalog}'::regclass`)}
+      and d.objid = ${sql.ref(column)} and d.deptype = 'e')`;
+  const schemas = await sql<{ name: string }>`
+    select n.nspname as name from pg_namespace n
+    where not (${systemSchema}) and n.nspname <> 'public'
+  `.execute(transaction);
+  for (const { name } of schemas.rows)
+    await sql`drop schema ${sql.id(name)} cascade`.execute(transaction);
+  const relations = await sql<{ name: string; kind: string }>`
+    select c.relname as name, c.relkind as kind from pg_class c
+    where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
+      and ${outsideExtensions("pg_class", "c.oid")}
+  `.execute(transaction);
+  const dropRelation: Record<string, string> = {
+    r: "table",
+    p: "table",
+    v: "view",
+    m: "materialized view",
+    f: "foreign table",
+    S: "sequence",
+  };
+  for (const { name, kind } of relations.rows)
+    await sql`drop ${sql.raw(dropRelation[kind]!)} if exists ${sql.id("public", name)} cascade`.execute(
+      transaction,
+    );
+  const routines = await sql<{ signature: string }>`
+    select p.oid::regprocedure::text as signature from pg_proc p
+    where p.pronamespace = 'public'::regnamespace and ${outsideExtensions("pg_proc", "p.oid")}
+  `.execute(transaction);
+  for (const { signature } of routines.rows)
+    await sql`drop routine if exists ${sql.raw(signature)} cascade`.execute(transaction);
+  const types = await sql<{ name: string }>`
+    select t.typname as name from pg_type t
+    where t.typnamespace = 'public'::regnamespace and t.typtype in ('e', 'd', 'r', 'm', 'c')
+      and (t.typtype <> 'c' or (select c.relkind from pg_class c where c.oid = t.typrelid) = 'c')
+      and ${outsideExtensions("pg_type", "t.oid")}
+  `.execute(transaction);
+  for (const { name } of types.rows)
+    await sql`drop type if exists ${sql.id("public", name)} cascade`.execute(transaction);
 }
 
 export interface DeploymentAdoptionInput {

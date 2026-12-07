@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, rmdir } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
@@ -40,6 +50,7 @@ import {
 import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
 import type { Kysely } from "kysely";
+import { z } from "zod";
 import { CredentialService, loadCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
@@ -257,8 +268,8 @@ function adoptionWorkDirectory(dataDirectory: string, archiveId: string): string
  * Completes a Deployment transfer onto this computer before its Host first starts: restores the
  * archive into this computer's empty database and empty folders, migrates it, and rebinds the
  * Deployment to this computer's Host instance, origin and shape. It only writes where nothing
- * was; if it fails or is interrupted, those places can be wiped and the adoption run again, and
- * no Host starts on what it left.
+ * was. If it fails or is interrupted, no Host starts on what it left, and running it again with
+ * the same archive discards what it left and starts over; another archive is refused until then.
  *
  * Where the trust comes from: a sealed archive opens only with the data key the Opensteer account
  * service made for it and hands to this computer, so its contents were written by a Home that
@@ -294,13 +305,19 @@ export async function adoptDeployment(
     // The lock a Host takes to start, held on its own connection from the first check until the
     // adoption completes: no Host migrates or starts this database while it is being adopted.
     authority = await acquireDeploymentAuthorityLease(database);
-    if (!(await databaseIsEmpty(database)))
-      throw new OpensteerError({
-        code: "conflict",
-        message: "This computer's database is not empty; move its contents aside first",
-      });
-    for (const directory of Object.values(directories)) await assertEmptyDirectory(directory);
-    await assertAbsent(keyPath);
+    const nothingHere = async () => {
+      for (const directory of Object.values(directories)) await assertEmptyDirectory(directory);
+      await assertAbsent(keyPath);
+    };
+    // An unfinished adoption is resumed or refused once the archive names itself.
+    if (!(await deploymentAdoptionUnfinished(database))) {
+      if (!(await databaseIsEmpty(database)))
+        throw new OpensteerError({
+          code: "conflict",
+          message: "This computer's database is not empty; move its contents aside first",
+        });
+      await nothingHere();
+    }
     await assertCredentialKeyFolder(keyPath);
     const known = new Set(Object.keys(await migrationProvider().getMigrations()));
     const localMajor = await serverMajor(database);
@@ -334,8 +351,11 @@ export async function adoptDeployment(
           code: "conflict",
           message: "This computer is set up for another Opensteer than the archive's",
         });
-      await beginDeploymentAdoption(database, manifest.archiveId);
       const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
+      // The same archive again: what its unfinished adoption left goes, and it starts over.
+      if ((await beginDeploymentAdoption(database, manifest.archiveId)) === "resumed")
+        await discardAdoption(work, manifest.archiveId, directories);
+      await nothingHere();
       const trees = Object.fromEntries(
         archiveTreeRoots.map((root) => [
           root,
@@ -348,15 +368,20 @@ export async function adoptDeployment(
         await mkdir(dirname(staging), { recursive: true, mode: 0o700 });
       return { databaseDumpPath: join(work, "database.dump"), trees };
     });
-    // The whole archive is proved: only now does any of it go where it is used.
+    // The whole archive is proved: only now does any of it go where it is used. From here an
+    // interruption leaves what a retry of this archive discards: the database under the marker,
+    // and the trees and key the journal lists.
+    staged = undefined;
     const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
     await restoreDatabase({
       binDirectory,
       connection: postgresConnection(config.databaseUrl),
       dump: join(work, "database.dump"),
     });
+    await rm(join(work, "database.dump"));
     for (const root of archiveTreeRoots) {
       const target = directories[root];
+      await recordPlaced(work, target);
       // Only an empty folder can stand in the way: it was checked before the archive was read.
       await rmdir(target).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
@@ -364,9 +389,8 @@ export async function adoptDeployment(
       await rename(stagingDirectory(target, manifest.archiveId), target);
       await syncDirectory(dirname(target));
     }
+    await recordPlaced(work, keyPath);
     await writeCredentialKey(keyPath, credentialKey);
-    await rm(work, { recursive: true, force: true });
-    staged = undefined;
     await migrateToLatest(database);
     await new CredentialService({
       key: credentialKey,
@@ -403,6 +427,7 @@ export async function adoptDeployment(
       },
       options.now?.() ?? new Date(),
     );
+    await rm(work, { recursive: true, force: true });
     return { manifest, adoption };
   } finally {
     // Staging is this adoption's own and was never used: it goes whatever happened.
@@ -412,6 +437,55 @@ export async function adoptDeployment(
     await authority?.close().catch(() => undefined);
     await database.destroy();
   }
+}
+
+const journalName = "placed.json";
+
+/** Lists a place before this adoption puts anything there, so a retry can take it back. */
+async function recordPlaced(work: string, path: string): Promise<void> {
+  const journal = join(work, journalName);
+  const placed = await readPlaced(work);
+  const next = `${journal}.next`;
+  await rm(next, { force: true });
+  const handle = await open(
+    next,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
+    0o600,
+  );
+  try {
+    await handle.writeFile(JSON.stringify([...placed, path]));
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(next, journal);
+  await syncDirectory(work);
+}
+
+async function readPlaced(work: string): Promise<string[]> {
+  const text = await readFile(join(work, journalName), "utf8").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return "[]";
+      throw error;
+    },
+  );
+  return z.array(z.string().min(1)).parse(JSON.parse(text));
+}
+
+/**
+ * Takes back what an unfinished adoption of this archive put on this computer: the places its
+ * journal lists (each was empty or absent before it), its staging and its work folder. Nothing
+ * else is touched; whatever else is here still has to be empty for the adoption to go on.
+ */
+async function discardAdoption(
+  work: string,
+  archiveId: string,
+  directories: Readonly<Record<ArchiveTreeRoot, string>>,
+): Promise<void> {
+  for (const path of await readPlaced(work)) await rm(path, { recursive: true, force: true });
+  for (const target of Object.values(directories))
+    await rm(stagingDirectory(target, archiveId), { recursive: true, force: true });
+  await rm(work, { recursive: true, force: true });
 }
 
 /**

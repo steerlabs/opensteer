@@ -510,6 +510,80 @@ it(
   wholeLoopMs,
 );
 
+it(
+  "starts an interrupted adoption over with the same archive, and refuses another one meanwhile",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-resume-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { run, source, credentialKey } = await seedSource(bin, "change");
+      // Enough that the archive is many chunks, so a cut leaves its manifest.
+      await writeFile(
+        join(source.config.personal!.agentHome, "noise.bin"),
+        randomBytes(512 * 1024),
+      );
+      const options = { quiesced: true, agentHome: source.config.personal!.agentHome };
+      const first = join(scratch, "first.osarchive");
+      const second = join(scratch, "second.osarchive");
+      await exportSealed(source.config, first, run.deploymentId, options);
+      await exportSealed(source.config, second, run.deploymentId, options);
+      const whole = await readFile(first);
+      const cut = join(scratch, "cut.osarchive");
+      await writeFile(cut, whole.subarray(0, sealedFrames(whole).frames.at(-1)!.start));
+
+      const target = await emptyDatabase();
+      const destination = await computer("resume", target.url, bin);
+      const memory = join(destination.config.personal!.agentHome, "MEMORY.md");
+      const keyPath = join(destination.config.dataDirectory, "keys", "credential-v1.key");
+
+      // Interrupted before anything was restored.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(cut), { kind: "change" }),
+      ).rejects.toThrow();
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
+      // Another archive over it is refused, saying what to do.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(second), { kind: "change" }),
+      ).rejects.toThrow(/Adopt that archive again, or move this computer's database/u);
+
+      // Interrupted after the database, the trees and the key were all in place.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(first), {
+          kind: "change",
+          promoteRunnerId: createId("runner"),
+        }),
+      ).rejects.toThrow(/not one of the owner's computers/u);
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
+      expect(await readFile(memory, "utf8")).toBe("remember\n");
+      await expect(readFile(keyPath)).resolves.toBeDefined();
+      await expect(
+        adoptDeployment(destination.config, sealedFile(second), { kind: "change" }),
+      ).rejects.toThrow(/did not finish/u);
+
+      // The same archive again discards all of that and completes.
+      const adopted = await adoptDeployment(destination.config, sealedFile(first), {
+        kind: "change",
+      });
+      expect(adopted.adoption).toMatchObject({ epoch: 2, formerMainRunnerIds: [run.runnerId] });
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(false);
+      expect(await readFile(memory, "utf8")).toBe("remember\n");
+      expect(
+        (
+          await loadOrCreateCredentialKey({ dataDirectory: destination.config.dataDirectory })
+        ).equals(credentialKey),
+      ).toBe(true);
+      expect(
+        (await readdir(destination.config.dataDirectory)).filter((name) => name.startsWith(".")),
+      ).toEqual([]);
+      await destination.close();
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs * 2,
+);
+
 /** The same tools, with a pg_restore that leaves a mark each time it starts. */
 async function watchedTools(bin: string, directory: string) {
   const watched = join(directory, "watched-bin");
