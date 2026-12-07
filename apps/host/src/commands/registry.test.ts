@@ -101,26 +101,13 @@ describe("the command registry", () => {
       },
       secretDigestKey: Buffer.alloc(32, 0x33),
     });
-    const agentHandlers = new Set<CommandType>([
-      "ui.publish",
-      "ui.activate",
-      "plugins.publish",
-      "plugins.connection.set",
-      "plugins.server.start",
-      "plugins.server.stop",
-      "plugins.server.place",
-      "plugins.hosted.deploy",
-      "plugins.hosted.cancel",
-      "plugins.hosted.remove",
-      "plugins.share.grant",
-      "plugins.share.revoke",
-      "plugins.version.activate",
-      "plugins.remove",
-      "plugins.schedule.configure",
-    ]);
+    // Every plugin command goes through the door to the owner API, for the person and for an
+    // admitted agent alike, as do the two ui commands; every other family is the person's.
+    const agentHandler = (type: CommandType) =>
+      type.startsWith("plugins.") || type === "ui.publish" || type === "ui.activate";
     for (const type of Object.keys(commandTable) as CommandType[]) {
       routed.family.length = 0;
-      expect(registry[type].accepts, type).toBe(agentHandlers.has(type) ? "any" : "person");
+      expect(registry[type].accepts, type).toBe(agentHandler(type) ? "any" : "person");
       await dispatchCommand(
         personActor(context),
         { type } as HostApiCommand,
