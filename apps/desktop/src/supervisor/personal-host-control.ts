@@ -112,6 +112,11 @@ export interface PersonalHostControlPort {
     runtimeId: string,
     signal: AbortSignal,
   ): Promise<void>;
+  /**
+   * Whether the running Host says Opensteer moved to another computer (`/healthz` answers
+   * `superseded: true`, for good). Null when it didn't answer.
+   */
+  superseded?(origin: string, deploymentId: string, signal: AbortSignal): Promise<boolean | null>;
 }
 
 export class PersonalOwnerClaimRequiredError extends Error {
@@ -192,6 +197,32 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
       options.requestTimeoutMs ?? 2_000,
       "Host request timeout",
     );
+  }
+
+  async superseded(
+    origin: string,
+    deploymentId: string,
+    signal: AbortSignal,
+  ): Promise<boolean | null> {
+    try {
+      const response = await this.#request(
+        deploymentId,
+        new URL("/healthz", origin),
+        signal,
+        false,
+        "GET",
+      );
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      const answer = z
+        .object({ ok: z.literal(true), superseded: z.literal(true).optional() })
+        .safeParse(await readBoundedJson(response, personalHostJsonOptions(4 * 1_024)));
+      return answer.success ? answer.data.superseded === true : null;
+    } catch {
+      return null;
+    }
   }
 
   async waitForHost(

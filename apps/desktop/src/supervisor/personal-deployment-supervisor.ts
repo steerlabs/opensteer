@@ -9,7 +9,8 @@ import {
   holdDesktopRunnerIdle,
   type RunnerShutdownProof,
 } from "@opensteer/runner";
-import { readFile, rm } from "node:fs/promises";
+import { cp, readFile, readdir, rm } from "node:fs/promises";
+import type { PersonalHomeShelf } from "./personal-home-shelf.js";
 import type { ResolvedConnection, VerifiedHostEndpoint } from "@opensteer/client/connections";
 import { computerName } from "./computer-name.js";
 import { personFullName } from "./person-name.js";
@@ -19,6 +20,10 @@ import {
 } from "@opensteer/client/connections";
 import {
   createId,
+  DeploymentIdSchema,
+  EnvironmentIdSchema,
+  HostInstanceIdSchema,
+  RunnerIdSchema,
   harnessCatalog,
   harnessExecutableEnvironmentVariable,
   HostKeyFingerprintSchema,
@@ -58,6 +63,7 @@ import { syncBrowserExtensionDirectory } from "./browser-extension-directory.js"
 import { logShutdownError, runShutdownStep, type ShutdownLog } from "../app/desktop-shutdown.js";
 import {
   PersonalRuntimeReleaseError,
+  personalRuntimePostgresBinDirectory,
   readPersonalRuntimeRelease,
   type VerifiedPersonalRuntimeRelease,
 } from "../releases/personal-runtime-release.js";
@@ -197,6 +203,20 @@ interface PersonalDeploymentSupervisorOptions {
   readonly startupTimeoutMs?: number;
   readonly upgradePostgres?: typeof upgradePersonalPostgres;
   readonly userEnvironment?: PersonalUserEnvironmentPort;
+  /**
+   * Where this Mac's own Opensteer is set aside when it moves to another computer or another is
+   * adopted here. Absent where Opensteer can't move (tests, trials): those operations refuse.
+   */
+  readonly shelf?: PersonalHomeShelf;
+  /**
+   * The running Host said Opensteer moved to another computer (for good). Asked every
+   * `supersededPollMs` while the Home is ready; once said, it is not asked again until a start.
+   */
+  readonly onSuperseded?: (home: {
+    readonly deploymentId: string;
+    readonly hostInstanceId: string;
+  }) => void;
+  readonly supersededPollMs?: number;
 }
 
 export interface PersonalLoopbackPortPort {
@@ -346,6 +366,10 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #stopPromise: Promise<void> | undefined;
   #runtime: PersonalHostRuntimeRecord | null = null;
   #ownerClaim: PersonalOwnerClaimCapability | null = null;
+  readonly #shelf: PersonalHomeShelf | undefined;
+  readonly #onSuperseded: PersonalDeploymentSupervisorOptions["onSuperseded"];
+  readonly #supersededPollMs: number;
+  #supersededWatch: (() => void) | null = null;
 
   constructor(options: PersonalDeploymentSupervisorOptions) {
     this.#extensionOptions = options;
@@ -415,6 +439,12 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#messagingRestartPolicy = new RestartPolicy(restartPolicyOptions);
     this.#loopbackPorts = options.loopbackPorts ?? new NativePersonalLoopbackPorts();
     this.#upgradePostgres = options.upgradePostgres ?? upgradePersonalPostgres;
+    this.#shelf = options.shelf;
+    this.#onSuperseded = options.onSuperseded;
+    this.#supersededPollMs = boundedDuration(
+      options.supersededPollMs ?? 60_000,
+      "Moved-away check interval",
+    );
   }
 
   get oldData(): PersonalOldDataState | null {
@@ -564,6 +594,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   }
 
   quiesce(): void {
+    this.#supersededWatch?.();
+    this.#supersededWatch = null;
     this.#shutdownRequested = true;
     this.#desiredRunning = false;
     this.#restartWait?.abort();
@@ -679,6 +711,264 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#oldDataBeforeErase = undefined;
   }
 
+  /**
+   * Makes this Mac's own Opensteer from an archive the account handed over, with
+   * `deployment-transfer adopt`, and leaves its Host unstarted: `start` starts it, and that Host
+   * completes the move at the account by itself. Whatever Home this Mac kept is set aside first,
+   * never deleted (`PersonalHomeShelf`). Repeating it for the same attempt starts the adoption
+   * over on an empty Home. The new Home is made with `input.hostInstanceId`, and with this Mac's
+   * device Runner (its id, environment and identity) when that Runner becomes the main one.
+   */
+  adopt(input: PersonalAdoption): Promise<void> {
+    const shelf = this.#shelf;
+    if (!shelf) return Promise.reject(new Error("Moving Opensteer to this Mac isn't available."));
+    this.#desiredRunning = false;
+    this.#restartWait?.abort();
+    this.#abort?.abort(new Error("Personal deployment is stopping."));
+    this.#messagingReadinessAbort?.abort(new Error("Personal deployment is stopping."));
+    return this.#mutations.run(async () => {
+      if (this.#shutdownRequested) throw new Error("Personal deployment is stopping.");
+      const abort = new AbortController();
+      this.#abort = abort;
+      try {
+        if (this.#children.size || this.#browser) await this.#stopChildren();
+        const release = await this.#release();
+        await shelf.clearForAdoption(input.deploymentId, input.hostInstanceId);
+        this.#configuredManifestLookup = undefined;
+        let manifest = await this.#createAdoptedManifest(release, input);
+        this.#setStatus({
+          components: componentsWithVersions(release),
+          deploymentId: manifest.deploymentId,
+          environmentId: manifest.environmentId,
+          issue: null,
+          name: manifest.name,
+          state: "starting",
+          step: "preparing-database",
+        });
+        const paths = await this.#files.prepare(manifest);
+        if (input.runner) await copyRunnerIdentity(input.runner.identityDirectory, paths);
+        const secrets = await this.#credentials.ensure(manifest, paths);
+        manifest = await this.#advanceManifest(manifest, {
+          hostKeyFingerprint: secrets.hostKeyFingerprint,
+        });
+        manifest = await this.#ensureDatabaseInitialized(
+          release,
+          manifest,
+          paths,
+          secrets,
+          abort.signal,
+        );
+        const postgres = this.#spawn(postgresSpec(release, manifest, paths));
+        try {
+          await this.#raceChild(
+            postgres,
+            this.#waitForPostgres(release, manifest, paths, abort.signal),
+            abort.signal,
+            "PostgreSQL",
+          );
+          const keyOut = path.join(paths.temporaryDirectory, "adopted-credential-key");
+          await rm(keyOut, { force: true });
+          const result = await this.#processes.run(
+            adoptSpec(
+              hostSpec(
+                release,
+                manifest,
+                paths,
+                secrets,
+                randomBytes(32).toString("base64url"),
+                this.#accountIssuer,
+                this.#portalOrigin,
+                this.#passkeys,
+                null,
+                null,
+                this.#extraCertificateAuthorities,
+                this.#agentHome,
+              ),
+              release,
+              input,
+              keyOut,
+            ),
+            { signal: abort.signal, timeoutMs: adoptTimeoutMs },
+          );
+          if (result.code === adoptNeedsUpdateExitCode)
+            throw new PersonalAdoptionNeedsUpdateError(safeErrorDetail(result.stderr));
+          if (result.code !== 0)
+            throw new Error(
+              `Opensteer couldn't be adopted on this Mac: ${safeErrorDetail(
+                result.stderr || `exit ${result.code ?? result.signal}`,
+              )}`,
+            );
+          // A restore leaves saved passwords and cards on the old main computer: no key then.
+          const key = await readFile(keyOut, "utf8").catch((error: unknown) => {
+            if (nodeErrorCode(error) === "ENOENT") return null;
+            throw error;
+          });
+          if (key) {
+            if (!this.#credentials.adoptCredentialKey)
+              throw new Error("This Mac can't keep the moved saved passwords.");
+            await this.#credentials.adoptCredentialKey(manifest, paths, key.trim());
+            await rm(keyOut, { force: true });
+          }
+          manifest = await this.#advanceManifest(manifest, { ownerInitialized: true });
+        } finally {
+          await this.#stopChildren().catch(() => undefined);
+        }
+        this.#setStatus({
+          components: stoppedComponents(this.#status.components),
+          issue: null,
+          state: "stopped",
+          step: null,
+        });
+      } catch (error) {
+        await this.#stopChildren().catch(() => undefined);
+        this.#setStatus({ issue: null, state: "stopped", step: null });
+        throw error;
+      } finally {
+        if (this.#abort === abort) this.#abort = undefined;
+      }
+    });
+  }
+
+  /**
+   * Opensteer moved to another computer: this Mac's own Home stops the way quitting stops it and
+   * is set aside, never started again. Repeating it is harmless.
+   */
+  retireMoved(home: { readonly deploymentId: string; readonly hostInstanceId: string }) {
+    const shelf = this.#shelf;
+    if (!shelf) return Promise.reject(new Error("Moving Opensteer isn't available."));
+    this.#supersededWatch?.();
+    this.#supersededWatch = null;
+    this.#desiredRunning = false;
+    this.#restartWait?.abort();
+    this.#abort?.abort(new Error("Personal deployment is stopping."));
+    return this.#mutations.run(async () => {
+      const current = await shelf.current();
+      if (current && current.hostInstanceId !== home.hostInstanceId) return;
+      await this.#stopChildren();
+      await shelf.setAsideMoved(home);
+      this.#configuredManifestLookup = undefined;
+      this.#setStatus({
+        components: stoppedComponents(this.#status.components),
+        deploymentId: null,
+        environmentId: null,
+        issue: null,
+        state: "stopped",
+        step: null,
+      });
+    });
+  }
+
+  /**
+   * Removes the Home adopted as `hostInstanceId` when it never became the main computer, and
+   * puts back whatever adopting set aside. Any other Home is left as it is.
+   */
+  discardAdopted(hostInstanceId: string): Promise<void> {
+    const shelf = this.#shelf;
+    if (!shelf) return Promise.reject(new Error("Moving Opensteer isn't available."));
+    return this.#mutations.run(async () => {
+      const current = await shelf.current();
+      if (current?.hostInstanceId === hostInstanceId) {
+        this.#supersededWatch?.();
+        this.#supersededWatch = null;
+        this.#desiredRunning = false;
+        await this.#stopChildren();
+      }
+      await shelf.discardAdopted(hostInstanceId);
+      this.#configuredManifestLookup = undefined;
+      this.#setStatus({
+        components: stoppedComponents(this.#status.components),
+        deploymentId: null,
+        environmentId: null,
+        issue: null,
+        state: "stopped",
+        step: null,
+      });
+    });
+  }
+
+  /** What the running Host made as `hostInstanceId` says; `down` when it isn't the one running. */
+  async hostState(hostInstanceId: string): Promise<"running" | "superseded" | "down"> {
+    const runtime = this.#runtime;
+    if (!runtime || runtime.discovery.hostInstanceId !== hostInstanceId) return "down";
+    const answer = await this.#host.superseded?.(
+      runtime.localOrigin,
+      runtime.discovery.deploymentId,
+      AbortSignal.timeout(10_000),
+    );
+    return answer === true ? "superseded" : answer === false ? "running" : "down";
+  }
+
+  async #createAdoptedManifest(
+    release: VerifiedPersonalRuntimeRelease,
+    input: PersonalAdoption,
+  ): Promise<PersonalDeploymentManifest> {
+    const firstPort = await this.#allocatePort();
+    let secondPort = await this.#allocatePort();
+    for (let attempt = 0; secondPort === firstPort && attempt < 5; attempt += 1)
+      secondPort = await this.#allocatePort();
+    if (secondPort === firstPort) throw new Error("Could not allocate distinct private ports.");
+    const now = this.#now().toISOString();
+    const manifest = await this.#files.create({
+      createdAt: now,
+      databaseInitialized: false,
+      deploymentId: DeploymentIdSchema.parse(input.deploymentId),
+      environmentId: input.runner
+        ? EnvironmentIdSchema.parse(input.runner.environmentId)
+        : createId("environment"),
+      hostInstanceId: HostInstanceIdSchema.parse(input.hostInstanceId),
+      hostKeyFingerprint: null,
+      hostPort: firstPort,
+      name: input.name.trim() || (await this.#computerName()),
+      ownerInitialized: false,
+      postgresPort: secondPort,
+      release: release.identity,
+      runnerId: input.runner ? RunnerIdSchema.parse(input.runner.runnerId) : createId("runner"),
+      schemaVersion: 3,
+      setupIntentId: globalThis.crypto.randomUUID(),
+      updatedAt: now,
+    });
+    if (manifest.hostInstanceId !== input.hostInstanceId)
+      throw new Error("This Mac already keeps another Opensteer.");
+    return manifest;
+  }
+
+  /** Asks the ready Host, now and then, whether Opensteer moved to another computer. */
+  #watchSuperseded(manifest: PersonalDeploymentManifest): void {
+    this.#supersededWatch?.();
+    this.#supersededWatch = null;
+    const onSuperseded = this.#onSuperseded;
+    const ask = this.#host.superseded?.bind(this.#host);
+    if (!onSuperseded || !ask || !this.#shelf) return;
+    const home = { deploymentId: manifest.deploymentId, hostInstanceId: manifest.hostInstanceId };
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      const runtime = this.#runtime;
+      if (stopped) return;
+      if (runtime && runtime.discovery.hostInstanceId === home.hostInstanceId) {
+        const superseded = await ask(
+          runtime.localOrigin,
+          home.deploymentId,
+          AbortSignal.timeout(10_000),
+        ).catch(() => null);
+        if (stopped) return;
+        if (superseded === true) {
+          stopped = true;
+          this.#supersededWatch = null;
+          onSuperseded(home);
+          return;
+        }
+      }
+      timer = setTimeout(() => void tick(), this.#supersededPollMs);
+      timer.unref?.();
+    };
+    this.#supersededWatch = () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+    void tick();
+  }
+
   diagnosticLog(component: PersonalRuntimeComponent): string {
     const child = this.#children.get(component);
     return child?.logs.text ?? this.#diagnosticLogs.get(component) ?? "";
@@ -753,6 +1043,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       else this.#restartPolicy.reset();
       await this.#markPersonalStateConverted(manifest);
       this.#setStatus({ issue: this.#messagingIssue, state: "ready", step: "ready" });
+      this.#watchSuperseded(manifest);
       return this.#status;
     } catch (error) {
       if (abort.signal.aborted && !this.#desiredRunning) {
@@ -2643,6 +2934,10 @@ export function hostSpec(
         OPENSTEER_HOST_PUBLIC_KEY_PATH: paths.hostPublicKeyPath,
         OPENSTEER_HOST_RELEASE_VERSION: release.assets.webDistribution.hostVersion,
         OPENSTEER_LOCAL_PASSWORD_ENABLED: "false",
+        // This Mac's own Opensteer is always a managed main computer: once signed in it works
+        // only under the account's lease, and it writes its backups with the bundled tools.
+        OPENSTEER_MAIN_COMPUTER: "mac",
+        OPENSTEER_POSTGRES_BIN_DIR: personalRuntimePostgresBinDirectory(release),
         OPENSTEER_PASSKEYS: passkeys ? "1" : "0",
         OPENSTEER_HOSTING_ENVIRONMENT_ID: manifest.environmentId,
         OPENSTEER_MODE: "production",
@@ -3150,4 +3445,85 @@ async function waitForRunnerBoot(file: string): Promise<boolean> {
     await delay(50, deadline);
   }
   return false;
+}
+
+/** What adopting an archive onto this Mac needs, from the move that claimed it. */
+export interface PersonalAdoption {
+  readonly kind: "change" | "restore";
+  readonly deploymentId: string;
+  readonly name: string;
+  readonly hostInstanceId: string;
+  readonly transferId: string;
+  readonly archivePath: string;
+  readonly dataKeyPath: string;
+  readonly completionTokenPath: string;
+  /** This Mac's device Runner of that Opensteer, which becomes its main one (a Change here). */
+  readonly runner: {
+    readonly runnerId: string;
+    readonly environmentId: string;
+    readonly identityDirectory: string;
+  } | null;
+}
+
+/** The archive needs a newer Opensteer than this app carries. */
+export class PersonalAdoptionNeedsUpdateError extends Error {
+  constructor(detail: string) {
+    super(detail || "Update Opensteer on this Mac to finish moving Opensteer here.");
+    this.name = "PersonalAdoptionNeedsUpdateError";
+  }
+}
+
+/** `deployment-transfer adopt` exits 3 when the archive needs a newer Opensteer. */
+const adoptNeedsUpdateExitCode = 3;
+/** The longest one adoption may take: the process port's own ceiling for a one-shot. */
+const adoptTimeoutMs = 10 * 60_000;
+
+/**
+ * The Host's own configuration, running `deployment-transfer adopt` (bundled beside the Host as
+ * `services/deployment-transfer.mjs`) instead of the Host. Its credential key is written to
+ * `credentialKeyOut` rather than read from the app, so no key is piped to it.
+ */
+function adoptSpec(
+  host: PersonalProcessSpec,
+  release: VerifiedPersonalRuntimeRelease,
+  input: PersonalAdoption,
+  credentialKeyOut: string,
+): PersonalProcessSpec {
+  const { secretInput: _secretInput, ...spec } = host;
+  return {
+    ...spec,
+    arguments: [
+      path.join(release.directory, "services", "deployment-transfer.mjs"),
+      "adopt",
+      "--input",
+      input.archivePath,
+      "--kind",
+      input.kind,
+      "--data-key-file",
+      input.dataKeyPath,
+      "--transfer-id",
+      input.transferId,
+      "--completion-token-file",
+      input.completionTokenPath,
+      "--credential-key-out",
+      credentialKeyOut,
+      ...(input.runner ? ["--promote-runner", input.runner.runnerId] : []),
+    ],
+    executable: release.entrypoints.node,
+  };
+}
+
+/** This Mac's device Runner identity, copied into the new Home's Runner folder when it's empty. */
+async function copyRunnerIdentity(
+  source: string,
+  paths: PersonalDeploymentPreparedPaths,
+): Promise<void> {
+  const existing = await readdir(paths.runnerDataDirectory).catch(() => [] as string[]);
+  if (existing.length > 0) return;
+  await cp(source, paths.runnerDataDirectory, {
+    errorOnExist: false,
+    force: false,
+    preserveTimestamps: true,
+    recursive: true,
+  });
 }

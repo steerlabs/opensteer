@@ -540,6 +540,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       try {
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
           ownedDeploymentIds: [],
+          mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });
@@ -606,6 +607,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
     try {
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
         ownedDeploymentIds: [],
+        mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
       });
@@ -630,6 +632,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       try {
         vi.spyOn(reopened.accountDirectory, "sync").mockResolvedValue({
           ownedDeploymentIds: [],
+          mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });
@@ -667,6 +670,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       try {
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
           ownedDeploymentIds: [],
+          mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });
@@ -1425,6 +1429,7 @@ describe("MobileClient startup selection", () => {
     );
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
       ownedDeploymentIds: [],
+      mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
     });
@@ -1506,6 +1511,7 @@ describe("MobileClient startup selection", () => {
       });
       return {
         ownedDeploymentIds: [],
+        mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
       };
@@ -1603,6 +1609,7 @@ describe("MobileClient Account directory state", () => {
     });
     const pending = deferred<{
       readonly ownedDeploymentIds: readonly never[];
+      readonly mainComputers: readonly never[];
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly never[];
     }>();
@@ -1622,7 +1629,12 @@ describe("MobileClient Account directory state", () => {
       unavailable: [],
     });
 
-    pending.resolve({ ownedDeploymentIds: [], syncedDeploymentIds: [], unavailable: [] });
+    pending.resolve({
+      ownedDeploymentIds: [],
+      mainComputers: [],
+      syncedDeploymentIds: [],
+      unavailable: [],
+    });
     await settle();
     expect(client.getSnapshot().directory).toEqual({
       detail: null,
@@ -1641,7 +1653,12 @@ describe("MobileClient Account directory state", () => {
     const sync = vi
       .spyOn(client.accountDirectory, "sync")
       .mockRejectedValueOnce(new Error("The Account directory did not answer."))
-      .mockResolvedValue({ ownedDeploymentIds: [], syncedDeploymentIds: [], unavailable: [] });
+      .mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [],
+        unavailable: [],
+      });
     await client.initialize();
     await signInTestAccount(client, opened);
     await settle();
@@ -1676,6 +1693,7 @@ describe("MobileClient Account directory state", () => {
     ];
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
       ownedDeploymentIds: [],
+      mainComputers: [],
       syncedDeploymentIds: [],
       unavailable,
     });
@@ -1699,6 +1717,7 @@ describe("MobileClient Account directory state", () => {
     });
     const pending = deferred<{
       readonly ownedDeploymentIds: readonly never[];
+      readonly mainComputers: readonly never[];
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly {
         readonly deploymentId: ReturnType<typeof DeploymentIdSchema.parse>;
@@ -1720,6 +1739,7 @@ describe("MobileClient Account directory state", () => {
     });
     pending.resolve({
       ownedDeploymentIds: [],
+      mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [
         {
@@ -2230,6 +2250,7 @@ describe("MobileClient cold saved launch", () => {
     });
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
       ownedDeploymentIds: [],
+      mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
     });
@@ -4062,6 +4083,7 @@ describe("pending computer destination", () => {
 
     vi.spyOn(second.client.accountDirectory, "sync").mockResolvedValue({
       ownedDeploymentIds: [],
+      mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
     });
@@ -4103,6 +4125,7 @@ describe("pending computer destination", () => {
       );
       return {
         ownedDeploymentIds: [],
+        mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
       };
@@ -4129,6 +4152,7 @@ describe("pending computer destination", () => {
       });
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
         ownedDeploymentIds: [],
+        mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
       });
@@ -4160,6 +4184,7 @@ describe("pending computer destination", () => {
       client.openComputer(serverId);
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
         ownedDeploymentIds: [],
+        mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable:
           status === "offline"
@@ -4192,6 +4217,7 @@ describe("pending computer on an account with no Opensteer", () => {
     });
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
       ownedDeploymentIds: [],
+      mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
     });
@@ -4221,6 +4247,7 @@ describe("pending computer fencing", () => {
       });
       vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
         ownedDeploymentIds: [],
+        mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
       });
@@ -4264,6 +4291,7 @@ it("restarts a pending computer link when an earlier selection lands mid-lookup"
   const thirdId = createId("deployment");
   vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
     ownedDeploymentIds: [],
+    mainComputers: [],
     syncedDeploymentIds: [DeploymentIdSchema.parse(otherId), thirdId],
     unavailable: [],
   });
@@ -4504,6 +4532,7 @@ describe("durable mobile connection admission", () => {
         const write = vi.fn();
         vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
           ownedDeploymentIds: [],
+          mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
         });

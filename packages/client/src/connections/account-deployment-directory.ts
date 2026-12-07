@@ -116,9 +116,39 @@ export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerifica
   readonly signedOut?: boolean;
 }
 
+/** Where one listed Opensteer runs and whether it is moving, as the Account says. */
+export interface AccountDeploymentMainComputerFacts {
+  readonly deploymentId: DeploymentId;
+  readonly name: string;
+  readonly epoch: number;
+  /** The Host instance the Account pins as its main computer's. */
+  readonly activeHostInstanceId: string;
+  readonly mainComputer: AccountDeploymentDirectoryEntry["mainComputer"];
+  readonly leaseExpired: boolean;
+  readonly lastBackupAt: string | null;
+  readonly transfer: AccountDeploymentDirectoryEntry["transfer"];
+}
+
+export function accountDeploymentMainComputerFacts(
+  entry: AccountDeploymentDirectoryEntry,
+): AccountDeploymentMainComputerFacts {
+  return {
+    deploymentId: entry.id,
+    name: entry.name,
+    epoch: entry.epoch,
+    activeHostInstanceId: entry.authority.hostInstanceId,
+    mainComputer: entry.mainComputer,
+    leaseExpired: entry.leaseExpired,
+    lastBackupAt: entry.lastBackupAt,
+    transfer: entry.transfer,
+  };
+}
+
 export interface AccountDeploymentDirectorySync {
   /** Every Deployment the Account lists (all are this Account's own), reachable or not. */
   readonly ownedDeploymentIds: readonly DeploymentId[];
+  /** The same Deployments' main computers, as listed. */
+  readonly mainComputers: readonly AccountDeploymentMainComputerFacts[];
   readonly syncedDeploymentIds: readonly DeploymentId[];
   readonly unavailable: readonly AccountDeploymentDirectoryUnavailable[];
 }
@@ -174,6 +204,30 @@ export class AccountDeploymentDirectoryService {
       this.#syncTail = undefined;
     });
     return this.#syncTail;
+  }
+
+  /**
+   * The Account's list read now, only for where each Opensteer runs: nothing is verified or
+   * projected into the catalog, so it is cheap enough to ask while Opensteer moves.
+   */
+  async readMainComputers(): Promise<readonly AccountDeploymentMainComputerFacts[]> {
+    const accountOrigin = this.#accountOrigin;
+    if (accountOrigin === null) throw new Error("Opensteer account isn't available yet.");
+    const credential = await this.#authorization.accountAuthorizationLease();
+    if (!credential)
+      throw new AccountRequestError({
+        code: null,
+        status: 401,
+        message: "Sign in to your Opensteer account to continue.",
+      });
+    if (credential.issuer !== accountOrigin)
+      throw new Error("The signed-in Account issuer does not match this directory.");
+    const deployments = await this.#fetchDirectory(
+      accountOrigin,
+      credential.authorization,
+      credential.signal,
+    );
+    return deployments.map(accountDeploymentMainComputerFacts);
   }
 
   get accountOrigin(): string | null {
@@ -334,6 +388,7 @@ export class AccountDeploymentDirectoryService {
     });
     return {
       ownedDeploymentIds: deployments.map(({ id }) => id),
+      mainComputers: deployments.map(accountDeploymentMainComputerFacts),
       syncedDeploymentIds,
       unavailable,
     };

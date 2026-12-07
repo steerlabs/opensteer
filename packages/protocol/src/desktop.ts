@@ -1202,8 +1202,62 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
   accountKnown: z.boolean(),
   /** Whether this Mac has a network. */
   online: z.boolean(),
+  /**
+   * The account's Opensteer can be restored onto this Mac: its main computer hasn't renewed its
+   * lease in time. Null while that main computer is only asleep or away, and when this Mac is it.
+   */
+  restore: z
+    .strictObject({
+      deploymentId: DeploymentIdSchema,
+      computerName: z.string().trim().min(1).max(120),
+      lastSeenAt: z.iso.datetime({ offset: true }),
+      /** Its newest backup; null when it has none, and then only Start new is offered. */
+      lastBackupAt: z.iso.datetime({ offset: true }).nullable(),
+    })
+    .nullable()
+    .optional(),
+  /** Opensteer moving onto this Mac, a Change aimed here or a Restore, step by step. */
+  move: z
+    .strictObject({
+      kind: z.enum(["change", "restore"]),
+      step: z.enum(["waiting", "fetching", "adopting", "starting"]),
+      /** While `waiting`: when the old main computer's lease ends and the restore goes on. */
+      until: z.iso.datetime({ offset: true }).nullable(),
+      problem: z.enum(["sign-in", "update", "retrying"]).nullable(),
+    })
+    .nullable()
+    .optional(),
+  /** Said once, after the fact, until the person dismisses it. */
+  notice: z
+    .strictObject({
+      kind: z.enum(["moved-away", "move-stopped", "restore-stopped"]),
+      /** For `moved-away`: the computer Opensteer runs on now, when known. */
+      computerName: z.string().trim().min(1).max(120).nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type DesktopMainComputerStanding = z.infer<typeof DesktopMainComputerStandingSchema>;
+
+/** Restore here, or Start new here, for the account's Opensteer named. */
+export const DesktopMainComputerChoiceInputSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema,
+});
+export type DesktopMainComputerChoiceInput = z.infer<typeof DesktopMainComputerChoiceInputSchema>;
+/** `cancelled`: the person cancelled Touch ID, and nothing happened. */
+export const DesktopRestoreHereResultSchema = z.strictObject({
+  outcome: z.enum(["started", "cancelled"]),
+});
+export type DesktopRestoreHereResult = z.infer<typeof DesktopRestoreHereResultSchema>;
+export const DesktopStartNewHereResultSchema = z.discriminatedUnion("outcome", [
+  z.strictObject({ outcome: z.literal("started") }),
+  z.strictObject({ outcome: z.literal("cancelled") }),
+  z.strictObject({
+    outcome: z.literal("lease-active"),
+    leaseEndsAt: z.iso.datetime({ offset: true }),
+  }),
+]);
+export type DesktopStartNewHereResult = z.infer<typeof DesktopStartNewHereResultSchema>;
 
 export const DesktopAddThisMacInputSchema = z.strictObject({ deploymentId: DeploymentIdSchema });
 export type DesktopAddThisMacInput = z.infer<typeof DesktopAddThisMacInputSchema>;
@@ -2314,6 +2368,14 @@ export interface OpensteerDesktopBridge {
    * Absent from an older app.
    */
   addThisMac?(input: DesktopAddThisMacInput): Promise<DesktopAddThisMacResult>;
+  /** Restore the account's Opensteer onto this Mac, after Touch ID and a recent sign-in. */
+  restoreHere?(input: DesktopMainComputerChoiceInput): Promise<DesktopRestoreHereResult>;
+  /** Start a new Opensteer here when the account's has no backup and its computer is gone. */
+  startNewHere?(input: DesktopMainComputerChoiceInput): Promise<DesktopStartNewHereResult>;
+  /** Stop waiting for a restore the person left the screen of. */
+  cancelRestoreWait?(): Promise<void>;
+  /** The person read the one sentence about the main computer. */
+  dismissMainComputerNotice?(): Promise<void>;
   /** Binds this Mac's own current session to its device; main reads, signs and submits it. */
   bindDeviceSession(input: DesktopLocalExecutionInput): Promise<DesktopDeviceSessionBinding>;
   /**

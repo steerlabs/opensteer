@@ -188,6 +188,15 @@ export interface DesktopBridgeOptions {
   };
   /** Touch ID in main, for an action that needs the person present. */
   readonly presencePrompt?: import("../app/presence-prompt.js").MacPresencePrompt;
+  /** Opensteer moving onto this Mac: Restore here and Start new here, and their one sentence. */
+  readonly mainComputerMoves?: {
+    restoreHere(deploymentId: string): Promise<"started" | "cancelled">;
+    startNewHere(
+      deploymentId: string,
+    ): Promise<import("@opensteer/protocol/desktop").DesktopStartNewHereResult>;
+    cancelRestoreWait(): void;
+    dismissNotice(): void;
+  };
   readonly hostTransport: Pick<
     DesktopHostTransport,
     | "cancelRequest"

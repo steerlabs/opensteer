@@ -3048,6 +3048,8 @@ describe("the main computer", () => {
       readonly signedIn?: { readonly issuer: string; readonly subject: string } | null;
       /** This Mac's Opensteer's supervisor status; running and ready by default. */
       readonly personal?: DeploymentAccessPorts["personal"]["status"];
+      /** Opensteer moving onto this Mac. */
+      readonly moves?: DeploymentAccessPorts["moves"];
     } = {},
   ) {
     const fixture = fakePorts({
@@ -3094,7 +3096,11 @@ describe("the main computer", () => {
       }),
     };
     const timers: { run: () => void; ms: number }[] = [];
-    const ports: DeploymentAccessPorts = { ...fixture.ports, mainComputer: port };
+    const ports: DeploymentAccessPorts = {
+      ...fixture.ports,
+      mainComputer: port,
+      ...(input.moves ? { moves: input.moves } : {}),
+    };
     if (input.signedIn !== null)
       fixture.currentState.mockResolvedValue(signedInAccount(input.signedIn ?? ada));
     const service = new DeploymentAccessService(ports, {
@@ -3378,6 +3384,45 @@ describe("the main computer", () => {
     expect(snapshot.mainComputer?.here).toBe("none");
     expect(snapshot.personalSetup).toBeNull();
     mac.service.dispose();
+  });
+
+  it("offers Restore only to a Mac that isn't the main computer, and not while Opensteer moves here", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const listeners = new Set<() => void>();
+    let move: ReturnType<NonNullable<DeploymentAccessPorts["moves"]>["move"]> = null;
+    const offer = {
+      deploymentId: cloud.id,
+      computerName: "Studio Mac",
+      lastSeenAt: "2026-12-01T09:00:00.000Z",
+      lastBackupAt: "2026-12-01T08:30:00.000Z",
+    };
+    const moves: NonNullable<DeploymentAccessPorts["moves"]> = {
+      restoreOffer: () => offer,
+      move: () => move,
+      notice: () => ({ kind: "moved-away", computerName: "Studio Mac" }),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const mac = mainComputer({ deployments: [cloud], moves });
+    await mac.start();
+    expect(mac.service.snapshot().mainComputer).toMatchObject({
+      here: "unlinked",
+      restore: offer,
+      move: null,
+      notice: { kind: "moved-away", computerName: "Studio Mac" },
+    });
+
+    move = { kind: "restore", step: "fetching", until: null, problem: null };
+    for (const listener of listeners) listener();
+    expect(mac.service.snapshot().mainComputer).toMatchObject({ restore: null, move });
+    mac.service.dispose();
+
+    const main = mainComputer({ moves: { ...moves, move: () => null } });
+    await main.start();
+    expect(main.service.snapshot().mainComputer).toMatchObject({ here: "main", restore: null });
+    main.service.dispose();
   });
 
   it("refuses adding this Mac while it is the account's main computer", async () => {

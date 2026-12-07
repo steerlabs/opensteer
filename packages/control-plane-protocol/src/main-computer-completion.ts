@@ -72,6 +72,11 @@ export type AccountDeploymentRestoreResponse = z.infer<
   typeof AccountDeploymentRestoreResponseSchema
 >;
 
+/**
+ * Start over without the old main computer, asked from an app with a recent sign-in: allowed only
+ * once its lease ran out and no completed backup exists. The account's Opensteer is then gone and
+ * the app sets up a new one the first-Mac way.
+ */
 export const accountDeploymentAbandonPath = (deploymentId: string) =>
   `/v1/account/deployments/${encodeURIComponent(deploymentId)}/abandon`;
 export const AccountDeploymentAbandonResponseSchema = z.discriminatedUnion("status", [

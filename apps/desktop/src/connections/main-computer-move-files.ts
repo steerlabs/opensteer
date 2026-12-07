@@ -1,0 +1,141 @@
+import { createWriteStream } from "node:fs";
+import { lstat, mkdir, rm, truncate } from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
+import {
+  readPrivateFileText,
+  replacePrivateFileAtomically,
+} from "@opensteer/shared/atomicPrivateFile";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
+import {
+  setPrivateDirectoryMode,
+  setPrivateFileMode,
+  syncDirectory,
+} from "@opensteer/shared/privateFiles";
+import { MoveRecordSchema, type MoveFilesPort, type MoveRecord } from "./main-computer-move.js";
+
+const recordName = "main-computer-move.v1.json";
+const attemptsName = "main-computer-moves";
+
+/**
+ * The move's record and each attempt's folder, beside this app's other private records: the
+ * folder is mode 0700 and every file in it 0600. The archive streams straight to disk; a partial
+ * one is continued with a range request when the store answers one, and started over otherwise.
+ */
+export class NativeMoveFiles implements MoveFilesPort {
+  readonly #root: string;
+  readonly #fetch: typeof globalThis.fetch;
+
+  constructor(options: {
+    readonly dataDirectory: string;
+    readonly fetch?: typeof globalThis.fetch;
+  }) {
+    this.#root = path.resolve(options.dataDirectory);
+    this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+  }
+
+  async readRecord(): Promise<MoveRecord | null> {
+    const text = await readPrivateFileText(path.join(this.#root, recordName), 16 * 1_024, {
+      exposed: () => new Error("The record of Opensteer moving to this Mac is not private."),
+      invalid: () => new Error("The record of Opensteer moving to this Mac can't be read."),
+    });
+    return text === undefined ? null : MoveRecordSchema.parse(JSON.parse(text));
+  }
+
+  async writeRecord(record: MoveRecord | null): Promise<void> {
+    const file = path.join(this.#root, recordName);
+    if (record === null) {
+      await rm(file, { force: true });
+      await syncDirectory(this.#root);
+      return;
+    }
+    await replacePrivateFileAtomically(file, JSON.stringify(MoveRecordSchema.parse(record)));
+  }
+
+  path(transferId: string, name: "archive" | "data-key" | "completion-token"): string {
+    return path.join(this.#attempt(transferId), name);
+  }
+
+  async writeSecret(
+    transferId: string,
+    name: "data-key" | "completion-token",
+    text: string,
+  ): Promise<void> {
+    await this.#ensureAttempt(transferId);
+    await replacePrivateFileAtomically(this.path(transferId, name), `${text}\n`);
+  }
+
+  async download(
+    transferId: string,
+    url: string,
+    sizeBytes: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    await this.#ensureAttempt(transferId);
+    const file = this.path(transferId, "archive");
+    let have = await sizeOf(file);
+    if (have === sizeBytes) return;
+    if (have > sizeBytes) {
+      await truncate(file, 0);
+      have = 0;
+    }
+    const response = await this.#fetch(url, {
+      headers: have > 0 ? { range: `bytes=${have}-` } : {},
+      redirect: "error",
+      signal,
+    });
+    const resumed =
+      have > 0 &&
+      response.status === 206 &&
+      response.headers.get("content-range")?.startsWith(`bytes ${have}-`) === true;
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw new Error(`Downloading Opensteer failed (HTTP ${response.status}).`);
+    }
+    if (!resumed) have = 0;
+    const output = createWriteStream(file, { flags: resumed ? "a" : "w", mode: 0o600 });
+    let written = have;
+    const counted = Readable.fromWeb(response.body as WebReadableStream<Uint8Array>).map(
+      (chunk: Uint8Array) => {
+        written += chunk.byteLength;
+        if (written > sizeBytes) throw new Error("The download is larger than Opensteer's backup.");
+        return chunk;
+      },
+    );
+    await pipeline(counted, output, { signal });
+    await setPrivateFileMode(file);
+    if (written !== sizeBytes)
+      throw new Error("The download ended before all of Opensteer arrived.");
+  }
+
+  async removeAttempt(transferId: string): Promise<void> {
+    await rm(this.#attempt(transferId), { force: true, recursive: true });
+    await syncDirectory(path.join(this.#root, attemptsName)).catch(() => undefined);
+  }
+
+  #attempt(transferId: string): string {
+    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(transferId))
+      throw new Error("That move can't be kept on this Mac.");
+    return path.join(this.#root, attemptsName, transferId);
+  }
+
+  async #ensureAttempt(transferId: string): Promise<void> {
+    const directory = this.#attempt(transferId);
+    await mkdir(directory, { mode: 0o700, recursive: true });
+    await setPrivateDirectoryMode(path.dirname(directory));
+    await setPrivateDirectoryMode(directory);
+  }
+}
+
+async function sizeOf(file: string): Promise<number> {
+  try {
+    const metadata = await lstat(file);
+    if (!metadata.isFile()) throw new Error("The download's file was replaced.");
+    return metadata.size;
+  } catch (error) {
+    if (nodeErrorCode(error) === "ENOENT") return 0;
+    throw error;
+  }
+}
