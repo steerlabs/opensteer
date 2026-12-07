@@ -237,16 +237,16 @@ export class PluginCatalogue {
     return { computerId: placement?.computerId ?? null, state: this.#state(placement) };
   }
 
-  /** Whether a server runs, from its computer's last word; its record only says what was asked. */
+  /** A withdrawn running intent reads stopped. Otherwise use the computer's last word. */
   #state(placement: PluginPlacement | null): PluginServerSummaryView["state"] {
-    if (!placement) return "stopped";
+    if (!placement || placement.desiredState === "stopped") return "stopped";
     if (!this.#options.server.online(placement.computerId)) return "offline";
     const observed = this.#options.server.observed(
       placement.pluginId,
       Number(placement.generation),
     );
     if (observed) return observed === "starting" ? "stopped" : observed;
-    return placement.desiredState === "running" && placement.lastError ? "failed" : "stopped";
+    return placement.lastError ? "failed" : "stopped";
   }
 
   #serverView(plugin: PluginRecord): PluginServerView | null {
