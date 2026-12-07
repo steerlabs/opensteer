@@ -1,4 +1,7 @@
-import { closeLostConnectionProposals } from "./command-proposal-reach.js";
+import {
+  closeLostConnectionProposals,
+  pendingConnectionProposals,
+} from "./command-proposal-reach.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -1349,23 +1352,38 @@ async function revokeHeldConnection(
     .where("id", "=", row.id)
     .execute();
   await dropConnectionTokens(tx, row.id);
+  const liveFamilyIds = family.filter((member) => member.revokedAt === null).map(({ id }) => id);
+  // Lock the tasks whose summaries or proposals change before removing schedule authority.
+  const threads = await tx
+    .selectFrom("threads")
+    .select(["id", "originConnectionId", "removedAt"])
+    .where((eb) =>
+      eb.or([
+        eb.and([eb("originConnectionId", "in", liveFamilyIds), eb("removedAt", "is", null)]),
+        eb(
+          "id",
+          "in",
+          pendingConnectionProposals(tx, userId, liveFamilyIds)
+            .clearSelect()
+            .select("originatingThreadId"),
+        ),
+      ]),
+    )
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  await tx
+    .deleteFrom("pluginScheduleAuthority")
+    .where("enablerConnectionId", "=", row.id)
+    .execute();
   await revokePluginChildren(
     tx,
     family.filter((child) => child.id !== row.id),
     now,
   );
-  await tx
-    .deleteFrom("pluginScheduleAuthority")
-    .where("enablerConnectionId", "=", row.id)
-    .execute();
-  const originated = await tx
-    .selectFrom("threads")
-    .select("id")
-    .where("originConnectionId", "=", row.id)
-    .where("removedAt", "is", null)
-    .orderBy("id")
-    .execute();
-  for (const { id: threadId } of originated) await publishThreadSummary(tx, threadId);
+  for (const thread of threads)
+    if (thread.originConnectionId === row.id && thread.removedAt === null)
+      await publishThreadSummary(tx, thread.id);
   // Every proposal it made closes with the Disconnect (D5).
   await closeLostConnectionProposals(tx, {
     ownerUserId: userId,
