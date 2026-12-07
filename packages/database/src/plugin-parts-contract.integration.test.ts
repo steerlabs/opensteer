@@ -279,7 +279,10 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     if (kind === "attach")
       expect(plugin?.placement?.lastError).toBe("The previous server start failed.");
     if (kind === "composite")
-      expect(plugin).toMatchObject({ author: "catalog", version: { sandbox, pages } });
+      expect(plugin).toMatchObject({
+        author: "catalog",
+        version: { sandbox, pages, author: "catalog" },
+      });
     const sealed = await servers.readSecrets(
       home.userId,
       id,
@@ -648,6 +651,33 @@ it("keeps the active placement during staging and fences a lost stage until exac
   expect(restored.version).toBe(1);
 });
 
+it("rolls the deletion mark back with the outer engine transaction and lists pending deletions after commit", async () => {
+  await migrateToLatest(database, withParts);
+  const { pluginId } = await publication("remove-with-engine", "Removal", {
+    sandbox,
+    pageSource: "sandbox",
+  });
+  const owner = home.userId;
+  const store = new PluginStore(database);
+  const rollback = new Error("The engine aborted removal");
+  await expect(
+    commitPersonalMutation(database, async (tx) => {
+      const bound = new PluginStore(tx);
+      await bound.markDeleting(owner, pluginId);
+      expect(await bound.get(owner, pluginId)).toBeNull();
+      expect(await bound.deleting(owner)).toEqual([pluginId]);
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
+  expect(await store.get(owner, pluginId)).toMatchObject({ id: pluginId });
+  expect(await store.deleting(owner)).toEqual([]);
+  await commitPersonalMutation(database, (tx) => new PluginStore(tx).markDeleting(owner, pluginId));
+  expect(await store.get(owner, pluginId)).toBeNull();
+  expect(await store.deleting(owner)).toEqual([pluginId]);
+  expect(await store.remove(owner, pluginId)).toBe(true);
+  expect(await store.deleting(owner)).toEqual([]);
+});
+
 it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps the complete owner's inventory", async () => {
   await migrateToLatest(database, withParts);
   await database.transaction().execute(async (tx) => {
@@ -657,7 +687,8 @@ it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps
     await sql`insert into plugin_versions (plugin_id, version, pages, page_source, server, created_at)
     select id, 1, case when right(id, 1) = '1' then '{"sha256":"digest","sizeBytes":1}'::jsonb end,
       case when right(id, 1) = '1' then 'pages' end,
-      '{"kind":"attach","launch":{"type":"streamable-http","url":"http://127.0.0.1:1234","headers":{}}}'::jsonb, now()
+      '{"kind":"attach","launch":{"type":"streamable-http","url":"http://127.0.0.1:1234","headers":{}}}'::jsonb ||
+        case when id = 'fixture-1' then '{"transportId":"legacy-server"}'::jsonb else '{}'::jsonb end, now()
     from plugins`.execute(tx);
     await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
     select id, ${home.runnerId}, 1, 3, 'running' from plugins`.execute(tx);
@@ -676,6 +707,8 @@ it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps
   const all = await store.inventoryPage(home.userId, { limit: 300 });
   expect(statements).toBe(1);
   expect(all.items).toHaveLength(300);
+  expect(all.items.find(({ id }) => id === "fixture-1")?.transportId).toBe("legacy-server");
+  expect(all.items.find(({ id }) => id === "fixture-2")?.transportId).toBeNull();
   expect(
     all.items.every(({ placement, server }) => server && placement?.computerId === home.runnerId),
   ).toBe(true);

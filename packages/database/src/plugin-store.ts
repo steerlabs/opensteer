@@ -642,6 +642,7 @@ export interface PluginParts {
 
 export type PluginVersion = Omit<Selectable<DatabaseSchema["pluginVersions"]>, "server"> & {
   readonly server: PluginServerDescriptor | null;
+  readonly author: "catalog" | "agent";
 };
 
 export interface PluginRecord extends Selectable<DatabaseSchema["plugins"]> {
@@ -656,6 +657,7 @@ export interface PluginRecord extends Selectable<DatabaseSchema["plugins"]> {
 export interface PluginInventoryItem {
   readonly id: string;
   readonly name: string;
+  readonly threadId: ThreadId | null;
   readonly namespace: string | null;
   readonly description: string | null;
   readonly version: number;
@@ -663,6 +665,7 @@ export interface PluginInventoryItem {
   readonly sandbox: boolean;
   readonly pages: boolean;
   readonly server: boolean;
+  readonly transportId: string | null;
   readonly pageSource: PluginPageSource;
   readonly placement: PluginPlacement | null;
   readonly hosted: Pick<PluginHostedRecord, "status" | "kind"> | null;
@@ -789,6 +792,12 @@ function versionsQuery(db: Kysely<DatabaseSchema>) {
   return db
     .selectFrom("pluginVersions as version")
     .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
+    .leftJoin("pluginAgentSettings as settings", (join) =>
+      join
+        .onRef("settings.ownerUserId", "=", "plugin.ownerId")
+        .onRef("settings.pluginId", "=", "plugin.id"),
+    )
+
     .select([
       "version.pluginId",
       "version.version",
@@ -805,7 +814,13 @@ function versionsQuery(db: Kysely<DatabaseSchema>) {
       "version.prunedAt",
       "version.createdAt",
     ])
-    .select(sql<PluginServerDescriptor | null>`version.server`.as("server"));
+    .select([
+      sql<PluginServerDescriptor | null>`version.server`.as("server"),
+      sql<PluginVersion["author"]>`coalesce(settings.version_authors->>version.version::text,
+        case when version.version = plugin.active_version then settings.author end, 'agent')`.as(
+        "author",
+      ),
+    ]);
 }
 
 const shared = sql<boolean>`exists (
@@ -1404,6 +1419,7 @@ export class PluginStore {
       .select([
         "plugin.id",
         "plugin.name",
+        "plugin.threadId",
         "plugin.namespace",
         "plugin.description",
         "plugin.activeVersion as version",
@@ -1416,6 +1432,7 @@ export class PluginStore {
         sql<boolean>`version.sandbox is not null`.as("sandbox"),
         sql<boolean>`version.pages is not null`.as("pages"),
         sql<boolean>`version.server is not null`.as("server"),
+        sql<string | null>`version.server->>'transportId'`.as("transportId"),
         sql<
           PluginInventoryItem["access"]
         >`case when settings.access = 'off' then 'off' else 'all' end`.as("access"),
@@ -1482,7 +1499,7 @@ export class PluginStore {
       if (!stored) return null;
       const settings = await tx
         .selectFrom("pluginAgentSettings")
-        .select(["access", "author", "versionAuthors"])
+        .select("access")
         .where("ownerUserId", "=", owner)
         .where("pluginId", "=", pluginId)
         .executeTakeFirst();
@@ -1498,8 +1515,7 @@ export class PluginStore {
             : null,
         hosted,
         access: settings?.access === "off" ? "off" : "all",
-        author:
-          (version === undefined ? settings?.author : settings?.versionAuthors[version]) ?? "agent",
+        author: stored.author,
       };
     });
   }
@@ -1643,6 +1659,17 @@ export class PluginStore {
       .orderBy("id")
       .execute();
     return rows.map((row) => row.id);
+  }
+
+  async deleting(owner: UserId): Promise<readonly string[]> {
+    const rows = await this.database
+      .selectFrom("plugins")
+      .select("id")
+      .where("ownerId", "=", owner)
+      .where("deleting", "=", true)
+      .orderBy("id")
+      .execute();
+    return rows.map(({ id }) => id);
   }
 
   async owner(pluginId: string): Promise<UserId | null> {
