@@ -43,13 +43,6 @@ export interface AccountOpensteerExclusions {
   readonly excludingCloudComputerId?: CloudComputerId;
   /** The checkout being replayed. */
   readonly excludingCheckoutRequestId?: string;
-  /**
-   * When this Account unlinked the very Home it is linking again. Deployments
-   * it already owned then are not counted, so an Account that held more than
-   * one Opensteer before the cap can link a Home it unlinked back to that many,
-   * never more: anything it gained since still counts.
-   */
-  readonly relinkingHomeUnlinkedAt?: Date;
   readonly now?: Date;
 }
 
@@ -61,6 +54,12 @@ export interface AccountOpensteerExclusions {
  * paid or not) or one not canceled, not being deleted and not tombstoned.
  * A Cloud Computer whose Deployment row exists is that Deployment; a checkout
  * that renews a Cloud Computer is that Cloud Computer.
+ *
+ * Every part is counted in one statement, so all of them read one snapshot.
+ * Writers that move a slot from one part to another without the capacity lock
+ * (a Cloud Computer's claim inserting its Deployment row, a paid checkout
+ * becoming a Cloud Computer) do so in one transaction, so the snapshot sees the
+ * slot on exactly one side of the move, never on neither.
  */
 export async function accountOpensteerSlots(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
@@ -74,8 +73,6 @@ export async function accountOpensteerSlots(
     .select((expression) => expression.fn.countAll().as("count"))
     .where("ownerAccountId", "=", accountId);
   if (deploymentId) owned = owned.where("id", "!=", deploymentId);
-  if (options.relinkingHomeUnlinkedAt)
-    owned = owned.where("createdAt", ">", options.relinkingHomeUnlinkedAt);
   let member = transaction
     .selectFrom("deploymentDirectoryEntries")
     .innerJoin("deployments", "deployments.id", "deploymentDirectoryEntries.deploymentId")
@@ -154,10 +151,16 @@ export async function accountOpensteerSlots(
     .where("status", "=", "open")
     .where("targetComputerId", "is", null);
   if (checkoutRequestId) purchases = purchases.where("requestId", "!=", checkoutRequestId);
-  let total = 0;
-  for (const query of [owned, member, reservations, computers, purchases])
-    total += Number((await query.executeTakeFirstOrThrow()).count);
-  return total;
+  const counts = await transaction
+    .selectNoFrom([
+      owned.as("owned"),
+      member.as("member"),
+      reservations.as("reservations"),
+      computers.as("computers"),
+      purchases.as("purchases"),
+    ])
+    .executeTakeFirstOrThrow();
+  return Object.values(counts).reduce<number>((total, count) => total + Number(count ?? 0), 0);
 }
 
 /** Refuses when the Account already holds its Opensteer, other than the one named in `options`. */

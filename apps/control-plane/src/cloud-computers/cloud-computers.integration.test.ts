@@ -59,7 +59,15 @@ import {
 } from "@opensteer/deployment-authority";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
-import { sql } from "kysely";
+import {
+  sql,
+  type KyselyPlugin,
+  type PluginTransformQueryArgs,
+  type PluginTransformResultArgs,
+  type QueryResult,
+  type RootOperationNode,
+  type UnknownRow,
+} from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { accountOpensteerSlots } from "../account/account-deployment-capacity.js";
@@ -3698,7 +3706,7 @@ integration("Cloud Computer Account service", () => {
       ),
     });
     /** A Mac's Home asks to become this Account's Opensteer. */
-    const linkMac = (accountId: ControlPlaneAccountId) => {
+    const linkMac = (accountId: ControlPlaneAccountId, via = personal) => {
       const keys = generateKeyPairSync("ed25519");
       const authority = PersonalHostAccountAuthoritySchema.parse({
         canonicalOrigin: "http://127.0.0.1:4310",
@@ -3707,7 +3715,7 @@ integration("Cloud Computer Account service", () => {
         hostKey: { algorithm: "Ed25519" },
         deploymentShape: { kind: "personal" },
       });
-      return personal.issueLinkChallenge(accountId, {
+      return via.issueLinkChallenge(accountId, {
         authorityEnvelope: HostDiscoveryEnvelopeSchema.parse({
           document: authority,
           publicKey: {
@@ -3799,6 +3807,96 @@ integration("Cloud Computer Account service", () => {
       expect((await startCheckout(account, randomUUID())).json()).toMatchObject({
         error: { reason: "cloud-computer-already-exists" },
       });
+    });
+
+    it("counts a Cloud Computer once when its claim commits while a Mac link is counting", async () => {
+      const account = await createAccount();
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const { id } = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      const computer = (await getDesired(id))!;
+      const booted = await bootable(computer);
+      expect((await complete(computer)).statusCode).toBe(200);
+      expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
+      // Booted but not yet claimed: the Cloud Computer is the slot, with no Deployment row.
+      expect(await slots(account.id)).toBe(1);
+
+      // The link holds the capacity lock and stops right after its first count of owned
+      // Deployments. The claim, which never takes that lock, commits the Deployment row there.
+      const pause = new PauseAfterFirstDeploymentCount();
+      const paused = new PersonalRemoteAccountService({
+        auth,
+        database: database.withPlugin(pause),
+        issuer: publicOrigin,
+        operationCipher: new PersonalAccountLinkOperationCipher(
+          Buffer.alloc(32, 11).toString("base64url"),
+        ),
+      });
+      const linking = linkMac(account.id, paused);
+      linking.catch(() => undefined);
+      await pause.reached;
+      expect(
+        await claimer(fakeHome({ hostname: computer.hostname, boot: booted }).fetch).runOnce(),
+      ).toBe(1);
+      pause.release();
+
+      await expect(linking).rejects.toMatchObject(macRefusal);
+      expect(await slots(account.id)).toBe(1);
+      await expect(directory.listDeployments(account.id)).resolves.toHaveLength(1);
+      await expect(
+        database
+          .selectFrom("personalHostAccountLinkChallenges")
+          .select("challengeId")
+          .where("ownerAccountId", "=", account.id)
+          .execute(),
+      ).resolves.toEqual([]);
+    });
+
+    it("re-claims a replaced Cloud Computer for an Account that kept a Mac from before the cap", async () => {
+      const account = await createAccount();
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const { id } = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      await claim(id);
+      // As a release before the cap left it: a Mac owned alongside the Cloud Computer.
+      const mac = await ownedMac(account.id);
+      expect(await slots(account.id)).toBe(2);
+      const owned = () =>
+        database
+          .selectFrom("deployments")
+          .select("id")
+          .where("ownerAccountId", "=", account.id)
+          .orderBy("id")
+          .execute()
+          .then((rows) => rows.map((row) => row.id));
+      const listedAs = () =>
+        database
+          .selectFrom("cloudComputers")
+          .select("deploymentId")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow()
+          .then((row) => row.deploymentId!);
+      const first = (await getDesired(id))!;
+      await expect(owned()).resolves.toEqual([await listedAs(), mac].sort());
+
+      // Replacing it forgets its Deployment row; the Cloud Computer still holds that slot and
+      // its replacement claims a Deployment again without any capacity check.
+      await cloud.mutate(id, "replace", undefined, "aabbccdd");
+      await expect(owned()).resolves.toEqual([mac]);
+      expect(await slots(account.id)).toBe(2);
+      await bootReplacement(id, first);
+      await expect(owned()).resolves.toEqual([await listedAs(), mac].sort());
+      expect(await slots(account.id)).toBe(2);
     });
 
     it("refuses a checkout before Stripe while a Mac holds or is linking the Account's Opensteer", async () => {
@@ -4199,3 +4297,41 @@ integration("Cloud Computer Account service", () => {
     );
   });
 });
+
+/**
+ * Holds a transaction right after the first statement that counts `deployments` returns, so a
+ * test can commit another transaction between that count and whatever the holder reads next.
+ */
+class PauseAfterFirstDeploymentCount implements KyselyPlugin {
+  readonly reached: Promise<void>;
+  #arrive!: () => void;
+  #resume!: () => void;
+  readonly #released = new Promise<void>((resolve) => (this.#resume = resolve));
+  #target: PluginTransformQueryArgs["queryId"] | undefined;
+  #done = false;
+
+  constructor() {
+    this.reached = new Promise<void>((resolve) => (this.#arrive = resolve));
+  }
+
+  release() {
+    this.#resume();
+  }
+
+  transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
+    // A statement's subqueries are transformed before it, so the last match is the statement run.
+    const shape = JSON.stringify(args.node);
+    if (!this.#done && shape.includes('"deployments"') && shape.includes('"count"'))
+      this.#target = args.queryId;
+    return args.node;
+  }
+
+  async transformResult(args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {
+    if (!this.#done && args.queryId === this.#target) {
+      this.#done = true;
+      this.#arrive();
+      await this.#released;
+    }
+    return args.result;
+  }
+}
