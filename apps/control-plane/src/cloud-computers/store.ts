@@ -40,7 +40,6 @@ import {
   type BrowserPoolSlotCheck,
   type BrowserPoolSlotId,
   type BrowserPoolSlotReport,
-  type CloudComputerBackupReport,
   type CloudComputerBootCompleteRequest,
   type CloudComputerCheck,
   type CloudComputerBootRequest,
@@ -1048,13 +1047,13 @@ export class CloudComputerStore {
       .leftJoin("cloudComputerHealth", "cloudComputerHealth.computerId", "cloudComputers.id")
       .select([
         "id",
+        "deploymentId",
         "phase",
         "lastError",
         "claimError",
         "readinessStartedAt",
         "bootstrapReceiptAt",
         "bootCompletedAt",
-        "lastBackupAt",
         "adoptDeploymentId",
         "oidcClientId",
         "sealedOidcClientSecret",
@@ -1070,6 +1069,10 @@ export class CloudComputerStore {
       .where("tombstonedAt", "is", null)
       .orderBy("id")
       .execute();
+    const lastBackups = await latestDeploymentBackups(
+      this.#db,
+      rows.map((row) => row.deploymentId),
+    );
     const minutesSince = (at: Date) => Math.max(0, Math.floor((now - at.getTime()) / 60_000));
     for (const row of rows) {
       // Waiting to take over the account's Opensteer is not being late to set up.
@@ -1136,7 +1139,8 @@ export class CloudComputerStore {
           computerId: row.id,
           minutes: minutesSince(reported),
         });
-      const backedUp = row.lastBackupAt ?? row.bootCompletedAt;
+      const backedUp =
+        (row.deploymentId ? lastBackups.get(row.deploymentId) : null) ?? row.bootCompletedAt;
       if (
         row.phase === "ready" &&
         claimed &&
@@ -2329,26 +2333,9 @@ export class CloudComputerStore {
     });
   }
 
-  async reportBackupForHome(
-    id: CloudComputerId,
-    authorization: string | undefined,
-    report: CloudComputerBackupReport,
-  ) {
-    await this.#db.transaction().execute(async (tx) => {
-      const row = await this.#requireBootedHome(tx, id, authorization, "update");
-      const completedAt = new Date(report.completedAt);
-      if (row.lastBackupAt && completedAt <= row.lastBackupAt) return;
-      await tx
-        .updateTable("cloudComputers")
-        .set({ lastBackupAt: completedAt, lastBackupSnapshotId: report.snapshotId })
-        .where("id", "=", id)
-        .executeTakeFirst();
-    });
-  }
-
   /**
-   * Keeps a Cloud Computer's latest health report, sent with the credentials its backup report
-   * uses, in place of the one before. Returns the codes in it that need someone now.
+   * Keeps a Cloud Computer's latest health report, sent with the Home's OIDC credentials, in
+   * place of the one before. Returns the codes in it that need someone now.
    */
   async reportHealthForHome(
     id: CloudComputerId,
@@ -2909,21 +2896,31 @@ export class CloudComputerStore {
 
   async #views(rows: readonly Computer[]) {
     if (rows.length === 0) return [];
-    const endpoints = await this.#db
-      .selectFrom("cloudComputerEgressEndpoints")
-      .select(["computerId", "publicAddress"])
-      .where(
-        "computerId",
-        "in",
-        rows.map(({ id }) => id),
-      )
-      .execute();
+    const [endpoints, lastBackups] = await Promise.all([
+      this.#db
+        .selectFrom("cloudComputerEgressEndpoints")
+        .select(["computerId", "publicAddress"])
+        .where(
+          "computerId",
+          "in",
+          rows.map(({ id }) => id),
+        )
+        .execute(),
+      latestDeploymentBackups(
+        this.#db,
+        rows.map((row) => row.deploymentId),
+      ),
+    ]);
     const assigned = new Map(endpoints.map((endpoint) => [endpoint.computerId, endpoint]));
     const now = this.#now();
-    return Promise.all(
-      rows.map(async (row) => {
-        return view(row, assigned.get(row.id), this.#options.config, now);
-      }),
+    return rows.map((row) =>
+      view(
+        row,
+        assigned.get(row.id),
+        row.deploymentId ? (lastBackups.get(row.deploymentId) ?? null) : null,
+        this.#options.config,
+        now,
+      ),
     );
   }
 
@@ -4212,9 +4209,26 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
   ];
 }
 
+async function latestDeploymentBackups(
+  db: Database,
+  deploymentIds: readonly (string | null)[],
+): Promise<Map<string, Date | null>> {
+  const ids = [...new Set(deploymentIds.filter((id): id is string => id !== null))];
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .selectFrom("deploymentBackups")
+    .select(["deploymentId", (eb) => eb.fn.max("completedAt").as("completedAt")])
+    .where("deploymentId", "in", ids as never)
+    .where("state", "=", "completed")
+    .groupBy("deploymentId")
+    .execute();
+  return new Map(rows.map((row) => [row.deploymentId, row.completedAt]));
+}
+
 function view(
   row: Computer,
   assigned: { publicAddress: string | null } | undefined,
+  lastBackupAt: Date | null,
   config: CloudComputerConfig,
   now: Date,
 ): CloudComputerView {
@@ -4229,7 +4243,7 @@ function view(
       ? { deploymentId: DeploymentIdSchema.parse(row.deploymentId) }
       : {}),
     ...(region ? { region } : {}),
-    ...(row.lastBackupAt ? { lastBackupAt: row.lastBackupAt.toISOString() } : {}),
+    ...(lastBackupAt ? { lastBackupAt: lastBackupAt.toISOString() } : {}),
     ...(row.adoptDeploymentId
       ? { adoptsDeploymentId: DeploymentIdSchema.parse(row.adoptDeploymentId) }
       : {}),

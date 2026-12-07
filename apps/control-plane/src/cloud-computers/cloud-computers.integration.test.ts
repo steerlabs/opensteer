@@ -23,7 +23,6 @@ import {
   CloudComputerIdSchema,
   type CloudComputerId,
   CloudComputerIdentitySchema,
-  cloudComputerBackupReportPath,
   cloudComputerBootPath,
   cloudComputerCheckPath,
   cloudComputerEgressPath,
@@ -1722,51 +1721,136 @@ integration("Cloud Computer Account service", () => {
     ).rejects.toThrow();
   });
 
-  it("accepts only current Home backup reports and keeps the most recent completion", async () => {
+  it("reads Cloud Computer lastBackupAt and watch backup_overdue from completed deploymentBackups", async () => {
     const { account, id } = await buy();
     const current = (await getDesired(id))!;
-    const first = (await bootable(current)).managedHome!.oidc;
-    const published = { completedAt: now.toISOString(), snapshotId: "a".repeat(64) };
-    const send = (oidc: typeof first, payload: unknown) =>
-      http({
-        method: "POST",
-        url: cloudComputerBackupReportPath(id),
-        headers: {
-          authorization: `Basic ${Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64")}`,
-        },
-        payload,
-      });
+    const booted = await bootable(current);
+    expect((await complete(current)).statusCode).toBe(200);
+    expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
+    expect(
+      await claimer(fakeHome({ hostname: current.hostname, boot: booted }).fetch).runOnce(),
+    ).toBe(1);
+    const depId = DeploymentIdSchema.parse(identity.deploymentId);
     const read = () => requestAs(account, "GET", accountCloudComputerPath(id));
     expect((await read()).json()).not.toHaveProperty("lastBackupAt");
-    expect((await send(first, published)).statusCode).toBe(401);
-    expect((await complete(current)).statusCode).toBe(200);
-    expect((await send(first, { ...published, snapshotId: "wrong" })).statusCode).toBe(400);
-    const accepted = await send(first, published);
-    expect(accepted.statusCode).toBe(204);
-    expect(accepted.headers["cache-control"]).toBe("no-store");
-    expect((await read()).json()).toHaveProperty("lastBackupAt", published.completedAt);
+    // The legacy restic backup report route is retired.
+    expect(
+      (await http({ method: "POST", url: `/v1/cloud-computers/${id}/backup`, payload: {} }))
+        .statusCode,
+    ).toBe(404);
+    // A stale cloud_computers.last_backup_at value is ignored by both views and watch.
+    const staleLegacy = new Date(now.getTime() - 10_000);
+    await sql`update public.cloud_computers set last_backup_at = ${staleLegacy} where id = ${id}`.execute(
+      database,
+    );
+    expect((await read()).json()).not.toHaveProperty("lastBackupAt");
+
+    // An uploading backup is not yet completed, so lastBackupAt stays absent.
+    const uploadingId = `dbk_${randomUUID()}`;
+    await database
+      .insertInto("deploymentBackups")
+      .values({
+        id: uploadingId,
+        deploymentId: depId,
+        accountId: account.id,
+        epoch: 1,
+        archiveId: randomUUID(),
+        quiesced: false,
+        state: "uploading",
+        objectKey: `backups/${uploadingId}`,
+        uploadId: "upload-1",
+        wrappedKey: "wrapped-test-key",
+        manifest: null,
+        sizeBytes: null,
+        createdAt: now,
+        completedAt: null,
+      })
+      .execute();
+    expect((await read()).json()).not.toHaveProperty("lastBackupAt");
+
+    // Once a Deployment backup completes, show, listForAccount, and watch read its timestamp.
+    const firstCompletedAt = new Date(now.getTime() + 1_000);
+    const firstBackupId = `dbk_${randomUUID()}`;
+    await database
+      .insertInto("deploymentBackups")
+      .values({
+        id: firstBackupId,
+        deploymentId: depId,
+        accountId: account.id,
+        epoch: 1,
+        archiveId: randomUUID(),
+        quiesced: false,
+        state: "completed",
+        objectKey: `backups/${firstBackupId}`,
+        uploadId: null,
+        wrappedKey: "wrapped-test-key",
+        manifest: JSON.stringify({
+          archiveId: randomUUID(),
+          createdAt: firstCompletedAt.toISOString(),
+          quiesced: false,
+          sourceEpoch: 1,
+          hostVersion: "1.0.0",
+          postgresMajor: 17,
+          latestMigration: "0001_baseline",
+        }),
+        sizeBytes: 64,
+        createdAt: firstCompletedAt,
+        completedAt: firstCompletedAt,
+      })
+      .execute();
+    expect((await read()).json()).toHaveProperty("lastBackupAt", firstCompletedAt.toISOString());
     expect(
       (await requestAs(account, "GET", accountCloudComputersPath)).json().computers,
-    ).toContainEqual(expect.objectContaining({ id, lastBackupAt: published.completedAt }));
-    const stale = {
-      completedAt: new Date(now.getTime() - 1000).toISOString(),
-      snapshotId: "b".repeat(64),
-    };
-    expect((await send(first, stale)).statusCode).toBe(204);
-    expect((await read()).json()).toHaveProperty("lastBackupAt", published.completedAt);
+    ).toContainEqual(expect.objectContaining({ id, lastBackupAt: firstCompletedAt.toISOString() }));
 
-    await cloud.mutate(id, "reissue");
-    const next = (await getDesired(id))!;
-    const replacement = (await bootable(next)).managedHome!.oidc;
-    expect((await complete(next)).statusCode).toBe(200);
-    const later = {
-      completedAt: new Date(now.getTime() + 1000).toISOString(),
-      snapshotId: "c".repeat(64),
-    };
-    expect((await send(first, later)).statusCode).toBe(401);
-    expect((await read()).json()).toHaveProperty("lastBackupAt", published.completedAt);
-    expect((await send(replacement, later)).statusCode).toBe(204);
-    expect((await read()).json()).toHaveProperty("lastBackupAt", later.completedAt);
+    // A healthy computer booted 40 hours ago with a completed deployment backup 2 hours ago is NOT overdue.
+    const bootTime = now;
+    now = new Date(bootTime.getTime() + 40 * 60 * 60_000);
+    const recentCompletedAt = new Date(now.getTime() - 2 * 60 * 60_000);
+    const recentBackupId = `dbk_${randomUUID()}`;
+    await database
+      .insertInto("deploymentBackups")
+      .values({
+        id: recentBackupId,
+        deploymentId: depId,
+        accountId: account.id,
+        epoch: 1,
+        archiveId: randomUUID(),
+        quiesced: false,
+        state: "completed",
+        objectKey: `backups/${recentBackupId}`,
+        uploadId: null,
+        wrappedKey: "wrapped-test-key",
+        manifest: JSON.stringify({
+          archiveId: randomUUID(),
+          createdAt: recentCompletedAt.toISOString(),
+          quiesced: false,
+          sourceEpoch: 1,
+          hostVersion: "1.0.0",
+          postgresMajor: 17,
+          latestMigration: "0001_baseline",
+        }),
+        sizeBytes: 64,
+        createdAt: recentCompletedAt,
+        completedAt: recentCompletedAt,
+      })
+      .execute();
+    expect((await read()).json()).toHaveProperty("lastBackupAt", recentCompletedAt.toISOString());
+    expect(
+      (await cloud.watch(30 * 60_000)).filter(
+        ({ event }) => event === "account.cloud_computer.backup_overdue",
+      ),
+    ).toEqual([]);
+
+    // 37 hours after that newest completed backup, watch reports backup_overdue.
+    now = new Date(recentCompletedAt.getTime() + 37 * 60 * 60_000);
+    expect(
+      (await cloud.watch(30 * 60_000)).filter(
+        ({ event }) => event === "account.cloud_computer.backup_overdue",
+      ),
+    ).toEqual([
+      { event: "account.cloud_computer.backup_overdue", computerId: id, minutes: 37 * 60 },
+    ]);
   });
 
   it("tells a booted Home the feed it updates from now, and nobody else", async () => {
@@ -1909,7 +1993,7 @@ integration("Cloud Computer Account service", () => {
     // Ready and claimed, then an hour with no report: the watch says so.
     await database
       .updateTable("cloudComputers")
-      .set({ phase: "ready", bootstrapReceiptAt: now, lastBackupAt: now })
+      .set({ phase: "ready", bootstrapReceiptAt: now })
       .where("id", "=", id)
       .execute();
     now = new Date(now.getTime() + 61 * 60_000);
@@ -2057,7 +2141,7 @@ integration("Cloud Computer Account service", () => {
   });
 
   it("tells the operator of a person who paid and has no working Cloud Computer, an overdue backup and a low pool", async () => {
-    const { id } = await buy();
+    const { id, account } = await buy();
     const findings = async (event: string) =>
       (await cloud.watch(30 * 60_000)).filter((finding) => finding.event === event);
     expect(await findings("account.cloud_computer.not_ready")).toEqual([]);
@@ -2096,15 +2180,45 @@ integration("Cloud Computer Account service", () => {
     expect(await findings("account.cloud_computer.not_ready")).toEqual([
       expect.objectContaining({ computerId: id, phase: "failed", code: "provider-failed" }),
     ]);
-    // Ready and claimed, with its last backup 37 hours ago.
+    // Ready and claimed, with its last completed deployment backup 37 hours ago.
+    const watchedDep = await insertMacDeployment(database, account.id);
+    const oldBackupAt = new Date(now.getTime() - 37 * 60 * 60_000);
+    const oldBackupId = `dbk_${randomUUID()}`;
+    await database
+      .insertInto("deploymentBackups")
+      .values({
+        id: oldBackupId,
+        deploymentId: watchedDep.host.deploymentId,
+        accountId: account.id,
+        epoch: 1,
+        archiveId: randomUUID(),
+        quiesced: false,
+        state: "completed",
+        objectKey: `backups/${oldBackupId}`,
+        uploadId: null,
+        wrappedKey: "wrapped-test-key",
+        manifest: JSON.stringify({
+          archiveId: randomUUID(),
+          createdAt: oldBackupAt.toISOString(),
+          quiesced: false,
+          sourceEpoch: 1,
+          hostVersion: "1.0.0",
+          postgresMajor: 17,
+          latestMigration: "0001_baseline",
+        }),
+        sizeBytes: 64,
+        createdAt: oldBackupAt,
+        completedAt: oldBackupAt,
+      })
+      .execute();
     await database
       .updateTable("cloudComputers")
       .set({
         phase: "ready",
         lastError: null,
+        deploymentId: watchedDep.host.deploymentId,
         bootstrapReceiptAt: now,
         bootCompletedAt: now,
-        lastBackupAt: new Date(now.getTime() - 37 * 60 * 60_000),
       })
       .where("id", "=", id)
       .execute();
@@ -2121,7 +2235,7 @@ integration("Cloud Computer Account service", () => {
     // limit passes it is a person who pays and has no working computer (R2).
     await database
       .updateTable("cloudComputers")
-      .set({ phase: "booting", readinessStartedAt: now, lastBackupAt: now })
+      .set({ phase: "booting", readinessStartedAt: now })
       .where("id", "=", id)
       .execute();
     expect(await findings("account.cloud_computer.not_ready")).toEqual([]);
@@ -2135,7 +2249,7 @@ integration("Cloud Computer Account service", () => {
     const { id } = await buy();
     await database
       .updateTable("cloudComputers")
-      .set({ bootCompletedAt: now, bootstrapReceiptAt: now, lastBackupAt: now })
+      .set({ bootCompletedAt: now, bootstrapReceiptAt: now })
       .where("id", "=", id)
       .execute();
     const takeLease = () =>
@@ -2219,7 +2333,7 @@ integration("Cloud Computer Account service", () => {
       const bought = await buy();
       await database
         .updateTable("cloudComputers")
-        .set({ bootCompletedAt: now, bootstrapReceiptAt: now, lastBackupAt: now })
+        .set({ bootCompletedAt: now, bootstrapReceiptAt: now })
         .where("id", "=", bought.id)
         .execute();
       expect((await takeLease()).statusCode).toBe(200);
@@ -2288,7 +2402,7 @@ integration("Cloud Computer Account service", () => {
     // Up and claimed, as after its first set-up.
     await database
       .updateTable("cloudComputers")
-      .set({ bootCompletedAt: now, bootstrapReceiptAt: now, lastBackupAt: now })
+      .set({ bootCompletedAt: now, bootstrapReceiptAt: now })
       .where("id", "=", id)
       .execute();
     const takeLease = () =>
@@ -2371,7 +2485,6 @@ integration("Cloud Computer Account service", () => {
         .set({
           bootCompletedAt: now,
           bootstrapReceiptAt: claimed ? now : null,
-          lastBackupAt: now,
         })
         .where("id", "=", id)
         .execute();
