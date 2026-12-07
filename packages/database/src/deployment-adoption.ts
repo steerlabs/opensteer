@@ -19,6 +19,7 @@ import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions } from "./machine-store.js";
 import { repairPersonalStateInMigration } from "./personal-mutation.js";
 import { requestExpiredCleanups } from "./connection-disconnect.js";
+import { cancelPending } from "./request-cancellation.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { revokeRunner } from "./runner-store.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -344,6 +345,33 @@ async function settleInFlightWork(
   const operationsSettledUnknown = await step((transaction) =>
     settleOrphanedAgentOperations(transaction, new Set()),
   );
+
+  // From a backup, a question whose answer acts (an approval, an input, a command to run, a
+  // person's answer to a task) may have been answered on the old computer since: answered again
+  // here, it would act twice. It closes; one that only grants access stays open.
+  if (restored)
+    await step(async (transaction) => {
+      const acting = await transaction
+        .selectFrom("requests")
+        .select("id")
+        .where("status", "=", "pending")
+        .where((eb) =>
+          eb.or([
+            // A live one (an engine's) closed with its Run above.
+            eb("kind", "in", ["plugin.approval", "plugin.input", "person.question"]),
+            eb("command", "is not", null),
+          ]),
+        )
+        .orderBy("id")
+        .execute();
+      if (acting.length > 0)
+        await cancelPending(transaction, {
+          reason: "process-lost",
+          requestIds: acting.map(({ id }) => id),
+          resolvedAt: now,
+          cancelHandedOffPlugins: true,
+        });
+    });
 
   // A schedule does not fire here what was due before it moved: from a backup, nothing due
   // until now; on a change, nothing due before the archive.

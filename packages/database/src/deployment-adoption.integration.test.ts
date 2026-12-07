@@ -237,6 +237,43 @@ describeStore("adopting a Deployment", (test) => {
     ).toEqual([]);
   });
 
+  for (const kind of ["restore", "change"] as const)
+    test(`a ${kind} ${kind === "restore" ? "closes" : "keeps"} a question whose answer acts`, async ({
+      storeFixture: f,
+    }) => {
+      const run = await f.startRunFixture(`adopt-question-${kind}`);
+      const created = await f.store.requests.create({
+        callId: `question-${kind}`,
+        kind: "person.question",
+        mode: "durable",
+        originatingThreadId: run.thread.id,
+        originatingRunId: run.run.id,
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title: "Which one?",
+          fields: [{ id: "pick", prompt: "Pick", custom: true, multiSelect: false, secret: false }],
+        },
+        requestedBy: run.userId,
+        requiredActor: "requester",
+      });
+      const id = created.request.id;
+
+      await adopt(f, kind);
+
+      expect(
+        await f.database
+          .selectFrom("requests")
+          .select(["status", "cancellationReason"])
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual(
+        kind === "restore"
+          ? { status: "cancelled", cancellationReason: "process-lost" }
+          : { status: "pending", cancellationReason: null },
+      );
+    });
+
   test("a change runs a queued Run on the new computer", async ({ storeFixture: f }) => {
     const task = await f.createRunFixture("adopt-queued-change");
     const queued = await f.enqueueHumanTrigger({
