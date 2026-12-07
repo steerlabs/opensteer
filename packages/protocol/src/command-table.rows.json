@@ -4113,6 +4113,7 @@
     "browser.session.start input.viewport": "same class; omitted: the default size",
     "browser.session.start input.fresh": "same class: a fresh session has no profile, outside any selected grant",
     "browser.profile.create input.homeRunnerId": "same class; omitted: the hosting computer (store.ts createBrowserProfile)",
+    "browser.source.pair deviceId": "same class (widen-other + secret): binds the paired Chrome source to the named device row so removing that device revokes it; omitted: binds to the hosting computer on loopback (browser-source-registration.ts:103)",
     "browser.source.pair replaceSourceId": "same class (widen-other + secret): retires the named Chrome source atomically and carries its site grants when re-pairing; omitted: pairs a new Chrome source (browser-source-registration.ts:103)",
     "browser.session.sign-in surfaceId": "same class (approve); omitted: the session's own surface",
     "browser.sign-in.respond decision.decision": "face: allow approve (points at the Request), decline narrow",

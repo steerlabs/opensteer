@@ -1187,6 +1187,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("browser.profile.create"),
   }),
   z.strictObject({
+    /** When pairing Chrome on a specific device, binds the new source to that device row. */
+    deviceId: DeviceIdSchema.optional(),
     idempotencyKey: idempotencyKeySchema,
     /** When repairing an existing Chrome source, retire it atomically and carry its site grants over. */
     replaceSourceId: BrowserSourceIdSchema.optional(),
