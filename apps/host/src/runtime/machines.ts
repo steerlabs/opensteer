@@ -713,9 +713,16 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
       ...(phone
         ? {
             apps: screen
-              ? screenStatus
-                ? [{ definitionId: selected, operations: screenStatus.operations }]
-                : null
+              ? (() => {
+                  const own = self?.apps?.filter((app) => app.definitionId !== selected) ?? [];
+                  const combined = [
+                    ...own,
+                    ...(screenStatus
+                      ? [{ definitionId: selected, operations: screenStatus.operations }]
+                      : []),
+                  ];
+                  return combined.length > 0 ? combined : null;
+                })()
               : (self?.apps ?? null),
             computerUse: {
               ...phoneComputerUse,

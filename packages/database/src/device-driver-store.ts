@@ -182,11 +182,13 @@ async function iphoneScreenJoin(
   const phoneId =
     target.kind === "phone"
       ? target.deviceId
-      : byIdentity.length === 1
-        ? byIdentity[0]!.id
-        : target.kind === "new" && apps.length === 1 && apps[0]!.screenIdentityHash === null
-          ? apps[0]!.id
-          : null;
+      : target.kind === "existing" && apps.some((row) => row.id === target.deviceId)
+        ? target.deviceId
+        : byIdentity.length === 1
+          ? byIdentity[0]!.id
+          : target.kind === "new" && apps.length === 1 && apps[0]!.screenIdentityHash === null
+            ? apps[0]!.id
+            : null;
   if (!phoneId) return { phoneId: null, fold: [] };
   const fold = rows
     .filter(
@@ -281,19 +283,32 @@ async function moveScreenTabsInTransaction(
   if (!input.from.length) return;
   const tabs = await transaction
     .selectFrom("personalTabs")
-    .select(["id", "computerId"])
+    .select(["id", "computerId", "closedAt"])
     .where("ownerId", "=", input.ownerId)
     .where("kind", "=", "phone")
     .where("computerId", "in", [input.into, ...input.from])
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
-  const tab = tabs.find((row) => row.computerId !== input.into);
-  if (tab && !tabs.some((row) => row.computerId === input.into))
+  const now = new Date();
+  const openInto = tabs.some((row) => row.computerId === input.into && row.closedAt === null);
+  const move = !openInto
+    ? tabs.find((row) => row.computerId !== input.into && row.closedAt === null)
+    : undefined;
+  if (move)
     await transaction
       .updateTable("personalTabs")
-      .set({ computerId: input.into, updatedAt: new Date() })
-      .where("id", "=", tab.id)
+      .set({ computerId: input.into, updatedAt: now })
+      .where("id", "=", move.id)
+      .execute();
+  const redundant = tabs
+    .filter((row) => row.computerId !== input.into && row.closedAt === null && row.id !== move?.id)
+    .map((row) => row.id);
+  if (redundant.length)
+    await transaction
+      .updateTable("personalTabs")
+      .set({ closedAt: now, updatedAt: now })
+      .where("id", "in", redundant)
       .execute();
 }
 
@@ -429,13 +444,17 @@ export async function attachIphoneScreen(
               removedAt: null,
             })
             .execute();
-        const setUpAgainDevice = setUpAgain
-          ? await requireScreenPhone(transaction, setUpAgain, input.userId, deploymentId)
-          : undefined;
         const phone = join.phoneId
           ? await requireScreenPhone(transaction, join.phoneId, input.userId, deploymentId, {
               selfSlot: "required",
             })
+          : undefined;
+        const setUpAgainDevice = setUpAgain
+          ? setUpAgain === join.phoneId
+            ? phone
+            : await requireScreenPhone(transaction, setUpAgain, input.userId, deploymentId, {
+                selfSlot: "any",
+              })
           : undefined;
         // A screen-only row of this iPhone is folded only while it still is one.
         const fold: DeviceId[] = [];

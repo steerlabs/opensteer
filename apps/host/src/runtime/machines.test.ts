@@ -1370,6 +1370,37 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
     modules: { integrations: { platform: "ios", protocolVersion: 2 } },
     readiness: new Map([["integrations", ready]]),
   });
+  const calendar = {
+    definitionId: "apple-calendar",
+    operations: [
+      { operation: "list_events", state: "ready" as const, detail: null, remedy: null },
+    ],
+  };
+  const screenStatus = {
+    type: "runner.integrations.device-status" as const,
+    module: "integrations" as const,
+    deviceId: phoneId,
+    driverGeneration: 1,
+    definitionId: "iphone-screen" as const,
+    operations: [
+      { operation: "observe", state: "ready" as const, detail: null, remedy: null },
+    ],
+    availability: { state: "ready" as const, reason: null },
+    navigationButtons: [],
+    actions: [],
+    wake: false,
+    lock: null,
+    displayVersion: 1 as const,
+    ownerViewVersion: 1 as const,
+    inputVersion: 1 as const,
+    powerVersion: null,
+    runnerId: macId,
+    bootId: createId("runnerBoot"),
+    connectionId: createId("runnerConnection"),
+    connectionLeaseId: createId("runnerConnectionLease"),
+    connectionGeneration: 1,
+    auxiliaryStreamId: createId("runnerAuxiliaryStream"),
+  };
   const phoneDevice = (attached: boolean) => ({
     device: {
       id: phoneId,
@@ -1402,14 +1433,14 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
         : []),
     ],
     selfRunnerId: phoneRunnerId,
-    screenStatus: null,
+    screenStatus: attached ? screenStatus : null,
     screenConnected: attached,
     phoneAccess: attached ? ("read" as const) : null,
   });
   const project = (attached: boolean) =>
     projectMachines({
       access: new Map(),
-      apps: new Map([[phoneRunnerId, []]]),
+      apps: new Map([[phoneRunnerId, [calendar]]]),
       deploymentOwnsMainComputer: true,
       pendingRunners: [],
       runners: [mac, iphone],
@@ -1460,4 +1491,9 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
     id: "apps",
     detail: "Through Studio Mac, with a cable",
   });
+  expect(after[0]?.apps?.map(({ definitionId }) => definitionId)).toEqual([
+    "apple-calendar",
+    "iphone-screen",
+  ]);
+  expect(after[0]?.capabilities?.map(({ name }) => name)).toContain("Calendar");
 });

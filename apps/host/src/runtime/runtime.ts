@@ -1,5 +1,5 @@
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
-import { sameRunnerAuxiliaryFence } from "@opensteer/protocol";
+import { deviceAccess, sameRunnerAuxiliaryFence } from "@opensteer/protocol";
 import { SessionPersonTools } from "../mcp/handlers/session-person.js";
 import {
   attemptStopStateCapability,
@@ -1347,7 +1347,7 @@ export async function createHostRuntime(
                                       : ("driver-offline" as const),
                                 },
                               }
-                            : !device.accessPolicy.apps
+                            : !deviceAccess(device.accessPolicy).apps
                               ? {
                                   state: "disabled" as const,
                                   reason: { kind: "access-off" as const },
@@ -1365,7 +1365,7 @@ export async function createHostRuntime(
                   : platform === "android"
                     ? {
                         setup: { location: "android-usb" as const },
-                        ...(!device.accessPolicy.apps
+                        ...(!deviceAccess(device.accessPolicy).apps
                           ? {
                               availability: {
                                 state: "disabled" as const,

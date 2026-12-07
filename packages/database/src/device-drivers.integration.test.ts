@@ -961,6 +961,88 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
   expect(await store.runnerForAuthentication(driver.runnerId)).toMatchObject({ revokedAt: null });
 });
 
+it("adds a second Mac to a merged iPhone via existing target and rejects a different iPhone", async () => {
+  const macA = await mac();
+  const macB = await mac();
+  const phone = await iphoneApp("Merged iPhone");
+  const first = await screenAttach(macA, { kind: "phone", deviceId: phone }, udidHash(7));
+  expect(first).toEqual({ deviceId: phone, generation: 1 });
+  // Wrong physical iPhone plugged into Mac B is rejected even through existing target.
+  await expect(
+    store.attachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      driverRunnerId: macB.runnerId,
+      driverConnectionGeneration: macB.generation,
+      negotiatedScreenDrivers: 1,
+      idempotencyKey: randomUUID(),
+      identityHash: udidHash(8),
+      target: { kind: "existing", deviceId: phone, expectedGeneration: 1 },
+    }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  // Same physical iPhone on Mac B attaches as generation 2 alongside Mac A.
+  const second = await store.attachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    driverRunnerId: macB.runnerId,
+    driverConnectionGeneration: macB.generation,
+    negotiatedScreenDrivers: 1,
+    idempotencyKey: randomUUID(),
+    identityHash: udidHash(7),
+    target: { kind: "existing", deviceId: phone, expectedGeneration: 1 },
+  });
+  expect(second).toEqual({ deviceId: phone, generation: 2 });
+  const drivers = await store.listDeviceDrivers({ deviceId: phone });
+  expect(drivers.filter((d) => d.role === "screen").map((d) => d.runnerId).sort()).toEqual(
+    [macA.runnerId, macB.runnerId].sort(),
+  );
+  expect(drivers.filter((d) => d.role === "self")).toHaveLength(1);
+});
+
+it("closes a folded row's phone tab when the iPhone's own row already has one", async () => {
+  const driver = await mac();
+  const screenOnly = await screenAttach(
+    driver,
+    { kind: "new", name: "Screen-only" },
+    udidHash(9),
+  );
+  const phone = await iphoneApp("Own iPhone");
+  const phoneTabId = createId("tab");
+  const duplicateTabId = createId("tab");
+  await db
+    .insertInto("personalTabs")
+    .values([
+      {
+        id: phoneTabId,
+        ownerId: fixture.userId,
+        kind: "phone",
+        computerId: phone,
+        title: "Own iPhone",
+        openedBy: jsonValue("person"),
+      },
+      {
+        id: duplicateTabId,
+        ownerId: fixture.userId,
+        kind: "phone",
+        computerId: screenOnly.deviceId,
+        title: "Screen-only",
+        openedBy: jsonValue("person"),
+      },
+    ])
+    .execute();
+  await screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(9));
+  const tabs = await db
+    .selectFrom("personalTabs")
+    .select(["id", "computerId", "closedAt"])
+    .where("id", "in", [phoneTabId, duplicateTabId])
+    .execute();
+  expect(tabs.find((t) => t.id === phoneTabId)).toMatchObject({
+    computerId: phone,
+    closedAt: null,
+  });
+  expect(tabs.find((t) => t.id === duplicateTabId)?.closedAt).not.toBeNull();
+});
+
 async function installIphoneScreenDefinition() {
   const platform = new IntegrationPlatformStore(db);
   const definition = IntegrationDefinitionSchema.parse({

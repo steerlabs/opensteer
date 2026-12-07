@@ -11184,7 +11184,6 @@ class MockHostState {
     if (
       (target.kind === "existing" &&
         (!prior ||
-          prior.selfRunnerId !== null ||
           (prior.ownership !== "mine" && prior.kind !== "home") ||
           prior.phoneDisplay?.definitionId !== "iphone-screen")) ||
       // The iPhone's own row: the app signed in on it.

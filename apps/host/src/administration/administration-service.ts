@@ -601,9 +601,16 @@ export class AdministrationService {
           dependencies.store,
           dependencies.deviceDrivers,
         ).execute({ userId, sessionId: caller.sessionId }, command);
-        await commitPersonalMutation(dependencies.store.database, async (_tx, mutation) =>
-          mutation.bumpResource("machine"),
-        );
+        const merged =
+          result.type === "iphone.screen.attach" ? (result.mergedDeviceIds ?? []) : [];
+        for (const mergedId of merged) dependencies.computerApps.forgetDevice(mergedId, true);
+        await commitPersonalMutation(dependencies.store.database, async (_tx, mutation) => {
+          mutation.bumpResource("machine");
+          if (merged.length) {
+            mutation.bumpResource("tab");
+            mutation.bumpResource("plugin");
+          }
+        });
         return hostApi["commands.dispatch"].success.parse(result);
       }
       case "machine.access.session.stop": {
