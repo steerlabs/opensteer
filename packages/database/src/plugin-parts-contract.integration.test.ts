@@ -408,6 +408,10 @@ function start(): PluginServerDescriptor {
   return { kind: "start", spec: spec() };
 }
 
+function sandboxFor(key: string) {
+  return { ...sandbox, deploymentId: `engine-deployment-${key}` };
+}
+
 async function publication(key: string, name: string, parts: PluginParts, pluginId?: string) {
   const store = new PluginStore(database);
   const server = new PluginServerStore(database);
@@ -431,6 +435,7 @@ async function publication(key: string, name: string, parts: PluginParts, plugin
     store.commitVersion(tx, {
       ...selection,
       ...parts,
+      ...(parts.sandbox ? { sandbox: sandboxFor(key) } : {}),
       ...reserve,
       ...(staged
         ? {
@@ -465,7 +470,7 @@ it("commits seven part combinations and adds or drops parts without changing ide
     expect(await publication(`publish-${index}`, `Plugin ${index}`, parts)).toEqual(receipt);
     expect((await plugins.get(home.userId, receipt.pluginId))?.version).toMatchObject({
       version: 1,
-      sandbox: "sandbox" in parts ? sandbox : null,
+      sandbox: "sandbox" in parts ? sandboxFor(`publish-${index}`) : null,
       pages: "pages" in parts ? pages : null,
       server: "server" in parts ? parts.server : null,
       pageSource: parts.pageSource,
@@ -645,16 +650,18 @@ it("keeps the active placement during staging and fences a lost stage until exac
 
 it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps the complete owner's inventory", async () => {
   await migrateToLatest(database, withParts);
-  await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+  await database.transaction().execute(async (tx) => {
+    await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
     select 'fixture-' || g, ${home.userId}, 'Fixture ' || lpad(g::text, 3, '0'), '{"origin":"files"}', 1, 1, now(), now()
-    from generate_series(1, 300) g`.execute(database);
-  await sql`insert into plugin_versions (plugin_id, version, pages, page_source, server, created_at)
+    from generate_series(1, 300) g`.execute(tx);
+    await sql`insert into plugin_versions (plugin_id, version, pages, page_source, server, created_at)
     select id, 1, case when right(id, 1) = '1' then '{"sha256":"digest","sizeBytes":1}'::jsonb end,
       case when right(id, 1) = '1' then 'pages' end,
       '{"kind":"attach","launch":{"type":"streamable-http","url":"http://127.0.0.1:1234","headers":{}}}'::jsonb, now()
-    from plugins`.execute(database);
-  await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
-    select id, ${home.runnerId}, 1, 3, 'running' from plugins`.execute(database);
+    from plugins`.execute(tx);
+    await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
+    select id, ${home.runnerId}, 1, 3, 'running' from plugins`.execute(tx);
+  });
   let statements = 0;
   const counter: KyselyPlugin = {
     transformQuery({ node }) {

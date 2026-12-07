@@ -628,6 +628,7 @@ async function insertPackageVersion(
 }
 
 export const pluginListLimit = 500;
+const pluginVersionRetentionLimit = 20;
 
 export type PluginSandbox = NonNullable<Selectable<DatabaseSchema["pluginVersions"]>["sandbox"]>;
 export type PluginPageSource = Selectable<DatabaseSchema["pluginVersions"]>["pageSource"];
@@ -872,6 +873,60 @@ async function lockCardThreads(
     .execute();
 }
 
+async function pruneInactivePayloads(
+  tx: Transaction<DatabaseSchema>,
+  pluginId: string,
+  latest: number,
+) {
+  const floor = latest - pluginVersionRetentionLimit + 1;
+  if (floor <= 1) return;
+  const rows = await tx
+    .selectFrom("pluginVersions as version")
+    .select("version.version")
+    .where("version.pluginId", "=", pluginId)
+    .where("version.version", "<", floor)
+    .where("version.prunedAt", "is", null)
+    .where("version.sandbox", "is", null)
+    .where("version.packageDigest", "is", null)
+    .where(
+      sql<boolean>`
+      version.version is distinct from (
+        select max(server.version) from plugin_versions server
+        where server.plugin_id = version.plugin_id and server.server is not null
+      ) and not exists (
+        select 1 from plugin_servers placement where placement.plugin_id = version.plugin_id
+          and placement.version = version.version
+      ) and not exists (
+        select 1 from plugin_hosted_deployments hosted where hosted.plugin_id = version.plugin_id
+          and version.version in (hosted.live_version, hosted.operation_version, hosted.failure_version)
+      ) and not exists (
+        select 1 from plugin_server_attempts attempt where attempt.resource_id = version.plugin_id
+          and attempt.backend = 'hosted' and attempt.generation = version.version
+          and attempt.terminal_evidence_at is null
+      )
+    `,
+    )
+    .orderBy("version.version")
+    .forNoKeyUpdate()
+    .execute();
+  if (rows.length)
+    await tx
+      .updateTable("pluginVersions")
+      .set({
+        pages: null,
+        server: null,
+        pageSource: null,
+        prunedAt: new Date(),
+      })
+      .where("pluginId", "=", pluginId)
+      .where(
+        "version",
+        "in",
+        rows.map(({ version }) => version),
+      )
+      .execute();
+}
+
 async function setPluginAuthor(
   tx: Transaction<DatabaseSchema>,
   ownerId: UserId,
@@ -972,7 +1027,7 @@ export class PluginStore {
       receipt.publishReceipt ?? {
         pluginId: receipt.id,
         version: receipt.version,
-        activationGeneration: receipt.activationGeneration,
+        activationGeneration: Number(receipt.activationGeneration),
         retiredServer: null,
         revokedAccess: [],
       }
@@ -1135,6 +1190,7 @@ export class PluginStore {
         })
         .where("id", "=", plugin.id)
         .execute();
+      await pruneInactivePayloads(tx, plugin.id, version);
       const servers = new PluginServerStore(tx);
       const placement = input.stagedServer
         ? await servers.promoteStage(tx, plugin.id, version, input.stagedServer)
@@ -1216,7 +1272,10 @@ export class PluginStore {
         .where("id", "=", plugin.id)
         .execute();
       const sameServer = Boolean(
-        prior && !prior.retired && isDeepStrictEqual(prior.descriptor, version.server),
+        version.server &&
+        prior &&
+        !prior.retired &&
+        isDeepStrictEqual(prior.descriptor, version.server),
       );
       let retiredServer: PluginPlacedServer | null = null;
       if (!version.server) {
