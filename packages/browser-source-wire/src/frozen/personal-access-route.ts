@@ -25,15 +25,19 @@ export type PersonalAccessRouteOrigin = z.infer<typeof PersonalAccessRouteOrigin
 
 export const PersonalHostAccessAuthoritySchema = HostDiscoveryDocumentSchema.superRefine(
   (authority, context) => {
+    // A Mac's Home keeps an explicit HTTP loopback origin; a Cloud Computer's has its own HTTPS one.
     const canonical = new URL(authority.canonicalOrigin);
-    if (
-      canonical.protocol !== "http:" ||
-      !isRouteLoopbackHostname(canonical.hostname) ||
-      !canonical.port
-    ) {
+    const loopback =
+      canonical.protocol === "http:" &&
+      isRouteLoopbackHostname(canonical.hostname) &&
+      !!canonical.port;
+    const networked =
+      canonical.protocol === "https:" && !isRouteLoopbackHostname(canonical.hostname);
+    if (!loopback && !networked) {
       context.addIssue({
         code: "custom",
-        message: "A Personal Host must retain an explicit HTTP loopback canonical origin",
+        message:
+          "A Personal Host must retain an explicit HTTP loopback or a public HTTPS canonical origin",
         path: ["canonicalOrigin"],
       });
     }

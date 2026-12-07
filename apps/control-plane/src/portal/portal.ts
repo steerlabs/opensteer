@@ -262,7 +262,10 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       body: deleteAccountBody({
         action: portalDeleteAccountPath,
         computers: owned
-          .filter((deployment) => deployment.reachability === "routed")
+          .filter(
+            (deployment) =>
+              deployment.reachability === "routed" && !cloudDeployments.has(deployment.id),
+          )
           .map((deployment) => deployment.name),
         email: session.email,
         failed,
@@ -375,8 +378,9 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         cloudComputers: dependencies.cloudComputers,
         openHome: async (accountId, deploymentId) => {
           const home = await store.deploymentForAccount(accountId, deploymentId);
-          return home?.lifecycle === "active" && home.reachability === "canonical"
-            ? deploymentOrigin(home.canonicalOrigin)
+          // Opened at its stable Opensteer address and signed in by the Account, as a Mac is.
+          return home?.lifecycle === "active" && home.reachability === "routed"
+            ? portalPersonalConnectPath(home.id)
             : null;
         },
         fonts,

@@ -37,6 +37,16 @@ integration("moving an Opensteer to another computer", () => {
   const now = () => clock;
   const storage = new MemoryBackupStorage();
   const provider = new MemoryConnectProvider();
+  /** Fails the next tunnel deletions, as a crash or an outage between the flip and its cut-off. */
+  let failDeletes = 0;
+  const realDelete = provider.delete.bind(provider);
+  provider.delete = async (input) => {
+    if (failDeletes > 0) {
+      failDeletes -= 1;
+      throw new Error("Cloudflare is unavailable");
+    }
+    return realDelete(input);
+  };
   const connect = new ConnectLifecycleService(database, provider, {
     managedConnectDomain: "connect.main-computer.test.invalid",
   });
@@ -64,6 +74,7 @@ integration("moving an Opensteer to another computer", () => {
   });
   beforeEach(async () => {
     clock = new Date();
+    failDeletes = 0;
     await resetDatabase(database);
   });
   afterAll(async () => {
@@ -225,6 +236,65 @@ integration("moving an Opensteer to another computer", () => {
         operationId: `cop_${crypto.randomUUID()}` as never,
       }),
     ).resolves.toMatchObject({ hostInstanceId: target.hostInstanceId });
+  });
+
+  it("owes the former connector's cut-off when it fails at the flip: the next provision and the sweep settle it first", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const former = await store.authenticateHostCredential(bearer(credential));
+    const provisioned = await connect.provision(former, host.deploymentId, {
+      hostInstanceId: host.hostInstanceId,
+      localOrigin: "http://127.0.0.1:4310",
+      operationId: `cop_${crypto.randomUUID()}` as never,
+    });
+    const begun = await transfers.begin(bearer(credential), { ...fence(host), target: device });
+    const archive = await backup(credential, host, true);
+    await transfers.attachArchive(bearer(credential), begun.transferId, {
+      backupId: archive.backupId,
+    });
+    const claim = await transfers.claimForMac(owner, begun.transferId, {
+      claimantKey: claimant(),
+      deviceId: device.deviceId,
+    });
+    const target = testHost(host.deploymentId);
+    failDeletes = 3;
+    // The flip commits whatever the cut-off does; the cut-off stays owed on the resource.
+    const completed = await transfers.complete(begun.transferId, completionRequest(claim, target));
+    const owed = () =>
+      database
+        .selectFrom("deploymentConnectResources")
+        .select(["state", "handoffOperationId"])
+        .where("deploymentId", "=", host.deploymentId)
+        .executeTakeFirstOrThrow();
+    expect((await owed()).handoffOperationId).not.toBeNull();
+    // The old credential reaches no Connect call at all.
+    await expect(store.authenticateHostCredential(bearer(credential))).rejects.toMatchObject({
+      code: "unauthorized",
+    });
+    // The sweep retries and fails again, still owed; the new Host's provision fails rather than
+    // run beside the old connector.
+    const sweepErrors: unknown[] = [];
+    await connect.sweepHandoffs((_, error) => sweepErrors.push(error));
+    expect(sweepErrors).toHaveLength(1);
+    const current = await store.authenticateHostCredential(bearer(completed.deploymentCredential));
+    const request = {
+      hostInstanceId: target.hostInstanceId,
+      localOrigin: "http://127.0.0.1:4310",
+      operationId: `cop_${crypto.randomUUID()}` as never,
+    };
+    await expect(connect.provision(current, host.deploymentId, request)).rejects.toThrow();
+    expect((await owed()).handoffOperationId).not.toBeNull();
+    // Once Cloudflare answers, the provision deletes the old tunnel first, then makes the new one
+    // at the same address.
+    provider.calls.length = 0;
+    await expect(
+      connect.provision(current, host.deploymentId, {
+        ...request,
+        operationId: `cop_${crypto.randomUUID()}` as never,
+      }),
+    ).resolves.toMatchObject({ routeOrigin: provisioned.routeOrigin });
+    expect(provider.calls.map(({ call }) => call)).toEqual(["delete", "ensure"]);
+    await expect(owed()).resolves.toEqual({ state: "ready", handoffOperationId: null });
   });
 
   it("holds a claim for its claimer, and refuses a bad completion", async () => {

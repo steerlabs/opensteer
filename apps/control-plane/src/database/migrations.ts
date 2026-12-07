@@ -581,6 +581,7 @@ const migrationProvider = {
       [deploymentTransfersMigrationName]: deploymentTransfersMigration,
       [cloudComputerAdoptionMigrationName]: cloudComputerAdoptionMigration,
       "0053_device_connected_notifications": deviceConnectedNotificationsMigration,
+      "0056_cloud_computers_routed": cloudComputersRoutedMigration,
     };
   },
 };
@@ -928,5 +929,29 @@ export const deviceConnectedNotificationsMigration: Migration = {
         database,
       );
     }
+  },
+};
+
+/**
+ * Every main computer is reached at its Opensteer's one stable Connect address, a Cloud Computer
+ * as a Mac: its Deployment is listed `routed` with its Account link. A Cloud Computer's claim
+ * always wrote the link and a move onto one kept it, so every such row has one; a row somehow
+ * without it is left as it was rather than given a link nobody proved. The existing check
+ * (`reachability = 'canonical' or account_link is not null`) is already the rule: only a Home on
+ * its own server is canonical, with or without a link. Cloud Computer app sessions made at the
+ * VM's own hostname end once, at this switch (docs/known-limits.md).
+ */
+export const cloudComputersRoutedMigration: Migration = {
+  async up(database) {
+    await sql`
+      update public.deployments as deployment
+      set reachability = 'routed', directory_generation = deployment.directory_generation + 1
+      where deployment.reachability = 'canonical'
+        and deployment.account_link is not null
+        and exists (
+          select 1 from public.cloud_computers as computer
+          where computer.deployment_id = deployment.id and computer.tombstoned_at is null
+        )
+    `.execute(database);
   },
 };

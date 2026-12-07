@@ -61,6 +61,7 @@ import { PersonalAccountLinkOperationCipher } from "./personal-account-link-oper
 import {
   personalHostAccountLinkProofSha256,
   personalReachability,
+  personalReachabilityFits,
   verifyPersonalHostAccessRoute,
   verifyPersonalHostAccountLinkProof,
 } from "./personal-host-proof.js";
@@ -656,7 +657,7 @@ export class PersonalRemoteAccountService {
           .executeTakeFirst();
         if (
           !deployment ||
-          deployment.reachability !== personalReachability(deployment.authorityEnvelope) ||
+          !personalReachabilityFits(deployment.reachability, deployment.authorityEnvelope) ||
           deployment.lifecycle !== "active" ||
           deployment.tokenHash !== credentialHash
         ) {

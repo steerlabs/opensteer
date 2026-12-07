@@ -23,7 +23,7 @@ import { resolveSessionSignInProvider } from "../auth/sign-in-provider.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { requireCurrentAuthority, type HostAuthority } from "../database/store.js";
 import { ControlPlaneError } from "../server/errors.js";
-import { personalReachability } from "./personal-host-proof.js";
+import { personalReachabilityFits } from "./personal-host-proof.js";
 
 type Database = Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>;
 
@@ -172,7 +172,7 @@ export class AccountProfiles {
     const link = AccountDeploymentAccountLinkSchema.safeParse(deployment.accountLink);
     // Only a personal Host linked to its owner speaks for that person.
     if (
-      deployment.reachability !== personalReachability(deployment.authorityEnvelope) ||
+      !personalReachabilityFits(deployment.reachability, deployment.authorityEnvelope) ||
       deployment.lifecycle !== "active" ||
       !link.success ||
       link.data.issuer !== this.#issuer ||

@@ -86,6 +86,7 @@ import {
   hashCredential,
 } from "../auth/credentials.js";
 import { cloudComputerRegion, type CloudComputerConfig } from "./config.js";
+import { connectHostname } from "../account/connect-lifecycle.js";
 import {
   billingStatus,
   matchesPrice,
@@ -190,6 +191,12 @@ interface StoreOptions {
   readonly onBillingAttention?: (message: string) => void;
   /** Where Stripe's checkout and billing pages send the person back. */
   readonly returnUrl?: URL;
+  /**
+   * The managed Connect domain: a ready Cloud Computer's address is its Opensteer's stable
+   * Connect address there, never the VM's own hostname (which only its boot, claim and hosted
+   * Apps use). Absent only in tests that never show an address.
+   */
+  readonly connectDomain?: string;
 }
 
 export class CloudComputerStore {
@@ -2601,7 +2608,8 @@ export class CloudComputerStore {
             createdAt: now,
             directoryGeneration: 1,
             hostKeyFingerprint: HostKeyFingerprintSchema.parse(job.hostKeyFingerprint),
-            reachability: "canonical",
+            // Reached at its one stable Connect address, like every main computer.
+            reachability: "routed",
             id: deploymentId,
             lifecycle: "active",
             name: "Cloud Computer",
@@ -2798,7 +2806,7 @@ export class CloudComputerStore {
     const now = this.#now();
     return Promise.all(
       rows.map(async (row) => {
-        return view(row, assigned.get(row.id), this.#options.config, now);
+        return view(row, assigned.get(row.id), this.#options, now);
       }),
     );
   }
@@ -3826,9 +3834,10 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
 function view(
   row: Computer,
   assigned: { publicAddress: string | null } | undefined,
-  config: CloudComputerConfig,
+  options: Pick<StoreOptions, "config" | "connectDomain">,
   now: Date,
 ): CloudComputerView {
+  const config = options.config;
   const egress = assigned ? "assigned" : row.egressUnavailable ? "unavailable" : "pending";
   const region = cloudComputerRegion(row.region, config);
   const deletion = deletionView(row);
@@ -3918,7 +3927,14 @@ function view(
   }
   // Ready means claimed for its Account.
   if (row.phase === "ready" && row.bootstrapReceiptAt)
-    return { ...base, status: "ready", address: `https://${row.hostname}` };
+    return {
+      ...base,
+      status: "ready",
+      address:
+        options.connectDomain && row.deploymentId
+          ? `https://${connectHostname(DeploymentIdSchema.parse(row.deploymentId), options.connectDomain)}`
+          : `https://${row.hostname}`,
+    };
   if (row.claimError)
     return {
       ...base,

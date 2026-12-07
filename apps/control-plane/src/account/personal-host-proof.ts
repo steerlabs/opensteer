@@ -74,15 +74,35 @@ export function verifyHostEnvelope(
 }
 
 /**
- * Where clients reach a linked Personal Host: a Mac Home by its signed Remote
- * access route, a Home on its own server at its canonical origin. Anything
- * that is not a Personal authority answers `routed`, so it never matches a
- * canonical row.
+ * Where clients reach a Personal Host that links itself to an Account: a Mac Home by its signed
+ * Connect route, a Home on its own server at its canonical origin. Anything that is not a
+ * Personal authority answers `routed`, so it never matches a canonical row. A Cloud Computer is
+ * never linked through here: the Account lists it `routed` itself (claim and move), see
+ * `personalReachabilityFits`.
  */
 export function personalReachability(authority: unknown): "canonical" | "routed" {
+  const parsed = parsedPersonalAuthority(authority);
+  return parsed.success && isNetworkedPersonalAuthority(parsed.data) ? "canonical" : "routed";
+}
+
+/**
+ * Whether a Deployment row's reachability fits its signed Personal authority: every main computer
+ * (a Mac, or a Cloud Computer at its own HTTPS origin) is `routed`, reached at its one stable
+ * Connect address; only a Home on its own server is `canonical`. A non-Personal authority fits
+ * nothing.
+ */
+export function personalReachabilityFits(
+  reachability: "canonical" | "routed",
+  authority: unknown,
+): boolean {
+  const parsed = parsedPersonalAuthority(authority);
+  if (!parsed.success) return false;
+  return reachability === "routed" || isNetworkedPersonalAuthority(parsed.data);
+}
+
+function parsedPersonalAuthority(authority: unknown) {
   const envelope = HostDiscoveryEnvelopeSchema.safeParse(authority);
-  const parsed = PersonalHostAccountAuthoritySchema.safeParse(
+  return PersonalHostAccountAuthoritySchema.safeParse(
     envelope.success ? envelope.data.document : authority,
   );
-  return parsed.success && isNetworkedPersonalAuthority(parsed.data) ? "canonical" : "routed";
 }
