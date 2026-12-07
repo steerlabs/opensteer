@@ -38,7 +38,7 @@ it("exposes the exact temp-directory reset plan and fences simultaneous bridge r
       return {} as never;
     });
     const personalDataReset = desktopPersonalDataReset({
-      personal: { oldData, startFresh },
+      personal: { oldData, planErase: async () => oldData!, startFresh },
       quiesce: async () => {
         steps.push("quiesce");
         await quiet;

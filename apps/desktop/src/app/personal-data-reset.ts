@@ -1,7 +1,7 @@
 import type { PersonalDeploymentSupervisor } from "../supervisor/personal-deployment-supervisor.js";
 
 export function desktopPersonalDataReset(options: {
-  readonly personal: Pick<PersonalDeploymentSupervisor, "oldData" | "startFresh">;
+  readonly personal: Pick<PersonalDeploymentSupervisor, "oldData" | "planErase" | "startFresh">;
   readonly quiesce: () => Promise<void>;
   readonly clearSession: (deploymentId: string) => Promise<void>;
   readonly restart: () => void;
@@ -12,6 +12,12 @@ export function desktopPersonalDataReset(options: {
       options.personal.oldData
         ? { ...options.personal.oldData, entries: [...options.personal.oldData.entries] }
         : null,
+    /** Erasing a healthy Opensteer is the same Start fresh, once it is planned. */
+    async prepareErase() {
+      if (pending) throw new Error("Opensteer is already starting fresh.");
+      const plan = await options.personal.planErase();
+      return { ...plan, entries: [...plan.entries] };
+    },
     startFresh(): Promise<void> {
       if (pending) return pending;
       const plan = options.personal.oldData;

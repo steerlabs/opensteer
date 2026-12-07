@@ -359,7 +359,7 @@ describe("desktop bridge", () => {
     );
     expect(
       Object.values(desktopBridgeChannels).filter((channel) => channel.includes(".access.")),
-    ).toHaveLength(16);
+    ).toHaveLength(17);
     const notificationChannels = new Set<string>([
       desktopBridgeChannels.integrationAuthorizationReturn,
       desktopBridgeChannels.mcpAuthorization,
@@ -861,6 +861,7 @@ function accessOperationMocks() {
   const operation = () => vi.fn(async () => undefined);
   return {
     addDirect: operation(),
+    addThisMac: vi.fn(async () => ({ opened: true })),
     cancel: operation(),
     checkDeployments: operation(),
     connectPrivate: operation(),

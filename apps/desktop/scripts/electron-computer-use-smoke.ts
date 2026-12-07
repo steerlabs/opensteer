@@ -157,6 +157,7 @@ async function run(): Promise<void> {
     localVisibility: { getSnapshot: () => true, subscribe: () => () => undefined },
     access: {
       addDirect: unused,
+      addThisMac: unused,
       cancel: unused,
       checkDeployments: unused,
       connectPrivate: unused,

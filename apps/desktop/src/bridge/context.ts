@@ -84,6 +84,7 @@ export interface DesktopBridgeOptions {
   readonly access: Pick<
     DeploymentAccessService,
     | "addDirect"
+    | "addThisMac"
     | "cancel"
     | "checkDeployments"
     | "connectPrivate"
@@ -182,6 +183,7 @@ export interface DesktopBridgeOptions {
   readonly cloudComputers?: import("@opensteer/client/connections").CloudComputerAccount | null;
   readonly personalDataReset?: {
     oldData(): import("@opensteer/protocol/desktop").DesktopPersonalOldDataState | null;
+    prepareErase?(): Promise<import("@opensteer/protocol/desktop").DesktopPersonalOldDataState>;
     startFresh(): Promise<void>;
   };
   readonly hostTransport: Pick<

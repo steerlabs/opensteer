@@ -26,6 +26,14 @@ import {
 import { classifyClientFailure } from "@opensteer/client/connections";
 import type { CatalogProjection, DeploymentAccessCatalogDeployment } from "./access-projection.js";
 import type { HostSessionObservation } from "@opensteer/client/auth";
+import {
+  emptyMarks,
+  mainComputerStanding,
+  MainComputerReconciler,
+  type MainComputerFacts,
+  type MainComputerMarks,
+  type MainComputerMarksStore,
+} from "./main-computer.js";
 
 export type { CatalogProjection, DeploymentAccessCatalogDeployment } from "./access-projection.js";
 
@@ -114,6 +122,23 @@ interface PlacesPort {
   probe(deploymentId: string, signal: AbortSignal): Promise<DeploymentProbeOutcome>;
 }
 
+/**
+ * This Mac's own Opensteer as the main computer: what the one reconciler reads and drives.
+ * Absent in a build or test that has none, and then nothing about the main computer runs.
+ */
+export interface MainComputerPort {
+  /** This Mac's own Opensteer, from its record on disk, whether or not it runs. */
+  localHome(): Promise<{ readonly deploymentId: string; readonly name: string | null } | null>;
+  readonly marks: MainComputerMarksStore;
+  /** Its Host's remote mode: whether the person's other devices can reach it. */
+  reach(): Promise<"off" | "connect" | "private">;
+  /** Lets the person's other devices reach it, through the account. */
+  turnOnReach(): Promise<void>;
+  /** Stops it the way quitting does, and leaves it able to start again. */
+  park(): Promise<void>;
+  log?(event: string, error: unknown): void;
+}
+
 export interface DeploymentAccessPorts {
   readonly account: AccountPort;
   readonly catalog: CatalogPort;
@@ -121,6 +146,7 @@ export interface DeploymentAccessPorts {
   readonly direct: DirectPort;
   readonly directory: DirectoryPort;
   readonly hostSession: HostSessionPort;
+  readonly mainComputer?: MainComputerPort;
   readonly personal: PersonalPort;
   readonly personalAccount: PersonalAccountPort;
   readonly places: PlacesPort;
@@ -223,15 +249,55 @@ export class DeploymentAccessService {
   #unavailable: readonly DeploymentAccessUnavailable[] = [];
   /** The person pressed Sign in here, and that sign-in hasn't settled yet. */
   #signInStarted = false;
+  /** This Mac's own Opensteer, from its record on disk; null when it has none. */
+  #local: { readonly deploymentId: string; readonly name: string | null } | null = null;
+  #marks: MainComputerMarks | null = null;
+  /** The account, and this Mac's Opensteer, a link was refused for: never asked again. */
+  #refusedFor: string | null = null;
+  #mainComputer: MainComputerReconciler | null = null;
 
   constructor(
     ports: DeploymentAccessPorts,
     options: {
       readonly now?: () => number;
+      /** The reconciler's backoff timer; tests drive it. */
+      readonly setTimer?: (run: () => void, ms: number) => () => void;
     } = {},
   ) {
     this.#ports = ports;
     this.#now = options.now ?? (() => Date.now());
+    if (ports.mainComputer) {
+      const main = ports.mainComputer;
+      this.#mainComputer = new MainComputerReconciler(
+        {
+          facts: () => this.#mainComputerFacts(),
+          link: async () => {
+            const link = await ports.personalAccount.link();
+            if (this.#disposed) return;
+            this.#personalLink = link;
+            this.#publish();
+          },
+          log: (event, error) => main.log?.(event, error),
+          reach: () => main.reach(),
+          recordOwner: async (owner) => {
+            const local = this.#local;
+            if (!local) return;
+            await this.#writeMarks({
+              ...this.#currentMarks(local.deploymentId),
+              owner: { email: owner.email, issuer: owner.issuer, subject: owner.subject },
+            });
+          },
+          refused: async () => {
+            this.#refusedFor = this.#refusalKey();
+            this.#publish();
+            await this.#refreshDirectory("required", "manual");
+          },
+          resume: () => this.#resumeParked(),
+          turnOnReach: () => main.turnOnReach(),
+        },
+        options.setTimer ? { setTimer: options.setTimer } : {},
+      );
+    }
     this.#unsubscribers.push(
       ports.account.subscribe((state) => {
         const previous = this.#account;
@@ -244,6 +310,7 @@ export class DeploymentAccessService {
         // re-authorisation, a restored session or a cancelled attempt never does.
         const started = this.#signInStarted;
         if (this.#account.status !== "authorizing") this.#signInStarted = false;
+        if (!sameSignedInAccount(previous, this.#account)) void this.#mainComputer?.reset();
         if (this.#account.status === "signed-in" && !sameSignedInAccount(previous, this.#account)) {
           const who = accountIdentity(this.#account);
           // The place left waiting for this sign-in reopens with it; any other
@@ -262,6 +329,16 @@ export class DeploymentAccessService {
         this.#attachment?.observe(observation);
       }),
       ports.personal.subscribe((status) => {
+        if (status.deploymentId !== null && this.#local?.deploymentId !== status.deploymentId) {
+          // This Mac's Opensteer was just created, or replaced: its marks start over.
+          this.#local = { deploymentId: status.deploymentId, name: status.name ?? null };
+        } else if (
+          status.deploymentId !== null &&
+          status.name &&
+          this.#local?.name !== status.name
+        ) {
+          this.#local = { deploymentId: status.deploymentId, name: status.name };
+        }
         if (this.#shouldStagePersonalReady(status)) {
           if (this.#operation?.kind === "create-personal" && status.deploymentId !== null) {
             this.#pendingAttachmentDeploymentId = status.deploymentId;
@@ -317,6 +394,7 @@ export class DeploymentAccessService {
       ),
       this.#ports.personalAccount.status().catch(() => unavailablePersonalAccountLink()),
       this.#reloadJoined(),
+      this.#loadMainComputer(),
     ]);
     this.#account = accountState(account);
     if (initialCatalogRead > this.#catalogAppliedRead) {
@@ -335,10 +413,16 @@ export class DeploymentAccessService {
       }
       this.#publish();
     });
+    void this.#mainComputer?.nudge();
     if (this.#account.status === "signed-in") await this.#refreshDirectory("required", "startup");
     if (this.#selectedDeployment()?.source === "account") {
       this.#attachSelectedReturningDeployment();
     }
+  }
+
+  /** Settles when the main computer's reconciler has nothing left to do: for tests. */
+  mainComputerSettled(): Promise<void> {
+    return this.#mainComputer?.nudge() ?? Promise.resolve();
   }
 
   snapshot(): DeploymentAccessSnapshot {
@@ -372,10 +456,17 @@ export class DeploymentAccessService {
           };
         }),
         directoryFailure: this.#directoryFailure,
+        ...(this.#ports.mainComputer
+          ? { mainComputer: mainComputerStanding(this.#mainComputerFacts()) }
+          : {}),
         personalAccountLink: this.#personalLink,
         personalSetup: personal,
         revision: this.#revision,
-        selectedDeploymentId: this.#catalog.selectedDeploymentId,
+        selectedDeploymentId:
+          this.#catalog.selectedDeploymentId !== null &&
+          this.#catalog.selectedDeploymentId === this.#retiredId()
+            ? null
+            : this.#catalog.selectedDeploymentId,
         unavailable: this.#unavailable,
       }),
     );
@@ -656,10 +747,49 @@ export class DeploymentAccessService {
     }
   }
 
+  /**
+   * Signing out on the main computer stops Opensteer on this Mac first: its Host and Runner
+   * stop the way a quit stops them, nothing is deleted, and it is marked as waiting for this
+   * account, so signing back in as it starts it again with no setup. Anywhere else, signing out
+   * is only signing out (and leaving the Opensteers this Mac joined, below the account port).
+   */
   async signOut(): Promise<void> {
     this.#assertActive();
     if (this.#account.status !== "signed-in") throw operationUnavailable("signOut");
-    await this.#accountOperation({ kind: "sign-out-of-app" }, () => this.#ports.account.signOut());
+    await this.#accountOperation({ kind: "sign-out-of-app" }, async () => {
+      await this.#parkIfMainComputer();
+      return this.#ports.account.signOut();
+    });
+  }
+
+  /**
+   * "Add this Mac to Opensteer". This Mac's own Opensteer without an account, if it has one,
+   * stops and is never shown or started again; its files stay where they are. Then the
+   * account's Opensteer opens, when its computer answers.
+   */
+  async addThisMac(deploymentId: string): Promise<{ readonly opened: boolean }> {
+    this.#assertActive();
+    if (this.#account.status !== "signed-in" || !this.#ports.mainComputer)
+      throw operationUnavailable("addThisMac");
+    const standing = mainComputerStanding(this.#mainComputerFacts());
+    if (standing.here !== "none" && standing.here !== "unlinked")
+      throw operationUnavailable("addThisMac");
+    const local = this.#local;
+    if (standing.here === "unlinked" && local) {
+      await this.#writeMarks({ ...this.#currentMarks(local.deploymentId), retired: true });
+      await this.#ports.mainComputer.park();
+      this.#publish();
+    }
+    const deployment = this.#catalog.deployments.find(({ id }) => id === deploymentId);
+    if (
+      !deployment ||
+      !this.#shown(deployment) ||
+      !deploymentStatusSelectable(this.#statusInfo(deployment, this.#personalSetup()).status)
+    ) {
+      return { opened: false };
+    }
+    await this.#select(deploymentId);
+    return { opened: true };
   }
 
   async unlinkPersonal(): Promise<void> {
@@ -680,16 +810,20 @@ export class DeploymentAccessService {
   }
 
   networkChanged(): void {
+    this.#publish();
+    void this.#mainComputer?.reset();
     if (this.#account.status === "signed-in") void this.#refreshDirectory("ambient", "network");
   }
 
   wake(): void {
+    void this.#mainComputer?.reset();
     if (this.#account.status === "signed-in") void this.#refreshDirectory("ambient", "wake");
   }
 
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#mainComputer?.dispose();
     this.#operationId += 1;
     for (const unsubscribe of this.#unsubscribers.splice(0)) unsubscribe();
     for (const { abort } of this.#probing.values()) abort.abort();
@@ -1031,6 +1165,9 @@ export class DeploymentAccessService {
     const only = shown.length === 1 ? shown[0] : undefined;
     if (!only || only.source !== "account" || only.onThisComputer) return;
     if (!only.accountOwner || !sameIdentity(only.accountOwner, who)) return;
+    // A Mac that isn't one of its devices yet is added first, on its own screen, with the one
+    // choice it asks; only a Mac already added opens it by itself.
+    if (this.#ports.mainComputer && !this.#joined.has(only.id)) return;
     const status = this.#statusInfo(only, this.#personalSetup()).status;
     // One reached at its own address is ready only once it answered: reach it
     // once, then decide again on what it said.
@@ -1216,6 +1353,8 @@ export class DeploymentAccessService {
    */
   #personalSetup(): DesktopPersonalDeploymentStatus | null {
     if (this.#personal === null) return null;
+    // Replaced by the account's Opensteer elsewhere: nothing here to set up or start.
+    if (this.#retiredId() !== null) return null;
     if (this.#catalogFailure !== null)
       return bootstrapFailurePersonalStatus(this.#personal, this.#catalogFailure);
     // Only a computer that hosts nothing yet could start one; a running Host is
@@ -1232,10 +1371,11 @@ export class DeploymentAccessService {
    * and places this computer joined, which a sign-in ending never leaves.
    */
   readonly #shown = (deployment: DeploymentAccessCatalogDeployment): boolean =>
-    deployment.source !== "account" ||
-    this.#account.status === "signed-in" ||
-    deployment.id === this.#catalog.selectedDeploymentId ||
-    this.#joined.has(deployment.id);
+    deployment.id !== this.#retiredId() &&
+    (deployment.source !== "account" ||
+      this.#account.status === "signed-in" ||
+      deployment.id === this.#catalog.selectedDeploymentId ||
+      this.#joined.has(deployment.id));
 
   /**
    * The one writer of this computer's memberships; the latest read wins. A
@@ -1413,6 +1553,115 @@ export class DeploymentAccessService {
     this.#revision += 1;
     const snapshot = this.snapshot();
     for (const listener of this.#listeners) listener(snapshot);
+    void this.#mainComputer?.nudge();
+  }
+
+  async #loadMainComputer(): Promise<void> {
+    const port = this.#ports.mainComputer;
+    if (!port) return;
+    const [local, marks] = await Promise.all([
+      port.localHome().catch(() => null),
+      port.marks.read().catch(() => null),
+    ]);
+    if (local && this.#local === null) this.#local = local;
+    this.#marks = marks;
+  }
+
+  /** This Mac's own Opensteer when it was replaced by the account's elsewhere, or null. */
+  #retiredId(): string | null {
+    const local = this.#local;
+    return local && this.#marks?.deploymentId === local.deploymentId && this.#marks.retired
+      ? local.deploymentId
+      : null;
+  }
+
+  #currentMarks(deploymentId: string): MainComputerMarks {
+    return this.#marks?.deploymentId === deploymentId ? this.#marks : emptyMarks(deploymentId);
+  }
+
+  async #writeMarks(marks: MainComputerMarks): Promise<void> {
+    const port = this.#ports.mainComputer;
+    if (!port) return;
+    await port.marks.write(marks);
+    this.#marks = marks;
+    this.#publish();
+  }
+
+  #refusalKey(): string | null {
+    const who = accountIdentity(this.#account);
+    const local = this.#local;
+    return who && local
+      ? `${originOf(who.issuer)}\u0000${who.subject}\u0000${local.deploymentId}`
+      : null;
+  }
+
+  #mainComputerFacts(): MainComputerFacts {
+    const who = accountIdentity(this.#account);
+    const local = this.#local;
+    const ownedElsewhere = who
+      ? [
+          ...this.#catalog.deployments
+            .filter(
+              (deployment) =>
+                deployment.source === "account" &&
+                !deployment.onThisComputer &&
+                deployment.id !== local?.deploymentId &&
+                deployment.accountAccess === "owner" &&
+                (!deployment.accountOwner || sameIdentity(deployment.accountOwner, who)),
+            )
+            .map(({ id, lastUsedAt, name }) => ({ deploymentId: id, lastUsedAt, name })),
+          ...this.#unavailable
+            .filter(
+              (entry) =>
+                entry.accountAccess === "owner" &&
+                entry.deploymentId !== local?.deploymentId &&
+                !this.#catalog.deployments.some(({ id }) => id === entry.deploymentId),
+            )
+            .map(({ deploymentId, name }) => ({ deploymentId, name })),
+        ]
+      : [];
+    const refusalKey = this.#refusalKey();
+    return {
+      account: who ? { email: this.#account.email ?? null, ...who } : null,
+      accountKnown: who !== null && this.#directoryReadAt !== null,
+      link: this.#personalLink,
+      local,
+      localReady:
+        local !== null &&
+        this.#personal?.state === "ready" &&
+        this.#personal.deploymentId === local.deploymentId,
+      marks: this.#marks,
+      online: this.#ports.places.online(),
+      ownedElsewhere,
+      refused: refusalKey !== null && refusalKey === this.#refusedFor,
+    };
+  }
+
+  async #parkIfMainComputer(): Promise<void> {
+    const port = this.#ports.mainComputer;
+    const local = this.#local;
+    const who = accountIdentity(this.#account);
+    if (!port || !local || !who) return;
+    if (mainComputerStanding(this.#mainComputerFacts()).here !== "main") return;
+    // Marked before it stops, so a quit or crash partway still comes back stopped, waiting
+    // for this account, never running as nobody's.
+    await this.#writeMarks({
+      ...this.#currentMarks(local.deploymentId),
+      parked: { issuer: who.issuer, subject: who.subject },
+    });
+    await port.park();
+  }
+
+  /** The account that Sign out stopped this Mac's Opensteer for signed in again: start it. */
+  async #resumeParked(): Promise<void> {
+    const local = this.#local;
+    if (!local) return;
+    await this.#writeMarks({ ...this.#currentMarks(local.deploymentId), parked: null });
+    if (this.#catalog.selectedDeploymentId === local.deploymentId) {
+      this.#pendingAttachmentDeploymentId = local.deploymentId;
+      this.#interactiveAttachment = false;
+    }
+    await this.#ports.personal.start();
   }
 
   #assertActive(): void {

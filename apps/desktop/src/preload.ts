@@ -123,6 +123,7 @@ import type {
   DesktopPickFolderResult,
   DesktopRequestFullDiskAccessResult,
   DesktopRemoveAccountDeploymentInput,
+  DesktopAddThisMacInput,
   DesktopBadgeCountInput,
   DesktopNotificationResult,
   DesktopNotificationSupport,
@@ -187,6 +188,8 @@ import {
   DesktopPrepareIntegrationAuthorizationReturnResultSchema,
   DesktopRequestFullDiskAccessResultSchema,
   DesktopRemoveAccountDeploymentInputSchema,
+  DesktopAddThisMacInputSchema,
+  DesktopAddThisMacResultSchema,
   DesktopBadgeCountInputSchema,
   DesktopNotificationPreferenceInputSchema,
   DesktopNotificationResultSchema,
@@ -406,7 +409,19 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       DesktopPersonalOldDataStateSchema.nullable().parse(
         await invoke(desktopBridgeChannels.personalOldData),
       ),
+    prepareErase: async () =>
+      DesktopPersonalOldDataStateSchema.parse(
+        await invoke(desktopBridgeChannels.personalPrepareErase),
+      ),
     startFresh: () => invoke<void>(desktopBridgeChannels.personalStartFresh),
+  },
+  addThisMac: async (input: DesktopAddThisMacInput) => {
+    const answer = await invoke(
+      desktopBridgeChannels.addThisMac,
+      DesktopAddThisMacInputSchema.parse(input),
+    );
+    settleDesktopAccessAnswer(answer);
+    return DesktopAddThisMacResultSchema.parse(answer);
   },
   cloudComputerRead: async () =>
     DesktopCloudComputerReadResultSchema.parse(

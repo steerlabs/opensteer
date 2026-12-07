@@ -3,6 +3,8 @@ import {
   DeploymentAccessSnapshotSchema,
   DesktopAccessRefusedSchema,
   DesktopAddDirectRouteInputSchema,
+  DesktopAddThisMacInputSchema,
+  DesktopAddThisMacResultSchema,
   DesktopConnectPrivateDeploymentInputSchema,
   DesktopCreatePersonalDeploymentInputSchema,
   DesktopRemoveAccountDeploymentInputSchema,
@@ -43,6 +45,25 @@ function accessOperation(
     return undefined;
   };
 }
+
+/** "Add this Mac to Opensteer": answers whether the account's Opensteer opened. */
+export const handleAddThisMac =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    trackRenderer(context.accessSenders, event.sender);
+    try {
+      return DesktopAddThisMacResultSchema.parse(
+        await context.options.access.addThisMac(
+          DesktopAddThisMacInputSchema.parse(envelope.input).deploymentId,
+        ),
+      );
+    } catch (error) {
+      if (error instanceof DeploymentAccessRefusal)
+        return DesktopAccessRefusedSchema.parse({ refused: error.words });
+      throw error;
+    }
+  };
 
 export const handleSignIn = (context: DesktopBridgeContext): DesktopBridgeHandler =>
   accessOperation(context, () => context.options.access.signIn());

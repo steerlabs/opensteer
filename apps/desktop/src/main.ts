@@ -173,6 +173,7 @@ import {
 } from "./supervisor/personal-host-control.js";
 import { PrivateDeploymentConnectionService } from "@opensteer/client/connections";
 import { DesktopPersonalAccountLinkStore } from "./account/personal-account-link-store.js";
+import { FileMainComputerMarks, resumesAtLaunch } from "./connections/main-computer.js";
 import { DesktopPersonalAccountLinkCoordinator } from "./account/personal-account-link.js";
 import { DesktopPersonalAccountService } from "./account/personal-account-service.js";
 import { DesktopPersonalAccountMutationCoordinator } from "./account/personal-account-mutation.js";
@@ -1450,6 +1451,10 @@ async function runDesktop(
     fetch: serviceNetwork.fetch.bind(serviceNetwork),
     localRuntime: personal,
   });
+  const mainComputerMarks = new FileMainComputerMarks({
+    files: privateFiles,
+    path: path.join(loaded.config.dataDirectory, "main-computer.json"),
+  });
   const access = new DeploymentAccessService({
     account: {
       available: loaded.config.accountUrl !== null,
@@ -1508,6 +1513,23 @@ async function runDesktop(
       closeCurrent: async () => hostTransport.closeAllConnections(),
       establish: (deploymentId, interactive) => hostSessions.establish(deploymentId, interactive),
       subscribe: (listener) => hostSessions.subscribe(listener),
+    },
+    // This Mac as the account's main computer: the one reconciler that links it and lets the
+    // person's other devices reach it, and Sign out stopping it. Remote access is no longer a
+    // switch anyone sets; the reconciler turns it on whenever it is off, which is also how an
+    // "off" an earlier app stored becomes "on" (its stored intent is rewritten by turning on).
+    mainComputer: {
+      localHome: async () => {
+        const manifest = await personalFiles.load();
+        return manifest ? { deploymentId: manifest.deploymentId, name: manifest.name } : null;
+      },
+      log: reportNonFatal,
+      marks: mainComputerMarks,
+      park: () => personal.park(),
+      reach: async () => (await personalHostRemote.status()).mode,
+      turnOnReach: async () => {
+        await personalRemote.configure({ mode: "connect", privateOrigin: null });
+      },
     },
     personal: {
       start: (input) => personal.start(input),
@@ -1814,9 +1836,17 @@ async function runDesktop(
     },
     runner: localRunner,
   });
-  void personal
-    .resumeIfConfigured()
-    .catch((error) => reportNonFatal("desktop.personal.resume-failed", error));
+  // Sign out on the main computer leaves this Mac's Opensteer stopped until its account signs
+  // in again (the reconciler starts it then), and one replaced by the account's Opensteer on
+  // another computer never starts again. Everything else starts as it always did.
+  void (async () => {
+    const [manifest, marks] = await Promise.all([
+      personalFiles.load().catch(() => null),
+      mainComputerMarks.read().catch(() => null),
+    ]);
+    if (!resumesAtLaunch(manifest?.deploymentId ?? null, marks)) return;
+    await personal.resumeIfConfigured();
+  })().catch((error) => reportNonFatal("desktop.personal.resume-failed", error));
   const mainWindows = new ElectronWindowFactory(loaded.config, {
     log: reportEvent,
     policy: appOriginPolicy,

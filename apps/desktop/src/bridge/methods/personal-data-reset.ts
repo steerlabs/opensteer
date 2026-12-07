@@ -14,6 +14,18 @@ export const handleOldPersonalData =
     );
   };
 
+/** Plans erasing this Mac's own Opensteer, so Start fresh can carry it out. */
+export const handlePrepareErase =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    if (!context.options.isWorkspaceContents?.(event.sender))
+      throw new Error("Only the application window may erase this Mac's Opensteer.");
+    const prepare = context.options.personalDataReset?.prepareErase;
+    if (!prepare) throw new Error("Erasing this Mac's Opensteer is unavailable.");
+    return DesktopPersonalOldDataStateSchema.parse(await prepare());
+  };
+
 export const handleStartFresh =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
