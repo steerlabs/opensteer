@@ -48,7 +48,11 @@ import {
   type MachineAccessUpdateInput,
 } from "../host/device-commands.js";
 import { deviceDriverKey } from "../host/device-projection.js";
-import { mockDeviceMachine } from "./mock-device-machine.js";
+import {
+  mockDeviceMachine,
+  refreshMockPolicyCapabilities,
+  withMockCapability,
+} from "./mock-device-machine.js";
 import { mockPendingRequestsRevision } from "./mock-scoped-personal.js";
 import {
   mockIphoneScreenDevice,
@@ -283,6 +287,8 @@ import {
   hostApi,
   messageRevisionsPageSize,
   machineAccessPolicyDefault,
+  deviceAllowed,
+  isDevicePolicyCapability,
   previousReleaseEligibility,
   rpcSuccess,
   taskPageEntryView,
@@ -11306,10 +11312,11 @@ class MockHostState {
     const control = enabled
       ? phone.phoneDisplay.control
       : { state: "disabled" as const, reason: { kind: "access-off" as const } };
-    phone.capabilities = {
-      ...phone.capabilities!,
-      apps: { ...phone.capabilities!.apps, enabled, ...control },
-    };
+    phone.capabilities = withMockCapability(phone.capabilities, "apps", {
+      allowed: enabled,
+      revocable: enabled,
+      ...control,
+    });
     phone.phoneDisplay = { ...phone.phoneDisplay, control };
     this.update({
       ...this.snapshot,
@@ -11465,10 +11472,7 @@ class MockHostState {
       ...machine,
       status: "offline",
       drivers: [driver],
-      capabilities: {
-        ...machine.capabilities!,
-        apps: { ...machine.capabilities!.apps, ...availability },
-      },
+      capabilities: withMockCapability(machine.capabilities, "apps", availability),
       phoneDisplay: {
         ...display,
         driver,
@@ -12658,16 +12662,20 @@ class MockHostState {
   ): Promise<number | null> {
     const machine = this.snapshot.machines.find((entry) => entry.id === machineId);
     if (!machine?.access || machine.access.revision !== expectedRevision) return null;
-    if (machine.kind === "home" && !deviceAccess(policy).browser)
+    if (machine.kind === "home" && !deviceAllowed(policy).browser)
       throw new Error("Home's browser is always available to your agent.");
-    if (machine.kind === "home" && !deviceAccess(policy).agents)
+    if (machine.kind === "home" && !deviceAllowed(policy).agents)
       throw new Error("Tasks can always run on your Home.");
+    if (machine.kind === "home" && policy.use === false)
+      throw new Error("Agents always use the main computer.");
     const revision = machine.access.revision + 1;
     const mergedPolicy: MachineAccessPolicy = {
       ...machine.access.policy,
       ...policy,
-      browser: policy.browser ?? deviceAccess(machine.access.policy).browser,
-      apps: policy.apps ?? deviceAccess(machine.access.policy).apps,
+      use:
+        machine.kind === "home" ? true : (policy.use ?? deviceAllowed(machine.access.policy).use),
+      browser: policy.browser ?? deviceAllowed(machine.access.policy).browser,
+      apps: policy.apps ?? deviceAllowed(machine.access.policy).apps,
       ...(policy.agents !== undefined
         ? { agents: policy.agents }
         : machine.access.policy.agents !== undefined
@@ -12694,30 +12702,8 @@ class MockHostState {
                 policy: mergedPolicy,
                 revision,
               },
-              ...(entry.capabilities?.agents
-                ? {
-                    capabilities: {
-                      ...entry.capabilities,
-                      agents: {
-                        ...entry.capabilities.agents,
-                        enabled: entry.capabilities.agents.supported && nextAgents,
-                        state: !entry.capabilities.agents.supported
-                          ? "unsupported"
-                          : !nextAgents
-                            ? "disabled"
-                            : entry.status === "online"
-                              ? "ready"
-                              : "unavailable",
-                        reason: !entry.capabilities.agents.supported
-                          ? { kind: "unsupported" }
-                          : !nextAgents
-                            ? { kind: "access-off" }
-                            : entry.status === "online"
-                              ? null
-                              : { kind: "driver-offline" },
-                      },
-                    },
-                  }
+              ...(entry.capabilities
+                ? { capabilities: refreshMockPolicyCapabilities(entry, mergedPolicy) }
                 : {}),
             }
           : entry,
@@ -12738,10 +12724,7 @@ class MockHostState {
             ? machine
             : {
                 ...machine,
-                capabilities: {
-                  ...machine.capabilities!,
-                  apps: { ...machine.capabilities!.apps, enabled, ...availability },
-                },
+                capabilities: withMockCapability(machine.capabilities, "apps", availability),
                 phoneDisplay: {
                   ...machine.phoneDisplay!,
                   control: availability,
@@ -12764,6 +12747,7 @@ class MockHostState {
         request.status === "pending" &&
         request.payload.kind === "device.access" &&
         request.payload.machineId === machineId &&
+        isDevicePolicyCapability(request.payload.access) &&
         enabled[request.payload.access]
       )
         await this.resolveRequest(
@@ -14868,6 +14852,7 @@ class MockHostState {
           !deviceAccessUpdated ||
           value?.decision !== "fulfilled" ||
           !machine?.access ||
+          !isDevicePolicyCapability(request.payload.access) ||
           !deviceAccess(machine.access.policy)[request.payload.access]
         )
           throw mockConflict("Turn device access on through its access settings.");

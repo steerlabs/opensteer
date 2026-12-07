@@ -265,7 +265,7 @@ export function computerUseView(input: {
   // connected without the Opensteer app).
   if (
     machine.capabilities &&
-    (!machine.capabilities.apps.supported ||
+    (!machine.capabilities.some((entry) => entry.id === "apps") ||
       (machine.kind === "unknown" && machine.device?.platform !== "macos"))
   )
     return null;

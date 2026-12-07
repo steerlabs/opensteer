@@ -429,7 +429,7 @@ describe("Right now", () => {
 });
 
 describe("This Mac and Stop everything", () => {
-  it("shows this Mac's switches as Devices does, with the revision they were read at", () => {
+  it("shows this Mac's one switch as Devices does, with the revision it was read at", () => {
     const status = menuBarStatus({
       ...base,
       deviceHomes: [office()],
@@ -441,15 +441,19 @@ describe("This Mac and Stop everything", () => {
       editable: true,
       revision: 3,
       switches: [
-        { capability: "browser", label: "Browser", on: true, detail: "Open and use tabs" },
-        { capability: "apps", label: "Apps", on: true, detail: "See and control apps" },
-        { capability: "files", label: "Files and commands", on: false },
+        {
+          capability: "use",
+          label: "Let agents use this Mac",
+          on: true,
+          fixed: false,
+          detail: "Agents can use Browser, Screen & apps",
+        },
       ],
     });
     expect(status.thisMacNote).toBeNull();
   });
 
-  it("keeps the Home's own switches fixed where Devices does", () => {
+  it("keeps the main computer always in use, as Devices does", () => {
     const status = menuBarStatus({
       ...base,
       hostedHome: studio(),
@@ -461,9 +465,7 @@ describe("This Mac and Stop everything", () => {
     });
     const fixed = status.thisMac?.switches.filter((item) => item.fixed);
     expect(fixed?.map((item) => [item.capability, item.detail])).toEqual([
-      ["browser", "Always on. Opensteer lives on this computer."],
-      ["files", "Always on. Opensteer lives on this computer."],
-      ["agents", "Always on. Opensteer lives on this computer."],
+      ["use", "Always on. Opensteer lives on this computer."],
     ]);
   });
 

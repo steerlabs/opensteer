@@ -32,18 +32,18 @@ function machine(id: string, revision: number, selfRunnerId?: string): MachineSu
     ownership: "mine",
     allowedModules: ["browser", "integrations", "shell"],
     modules: { browser: unreported, integrations: unreported, shell: unreported },
-    capabilities: Object.fromEntries(
-      ["browser", "apps", "files"].map((name) => [
-        name,
-        {
-          supported: true,
-          enabled: name !== "apps",
-          configurable: true,
-          state: name !== "apps" ? "ready" : "disabled",
-          reason: name !== "apps" ? null : { kind: "access-off" },
-        },
-      ]),
-    ),
+    capabilities: [
+      ["browser", "Browser"],
+      ["apps", "Screen & apps"],
+      ["files", "Files"],
+    ].map(([id, name]) => ({
+      id,
+      name,
+      allowed: id !== "apps",
+      revocable: id !== "apps",
+      state: id !== "apps" ? "ready" : "disabled",
+      reason: id !== "apps" ? null : { kind: "access-off" },
+    })),
     access: {
       activeSessions: [],
       ownerReachAvailable: true,
@@ -328,7 +328,7 @@ describe("menu bar state from this Mac alone", () => {
 });
 
 describe("menu bar service", () => {
-  it("shows the hosted Home's switches with the revision they were read at", async () => {
+  it("shows this Mac's one switch with the revision it was read at", async () => {
     const { host } = fakeHost();
     const menu = service(host);
     await menu.refresh();
@@ -338,9 +338,12 @@ describe("menu bar service", () => {
       editable: true,
       revision: 4,
       switches: [
-        { capability: "browser", on: true },
-        { capability: "apps", on: false },
-        { capability: "files", on: true },
+        {
+          capability: "use",
+          label: "Let agents use this Mac",
+          on: true,
+          detail: "Agents can use Browser, Files",
+        },
       ],
     });
     expect(status.rightNow.map((row) => row.actor.label)).toEqual(["Book flights"]);
@@ -353,8 +356,8 @@ describe("menu bar service", () => {
     await menu.setSwitch({
       deploymentId: "dep_home",
       machineId: runnerId,
-      capability: "apps",
-      on: true,
+      capability: "use",
+      on: false,
       revision: 4,
     });
     expect(dispatched).toEqual([
@@ -362,7 +365,7 @@ describe("menu bar service", () => {
         type: "machine.access.update",
         deviceId: runnerId,
         expectedRevision: 4,
-        policy: expect.objectContaining({ apps: true, reach: "owner" }),
+        policy: expect.objectContaining({ use: false, reach: "owner" }),
       }),
     ]);
     expect((await menu.status()).thisMac?.revision).toBe(5);
@@ -378,7 +381,7 @@ describe("menu bar service", () => {
       menu.setSwitch({
         deploymentId: "dep_home",
         machineId: runnerId,
-        capability: "apps",
+        capability: "use",
         on: true,
         revision: 4,
       }),
@@ -396,7 +399,7 @@ describe("menu bar service", () => {
     const writing = menu.setSwitch({
       deploymentId: "dep_home",
       machineId: runnerId,
-      capability: "apps",
+      capability: "use",
       on: true,
       revision: 4,
     });
@@ -423,7 +426,7 @@ describe("menu bar service", () => {
       menu.setSwitch({
         deploymentId: "dep_home",
         machineId: shown!.machineId,
-        capability: "apps",
+        capability: "use",
         on: true,
         revision: shown!.revision!,
       }),
@@ -439,7 +442,7 @@ describe("menu bar service", () => {
       menu.setSwitch({
         deploymentId: "dep_home",
         machineId: runnerId,
-        capability: "files",
+        capability: "use",
         on: false,
         revision: 4,
       }),
@@ -454,7 +457,7 @@ describe("menu bar service", () => {
       menu.setSwitch({
         deploymentId: "dep_home",
         machineId: runnerId,
-        capability: "apps",
+        capability: "use",
         on: true,
         revision: 4,
       }),
@@ -463,7 +466,7 @@ describe("menu bar service", () => {
       menu.setSwitch({
         deploymentId: "dep_other",
         machineId: runnerId,
-        capability: "apps",
+        capability: "use",
         on: true,
         revision: 4,
       }),

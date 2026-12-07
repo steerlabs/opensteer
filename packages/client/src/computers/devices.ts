@@ -3,6 +3,9 @@ import { computerStatus, isServiceMachine } from "./computers.js";
 import type { AuthSessionSummary } from "@opensteer/core";
 import {
   deviceAccess,
+  isDevicePolicyCapability,
+  type DeviceCapability as DeviceCapabilityEntry,
+  type DevicePolicyCapability,
   type DesktopDeviceMembership,
   type MachineSummary,
   type OtherDevice,
@@ -150,7 +153,11 @@ export function devicesView(input: {
         asleepDetail: deviceAsleepDetail(machine),
         temporary: isTemporaryComputer(machine),
         temporaryDetail: deviceTemporaryDetail(machine),
-        capabilitySummary: machine.phoneDisplay ? "Screen control" : null,
+        capabilitySummary: machine.capabilities
+          ? deviceCapabilitiesView(machine).summary
+          : machine.phoneDisplay
+            ? "Screen control"
+            : null,
         status:
           deviceStoppedLabel(machine) ??
           (isHomeDevice(machine)
@@ -178,48 +185,134 @@ export function isHomeDevice(machine: MachineSummary): boolean {
   return hostsDeployment(machine);
 }
 
-export type DeviceCapability = "browser" | "apps" | "files" | "agents";
+/** A capability a device reports and its stored policy backs. */
+export type DeviceCapability = DevicePolicyCapability;
 
-const deviceCapabilities: readonly DeviceCapability[] = ["browser", "apps", "files", "agents"];
+/** The switch words for each capability a device's policy holds. */
+export const deviceCapabilityLabels: Readonly<Record<DevicePolicyCapability, string>> = {
+  browser: deviceWords("devices.switch.browser"),
+  apps: deviceWords("devices.switch.apps"),
+  files: deviceWords("devices.switch.files"),
+  commands: deviceWords("devices.switch.commands"),
+  agents: deviceWords("devices.switch.agents"),
+};
 
-/** Whether supported access is on in the latest policy this viewer holds. */
+/**
+ * A capability's name, for any id a device reports: the name its own list gives it, else the
+ * switch's words, else the id itself.
+ */
+export function deviceCapabilityName(
+  id: string,
+  machine?: Pick<MachineSummary, "capabilities"> | null,
+): string {
+  const listed = machine?.capabilities?.find((entry) => entry.id === id)?.name;
+  if (listed) return listed;
+  return isDevicePolicyCapability(id) ? deviceCapabilityLabels[id] : id;
+}
+
+/** The entry a device reports for a capability, or undefined when it reports none. */
+export function deviceCapability(
+  machine: Pick<MachineSummary, "capabilities">,
+  id: string,
+): DeviceCapabilityEntry | undefined {
+  return machine.capabilities?.find((entry) => entry.id === id);
+}
+
+/** Whether a reported policy capability is usable in the latest policy this viewer holds. */
 export function deviceSwitchOn(
   machine: MachineSummary,
   capability: DeviceCapability,
 ): boolean | null {
-  const supported = machine.capabilities?.[capability]?.supported;
-  if (supported === false) return false;
-  return supported && machine.access ? deviceAccess(machine.access.policy)[capability] : null;
+  if (machine.capabilities && !deviceCapability(machine, capability)) return false;
+  return machine.access ? deviceAccess(machine.access.policy)[capability] : null;
 }
 
-export type DeviceAccessRow =
-  | {
-      readonly capability: DeviceCapability;
-      readonly kind: "fixed";
-      readonly reason: "home" | "older-host";
-    }
-  /** `on` is null while the Host has no stored policy for the device. */
-  | { readonly capability: DeviceCapability; readonly kind: "switch"; readonly on: boolean | null };
+/** "Mac", "iPhone", "phone" or "computer": what the person calls this device. */
+export function deviceNoun(machine: Pick<MachineSummary, "device" | "kind">): string {
+  if (
+    machine.device?.form === "phone" ||
+    machine.kind === "phone" ||
+    machine.kind === "agent-phone"
+  )
+    return machine.device?.platform === "ios" ? "iPhone" : "phone";
+  return machine.device?.platform === "macos" ? "Mac" : "computer";
+}
+
+/** How a Revoke takes an allowed capability away: its policy switch, or its app's approval. */
+export type DeviceRevoke =
+  | { readonly kind: "policy"; readonly capability: DeviceCapability }
+  | { readonly kind: "approval"; readonly approvalId: string };
+
+export interface DeviceAllowedRow {
+  readonly id: string;
+  readonly name: string;
+  /** Quiet words under the name: its level and what the device says, such as "Write-only". */
+  readonly detail: string | null;
+  /** Null where it cannot be taken away here (fixed on the main computer). */
+  readonly revoke: DeviceRevoke | null;
+  readonly protected: boolean;
+}
+
+export interface DeviceCapabilitiesView {
+  /**
+   * "Let agents use this Mac": null on the main computer, which is always in use and has no
+   * switch, and while this viewer holds no policy for the device.
+   */
+  readonly use: { readonly label: string; readonly on: boolean } | null;
+  readonly allowed: readonly DeviceAllowedRow[];
+  /** "Not yet: Calendar, Photos (agents ask first)", or null when nothing is left to ask for. */
+  readonly notYet: string | null;
+  /** The main computer's one line about Files and Run commands, or null elsewhere. */
+  readonly protectedLine: string | null;
+  /** The Devices list's line under the device. */
+  readonly summary: string;
+}
+
+const levelWords = { read: "Read only", "read-write": "Read and write" } as const;
 
 /**
- * Apps needs integrations both granted and advertised, as the Host's gates do: an ordinary
- * Android phone is granted integrations but lends only its browser. The Host keeps a device's
- * last advertised modules while it is offline.
+ * A device's page, from the list of what it reports: the one switch, what the person allowed, and
+ * what agents still have to ask for. Nothing here is a fixed list of capabilities; a capability the
+ * client has never heard of shows by the name the Home gave it.
  */
-export function deviceAccessRows(
-  machine: MachineSummary,
-  devicesAvailable = true,
-): readonly DeviceAccessRow[] {
-  const capabilities = machine.capabilities;
-  if (!capabilities) return [];
-  return deviceCapabilities.flatMap((capability): DeviceAccessRow[] => {
-    const fact = capabilities[capability];
-    if (!fact?.supported) return [];
-    if (!fact.configurable) return [{ capability, kind: "fixed", reason: "home" }];
-    if (!devicesAvailable && capability !== "files")
-      return [{ capability, kind: "fixed", reason: "older-host" }];
-    return [{ capability, kind: "switch", on: deviceSwitchOn(machine, capability) }];
-  });
+export function deviceCapabilitiesView(machine: MachineSummary): DeviceCapabilitiesView {
+  const entries = machine.capabilities ?? [];
+  const home = isHomeDevice(machine);
+  const noun = deviceNoun(machine);
+  const useOn = home || !machine.access ? true : deviceAccess(machine.access.policy).use;
+  const allowed = entries
+    .filter((entry) => entry.allowed)
+    .map((entry): DeviceAllowedRow => ({
+      id: entry.id,
+      name: entry.name,
+      detail:
+        [entry.level ? levelWords[entry.level] : null, entry.detail ?? null]
+          .filter((part): part is string => part !== null)
+          .join(" · ") || null,
+      revoke: !entry.revocable
+        ? null
+        : entry.approvalId
+          ? { kind: "approval", approvalId: entry.approvalId }
+          : isDevicePolicyCapability(entry.id)
+            ? { kind: "policy", capability: entry.id }
+            : null,
+      protected: entry.protected === true,
+    }));
+  const notYet = entries.filter((entry) => !entry.allowed).map((entry) => entry.name);
+  const usable = useOn ? allowed.map((row) => row.name) : [];
+  return {
+    use: home || !machine.access ? null : { label: `Let agents use this ${noun}`, on: useOn },
+    allowed,
+    notYet: notYet.length > 0 ? `Not yet: ${notYet.join(", ")} (agents ask first)` : null,
+    protectedLine: entries.some((entry) => entry.protected)
+      ? `Files and Run commands on the main computer are only for agents with full access.`
+      : null,
+    summary: !useOn
+      ? `Agents can't use this ${noun}`
+      : usable.length > 0
+        ? `Agents can use ${usable.join(", ")}`
+        : "Agents ask first",
+  };
 }
 
 export function assertDeviceSessionAllowed(

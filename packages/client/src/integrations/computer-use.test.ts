@@ -68,12 +68,7 @@ describe("Host-projected phone displays", () => {
       revocable: true,
       selfRunnerId: null,
       drivers: [],
-      capabilities: {
-        browser: unsupported,
-        files: unsupported,
-        apps: { ...ready, supported: true, enabled: true, configurable: true },
-        agents: unsupported,
-      },
+      capabilities: [{ ...ready, id: "apps", name: "Screen", allowed: true, revocable: true }],
       phoneDisplay: {
         definitionId: "iphone-screen",
         driver: {
@@ -183,7 +178,13 @@ describe("Host-projected Macs", () => {
       revocable: true,
       selfRunnerId: mac,
       drivers: [],
-      capabilities: { browser: on, files: on, apps: on, agents: on },
+      capabilities: (["browser", "files", "apps", "agents"] as const).map((id) => ({
+        ...on,
+        id,
+        name: id,
+        allowed: true,
+        revocable: true,
+      })),
       phoneDisplay: null,
       computerUse: report("ready", { displayStreamSupported: true }),
     });

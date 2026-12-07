@@ -211,7 +211,7 @@ export function deviceLendsApps(
   machine: Pick<MachineSummary, "modules" | "capabilities">,
 ): boolean {
   return machine.capabilities
-    ? machine.capabilities.apps.supported
+    ? machine.capabilities.some((entry) => entry.id === "apps")
     : machine.modules.integrations !== undefined;
 }
 
@@ -234,7 +234,7 @@ export function deviceBrowser(
 ): DeviceBrowser | null {
   if (
     !(machine.capabilities
-      ? machine.capabilities.browser.supported
+      ? machine.capabilities.some((entry) => entry.id === "browser")
       : machine.allowedModules.includes("browser"))
   )
     return null;

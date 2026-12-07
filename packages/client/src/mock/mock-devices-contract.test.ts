@@ -8,6 +8,7 @@ import { expect, it } from "vitest";
 import { computerTargetId } from "../host/device-projection.js";
 import { DeviceIdSchema, RunnerIdSchema, createId } from "@opensteer/core";
 import { mockAgentPhoneAccessRequest, MockHostClient } from "./mock-host-client.js";
+import { deviceAccess, type DevicePolicyCapability } from "@opensteer/protocol";
 
 it("preserves disabled switches when a legacy editor saves folders", async () => {
   const client = new MockHostClient({ latencyMs: 0 });
@@ -113,7 +114,7 @@ it.each(["fulfilled", "declined"] as const)(
       if (decision === "fulfilled") {
         expect(result).toMatchObject({ outcome: "updated" });
         expect(after.revision).toBe(before.revision + 1);
-        expect(after.policy[access === "files" ? "commands" : access]).toBe(true);
+        expect(deviceAccess(after.policy)[access as DevicePolicyCapability]).toBe(true);
       } else expect(after).toEqual(before);
     } finally {
       client.dispose();
@@ -309,11 +310,18 @@ it("applies a retried setup's choices to a device an earlier enrollment already 
     const joined = client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!;
     const chosen = { browser: false, apps: true, files: false };
     await expect(applyDeviceAccess(client, machine.id, chosen)).resolves.toEqual({
+      use: true,
       ...chosen,
+      commands: false,
       agents: true,
     });
     const applied = client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!;
-    expect(applied.policy).toEqual({ ...joined.policy, browser: false, reach: "nobody" });
+    expect(applied.policy).toEqual({
+      ...joined.policy,
+      use: true,
+      browser: false,
+      reach: "nobody",
+    });
     await applyDeviceAccess(client, machine.id, chosen);
     expect(
       client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!.revision,
@@ -635,11 +643,9 @@ it("updates can.executeTasks when Run tasks is toggled on a connected computer a
       .machines.find((entry) => entry.name === "Alex's MacBook Pro")!;
     const macBookEnv = () =>
       client.getSnapshot().environments.find((env) => env.runnerId === macBook.id)!;
-    expect(macBook.capabilities?.agents).toMatchObject({
-      configurable: true,
-      enabled: true,
-      supported: true,
-    });
+    const tasks = (machine: typeof macBook | undefined) =>
+      machine?.capabilities?.find(({ id }) => id === "agents");
+    expect(tasks(macBook)).toMatchObject({ allowed: true, revocable: true });
     expect(macBookEnv().can.executeTasks).toBe(true);
 
     await client.updateMachineAccess({
@@ -648,16 +654,13 @@ it("updates can.executeTasks when Run tasks is toggled on a connected computer a
       policy: { ...macBook.access!.policy, agents: false },
     });
     expect(macBookEnv().can.executeTasks).toBe(false);
-    expect(
-      client.getSnapshot().machines.find(({ id }) => id === macBook.id)?.capabilities?.agents,
-    ).toMatchObject({ enabled: false, state: "disabled" });
+    expect(tasks(client.getSnapshot().machines.find(({ id }) => id === macBook.id))).toMatchObject({
+      allowed: false,
+      state: "disabled",
+    });
 
     const home = client.getSnapshot().machines.find((entry) => entry.kind === "home")!;
-    expect(home.capabilities?.agents).toMatchObject({
-      configurable: false,
-      enabled: true,
-      supported: true,
-    });
+    expect(tasks(home)).toMatchObject({ allowed: true, revocable: false });
     await expect(
       client.updateMachineAccess({
         deviceId: home.id,

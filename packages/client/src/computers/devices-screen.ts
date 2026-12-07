@@ -8,12 +8,11 @@ import { cloudWords } from "./cloud-computer-copy.js";
 import { computerStatus, hostsDeployment, isServiceMachine } from "./computers.js";
 import { deviceWords } from "./devices-copy.js";
 import {
-  deviceAccessRows,
+  deviceCapabilitiesView,
   deviceStoppedLabel,
   devicesView,
   isDeviceAsleep,
   isTemporaryComputer,
-  type DeviceCapability,
 } from "./devices.js";
 
 /**
@@ -151,13 +150,6 @@ export function isPhoneMachine(machine: Pick<MachineSummary, "kind" | "phoneDisp
   );
 }
 
-const capabilityWords: Readonly<Record<DeviceCapability, string>> = {
-  browser: deviceWords("devices.switch.browser"),
-  apps: deviceWords("devices.switch.apps"),
-  files: deviceWords("devices.switch.files"),
-  agents: deviceWords("devices.switch.agents"),
-};
-
 /** One Device's row: its status first, then what agents may use on it when it is online. */
 export function deviceScreenRow(
   machine: MachineSummary,
@@ -218,12 +210,11 @@ export function deviceScreenRow(
     };
   }
   if (machine.status === "online") {
-    const on = deviceAccessRows(machine, options.devicesAvailable)
-      .filter((row) => row.kind === "fixed" || row.on === true)
-      .map((row) => capabilityWords[row.capability]);
     return {
       ...base,
-      detail: [deviceWords("devices.status.online"), ...on].join(" · "),
+      detail: machine.capabilities
+        ? `${deviceWords("devices.status.online")} · ${deviceCapabilitiesView(machine).summary}`
+        : deviceWords("devices.status.online"),
       tone: "online",
     };
   }
