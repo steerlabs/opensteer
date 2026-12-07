@@ -4,6 +4,11 @@ import { Sheet } from "../ui/sheet.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { AddDeviceGuide, addDeviceGuideSections } from "./add-device-guide.js";
 import { unwrapRpcResult, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import {
+  computerAppDefinitions,
+  computerAppPlatformRequirementLabel,
+  type IntegrationDefinitionSummaryView,
+} from "@opensteer/client/integrations";
 import { pluginChangeAffects } from "@opensteer/client/plugins";
 import { connectDeviceDraftText } from "@opensteer/client/settings";
 import { useNavigation } from "@react-navigation/native";
@@ -30,6 +35,7 @@ import { useMobileClient, useHostValue, useMobileState } from "../ui/mobile-clie
 import { useOpenTask } from "./open-task.js";
 import { confirmDestructive } from "./confirm.js";
 import { phoneLeaves } from "./device-page-model.js";
+import { DeviceAppSetupSheet } from "./device-app-setup-sheet.js";
 import {
   deviceListSections,
   phoneHere,
@@ -45,6 +51,7 @@ const machineKinds = ["machine"] as const;
 
 export function DevicesSettingsController(): ReactNode {
   const [adding, setAdding] = useState(false);
+  const [settingUp, setSettingUp] = useState<IntegrationDefinitionSummaryView | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const navigation = useNavigation();
   const client = useMobileClient();
@@ -75,6 +82,25 @@ export function DevicesSettingsController(): ReactNode {
     key: "devices-sessions",
     label: "where you're signed in",
     read: host === null ? null : () => host.rpc["sessions.list"]({}).then(unwrapRpcResult),
+    subscribeInvalidation: (listener) =>
+      host === null ? () => {} : onMachinesChanged(host, listener),
+  });
+  const dataTools = useScreenRead(host, {
+    key: "device-data-tools",
+    label: "device data tools",
+    read:
+      host === null
+        ? null
+        : () =>
+            Promise.all([
+              host.rpc["integrations.get"]({}).then(unwrapRpcResult),
+              host.rpc["integration.platform.get"]({}).then(unwrapRpcResult),
+            ]).then(([dashboard, platform]) => ({
+              connections: dashboard.connections,
+              definitions: computerAppDefinitions(
+                platform.catalog.map(({ definition }) => definition),
+              ),
+            })),
     subscribeInvalidation: (listener) =>
       host === null ? () => {} : onMachinesChanged(host, listener),
   });
@@ -199,6 +225,7 @@ export function DevicesSettingsController(): ReactNode {
       ? settingsFooter(signOutDevice.line)
       : { text: failure, tone: "danger" as const };
   const missing = settingsFooter(readLine(sessions, sessions.refresh));
+  const dataToolsFooter = settingsFooter(readLine(dataTools, dataTools.refresh));
   // Devices that could not be read are said so, with Try again, never listed empty or stale.
   const unreadableDevices: NativeSettingsSection[] = machinesRead.unreadable
     ? [
@@ -293,10 +320,38 @@ export function DevicesSettingsController(): ReactNode {
           },
         ]),
   ];
+  if (dataTools.data?.definitions.length || dataToolsFooter)
+    nativeSections.push({
+      key: "device-data-tools",
+      title: "Device data tools",
+      rows: (dataTools.data?.definitions ?? []).map((definition) => ({
+        key: definition.id,
+        kind: "button",
+        label: definition.name,
+        detail: [computerAppPlatformRequirementLabel(definition), definition.description]
+          .filter(Boolean)
+          .join(" · "),
+        mark: { definitionId: definition.id, name: definition.name },
+        onPress: () => setSettingUp(definition),
+      })),
+      ...(dataToolsFooter ? { footer: dataToolsFooter } : {}),
+    });
 
   return (
     <>
       <NativeSettingsPage sections={nativeSections} />
+      {settingUp && dataTools.data && host && deploymentId ? (
+        <DeviceAppSetupSheet
+          connections={dataTools.data.connections}
+          definition={settingUp}
+          deploymentId={deploymentId}
+          host={host}
+          onClose={() => {
+            setSettingUp(null);
+            dataTools.refresh();
+          }}
+        />
+      ) : null}
       <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
         {adding && selection.hostClient ? (
           <SettingsComputerEnrollment host={selection.hostClient} />

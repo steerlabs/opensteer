@@ -23,7 +23,6 @@ const state = vi.hoisted(() => ({
   host: null as HostClient | null,
   pages: [] as NativeSettingsPageProps[],
   navigate: vi.fn(),
-  settingUp: null as string | null,
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() }, Platform: { OS: "ios" } }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
@@ -51,12 +50,6 @@ vi.mock("../thread/conversation-links.js", () => ({
   ConversationLinksProvider: (props: { children?: unknown }) => props.children,
 }));
 vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
-vi.mock("./device-app-setup-sheet.js", () => ({
-  DeviceAppSetupSheet: (props: { readonly definition: { readonly id: string } }) => {
-    state.settingUp = props.definition.id;
-    return null;
-  },
-}));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     state.pages.push(props);
@@ -75,7 +68,6 @@ afterEach(() => {
   client?.dispose();
   state.pages = [];
   state.host = null;
-  state.settingUp = null;
   state.navigate.mockClear();
 });
 
@@ -259,24 +251,19 @@ it("offers Try again under a catalog that could not be read, and reloads it", as
   }
 });
 
-it("finds iMessage in the catalog and sets it up on a device", async () => {
+it("keeps device data tools out of the plugin catalog", async () => {
   await host();
   await render(
     <PluginCatalogScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
   );
   await until(() => !!page().search, "the catalog loaded");
-  // Pushed from Plugins: its own bar's back control names that page, which the catalog says.
   expect(page().search).toMatchObject({ returnsTo: "Plugins", title: "Catalog" });
   await act(async () => page().search!.onChange("imessage"));
-  await until(() => has(undefined, "Apple Messages"), "Apple Messages was listed");
-  expect(row(page(), (candidate) => candidate.label === "Apple Messages")).toMatchObject({
-    detail: expect.stringMatching(/^Requires a Mac · /u),
-  });
-  expect(rows(page()).some((candidate) => candidate.label.startsWith("Nothing in the"))).toBe(
-    false,
+  await until(
+    () => rows(page()).some(({ label }) => label === "Nothing in the catalog matches “imessage”."),
+    "the plugin search settled",
   );
-  await press(undefined, "Apple Messages");
-  await until(() => state.settingUp === "apple-messages", "the setup sheet opened");
+  expect(rows(page()).some(({ label }) => label === "Apple Messages")).toBe(false);
 });
 
 it("manages one plugin's name, links, cloud copy and versions, and offers no approval mode", async () => {
