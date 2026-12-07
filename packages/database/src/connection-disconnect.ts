@@ -27,7 +27,7 @@ import type { RunnerAuxiliaryFrameFence, ShellSessionId } from "@opensteer/proto
 import { sql, type Kysely, type Transaction } from "kysely";
 import { cancelPending } from "./request-cancellation.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
+import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
 import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { publishOperationTasks } from "./agent-session-store.js";
@@ -477,6 +477,15 @@ export async function revokePluginChildren(
   rows: readonly { id: string; userId: UserId; grantRevision: number; revokedAt: Date | null }[],
   now: Date,
 ) {
+  const live = await markPluginChildrenRevoked(database, rows, now);
+  await publishEndedConnections(database, live);
+  await closeEndedConnectionProposals(database, live);
+}
+
+/** The live bindings among `rows`, marked revoked; the caller publishes what that ends. */
+export async function markPluginChildrenRevoked<
+  Row extends { id: string; userId: UserId; grantRevision: number; revokedAt: Date | null },
+>(database: Transaction<DatabaseSchema>, rows: readonly Row[], now: Date): Promise<Row[]> {
   const live = rows.filter((row) => row.revokedAt === null);
   for (const row of live) {
     await database
@@ -491,21 +500,64 @@ export async function revokePluginChildren(
       .where("id", "=", row.id)
       .execute();
   }
-  for (const row of live) {
-    const threads = await database
-      .selectFrom("threads")
-      .select("id")
-      .where("originConnectionId", "=", row.id)
-      .where("removedAt", "is", null)
-      .orderBy("id")
-      .execute();
-    for (const thread of threads) await publishThreadSummary(database, thread.id);
+  return live;
+}
+
+/**
+ * What ended connections take with them before their asks close, in lock order: their tasks are
+ * published again, and an interface they published or made active goes back to the stock one.
+ * An interface runs with the person's session, so it does not outlive the connection behind it.
+ * The builds stay listed, for the person to choose again. It only narrows: no door is needed.
+ */
+export async function publishEndedConnections(
+  database: Transaction<DatabaseSchema>,
+  ended: readonly { readonly id: string }[],
+): Promise<void> {
+  if (!ended.length) return;
+  const ids = ended.map(({ id }) => id);
+  const threads = await database
+    .selectFrom("threads")
+    .select("id")
+    .where("originConnectionId", "in", ids)
+    .where("removedAt", "is", null)
+    .orderBy("id")
+    .execute();
+  for (const thread of threads) await publishThreadSummary(database, thread.id);
+  const interfaces = await database
+    .selectFrom("uiBuilds")
+    .select("buildId")
+    .where("active", "=", true)
+    .where((eb) =>
+      eb.or([eb("publisherConnectionId", "in", ids), eb("activatorConnectionId", "in", ids)]),
+    )
+    .orderBy("buildId")
+    .forNoKeyUpdate()
+    .execute();
+  if (!interfaces.length) return;
+  await database
+    .updateTable("uiBuilds")
+    .set({ active: false, activatorConnectionId: null })
+    .where(
+      "buildId",
+      "in",
+      interfaces.map(({ buildId }) => buildId),
+    )
+    .execute();
+  // Open clients and the phone reread the Home's settings, as after any activation.
+  activePersonalMutation(database)?.bumpResource("settings");
+}
+
+/** Every proposal an ended connection made closes with it (D5). */
+export async function closeEndedConnectionProposals(
+  database: Transaction<DatabaseSchema>,
+  ended: readonly { readonly id: string; readonly userId: UserId }[],
+): Promise<void> {
+  for (const row of ended)
     await closeLostConnectionProposals(database, {
       ownerUserId: row.userId,
       connectionId: row.id,
       all: true,
     });
-  }
 }
 
 /** Expiry and pre-record revocations use the same sorted, per-connection claim. */
@@ -568,14 +620,7 @@ export async function requestExpiredCleanups(
           })
           .where("id", "=", row.id)
           .execute();
-        const originated = await tx
-          .selectFrom("threads")
-          .select("id")
-          .where("originConnectionId", "=", row.id)
-          .where("removedAt", "is", null)
-          .orderBy("id")
-          .execute();
-        for (const { id: threadId } of originated) await publishThreadSummary(tx, threadId);
+        await publishEndedConnections(tx, [row]);
         return;
       }
       if (connectionActive(row, now)) return;
@@ -593,19 +638,13 @@ export async function requestExpiredCleanups(
         .where("id", "=", row.id)
         .execute();
       await dropConnectionTokens(tx, row.id);
-      await revokePluginChildren(
+      const children = await markPluginChildrenRevoked(
         tx,
         family.filter((child) => child.id !== row.id),
         now,
       );
-      const originated = await tx
-        .selectFrom("threads")
-        .select("id")
-        .where("originConnectionId", "=", row.id)
-        .where("removedAt", "is", null)
-        .orderBy("id")
-        .execute();
-      for (const { id: threadId } of originated) await publishThreadSummary(tx, threadId);
+      await publishEndedConnections(tx, [row, ...children]);
+      await closeEndedConnectionProposals(tx, children);
     });
 }
 

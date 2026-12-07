@@ -14,6 +14,7 @@ import {
   pluginAccessOffOrAllMigrationName,
   pluginPartsContractMigrationName,
   pluginWorkflowAuthorityMigrationName,
+  uiBuildConnectionsMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
@@ -249,6 +250,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: pluginAccessOffOrAllMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginWorkflowAuthorityMigrationName, direction: "Up", status: "Success" },
+    { migrationName: uiBuildConnectionsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(

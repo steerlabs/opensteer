@@ -30,6 +30,7 @@ import {
 } from "@opensteer/protocol";
 import { expect, it } from "vitest";
 import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
+import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import {
   startPersonalRuntime,
   type PersonalRuntime,
@@ -125,6 +126,36 @@ async function activate(
 
 function page(host: PersonalRuntime, path = "/", headers?: Record<string, string>) {
   return fetch(new URL(path, host.hostOrigin), headers ? { headers } : undefined);
+}
+
+/** What the phone's updater is told to load: the active mobile build, or null for the stock one. */
+async function phoneBuild(host: PersonalRuntime, runtimeVersion: string) {
+  const response = await host.host.app.inject({
+    method: "GET",
+    url: "/v1/ui/mobile/expo/credential",
+    headers: {
+      cookie: host.sessionCookie,
+      "expo-platform": "ios",
+      "expo-runtime-version": runtimeVersion,
+    },
+  });
+  expect(response.statusCode).toBe(200);
+  return response.json<{ buildId: string | null }>().buildId;
+}
+
+/** An `expo export` folder for iOS, as the agent would publish it. */
+async function writeMobileExport(folder: string) {
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "ios.hbc"), "a custom ios bundle");
+  await writeFile(
+    join(folder, "metadata.json"),
+    JSON.stringify({
+      version: 0,
+      bundler: "metro",
+      fileMetadata: { ios: { bundle: "ios.hbc", assets: [] } },
+    }),
+  );
+  await writeFile(join(folder, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
 }
 
 function digest(text: string) {
@@ -502,3 +533,104 @@ it.runIf(realWeb)(
     }, realWeb);
   },
 );
+
+it("puts the stock interface back on web and the phone when the connection behind it is disconnected", async () => {
+  await withHome(async (host, home) => {
+    const database = host.host.store.database;
+    const { ownerId } = await database
+      .selectFrom("personalSettings")
+      .select("ownerId")
+      .executeTakeFirstOrThrow();
+    const agentOf = () =>
+      connectAgent(
+        { origin: host.hostOrigin, ownerId, store: host.host.store },
+        { scope: "everything" },
+        "full-access",
+      );
+    const command = async (
+      agent: Awaited<ReturnType<typeof agentOf>>,
+      command: Record<string, unknown>,
+    ) => {
+      const result = await agent.call("opensteer_command", { command });
+      expect(result.structuredContent, JSON.stringify(result)).toMatchObject({ status: "done" });
+    };
+    const disconnect = async (connectionId: string) => {
+      unwrapRpcResult(
+        await host.api["commands.dispatch"]({
+          type: "connection.revoke",
+          connectionId,
+          idempotencyKey: randomUUID(),
+        }),
+      );
+    };
+    const settingsRevision = async () => {
+      const read = await host.api["resources.detail.get"]({ kind: "settings" });
+      if (!read.ok) throw new Error("Missing settings");
+      return read.data.revision;
+    };
+    const state = async () => unwrapRpcResult(await host.api["ui.get"]({})).platforms;
+    const runtimeVersion = "a-binary";
+
+    // The person's own interface, kept but not active.
+    await mkdir(join(home, "mine"));
+    await writeFile(join(home, "mine", "index.html"), "<!doctype html><title>Mine</title>");
+    const mine = await publish(host, "mine", false);
+
+    // A connection with the whole Home at Full access publishes and activates its own, with no ask.
+    const agent = await agentOf();
+    try {
+      await mkdir(join(home, "theirs"));
+      await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
+      await command(agent, { type: "ui.publish", platform: "web", path: "theirs" });
+      await writeMobileExport(join(home, "export"));
+      await command(agent, {
+        type: "ui.publish",
+        platform: "mobile",
+        path: "export",
+        runtimeVersions: { ios: runtimeVersion },
+      });
+    } finally {
+      await agent.close();
+    }
+    const published = await state();
+    const theirs = published.web.active!;
+    expect(theirs).toMatchObject({ author: { kind: "connection" } });
+    expect(await (await page(host)).text()).toContain("Theirs");
+    expect(await phoneBuild(host, runtimeVersion)).toBe(published.mobile.active!.buildId);
+
+    const before = await settingsRevision();
+    await disconnect(agent.id);
+    // Open clients reread the Home's settings; the web page and the phone are the stock ones.
+    expect(await settingsRevision()).not.toBe(before);
+    const reverted = await state();
+    expect(reverted.web.active).toBeNull();
+    expect(reverted.mobile.active).toBeNull();
+    expect(await (await page(host)).text()).toContain("Standard Opensteer");
+    expect(await phoneBuild(host, runtimeVersion)).toBeNull();
+    // The builds stay listed, and the person can choose one again knowingly.
+    expect(reverted.web.builds.map((build) => build.buildId).toSorted()).toEqual(
+      [mine.buildId, theirs.buildId].toSorted(),
+    );
+    expect(reverted.mobile.builds).toEqual(published.mobile.builds);
+    expect(await activate(host, theirs.buildId)).toEqual(theirs);
+    expect(await (await page(host)).text()).toContain("Theirs");
+    expect(await activate(host, published.mobile.active!.buildId, "mobile")).toEqual(
+      published.mobile.active,
+    );
+
+    // A connection that only made the person's own build active is behind it too.
+    const activator = await agentOf();
+    try {
+      await command(activator, { type: "ui.activate", platform: "web", buildId: mine.buildId });
+    } finally {
+      await activator.close();
+    }
+    expect(await (await page(host)).text()).toContain("Mine");
+    await disconnect(activator.id);
+    const after = await state();
+    expect(after.web.active).toBeNull();
+    expect(await (await page(host)).text()).toContain("Standard Opensteer");
+    // An interface no connection is behind stays: the mobile build the person chose.
+    expect(after.mobile.active).toEqual(published.mobile.active);
+  });
+});
