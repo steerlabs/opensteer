@@ -1495,7 +1495,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Configure a declared schedule through your task's mode. At Full access, also run a schedule now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
+    "description": "Configure or run a declared schedule, start or stop a workflow, or remove a webhook subscription; your task's mode decides whether the person is asked. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -1961,28 +1961,57 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
-        "catalogId": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string",
-        },
-        "name": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string",
-        },
         "source": {
-          "enum": [
-            "catalog",
-            "mcp",
-            "openapi",
-            "graphql",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "catalogId": {
+                  "maxLength": 240,
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "kind": {
+                  "const": "catalog",
+                  "type": "string",
+                },
+              },
+              "required": [
+                "kind",
+                "catalogId",
+              ],
+              "type": "object",
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "mcp",
+                    "openapi",
+                    "graphql",
+                  ],
+                  "type": "string",
+                },
+                "name": {
+                  "maxLength": 120,
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "url": {
+                  "format": "uri",
+                  "maxLength": 2048,
+                  "type": "string",
+                },
+              },
+              "required": [
+                "kind",
+                "url",
+                "name",
+              ],
+              "type": "object",
+            },
           ],
-          "type": "string",
-        },
-        "url": {
-          "format": "uri",
-          "type": "string",
         },
       },
       "required": [
