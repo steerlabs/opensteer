@@ -16,8 +16,10 @@ import {
   commandNotFoundMessage,
   type IntegrationPlatformStore,
   type IntegrationRequester,
-  PluginServerStore,
-  PluginStore,
+  pluginListLimit,
+  withPersonalTransaction,
+  type PluginServerStore,
+  type PluginStore,
 } from "@opensteer/database";
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
@@ -247,75 +249,100 @@ export class HostProviders {
 
   async #serverProviders(caller: AgentCaller, id?: string) {
     const { serverStore, plugins, servers } = this.#options;
-    const byPlugin = Map.groupBy(await serverStore.tools(caller.userId), (tool) => tool.pluginId);
+    const { items } = await plugins.inventoryPage(caller.userId, { limit: pluginListLimit });
+    const entries = items.filter(
+      (item) =>
+        item.server &&
+        item.placement &&
+        item.access !== "off" &&
+        (!id || id === `app_server_${item.transportId ?? item.id}`),
+    );
+    if (!entries.length) return [];
+    const rows = await serverStore.tools(caller.userId, id ? entries[0]!.id : undefined);
+    const byPlugin = Map.groupBy(rows, (tool) => tool.pluginId);
     const lineage = callerLineage(caller);
+    const availability = new Map<string, Promise<Blocked | null | undefined>>();
     return (
       await Promise.all(
-        [...byPlugin].map(async ([pluginId, rows]) => {
-          const plugin = await plugins.get(caller.userId, pluginId);
-          if (!plugin?.version?.server || !plugin.placement || plugin.access === "off") return [];
-          const descriptor = plugin.version.server;
-          const providerId = `app_server_${descriptor.transportId ?? pluginId}`;
-          if (id && id !== providerId) return [];
-          const visible = rows.filter(
+        entries.map(async (plugin) => {
+          const pluginId = plugin.id;
+          const providerId = `app_server_${plugin.transportId ?? pluginId}`;
+          const { generation, computerId, desiredState, lastError } = plugin.placement!;
+          const visible = (byPlugin.get(pluginId) ?? []).filter(
             (row) =>
-              !lineage ||
-              grantHolds(
-                lineage.grant,
-                providerId,
-                integrationToolEffect(row.annotations) !== "read",
-              ),
+              row.version === plugin.version &&
+              row.generation === generation &&
+              (!lineage ||
+                grantHolds(
+                  lineage.grant,
+                  providerId,
+                  integrationToolEffect(row.annotations) !== "read",
+                )),
           );
           if (!visible.length) return [];
-          const { generation, computerId, desiredState, lastError } = plugin.placement;
-          const definitions = await serverStore.toolDefinitions(
-            caller.userId,
-            pluginId,
-            plugin.version.version,
-            generation,
-          );
+          let ready = availability.get(computerId);
+          if (!ready) {
+            ready = servers.availability(computerId).then(
+              () => undefined,
+              (error: unknown) => {
+                if (error instanceof OpensteerError && error.code === "not_found") return null;
+                const blocked = deviceAccessBlocked(error, caller.kind === "connection");
+                if (blocked) return blocked;
+                throw error;
+              },
+            );
+            availability.set(computerId, ready);
+          }
+          const device = await ready;
+          if (device === null) return [];
+          const definitions = visible.some(({ definitionNames }) => definitionNames.length)
+            ? await serverStore.toolDefinitions(caller.userId, pluginId, plugin.version, generation)
+            : null;
           const tools = visible.map((tool) =>
             HostToolSchema.parse({
               name: tool.name,
-              description: tool.description || tool.title,
-              inputSchema: standaloneToolSchema(tool.inputSchema, definitions ?? {}),
+              description: (tool.description || tool.title).slice(0, 2_000),
+              inputSchema: definitions
+                ? standaloneToolSchema(tool.inputSchema, definitions)
+                : tool.inputSchema,
               ...(tool.outputSchema
-                ? { outputSchema: standaloneToolSchema(tool.outputSchema, definitions ?? {}) }
+                ? {
+                    outputSchema: definitions
+                      ? standaloneToolSchema(tool.outputSchema, definitions)
+                      : tool.outputSchema,
+                  }
                 : {}),
               readOnly: integrationToolEffect(tool.annotations) === "read",
             }),
           );
-          const blocked = !servers.online(computerId)
-            ? "This plugin's computer is offline."
+          const detail = lastError
+            ? "This plugin server failed."
             : desiredState === "stopped"
               ? "This plugin server is stopped."
-              : lastError
-                ? "This plugin server failed."
-                : undefined;
+              : undefined;
+          const blocked =
+            device ??
+            (detail
+              ? {
+                  code: "unavailable" as const,
+                  message: detail,
+                  next: "Use this tool after its server is running.",
+                }
+              : undefined);
+          const component = plugin.sandbox && plugin.namespace;
           const provider: PluginHostProvider = {
             id: providerId,
             name: plugin.name,
-            slug:
-              plugin.version.sandbox && plugin.namespace
-                ? plugin.namespace
-                : localNamespace(slugify(plugin.name), providerId),
+            slug: component || localNamespace(slugify(plugin.name), providerId),
             version: `dpl_${createHash("sha256")
-              .update(JSON.stringify([providerId, plugin.version.version, generation]))
+              .update(JSON.stringify([providerId, plugin.version, generation]))
               .digest("hex")
               .slice(0, 32)}`,
-            ...(plugin.version.sandbox && plugin.namespace ? { componentOf: pluginId } : {}),
-            ...(blocked
-              ? {
-                  blocked: {
-                    code: "unavailable",
-                    message: blocked,
-                    next: "Use this tool after its server is running.",
-                  },
-                }
-              : {}),
+            ...(component ? { componentOf: pluginId } : {}),
+            ...(blocked ? { blocked } : {}),
             tools,
           };
-          return [{ provider, pluginId, version: plugin.version.version }];
+          return [{ provider, pluginId, version: plugin.version }];
         }),
       )
     ).flat();
@@ -360,7 +387,7 @@ export class HostProviders {
         throw missing();
     };
     if (entry.provider.blocked) {
-      await this.#options.serverStore.database.transaction().execute(authorize);
+      await withPersonalTransaction(this.#options.serverStore.database, authorize);
       return { kind: "blocked", blocked: entry.provider.blocked };
     }
     try {

@@ -14,6 +14,7 @@ import {
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import {
+  HostIntegrationsMcpOpenSchema,
   TaskRuntimeFenceSchema,
   RunnerAuxiliaryStreamIdSchema,
   RunnerBootIdSchema,
@@ -264,6 +265,21 @@ it("halts its failed staging generation and resumes the active version at a new 
   expect(f.part.observed(original.pluginId, current!.generation)).toBe("running");
 });
 
+it("does not retry an unconfirmed stop of the active server during staging", async (test) => {
+  const f = await fixture(test);
+  const original = await f.first();
+  f.loseStop();
+  await expect(f.stage("replacement", "next", 2)).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  expect(await f.store.get(f.home.userId, original.pluginId)).toMatchObject({
+    version: 1,
+    staged: null,
+  });
+  expect(f.dispatches).toEqual([
+    { type: "host.app.start", generation: original.generation },
+    { type: "host.app.stop", generation: original.generation },
+  ]);
+});
+
 it("withdraws intent but throws when the Runner cannot confirm Stop", async (test) => {
   const f = await fixture(test);
   const server = await f.first();
@@ -281,6 +297,31 @@ it("withdraws intent but throws when the Runner cannot confirm Stop", async (tes
   expect(await f.store.attempts({ pluginId: server.pluginId })).toMatchObject([
     { terminalEvidenceAt: null },
   ]);
+});
+
+it("keeps a replacement Start stopped when the earlier generation could not be stopped", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  f.loseStop();
+  await expect(
+    f.part.start({
+      owner: f.home.userId,
+      pluginId: server.pluginId,
+      command: {
+        type: "plugins.server.start",
+        pluginId: server.pluginId,
+        idempotencyKey: "restart-unknown",
+      },
+    }),
+  ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+    launchPending: false,
+  });
+  expect(await f.store.attempts({ pluginId: server.pluginId })).toMatchObject([
+    { generation: server.generation },
+  ]);
+  expect(f.dispatches.filter(({ type }) => type === "host.app.start")).toHaveLength(1);
 });
 
 it("leaves the connection's server attempt unsettled when Disconnect loses Runner contact", async (test) => {
@@ -341,6 +382,7 @@ it("coalesces both list_changed notifications on the MCP session already opened 
     runnerConnectionId: RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`),
   };
   const openMcpSession = vi.fn<ComputerAppHub["openMcpSession"]>(async (input) => {
+    expect(HostIntegrationsMcpOpenSchema.shape.serverId.parse(input.serverId)).toBe(pluginId);
     await input.beforeHandoff?.();
     toClient.onmessage = input.onmessage;
     await toClient.start();

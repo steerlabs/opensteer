@@ -1,5 +1,5 @@
 import { createId } from "@opensteer/core";
-import { mkdir, mkdtemp, readFile, writeFile, rm, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile, rm, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -811,6 +811,41 @@ it("starts no desired server when complete-set reconciliation cannot prove an or
     expect(manager.running(desired)).toBe(false);
   } finally {
     proof = "proven";
+    await manager.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps app data when stopping for a move and clears it only with a removal request", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-app-data-")));
+  const privateDirectory = join(root, "private");
+  const pluginDataDirectory = join(root, "plugin-data");
+  const manager = new AppServerManager({
+    resolveRoot: async () => root,
+    privateDirectory,
+    pluginDataDirectory,
+    planLaunch: async () => (launch) => launch,
+    terminate: async (_id, stopEngine) => {
+      await stopEngine();
+      return "proven";
+    },
+  });
+  try {
+    await writeFile(join(root, "server.cjs"), crashServer);
+    const spec = await specFor(root, `${process.execPath} server.cjs`);
+    await manager.start(spec);
+    const data = join(pluginDataDirectory, spec.appId);
+    const prepared = join(privateDirectory, "prepared", spec.appId);
+    await writeFile(join(data, "saved"), "keep");
+    await mkdir(prepared, { recursive: true });
+    await manager.stop(spec.appId, spec.generation, true);
+    expect(await readFile(join(data, "saved"), "utf8")).toBe("keep");
+    await expect(stat(prepared)).rejects.toMatchObject({ code: "ENOENT" });
+    await mkdir(prepared, { recursive: true });
+    await manager.stop(spec.appId, spec.generation, false, true);
+    await expect(stat(data)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(prepared)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
     await manager.stopAll();
     await rm(root, { recursive: true, force: true });
   }

@@ -237,7 +237,7 @@ it("publishes and disconnects all server variants and preserves data until remov
     if (kind === "start") {
       const page = await host.api["plugins.page.view"]({ pluginId, theme: "dark" });
       if (!page.ok) throw new Error(page.error.message);
-      const response = await fetch(new URL(page.data.entryUrl ?? page.data.path, host.origin), {
+      const response = await fetch(new URL(page.data.path, host.origin), {
         headers: host.ownerHeaders,
       });
       expect(response.status).toBe(200);

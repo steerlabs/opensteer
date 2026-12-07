@@ -432,7 +432,10 @@ export class ServerMcp {
     const session = http
       ? this.#open(server, await this.#options.beginHttpCall(input), signal)
       : this.#launches.get(keyFor(server));
-    if (!session) throw refused("conflict", "This plugin's server is stopped or offline.");
+    if (!session) {
+      await withPersonalTransaction(this.#options.database, input.authorize);
+      throw refused("conflict", "This plugin's server is stopped or offline.");
+    }
     let submitted = false;
     try {
       const client = await session.ready;

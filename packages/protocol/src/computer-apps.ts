@@ -15,6 +15,7 @@ import {
   ComputerViewNativeResultSchema,
 } from "./computer-view.js";
 import {
+  AppIdSchema,
   DeviceIdSchema,
   DeviceDriverGenerationSchema,
   PhoneDisplayDefinitionIdSchema,
@@ -457,7 +458,7 @@ export const HostIntegrationsMcpOpenSchema = z.strictObject({
   packageSource: z.strictObject({ url: z.url(), token: z.string().max(4096) }).optional(),
   ...integrationsFrameBase,
   launch: LocalMcpLaunchSchema,
-  serverId: IntegrationServerIdSchema,
+  serverId: z.union([AppIdSchema, IntegrationServerIdSchema]),
   sessionId: McpSessionIdSchema,
   type: z.literal("host.integrations.mcp.open"),
 });
