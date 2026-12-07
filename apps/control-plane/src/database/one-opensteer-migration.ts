@@ -26,8 +26,11 @@ export const dropDeploymentDirectoryMigration: Migration = {
  * computers: a Mac whose Opensteer was unlinked learns it when its credential
  * stops being accepted, and keeps every file on its disk.
  *
- * Kept: the Deployment of the Account's live Cloud Computer (paid and always
- * on), else the most recently active one. Recency is the later of the
+ * Kept: one the Account's directory lists (a personal Opensteer whose authority
+ * is published) before one it does not yet; among those, the Deployment of the
+ * Account's live Cloud Computer (paid and always on), else the most recently
+ * active one. A legacy team Deployment is never listed, so it is never kept and
+ * never holds the Account's one Opensteer. Recency is the later of the
  * Deployment's `updated_at` and its last Connect liveness observation
  * (`deployment_connect.observed_at`); the newest `created_at`, then the id,
  * break ties. Running it again finds nothing to do; an empty database is a
@@ -42,9 +45,20 @@ export const oneOpensteerPerAccountMigration: Migration = {
         create temporary table one_opensteer_extra on commit drop as
           select ranked.id, ranked.oidc_client_id from (
             select deployment.id, deployment.oidc_client_id,
+              coalesce(
+                deployment.authority_envelope->'document'->'deploymentShape'->>'kind',
+                'personal'
+              ) <> 'personal' as legacy_team,
               row_number() over (
                 partition by deployment.owner_account_id
                 order by
+                  -- What the Account's directory lists: a personal Opensteer whose authority is
+                  -- published. A legacy team Deployment is never listed and never kept.
+                  coalesce(
+                    deployment.authority_envelope->'document'->'deploymentShape'->>'kind',
+                    'personal'
+                  ) = 'personal' desc,
+                  deployment.authority_envelope is not null desc,
                   exists (
                     select 1 from public.cloud_computers computer
                     where computer.deployment_id = deployment.id
@@ -58,7 +72,7 @@ export const oneOpensteerPerAccountMigration: Migration = {
             from public.deployments deployment
             left join public.deployment_connect connect on connect.deployment_id = deployment.id
           ) ranked
-          where ranked.rank > 1;
+          where ranked.rank > 1 or ranked.legacy_team;
         -- A Connect tunnel and DNS record live at the provider, which a migration cannot reach.
         select string_agg(resource.deployment_id || ' (' || resource.tunnel_name || ')', ', ')
           into leaked

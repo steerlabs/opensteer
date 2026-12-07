@@ -209,12 +209,18 @@ integration("one Opensteer per Account migration", () => {
     readonly owner: string;
     readonly updatedAt: string;
     readonly observedAt?: string;
+    /** The published authority's shape; unset leaves the authority unpublished. */
+    readonly shape?: "personal" | "team";
   }) {
     const digit = input.id.slice(4, 5);
+    const envelope = input.shape
+      ? JSON.stringify({ document: { deploymentShape: { kind: input.shape } } })
+      : null;
     await sql`
       insert into public.deployments(
         id, owner_account_id, name, reachability, active_host_instance_id,
-        canonical_origin, host_key_fingerprint, account_link, created_at, updated_at
+        canonical_origin, host_key_fingerprint, account_link, authority_envelope,
+        created_at, updated_at
       ) values (
         ${input.id}, ${input.owner}, ${`Home ${digit}`}, 'routed', ${`hst_${uuid(digit)}`},
         ${`https://home-${digit}.example.test`}, ${`sha256:${digit.repeat(43)}`},
@@ -223,6 +229,7 @@ integration("one Opensteer per Account migration", () => {
           issuer: "https://accounts.example.test",
           subject: input.owner,
         })}::jsonb,
+        ${envelope}::jsonb,
         '2026-01-01T00:00:00Z', ${input.updatedAt}
       )
     `.execute(database);
@@ -337,6 +344,34 @@ integration("one Opensteer per Account migration", () => {
     // Running it again changes nothing.
     await oneOpensteerPerAccountMigration.up(database);
     expect(await kept()).toHaveLength(3);
+  });
+
+  it("keeps the Opensteer the Account's directory lists, never a legacy team one", async () => {
+    // D: a published Mac and a team Deployment seen more recently, which no directory lists.
+    await sql`
+      insert into public.users(id, display_name, email)
+      values (${account("d")}, 'Person d', 'd@example.test')
+    `.execute(database);
+    await insertDeployment({
+      id: deployment("6"),
+      owner: account("d"),
+      updatedAt: "2026-02-01T00:00:00Z",
+      shape: "personal",
+    });
+    await insertDeployment({
+      id: deployment("7"),
+      owner: account("d"),
+      updatedAt: "2026-07-01T00:00:00Z",
+      observedAt: "2026-07-01T00:00:00Z",
+      shape: "team",
+    });
+
+    await oneOpensteerPerAccountMigration.up(database);
+
+    const owned = await sql<{ id: string }>`
+      select id from public.deployments where owner_account_id = ${account("d")}
+    `.execute(database);
+    expect(owned.rows).toEqual([{ id: deployment("6") }]);
   });
 });
 
