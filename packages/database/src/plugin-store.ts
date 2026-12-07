@@ -21,7 +21,11 @@ import {
   type PluginStagedServer,
 } from "./plugin-server-store.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
-import { AgentConnectionStore, type PluginBindingRequest } from "./agent-connection-store.js";
+import {
+  AgentConnectionStore,
+  pluginBindingChanged,
+  type PluginBindingRequest,
+} from "./agent-connection-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   activePersonalMutation,
@@ -1150,6 +1154,8 @@ export class PluginStore {
       const plugin = await lockPlugin(tx, owner, pluginId, { deleting: true });
       if (plugin.deleting) return;
       await tx.updateTable("plugins").set({ deleting: true }).where("id", "=", pluginId).execute();
+      // Its own connection has ended by what it now is: its Disconnect starts once this commits.
+      pluginBindingChanged(tx, owner);
       await tx
         .updateTable("pluginServers")
         .set({ desiredState: "stopped" })
