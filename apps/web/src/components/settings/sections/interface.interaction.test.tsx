@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
+import { ThreadIdSchema } from "@opensteer/core";
 import type { UiBuild, UiState } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -43,7 +44,7 @@ const build: UiBuild = {
   sizeBytes: 1024,
   author: { kind: "person" },
 };
-const taskId = "thr_5b0d8a46-2f1e-4c3a-9d7b-0e6f4a2c1b39";
+const taskId = ThreadIdSchema.parse("thr_5b0d8a46-2f1e-4c3a-9d7b-0e6f4a2c1b39");
 
 async function render(web: UiState["platforms"]["web"]) {
   state = {
