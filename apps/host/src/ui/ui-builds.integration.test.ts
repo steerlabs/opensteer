@@ -743,5 +743,25 @@ it("never answers one hashed asset URL as immutable with two different files", a
       response.headers.get("cache-control")?.includes("immutable"),
     );
     expect(new Set(immutable.map((response) => response.headers.get("etag"))).size).toBeLessThan(2);
+    // A build's files are cached and asked about on each use: its strong tag answers 304, and a
+    // switch to another build's file at that URL changes the tag, so no stale file is loaded.
+    for (const [path, body] of [
+      [`/${asset}`, "mine chunk"],
+      ["/", "<!doctype html><title>Mine</title>"],
+      ["/settings", "<!doctype html><title>Mine</title>"],
+    ] as const) {
+      const fresh = await page(host, path);
+      expect(fresh.headers.get("cache-control"), path).toBe("no-cache");
+      expect(fresh.headers.get("etag"), path).toBe(`"${digest(body)}"`);
+      expect(await fresh.text(), path).toBe(body);
+      const unchanged = await page(host, path, { "if-none-match": `"${digest(body)}"` });
+      expect(unchanged.status, path).toBe(304);
+      expect(await unchanged.text(), path).toBe("");
+    }
+    expect(whilePlanted.headers.get("etag")).toBe(`"${digest("globalThis.planted=true")}"`);
+    expect(
+      (await page(host, `/${asset}`, { "if-none-match": `"${digest("globalThis.planted=true")}"` }))
+        .status,
+    ).toBe(200);
   });
 });

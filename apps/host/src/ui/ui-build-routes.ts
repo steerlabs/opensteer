@@ -32,7 +32,8 @@ export function registerUiBuildRoutes(
       if (!requested || !request.params["*"]) return reply.code(404).send();
       const file = await ui.file(session.user.id, request.params.buildId, request.params["*"]);
       if (!file) return reply.code(404).send();
-      return sendUiBuildFile(ui, request, reply, file, true, true);
+      // A build's files never change under its id.
+      return sendUiBuildFile(ui, request, reply, file, "immutable", true);
     },
   );
 }
