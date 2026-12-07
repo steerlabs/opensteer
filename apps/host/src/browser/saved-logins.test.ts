@@ -227,3 +227,74 @@ describe("saved-login wakes racing saved_login_request", () => {
     expect(ready.state.woken).toHaveLength(1);
   });
 });
+
+describe("a connected agent before the person answers", () => {
+  function session(credential: "login" | "card", available: string) {
+    const studio = { name: "Studio Mac", runnerId: createId("runner") };
+    const { target, browser } = browserOn(studio, true);
+    const { input, passwords, service } = scene(browser);
+    service.close();
+    passwords.probe.mockResolvedValue(available as PasswordSignInAvailability);
+    passwords.probeCard.mockResolvedValue(available as "has-card");
+    const pending = new Promise<never>(() => {});
+    const requestForSession = vi.fn(() => pending);
+    (passwords as unknown as Record<string, unknown>).requestForSession = requestForSession;
+    const controller = new AbortController();
+    const result = service.useSessionCredential({
+      credential,
+      target,
+      ownerId: input.ownerId,
+      taskId: input.threadId,
+      reason: "Sign in",
+      site,
+      scope: {
+        bindingId: "session:s",
+        sessionId: createId("agentSession"),
+        operationId: createId("agentOperation"),
+        grantRevision: 1,
+        profileId: createId("browserProfile"),
+        tabGeneration: 1,
+        signal: controller.signal,
+        authorized: async () => true,
+      },
+    });
+    const probed = () =>
+      vi.waitFor(() =>
+        expect(credential === "card" ? passwords.probeCard : passwords.probe).toHaveBeenCalled(),
+      );
+    return { controller, probed, requestForSession, result };
+  }
+
+  it.each([
+    ["login", "no-login"],
+    ["card", "no-card"],
+  ] as const)(
+    "waits like an unanswered approval when the Mac has no saved %s, asking nobody",
+    async (credential, none) => {
+      const { controller, probed, requestForSession, result } = session(credential, none);
+      const settled = vi.fn();
+      void result.then(settled, settled);
+      await probed();
+      await settledMicrotasks();
+      expect(settled).not.toHaveBeenCalled();
+      expect(requestForSession).not.toHaveBeenCalled();
+      const deadline = new Error("The operation's deadline passed.");
+      controller.abort(deadline);
+      await expect(result).rejects.toBe(deadline);
+    },
+  );
+
+  it("asks the person when the Mac has the login, and waits the same way", async () => {
+    const { requestForSession, result } = session("login", "has-login");
+    const settled = vi.fn();
+    void result.then(settled, settled);
+    await vi.waitFor(() => expect(requestForSession).toHaveBeenCalledOnce());
+    await settledMicrotasks();
+    expect(settled).not.toHaveBeenCalled();
+    expect(requestForSession).toHaveBeenCalledOnce();
+  });
+});
+
+async function settledMicrotasks(): Promise<void> {
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+}
