@@ -17,6 +17,7 @@ import { PERSONAL_TEAM_BASELINE_SQL } from "./baseline-schema.js";
 import { chatRoutesEndMigrationName } from "./chat-routes-end-migration.js";
 import type { LineageAttempt } from "./connection-disconnect.js";
 import {
+  historicalPluginReaders,
   historicalPluginSchema,
   initializePluginHistory,
   replayMigrations,
@@ -24,6 +25,7 @@ import {
 import { removePlatformVerificationMigrationName } from "./platform-verification-removal-migration.js";
 import { chatEndedMessage, lineagePersonalContext } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
+import { OpensteerStore } from "./store.js";
 import {
   describeStore,
   testChannelAccessPolicy,
@@ -89,7 +91,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
   it("ties work that ran without personal context to an ended row, keeps the person's own, and cancels what routes queued", async ({
     storeFixture,
   }) => {
-    const { database, store } = storeFixture;
+    const { database } = storeFixture;
+    const historical = historicalPluginReaders(database);
+    const store = new OpensteerStore(historical);
     const { configured, fixture } = await storeFixture.createChannelDeliveryFixture("routes-end", {
       bridge: false,
     });
@@ -408,8 +412,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       expect(await store.getThreadForOwner(id as never, fixture.userId), id).not.toBeNull();
 
     // A chat is added again as on a Home that never had routes.
-    const { AgentConnectionStore } = await import("./agent-connection-store.js");
-    const chat = await new AgentConnectionStore(database).createBridge({
+    const chat = await new AgentConnectionStore(historical).createBridge({
       userId: fixture.userId,
       accountId: configured.account.id,
       senders: "owner",
@@ -524,7 +527,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
   it("disconnects the ended row through ordinary cleanup: interrupts running work, cancels Requests, refuses human-seeded queued Runs, and stays hidden", async ({
     storeFixture,
   }) => {
-    const { database, store } = storeFixture;
+    const { database } = storeFixture;
+    const historical = historicalPluginReaders(database);
+    const store = new OpensteerStore(historical);
     const running = await storeFixture.startRunFixture("routes-end-running");
     const { configured } = await storeFixture.createChannelDeliveryFixture(
       "routes-end-disconnect",
@@ -619,7 +624,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       cleanupReason: "revoked",
     });
     // The ended row appears in no list.
-    const connections = new AgentConnectionStore(database);
+    const connections = new AgentConnectionStore(historical);
     expect(
       (await connections.list(running.userId, { includeRevoked: true })).find(
         ({ id }) => id === ended,
@@ -666,7 +671,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     // and cancels the pending Request.
     await migrateToLatest(database);
     const stoppedAttempts: LineageAttempt[] = [];
-    const driven = await store.driveConnectionCleanups({
+    const driven = await storeFixture.store.driveConnectionCleanups({
       stopper: {
         stop: async (attempt) => {
           stoppedAttempts.push(attempt);
@@ -711,9 +716,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     ).toBeInstanceOf(Date);
     // Still appears in no list after settling.
     expect(
-      (await connections.list(running.userId, { includeRevoked: true })).find(
-        ({ id }) => id === ended,
-      ),
+      (
+        await new AgentConnectionStore(database).list(running.userId, { includeRevoked: true })
+      ).find(({ id }) => id === ended),
     ).toBeUndefined();
   });
 
@@ -726,7 +731,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       "routes-end-names",
       { bridge: false },
     );
-    const connections = new AgentConnectionStore(database);
+    const connections = new AgentConnectionStore(historicalPluginReaders(database));
     const { upsertChannelIdentity } = await import("./channel-store.js");
     const { commitPersonalMutation } = await import("./personal-mutation.js");
 
@@ -2194,7 +2199,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     storeFixture,
   }) => {
     const { database, store } = storeFixture;
-    const bridge = await storeFixture.createBridgeFixture("y4-cancelled-stranger");
+    const bridge = await storeFixture.createBridgeFixture("y4-cancelled-stranger", {
+      database: historicalPluginReaders(database),
+    });
     const { configured, fixture } = bridge;
     const { upsertChannelIdentity } = await import("./channel-store.js");
     const { commitPersonalMutation } = await import("./personal-mutation.js");
@@ -2304,7 +2311,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     storeFixture,
   }) => {
     const { database } = storeFixture;
-    const bridge = await storeFixture.createBridgeFixture("y5-json-batch-noop");
+    const bridge = await storeFixture.createBridgeFixture("y5-json-batch-noop", {
+      database: historicalPluginReaders(database),
+    });
     const { configured, fixture } = bridge;
     const bigInt = "9007199254740993";
 
