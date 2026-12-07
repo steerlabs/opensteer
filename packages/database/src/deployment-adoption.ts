@@ -20,6 +20,7 @@ import { endAllOpenShellSessions } from "./machine-store.js";
 import { repairPersonalStateInMigration } from "./personal-mutation.js";
 import { requestExpiredCleanups } from "./connection-disconnect.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
+import { revokeRunner } from "./runner-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 import { resumedScheduleFireAt } from "./trigger-store.js";
@@ -356,6 +357,7 @@ async function settleInFlightWork(
   const shellSessionsEnded = await step((transaction) =>
     endAllOpenShellSessions(transaction, "host-shutdown"),
   );
+  await retireDeploymentServices(database, step, input);
   return {
     runsSettledUnknown: runs.length,
     commandsSettledUnknown: commands.length,
@@ -573,6 +575,43 @@ async function signInAgainAfterRestore(
 }
 
 /**
+ * The services the Deployment ran beside its Host on the old computer (its messaging service)
+ * are that computer's: each is removed as Remove removes a computer, and the Host here enrolls
+ * its own under the same configured key (`rebindMainComputer` retires the old enrollments).
+ */
+async function retireDeploymentServices(
+  database: Kysely<DatabaseSchema>,
+  step: ReturnType<typeof settlementStep>,
+  input: DeploymentAdoptionInput,
+) {
+  const services = await database
+    .selectFrom("runners")
+    .innerJoin("runnerEnrollments", "runnerEnrollments.runnerId", "runners.id")
+    .select("runners.id")
+    .where("runnerEnrollments.createdBy", "is", null)
+    .where("runners.kind", "=", "managed")
+    .where("runners.ownerKind", "=", "deployment")
+    .where("runners.revokedAt", "is", null)
+    .orderBy("runners.id")
+    .execute();
+  if (services.length === 0) return;
+  const owner = await database
+    .selectFrom("personalSettings")
+    .select("ownerId")
+    .where("singletonKey", "=", "personal")
+    .executeTakeFirst();
+  if (!owner)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "The archive has a messaging service but no owner to remove it for",
+    });
+  for (const { id } of services)
+    await step((transaction) =>
+      revokeRunner(transaction, input.links, id, owner.ownerId, { allowDeployment: true }),
+    );
+}
+
+/**
  * A moved schedule does not catch up: each one due before `dueBefore` continues from its next
  * occurrence, and says once that it skipped what it missed.
  */
@@ -639,17 +678,38 @@ async function rebindMainComputer(
     .where("singletonKey", "=", "personal")
     .returning("ownerId")
     .executeTakeFirst();
-  // The new main computer enrolls as an initial one: the old main enrollments, spent or not, must
-  // not answer for it.
-  await transaction
-    .updateTable("runnerEnrollments")
-    .set({
-      idempotencyKey: sql<string>`idempotency_key || ${`:before-epoch-${input.source.epoch + 1}`}`,
-      expiresAt: sql<Date>`least(expires_at, ${now})`,
-    })
-    .where("runnerKind", "=", "main")
-    .where("ownerKind", "=", "deployment")
+  // The new main computer enrolls as an initial one, and the Host here enrolls its own services
+  // under their configured keys: none of the old computer's Deployment-authored enrollments,
+  // spent or not, may answer for them. From a backup, no enrollment issued before it is redeemed.
+  const enrollments = await transaction
+    .selectFrom("runnerEnrollments")
+    .select("id")
+    .where((eb) =>
+      input.kind === "restore"
+        ? eb.or([eb("createdBy", "is", null), eb("consumedAt", "is", null)])
+        : eb("createdBy", "is", null),
+    )
+    .orderBy("id")
+    .forNoKeyUpdate()
     .execute();
+  if (enrollments.length > 0)
+    await transaction
+      .updateTable("runnerEnrollments")
+      .set((eb) => ({
+        idempotencyKey: eb
+          .case()
+          .when("createdBy", "is", null)
+          .then(sql<string>`idempotency_key || ${`:before-epoch-${input.source.epoch + 1}`}`)
+          .else(eb.ref("idempotencyKey"))
+          .end(),
+        expiresAt: sql<Date>`least(expires_at, ${now})`,
+      }))
+      .where(
+        "id",
+        "in",
+        enrollments.map(({ id }) => id),
+      )
+      .execute();
 
   const runners = await transaction
     .selectFrom("runners")

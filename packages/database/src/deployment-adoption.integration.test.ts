@@ -11,6 +11,7 @@ import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { threadPathLinks } from "./store-primitives.js";
 import {
   describeStore,
+  testMessagingRunnerId,
   type StoreFixture,
 } from "./store.integration.test-support.js";
 
@@ -484,4 +485,59 @@ describeStore("adopting a Deployment", (test) => {
       await expect(f.store.authenticateRunnerConnection(device.descriptor)).resolves.toBeDefined();
     });
 
+  test("the new computer issues its own messaging service: the old one and its enrollment retire", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("adopt-messaging");
+    const enroll = async (token: string, runnerId: typeof testMessagingRunnerId) => {
+      await f.store.createRunnerEnrollment({
+        allowedModules: ["integrations", "messaging"],
+        configuredInitial: true,
+        createdBy: null,
+        expiresAt: new Date(Date.now() + 600_000),
+        id: `ren_${randomUUID()}`,
+        idempotencyKey: "deployment-managed-messaging-runner",
+        name: "Messaging service",
+        requestFingerprint: `sha256:configured-${token}`,
+        runnerKind: "managed",
+        tokenHash: `sha256:${token}`,
+      });
+      return f.store.enrollRunnerConnection({
+        descriptor: {
+          bootId: `rbt_${randomUUID()}` as never,
+          capabilities: [],
+          modules: { messaging: { capabilities: [] } },
+          name: "Messaging service",
+          runnerId,
+          runnerKind: "managed",
+          runtimeVersion: "test",
+        },
+        enrollmentTokenHash: `sha256:${token}`,
+        publicKeyFingerprint: `sha256:messaging-key-${runnerId}`,
+        publicKeyPem: `-----BEGIN PUBLIC KEY-----\n${runnerId}\n-----END PUBLIC KEY-----\n`,
+      });
+    };
+    await enroll("source-messaging", testMessagingRunnerId);
+
+    await adopt(f, "change");
+
+    expect(
+      await f.database
+        .selectFrom("runners")
+        .select("revokedAt")
+        .where("id", "=", testMessagingRunnerId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ revokedAt: expect.any(Date) });
+    // The target's Host starts with its own token under the same configured key.
+    const fresh = createId("runner");
+    await expect(enroll("target-messaging", fresh)).resolves.toBeDefined();
+    expect(
+      await f.database
+        .selectFrom("runners")
+        .select("id")
+        .where("kind", "=", "managed")
+        .where("revokedAt", "is", null)
+        .execute(),
+    ).toEqual([{ id: fresh }]);
+  });
 });
