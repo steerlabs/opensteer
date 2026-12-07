@@ -2,7 +2,7 @@ import { Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 import { OpensteerCallFailed, type OpensteerCommand } from "apps/contracts";
 import { isolatedOpensteer } from "apps/host";
-import { invocationControls } from "./worker-workflow-rpc.ts";
+import { invocationControls, invocationWorkflow } from "./worker-workflow-rpc.ts";
 
 const failure = (exit: Exit.Exit<unknown, OpensteerCallFailed>) => {
   if (Exit.isSuccess(exit)) throw new Error("expected a failure");
@@ -101,5 +101,54 @@ describe("ctx.opensteer over the invocation's control callback", () => {
       ok: false,
       error: { reason: "unavailable" },
     });
+  });
+});
+
+describe("ctx.opensteer inside step.do", () => {
+  /** A run whose driver retries each step once, as a failed attempt is retried. */
+  const run = (
+    opensteer?: (step: string) => { request: (command: unknown) => Effect.Effect<unknown> },
+  ) => ({
+    runId: "wfr_1" as never,
+    driver: {
+      do: (_name: string, _options: unknown, work: () => Effect.Effect<unknown, unknown>) =>
+        Effect.ignore(work()).pipe(Effect.andThen(work())),
+      sleep: () => Effect.void,
+      sleepUntil: () => Effect.void,
+    },
+    resolve: () => Effect.die("unused"),
+    invoke: () => Effect.die("unused"),
+    ...(opensteer ? { opensteer } : {}),
+  });
+
+  it("names each attempt's calls by the step and counts them from the start again", async () => {
+    const made: string[] = [];
+    const execution = run((step) => {
+      made.push(step);
+      let seq = 0;
+      return { request: () => Effect.succeed({ step, seq: ++seq }) };
+    });
+    const rpc = await Effect.runPromise(
+      invocationWorkflow(execution as never, new AbortController().signal),
+    );
+    const seen: unknown[] = [];
+    const call = () => rpc({ operation: "opensteer", step: "abc", command: { method: "changed" } });
+    await rpc({ operation: "do", name: "do:send:abc", options: {} }, async () => {
+      seen.push(await call(), await call());
+      return { ok: true, value: null };
+    });
+    const value = (seq: number) => ({ ok: true, value: { ok: true, value: { step: "abc", seq } } });
+    // Two attempts, each with its own controls: the retry makes the same two calls again.
+    expect(seen).toEqual([value(1), value(2), value(1), value(2)]);
+    expect(made).toEqual(["abc", "abc"]);
+  });
+
+  it("refuses a step's Home call where the engine reaches no Home", async () => {
+    const rpc = await Effect.runPromise(
+      invocationWorkflow(run() as never, new AbortController().signal),
+    );
+    expect(
+      await rpc({ operation: "opensteer", step: "abc", command: { method: "changed" } }),
+    ).toMatchObject({ ok: true, value: { ok: false, error: { code: "unavailable" } } });
   });
 });

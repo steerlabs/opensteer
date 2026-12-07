@@ -544,8 +544,28 @@ export async function startEngine(
             Effect.flatMap(withHome(input, true), (input) =>
               dispatch(input, true, nativeRuntime.webhook(input)),
             ),
-          workflow: (input) =>
-            dispatch(input, input.command.operation !== "workflows", nativeRuntime.workflow(input)),
+          workflow: (input) => {
+            // A step's Home calls are named by its run and step, the same on every attempt.
+            const run = input.workflow;
+            const stepped =
+              run === undefined
+                ? input
+                : {
+                    ...input,
+                    workflow: {
+                      ...run,
+                      opensteer: (step: string) =>
+                        engineHomeControls(home, input, {
+                          invocation: `workflow:${run.runId}:${step}`,
+                        }),
+                    },
+                  };
+            return dispatch(
+              stepped,
+              input.command.operation !== "workflows",
+              nativeRuntime.workflow(stepped),
+            );
+          },
         });
         const scheduleWork = new Map<
           string,

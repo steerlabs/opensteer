@@ -81,6 +81,16 @@ export const isolatedWorkflowExecution = (
         ),
       ),
     invoke: (input) => request({ operation: "invoke", ...input }),
+    // A step's Home calls ride the run's own RPC, named by the step; the engine stamps them.
+    opensteer: (step) =>
+      isolatedOpensteer(async (input) => {
+        const { command } = input as { readonly command: OpensteerCommand };
+        const reply = Schema.decodeUnknownSync(WorkflowRpcResult)(
+          await deliver({ operation: "opensteer", step, command }),
+        );
+        if (!reply.ok) throw reply.error;
+        return reply.value;
+      }),
   };
 };
 
