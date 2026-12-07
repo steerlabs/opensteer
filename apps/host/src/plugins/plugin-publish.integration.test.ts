@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AgentConnectionStore, PluginHostingStore, PluginStore } from "@opensteer/database";
 import { sql } from "kysely";
@@ -580,6 +580,31 @@ it.for([
     expect(answered.structuredContent).toEqual({ error: refusal });
   },
 );
+
+it("sends a published plugin's skill package to the connected Runner before any Run needs it", async (test) => {
+  // origin/main (#816) queued a plugin sync for every connected Runner on each plugin change, so
+  // a Run started after a publish finds the package in the Runner's cache. A Run resolves its
+  // plugins from that cache alone and goes on without the ones that are missing.
+  const home = await publishingHome(test);
+  const { host, device } = home;
+  const { pluginId } = await home.published("Skilled", { sandbox: "plain" });
+  // The Host's own sync inventory names the package.
+  const digest = await vi.waitFor(
+    async () => {
+      const versions = await host.runtime.plugins.skillCache.versions(
+        await host.runtime.pluginAgentSettings.settings(host.ownerId),
+      );
+      const version = versions.find((entry) => entry.pluginId === pluginId);
+      if (!version) throw new Error("The Host has not recorded the plugin's skills");
+      return version.digest;
+    },
+    { timeout: 15_000 },
+  );
+  const cached = join(device.dataDirectory, "private", "harness-state", "plugins", digest);
+  await vi.waitFor(async () => expect((await stat(cached)).isDirectory()).toBe(true), {
+    timeout: 15_000,
+  });
+});
 
 it("lets a Full-access connection install a catalog plugin and roll back its version", async (test) => {
   const home = await publishingHome(test);
