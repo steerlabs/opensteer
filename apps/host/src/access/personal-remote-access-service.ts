@@ -22,6 +22,7 @@ import { requestSettlementActor, type DatabaseSchema } from "@opensteer/database
 import {
   AccountHostSessionGrantClaimsSchema,
   AccountLinkGenerationSchema,
+  ConnectOperationIdSchema,
   type AccountHostSessionClientSurface,
   PersonalHostAccountLinkCompletionGrantClaimsSchema,
   PersonalHostAccountLinkCompletionPayloadSchema,
@@ -105,9 +106,12 @@ export interface PersonalRemoteSessionAuthenticator {
 
 /**
  * Durable Personal reachability authority and the Opensteer Account link.
- * A Mac Home stays loopback-only and this service signs and fences its
- * optional HTTPS access routes. A Home on its own server has no routes — its
- * canonical origin is its route — so only the Account link is used there.
+ * Every main computer is reached at one stable Connect route this service
+ * signs and fences: a Mac Home (loopback-only, its route turned on by the
+ * person through the Mac app) and a Cloud Computer's Home (`managed`: its
+ * route is always on, held by the Home itself, see `ensureManagedConnect`).
+ * A Home on its own server has no routes — its canonical origin is its route —
+ * so only the Account link is used there.
  */
 export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthenticator {
   readonly desktopUpdates: PersonalDesktopUpdate;
@@ -123,6 +127,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
   readonly #disconnectRunners: () => Promise<void>;
   readonly #accountLinkChanged: () => void;
   readonly #routeChanged: (routeOrigin: string | null) => void;
+  readonly #managed: boolean;
   #connectProjection: {
     readonly state: "ready" | "offline" | "disabled";
     readonly connector: PersonalRemoteConnectorReport | undefined;
@@ -158,6 +163,12 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
      * Remote access is off): this Home's addresses are published from it, never read again.
      */
     readonly onRouteChanged?: (routeOrigin: string | null) => void;
+    /**
+     * A Cloud Computer's Home: its Connect route is part of what the Account provides, kept on
+     * by the Home itself (the person's purchase is the consent the Mac app asks for), and nobody
+     * configures it by hand.
+     */
+    readonly managed?: boolean;
   }) {
     this.desktopUpdates = new PersonalDesktopUpdate(
       new PersonalDesktopUpdateStore(options.database),
@@ -181,6 +192,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     this.#disconnectRunners = options.disconnectRunners ?? (async () => undefined);
     this.#accountLinkChanged = options.onAccountLinkChanged ?? (() => undefined);
     this.#routeChanged = options.onRouteChanged ?? (() => undefined);
+    this.#managed = options.managed ?? false;
   }
 
   status(): Promise<PersonalRemoteAccessStatus> {
@@ -450,6 +462,109 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       await this.#disconnectRunners();
     }
     return this.status();
+  }
+
+  /**
+   * A Cloud Computer's Home keeps its Connect route on by itself: it asks the Account for the
+   * connector credential with its own deployment credential (exactly the call the Mac app makes
+   * through `connectCredentialForExecutor`), and commits the route the Account answers. The
+   * address is the Deployment's, so a Home that arrived from a Mac (or from another Cloud
+   * Computer) finds its route already committed at the same origin and keeps its generation: every
+   * app session, device and agent made before the move goes on working. Only a different origin
+   * (a domain the Account moved) starts a new generation, as on a Mac. Returns the credential for
+   * the connector beside the Host, or null while the Account link is not active yet.
+   */
+  async ensureManagedConnect(localOrigin: string) {
+    if (!this.#managed) throw new Error("Only a Cloud Computer's Home keeps its own Connect route");
+    const link = await this.#database
+      .selectFrom("personalRemoteAccountLink")
+      .selectAll()
+      .where("singletonKey", "=", "opensteer-account")
+      .where("state", "=", "active")
+      .executeTakeFirst();
+    if (!link || link.accountOperation?.kind === "unlink") return null;
+    const credential = await this.#accountClient(link).connectCredential(
+      {
+        hostInstanceId: this.#authority.hostInstanceId,
+        localOrigin,
+        operationId: ConnectOperationIdSchema.parse(`cop_${randomUUID()}`),
+      },
+      false,
+    );
+    let ended: readonly AuthSessionId[] = [];
+    const changed = await this.#database.transaction().execute(async (transaction) => {
+      await lockRemoteAccess(transaction);
+      const current = await transaction
+        .selectFrom("personalRemoteAccess")
+        .selectAll()
+        .where("singletonKey", "=", "personal")
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
+      if (current.mode === "connect" && current.routeOrigin === credential.routeOrigin)
+        return false;
+      const generation = Number(current.generation) + 1;
+      if (!Number.isSafeInteger(generation))
+        throw new OpensteerError({ code: "conflict", message: "Route generation is exhausted" });
+      ended = await revokeRemoteSessions(transaction, undefined);
+      await transaction
+        .selectFrom("personalRemoteSessionGrantUses")
+        .select("grantId")
+        .orderBy("grantId", "asc")
+        // FOR UPDATE: the following statement deletes these rows.
+        .forUpdate()
+        .execute();
+      await transaction.deleteFrom("personalRemoteSessionGrantUses").execute();
+      await transaction
+        .updateTable("personalRemoteAccess")
+        .set({
+          generation,
+          mode: "connect",
+          pendingRehomeOrigin: null,
+          routeOrigin: credential.routeOrigin,
+          legacyRouteOrigins: JSON.stringify([]),
+          legacyRouteOriginsExpiresAt: null,
+          updatedAt: this.#now(),
+        })
+        .where("singletonKey", "=", "personal")
+        .executeTakeFirstOrThrow();
+      return true;
+    });
+    if (changed) {
+      this.#identity.announceSessionsEnded(ended);
+      this.#connectingSince = this.#now();
+      this.administration.changed();
+      this.#routeChanged(credential.routeOrigin);
+      await this.#disconnectRunners();
+    }
+    return credential;
+  }
+
+  /**
+   * Tells the Account whether a Cloud Computer's connector is up, as the Mac app's heartbeat does:
+   * the route the Home committed, with a liveness the Account lists for two minutes.
+   */
+  async publishManagedProjection(state: "ready" | "offline"): Promise<void> {
+    if (!this.#managed) throw new Error("Only a Cloud Computer's Home keeps its own Connect route");
+    await this.#resumeAccountOperation();
+    const admitted = await this.#database.transaction().execute(async (transaction) => {
+      await lockRemoteAccess(transaction);
+      const status = await this.#readStatus(transaction);
+      if (status.mode !== "connect" || !status.route) return undefined;
+      const linked = await transaction
+        .selectFrom("personalRemoteAccountLink")
+        .selectAll()
+        .where("singletonKey", "=", "opensteer-account")
+        .where("state", "=", "active")
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!linked || linked.accountOperation?.kind === "unlink") return undefined;
+      return this.#admitAccountOperation(transaction, linked, {
+        kind: "projection",
+        projection: { accessRoute: status.route, generation: status.generation, state },
+      });
+    });
+    this.#recordConnectProjection(state, undefined);
+    if (admitted) await this.#executeAccountOperation(admitted);
   }
 
   async approveAccountLink(
