@@ -63,6 +63,14 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { "machine.kind": 1 },
     reason: "Device presentation kind labels headless hardware, not a Deployment.",
   },
+  "packages/database/src/plugin-hosting-store.ts": {
+    counts: { pageSource: 1 },
+    reason: "A plugin version's page source determines whether it can be shared.",
+  },
+  "packages/database/src/plugin-store.ts": {
+    counts: { "parts.pageSource": 1 },
+    reason: "A plugin version served by its start server must include that server part.",
+  },
   "packages/database/src/migrations.ts": {
     counts: { kind: 1 },
     reason:
