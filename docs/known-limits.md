@@ -116,9 +116,8 @@
   reaches only the Opensteer it owns. The Account refuses a second one by any path, counting the
   Opensteer the account owns, a link in progress, and a Cloud Computer being bought or set up.
   Nobody else's account can open it.
-- **The main computer cannot be changed.** Moving Opensteer to another Mac or to a Cloud
-  Computer is not built, so an account that has Opensteer on a Mac cannot buy a Cloud Computer.
-  The choice exists once, for an account that has none.
+- **The main computer changes only by moving Opensteer.** Change main computer moves it, with its
+  work, to one of the account's Macs or to its Cloud Computer; there is never a second one.
 - **An account that had several before this rule keeps one.** Of those its Opensteer list could
   show, its paid, running Cloud Computer, else the most recently active, stays; the others are unlinked as Unlink would. Their computers keep
   every file on disk and learn of it when the Account stops accepting them.
@@ -130,8 +129,8 @@
   account's Opensteer" without the owner's name.
 - **A Mac's earlier Opensteer stays on its disk, unshown,** once the Mac is added to the
   account's Opensteer as a device. Nothing imports its tasks or files.
-- **A Mac is not backed up, and nothing restores Opensteer onto a new computer.** "Last backup"
-  exists only for a Cloud Computer.
+- **A Mac is not backed up.** "Last backup" exists only for a Cloud Computer, so only a Cloud
+  Computer's Opensteer can be restored onto another computer once it is gone.
 - **A phone or a Mac reaches Opensteer through the Account.** Pairing codes are gone; adding by
   address and setting up a private network from the Mac app are no longer offered. A main
   computer an earlier app set up on a private network is moved to the Account once it is
@@ -157,18 +156,25 @@
   what was disconnected, removed or signed out after it. Every connected agent needs a new sign-in
   (its name and access stay); every person's session ends; every Chrome extension pairs again; no
   device setup code from before the backup works. Every device keeps its name, switches and
-  access, and its Runner is refused until its owner signs in on it again and its app proves the
-  device's own key. A device nobody signs in on (an agent-only phone, a Linux computer) has to be
-  added again. The devices' apps do not yet say why they were refused.
+  access, and its Runner is refused until its app binds a new sign-in with the device's own key.
+  A Mac or phone whose app is still signed in to the account does that by itself; otherwise it
+  says to sign in again, and Devices shows "Needs to sign in again". A device nobody signs in on
+  (an agent-only phone, a Linux computer) has to be added again.
+- **A device removed while it was away can come back after a restore.** A device whose removal
+  reached it has forgotten its key and stays out. One removed while it was offline, after the
+  backup, still holds its key, and the restored Opensteer doesn't know it was removed: if its app
+  is still signed in, it carries on. Remove it again under Devices.
+- **Restoring onto a Mac that was already a device may leave its device row listed** beside the
+  Mac as main computer, asking to sign in again. Remove it under Devices.
 - **The old computer's messaging service is removed** by either kind of move; the new computer's
   Host enrolls its own.
 
 ## Moving Opensteer onto a Mac, and away from it
 
-- **A Mac that stops being the main computer isn't reconnected as the same device.** Its own
-  Opensteer stops and is set aside beside where it was (`….moved-<instance>`), never deleted, and the person sees "Add this Mac to Opensteer" again: adding it
-  enrolls a new device, and the old one stays listed under Devices until removed. Taking over the
-  Home's own Runner identity as a device needs a Runner operation that isn't built.
+- **A Mac that stops being the main computer carries on as the same device.** Its own Opensteer
+  stops and is set aside beside where it was (`….moved-<instance>`), never deleted; its Runner's
+  identity is copied out of it and keeps its name, switches and access. A Mac that becomes the main
+  computer keeps its device identity aside (`….main-<id>`), never deleted.
 - **A Mac's earlier Opensteer is set aside before another is adopted onto it**, beside where it
   was (`….before-<instance>`), and put back if that move stops. A non-empty `~/Opensteer` is
   renamed to `~/Opensteer.before-<instance>` the same way, because adoption needs it empty.
