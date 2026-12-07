@@ -7,6 +7,7 @@ import {
   administrationCommand,
   replayAdministrationCommand,
   requirePersonalOwner,
+  subjectAgentConnectionId,
   type CommandIdentity,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -44,6 +45,8 @@ import { hostSourceRevision } from "./source-revision.js";
 
 export type UiCommand = Command<"ui.publish" | "ui.activate">;
 type BuildRow = Selectable<DatabaseSchema["uiBuilds"]>;
+/** A build as staged, before the transaction that records it knows the connection behind it. */
+type StagedBuild = Omit<BuildRow, "publisherConnectionId" | "activatorConnectionId">;
 type WebBuild = { readonly files: ReadonlyMap<string, UiBuildFile> };
 type StoredManifest = { manifest: UiBuildManifest; byPath: ReadonlyMap<string, UiBuildFile> };
 
@@ -204,14 +207,24 @@ export class UiBuildService {
         ? { admit: actor.proposal.readmit }
         : {}),
     };
+    // An interface acts with the person's session, so the connection behind one is recorded:
+    // its Disconnect puts the stock interface back. Read after admission, in the same transaction.
+    const connection = (tx: Kysely<DatabaseSchema>) =>
+      authority ? subjectAgentConnectionId(tx, authority.subject) : Promise.resolve(null);
     if (command.type === "ui.activate")
-      return this.#mutations.run(() => this.#activate(actor, command, identity));
-    return this.#publish(actor, command, identity, signal);
+      return this.#mutations.run(() => this.#activate(actor, command, identity, connection));
+    return this.#publish(actor, command, identity, connection, signal);
   }
 
-  async #activate(actor: Actor, command: Command<"ui.activate">, identity: CommandIdentity) {
+  async #activate(
+    actor: Actor,
+    command: Command<"ui.activate">,
+    identity: CommandIdentity,
+    connection: (tx: Kysely<DatabaseSchema>) => Promise<string | null>,
+  ) {
     const result = await this.#commit(identity, async (tx) => {
       await requirePersonalOwner(tx, actor.userId);
+      const activator = await connection(tx);
       const { platform, buildId } = command;
       await this.#lockPlatform(tx, platform);
       const row =
@@ -226,7 +239,7 @@ export class UiBuildService {
       if (row === undefined) throw notFound();
       if (row && row.hostApiVersion < minimumHostApiVersion)
         throw invalid("That build was made for an older Home. Rebuild it and publish it again.");
-      await this.#setActive(tx, platform, buildId);
+      await this.#setActive(tx, platform, buildId, activator);
       await this.#prune(tx, platform);
       return { type: command.type, platform, active: row ? buildView(row) : null };
     });
@@ -244,6 +257,7 @@ export class UiBuildService {
     actor: Actor,
     command: Command<"ui.publish">,
     identity: CommandIdentity,
+    connection: (tx: Kysely<DatabaseSchema>) => Promise<string | null>,
     signal: AbortSignal | undefined,
   ) {
     const prior = await replayAdministrationCommand(this.#database, identity);
@@ -266,15 +280,18 @@ export class UiBuildService {
           await syncDirectory(this.#directory);
           const result = await this.#commit(identity, async (tx) => {
             await requirePersonalOwner(tx, actor.userId);
+            const publisher = await connection(tx);
             await this.#lockPlatform(tx, row.platform);
             await tx
               .insertInto("uiBuilds")
               .values({
                 ...row,
                 files: sql<UiBuildFile[]>`${JSON.stringify(row.files)}::jsonb`,
+                publisherConnectionId: publisher,
               })
               .execute();
-            if (command.activate !== false) await this.#setActive(tx, row.platform, row.buildId);
+            if (command.activate !== false)
+              await this.#setActive(tx, row.platform, row.buildId, publisher);
             await this.#prune(tx, row.platform);
             return { type: command.type, build: buildView(row) };
           });
@@ -308,6 +325,11 @@ export class UiBuildService {
     return this.#mutations.run(() => this.#cleanBlobs());
   }
 
+  /** The Home's settings moved (a Disconnect may have put the stock interface back): read again. */
+  changed() {
+    this.#invalidate();
+  }
+
   #invalidate() {
     this.#web = undefined;
     this.#mobile = undefined;
@@ -329,7 +351,7 @@ export class UiBuildService {
     author: UiBuild["author"],
     into: { readonly staged: Map<string, string>; readonly created: string[] },
     caller: AbortSignal | undefined,
-  ): Promise<BuildRow> {
+  ): Promise<StagedBuild> {
     const within = (ms: number) =>
       caller ? AbortSignal.any([caller, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
     const { platform } = command;
@@ -457,17 +479,22 @@ export class UiBuildService {
       .execute();
   }
 
-  async #setActive(tx: Kysely<DatabaseSchema>, platform: UiPlatform, buildId: string | null) {
+  async #setActive(
+    tx: Kysely<DatabaseSchema>,
+    platform: UiPlatform,
+    buildId: string | null,
+    activator: string | null,
+  ) {
     await tx
       .updateTable("uiBuilds")
-      .set({ active: false })
+      .set({ active: false, activatorConnectionId: null })
       .where("platform", "=", platform)
       .where("active", "=", true)
       .execute();
     if (buildId !== null) {
       await tx
         .updateTable("uiBuilds")
-        .set({ active: true })
+        .set({ active: true, activatorConnectionId: activator })
         .where("platform", "=", platform)
         .where("buildId", "=", buildId)
         .execute();
@@ -521,7 +548,7 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
-function buildView(row: BuildRow): UiBuild {
+function buildView(row: StagedBuild): UiBuild {
   return {
     buildId: row.buildId,
     platform: row.platform,

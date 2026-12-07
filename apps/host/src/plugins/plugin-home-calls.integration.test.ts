@@ -619,6 +619,70 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(await tasksTitled("After plugin disconnect")).toEqual([]);
   });
 
+  it("puts the stock interface back on web and the phone when the plugin that activated it is disconnected", async () => {
+    // Builds the person published, kept but not active.
+    const stored = async (platform: "web" | "mobile") => {
+      const buildId = `uib_${randomUUID()}`;
+      await host.store.database
+        .insertInto("uiBuilds")
+        .values({
+          buildId,
+          platform,
+          createdAt: new Date(),
+          hostApiVersion,
+          files: sql`${JSON.stringify([
+            {
+              path: platform === "web" ? "index.html" : "ios.hbc",
+              sha256: "a".repeat(64),
+              sizeBytes: 1,
+              contentType: "text/html; charset=utf-8",
+            },
+          ])}::jsonb` as never,
+          sizeBytes: 1,
+          author: sql`${JSON.stringify({ kind: "person" })}::jsonb` as never,
+          runtimeVersions: platform === "mobile" ? (sql`'{"ios":"1"}'::jsonb` as never) : null,
+        })
+        .execute();
+      return buildId;
+    };
+    const web = await stored("web");
+    const mobile = await stored("mobile");
+    const active = () =>
+      host.store.database
+        .selectFrom("uiBuilds")
+        .select(["buildId", "activatorConnectionId"])
+        .where("active", "=", true)
+        .orderBy("buildId")
+        .execute();
+    // With the whole Home at Full access, the plugin makes them the Home's interface, no ask.
+    await connect({ grant: { scope: "everything" }, accessMode: "full-access" });
+    const binding = await pluginConnection();
+    for (const [platform, buildId] of [
+      ["web", web],
+      ["mobile", mobile],
+    ] as const)
+      expect(
+        await run("home", {
+          name: "opensteer_command",
+          args: JSON.stringify({ command: { type: "ui.activate", platform, buildId } }),
+          key: "",
+        }),
+      ).toMatchObject({ value: { structuredContent: { status: "done" } } });
+    expect(await active()).toEqual(
+      [web, mobile].toSorted().map((buildId) => ({ buildId, activatorConnectionId: binding!.id })),
+    );
+    // The person disconnects the plugin: its connection ends, and so does the interface it chose.
+    await connect(null);
+    expect(await active()).toEqual([]);
+    const ui = (await testRpcData(host.origin, "ui.get", {} as never, owner())) as {
+      platforms: Record<"web" | "mobile", { active: unknown; builds: { buildId: string }[] }>;
+    };
+    expect(ui.platforms.web.active).toBeNull();
+    expect(ui.platforms.mobile.active).toBeNull();
+    expect(ui.platforms.web.builds.map((build) => build.buildId)).toContain(web);
+    expect(ui.platforms.mobile.builds.map((build) => build.buildId)).toContain(mobile);
+  });
+
   it("ends the invocation when the agent that called it is disconnected", async () => {
     await connect({
       grant: { scope: "selected", tasks: true, resources: [] },

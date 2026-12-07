@@ -2261,6 +2261,10 @@ export interface DatabaseSchema {
     runtimeVersions: JsonColumn<
       NonNullable<import("@opensteer/protocol").UiBuild["runtimeVersions"]>
     > | null;
+    /** The connection that published it; null for the person's own or a Run's of theirs. */
+    publisherConnectionId: string | null;
+    /** While active, the connection that made it active; null for the person or their Run. */
+    activatorConnectionId: string | null;
   };
   agentHomeSettings: {
     computerId: RunnerId;

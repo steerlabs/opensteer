@@ -772,6 +772,8 @@ export async function createHostRuntime(
     let wakeEnvironmentDispatch = (_environmentId: EnvironmentId): void => undefined;
     let retryBackedOffDispatches = (): void => undefined;
     let syncHead = "0";
+    // Assigned once the interface builds are read; a Disconnect can put the stock one back.
+    let uiBuilds: UiBuildService | undefined;
     const reportMutationFailure = (error: unknown) =>
       console.warn("Personal mutation follow-up failed", {
         code: error instanceof OpensteerError ? error.code : "internal",
@@ -790,6 +792,8 @@ export async function createHostRuntime(
         if (notice.changedTabs.size > 0)
           tabs?.changed(undefined, [...notice.changedTabs] as import("@opensteer/core").TabId[]);
         else if (notice.resourceKinds.has("tab-layout")) tabs?.changed();
+        // Before clients hear the settings moved, so the page they reload is the new one.
+        if (notice.resourceKinds.has("settings")) uiBuilds?.changed();
         realtime.wake(notice.head, notice.changedScopes);
         refreshReturnHints(notice.resourceKinds);
         // A durable card can pass an on-screen provisional one: move that card to the new tail.
@@ -2121,6 +2125,7 @@ export async function createHostRuntime(
       },
     });
     const ui = new UiBuildService({ database, dataDirectory, files });
+    uiBuilds = ui;
     await ui.cleanup();
     let harnessAuthenticationCoordinator: HarnessAuthenticationCoordinator | undefined;
     // A Runner can register before the Fastify instance that owns the log

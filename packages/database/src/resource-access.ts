@@ -928,6 +928,19 @@ export async function bindingAgentConnectionId(
   return facts.agentConnectionId;
 }
 
+/**
+ * The connection a subject acts for, read in the caller's transaction: its own, or its binding's
+ * lineage (a connection's Run, session or automation). Null for the person and their own Runs.
+ */
+export async function subjectAgentConnectionId(
+  database: Kysely<DatabaseSchema>,
+  subject: AuthoritySubject,
+): Promise<string | null> {
+  if (subject.kind === "person") return null;
+  if (subject.kind === "connection") return subject.agentConnectionId;
+  return bindingAgentConnectionId(database, subject.bindingId);
+}
+
 interface BindingFacts {
   readonly threadId: ThreadId;
   readonly runId: RunId | null;

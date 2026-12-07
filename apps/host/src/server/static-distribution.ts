@@ -224,6 +224,10 @@ export function registerStaticDistribution(
     const stockFile = stock.file(requested);
     if (hostReleasePaths.has(requested))
       return stockFile ? sendStaticFile(request, reply, stockFile) : reply.code(404).send();
+    // A stock hashed asset is cached for a year and loaded again by safe mode and the way back
+    // to the standard interface, so it is always the stock file, whatever a build holds there.
+    const hashed = hashedAsset(requested);
+    if (hashed && stockFile) return sendStaticFile(request, reply, stockFile);
     const safeMode = published
       ? staticSafeMode(request, reply, rawUrl, published.secureCookies)
       : false;
@@ -236,10 +240,8 @@ export function registerStaticDistribution(
           })
         : null;
     const active = web?.active;
-    const hashed = hashedAsset(requested);
     let custom = active?.files.get(requested);
     if (!custom && hashed) {
-      if (stockFile) return sendStaticFile(request, reply, stockFile);
       custom = web?.kept.find((build) => build.files.has(requested))?.files.get(requested);
       if (!custom) return reply.code(404).send();
     }

@@ -2,7 +2,6 @@ import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { publishThreadSummary } from "./thread-status.js";
 import {
   AgentGrantSchema,
   AppIdSchema,
@@ -56,7 +55,10 @@ import {
   connectionAttempts,
   latestConnectionUncertainty,
   lockConnectionFamily,
+  closeEndedConnectionProposals,
+  markPluginChildrenRevoked,
   outstandingAttempts,
+  publishEndedConnections,
   revokePluginChildren,
 } from "./connection-disconnect.js";
 import { jsonValue } from "./store-primitives.js";
@@ -1349,29 +1351,20 @@ async function revokeHeldConnection(
     .where("id", "=", row.id)
     .execute();
   await dropConnectionTokens(tx, row.id);
-  await revokePluginChildren(
+  const children = await markPluginChildrenRevoked(
     tx,
     family.filter((child) => child.id !== row.id),
     now,
   );
+  // Its tasks and its plugins' are published again, and an interface any of them put in front
+  // of the person goes back to the stock one.
+  await publishEndedConnections(tx, [row, ...children]);
   await tx
     .deleteFrom("pluginScheduleAuthority")
     .where("enablerConnectionId", "=", row.id)
     .execute();
-  const originated = await tx
-    .selectFrom("threads")
-    .select("id")
-    .where("originConnectionId", "=", row.id)
-    .where("removedAt", "is", null)
-    .orderBy("id")
-    .execute();
-  for (const { id: threadId } of originated) await publishThreadSummary(tx, threadId);
-  // Every proposal it made closes with the Disconnect (D5).
-  await closeLostConnectionProposals(tx, {
-    ownerUserId: userId,
-    connectionId: row.id,
-    all: true,
-  });
+  // Every proposal it made closes with the Disconnect (D5), and its plugins' with theirs.
+  await closeEndedConnectionProposals(tx, [...children, { id: row.id, userId }]);
 }
 
 function view(row: Selectable<AgentConnectionTable>, state: AgentConnectionState): AgentConnection {
