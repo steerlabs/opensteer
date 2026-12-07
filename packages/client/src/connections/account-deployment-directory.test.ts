@@ -578,6 +578,11 @@ function directoryDeployment(overrides: { hostKeyFingerprint?: string } = {}) {
     },
     canonicalOrigin: authority.canonicalOrigin,
     generation: 1,
+    epoch: 1,
+    lastBackupAt: null,
+    leaseExpired: false,
+    mainComputer: null,
+    transfer: null,
     id: deploymentId,
     lifecycle: "active",
     name: "Home",
@@ -607,6 +612,11 @@ function personalDirectoryDeployment(
     connectResourceState: reachable ? "ready" : "disabled",
     connectRoute: reachable ? route : null,
     generation: 1,
+    epoch: 1,
+    lastBackupAt: null,
+    leaseExpired: false,
+    mainComputer: null,
+    transfer: null,
     id: personalDeploymentId,
     lastSeenAt: reachable
       ? {

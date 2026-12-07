@@ -45,6 +45,7 @@ import { googleServiceAccountVerifier } from "../cloud-computers/provisioner-ver
 import { PostHogTelemetryForwarder } from "../telemetry/posthog-forwarder.js";
 import { ControlPlaneTelemetryStore } from "../telemetry/telemetry-store.js";
 import { HostedAppsPublishingBridge } from "../hosted-apps/publish-token.js";
+import { MainComputerLeaseStore } from "../main-computer/lease.js";
 
 const operationResultCleanupIntervalMilliseconds = 5 * 60 * 1_000;
 
@@ -196,6 +197,7 @@ export async function startControlPlane(
         connectLifecycle,
         ...(hostedOAuthBroker ? { hostedOAuthBroker } : {}),
         agentDirectory: new AgentDirectoryStore(database),
+        mainComputer: { lease: new MainComputerLeaseStore(database) },
         ...(cloud && cloudComputers
           ? {
               cloudComputers: {

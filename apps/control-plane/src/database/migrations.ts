@@ -31,6 +31,10 @@ import {
   oneOpensteerPerAccountMigration,
   oneOpensteerPerAccountMigrationName,
 } from "./one-opensteer-migration.js";
+import {
+  mainComputerLeaseMigration,
+  mainComputerLeaseMigrationName,
+} from "../main-computer/migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -559,6 +563,7 @@ const migrationProvider = {
       "0045_drop_hosted_apps": dropHostedAppsMigration,
       [dropDeploymentDirectoryMigrationName]: dropDeploymentDirectoryMigration,
       [oneOpensteerPerAccountMigrationName]: oneOpensteerPerAccountMigration,
+      [mainComputerLeaseMigrationName]: mainComputerLeaseMigration,
     };
   },
 };

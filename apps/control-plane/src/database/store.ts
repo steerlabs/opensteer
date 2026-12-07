@@ -82,6 +82,7 @@ import {
   personalReachability,
   verifyPersonalHostAccessRoute,
 } from "../account/personal-host-proof.js";
+import { leaseRunOut } from "../main-computer/lease.js";
 
 const hostOidcScopes = ["openid", "profile", "email"] as const;
 const adoptionResultLifetimeMilliseconds = 24 * 60 * 60 * 1_000;
@@ -877,7 +878,8 @@ export class ControlPlaneStore {
       .where("deployments.authorityEnvelope", "is not", null)
       .orderBy("deployments.updatedAt", "desc")
       .execute();
-    return rows.map(accountDeploymentDirectoryEntry);
+    const now = new Date();
+    return rows.map((row) => accountDeploymentDirectoryEntry(row, now));
   }
 
   /** Reads the Account's own current-protocol Deployment. */
@@ -1499,6 +1501,11 @@ const deploymentSelection = [
   "deploymentConnect.observedAt as connectObservedAt",
   "deploymentConnect.accessRoute as connectAccessRoute",
   "deploymentConnectResources.state as connectResourceState",
+  "deployments.epoch as epoch",
+  "deployments.leaseExpiresAt as leaseExpiresAt",
+  "deployments.mainComputerKind as mainComputerKind",
+  "deployments.mainComputerName as mainComputerName",
+  "deployments.mainComputerSeenAt as mainComputerSeenAt",
 ] as const;
 
 interface DeploymentSelection {
@@ -1519,6 +1526,11 @@ interface DeploymentSelection {
   readonly connectObservedAt: Date | null;
   readonly connectAccessRoute: unknown | null;
   readonly connectResourceState: import("./schema.js").ConnectResourceState | null;
+  readonly epoch: number;
+  readonly leaseExpiresAt: Date;
+  readonly mainComputerKind: "mac" | "cloud-computer" | null;
+  readonly mainComputerName: string | null;
+  readonly mainComputerSeenAt: Date | null;
 }
 
 function accountDeployment(row: DeploymentSelection): AccountDeployment {
@@ -1559,11 +1571,24 @@ function accountDeployment(row: DeploymentSelection): AccountDeployment {
 
 function accountDeploymentDirectoryEntry(
   row: DeploymentSelection,
+  now: Date,
 ): AccountDeploymentDirectoryEntry {
   if (row.authorityEnvelope === null) throw new Error("Host authority is not published");
   const connectRoute = row.connectAccessRoute;
   const observedAt = row.connectObservedAt?.toISOString() ?? null;
   return AccountDeploymentDirectoryEntrySchema.parse({
+    epoch: row.epoch,
+    mainComputer:
+      row.mainComputerKind && row.mainComputerName && row.mainComputerSeenAt
+        ? {
+            kind: row.mainComputerKind,
+            name: row.mainComputerName,
+            lastSeenAt: row.mainComputerSeenAt.toISOString(),
+          }
+        : null,
+    leaseExpired: leaseRunOut(row.leaseExpiresAt, now),
+    lastBackupAt: null,
+    transfer: null,
     authority: {
       canonicalOrigin: row.canonicalOrigin,
       deploymentId: row.id,

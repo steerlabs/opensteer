@@ -283,6 +283,22 @@ export interface DeploymentTable {
   accountLink: JsonValue | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+  /** Rises by one each time the Account moves this Deployment to another computer. */
+  epoch: Generated<number>;
+  /** When the main computer's lease runs out, the Account's clock margin included. */
+  leaseExpiresAt: ColumnType<Date, Date | string | undefined, Date | string>;
+  mainComputerSeenAt: Generated<Date | null>;
+  mainComputerName: Generated<string | null>;
+  mainComputerKind: Generated<"mac" | "cloud-computer" | null>;
+}
+
+/** A Host instance this Deployment moved away from, kept only to answer it `superseded`. */
+export interface DeploymentFormerInstanceTable {
+  deploymentId: DeploymentId;
+  epoch: number;
+  hostInstanceId: HostInstanceId;
+  credentialHash: string;
+  supersededAt: Timestamp;
 }
 
 interface DeploymentCredentialTable {
@@ -558,6 +574,7 @@ export interface ControlPlaneDatabaseSchema {
   portalSessions: PortalSessionTable;
   deployments: DeploymentTable;
   deploymentCredentials: DeploymentCredentialTable;
+  deploymentFormerInstances: DeploymentFormerInstanceTable;
   hostedOAuthBrokerAttempts: HostedOAuthBrokerAttemptTable;
   hostedOAuthBrokerRefreshes: HostedOAuthBrokerRefreshTable;
   deploymentConnect: DeploymentConnectTable;
