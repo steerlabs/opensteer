@@ -65,6 +65,14 @@ describe("configuration", () => {
     expect(config.identity.nativeOAuth).toBeUndefined();
   });
 
+  it("names the PostgreSQL tools' directory only when configured", () => {
+    expect(parseHostConfig(localHostEnvironment).postgresBinDirectory).toBeUndefined();
+    expect(
+      parseHostConfig({ ...localHostEnvironment, OPENSTEER_POSTGRES_BIN_DIR: "/opt/postgres/bin" })
+        .postgresBinDirectory,
+    ).toBe("/opt/postgres/bin");
+  });
+
   it("allows production HTTP only for an exact loopback Personal Host", () => {
     const personal = {
       ...localHostEnvironment,

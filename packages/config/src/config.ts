@@ -182,6 +182,8 @@ const HostEnvironmentSchema = z.object({
   OPENSTEER_DEPLOYMENT_NAME: optionalDeploymentName,
   OPENSTEER_OWNER_NAME_SEED: optionalOwnerNameSeed,
   OPENSTEER_CREDENTIAL_KEY_PATH: optionalPath,
+  /** Where `pg_dump` and `pg_restore` are, matching the Home's PostgreSQL: export and adopt use them. */
+  OPENSTEER_POSTGRES_BIN_DIR: optionalPath,
   OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN: optionalEnrollmentToken,
   OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN_DIGEST: optionalEnrollmentTokenDigest,
   OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN: optionalEnrollmentToken,
@@ -323,6 +325,8 @@ export interface HostConfig {
   readonly browserRuntime: { readonly attachKeyId: string };
   readonly databaseUrl: string;
   readonly credentialKeyPath: string | undefined;
+  /** The directory with `pg_dump` and `pg_restore` for exporting and adopting this Home. */
+  readonly postgresBinDirectory?: string;
   readonly dataDirectory: string;
   readonly deploymentIdentity?:
     | {
@@ -702,6 +706,9 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     passkeys: parsed.OPENSTEER_PASSKEYS,
     databaseUrl: parsed.OPENSTEER_DATABASE_URL,
     credentialKeyPath: parsed.OPENSTEER_CREDENTIAL_KEY_PATH,
+    ...(parsed.OPENSTEER_POSTGRES_BIN_DIR
+      ? { postgresBinDirectory: parsed.OPENSTEER_POSTGRES_BIN_DIR }
+      : {}),
     dataDirectory,
     deploymentIdentity: explicitPersonalIdentity,
     identity: {
