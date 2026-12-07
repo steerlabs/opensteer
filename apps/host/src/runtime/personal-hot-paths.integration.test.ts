@@ -256,8 +256,11 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * equal those recorded with this same test on the overhaul head before the pool (4910b97d7),
  * adjusted for the removal of the team server and embedder replay sweep, the guard against
  * migrating team databases, plugin server recovery and canonical grant reads, plugin connection
- * ancestry and app access tier removal, and hosted publishes resumed from their durable plugin
- * attempts. A statement added, removed or changed on any of these paths fails it. Two paths pin
+ * ancestry and app access tier removal, hosted publishes resumed from their durable plugin
+ * attempts, and plugins as parts: startup reads placements, open attempts and pending data
+ * removals through the one server path, with the old app, local server, package and installation
+ * stores' reads gone, and the grant's server read names `transportId` and `launch`.
+ * A statement added, removed or changed on any of these paths fails it. Two paths pin
  * your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
  * a Trigger program's, each one MCP call over its own open session. To record the fixture again,
