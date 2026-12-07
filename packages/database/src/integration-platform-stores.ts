@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lockRequestThreads } from "./request-persistence.js";
 import { outsideName } from "@opensteer/shared/outsideName";
+import { replaceRunnerPluginTools } from "./plugin-server-store.js";
 import { cleanPluginDeviceName, packagePluginId, packagePlugins } from "./plugin-store.js";
 import { findPersonalSettings } from "./personal-settings-store.js";
 import { liveConnection } from "./connection-liveness.js";
@@ -2899,10 +2900,10 @@ export async function upsertConnectionTools(
   });
 }
 
-async function prepareToolCatalog(
+export async function prepareToolCatalog(
   transaction: Transaction<DatabaseSchema>,
   catalog: IntegrationToolCatalog,
-  serverId: IntegrationServerId,
+  serverId: string,
   connectionId: IntegrationConnectionId | null,
 ): Promise<ReturnType<typeof materializeToolCatalog>> {
   const tools = catalog.tools.map((tool) => {
@@ -3058,7 +3059,7 @@ async function markNeedsAttentionInTransaction(
 }
 
 /** A tool that records its target is that operation, whatever it is named. */
-function toolIdentity(tool: {
+export function toolIdentity(tool: {
   readonly connectionId: IntegrationConnectionId | null;
   readonly name: string;
   readonly target?: Readonly<Record<string, unknown>> | null | undefined;
@@ -3153,78 +3154,6 @@ export async function replaceServerToolsInTransaction(
     now: input.now,
     serverId: input.serverId,
   });
-}
-
-export async function replaceRunnerPluginTools(
-  transaction: Transaction<DatabaseSchema>,
-  input: {
-    pluginId: string;
-    version: number;
-    generation: number;
-    serverId: IntegrationServerId;
-    catalog: IntegrationToolCatalog;
-    now: Date;
-  },
-) {
-  const material = await prepareToolCatalog(transaction, input.catalog, input.serverId, null);
-  const existing = await transaction
-    .selectFrom("pluginServerTools")
-    .select(["id", "name", "target"])
-    .where("pluginId", "=", input.pluginId)
-    .orderBy("id", "asc")
-    .forNoKeyUpdate()
-    .execute();
-  const byIdentity = new Map(
-    existing.map((tool) => [toolIdentity({ ...tool, connectionId: null }), tool.id]),
-  );
-  await transaction
-    .updateTable("pluginServerTools")
-    .set({ status: "disabled", updatedAt: input.now })
-    .where("pluginId", "=", input.pluginId)
-    .where("status", "=", "active")
-    .execute();
-  for (const tool of material.tools) {
-    const values = {
-      pluginId: input.pluginId,
-      version: input.version,
-      generation: input.generation,
-      name: tool.name,
-      title: tool.title,
-      description: tool.description,
-      inputSchema: jsonValue(tool.inputSchema),
-      outputSchema: tool.outputSchema && jsonValue(tool.outputSchema),
-      annotations: jsonValue(tool.annotations),
-      schemaDigest: tool.schemaDigest,
-      definitionNames: [...tool.definitionNames],
-      target: tool.target ? jsonValue(tool.target) : null,
-      status: tool.status,
-      updatedAt: input.now,
-    };
-    const id = byIdentity.get(toolIdentity(tool));
-    if (id) {
-      await transaction.updateTable("pluginServerTools").set(values).where("id", "=", id).execute();
-    } else {
-      await transaction
-        .insertInto("pluginServerTools")
-        .values({ ...values, id: tool.id, createdAt: input.now })
-        .execute();
-    }
-  }
-  await transaction
-    .insertInto("pluginServerToolDefinitions")
-    .values({
-      pluginId: input.pluginId,
-      version: input.version,
-      generation: input.generation,
-      definitions: jsonValue(material.definitions),
-      updatedAt: input.now,
-    })
-    .onConflict((conflict) =>
-      conflict
-        .columns(["pluginId", "version", "generation"])
-        .doUpdateSet({ definitions: jsonValue(material.definitions), updatedAt: input.now }),
-    )
-    .execute();
 }
 
 /** The grants a connection's grant lends of the person's device approvals; never stored. */

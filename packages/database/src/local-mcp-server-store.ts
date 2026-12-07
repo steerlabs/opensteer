@@ -21,7 +21,7 @@ import {
 } from "@opensteer/integration-core/ids";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { replaceRunnerPluginTools } from "./integration-platform-stores.js";
+import { replaceRunnerPluginTools } from "./plugin-server-store.js";
 import { machineOwnershipIn } from "./machine-ownership.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";

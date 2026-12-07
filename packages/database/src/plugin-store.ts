@@ -1,25 +1,49 @@
-import type { PluginHostedRecord } from "./plugin-hosting-store.js";
-import type {
-  PluginPlacement,
-  PluginServerDescriptor,
-  PluginStagedServer,
+import { isDeepStrictEqual } from "node:util";
+import { commandNotFoundMessage } from "./resource-access.js";
+import { lockPersonalSyncState, withPersonalReadTransaction } from "./personal-transaction.js";
+import { publishThreadCard } from "./message-visibility.js";
+import { transcriptPreview } from "./transcript-store.js";
+import { TabStore } from "./tab-store.js";
+import {
+  PluginHostingStore,
+  isShareablePage,
+  revokePluginAccess,
+  type PluginHostedRecord,
+} from "./plugin-hosting-store.js";
+import {
+  PluginServerStore,
+  pluginPlacement,
+  serverSnapshotDigest,
+  type PluginPlacedServer,
+  type PluginPlacement,
+  type PluginServerDescriptor,
+  type PluginStagedServer,
 } from "./plugin-server-store.js";
 import { findPersonalSettings, requirePersonalOwner } from "./personal-settings-store.js";
 import { AgentConnectionStore, type PluginBindingRequest } from "./agent-connection-store.js";
-import { PluginRegistryStore } from "./plugin-registry-store.js";
+import { PluginRegistryStore, renamePluginRecord } from "./plugin-registry-store.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { LocalMcpLaunchSchema } from "@opensteer/integration-core";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
-import { commitPersonalMutation } from "./personal-mutation.js";
+import {
+  activePersonalMutation,
+  commitPersonalMutation,
+  type PersonalMutation,
+} from "./personal-mutation.js";
 import {
   administrationCommand,
   type AdministrationCommandIdentity,
   type CommandIdentity,
 } from "./administration-command.js";
-import { createHash } from "node:crypto";
-import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { createHash, randomUUID } from "node:crypto";
+import { sql, type Kysely, type NotNull, type Selectable, type Transaction } from "kysely";
 import {
+  AppNameSchema,
+  AppBundleManifestSchema,
+  appBundleMaxBytes,
+  appBundleMaxFiles,
+  appMaxBytes,
   OpensteerError,
   type UserId,
   type RunnerId,
@@ -671,7 +695,7 @@ export interface PluginCommitReceipt {
   readonly pluginId: string;
   readonly version: number;
   readonly activationGeneration: number;
-  readonly retiredServer: PluginPlacement | null;
+  readonly retiredServer: PluginPlacedServer | null;
   readonly revokedAccess: readonly string[];
 }
 
@@ -695,7 +719,7 @@ export type PluginReservation =
   | {
       readonly kind: "reserved";
       readonly pluginId: string;
-      readonly expectedVersion: number | null;
+      readonly nextVersion: number;
     };
 
 export type PluginAdmission = (tx: Transaction<DatabaseSchema>) => Promise<void>;
@@ -703,12 +727,14 @@ export type PluginAdmission = (tx: Transaction<DatabaseSchema>) => Promise<void>
 export interface PluginCommitInput extends PluginParts {
   readonly ownerId: UserId;
   readonly pluginId: string;
-  readonly expectedVersion: number | null;
+  readonly nextVersion: number;
   readonly callerKey: string;
   readonly publishKey: string;
   readonly name: string;
+  readonly namespace?: string | null;
   readonly description?: string | null;
   readonly source?: Readonly<Record<string, unknown>>;
+  readonly threadId?: ThreadId | null;
   readonly runId?: RunId | null;
   readonly author?: "catalog" | "agent";
   readonly stagedServer?: PluginStagedServer;
@@ -727,6 +753,195 @@ export interface PluginActivateInput {
   readonly admit?: PluginAdmission;
 }
 
+export function pluginMissing() {
+  return new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+}
+
+const versionChanged = () =>
+  new OpensteerError({
+    code: "conflict",
+    message: "The plugin version changed.",
+  });
+
+export async function lockPlugin(
+  tx: Transaction<DatabaseSchema>,
+  owner: UserId,
+  pluginId: string,
+  options?: { readonly draft?: boolean; readonly deleting?: boolean },
+) {
+  const plugin = await tx
+    .selectFrom("plugins")
+    .selectAll()
+    .where("ownerId", "=", owner)
+    .where("id", "=", pluginId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (
+    !plugin ||
+    (!options?.deleting && plugin.deleting) ||
+    (!options?.draft && plugin.activeVersion === null)
+  )
+    throw pluginMissing();
+  return plugin;
+}
+
+function versionsQuery(db: Kysely<DatabaseSchema>) {
+  return db
+    .selectFrom("pluginVersions as version")
+    .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
+    .select([
+      "version.pluginId",
+      "version.version",
+      "version.sandbox",
+      "version.pages",
+      "version.pageSource",
+      "version.packageDigest",
+      "version.packageFormat",
+      "version.packageManifest",
+      "version.createdByRun",
+      "version.publishCallerKey",
+      "version.publishKey",
+      "version.publishReceipt",
+      "version.prunedAt",
+      "version.createdAt",
+    ])
+    .select(sql<PluginServerDescriptor | null>`version.server`.as("server"));
+}
+
+const shared = sql<boolean>`exists (
+  select 1 from plugin_access access where access.plugin_id = plugin.id
+    and access.revoked_at is null and (access.expires_at is null or access.expires_at > now())
+)`.as("shared");
+
+function pluginName(name: string) {
+  return outsideName(AppNameSchema.parse(name), 160) || "Plugin";
+}
+
+function validateParts(parts: PluginParts) {
+  if (!parts.sandbox && !parts.pages && !parts.server)
+    throw new OpensteerError({ code: "bad_request", message: "Publish at least one plugin part." });
+  if (
+    (parts.pageSource === "pages" && !parts.pages) ||
+    (parts.pageSource === "sandbox" && !parts.sandbox?.hasPage) ||
+    (parts.pageSource === "server" &&
+      (parts.server?.kind !== "start" || parts.server.spec.page === false))
+  )
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "The plugin's page source is unavailable.",
+    });
+  if (parts.pages) {
+    const { sha256, bundle, sizeBytes } = parts.pages;
+    if (
+      Boolean(sha256) === Boolean(bundle) ||
+      !Number.isSafeInteger(sizeBytes) ||
+      sizeBytes < 1 ||
+      sizeBytes > (bundle ? appBundleMaxBytes : appMaxBytes) ||
+      (sha256 && !/^[a-f0-9]{64}$/u.test(sha256)) ||
+      (bundle &&
+        (!AppBundleManifestSchema.safeParse(bundle).success ||
+          !bundle["index.html"] ||
+          Object.keys(bundle).length > appBundleMaxFiles))
+    )
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "The plugin's static pages are invalid.",
+      });
+  }
+}
+
+async function lockCardThreads(
+  tx: Transaction<DatabaseSchema>,
+  pluginId: string,
+  threadId?: ThreadId | null,
+) {
+  await tx
+    .selectFrom("threads")
+    .select("id")
+    .where((eb) =>
+      eb.or([
+        eb(
+          "id",
+          "in",
+          eb.selectFrom("transcriptItems").select("threadId").where("pluginId", "=", pluginId),
+        ),
+        ...(threadId ? [eb("id", "=", threadId)] : []),
+      ]),
+    )
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+}
+
+async function setPluginAuthor(
+  tx: Transaction<DatabaseSchema>,
+  ownerId: UserId,
+  pluginId: string,
+  version: number,
+  author?: "catalog" | "agent",
+) {
+  const previous = await tx
+    .selectFrom("pluginAgentSettings")
+    .select("versionAuthors")
+    .where("ownerUserId", "=", ownerId)
+    .where("pluginId", "=", pluginId)
+    .executeTakeFirst();
+  const chosen = author ?? previous?.versionAuthors[version] ?? "agent";
+  const versionAuthors = jsonValue({ ...previous?.versionAuthors, [version]: chosen });
+  await tx
+    .insertInto("pluginAgentSettings")
+    .values({
+      ownerUserId: ownerId,
+      pluginId,
+      access: "all",
+      author: chosen,
+      versionAuthors,
+    })
+    .onConflict((conflict) =>
+      conflict.columns(["ownerUserId", "pluginId"]).doUpdateSet({ author: chosen, versionAuthors }),
+    )
+    .execute();
+}
+
+async function updateCards(
+  tx: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  pluginId: string,
+  name: string,
+  version: number,
+  threadId?: ThreadId | null,
+  runId?: RunId | null,
+) {
+  const cards = await tx
+    .selectFrom("transcriptItems")
+    .select(["id", "threadId", "runId", "createdAt"])
+    .where("pluginId", "=", pluginId)
+    .where("visible", "=", true)
+    .orderBy("id")
+    .execute();
+  const view = transcriptPreview({ title: name, version });
+  for (const card of cards)
+    await publishThreadCard(tx, mutation, { ...card, kind: "plugin", pluginId, view });
+  if (threadId && !cards.some((card) => card.threadId === threadId)) {
+    const prior = await tx
+      .selectFrom("transcriptItems")
+      .select("id")
+      .where("pluginId", "=", pluginId)
+      .where("threadId", "=", threadId)
+      .executeTakeFirst();
+    await publishThreadCard(tx, mutation, {
+      id: prior?.id ?? (cards.length ? `app:${threadId}:${pluginId}` : `app:${pluginId}`),
+      threadId,
+      runId: runId ?? null,
+      kind: "plugin",
+      pluginId,
+      createdAt: mutation.state.now,
+      view,
+    });
+  }
+  mutation.bumpResource("tab");
+}
+
 export class PluginStore {
   readonly database: Kysely<DatabaseSchema>;
 
@@ -734,62 +949,680 @@ export class PluginStore {
     this.database = database;
   }
 
-  async reserve(_input: PluginReserveInput): Promise<PluginReservation> {
-    throw new Error("Plugin store contract");
+  async #replay(
+    tx: Transaction<DatabaseSchema>,
+    input: Pick<PluginReserveInput, "ownerId" | "pluginId" | "callerKey" | "publishKey">,
+  ) {
+    const receipt = await tx
+      .selectFrom("pluginVersions as version")
+      .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
+      .select([
+        "version.publishReceipt",
+        "version.version",
+        "plugin.id",
+        "plugin.activationGeneration",
+      ])
+      .where("plugin.ownerId", "=", input.ownerId)
+      .where("plugin.deleting", "=", false)
+      .where("version.publishCallerKey", "=", input.callerKey)
+      .where("version.publishKey", "=", input.publishKey)
+      .executeTakeFirst();
+    if (!receipt) return;
+    if (input.pluginId && receipt.id !== input.pluginId) throw versionChanged();
+    return (
+      receipt.publishReceipt ?? {
+        pluginId: receipt.id,
+        version: receipt.version,
+        activationGeneration: receipt.activationGeneration,
+        retiredServer: null,
+        revokedAccess: [],
+      }
+    );
+  }
+
+  async reserve(input: PluginReserveInput): Promise<PluginReservation> {
+    // The Personal transaction orders reservations across all plugin parts, including drafts.
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      await input.admit?.(tx);
+      await requirePersonalOwner(tx, input.ownerId);
+      const receipt = await this.#replay(tx, input);
+      if (receipt) return { kind: "replay", receipt };
+      if (input.pluginId) {
+        const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
+        return { kind: "reserved", pluginId: plugin.id, nextVersion: plugin.latestVersion + 1 };
+      }
+      const creationKey = JSON.stringify([input.callerKey, input.publishKey]);
+      const draft = await tx
+        .selectFrom("plugins")
+        .select("id")
+        .where("ownerId", "=", input.ownerId)
+        .where("creationKey", "=", creationKey)
+        .where("activeVersion", "is", null)
+        .where("deleting", "=", false)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (draft) return { kind: "reserved", pluginId: draft.id, nextVersion: 1 };
+      const { count } = await tx
+        .selectFrom("plugins")
+        .select((eb) => eb.fn.countAll<string>().as("count"))
+        .where("ownerId", "=", input.ownerId)
+        .executeTakeFirstOrThrow();
+      if (Number(count) >= pluginListLimit)
+        throw new OpensteerError({
+          code: "resource_exhausted",
+          message: `You can store at most ${pluginListLimit} plugins.`,
+        });
+      const pluginId = `app_${randomUUID()}`;
+      await tx
+        .insertInto("plugins")
+        .values({
+          id: pluginId,
+          ownerId: input.ownerId,
+          name: pluginName(input.name),
+          namespace: input.namespace ?? null,
+          description: input.description ?? null,
+          source: jsonValue(input.source),
+          threadId: input.threadId ?? null,
+          runId: input.runId ?? null,
+          originConnectionId: input.originConnectionId ?? null,
+          creationKey,
+          latestVersion: 0,
+          activeVersion: null,
+          activeVersionBase: null,
+          createdAt: mutation.state.now,
+          updatedAt: mutation.state.now,
+        })
+        .execute();
+      return { kind: "reserved", pluginId, nextVersion: 1 };
+    });
   }
 
   async commitVersion(
-    _tx: Transaction<DatabaseSchema>,
-    _input: PluginCommitInput,
+    tx: Transaction<DatabaseSchema>,
+    input: PluginCommitInput,
   ): Promise<PluginCommitReceipt> {
-    throw new Error("Plugin store contract");
+    await lockPersonalSyncState(tx);
+    return administrationCommand(tx, input.identity, async () => {
+      await input.admit?.(tx);
+      const replay = await this.#replay(tx, input);
+      if (replay) return replay;
+      validateParts(input);
+      if (Boolean(input.server) !== Boolean(input.stagedServer))
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The plugin's server generation is not staged.",
+        });
+      const bind = await this.#prepareBinding(tx, input);
+      const before = await tx
+        .selectFrom("plugins")
+        .select("threadId")
+        .where("id", "=", input.pluginId)
+        .where("ownerId", "=", input.ownerId)
+        .executeTakeFirst();
+      await lockCardThreads(tx, input.pluginId, input.threadId ?? before?.threadId);
+      const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
+      if (plugin.latestVersion + 1 !== input.nextVersion) throw versionChanged();
+      if (
+        !plugin.activeVersion &&
+        plugin.creationKey !== JSON.stringify([input.callerKey, input.publishKey])
+      )
+        throw versionChanged();
+      const version = plugin.latestVersion + 1;
+      const name = pluginName(input.name);
+      const priorPlacement = await new PluginServerStore(tx).get(input.ownerId, input.pluginId);
+      if (
+        input.stagedServer &&
+        !isDeepStrictEqual(priorPlacement?.staged?.descriptor, input.server)
+      )
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The staged server descriptor changed.",
+        });
+      const priorTransport =
+        priorPlacement?.descriptor?.transportId ??
+        (
+          await versionsQuery(tx)
+            .where("plugin.id", "=", input.pluginId)
+            .where(sql<boolean>`version.server ? 'transportId'`)
+            .orderBy("version.version", "desc")
+            .limit(1)
+            .executeTakeFirst()
+        )?.server?.transportId;
+      if (input.server && (input.server.transportId ?? undefined) !== priorTransport)
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The plugin's server transport identity changed.",
+        });
+      await tx
+        .insertInto("pluginVersions")
+        .values({
+          pluginId: plugin.id,
+          version,
+          sandbox: input.sandbox ? jsonValue(input.sandbox) : null,
+          pages: input.pages ? jsonValue(input.pages) : null,
+          server: input.server
+            ? sql<
+                Selectable<DatabaseSchema["pluginVersions"]>["server"]
+              >`${JSON.stringify(input.server)}::jsonb`
+            : null,
+          pageSource: input.pageSource,
+          packageDigest: null,
+          packageFormat: null,
+          packageManifest: null,
+          createdByRun: input.runId ?? plugin.runId,
+          publishCallerKey: input.callerKey,
+          publishKey: input.publishKey,
+          prunedAt: null,
+          createdAt: new Date(),
+        })
+        .execute();
+      const activationGeneration = Number(plugin.activationGeneration) + 1;
+      await tx
+        .updateTable("plugins")
+        .set({
+          name,
+          latestVersion: version,
+          activeVersion: version,
+          activeVersionBase: version,
+          activationGeneration,
+          updatedAt: new Date(),
+          ...(input.description === undefined ? {} : { description: input.description }),
+          ...(input.namespace === undefined ? {} : { namespace: input.namespace }),
+          ...(input.source === undefined ? {} : { source: jsonValue(input.source) }),
+        })
+        .where("id", "=", plugin.id)
+        .execute();
+      const servers = new PluginServerStore(tx);
+      const placement = input.stagedServer
+        ? await servers.promoteStage(tx, plugin.id, version, input.stagedServer)
+        : null;
+      const retiredServer = placement ? null : await this.#retire(tx, plugin.id, priorPlacement);
+      const revokedAccess = isShareablePage(input.pageSource)
+        ? []
+        : await revokePluginAccess(tx, plugin.id);
+      if (placement && input.stagedServer)
+        await servers.replaceTools(tx, placement, input.server?.transportId ?? plugin.id, {
+          tools: input.stagedServer.tools,
+          definitions: {},
+        });
+      await setPluginAuthor(tx, input.ownerId, plugin.id, version, input.author);
+      await bind?.(plugin.id, version);
+      const mutation = activePersonalMutation(tx);
+      if (mutation)
+        await updateCards(
+          tx,
+          mutation,
+          plugin.id,
+          name,
+          version,
+          input.threadId ?? plugin.threadId,
+          input.runId ?? plugin.runId,
+        );
+      const receipt = {
+        pluginId: plugin.id,
+        version,
+        activationGeneration,
+        retiredServer,
+        revokedAccess,
+      };
+      await tx
+        .updateTable("pluginVersions")
+        .set({ publishReceipt: jsonValue(receipt) })
+        .where("pluginId", "=", plugin.id)
+        .where("version", "=", version)
+        .execute();
+      return receipt;
+    });
   }
 
   async activateVersion(
-    _tx: Transaction<DatabaseSchema>,
-    _input: PluginActivateInput,
+    tx: Transaction<DatabaseSchema>,
+    input: PluginActivateInput,
   ): Promise<PluginCommitReceipt> {
-    throw new Error("Plugin store contract");
+    await lockPersonalSyncState(tx);
+    return administrationCommand(tx, input.identity, async () => {
+      await input.admit?.(tx);
+      const bind = await this.#prepareBinding(tx, input);
+      await lockCardThreads(tx, input.pluginId);
+      const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
+      if (plugin.activeVersion !== input.expectedVersion) throw versionChanged();
+      const version = await versionsQuery(tx)
+        .where("plugin.id", "=", plugin.id)
+        .where("version.version", "=", input.version)
+        .where("version.prunedAt", "is", null)
+        .executeTakeFirst();
+      if (!version) throw pluginMissing();
+      if (version.version === plugin.activeVersion)
+        return {
+          pluginId: plugin.id,
+          version: version.version,
+          activationGeneration: Number(plugin.activationGeneration),
+          retiredServer: null,
+          revokedAccess: [],
+        };
+      const prior = await new PluginServerStore(tx).get(input.ownerId, plugin.id);
+      if (prior?.staged) throw versionChanged();
+      const activationGeneration = Number(plugin.activationGeneration) + 1;
+      await tx
+        .updateTable("plugins")
+        .set({
+          activeVersion: version.version,
+          activationGeneration,
+          updatedAt: new Date(),
+        })
+        .where("id", "=", plugin.id)
+        .execute();
+      let retiredServer: PluginPlacedServer | null = null;
+      if (!version.server) {
+        retiredServer = await this.#retire(tx, plugin.id, prior);
+      } else if (prior && !isDeepStrictEqual(prior.descriptor, version.server)) {
+        const generation = Number(prior.generation) + 1;
+        await tx
+          .updateTable("pluginServers")
+          .set({
+            version: version.version,
+            desiredState: "stopped",
+            generation,
+            lastError: null,
+            launchPending: false,
+            launchDigest: serverSnapshotDigest(version.server),
+            retired: false,
+            updatedAt: new Date(),
+          })
+          .where("pluginId", "=", plugin.id)
+          .execute();
+      } else if (prior) {
+        await tx
+          .updateTable("pluginServers")
+          .set({ version: version.version, updatedAt: new Date() })
+          .where("pluginId", "=", plugin.id)
+          .execute();
+      }
+      const revokedAccess = isShareablePage(version.pageSource)
+        ? []
+        : await revokePluginAccess(tx, plugin.id);
+      if (prior && version.server && isDeepStrictEqual(prior.descriptor, version.server)) {
+        await tx
+          .selectFrom("pluginServerTools")
+          .select("id")
+          .where("pluginId", "=", plugin.id)
+          .where("generation", "=", prior.generation)
+          .where("status", "=", "active")
+          .orderBy("id")
+          .forNoKeyUpdate()
+          .execute();
+        await tx
+          .updateTable("pluginServerTools")
+          .set({ version: version.version })
+          .where("pluginId", "=", plugin.id)
+          .where("generation", "=", prior.generation)
+          .where("status", "=", "active")
+          .execute();
+        const defs = await tx
+          .selectFrom("pluginServerToolDefinitions")
+          .selectAll()
+          .where("pluginId", "=", plugin.id)
+          .where("version", "=", prior.version!)
+          .where("generation", "=", prior.generation)
+          .executeTakeFirst();
+        if (defs)
+          await tx
+            .insertInto("pluginServerToolDefinitions")
+            .values({ ...defs, version: version.version })
+            .onConflict((conflict) =>
+              conflict.columns(["pluginId", "version", "generation"]).doUpdateSet({
+                definitions: jsonValue(defs.definitions),
+                updatedAt: defs.updatedAt,
+              }),
+            )
+            .execute();
+      }
+      await setPluginAuthor(tx, input.ownerId, plugin.id, version.version);
+      await bind?.(plugin.id, version.version);
+      const mutation = activePersonalMutation(tx);
+      if (mutation) await updateCards(tx, mutation, plugin.id, plugin.name, version.version);
+      return {
+        pluginId: plugin.id,
+        version: version.version,
+        activationGeneration,
+        retiredServer,
+        revokedAccess,
+      };
+    });
   }
 
-  async inventoryPage(_owner: UserId, _input: PluginInventoryInput): Promise<PluginInventoryPage> {
-    throw new Error("Plugin store contract");
+  async #prepareBinding(
+    tx: Transaction<DatabaseSchema>,
+    input: Pick<PluginActivateInput, "ownerId" | "pluginId" | "binding">,
+  ) {
+    return new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
+      originConnectionId: null,
+      subject: { kind: "person" },
+      ...input.binding,
+      userId: input.ownerId,
+      pluginId: input.pluginId,
+    });
   }
 
-  async get(_owner: UserId, _pluginId: string, _version?: number): Promise<PluginRecord | null> {
-    throw new Error("Plugin store contract");
+  async #retire(
+    tx: Transaction<DatabaseSchema>,
+    pluginId: string,
+    prior?: PluginPlacedServer | null,
+  ) {
+    if (!prior || prior.retired) return null;
+    await tx
+      .updateTable("pluginServers")
+      .set({
+        retired: true,
+        desiredState: "stopped",
+        launchPending: false,
+        launchDigest: null,
+        updatedAt: new Date(),
+      })
+      .where("pluginId", "=", pluginId)
+      .execute();
+    return prior;
   }
 
-  async versions(_owner: UserId, _pluginId: string): Promise<PluginVersion[]> {
-    throw new Error("Plugin store contract");
+  async inventoryPage(owner: UserId, input: PluginInventoryInput): Promise<PluginInventoryPage> {
+    const limit = Math.max(1, Math.min(pluginListLimit, Math.trunc(input.limit)));
+    let query = this.database
+      .selectFrom("plugins as plugin")
+      .leftJoin("pluginVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .leftJoin("pluginServers as placement", (join) =>
+        join
+          .onRef("placement.pluginId", "=", "plugin.id")
+          .onRef("placement.version", "=", "plugin.activeVersion")
+          .on("placement.retired", "=", false),
+      )
+      .leftJoin("pluginAgentSettings as settings", (join) =>
+        join
+          .onRef("settings.pluginId", "=", "plugin.id")
+          .onRef("settings.ownerUserId", "=", "plugin.ownerId"),
+      )
+      .leftJoin("pluginHostedDeployments as hosted", "hosted.pluginId", "plugin.id")
+      .select([
+        "plugin.id",
+        "plugin.name",
+        "plugin.namespace",
+        "plugin.description",
+        "plugin.activeVersion as version",
+        "plugin.activationGeneration",
+        "plugin.createdAt",
+        "plugin.updatedAt",
+        "version.pageSource",
+      ])
+      .select([
+        sql<boolean>`version.sandbox is not null`.as("sandbox"),
+        sql<boolean>`version.pages is not null`.as("pages"),
+        sql<boolean>`version.server is not null`.as("server"),
+        sql<
+          PluginInventoryItem["access"]
+        >`case when settings.access = 'off' then 'off' else 'all' end`.as("access"),
+        sql<PluginInventoryItem["author"]>`coalesce(settings.author, 'agent')`.as("author"),
+        sql<PluginInventoryItem["hosted"]>`case when hosted.plugin_id is not null then
+          json_build_object('kind', hosted.kind, 'status', hosted.status) end`.as("hosted"),
+        sql<PluginPlacement | null>`case when placement.plugin_id is not null then json_build_object(
+          'pluginId', placement.plugin_id, 'computerId', placement.computer_id, 'version', placement.version,
+          'port', placement.port, 'generation', placement.generation, 'desiredState', placement.desired_state,
+          'retired', placement.retired, 'lastError', placement.last_error, 'launchPending', placement.launch_pending,
+          'launchDigest', placement.launch_digest) end`.as("placement"),
+        sql<string>`lower(plugin.name)`.as("sortName"),
+        shared,
+      ])
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .where("plugin.activeVersion", "is not", null)
+      .$narrowType<{ version: NotNull }>();
+    if (input.hasPage !== undefined)
+      query = query.where("version.pageSource", input.hasPage ? "is not" : "is", null);
+    if (input.query) {
+      const pattern = input.query.replace(/[\x5c%_]/gu, (char) => String.fromCharCode(92) + char);
+      query = query.where("plugin.name", "ilike", `%${pattern}%`);
+    }
+    if (input.cursor)
+      query = query.where(
+        sql<boolean>`(lower(plugin.name), plugin.id) > (${input.cursor.name}, ${input.cursor.id})`,
+      );
+    if (input.pluginIds)
+      query = query.where(sql<boolean>`plugin.id = any(${input.pluginIds}::text[])`);
+    const rows = await query
+      .orderBy(sql`lower(plugin.name)`)
+      .orderBy("plugin.id")
+      .limit(limit + 1)
+      .execute();
+    const last = rows.length > limit ? rows[limit - 1] : undefined;
+    const items = rows
+      .slice(0, limit)
+      .map(({ sortName: _sortName, activationGeneration, ...row }) => ({
+        ...row,
+        activationGeneration: Number(activationGeneration),
+      }));
+    return { items, nextCursor: last ? { name: last.sortName, id: last.id } : null };
+  }
+
+  async get(owner: UserId, pluginId: string, version?: number): Promise<PluginRecord | null> {
+    return withPersonalReadTransaction(this.database, async (tx) => {
+      const plugin = await tx
+        .selectFrom("plugins as plugin")
+        .selectAll("plugin")
+        .select(shared)
+        .where("plugin.ownerId", "=", owner)
+        .where("plugin.id", "=", pluginId)
+        .where("plugin.deleting", "=", false)
+        .where("plugin.activeVersion", "is not", null)
+        .$narrowType<{ activeVersion: NotNull }>()
+        .executeTakeFirst();
+      if (!plugin) return null;
+      const stored = await versionsQuery(tx)
+        .where("version.pluginId", "=", pluginId)
+        .where("version.version", "=", version ?? plugin.activeVersion)
+        .where("version.prunedAt", "is", null)
+        .executeTakeFirst();
+      if (!stored) return null;
+      const settings = await tx
+        .selectFrom("pluginAgentSettings")
+        .select(["access", "author", "versionAuthors"])
+        .where("ownerUserId", "=", owner)
+        .where("pluginId", "=", pluginId)
+        .executeTakeFirst();
+      const placed = await new PluginServerStore(tx).get(owner, pluginId);
+      const hosted = await new PluginHostingStore(tx).get(owner, pluginId);
+      return {
+        ...plugin,
+        activationGeneration: Number(plugin.activationGeneration),
+        version: stored,
+        placement:
+          placed && placed.version === stored.version && !placed.retired
+            ? pluginPlacement(placed)
+            : null,
+        hosted,
+        access: settings?.access === "off" ? "off" : "all",
+        author:
+          (version === undefined ? settings?.author : settings?.versionAuthors[version]) ?? "agent",
+      };
+    });
+  }
+
+  async versions(owner: UserId, pluginId: string): Promise<PluginVersion[]> {
+    return versionsQuery(this.database)
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.id", "=", pluginId)
+      .where("plugin.deleting", "=", false)
+      .where("plugin.activeVersion", "is not", null)
+      .orderBy("version.version", "desc")
+      .execute();
   }
 
   async rename(
-    _owner: UserId,
-    _pluginId: string,
-    _name: string,
-    _identity?: CommandIdentity,
+    owner: UserId,
+    pluginId: string,
+    name: string,
+    identity?: CommandIdentity,
   ): Promise<void> {
-    throw new Error("Plugin store contract");
+    await commitPersonalMutation(this.database, (tx, mutation) =>
+      administrationCommand(tx, identity, async () => {
+        await lockCardThreads(tx, pluginId);
+        await lockPlugin(tx, owner, pluginId);
+        await renamePluginRecord(tx, mutation, pluginId, name);
+      }),
+    );
   }
 
-  async markDeleting(_owner: UserId, _pluginId: string, _admit?: PluginAdmission): Promise<void> {
-    throw new Error("Plugin store contract");
+  async markDeleting(owner: UserId, pluginId: string, admit?: PluginAdmission): Promise<void> {
+    await commitPersonalMutation(this.database, async (tx, mutation) => {
+      await admit?.(tx);
+      const owned = await tx
+        .selectFrom("plugins")
+        .select("id")
+        .where("id", "=", pluginId)
+        .where("ownerId", "=", owner)
+        .executeTakeFirst();
+      if (!owned) throw pluginMissing();
+      await new TabStore(tx).removeTabs(tx, pluginId);
+      await lockCardThreads(tx, pluginId);
+      const plugin = await lockPlugin(tx, owner, pluginId, { deleting: true });
+      if (plugin.deleting) return;
+      await tx.updateTable("plugins").set({ deleting: true }).where("id", "=", pluginId).execute();
+      await tx
+        .updateTable("pluginServers")
+        .set({ desiredState: "stopped" })
+        .where("pluginId", "=", pluginId)
+        .execute();
+      const hosted = await tx
+        .selectFrom("pluginHostedDeployments")
+        .select("deploymentId")
+        .where("pluginId", "=", pluginId)
+        .executeTakeFirst();
+      const inFlight = await tx
+        .selectFrom("pluginServerAttempts")
+        .select("id")
+        .where("resourceId", "=", pluginId)
+        .where("backend", "=", "hosted")
+        .where("terminalEvidenceAt", "is", null)
+        .executeTakeFirst();
+      if (hosted || inFlight)
+        await tx
+          .insertInto("pluginHostedCleanupQueue")
+          .values({ pluginId, deploymentId: hosted?.deploymentId ?? null, createdAt: new Date() })
+          .onConflict((conflict) => conflict.column("pluginId").doNothing())
+          .execute();
+      const cards = tx
+        .selectFrom("transcriptItems")
+        .select("id")
+        .where("pluginId", "=", pluginId)
+        .where("visible", "=", true);
+      await cards.orderBy("id").forNoKeyUpdate().execute();
+      const removed = await tx
+        .updateTable("transcriptItems")
+        .set({ visible: false, position: null, revision: mutation.sequence })
+        .where("id", "in", cards)
+        .returning(["id", "threadId"])
+        .execute();
+      for (const card of removed)
+        mutation.change({
+          scopeKey: `thread:${card.threadId}`,
+          entityKind: "item",
+          entityId: card.id,
+          operation: "remove",
+        });
+      mutation.bumpResource("tab");
+      mutation.bumpResource("tab-layout");
+    });
   }
 
   async remove(
-    _owner: UserId,
-    _pluginId: string,
-    _options?: { readonly draft?: boolean; readonly identity?: CommandIdentity },
+    owner: UserId,
+    pluginId: string,
+    options?: {
+      readonly draft?: boolean;
+      readonly identity?: CommandIdentity;
+    },
   ): Promise<boolean> {
-    throw new Error("Plugin store contract");
+    return commitPersonalMutation(this.database, (tx) =>
+      administrationCommand(tx, options?.identity, async () => {
+        const plugin = await tx
+          .selectFrom("plugins")
+          .select(["deleting", "activeVersion"])
+          .where("ownerId", "=", owner)
+          .where("id", "=", pluginId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        if (!plugin || (options?.draft ? plugin.activeVersion !== null : !plugin.deleting))
+          return false;
+        const open = await tx
+          .selectFrom("pluginServerAttempts")
+          .select("id")
+          .where("resourceId", "=", pluginId)
+          .where("terminalEvidenceAt", "is", null)
+          .$if(!options?.draft, (query) => query.where("backend", "<>", "hosted"))
+          .executeTakeFirst();
+        const placement = await tx
+          .selectFrom("pluginServers")
+          .select(["staged", "launchPending"])
+          .where("pluginId", "=", pluginId)
+          .executeTakeFirst();
+        if (open || placement?.staged || placement?.launchPending) return false;
+        await tx.deleteFrom("plugins").where("id", "=", pluginId).execute();
+        return true;
+      }),
+    );
   }
 
-  async drafts(_owner: UserId): Promise<readonly string[]> {
-    throw new Error("Plugin store contract");
+  async drafts(owner: UserId): Promise<readonly string[]> {
+    const rows = await this.database
+      .selectFrom("plugins")
+      .select("id")
+      .where("ownerId", "=", owner)
+      .where("activeVersion", "is", null)
+      .where("deleting", "=", false)
+      .orderBy("id")
+      .execute();
+    return rows.map((row) => row.id);
   }
 
-  async referencedDigests(): Promise<readonly string[]> {
-    throw new Error("Plugin store contract");
+  async owner(pluginId: string): Promise<UserId | null> {
+    const plugin = await this.database
+      .selectFrom("plugins")
+      .select("ownerId")
+      .where("id", "=", pluginId)
+      .where("deleting", "=", false)
+      .executeTakeFirst();
+    return plugin?.ownerId ?? null;
+  }
+
+  async versionForDeployment(
+    tx: Transaction<DatabaseSchema>,
+    pluginId: string,
+    deploymentId: string,
+  ): Promise<number | null> {
+    const version = await tx
+      .selectFrom("pluginVersions")
+      .select("version")
+      .where("pluginId", "=", pluginId)
+      .where("prunedAt", "is", null)
+      .where(sql<boolean>`sandbox->>'deploymentId' = ${deploymentId}`)
+      .executeTakeFirst();
+    return version?.version ?? null;
+  }
+
+  async referencedDigests(): Promise<{
+    readonly html: readonly string[];
+    readonly blobs: readonly string[];
+  }> {
+    const rows = await sql<{ kind: "html" | "blobs"; digest: string }>`
+      select 'html' as kind, pages->>'sha256' as digest from plugin_versions where pages ? 'sha256'
+      union select 'blobs', file->>'sha256' from plugin_versions
+        cross join lateral jsonb_each(pages->'bundle') entry(path, file)
+    `.execute(this.database);
+    const html: string[] = [];
+    const blobs: string[] = [];
+    for (const { kind, digest } of rows.rows)
+      if (digest) (kind === "html" ? html : blobs).push(digest);
+    return { html, blobs };
   }
 }
