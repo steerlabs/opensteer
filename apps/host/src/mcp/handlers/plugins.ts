@@ -144,14 +144,7 @@ export class PluginToolHandlers {
       // Outside the caller's grant a plugin reads as not there at all.
       this.options
         .owner()
-        .agentInventory(
-          caller.userId,
-          (id, provider) =>
-            !grant ||
-            grantHolds(grant, id, false) ||
-            (!!provider && grantHolds(grant, provider, false)),
-          filter,
-        ),
+        .agentInventory(caller.userId, (id) => !grant || grantHolds(grant, id, false), filter),
     ]);
     const rows = new Map(inventory.map((row) => [row.id, row]));
     // A server-only plugin lists as itself, not as its provider too; a sandbox plugin's server
