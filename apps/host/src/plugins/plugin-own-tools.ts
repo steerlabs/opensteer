@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { OpensteerError } from "@opensteer/core";
 import { pluginReads } from "@opensteer/protocol";
 import type { z } from "zod";
-import { withPluginToolSlot } from "./plugin-home-tools.js";
 
 const ownToolInput = pluginReads["plugins.call"].input;
 
@@ -41,8 +40,6 @@ export async function callOwnPluginTool(
       code: "bad_request",
       message: "Invalid plugin tool call.",
     });
-  return withPluginToolSlot(pluginId, async () => {
-    const { result } = await principal.call(parsed.data, identity.signal, identity.generation);
-    return result;
-  });
+  const { result } = await principal.call(parsed.data, identity.signal, identity.generation);
+  return result;
 }

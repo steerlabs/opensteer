@@ -3,7 +3,7 @@
  * that the calling version is still the active one and, when the invocation serves an execution,
  * that the execution is still running on this engine. Then it calls the same entries a plugin page
  * uses: `PluginHomeTools` as the plugin's own connection, and `callOwnPluginTool` under the
- * invocation's own authority. It adds no attempt row, no retry and no limit of its own.
+ * invocation's own authority.
  */
 import { createHash } from "node:crypto";
 import { OpensteerError, type UserId } from "@opensteer/core";
@@ -11,11 +11,13 @@ import { PluginAgentStore, PluginStore, type OpensteerStore } from "@opensteer/d
 import type { HomeCallInput, HomeCallResult } from "./engine-protocol.js";
 import type { EngineProcess } from "./engine-process.js";
 import type { PluginHomeTools } from "./plugin-home-tools.js";
+import type { PluginAuthority } from "./plugin-authority.js";
 import { callOwnPluginTool } from "./plugin-own-tools.js";
 
 export interface PluginHomeCallsOptions {
   readonly database: OpensteerStore["database"];
   readonly homeTools: Pick<PluginHomeTools, "list" | "call">;
+  readonly authority: Pick<PluginAuthority, "withToolCall">;
   /** The direct own-tool path, under the current invocation. */
   readonly callOwner: import("./plugin-executions.js").PluginExecutions["callOwner"];
   /** The engine process now serving the Home's plugins. */
@@ -97,41 +99,47 @@ export class PluginHomeCalls {
     const operationKey = homeOperationKey(input);
     const identity = { operationKey, ...(signal ? { signal } : {}) };
     try {
-      switch (input.method) {
-        case "home.tools.list":
-          return { ok: true, value: (await this.#options.homeTools.list(binding)) as never };
-        case "home.tools.call":
-          return toolResult(
-            await this.#options.homeTools.call(
-              binding,
-              input.name ?? "",
-              toolInput(input.input),
-              // Sandbox code never waits for the person: it reads the outcome by key later.
-              { ...identity, hold: false },
-            ),
-          );
-        case "tools.call": {
-          const result = await callOwnPluginTool(
-            {
-              call: (call, callSignal, generation) =>
-                this.#options.callOwner(owner, call, callSignal, generation, {
-                  ...(execution ? { execution } : {}),
-                  ...(input.execution ? { executionId: input.execution } : {}),
-                  ...(input.workflowRun ? { workflowRun: input.workflowRun } : {}),
-                }),
-            },
-            input.plugin,
-            input.name ?? "",
-            toolInput(input.input),
-            {
-              version: active.version,
-              generation: active.activationGeneration,
-              ...identity,
-            },
-          );
-          return { ok: true, value: result as never };
-        }
-      }
+      return await this.#options.authority.withToolCall(
+        input.execution,
+        execution?.caller,
+        async () => {
+          switch (input.method) {
+            case "home.tools.list":
+              return { ok: true, value: (await this.#options.homeTools.list(binding)) as never };
+            case "home.tools.call":
+              return toolResult(
+                await this.#options.homeTools.call(
+                  binding,
+                  input.name ?? "",
+                  toolInput(input.input),
+                  // Sandbox code never waits for the person: it reads the outcome by key later.
+                  { ...identity, hold: false },
+                ),
+              );
+            case "tools.call": {
+              const result = await callOwnPluginTool(
+                {
+                  call: (call, callSignal, generation) =>
+                    this.#options.callOwner(owner, call, callSignal, generation, {
+                      ...(execution ? { execution } : {}),
+                      ...(input.execution ? { executionId: input.execution } : {}),
+                      ...(input.workflowRun ? { workflowRun: input.workflowRun } : {}),
+                    }),
+                },
+                input.plugin,
+                input.name ?? "",
+                toolInput(input.input),
+                {
+                  version: active.version,
+                  generation: active.activationGeneration,
+                  ...identity,
+                },
+              );
+              return { ok: true, value: result as never };
+            }
+          }
+        },
+      );
     } catch (error) {
       return failure(error);
     }

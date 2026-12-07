@@ -123,7 +123,10 @@ interface CallerScope {
   caller: AgentCaller;
   execution?: string;
   plugins: Set<string>;
+  readonly toolDepth: number;
 }
+
+const maxPluginToolDepth = 8;
 
 type Db = Kysely<DatabaseSchema>;
 type InvocationOrigin =
@@ -145,6 +148,7 @@ const invocationMissing = () =>
 
 export class PluginAuthority {
   readonly #scope = new AsyncLocalStorage<CallerScope>();
+  readonly #toolDepth = new AsyncLocalStorage<number>();
   readonly #callers = new Map<string, CallerScope>();
   readonly #ownerCalls = new Map<
     string,
@@ -152,6 +156,7 @@ export class PluginAuthority {
       owner: UserId;
       pluginId: string;
       version: string;
+      toolDepth: number;
       principal?: PluginInvocationAuthority;
     }
   >();
@@ -183,6 +188,7 @@ export class PluginAuthority {
       context,
       caller,
       plugins: new Set(),
+      toolDepth: this.#toolDepth.getStore() ?? 0,
       ...(session ? { session } : {}),
     };
     this.#callers.set(context.caller, scope);
@@ -221,7 +227,31 @@ export class PluginAuthority {
     version: string,
     principal?: PluginInvocationAuthority,
   ) {
-    this.#ownerCalls.set(id, { owner, pluginId, version, ...(principal ? { principal } : {}) });
+    this.#ownerCalls.set(id, {
+      owner,
+      pluginId,
+      version,
+      toolDepth: this.#toolDepth.getStore() ?? 0,
+      ...(principal ? { principal } : {}),
+    });
+  }
+
+  /** The engine sends the invocation's execution ID back with each tool call. */
+  async withToolCall<T>(
+    executionId: string | undefined,
+    caller: string | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const ownerCall = executionId ? this.#ownerCalls.get(executionId) : undefined;
+    const scope = caller ? this.#callers.get(caller) : undefined;
+    const depth = ownerCall?.toolDepth ?? scope?.toolDepth ?? 0;
+    if (depth >= maxPluginToolDepth)
+      throw new OpensteerError({
+        code: "resource_exhausted",
+        reason: "plugin-tool-depth-limit",
+        message: "This plugin's tool calls are nested too deeply.",
+      });
+    return this.#toolDepth.run(depth + 1, run);
   }
 
   /** The caller a sandbox invocation already runs under. An own call inherits its parent's cut. */

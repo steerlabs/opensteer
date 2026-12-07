@@ -723,10 +723,10 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       ({ name }: { name: string }) => name === "Ticker",
     );
     expect(item).toMatchObject({ access: "read-only" });
-    const tick = (call: typeof callDarkPage, id: string) =>
+    const tick = (call: typeof callDarkPage, id: string, source = "plugin page") =>
       call("home.tools.call", {
         name: "plugin_call",
-        input: { calls: { path: `${id}.tick`, input: { source: "plugin page" } } },
+        input: { calls: { path: `${id}.tick`, input: { source } } },
       });
     const known = (await tick(callDarkPage, item.id)).json().result.structuredContent;
     const absent = (await tick(callLightPage, "plugin_that_does_not_exist")).json().result
@@ -770,6 +770,28 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     const [request] = await waitingRequests();
     await answerRequest(request!.id, "allow");
     expect((await waiting).body).toContain("ticked plugin page");
+
+    const waitingWrites = Array.from({ length: 8 }, (_, index) =>
+      tick(callControllerPage, item.id, `waiting write ${index}`),
+    );
+    try {
+      await vi.waitFor(
+        async () => {
+          expect(await waitingRequests()).toHaveLength(waitingWrites.length);
+        },
+        { timeout: 15_000 },
+      );
+      const read = await callControllerPage("home.tools.call", {
+        name: "opensteer_task_list",
+        input: {},
+      });
+      expect(read.statusCode, read.body).toBe(200);
+      expect(read.json().result.structuredContent).toMatchObject({ tasks: expect.any(Array) });
+      expect(await waitingRequests()).toHaveLength(waitingWrites.length);
+    } finally {
+      for (const { id } of await waitingRequests()) await answerRequest(id, "deny");
+      await Promise.all(waitingWrites);
+    }
 
     const proposed = await callControllerPage("home.tools.call", {
       name: "opensteer_command",
