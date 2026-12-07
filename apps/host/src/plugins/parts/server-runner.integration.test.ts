@@ -207,17 +207,22 @@ it("keeps a reconnect failure visible after the starter's task mode requires app
     expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
   );
   expect(await taskAccess("full-access")).toMatchObject({ ok: true });
-  const reconcile = vi.spyOn(ServerPart.prototype, "reconcile");
+  let reconciled = false;
+  const reconcile = ServerPart.prototype.reconcile;
+  const observe = vi.spyOn(ServerPart.prototype, "reconcile").mockImplementation(async function (
+    this: ServerPart,
+    runnerId,
+  ) {
+    const hasStream = host.runtime.computerApps.mcpServerFence(runnerId) !== undefined;
+    const ready = await reconcile.call(this, runnerId);
+    if (hasStream && runnerId === device.runnerId) reconciled ||= ready;
+    return ready;
+  });
   test.onTestFinished(() => {
-    reconcile.mockRestore();
+    observe.mockRestore();
   });
   await reconnect();
-  await vi.waitFor(
-    () => {
-      expect(reconcile.mock.settledResults).toContainEqual({ type: "fulfilled", value: true });
-    },
-    { timeout: 15_000 },
-  );
+  await vi.waitFor(() => expect(reconciled).toBe(true), { timeout: 15_000 });
   await assertFailed();
   expect(
     await db
