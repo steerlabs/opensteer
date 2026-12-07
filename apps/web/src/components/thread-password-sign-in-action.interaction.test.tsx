@@ -7,6 +7,7 @@ import { mockPasswordSignInRequest, MockHostClient } from "@opensteer/client/moc
 import { createId } from "@opensteer/core";
 import type { RequestView } from "@opensteer/client/host";
 import type { PasswordSignInCard } from "@opensteer/protocol";
+import { ShellContext } from "./app-shell.js";
 import { PasswordSignInRequestBody } from "./thread-password-sign-in-action.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -30,6 +31,8 @@ async function mount(
     ...mockPasswordSignInRequest(),
     reviewedRevision: "12",
   },
+  /** The Runner of the Mac this window runs on, when it is one. */
+  here?: string,
 ) {
   const base = new MockHostClient({ latencyMs: 0 });
   const read = vi.fn(async () => ({ ok: true as const, data: card }));
@@ -45,8 +48,15 @@ async function mount(
   document.body.append(page);
   const root = createRoot(page);
   roots.push(root);
+  const body = <PasswordSignInRequestBody client={client} disabled={false} request={request} />;
   await act(async () =>
-    root.render(<PasswordSignInRequestBody client={client} disabled={false} request={request} />),
+    root.render(
+      here === undefined ? (
+        body
+      ) : (
+        <ShellContext value={{ thisMachineId: here } as ShellContext}>{body}</ShellContext>
+      ),
+    ),
   );
   return { page, dispatch, read, client };
 }
@@ -55,6 +65,19 @@ function button(page: HTMLElement, label: string) {
   if (!found) throw new Error(`Missing ${label}`);
   return found;
 }
+
+describe("Which Mac's saved password a sign-in uses", () => {
+  it("names the Mac whose vault it is, except on that Mac itself", async () => {
+    const request = { ...mockPasswordSignInRequest(), reviewedRevision: "12" };
+    if (request.payload.kind !== "browser.password-sign-in") throw new Error("Expected sign-in");
+    const words = `Saved on ${request.payload.computerName}`;
+    expect((await mount(undefined, request)).page.textContent).toContain(words);
+    expect((await mount(undefined, request, createId("runner"))).page.textContent).toContain(words);
+    expect(
+      (await mount(undefined, request, request.payload.runnerId)).page.textContent,
+    ).not.toContain(words);
+  });
+});
 
 describe("Passwords approval through the Host", () => {
   it.each([

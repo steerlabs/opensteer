@@ -24,6 +24,11 @@ export const passwordsAppName = "Opensteer Passwords";
  * ------------------------------------------------------------------------- */
 
 /** The promise every sign-in card makes, word for word the same everywhere. */
+/** Which Mac's saved password or card a sign-in uses, for anyone not holding that Mac. */
+export function passwordsSavedOn(computerName: string): string {
+  return `Saved on ${computerName}`;
+}
+
 export function passwordSignInPrivacy(site: string): string {
   return `Opensteer fills your saved login on ${browserSiteLabel(site)}, and in apps on your devices, like your phone, for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.`;
 }

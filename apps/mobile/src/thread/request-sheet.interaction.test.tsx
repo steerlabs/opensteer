@@ -595,6 +595,8 @@ describe("RequestSheetContent saved-password sign-ins", () => {
       "Opensteer fills your saved login on github.com, and in apps on your devices, like your phone, for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.",
     );
     expect(text()).toContain("Agent’s reason");
+    // A phone keeps no passwords: the sign-in names the Mac whose saved login it uses.
+    expect(text()).toContain("Saved on Studio");
     expect(text().split("Open the pull request").length - 1).toBe(1);
     expect(text()).toMatch(/Expires in \d+ minutes/u);
     expect(text()).not.toContain("this Mac");

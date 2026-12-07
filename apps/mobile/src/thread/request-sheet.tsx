@@ -27,6 +27,7 @@ import {
   passwordSignInNoAccount,
   passwordSignInOtherAccounts,
   passwordSignInPrivacy,
+  passwordsSavedOn,
   type BrowserAccessSelection,
   type HostClient,
   type PasswordSignInAccount,
@@ -1469,6 +1470,10 @@ function PasswordSignInBody(props: {
           {props.payload.reason}
         </AppText>
       </View>
+      {/* A phone keeps no passwords: name the Mac whose saved login this is. */}
+      <AppText role="secondary" tone="soft">
+        {passwordsSavedOn(props.payload.computerName)}
+      </AppText>
       {accounts.length > 8 ? (
         <TextInput
           accessibilityLabel="Filter accounts"
@@ -1588,6 +1593,9 @@ function CardUseBody(props: {
         </AppText>
         <AppText role="secondary">{props.payload.reason}</AppText>
       </View>
+      <AppText role="secondary" tone="soft">
+        {passwordsSavedOn(props.payload.computerName)}
+      </AppText>
       {cards.length > 0 ? (
         <View style={styles.group}>
           {cards.map((choice, index) => (
