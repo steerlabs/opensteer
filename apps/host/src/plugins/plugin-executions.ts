@@ -142,6 +142,7 @@ export class PluginExecutions {
       readonly idempotencyKey: string;
     },
     signal?: AbortSignal,
+    activationGeneration?: number,
   ) {
     const { database } = this.options.store;
     const missing = () =>
@@ -174,9 +175,14 @@ export class PluginExecutions {
         },
       };
     };
+    const activeVersion = () =>
+      new PluginRegistryStore(database).activeVersion(userId, input.pluginId);
+    const active = activationGeneration === undefined ? undefined : await activeVersion();
+    if (activationGeneration !== undefined && active?.activationGeneration !== activationGeneration)
+      throw missing();
     const replay = await this.options.records.execution(id);
     if (replay) return receipt(replay);
-    const target = await new PluginRegistryStore(database).activeVersion(userId, input.pluginId);
+    const target = active ?? (await activeVersion());
     if (!target || (input.version !== undefined && input.version !== target.version))
       throw missing();
     const readmit = async (tx: typeof database) => {

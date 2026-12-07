@@ -1,3 +1,5 @@
+import { appSdkMethods } from "./appSdkMethods.js";
+
 export const appBridgePathPrefix = "/__opensteer";
 export const appBridgeRequestHeader = "x-opensteer-app-request";
 export const appBridgeTokenHeader = "x-opensteer-app-token";
@@ -195,17 +197,25 @@ export function appSdkBootstrapSnippet(options: {
   };
   const infoApi=async()=>{
     if(mockBridge)return invokeMock('info',{});
-    if(!apiAvailable||!nativeFetch)return{available:false,access:'none',stale:false,theme:document.documentElement.dataset.theme||'dark'};
+    const unavailable={available:false,theme:document.documentElement.dataset.theme||'dark'};
+    if(!apiAvailable||!nativeFetch)return unavailable;
     const res=await nativeFetch(rpcPrefix+'/api/info',{method:'GET',credentials:'same-origin',headers:{[rpcHeader]:'1',...(rpcToken?{[rpcTokenHeader]:rpcToken}:{})}});
-    if(!res.ok)return{available:false,access:'none',stale:false,theme:document.documentElement.dataset.theme||'dark'};
-    const info=await res.json();
-    return {...info,access:info.connectionAvailable?'read-write':'none',approvedVersion:null,stale:false};
+    return res.ok?res.json():unavailable;
   };
+  ${appSdkMethods}
   let sse=null;
+  let eventQuery='';
   const subs=new Set();
-  const ensureSse=()=>{
-    if(sse||!apiAvailable||mockBridge||!NativeEventSource)return;
-    sse=new NativeEventSource(rpcPrefix+'/api/events'+(rpcToken?'?token='+encodeURIComponent(rpcToken):''),{withCredentials:true});
+  const syncSse=()=>{
+    if(!apiAvailable||mockBridge||!NativeEventSource)return;
+    const kinds=[...subs].some(sub=>!sub.kinds)?'*':[...new Set([...subs].flatMap(sub=>[...sub.kinds]))].sort().join(',');
+    if(kinds===eventQuery)return;
+    sse?.close();
+    sse=null;
+    eventQuery=kinds;
+    if(!kinds)return;
+    const query='?kinds='+encodeURIComponent(kinds)+(rpcToken?'&token='+encodeURIComponent(rpcToken):'');
+    sse=new NativeEventSource(rpcPrefix+'/api/events'+query,{withCredentials:true});
     sse.addEventListener('changed',ev=>{
       let data=null;try{data=JSON.parse(ev.data)}catch{return}
       const kinds=Array.isArray(data?.kinds)?data.kinds:[];
@@ -220,10 +230,10 @@ export function appSdkBootstrapSnippet(options: {
     const kinds=Array.isArray(kindsOrFn)?new Set(kindsOrFn):null;
     const sub={kinds,fn};
     subs.add(sub);
-    ensureSse();
+    syncSse();
     return()=>{
       subs.delete(sub);
-      if(subs.size===0&&sse){sse.close();sse=null}
+      syncSse();
     };
   };
   const uiPressAction=(payload)=>{
@@ -252,35 +262,39 @@ export function appSdkBootstrapSnippet(options: {
     version:1,
     available:apiAvailable||mockBridge,
     info:infoApi,
-    call:callApi,
+    call:sdkCall,
     subscribe:subscribeApi,
     tools:Object.freeze({
-      list:()=>callApi('tools.list',{}),
+      list:()=>callApi('home.tools.list',{}),
       call:(name,input,o)=>callApi('tools.call',{name,input},o),
     }),
+    home:Object.freeze({tools:Object.freeze({
+      list:()=>callApi('home.tools.list',{}),
+      call:homeTool,
+    })}),
     tasks:Object.freeze({
-      list:(p)=>callApi('tasks.list',p),
-      get:(taskId,p)=>callApi('tasks.get',{...(p||{}),taskId}),
+      list:(p)=>sdkCall('tasks.list',p),
+      get:(taskId,p)=>sdkCall('tasks.get',{...p,taskId}),
       draft:(input)=>uiPressAction({action:'draft-message',...(input||{})}),
-      create:(p,o)=>callApi('tasks.create',p,o),
-      send:(taskId,p,o)=>callApi('tasks.send',{...(p||{}),taskId},o),
-      update:(taskId,p,o)=>callApi('tasks.update',{...(p||{}),taskId},o),
-      interrupt:(taskId,o)=>callApi('tasks.interrupt',{taskId},o),
+      create:(p,o)=>sdkCall('tasks.create',p,o),
+      send:(taskId,p,o)=>sdkCall('tasks.send',{...p,taskId},o),
+      update:(taskId,p,o)=>sdkCall('tasks.update',{...p,taskId},o),
+      interrupt:(taskId,o)=>sdkCall('tasks.interrupt',{taskId},o),
     }),
     requests:Object.freeze({
-      list:(p)=>callApi('requests.list',p),
+      list:(p)=>sdkCall('requests.list',p),
     }),
     tabs:Object.freeze({
-      list:(p)=>callApi('tabs.list',p),
-      open:(target,o)=>callApi('tabs.open',{target},o),
-      close:(tabIds,o)=>callApi('tabs.close',{tabIds},o),
-      organize:(p,o)=>callApi('tabs.organize',p,o),
+      list:(p)=>sdkCall('tabs.list',p),
+      open:(target,o)=>sdkCall('tabs.open',{target},o),
+      close:(tabIds,o)=>sdkCall('tabs.close',{tabIds},o),
+      organize:(p,o)=>sdkCall('tabs.organize',p,o),
     }),
     apps:Object.freeze({
-      list:(p)=>callApi('apps.list',p),
+      list:(p)=>sdkCall('apps.list',p),
     }),
     automations:Object.freeze({
-      list:(p)=>callApi('automations.list',p),
+      list:(p)=>sdkCall('automations.list',p),
     }),
     kv:Object.freeze({
       get:(key)=>callApi('kv.get',{key}),
@@ -309,7 +323,6 @@ export default opensteer;
 
 /** Served at `/__opensteer/sdk.d.ts` for agents and editors authoring Opensteer Apps. */
 export const appSdkDts = `// Opensteer App SDK v1 — available globally on window.opensteer inside Opensteer Apps.
-export type OpensteerAppAccess = "none" | "read" | "read-write";
 export type OpensteerTheme = "light" | "dark";
 export type OpensteerEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv";
 
@@ -320,9 +333,6 @@ export interface OpensteerAppInfo {
   readonly version?: number;
   readonly latestVersion?: number;
   readonly connectionAvailable?: boolean;
-  readonly access: OpensteerAppAccess;
-  readonly approvedVersion?: number | null;
-  readonly stale: boolean;
   readonly theme: OpensteerTheme;
 }
 
@@ -409,8 +419,17 @@ export interface OpensteerSdk {
     listener?: (event: OpensteerChangeEvent) => void,
   ): () => void;
   readonly tools: {
+    /** Compatibility alias for home.tools.list(). */
     list(): Promise<{ readonly tools: readonly { readonly name: string; readonly title?: string; readonly description?: string; readonly inputSchema: unknown }[] }>;
+    /** Calls a tool declared by this plugin as the owner, even without a connection. */
     call(name: string, input: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<unknown>;
+  };
+  readonly home: {
+    readonly tools: {
+      list(): ReturnType<OpensteerSdk["tools"]["list"]>;
+      /** Calls a Home tool under this plugin's connection grant and mode. */
+      call(name: string, input: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<unknown>;
+    };
   };
   readonly tasks: {
     list(params?: {
@@ -434,7 +453,7 @@ export interface OpensteerSdk {
       params: { readonly message: string; readonly title?: string; readonly folder?: string },
       options?: { readonly idempotencyKey?: string },
     ): Promise<{ readonly task: OpensteerTaskSummary } | OpensteerCommandReceipt>;
-    /** Sends a message to an approval-required task. For full-access tasks, call ui.draftMessage(). */
+    /** Sends a message through the Home command door using the plugin's connection. */
     send(
       taskId: string,
       params: { readonly text: string },

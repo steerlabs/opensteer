@@ -45,7 +45,7 @@ it("sends plugin tools through the page RPC with the frame token and operation k
     addEventListener() {},
   });
   await expect(
-    window.opensteer.tools.call("opensteer_command", { command: {} }, { idempotencyKey: "key" }),
+    window.opensteer.tools.call("greet", { name: "Ada" }, { idempotencyKey: "key" }),
   ).resolves.toEqual(result);
   expect(fetch).toHaveBeenCalledWith("/__opensteer/api/rpc", {
     method: "POST",
@@ -57,7 +57,7 @@ it("sends plugin tools through the page RPC with the frame token and operation k
     },
     body: JSON.stringify({
       method: "tools.call",
-      params: { name: "opensteer_command", input: { command: {} } },
+      params: { name: "greet", input: { name: "Ada" } },
       idempotencyKey: "key",
     }),
   });

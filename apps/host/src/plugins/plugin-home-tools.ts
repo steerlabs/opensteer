@@ -55,14 +55,14 @@ export class PluginHomeTools {
         if (!current || current.connectionId !== caller.connectionId) throw unavailable();
         return current;
       };
-      return this.#tools.callInternalTool(caller, resolveCaller, name, input, identity);
+      return this.#tools.callInternalToolResult(caller, resolveCaller, name, input, identity);
     });
   }
 }
 
 export type PluginHomeToolService = Pick<
   OpensteerMcpService,
-  "pluginCaller" | "listInternalTools" | "callInternalTool"
+  "pluginCaller" | "listInternalTools" | "callInternalToolResult"
 >;
 
 const maxInFlightPerPlugin = 8;

@@ -837,11 +837,13 @@ export class AppGateway {
         return;
       }
       const queryStart = (input.request.url ?? "").indexOf("?");
-      const eventTokenParam =
-        queryStart >= 0
-          ? new URLSearchParams((input.request.url ?? "").slice(queryStart + 1)).get("token")
-          : null;
-      const eventToken = this.#verifyBridgeToken(eventTokenParam ?? undefined, input.identity);
+      const eventQuery = new URLSearchParams(
+        queryStart >= 0 ? (input.request.url ?? "").slice(queryStart + 1) : "",
+      );
+      const eventToken = this.#verifyBridgeToken(
+        eventQuery.get("token") ?? undefined,
+        input.identity,
+      );
       if (!eventToken) {
         sendJson(403, {
           ok: false,
@@ -861,6 +863,7 @@ export class AppGateway {
         sessionId: input.identity.sessionId,
         calledVersion: eventToken.version,
         generation: eventToken.generation,
+        kinds: eventQuery.get("kinds") ?? "*",
         signal: input.controller.signal,
         write: (chunk) => {
           if (input.reply.writableEnded || input.controller.signal.aborted) return;

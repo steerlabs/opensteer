@@ -214,7 +214,7 @@ export class MockProgrammableApps {
       return { deleted: pluginKv.delete(key) };
     }
 
-    if (method === "tools.list") return { tools: [] };
+    if (method === "home.tools.list") return { tools: [] };
     throw new HostClientRequestError({
       code: "not_found",
       status: 404,

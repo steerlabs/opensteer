@@ -25,7 +25,7 @@ import type { AutomationSecrets } from "./automation-secrets.js";
 import type { Clock } from "@opensteer/shared/clock";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 interface TriggerServiceOptions {
-  readonly onChanged?: () => void;
+  readonly onChanged?: (triggerId: TriggerId) => void;
   readonly onInterruptFiring?: (firing: RunningFiringRef) => void;
   readonly onOccurrenceQueued: (occurrence: TriggerOccurrence) => void;
   readonly onWatchChanged?: (triggerId: TriggerId) => void;
@@ -115,7 +115,7 @@ export class TriggerService {
       source: input.source,
       ...(webhookRouteKey ? { webhookRouteKey } : {}),
     });
-    this.#onChanged?.();
+    if (!wasDuplicate) this.#onChanged?.(trigger.id);
     const result = { trigger, revision, wasDuplicate };
     if (result.trigger.kind === "watch") this.#onWatchChanged?.(result.trigger.id);
     if (result.trigger.kind !== "webhook") return result;
@@ -257,7 +257,7 @@ export class TriggerService {
       ...(commandIdentity ? { commandIdentity } : {}),
       ...(actorConnectionId ? { actorConnectionId } : {}),
     });
-    this.#onChanged?.();
+    this.#onChanged?.(updated.trigger.id);
     if (updated.trigger.kind === "watch") this.#onWatchChanged?.(updated.trigger.id);
     return updated;
   }
@@ -317,7 +317,7 @@ export class TriggerService {
       },
     });
     if (changed) {
-      this.#onChanged?.();
+      this.#onChanged?.(trigger.id);
       if (trigger.kind === "watch") this.#onWatchChanged?.(trigger.id);
     } else if (replayed && trigger.kind === "watch") {
       // Recover a watch whose restart committed before a missed post-commit wake,
@@ -341,7 +341,7 @@ export class TriggerService {
       ...(actorConnectionId ? { actorConnectionId } : {}),
     });
     const { trigger } = result;
-    this.#onChanged?.();
+    this.#onChanged?.(trigger.id);
     if (trigger.kind === "watch") this.#onWatchChanged?.(trigger.id);
     for (const firing of result.runningFirings) {
       this.#onInterruptFiring?.(firing);
@@ -362,7 +362,7 @@ export class TriggerService {
       ...(commandIdentity ? { commandIdentity } : {}),
       ...(actorConnectionId ? { actorConnectionId } : {}),
     });
-    this.#onChanged?.();
+    this.#onChanged?.(trigger.id);
     return trigger;
   }
   async run(
@@ -387,7 +387,7 @@ export class TriggerService {
       ...(commandIdentity ? { commandIdentity } : {}),
       ...(actorConnectionId ? { actorConnectionId } : {}),
     });
-    this.#onChanged?.();
+    this.#onChanged?.(triggerId);
     this.#onOccurrenceQueued(occurrence);
     return occurrence;
   }
@@ -401,7 +401,7 @@ export class TriggerService {
     readonly routeKey: string;
   }) {
     const enqueued = await this.#store.enqueueWebhook(input);
-    this.#onChanged?.();
+    this.#onChanged?.(enqueued.occurrence.triggerId);
     this.#onOccurrenceQueued(enqueued.occurrence);
     return enqueued;
   }
@@ -422,7 +422,7 @@ export class TriggerService {
       ...(actorConnectionId ? { actorConnectionId } : {}),
     });
     if (result.canceledOccurrenceIds.length > 0 && this.#onChanged) {
-      this.#onChanged();
+      this.#onChanged(input.triggerId);
     }
     return result;
   }
