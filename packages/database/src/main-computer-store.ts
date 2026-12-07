@@ -336,7 +336,7 @@ export async function resolveMainComputerTarget(
   }
   const device = await database
     .selectFrom("devices")
-    .select(["id", "name", "kind", "platform"])
+    .select(["id", "name", "kind", "platform", "ownerKind"])
     .where("id", "=", target.deviceId)
     .where("removedAt", "is", null)
     .executeTakeFirst();
@@ -360,7 +360,7 @@ export async function resolveMainComputerTarget(
     .where("runners.kind", "=", "main")
     .where("runners.revokedAt", "is", null)
     .executeTakeFirst();
-  if (driven)
+  if (driven || device.ownerKind === "deployment")
     throw new OpensteerError({
       code: "conflict",
       message: "This Mac is already the main computer.",

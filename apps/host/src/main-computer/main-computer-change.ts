@@ -323,7 +323,7 @@ export class MainComputerChange {
         return;
       }
       case "sealing":
-        await this.#ports.seal.seal(change.transferId!);
+        await this.#ports.seal.seal(change.transferId!, signal);
         await this.#transition(change, { step: "backing-up", fraction: 0 });
         return;
       case "backing-up": {

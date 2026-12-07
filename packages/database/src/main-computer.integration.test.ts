@@ -1,5 +1,12 @@
 import { expect } from "vitest";
-import { admitExecution, assertHomeMayStartWork, homeWaitingReason } from "./index.js";
+import {
+  admitExecution,
+  assertHomeMayStartWork,
+  commandHolds,
+  commandRule,
+  homeWaitingReason,
+} from "./index.js";
+import { commandRow } from "@opensteer/protocol/command-table";
 import {
   ensureMainComputerRow,
   endLease,
@@ -405,5 +412,40 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       resolveMainComputerTarget(database, { kind: "cloud-computer", computerId: "cc_new" }, {}),
     ).resolves.toEqual({ kind: "cloud-computer", computerId: "cc_new" });
     expect(await readHomeDatabaseBytes(database)).toBeGreaterThan(0);
+  });
+
+  it("hides and refuses backup.run and mainComputer.change.* for every agent caller", () => {
+    const personOnlyCommands = [
+      "backup.run",
+      "mainComputer.change.start",
+      "mainComputer.change.cancel",
+    ] as const;
+    for (const type of personOnlyCommands) {
+      const row = commandRow(type);
+      expect(
+        commandHolds(type, { scope: null, grant: null, mode: "full-access" }),
+      ).toBe(false);
+      expect(
+        commandHolds(type, {
+          scope: "everything",
+          grant: { scope: "everything" },
+          mode: "full-access",
+        }),
+      ).toBe(false);
+      expect(
+        commandRule(row, 0, {
+          connection: null,
+          mode: "full-access",
+          reach: true,
+        }),
+      ).toEqual({ answer: "not_found" });
+      expect(
+        commandRule(row, 0, {
+          connection: { grant: "everything" },
+          mode: "full-access",
+          reach: true,
+        }),
+      ).toEqual({ answer: "not_found" });
+    }
   });
 });

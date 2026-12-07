@@ -12,7 +12,8 @@ const mac = { kind: "device", deviceId: "dev_other" } as const;
 async function harness(
   input: {
     readonly managed?: boolean;
-    readonly backup?: (signal?: AbortSignal) => Promise<void>;
+    readonly seal?: (transferId: string, signal?: AbortSignal) => Promise<void>;
+  readonly backup?: (signal?: AbortSignal) => Promise<void>;
     readonly state?: MemoryMainComputerState;
     readonly account?: FakeMainComputerAccount;
   } = {},
@@ -32,9 +33,10 @@ async function harness(
     deploymentId,
     hostInstanceId,
     seal: {
-      seal: async (transferId) => {
+      seal: async (transferId, signal) => {
         steps.push(`seal:${transferId}`);
         await state.seal({ transferId, at: new Date(now) });
+        await input.seal?.(transferId, signal);
       },
       unseal: async (transferId) => {
         steps.push(`unseal:${transferId}`);
@@ -243,6 +245,28 @@ describe("MainComputerChange", () => {
     await change.cancel();
     await change.idle();
     expect(account.transfers[0]!.backupId).toBeUndefined();
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+  });
+
+  it("aborts sealing immediately when the person cancels, cancels at the Account, and unseals", async () => {
+    let sealStarted!: () => void;
+    const sealing = new Promise<void>((resolve) => {
+      sealStarted = resolve;
+    });
+    const { change, state, account, steps } = await harness({
+      seal: (_transferId, signal) =>
+        new Promise((_, reject) => {
+          sealStarted();
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    });
+    await change.start(mac);
+    await sealing;
+    await change.cancel();
+    await change.idle();
+    expect(steps).toEqual(["seal:trf_1", "unseal:trf_1"]);
     expect(account.transfer?.state).toBe("cancelled");
     expect(state.row!.sealedTransferId).toBeNull();
     expect(state.row!.change).toBeNull();
