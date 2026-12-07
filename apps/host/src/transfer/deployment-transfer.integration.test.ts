@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
 import { createId, type DeploymentId, type EnvironmentId } from "@opensteer/core";
@@ -20,6 +21,7 @@ import type { HostConfig } from "@opensteer/config";
 import {
   beginDeploymentAdoption,
   databaseIsEmpty,
+  deploymentAdoptionUnfinished,
   deploymentPredecessorVerificationKeys,
   DeploymentAdoptionUnfinishedError,
   ensureDeployment,
@@ -404,6 +406,59 @@ it(
           .where("id", "=", deviceEnvironmentId)
           .executeTakeFirstOrThrow(),
       ).toEqual({ kind: "main" });
+      await destination.close();
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);
+
+it(
+  "exports and adopts only the credential key that opens the Home's secrets",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-key-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { source, credentialKey } = await seedSource(bin, "change");
+      const keyPath = join(source.config.dataDirectory, "keys", "credential-v1.key");
+      const options = { quiesced: true, agentHome: source.config.personal!.agentHome };
+      const exportTo = (name: string) =>
+        exportDeployment(
+          source.config,
+          createWriteStream(join(scratch, name), { flags: "wx" }),
+          options,
+        );
+
+      // A missing key is not made up for the export.
+      await rm(keyPath);
+      await expect(exportTo("no-key.osarchive")).rejects.toThrow(/credential encryption key/u);
+      await expect(readFile(keyPath)).rejects.toMatchObject({ code: "ENOENT" });
+      // Nor does another key pass.
+      await writeFile(keyPath, `${randomBytes(32).toString("base64url")}\n`, { mode: 0o600 });
+      await expect(exportTo("other-key.osarchive")).rejects.toThrow(
+        /does not open this Home's secrets/u,
+      );
+
+      // An archive carrying another key is refused before the adoption completes.
+      await writeFile(keyPath, `${credentialKey.toString("base64url")}\n`, { mode: 0o600 });
+      await exportTo("home.osarchive");
+      const plain = gunzipSync(await readFile(join(scratch, "home.osarchive")));
+      // The key entry's 32 bytes come just before its padding and the two end blocks.
+      randomBytes(32).copy(plain, plain.length - 1024 - 512);
+      const altered = join(scratch, "altered.osarchive");
+      await writeFile(altered, gzipSync(plain));
+      const target = await emptyDatabase();
+      const destination = await computer("wrong-key", target.url, bin);
+      await expect(
+        adoptDeployment(
+          destination.config,
+          { unauthenticatedPlain: createReadStream(altered) },
+          { kind: "change" },
+        ),
+      ).rejects.toThrow(/does not open this Home's secrets/u);
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
       await destination.close();
       await source.close();
     } finally {

@@ -29,13 +29,14 @@ import {
   findPersonalSettings,
   migrateToLatest,
   migrationProvider,
+  OpensteerStore,
   type DatabaseSchema,
   type DeploymentAdoptionReport,
 } from "@opensteer/database";
 import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
 import type { Kysely } from "kysely";
-import { loadOrCreateCredentialKey } from "../identity/credential-service.js";
+import { CredentialService, loadCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
 import { archivedTreeDirectories } from "./archived-trees.js";
@@ -115,7 +116,9 @@ export async function exportDeployment(
     ...(config.privateKeyPath ? { privateKeyPath: config.privateKeyPath } : {}),
     ...(config.publicKeyPath ? { publicKeyPath: config.publicKeyPath } : {}),
   });
-  const credentialKey = await loadOrCreateCredentialKey({
+  // The key the Home already has, never a new one: a made-up key would travel with an archive
+  // whose secrets it cannot open.
+  const credentialKey = await loadCredentialKey({
     dataDirectory,
     ...(config.credentialKeyPath ? { keyPath: config.credentialKeyPath } : {}),
   });
@@ -131,6 +134,10 @@ export async function exportDeployment(
       .executeTakeFirstOrThrow();
     if (deployment.activeHostInstanceId !== hostInstance.hostInstanceId)
       throw new Error("This Home's database belongs to another Host instance than this computer's");
+    await new CredentialService({
+      key: credentialKey,
+      store: new OpensteerStore(database),
+    }).assertOpensExistingSecrets();
     const latest = await sql<{
       name: string;
     }>`select max(name) as name from public.kysely_migration`.execute(database);
@@ -352,6 +359,10 @@ export async function adoptDeployment(
     await rm(work, { recursive: true, force: true });
     staged = undefined;
     await migrateToLatest(database);
+    await new CredentialService({
+      key: credentialKey,
+      store: new OpensteerStore(database),
+    }).assertOpensExistingSecrets();
     const origin = config.canonicalOrigin.origin;
     const adoption = await completeDeploymentAdoption(
       database,
