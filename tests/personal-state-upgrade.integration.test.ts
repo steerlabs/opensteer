@@ -314,6 +314,9 @@ test("carries a person's work from a database the released Home last migrated th
       pluginConnectionsMigrationName,
       "0152_hosted_plugin_versions_contract",
       "0153_plugin_final_cutover_contract",
+      "0154_plugin_access_off_or_all",
+      "0155_plugin_parts_contract",
+      "0156_plugin_workflow_authority",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {
