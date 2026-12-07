@@ -74,7 +74,6 @@
   presence, on any device.
 - **A Mac without Touch ID** cannot prompt from the Mac app, so it signs in again too, and Erase
   there goes ahead without a prompt.
-- **The main computer's own Mac app is not a device of itself yet**, so it signs in again too.
 - **A used proof is remembered in memory.** A Home that restarts inside the two minutes a proof
   lasts may accept that proof once more, for the same command and input.
 

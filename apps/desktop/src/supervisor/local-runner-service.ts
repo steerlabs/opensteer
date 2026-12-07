@@ -19,6 +19,7 @@ import {
   harnessExecutableEnvironmentVariable,
   shipsHarnessRuntimeBytes,
   type DeploymentId,
+  type RunnerId,
   type ShippedHarnessKind,
   type PresenceProof,
 } from "@opensteer/core";
@@ -61,7 +62,13 @@ import {
   type AccountDeploymentConnectionSource,
 } from "@opensteer/client/connections";
 import { readPrivateFileText } from "@opensteer/shared/atomicPrivateFile";
-import { createHash, createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  randomUUID,
+  type KeyObject,
+} from "node:crypto";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
@@ -195,6 +202,13 @@ export interface LocalRunnerServiceDependencies {
   readonly now?: () => number;
   /** The Deployment's typed Host API, authenticated by that Deployment's own session partition. */
   readonly hostApi?: (deploymentId: DeploymentId, origin: string) => HostApiClient;
+  /**
+   * This Mac's own Opensteer, when it is the main computer: its Runner's key and the Home's
+   * origin, so the app here proves presence as a device Mac does. Null for any other Deployment.
+   */
+  readonly mainComputer?: (
+    deploymentId: DeploymentId,
+  ) => Promise<{ runnerId: RunnerId; privateKey: KeyObject; origin: string } | null>;
   /** Fences authentication and client traffic synchronously, before disk or teardown awaits. */
   readonly fenceDeployment?: (deploymentId: DeploymentId) => void;
   readonly clearDeploymentSession?: (deploymentId: DeploymentId) => Promise<void>;
@@ -329,6 +343,7 @@ export class LocalRunnerService {
     { generation: number; attempt: Promise<DesktopDeviceSessionBinding> }
   >();
   readonly #hostApiFor: LocalRunnerServiceDependencies["hostApi"];
+  readonly #mainComputer: LocalRunnerServiceDependencies["mainComputer"];
   readonly #fenceDeployment: NonNullable<LocalRunnerServiceDependencies["fenceDeployment"]>;
   readonly #clearDeploymentSession: NonNullable<
     LocalRunnerServiceDependencies["clearDeploymentSession"]
@@ -392,6 +407,7 @@ export class LocalRunnerService {
     this.#leaveFetch = dependencies.leaveFetch ?? fetch;
     this.#now = dependencies.now ?? (() => Date.now());
     this.#hostApiFor = dependencies.hostApi;
+    this.#mainComputer = dependencies.mainComputer;
     this.#fenceDeployment = dependencies.fenceDeployment ?? (() => undefined);
     this.#clearDeploymentSession = dependencies.clearDeploymentSession ?? (async () => undefined);
     this.#allowDeployment = dependencies.allowDeployment ?? (async () => undefined);
@@ -1009,12 +1025,19 @@ export class LocalRunnerService {
   > {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     const membership = (await readMemberships(this.#preferencePath)).runners[deploymentId];
-    if (this.#fenced.has(deploymentId) || membership?.state !== "active" || !membership.runnerId)
-      return null;
-    await this.bindDeviceSession(deploymentId);
-    const bound = (await readMemberships(this.#preferencePath)).runners[deploymentId];
-    if (bound?.state !== "active" || bound.boundSession?.id !== sessionId) return null;
-    const identity = await this.#signingIdentity(deploymentId, membership.runnerId);
+    let identity: { readonly privateKey: KeyObject };
+    if (this.#fenced.has(deploymentId) || membership?.state !== "active" || !membership.runnerId) {
+      // The main Mac's own Opensteer: the window's session is bound to the main computer.
+      const main = await this.#mainComputer?.(deploymentId);
+      if (!main || !(await this.#bindMainComputerSession(deploymentId, sessionId, main)))
+        return null;
+      identity = main;
+    } else {
+      await this.bindDeviceSession(deploymentId);
+      const bound = (await readMemberships(this.#preferencePath)).runners[deploymentId];
+      if (bound?.state !== "active" || bound.boundSession?.id !== sessionId) return null;
+      identity = await this.#signingIdentity(deploymentId, membership.runnerId);
+    }
     return ({ command, inputDigest }) => {
       const issuedAt = new Date().toISOString();
       return {
@@ -1028,6 +1051,42 @@ export class LocalRunnerService {
         }),
       };
     };
+  }
+
+  /**
+   * Binds the window's session to the main computer, with its Runner's key, when the Home has not:
+   * false when the window holds another session or it already belongs to another device.
+   */
+  async #bindMainComputerSession(
+    deploymentId: DeploymentId,
+    sessionId: string,
+    main: { readonly runnerId: RunnerId; readonly privateKey: KeyObject; readonly origin: string },
+  ): Promise<boolean> {
+    const host = this.#hostApi(deploymentId, main.origin);
+    const session = hostApiData(await host["sessions.list"]({})).sessions.find(
+      (candidate) => candidate.current,
+    );
+    if (!session || session.id !== sessionId) return false;
+    if (session.deviceId === main.runnerId) return true;
+    if (session.deviceId) return false;
+    const issuedAt = new Date().toISOString();
+    const result = hostApiData(
+      await host["commands.dispatch"]({
+        type: "machine.session.bind",
+        machineId: main.runnerId,
+        idempotencyKey: randomUUID(),
+        proof: {
+          issuedAt,
+          signature: createDeviceSessionBindingSignature(main.privateKey, {
+            deploymentId,
+            runnerId: main.runnerId,
+            sessionId,
+            issuedAt,
+          }),
+        },
+      }),
+    );
+    return result.type === "machine.session.bind";
   }
 
   /**
@@ -3146,7 +3205,7 @@ function safeDetail(error: unknown, secrets = networkCredentialSecrets(process.e
   return redactSecrets(message, secrets).slice(0, 2_000);
 }
 
-async function readDeviceSigningIdentity(directory: string) {
+export async function readDeviceSigningIdentity(directory: string) {
   const invalid = () => new Error("This Mac's device signing identity is unavailable.");
   const contents = await readPrivateFileText(path.join(directory, "identity.json"), 48 * 1024, {
     invalid,

@@ -23,7 +23,9 @@ import {
   harnessExecutableEnvironmentVariable,
   HostKeyFingerprintSchema,
   shipsHarnessRuntimeBytes,
+  type DeploymentId,
   type EnvironmentId,
+  type RunnerId,
 } from "@opensteer/core";
 import {
   ComputerAppSetupRequestSchema,
@@ -50,7 +52,8 @@ import {
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual, type KeyObject } from "node:crypto";
+import { readDeviceSigningIdentity } from "./local-runner-service.js";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -460,6 +463,30 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       return { local: false, reason: "not-local" };
     }
     return { local: true };
+  }
+
+  /**
+   * This Mac's main-computer Runner key, for the app here to prove presence with: only for the
+   * Opensteer this Mac runs, while it is ready and its Runner is the one enrolled there.
+   */
+  async mainComputerKey(deploymentId: DeploymentId): Promise<{
+    readonly runnerId: RunnerId;
+    readonly privateKey: KeyObject;
+    readonly origin: string;
+  } | null> {
+    const runtime = this.#runtime;
+    const manifest = await this.#files.load();
+    if (!runtime || !manifest || manifest.deploymentId !== deploymentId) return null;
+    const directory = (await this.#files.prepare(manifest)).runnerDataDirectory;
+    const enrolled = await this.#inspectRunnerIdentity(directory);
+    if (!enrolled?.enrolled || enrolled.runnerId !== manifest.runnerId) return null;
+    const identity = await readDeviceSigningIdentity(directory).catch(() => null);
+    if (!identity || identity.runnerId !== manifest.runnerId) return null;
+    return {
+      runnerId: identity.runnerId,
+      privateKey: identity.privateKey,
+      origin: runtime.localOrigin,
+    };
   }
 
   current(): Promise<PersonalHostRuntimeRecord | null> {
