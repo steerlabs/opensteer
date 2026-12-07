@@ -870,6 +870,21 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(await settingsRevision()).not.toBe(activated);
   });
 
+  it("puts the stock interface back as soon as the plugin behind it is removed", async () => {
+    const leaver = await choosingPlugin("Leaver");
+    await leaver.activate(1);
+    expect(await leaver.phoneBuild()).toBe(leaver.buildId);
+    // A removed plugin's connection has ended by what it is. Its Disconnect, which puts the
+    // stock interface back, is driven when the removal commits, not at the worker's next
+    // 30-second turn.
+    await leaver.dispatch({ type: "plugins.remove", pluginId: leaver.pluginId });
+    await vi.waitFor(async () => expect(await leaver.active()).toEqual([]), {
+      timeout: 5_000,
+      interval: 100,
+    });
+    expect(await leaver.phoneBuild()).toBeNull();
+  });
+
   it("ends the invocation when the agent that called it is disconnected", async () => {
     await connect({
       grant: { scope: "selected", tasks: true, resources: [] },

@@ -466,6 +466,93 @@ it("waits for the Apps switch to turn back on without marking the server failed"
   );
 }, 120_000);
 
+it("does not restart, without asking, a Full-access server whose connection was narrowed while its computer's Apps switch was off", async (test) => {
+  const { host, work, device, db } = await runnerHome(test);
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  // Started at Full access, so nobody was asked.
+  const pluginId = await publishLaunchAs(agent, device.id);
+  const open = () =>
+    db
+      .selectFrom("pluginServerAttempts")
+      .select(["connectionId", "admittedAccessMode"])
+      .where("resourceId", "=", pluginId)
+      .where("terminalEvidenceAt", "is", null)
+      .execute();
+  expect(await open()).toEqual([{ connectionId: agent.id, admittedAccessMode: "full-access" }]);
+
+  const reconnect = () => startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+  const offline = () =>
+    vi.waitFor(() =>
+      expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+    );
+  const setApps = async (apps: boolean) => {
+    const policy = await db
+      .selectFrom("devices")
+      .select(["accessPolicy", "accessPolicyRevision"])
+      .where("id", "=", device.id)
+      .executeTakeFirstOrThrow();
+    expect(
+      await host.api["commands.dispatch"]({
+        type: "machine.access.update",
+        deviceId: device.id,
+        expectedRevision: Number(policy.accessPolicyRevision),
+        policy: { ...policy.accessPolicy, apps },
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ ok: true, data: { outcome: "updated" } });
+  };
+
+  // Reconciles of this computer that finished with its stream up.
+  let reconciles = 0;
+  const reconcile = ServerPart.prototype.reconcile;
+  vi.spyOn(ServerPart.prototype, "reconcile").mockImplementation(async function (
+    this: ServerPart,
+    runnerId,
+  ) {
+    const hasStream = host.runtime.computerApps.mcpServerFence(runnerId) !== undefined;
+    const ready = await reconcile.call(this, runnerId);
+    if (hasStream && ready && runnerId === device.runnerId) reconciles += 1;
+    return ready;
+  });
+
+  // The computer comes back with Apps off: the server waits, its running intent kept.
+  await device.close();
+  await offline();
+  await setApps(false);
+  const blocked = await reconnect();
+  await vi.waitFor(() => expect(reconciles).toBeGreaterThan(0), { timeout: 15_000 });
+  expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
+    ok: true,
+    data: { server: { state: "stopped", desiredState: "running", lastError: null } },
+  });
+  expect(await open()).toEqual([]);
+
+  // The person narrows the agent below Full access while its server waits. Narrowing ends what
+  // the agent started above the new mode, as it does when the server is running.
+  expect(
+    await host.api["commands.dispatch"]({
+      type: "connection.update",
+      connectionId: agent.id,
+      expectedRevision: 1,
+      accessMode: "approval-required",
+      idempotencyKey: randomUUID(),
+    }),
+  ).toMatchObject({ ok: true });
+
+  await blocked.close();
+  await offline();
+  await setApps(true);
+  const seen = reconciles;
+  await reconnect();
+  await vi.waitFor(() => expect(reconciles).toBeGreaterThan(seen), { timeout: 15_000 });
+  // Nothing was handed to the computer under the narrowed connection, and nobody was asked.
+  expect(await open()).toEqual([]);
+  expect(
+    (await host.api["plugins.get"]({ pluginId })) as { data?: { server?: { state?: string } } },
+  ).not.toMatchObject({ data: { server: { state: "running" } } });
+}, 120_000);
+
 it("restarts a server the person approved for an agent below Full access after the Runner reconnects", async (test) => {
   const { host, work, device, db } = await runnerHome(test);
   // Below Full access, the agent's publish with a server asks the person.
