@@ -1390,6 +1390,51 @@ describe("MobileClient startup selection", () => {
     client.dispose();
   });
 
+  it("opens nothing saved while this phone is signed out of its Opensteer account", async () => {
+    const files = new MemoryPrivateFilesystem();
+    files.put(
+      "/private/selection.json",
+      JSON.stringify({ schemaVersion: 1, selectedDeploymentId: serverId }),
+    );
+    const { client } = open(testPort({ held: false }).factory, files, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    await client.catalog.upsertAndSelect(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+
+    await client.initialize();
+
+    expect(client.getSnapshot().account.account.status).toBe("signed-out");
+    expect(client.getSnapshot().selection).toMatchObject({ deploymentId: null, status: "ready" });
+    client.dispose();
+  });
+
+  it("removes a saved entry the signed-in account does not own once it signs in", async () => {
+    const { client, opened } = open(testPort({ held: false }).factory, new MemoryPrivateFilesystem(), {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    await client.catalog.upsertAndSelect(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+    vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
+      syncedDeploymentIds: [],
+      unavailable: [],
+    });
+    await client.initialize();
+
+    await signInTestAccount(client, opened);
+    await vi.waitFor(() => expect(client.getSnapshot().directory.status).toBe("ready"));
+    await settle();
+
+    expect(client.getSnapshot().catalog.deployments).toEqual([]);
+    expect(client.getSnapshot().selection.deploymentId).toBeNull();
+    client.dispose();
+  });
+
   it("publishes a remembered selection without waiting for an offline Host", async () => {
     const files = new MemoryPrivateFilesystem();
     const first = open(testPort({ held: true }).factory, files);
@@ -1451,7 +1496,10 @@ describe("MobileClient startup selection", () => {
       .spyOn(client.sessionExchange, "establish")
       .mockResolvedValue(sessionExchangeResponse());
     vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
-      await client.catalog.upsert(connectComputer(1));
+      await client.catalog.upsert({
+        ...connectComputer(1),
+        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+      });
       return {
         ownedDeploymentIds: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
@@ -4155,11 +4203,12 @@ it("restarts a pending computer link when an earlier selection lands mid-lookup"
     unavailable: [],
   });
   const thirdId = createId("deployment");
+  const source = { kind: "account", issuer: accountOrigin, subject: accountSubject } as const;
   await client.catalog.upsert(
-    asInput(testDeploymentConnection({ kind: "personal", deploymentId: otherId })),
+    asInput(testDeploymentConnection({ kind: "personal", deploymentId: otherId, source })),
   );
   await client.catalog.upsert(
-    asInput(testDeploymentConnection({ kind: "personal", deploymentId: thirdId })),
+    asInput(testDeploymentConnection({ kind: "personal", deploymentId: thirdId, source })),
   );
   await client.initialize();
   await signInTestAccount(client, opened);

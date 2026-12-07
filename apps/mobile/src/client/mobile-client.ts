@@ -259,6 +259,8 @@ export interface MobileClientOptions {
  */
 export class MobileClient {
   readonly portalOrigin: string | null;
+  /** A build with an account service opens nothing until the phone is signed in to it. */
+  readonly signInRequired: boolean;
   #pendingComputer: PendingComputer | null = null;
   #pendingGeneration = 0;
   #pendingAccount: string | null = null;
@@ -373,6 +375,7 @@ export class MobileClient {
     this.#afterMessageSent = options.afterMessageSent;
     this.#forgetMessageFiles = options.forgetMessageFiles;
     this.portalOrigin = options.portalOrigin ?? null;
+    this.signInRequired = options.accountOrigin !== null;
     this.#notificationPreviews = options.notificationPreviews ?? null;
     this.#savedViewCache = new SavedViewCache({
       store: options.savedViewStore ?? createMemorySavedViews(),
@@ -787,7 +790,9 @@ export class MobileClient {
       for (const connection of this.#seed) await this.catalog.upsertAndSelect(connection);
     }
     await this.oauth.reconcileCatalog();
-    if (remembered !== null && remembered !== undefined) {
+    // Signed out, nothing saved opens: signing in is how this phone reaches an Opensteer.
+    const signedIn = !this.signInRequired || this.oauth.accountIdentity() !== null;
+    if (signedIn && remembered !== null && remembered !== undefined) {
       // A Deployment this phone no longer holds is an ordinary thing to have
       // remembered — it was removed here, or dropped from the Account — and
       // forgetting it is the answer, not refusing to start.
@@ -800,7 +805,7 @@ export class MobileClient {
         await this.deselect();
       }
     }
-    if (this.#attachedDeploymentId === null && this.#pendingComputer === null) {
+    if (signedIn && this.#attachedDeploymentId === null && this.#pendingComputer === null) {
       await this.#operations.run(async () => {
         if (this.#attachedDeploymentId !== null || this.#pendingComputer !== null) return;
         const catalog = await this.catalog.load();
@@ -2855,6 +2860,8 @@ export class MobileClient {
         return;
       }
       if (this.#disposed || generation !== this.#directoryGeneration) return;
+      await this.#removeEntriesNotOwned();
+      if (this.#disposed || generation !== this.#directoryGeneration) return;
       this.#directoryIds = result.syncedDeploymentIds;
       this.#directoryState = {
         detail: null,
@@ -2883,6 +2890,26 @@ export class MobileClient {
         await this.#republish();
       }
       throw error;
+    }
+  }
+
+  /**
+   * A saved entry the signed-in account does not own leaves this phone with its login here once
+   * the account is read: the directory's own reconciliation drops another account's entries,
+   * and this drops an address an earlier release saved by hand.
+   */
+  async #removeEntriesNotOwned(): Promise<void> {
+    if (this.oauth.accountIdentity() === null) return;
+    const catalog = await this.catalog.load();
+    const unowned = catalog.deployments.filter(({ source }) => source.kind === "manual");
+    for (const { authority } of unowned) {
+      const id = authority.document.deploymentId;
+      await this.#integrationAttempts.clear(id);
+      await this.#notificationPreviews?.clear(id);
+      await this.#invalidateSavedView(id);
+      await this.#operations
+        .run(() => this.#removeNow(id, { revoke: false, removed: false }))
+        .catch(noop);
     }
   }
 

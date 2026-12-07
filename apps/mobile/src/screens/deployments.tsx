@@ -705,6 +705,7 @@ export function DeploymentsScreen(): ReactNode {
   const presentation = deploymentsPresentation({
     rows,
     hasAccountIdentity: identity !== null,
+    signInRequired: client.signInRequired,
     directoryStatus: directory.status,
     unavailableCount: directory.unavailable.length,
   });
