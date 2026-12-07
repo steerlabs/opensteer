@@ -137,7 +137,6 @@ export interface ComputerMcpSession {
 interface McpSessionEntry {
   exitUnconfirmed?: true;
   readonly serverId: IntegrationServerId;
-  readonly ownerAttemptId?: string | undefined;
   readonly onclose: (error: ComputerMcpSessionError | null) => void;
   readonly onmessage: (message: unknown) => void;
   /** Settles the open while the computer has not answered it. */
@@ -1886,10 +1885,9 @@ export class ComputerAppHub {
       if (this.#byRunner.get(input.runnerId) !== entry)
         throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     }
-    const sessionId = randomUUID();
+    const sessionId = input.owner?.id ?? randomUUID();
     const session: McpSessionEntry = {
       serverId: input.serverId,
-      ownerAttemptId: input.owner?.id,
       onclose: input.onclose,
       onmessage: input.onmessage,
       opening: null,
@@ -1989,11 +1987,21 @@ export class ComputerAppHub {
     )
       throw new ComputerMcpSessionError("offline", "That computer's connection changed.");
     if (!entry) return;
+    if (fence?.id) {
+      // A replacement stream can ask about the exact old session using its durable attempt ID.
+      const session = entry.mcpSessions.get(fence.id) ?? {
+        serverId,
+        onclose: () => {},
+        onmessage: () => {},
+        opening: null,
+      };
+      entry.mcpSessions.set(fence.id, session);
+      await this.#closeMcpSession(entry, fence.id, session);
+      return;
+    }
     await Promise.all(
       [...entry.mcpSessions].flatMap(([sessionId, session]) =>
-        session.serverId === serverId && (!fence?.id || session.ownerAttemptId === fence.id)
-          ? [this.#closeMcpSession(entry, sessionId, session)]
-          : [],
+        session.serverId === serverId ? [this.#closeMcpSession(entry, sessionId, session)] : [],
       ),
     ).catch((error: unknown) => {
       if (error instanceof OpensteerError && error.reason === "outcome_unknown")

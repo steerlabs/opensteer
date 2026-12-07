@@ -744,6 +744,10 @@ it("leaves the connection's server attempt unsettled when Disconnect loses Runne
   const server = await f.first({ kind: "connection", agentConnectionId: connectionId });
   const [attempt] = await f.store.attempts({ pluginId: server.pluginId, connectionId });
   expect(attempt).toMatchObject({ connectionId, generation: server.generation });
+  await f.part.onRunnerDisconnected(f.home.runnerId, attempt!.runnerConnectionId!);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+  });
   await connections.revoke(f.home.userId, connectionId);
   f.forgetRunner.abort();
   expect(
@@ -755,6 +759,9 @@ it("leaves the connection's server attempt unsettled when Disconnect loses Runne
       runnerConnectionId: attempt!.runnerConnectionId!,
     }),
   ).toBeUndefined();
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+  });
   expect(await f.store.attempts({ pluginId: server.pluginId, connectionId })).toMatchObject([
     { id: attempt!.id, terminalEvidenceAt: null, contactLostAt: expect.any(Date) },
   ]);

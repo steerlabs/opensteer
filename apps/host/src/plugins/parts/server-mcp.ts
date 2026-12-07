@@ -474,6 +474,7 @@ export class ServerMcp {
             maxTotalTimeout: serverInputTimeoutMs,
           },
         );
+        active.signal.throwIfAborted();
         session.answered();
         return sanitizeToolResult(answer, active.redactor());
       } finally {
@@ -511,7 +512,7 @@ export class ServerMcp {
     return results.every(Boolean);
   }
 
-  async stopAttempt(attempt: ServerAttempt): Promise<boolean> {
+  async stopAttempt(attempt: ServerAttempt, fence: PluginServerFence = attempt): Promise<boolean> {
     const session = this.#sessions.get(attempt.id);
     const closing = session?.close();
     if (attempt.backend === "http-mcp") return closing ?? false;
@@ -521,10 +522,11 @@ export class ServerMcp {
         this.#options.computer.stopMcpServer(
           attempt.runnerId,
           (attempt.transportResourceId ?? attempt.resourceId) as IntegrationServerId,
-          attempt,
+          { ...fence, id: attempt.id },
         ),
       );
-      return (await closing) ?? true;
+      await closing;
+      return true;
     } catch {
       return false;
     }
