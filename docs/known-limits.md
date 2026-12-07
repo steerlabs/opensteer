@@ -104,6 +104,24 @@
   address and setting up a private network from the Mac app are no longer offered. Sessions
   created earlier on a private network keep working.
 
+## Moving Opensteer onto a Mac, and away from it
+
+- **A Mac that stops being the main computer isn't reconnected as the same device.** Its own
+  Opensteer stops and is set aside beside where it was (`….moved-<instance>`), never deleted, and the person sees "Add this Mac to Opensteer" again: adding it
+  enrolls a new device, and the old one stays listed under Devices until removed. Taking over the
+  Home's own Runner identity as a device needs a Runner operation that isn't built.
+- **A Mac's earlier Opensteer is set aside before another is adopted onto it**, beside where it
+  was (`….before-<instance>`), and put back if that move stops. A non-empty `~/Opensteer` is
+  renamed to `~/Opensteer.before-<instance>` the same way, because adoption needs it empty.
+- **Moving onto a Mac may ask for a fresh sign-in.** The Account wants a recent one to claim the
+  move, so unless this Mac signed in within the last 15 minutes the move stops at "Sign in again
+  to keep going".
+- **Setting up the moved Opensteer is cut off after 10 minutes**, the longest one process may
+  run on a Mac; a larger Opensteer stops there, retries, and may need an update to finish.
+- **A move whose outcome isn't known is not retried by guessing.** It goes on only from the
+  step its record names; claiming again after setup began would replace the move's completion
+  token, so a move past that point is finished or stopped, never claimed twice.
+
 ## Not built, on purpose
 
 Sharing live Chrome tabs with agents (the Chrome extension only copies one site's sign-in after
