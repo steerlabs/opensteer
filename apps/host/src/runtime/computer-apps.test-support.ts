@@ -763,25 +763,21 @@ export async function expectPluginSettingRefusal(
   namespace: string,
   path: string,
   input: Record<string, unknown>,
-  label: "Read-only" | "Off",
+  label: "Off",
 ) {
   const blocked = {
     code: "access_denied",
     message: expect.stringContaining(label),
     next: expect.stringMatching(/person.*Plugins/u),
   };
-  // Off keeps the whole app, so its namespace says so once; Read-only keeps each write.
+  // Off keeps the whole app, so its namespace says so once.
   const search = await gateway.call("plugin_search", { namespace });
   const describe = await gateway.call("plugin_describe", { paths: [path] });
   for (const found of [search, describe]) {
     const items = found.items as { path: string; blocked?: unknown }[];
     expect(items.map((item) => item.path)).toContain(path);
-    if (label === "Off") {
-      expect(found.namespaces).toEqual([expect.objectContaining({ blocked })]);
-      expect(items.filter((item) => "blocked" in item)).toEqual([]);
-    } else {
-      expect(items.find((item) => item.path === path)).toMatchObject({ blocked });
-    }
+    expect(found.namespaces).toEqual([expect.objectContaining({ blocked })]);
+    expect(items.filter((item) => "blocked" in item)).toEqual([]);
   }
   expect((await pluginCall(gateway, path, input)).raw).toMatchObject({
     isError: true,

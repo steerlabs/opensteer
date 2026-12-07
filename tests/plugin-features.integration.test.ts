@@ -622,7 +622,9 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
   expect(approved.id).toBe(first);
   expect(approved.approval).toEqual({ tool: "reviewed", arguments: { source: "reviewed" } });
   // A waiting scheduled run is answered as the Request it opened (`request.respond`), the one
-  // answer path; the plugin's page only shows that it waits.
+  // answer path, as supervised-plugin-writes' "asks through a Request and resumes the same
+  // Supervised firing" shows; the plugin's page only shows that it waits. This legacy fixture's
+  // run has no Request, so it is never answered and never runs.
   // History that outgrows one IPC message still reads: the newest page, each row bounded.
   const prefix = randomUUID();
   await sql`INSERT INTO plugin_engine.plugin_engine_scheduled_runs
@@ -706,7 +708,8 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     (await service.call({ calls: { path: ticksPath!, input: {} } }, owner)).result,
   ).toMatchObject({
     status: "completed",
-    execution: { value: { ok: true, value: [{ account: fixture.account, source: "reviewed" }] } },
+    // The unanswered legacy run never called the reviewed tool, so it holds no account.
+    execution: { value: { ok: true, value: [] } },
   });
   await api.command(
     {
@@ -1371,7 +1374,7 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   ).toBe(false);
 });
 
-test.each(["off", "read-only"] as const)(
+test.each(["off"] as const)(
   "a saved schedule wakes a stopped engine and %s plugins cannot do background work",
   async (access) => {
     const fixture = await install("Wake fixture", 1, false);

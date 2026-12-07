@@ -222,7 +222,8 @@ describe("dispatchCommand", () => {
       "never gives a command to a handler written for the person, for any type (%s)",
       async (_admission, admit) => {
         // Generated from the table: every family, every type. A handler that takes the session's
-        // user as authority would make the agent the owner; the agent's command waits instead.
+        // user as authority would make the agent the owner: an ask waits for the person, and a
+        // command the rule runs now reaches no handler at all.
         const { registry, calls } = spyRegistry();
         for (const type of types) {
           const command = sample(type);
@@ -241,6 +242,13 @@ describe("dispatchCommand", () => {
             await expect(outcome, type).rejects.toMatchObject({
               code: "not_found",
               message: "That item is unavailable.",
+            });
+          else if (answer === "now")
+            // Every type the rule runs has an agents' handler (`listing-truth.test.ts`); a
+            // handler written for the person is never given the command: the door stops instead.
+            await expect(outcome, type).rejects.toMatchObject({
+              code: "internal",
+              message: `No agent handler for ${type}`,
             });
           else {
             // An ask about an ask points at the Request the person already has; others wait.

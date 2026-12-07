@@ -1466,9 +1466,9 @@ describe("what a connected agent may use, device by device", () => {
     await vi.waitFor(() => expect(toggle(accounts(), "GitHub")).not.toBeNull(), {
       timeout: 4000,
     });
-    // Limited by its owner: said in words, with no level to pick.
+    // Its owner set it to All (a plugin is Off, and not offered, or All): no limit to say.
     const stripe = toggle(accounts(), "Stripe")!.closest(".card__row")!;
-    expect(stripe.textContent).toContain("Read only");
+    expect(stripe.textContent).not.toContain("Read only");
     expect(accounts().querySelector("select")).toBeNull();
     await act(async () => toggle(accounts(), "GitHub")!.click());
     const level = accounts().querySelector<HTMLSelectElement>(

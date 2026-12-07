@@ -2088,13 +2088,17 @@ export async function admitCommand(
       )
     )
       return { execution, reach: outOfReach, unavailable: true };
-    const reach = await commandReach(
-      transaction,
-      execution,
-      row,
-      (row.governs as (command: Command) => CommandResource)(input.command),
-      input.command,
-    );
+    const governed = (row.governs as (command: Command) => CommandResource)(input.command);
+    // A plugin the person turned Off refuses every agent command about it, as its tools do; only
+    // the switch itself is the rule's to decide.
+    if (
+      governed.kind === "plugin" &&
+      governed.id !== null &&
+      input.command.type !== "plugins.access.set" &&
+      !(await pluginOn(transaction, input.ownerUserId, governed.id))
+    )
+      return { execution, reach: outOfReach, pluginOff: true };
+    const reach = await commandReach(transaction, execution, row, governed, input.command);
     // A connected agent's lineage starts work on a computer other than the Home's own only where
     // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
     // that starts or steers work in a task or automation there. A command that only takes
@@ -2112,11 +2116,17 @@ export async function admitCommand(
       return { execution, reach: outOfReach };
     return { execution, reach };
   };
-  const { execution, reach, unavailable } =
+  const { execution, reach, unavailable, pluginOff } =
     database.isTransaction || !connectionId
       ? await admit(database)
       : await withDatabaseTransaction(database, admit);
   if (unavailable) return { answer: "not_found", face: undefined, execution };
+  if (pluginOff)
+    throw new OpensteerError({
+      code: "forbidden",
+      message: "This plugin is Off for agents.",
+      next: "The person can change this plugin’s access in Plugins. Continue with the tools you can use.",
+    });
   const connection = execution.agentConnection;
   if (input.command.type === "plugins.publish" && !reach.reach)
     return { answer: "not_found", face: undefined, execution };
