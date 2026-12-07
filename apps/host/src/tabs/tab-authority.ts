@@ -15,7 +15,6 @@ import {
   OpensteerStore,
   PluginStore,
   pluginListLimit,
-  findPersonalSettings,
   integrationConnectionGrantTarget,
   resolveResourceAccess,
   admitExecution,
@@ -207,12 +206,8 @@ function tabTargetAuthority(
       );
       if (!plugin) return false;
       pluginId = plugin.id;
-      // A page is on its server's computer, or on the Home's own.
-      const place =
-        plugin.placement?.computerId ??
-        (await findPersonalSettings(database))?.agentHome.computerId;
-      if (!place) return false;
-      computerId = await new OpensteerStore(database).requireSelfDeviceId(place);
+      if (!plugin.pageComputerId) return false;
+      computerId = await new OpensteerStore(database).requireSelfDeviceId(plugin.pageComputerId);
     } else if (profileId) {
       const profile = (await (profiles ??= profileRows.execute())).find(
         (profile) => profile.id === profileId,

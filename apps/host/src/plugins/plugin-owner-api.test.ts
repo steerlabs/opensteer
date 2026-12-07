@@ -320,6 +320,7 @@ function setup(
         transportId: null,
         pageSource: null,
         placement: null,
+        pageComputerId: null,
         hosted: null,
         shared: false,
         access: "all",

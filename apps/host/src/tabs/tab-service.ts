@@ -1,5 +1,5 @@
 import type { OpensteerStore } from "@opensteer/database";
-import { PluginStore, findPersonalSettings, requireSelfDeviceId } from "@opensteer/database";
+import { PluginStore, requireSelfDeviceId } from "@opensteer/database";
 import { normalizeToolError } from "@opensteer/agent-tools";
 import {
   OpensteerError,
@@ -1796,9 +1796,7 @@ async function pluginPage(database: TabDatabase, ownerId: UserId, pluginId: stri
   });
   const plugin = items[0];
   if (!plugin || plugin.access === "off" || plugin.pageSource === null) notFound();
-  // A page is on its server's computer, or on the Home's own.
-  const place =
-    plugin.placement?.computerId ?? (await findPersonalSettings(database))?.agentHome.computerId;
+  const place = plugin.pageComputerId;
   if (!place) notFound();
   const activation: PluginPageActivation = {
     version: plugin.version,

@@ -40,6 +40,7 @@ import {
   OpensteerError,
   type UserId,
   type RunId,
+  type RunnerId,
   type ThreadId,
 } from "@opensteer/core";
 import type { DatabaseSchema, PluginStaticPages } from "./schema.js";
@@ -128,6 +129,8 @@ export interface PluginInventoryItem {
   readonly transportId: string | null;
   readonly pageSource: PluginPageSource;
   readonly placement: PluginPlacement | null;
+  /** The computer the plugin's page is on: its server's, or the Home's own. */
+  readonly pageComputerId: RunnerId | null;
   readonly hosted: Pick<PluginHostedRecord, "status" | "kind"> | null;
   readonly shared: boolean;
   readonly access: "all" | "off";
@@ -911,6 +914,9 @@ export class PluginStore {
           'port', placement.port, 'generation', placement.generation, 'desiredState', placement.desired_state,
           'retired', placement.retired, 'lastError', placement.last_error, 'launchPending', placement.launch_pending,
           'launchDigest', placement.launch_digest) end`.as("placement"),
+        sql<RunnerId | null>`coalesce(placement.computer_id, (
+          select agent_home_computer_id from personal_settings where singleton_key = 'personal'
+        ))`.as("pageComputerId"),
         sql<string>`lower(plugin.name)`.as("sortName"),
         shared,
       ])

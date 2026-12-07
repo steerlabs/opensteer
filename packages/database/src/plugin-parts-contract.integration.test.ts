@@ -1041,8 +1041,17 @@ it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps
       '{"kind":"attach","launch":{"type":"streamable-http","url":"http://127.0.0.1:1234","headers":{}}}'::jsonb ||
         case when id = 'fixture-1' then '{"transportId":"legacy-server"}'::jsonb else '{}'::jsonb end, now()
     from plugins`.execute(tx);
+    // One server is on a second computer, not the Home's own.
+    await sql`insert into runners select (jsonb_populate_record(runner, ${JSON.stringify({
+      id: "second-computer",
+      name: "Second computer",
+      kind: "local",
+      public_key_fingerprint: "second-fingerprint",
+      enrollment_token_hash: "second-enrollment",
+    })}::jsonb)).* from runners runner where runner.id = ${home.runnerId}`.execute(tx);
     await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
-    select id, ${home.runnerId}, 1, 3, 'running' from plugins`.execute(tx);
+    select id, case when id = 'fixture-2' then 'second-computer' else ${home.runnerId} end, 1, 3,
+      'running' from plugins`.execute(tx);
   });
   let statements = 0;
   const counter: KyselyPlugin = {
@@ -1061,10 +1070,26 @@ it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps
   expect(all.items.find(({ id }) => id === "fixture-1")?.transportId).toBe("legacy-server");
   expect(all.items.find(({ id }) => id === "fixture-2")?.transportId).toBeNull();
   expect(
-    all.items.every(({ placement, server }) => server && placement?.computerId === home.runnerId),
+    all.items.every(
+      ({ id, placement, server }) =>
+        server &&
+        placement?.computerId === (id === "fixture-2" ? "second-computer" : home.runnerId),
+    ),
   ).toBe(true);
+  // A page is on its server's computer.
+  expect(all.items.every((item) => item.pageComputerId === item.placement?.computerId)).toBe(true);
   const page = await store.inventoryPage(home.userId, { limit: 10 });
   await publication("insert-before-cursor", "A fixture", { pages, pageSource: "pages" });
+  // With no server, it is on the Home's own computer.
+  await sql`update personal_settings set agent_home_computer_id = 'second-computer'`.execute(
+    database,
+  );
+  expect((await store.inventoryPage(home.userId, { limit: 1 })).items).toMatchObject([
+    { name: "A fixture", placement: null, pageComputerId: "second-computer" },
+  ]);
+  expect(
+    (await store.inventoryPage(home.userId, { limit: 1, pluginIds: ["fixture-1"] })).items,
+  ).toMatchObject([{ pageComputerId: home.runnerId }]);
   const after = await store.inventoryPage(home.userId, { limit: 10, cursor: page.nextCursor! });
   expect(after.items.map(({ id }) => id)).toEqual(all.items.slice(10, 20).map(({ id }) => id));
   const pagesOnly = await store.inventoryPage(home.userId, {
