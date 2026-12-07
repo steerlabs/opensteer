@@ -86,10 +86,10 @@ export interface CommandFace {
    */
   readonly readWrite?: true;
   /**
-   * What it starts goes on after the command returns, in the governed thing's lineage. A
-   * connection acting on another lineage's thing asks: its Stop and Disconnect would not reach it.
+   * What it starts goes on after the command returns. True uses the governed thing's lineage.
+   * "person" means the effect has no connection lineage that can Stop or Disconnect it.
    */
-  readonly lineage?: true;
+  readonly lineage?: true | "person";
 }
 
 export type CommandResourceKind = (typeof commandResourceKinds)[number];
@@ -953,7 +953,7 @@ export const commandTable: CommandTable = {
   "plugins.install": {
     family: "plugins",
     scope: "new",
-    // Its code runs later wherever the plugin is used, in no connection's lineage (X11).
+    // A new plugin belongs to the installer's lineage, like a new publication (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: () => resource("plugin"),
@@ -984,10 +984,9 @@ export const commandTable: CommandTable = {
   "plugins.share.grant": {
     family: "plugins",
     scope: "nameable",
-    // Anyone with the link may open the page: it widens who sees the person's data, and the link
-    // works on after the command, in no connection's Disconnect set (X11). Full access runs now;
-    // below it, and for a connection, the person is asked.
-    faces: one("widen-self", { lineage: true }),
+    // Anyone with the link may open the page. The hosted link survives the publisher's Stop and
+    // Disconnect, so even a connection that published the plugin asks the person (X11).
+    faces: one("widen-self", { lineage: "person" }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
   },
@@ -1094,6 +1093,7 @@ export const commandTable: CommandTable = {
   "plugins.schedule.configure": {
     family: "plugins",
     scope: "nameable",
+    // A fresh schedule runs under its enabler. Re-enabling someone else's schedule asks.
     faces: two({ class: "widen-self", lineage: true }, { class: "narrow" }),
     face: (c) => (c.enabled ? 0 : 1),
     governsKinds: ["plugin"],
@@ -1102,7 +1102,7 @@ export const commandTable: CommandTable = {
   "plugins.schedule.run": {
     family: "plugins",
     scope: "nameable",
-    // The scheduled run goes on in the plugin engine, as the person's (X11).
+    // Running a copy early uses its saved enabler's authority (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1110,7 +1110,7 @@ export const commandTable: CommandTable = {
   "plugins.workflow.start": {
     family: "plugins",
     scope: "nameable",
-    // The workflow run goes on in the plugin engine, as the person's (X11).
+    // Its steps run under the recorded starter's authority (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1139,7 +1139,7 @@ export const commandTable: CommandTable = {
   "plugins.webhook.setup.complete": {
     family: "plugins",
     scope: "nameable",
-    // A webhook set up delivers on, in the plugin engine, as the person's (AD4, X11).
+    // A webhook set up delivers on in the plugin engine (AD4, X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),

@@ -91,6 +91,16 @@ const pendingProposals = (transaction: Kysely<DatabaseSchema>) =>
     .where("status", "=", "pending")
     .where("command", "is not", null);
 
+export function pendingConnectionProposals(
+  transaction: Kysely<DatabaseSchema>,
+  ownerUserId: UserId,
+  connectionIds: readonly string[],
+) {
+  return pendingProposals(transaction)
+    .where("requestedBy", "=", ownerUserId)
+    .where(sql<string>`command->'proposer'->>'connectionId'`, "in", connectionIds);
+}
+
 async function close(
   transaction: Transaction<DatabaseSchema>,
   ids: readonly RequestId[],
@@ -113,9 +123,9 @@ export async function closeLostConnectionProposals(
   transaction: Transaction<DatabaseSchema>,
   input: { readonly ownerUserId: UserId; readonly connectionId: string; readonly all: boolean },
 ): Promise<void> {
-  const rows = await pendingProposals(transaction)
-    .where("requestedBy", "=", input.ownerUserId)
-    .where(sql<boolean>`command->'proposer'->>'connectionId' = ${input.connectionId}`)
+  const rows = await pendingConnectionProposals(transaction, input.ownerUserId, [
+    input.connectionId,
+  ])
     .orderBy("id")
     .execute();
   const lost: RequestId[] = [];

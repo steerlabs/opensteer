@@ -130,7 +130,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.publish` | a plugin ← its proposed parts | widen-self | now | ask | now | now | A held placement can publish in the caller’s own lineage. |
 | `plugins.connection.set` | a plugin ← `pluginId` | narrow / widen-self | now | ask | now | now | The publisher's live grant and effective mode bound the plugin connection. |
 | `plugins.rename` | a plugin ← `pluginId` | preference | now | ask | now | now | Any plugin's name, whatever backs it; its package and tool names keep their slug |
-| `plugins.share.grant` | a plugin ← `pluginId` | widen-self | now | ask | now | now | Anyone with the link may open the plugin's page, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own |
+| `plugins.share.grant` | a plugin ← `pluginId` | widen-self | now | ask | ask | ask | Anyone with the hosted link can open the page. The link survives the publisher's Stop and Disconnect, so even the publishing connection asks (X11). |
 | `plugins.share.revoke` | same | narrow | now | ask | now | now | One entry, or every entry (make private); it only takes authority away |
 | `plugins.server.secrets.set` | a plugin's server secrets ← `pluginId` | secret | ask | ask | ask | ask | Values only the person types |
 | `plugins.server.start` | a server ← `pluginId` and its placement | widen-self | now | ask | now | now | Starts an exact registered generation on the held computer. |
@@ -139,21 +139,21 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.hosted.deploy` | a plugin's cloud copy ← `pluginId` and its exact version | widen-self | now | ask | now | now | `app-service.ts` `deployHosted`: pins the exact version's source, records the attempt for Disconnect, and ships it to Opensteer's hosted-apps service under one operation ID; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`) |
 | `plugins.hosted.cancel` | same | narrow | now | ask | now | now | `app-service.ts` `cancelHosted`: cancels the plugin's publish in flight by its exact operation ID, fencing it if it has not arrived |
 | `plugins.hosted.remove` | same | destroy | now | ask | now | ask | `app-service.ts` `removeHosted`: ends any publish in flight and destroys the plugin's cloud copy, its persistent volume and its share links |
-| `plugins.install` | a plugin ← `source` | widen-self | now | ask | now | ask | `pauth:390`; (d): a new plugin is outside the grant, ask for more; X11: its code runs wherever the plugin is used, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: a grant holding nothing has no tool server today; a new plugin is outside the grant and the door asks for more (the table's (d)) |
-| `plugins.version.activate` | a plugin version ← `pluginId`,`version` | widen-self | now | ask | now | now | (d): a new version is a changed target (architecture: "A granted thing that changed is not granted"); X11: what the plugin's schedules and workflows run from now on, so a connection asks unless that lineage is its own; G2: it names a plugin that exists, so a selected grant holding it reaches it as admission does (no longer a new thing) |
+| `plugins.install` | a plugin ← `source` | widen-self | now | ask | now | ask | An install creates a plugin in the installer's lineage, like a new publication. A selected grant asks because the new plugin is outside the grant. |
+| `plugins.version.activate` | a plugin version ← `pluginId`,`version` | widen-self | now | ask | now | now | Changes the active version of an existing plugin. A selected grant must cover the plugin. A connection asks when the plugin belongs to another lineage (X11). |
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; lower narrow / higher approve | narrow / approve | now/ask | ask | now/ask | now/ask |  |
 | `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | ask | ask | ask | ask | today's `plugin_account_request` |
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |
 | `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | today's `plugin_account_request` |
 | `plugins.account.unlink` | same | narrow | now | ask | now | now |  |
-| `plugins.schedule.configure` | a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow | widen-self / narrow | now | ask | now | now | Enabling follows the enabler’s lineage. Each firing uses the enabler’s current mode, limited by the mode at configure. Disabling narrows. |
-| `plugins.schedule.run` | a plugin scheduled run | widen-self | now | ask | now | now | (d): read-write grant; X11: the scheduled run goes on in the plugin engine as the person's, so a connection asks unless that lineage is its own |
-| `plugins.workflow.start` | a plugin workflow run | widen-self | now | ask | now | now | (d): read-write grant; lineage B (`pauth:331`); X11: the workflow run goes on in the plugin engine as the person's, so a connection asks unless that lineage is its own |
+| `plugins.schedule.configure` | a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow | widen-self / narrow | now | ask | now | now | A fresh schedule runs under its enabler. Re-enabling a schedule from another lineage asks. Each firing uses the recorded enabler's authority, limited by the mode at configure time. |
+| `plugins.schedule.run` | a plugin scheduled run | widen-self | now | ask | now | now | Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks if the schedule was enabled by another lineage. |
+| `plugins.workflow.start` | a plugin workflow run | widen-self | now | ask | now | now | A connection needs write access. Workflow steps run under the recorded starter's authority, including on someone else's plugin. |
 | `plugins.workflow.stop` | same ← `runId` | narrow | now | ask | now | now | lineage B |
 | `plugins.webhook.remove` | a webhook | narrow | now | ask | now | now | lineage B |
 | `plugins.webhook.removal.confirm` | confirms manual cleanup at the provider | narrow | now | ask | now | now |  |
-| `plugins.webhook.setup.complete` | confirms manual setup at the provider | widen-self | now | ask | now | now |  |
+| `plugins.webhook.setup.complete` | confirms manual setup at the provider | widen-self | now | ask | now | now | Completing setup enables delivery in the plugin engine. A connection asks when the plugin belongs to another lineage. The signing secret remains person-entered. |
 | `plugin.authorization.prepare` | plugin OAuth sign-in ← connection, method | secret | ask | ask | ask | ask | redirect on the person's device |
 | `plugin.authorization.begin` | same | secret | ask | ask | ask | ask |  |
 | `plugin.authorization.return` | same | secret | ask | ask | ask | ask |  |

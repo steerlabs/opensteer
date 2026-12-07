@@ -165,6 +165,10 @@ export class PluginPublisher {
         return { execution, binding, reservation };
       })(),
     );
+    context.authority?.registerReceipt?.(
+      command.type,
+      async () => reservation.kind === "replay" || (await this.#landed(owner, key)) !== null,
+    );
     if (reservation.kind === "replay") return this.#published(context, reservation.receipt);
     const { pluginId, nextVersion } = reservation;
     let staged: StagedServer | undefined;
@@ -266,12 +270,14 @@ export class PluginPublisher {
     const key = publishKey(context, command);
     const { source } = command;
     const admit = this.#admission(context, command, false);
+    const execution = await beforeEffect(admit(this.#options.database));
     const reservation = await beforeEffect(
       this.#plugins.reserve({
         ownerId: owner,
         // The engine names a catalog plugin when it reads the entry; the commit writes that name.
         name: source.kind === "catalog" ? source.catalogId : source.name,
         ...key,
+        originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
         source:
           source.kind === "catalog"
             ? { origin: "catalog", catalogId: source.catalogId }

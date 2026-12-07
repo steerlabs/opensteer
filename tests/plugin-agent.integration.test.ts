@@ -32,6 +32,7 @@ import {
   TriggerStore,
   AgentConnectionStore,
   beginAgentSession,
+  recordWorkflowStart,
   settleOrphanedAgentOperations,
 } from "../packages/database/src/index.js";
 import {
@@ -282,6 +283,8 @@ function pluginOwnerApi() {
     accountLinked: async () => {},
     cancelPlugin: (owner, plugin) => executions.cancelPlugin(owner, plugin),
     changed: () => {},
+    recordWorkflowStart: (owner, subject, pluginId, key) =>
+      recordWorkflowStart(database, owner, subject, pluginId, key),
   });
 }
 
@@ -3338,7 +3341,36 @@ test("engine loss interrupts open and answered-but-unconsumed waits", async () =
   }
 }, 30000);
 
-test("a full-access Run in a connection's lineage cannot start background plugin work", async () => {
+test("a full-access Run starts workflows in its connection's lineage", async () => {
+  const name = "Connected workflow fixture";
+  const files = pluginFixtureFiles(1).map((file) =>
+    file.path === "index.ts"
+      ? {
+          ...file,
+          content: `
+import { defineApp, mutation, object, router, userInterval, workflow } from "apps";
+const periodic = mutation({ input: object({}) }, async () => "ran");
+export default defineApp({}, {
+  tools: router({ periodic }),
+  schedules: { periodic: userInterval({ minutes: 1 }, periodic, {}) },
+  workflows: { quick: workflow({ input: object({}) }, async () => "done") },
+});
+`,
+        }
+      : file,
+  );
+  const installed = await service.install(
+    {
+      kind: "files",
+      name,
+      files,
+      publication: await home.publication(name),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed")
+    throw new Error("Connected workflow fixture did not install");
+  const pluginId = installed.plugin.id;
   const connection = await connect("full-access", "everything");
   const started = await run("full-access");
   await database
@@ -3356,20 +3388,32 @@ test("a full-access Run in a connection's lineage cannot start background plugin
   });
   const caller = { ...started, agentConnection: live.agentConnection! };
   const send = vi.spyOn(service, "resourcesUpdate");
+  let workflowId: string | undefined;
   try {
-    for (const change of [
-      { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
-      { action: "schedule.run", schedule: "periodic", scheduleId: randomUUID() },
-    ]) {
-      await expect(
-        call(caller, "opensteer_plugin_resource_update", { pluginId: plugin, change }),
-      ).rejects.toMatchObject({
-        // The rule's lineage face: work that outlives the connection waits for the person.
-        code: "conflict",
-        reason: "asks-person",
-        message: "This waits for the person in Opensteer.",
-      });
-    }
+    const workflow = doorWorkflowRun.parse(
+      await call(caller, "opensteer_plugin_resource_update", {
+        pluginId,
+        change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
+      }),
+    );
+    workflowId = workflow.id;
+    expect(
+      await database
+        .selectFrom("pluginWorkflowAuthority")
+        .select("starterConnectionId")
+        .where("runId", "=", workflowId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ starterConnectionId: connection.connectionId });
+    await expect(
+      call(caller, "opensteer_plugin_resource_update", {
+        pluginId,
+        change: { action: "schedule.run", schedule: "periodic", scheduleId: randomUUID() },
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reason: "asks-person",
+      message: "This waits for the person in Opensteer.",
+    });
     expect(send).not.toHaveBeenCalled();
     await new AgentConnectionStore(database).revoke(caller.userId, connection.connectionId);
     const pendingStop = await store.driveConnectionCleanups();
@@ -3401,6 +3445,12 @@ test("a full-access Run in a connection's lineage cannot start background plugin
     expect(stopped.settled).toContain(connection.connectionId);
   } finally {
     send.mockRestore();
+    if (workflowId)
+      await service.manage(
+        { operation: "workflowRuns.stop", input: { app: pluginId, run: workflowId } },
+        ownerContext,
+      );
+    await service.remove({ plugin: pluginId }, ownerContext);
   }
 });
 

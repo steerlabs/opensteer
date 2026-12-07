@@ -26,7 +26,7 @@ import {
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { beginAgentSession } from "./agent-session-store.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
-import { seedRetainedPackage } from "./plugin-publication.test-support.js";
+import { publishTestPlugin, seedRetainedPackage } from "./plugin-publication.test-support.js";
 import { admitCommand, commandSubject } from "./resource-access.js";
 import { jsonValue } from "./store-primitives.js";
 import {
@@ -1045,6 +1045,193 @@ describeStore("one admission for Home commands", (it) => {
       ).answer;
     expect(await activate(`connection:${without.id}`)).toBe("not_found");
     expect(await activate(`connection:${withIt.id}`)).toBe("ask");
+  });
+
+  it("answers every plugin command for its Full-access publisher", async ({ storeFixture }) => {
+    const { f, database, connect, workFor } = await setup(storeFixture);
+    const publisher = await connect({ scope: "everything" });
+    const computerId = await storeFixture.enrollBrowserRunner(f.userId, "Publisher's Home");
+    const targetDeviceId = await storeFixture.store.requireSelfDeviceId(computerId);
+    const { pluginId } = await publishTestPlugin(database, {
+      ownerId: f.userId,
+      name: "Own plugin",
+      publishKey: randomUUID(),
+      originConnectionId: publisher.id,
+      computerId,
+      server: {
+        kind: "launch",
+        launch: {
+          type: "stdio",
+          command: "node",
+          args: ["server.js"],
+          cwd: "/plugin",
+          env: {},
+          secrets: [],
+        },
+      },
+      pageSource: null,
+    });
+    const recordEnabler = (id: string, enablerConnectionId: string | null) =>
+      database
+        .insertInto("pluginScheduleAuthority")
+        .values({
+          pluginId: id,
+          scheduleName: "tick",
+          enablerThreadId: null,
+          enablerConnectionId,
+          modeCeiling: "full-access",
+          admittedGrantRevision: enablerConnectionId === null ? null : 1,
+          updatedAt: new Date(),
+        })
+        .execute();
+    await recordEnabler(pluginId, publisher.id);
+    const alwaysAsk = new Set<CommandType>([
+      "plugins.share.grant",
+      "plugins.server.secrets.set",
+      "plugins.account.create",
+      "plugins.account.link",
+      "plugin.authorization.prepare",
+      "plugin.authorization.begin",
+      "plugin.authorization.return",
+      "plugin.oauthApp.save",
+    ]);
+    const commands: { command: Command; answer: "now" | "ask" }[] = [];
+    for (const type of Object.keys(commandTable) as CommandType[]) {
+      if (commandTable[type].family !== "plugins") continue;
+      const { command: sample } = sampleCommand(type);
+      const command =
+        sample.type === "plugin.authorization.prepare"
+          ? { ...sample, input: { ...sample.input, plugin: pluginId } }
+          : sample.type === "plugins.server.place"
+            ? { ...sample, pluginId, targetDeviceId }
+            : sample.type === "plugins.schedule.run"
+              ? { ...sample, pluginId, schedule: "tick" }
+              : sample.type === "plugins.publish" || "pluginId" in sample
+                ? { ...sample, pluginId }
+                : sample;
+      const answer =
+        alwaysAsk.has(type) || (command.type === "plugins.access.set" && command.access === "all")
+          ? "ask"
+          : "now";
+      commands.push({ command, answer });
+    }
+    const key = () => ({ idempotencyKey: randomUUID() });
+    commands.push(
+      {
+        command: {
+          type: "plugins.publish",
+          name: "New",
+          parts: { pages: { path: "x" } },
+          ...key(),
+        },
+        answer: "now",
+      },
+      {
+        command: {
+          type: "plugins.install",
+          source: { kind: "catalog", catalogId: "github" },
+          ...key(),
+        },
+        answer: "now",
+      },
+      { command: { type: "plugins.access.set", pluginId, access: "all", ...key() }, answer: "ask" },
+      { command: { type: "plugins.access.set", pluginId, access: "off", ...key() }, answer: "now" },
+      {
+        command: { type: "plugins.connection.set", pluginId, connection: null, ...key() },
+        answer: "now",
+      },
+      {
+        command: {
+          type: "plugins.connection.set",
+          pluginId,
+          connection: { grant: { scope: "everything" }, accessMode: "full-access" },
+          ...key(),
+        },
+        answer: "now",
+      },
+      {
+        command: {
+          type: "plugins.schedule.configure",
+          pluginId,
+          schedule: "tick",
+          enabled: true,
+          ...key(),
+        },
+        answer: "now",
+      },
+      {
+        command: { type: "ui.publish", platform: "web", path: "ui/dist", ...key() },
+        answer: "now",
+      },
+    );
+    const admit = (command: Command, callerKey = `connection:${publisher.id}`) =>
+      admitCommand(database, {
+        ownerUserId: f.userId,
+        subject: commandSubject(callerKey),
+        command,
+      });
+    for (const { command, answer } of commands)
+      expect.soft((await admit(command)).answer, command.type).toBe(answer);
+
+    const activate = { type: "plugins.version.activate", pluginId, version: 1, ...key() } as const;
+    const { session } = await beginAgentSession(database, {
+      userId: f.userId,
+      agentConnectionId: publisher.id,
+    });
+    await workFor(publisher.id);
+    await expect(admit(activate, `session:${session.id}`)).resolves.toMatchObject({
+      answer: "now",
+    });
+    await expect(admit(activate, `run:${f.run.id}`)).resolves.toMatchObject({ answer: "now" });
+
+    const other = await connect({ scope: "everything" });
+    await expect(admit(activate, `connection:${other.id}`)).resolves.toMatchObject({
+      answer: "ask",
+      reason: "lineage",
+    });
+
+    const personalPlugin = "personal-schedules";
+    await seedRetainedPackage(database, {
+      ownerId: f.userId,
+      id: personalPlugin,
+      name: "Personal schedules",
+      digest: "a".repeat(64),
+    });
+    const start = {
+      type: "plugins.workflow.start",
+      pluginId: personalPlugin,
+      workflow: "flow",
+      input: {},
+      ...key(),
+    } as const;
+    const enable = {
+      type: "plugins.schedule.configure",
+      pluginId: personalPlugin,
+      schedule: "tick",
+      enabled: true,
+      ...key(),
+    } as const;
+    const runSchedule = {
+      type: "plugins.schedule.run",
+      pluginId: personalPlugin,
+      schedule: "tick",
+      scheduleId: "copy",
+      ...key(),
+    } as const;
+    await expect(admit(start)).resolves.toMatchObject({ answer: "now" });
+    await expect(admit(enable)).resolves.toMatchObject({ answer: "now" });
+    await recordEnabler(personalPlugin, publisher.id);
+    await expect(admit(enable)).resolves.toMatchObject({ answer: "now" });
+    await expect(admit(runSchedule)).resolves.toMatchObject({ answer: "now" });
+    const otherKey = `connection:${other.id}`;
+    await expect(admit(enable, otherKey)).resolves.toMatchObject({
+      answer: "ask",
+      reason: "lineage",
+    });
+    await expect(admit(runSchedule, otherKey)).resolves.toMatchObject({
+      answer: "ask",
+      reason: "lineage",
+    });
   });
 
   it("limits read grants to reads and stops of their own plugin work", async ({ storeFixture }) => {
