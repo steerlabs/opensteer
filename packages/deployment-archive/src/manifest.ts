@@ -19,6 +19,20 @@ export const VerificationKeySchema = z.strictObject({
 });
 export type VerificationKey = z.infer<typeof VerificationKeySchema>;
 
+/**
+ * The file trees an archive carries, by logical name. A logical name never says where a tree lived
+ * on its computer: each computer resolves it to its own directory.
+ */
+export const archiveTreeRoots = [
+  "host/plugins",
+  "host/attachments",
+  "host/apps",
+  "host/media-blobs",
+  "host/output-images",
+  "agent-home",
+] as const;
+export type ArchiveTreeRoot = (typeof archiveTreeRoots)[number];
+
 export const ArchiveManifestSchema = z.strictObject({
   format: z.literal(1),
   deploymentId: DeploymentIdSchema,
@@ -33,6 +47,11 @@ export const ArchiveManifestSchema = z.strictObject({
     hostVersion: z.string().min(1).max(128),
     verificationKeys: z.array(VerificationKeySchema).min(1).max(64),
   }),
+  /** The trees this archive carries, in the order they appear; each is present, even when empty. */
+  trees: z
+    .array(z.enum(archiveTreeRoots))
+    .max(archiveTreeRoots.length)
+    .refine((trees) => new Set(trees).size === trees.length, "A tree is listed twice"),
   database: z.strictObject({
     postgresMajor: z.number().int().min(9).max(1_000),
     latestMigration: z
@@ -42,20 +61,6 @@ export const ArchiveManifestSchema = z.strictObject({
   }),
 });
 export type ArchiveManifest = z.infer<typeof ArchiveManifestSchema>;
-
-/**
- * The file trees an archive carries, by logical name. A logical name never says where a tree lived
- * on its computer: each computer resolves it to its own directory.
- */
-export const archiveTreeRoots = [
-  "host/plugins",
-  "host/attachments",
-  "host/apps",
-  "host/media-blobs",
-  "host/output-images",
-  "agent-home",
-] as const;
-export type ArchiveTreeRoot = (typeof archiveTreeRoots)[number];
 
 export const archiveManifestEntry = "manifest.json";
 export const archiveDatabaseEntry = "database.dump";

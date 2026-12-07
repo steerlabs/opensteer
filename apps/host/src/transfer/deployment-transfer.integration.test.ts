@@ -25,6 +25,7 @@ import { createStoreFixture, enrollTestRunner } from "@opensteer/database/test-s
 import { packArchive, type ArchiveManifest } from "@opensteer/deployment-archive";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { ensureArchivedHostTrees } from "./archived-trees.js";
 import { privateMachineHostConfig } from "../runtime/private-machine-host.test-support.js";
 import {
   DeploymentArchiveNeedsUpdateError,
@@ -111,6 +112,7 @@ async function seedSource(bin: string, kind: "change" | "restore") {
     `${JSON.stringify({ hostInstanceId: run.hostInstanceId, schemaVersion: 1 })}\n`,
     { mode: 0o600 },
   );
+  await ensureArchivedHostTrees(source.config.dataDirectory);
   await mkdir(join(source.config.dataDirectory, "plugins", "notes"), { recursive: true });
   await writeFile(join(source.config.dataDirectory, "plugins", "notes", "plugin.json"), "{}\n");
   await mkdir(join(source.config.dataDirectory, "host-keys-not-travelling"), { recursive: true });
@@ -399,6 +401,7 @@ it("refuses an archive a newer Opensteer made, writing nothing", async () => {
         hostVersion: "99.0.0",
         verificationKeys: [{ algorithm: "Ed25519", spki: "AAAA" }],
       },
+      trees: [],
       database: { postgresMajor: 18, latestMigration: "9999_from_the_future" },
     };
     const archivePath = join(scratch, "newer.osarchive");

@@ -29,6 +29,7 @@ const manifest: ArchiveManifest = {
     hostVersion: "1.2.3",
     verificationKeys: [{ algorithm: "Ed25519", spki: "MCowBQYDK2VwAyEA" }],
   },
+  trees: ["host/plugins", "host/attachments", "agent-home"],
   database: { postgresMajor: 18, latestMigration: "0154_deployment_epoch" },
 };
 
@@ -80,6 +81,7 @@ async function sourceArchive(): Promise<Buffer> {
   await writeFile(join(home, "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
   await writeFile(join(home, "big.bin"), Buffer.alloc(5 * 1024 * 1024, 7));
   await symlink("/etc/passwd", join(home, "link"));
+  await mkdir(join(root, "source", "empty"));
   await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
   await mkdir(join(root, "spool"));
   const output = new PassThrough();
@@ -90,7 +92,7 @@ async function sourceArchive(): Promise<Buffer> {
       databaseDumpPath: join(root, "dump"),
       trees: [
         { root: "host/plugins", directory: plugins },
-        { root: "host/attachments", directory: join(root, "source", "missing") },
+        { root: "host/attachments", directory: join(root, "source", "empty") },
         { root: "agent-home", directory: home },
       ],
       credentialKey: Buffer.alloc(32, 9),
@@ -137,6 +139,39 @@ describe("the plaintext container", () => {
     await expect(stat(join(home, "link"))).rejects.toThrow();
   });
 
+  it("refuses to export a tree whose folder is missing, naming it", async () => {
+    await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+    await mkdir(join(root, "spool"));
+    await expect(
+      packArchive(
+        {
+          manifest: { ...manifest, trees: ["agent-home"] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: join(root, "gone") }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        new PassThrough(),
+      ),
+    ).rejects.toThrow(`The agent-home folder ${join(root, "gone")} does not exist`);
+  });
+
+  it("refuses trees the manifest does not list", async () => {
+    await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+    await expect(
+      packArchive(
+        {
+          manifest: { ...manifest, trees: [] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: root }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: root,
+        },
+        new PassThrough(),
+      ),
+    ).rejects.toThrow(ArchiveFormatError);
+  });
+
   it("fails, without crashing, when an entry cannot be read", async () => {
     const home = join(root, "unreadable");
     await mkdir(home);
@@ -147,7 +182,7 @@ describe("the plaintext container", () => {
     await expect(
       packArchive(
         {
-          manifest,
+          manifest: { ...manifest, trees: ["agent-home"] },
           databaseDumpPath: join(root, "dump"),
           trees: [{ root: "agent-home", directory: home }],
           credentialKey: Buffer.alloc(32, 9),
@@ -296,6 +331,32 @@ describe("the plaintext container", () => {
       await expect(
         unpackArchive(Readable.from([bad]), targetsUnder(join(root, "out"))),
       ).rejects.toThrow(ArchiveFormatError);
+    });
+
+    it("an archive missing a tree its manifest lists", async () => {
+      const key = entry("keys/credential-key", "File", Buffer.alloc(32, 9));
+      const archive = archiveOf(
+        entry("host/plugins/", "Directory"),
+        entry("agent-home/", "Directory"),
+        key,
+      );
+      await expect(
+        unpackArchive(Readable.from([archive]), targetsUnder(join(root, "out"))),
+      ).rejects.toThrow(/missing a tree/u);
+    });
+
+    it("an entry in a tree the manifest does not list", async () => {
+      const archive = archiveOf(entry("host/apps/", "Directory"));
+      await expect(
+        unpackArchive(Readable.from([archive]), targetsUnder(join(root, "out"))),
+      ).rejects.toThrow(/does not list/u);
+    });
+
+    it("an entry before its tree's root", async () => {
+      const archive = archiveOf(entry("agent-home/a", "File", Buffer.from("x")));
+      await expect(
+        unpackArchive(Readable.from([archive]), targetsUnder(join(root, "out"))),
+      ).rejects.toThrow(/before its tree's root/u);
     });
 
     it("an archive with no credential key", async () => {

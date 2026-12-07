@@ -15,7 +15,6 @@ import {
   restoreDatabase,
   unpackArchive,
   type ArchiveManifest,
-  type ArchiveTreeRoot,
   type ArchiveWriteReport,
 } from "@opensteer/deployment-archive";
 import {
@@ -36,6 +35,7 @@ import type { Kysely } from "kysely";
 import { loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { archivedTreeDirectories } from "./archived-trees.js";
 
 /**
  * The archive needs a newer Opensteer than this one: its database was migrated further, or made
@@ -51,20 +51,8 @@ export class DeploymentArchiveNeedsUpdateError extends OpensteerError {
   }
 }
 
-/** Where each of the brain's file trees is on this computer. */
-function treeDirectories(
-  config: HostConfig,
-  agentHome: string,
-): Readonly<Record<ArchiveTreeRoot, string>> {
-  const data = resolve(config.dataDirectory);
-  return {
-    "host/plugins": join(data, "plugins"),
-    "host/attachments": join(data, "attachments"),
-    "host/apps": join(data, "apps"),
-    "host/media-blobs": join(data, "media-blobs"),
-    "host/output-images": join(data, "output-images"),
-    "agent-home": resolve(agentHome),
-  };
+function treeDirectories(config: HostConfig, agentHome: string) {
+  return archivedTreeDirectories(config.dataDirectory, agentHome);
 }
 
 function postgresTools(config: HostConfig): string {
@@ -163,6 +151,7 @@ export async function exportDeployment(
           },
         ],
       },
+      trees: [...archiveTreeRoots],
       database: {
         postgresMajor: await serverMajor(database),
         latestMigration: latest.rows[0]!.name,
@@ -287,6 +276,12 @@ export async function adoptDeployment(
           throw new DeploymentArchiveNeedsUpdateError(
             `It was made with PostgreSQL ${manifest.database.postgresMajor}; this computer has ${localMajor}.`,
           );
+        const missing = archiveTreeRoots.filter((root) => !manifest.trees.includes(root));
+        if (missing.length > 0)
+          throw new OpensteerError({
+            code: "conflict",
+            message: `This archive does not carry ${missing.join(", ")}, so it cannot be adopted`,
+          });
         if (
           config.deploymentIdentity &&
           config.deploymentIdentity.deploymentId !== manifest.deploymentId

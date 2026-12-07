@@ -38,7 +38,7 @@ export class ArchiveFormatError extends Error {
 
 export interface ArchiveTreeSource {
   readonly root: ArchiveTreeRoot;
-  /** The directory on this computer; a missing one is an empty tree. */
+  /** The directory on this computer. It must exist: a missing one fails the export. */
   readonly directory: string;
 }
 
@@ -73,12 +73,11 @@ export async function packArchive(
   const manifest = ArchiveManifestSchema.parse(input.manifest);
   if (input.credentialKey.byteLength !== credentialKeyBytes)
     throw new ArchiveFormatError("The credential key must be 32 bytes");
-  const roots = new Set<string>();
-  for (const tree of input.trees) {
-    if (!archiveTreeRoots.includes(tree.root) || roots.has(tree.root))
-      throw new ArchiveFormatError(`Unknown or repeated archive tree ${tree.root}`);
-    roots.add(tree.root);
-  }
+  if (
+    input.trees.length !== manifest.trees.length ||
+    input.trees.some((tree, index) => tree.root !== manifest.trees[index])
+  )
+    throw new ArchiveFormatError("The archive's trees are not the ones its manifest lists");
   const report: ArchiveWriteReport = { skipped: [], files: 0, bytes: 0 };
   const entries = async function* (): AsyncGenerator<Buffer> {
     const manifestBytes = Buffer.from(`${JSON.stringify(manifest)}\n`);
@@ -166,7 +165,11 @@ async function* treeEntries(
     if (error.code === "ENOENT") return null;
     throw error;
   });
-  if (!top) return;
+  // An archive missing a whole tree would restore without it: refuse to make one.
+  if (!top)
+    throw new ArchiveFormatError(
+      `The ${root} folder ${directory} does not exist, so this Home cannot be exported`,
+    );
   if (!top.isDirectory()) throw new Error(`The ${root} directory is not a directory`);
   yield header({ path: `${root}/`, type: "Directory", mode: top.mode, size: 0, mtime: top.mtime });
   yield* walk(root, directory, spool, report);
@@ -306,6 +309,7 @@ async function unpackEntries(
 ): Promise<ArchiveManifest> {
   let stage: "manifest" | "database" | "trees" | "end" = "manifest";
   let manifest: ArchiveManifest | undefined;
+  const seenTrees = new Set<ArchiveTreeRoot>();
   const created = new Set<string>();
   for (;;) {
     const next = await readEntry(reader);
@@ -341,6 +345,8 @@ async function unpackEntries(
     }
     if (stage === "end") throw new ArchiveFormatError("The archive continues past its last entry");
     if (path === archiveCredentialKeyEntry) {
+      if (manifest!.trees.some((tree) => !seenTrees.has(tree)))
+        throw new ArchiveFormatError("The archive is missing a tree its manifest lists");
       if (type !== "File" || size !== credentialKeyBytes)
         throw new ArchiveFormatError("The archive's credential key is not valid");
       const key = await reader.read(size);
@@ -350,6 +356,14 @@ async function unpackEntries(
       continue;
     }
     const placed = placeTreeEntry(path, targets.trees);
+    if (!manifest!.trees.includes(placed.name))
+      throw new ArchiveFormatError(`${path} is in a tree the manifest does not list`);
+    if (placed.segments.length === 0) {
+      if (type !== "Directory" || seenTrees.has(placed.name))
+        throw new ArchiveFormatError(`${path} is not a valid tree root`);
+      seenTrees.add(placed.name);
+    } else if (!seenTrees.has(placed.name))
+      throw new ArchiveFormatError(`${path} comes before its tree's root`);
     if (type === "Directory") {
       if (size !== 0) throw new ArchiveFormatError(`${path} is not a valid directory`);
       await createDirectory(placed, mode, created);
@@ -370,15 +384,19 @@ async function unpackEntries(
 function placeTreeEntry(
   path: string,
   trees: Readonly<Record<ArchiveTreeRoot, string>>,
-): { readonly root: string; readonly segments: readonly string[] } {
-  const root = archiveTreeRoots.find((name) => path === name || path.startsWith(`${name}/`));
-  if (!root) throw new ArchiveFormatError(`${path} is outside the archive's known roots`);
-  const relative = path.slice(root.length + 1);
+): {
+  readonly name: ArchiveTreeRoot;
+  readonly root: string;
+  readonly segments: readonly string[];
+} {
+  const name = archiveTreeRoots.find((root) => path === root || path.startsWith(`${root}/`));
+  if (!name) throw new ArchiveFormatError(`${path} is outside the archive's known roots`);
+  const relative = path.slice(name.length + 1);
   const segments = relative === "" ? [] : relative.split("/");
   for (const segment of segments)
     if (segment === "" || segment === "." || segment === ".." || segment.includes("\\"))
       throw new ArchiveFormatError(`${path} is not a plain relative path`);
-  return { root: trees[root], segments };
+  return { name, root: trees[name], segments };
 }
 
 async function createDirectory(

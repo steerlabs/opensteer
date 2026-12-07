@@ -270,6 +270,7 @@ import { HostAuthenticator } from "../identity/auth.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { HarnessAuthenticationCoordinator } from "../identity/harness-authentication-coordinator.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
+import { ensureArchivedHostTrees } from "../transfer/archived-trees.js";
 import {
   loadOrCreateHostKeys,
   SignedTokenService,
@@ -578,6 +579,7 @@ export async function createHostRuntime(
     dataDirectory,
     config.deploymentIdentity?.hostInstanceId,
   );
+  await ensureArchivedHostTrees(dataDirectory);
   const database = createDatabase({
     applicationName: "opensteer-host",
     connectionString: config.databaseUrl,
