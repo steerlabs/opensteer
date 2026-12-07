@@ -187,6 +187,50 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
       { headers: host.ownerHeaders },
     );
 
+  const pageView = (theme: "light" | "dark", subjectPluginId = pluginId) =>
+    testRpcData(
+      host.origin,
+      "plugins.page.view",
+      { pluginId: subjectPluginId, theme },
+      { headers: host.ownerHeaders },
+    );
+  const loadView = async (view: Awaited<ReturnType<typeof pageView>>, title = "Ticker") => {
+    expect(view.title).toBe(title);
+    if (!view.entryUrl) throw new Error("Missing the plugin's isolated page URL");
+    const entry = new URL(view.entryUrl);
+    expect(entry.origin).not.toBe(host.origin.origin);
+    const login = await host.runtime.app.inject({
+      method: "GET",
+      url: entry.pathname + entry.search,
+      headers: { host: entry.host },
+    });
+    expect(login.statusCode).toBe(200);
+    const cookie = login.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+    const page = await host.runtime.app.inject({
+      method: "GET",
+      url: "/",
+      headers: { host: entry.host, cookie, accept: "text/html" },
+    });
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain("Ticker page");
+    const token = /const rpcToken="([^"]+)"/u.exec(page.body)?.[1];
+    expect(token).toBeTruthy();
+    return (method: string, params: Record<string, unknown>, idempotencyKey = randomUUID()) =>
+      host.runtime.app.inject({
+        method: "POST",
+        url: "/__opensteer/api/rpc",
+        headers: {
+          host: entry.host,
+          cookie,
+          "sec-fetch-site": "same-origin",
+          "sec-fetch-dest": "empty",
+          [appBridgeRequestHeader]: "1",
+          [appBridgeTokenHeader]: token!,
+        },
+        payload: { method, params, idempotencyKey },
+      });
+  };
+
   it("executes an owner's exact-version call through the durable tool path", async () => {
     const input = {
       pluginId,
@@ -212,6 +256,49 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
       threadId: null,
       terminalEvidenceAt: expect.any(Date),
     });
+  });
+
+  it("calls a page's declared read and durably records its write without a connection", async () => {
+    const call = await loadView(await pageView("dark"));
+    expect((await call("home.tools.list", {})).json()).toEqual({ ok: true, result: { tools: [] } });
+    const database = host.store.database;
+    const prior = await database
+      .selectFrom("pluginExecutions")
+      .select("id")
+      .orderBy("id")
+      .execute();
+    const count = await call("tools.call", { name: "count", input: {} });
+    expect(count.statusCode, count.body).toBe(200);
+    expect(count.json()).toMatchObject({
+      result: { execution: { value: { ok: true, value: 0 } } },
+    });
+    expect(
+      await database.selectFrom("pluginExecutions").select("id").orderBy("id").execute(),
+    ).toEqual(prior);
+
+    const key = randomUUID();
+    const input = { name: "fire", input: { name: "page write" } };
+    const write = await call("tools.call", input, key);
+    expect(write.statusCode, write.body).toBe(200);
+    const receipt = write.json().result;
+    expect(receipt).toMatchObject({ executionId: expect.any(String), status: "completed" });
+    expect(JSON.stringify(receipt)).toContain("page write");
+    expect((await call("tools.call", input, key)).json().result).toEqual(receipt);
+    expect(
+      await database
+        .selectFrom("pluginExecutions")
+        .selectAll()
+        .where("id", "=", receipt.executionId)
+        .executeTakeFirst(),
+    ).toMatchObject({
+      ownerCallVersion: 1,
+      state: "completed",
+      connectionId: null,
+      terminalEvidenceAt: expect.any(Date),
+    });
+    expect((await call("tools.call", { name: "opensteer_command", input: {} })).statusCode).toBe(
+      404,
+    );
   });
 
   it("carries a publisher's connection across sandbox publications and rollback, while Disconnect leaves owner use available", async () => {
@@ -565,44 +652,6 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       },
       owner,
     );
-    const pageView = (theme: "light" | "dark", subjectPluginId = pluginId) =>
-      testRpcData(host.origin, "plugins.page.view", { pluginId: subjectPluginId, theme }, owner);
-    const loadView = async (view: Awaited<ReturnType<typeof pageView>>, title = "Ticker") => {
-      expect(view.title).toBe(title);
-      if (!view.entryUrl) throw new Error("Missing the plugin's isolated page URL");
-      const entry = new URL(view.entryUrl);
-      expect(entry.origin).not.toBe(host.origin.origin);
-      const login = await host.runtime.app.inject({
-        method: "GET",
-        url: entry.pathname + entry.search,
-        headers: { host: entry.host },
-      });
-      expect(login.statusCode).toBe(200);
-      const cookie = login.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
-      const page = await host.runtime.app.inject({
-        method: "GET",
-        url: "/",
-        headers: { host: entry.host, cookie, accept: "text/html" },
-      });
-      expect(page.statusCode).toBe(200);
-      expect(page.body).toContain("Ticker page");
-      const token = /const rpcToken="([^"]+)"/u.exec(page.body)?.[1];
-      expect(token).toBeTruthy();
-      return (method: string, params: Record<string, unknown>) =>
-        host.runtime.app.inject({
-          method: "POST",
-          url: "/__opensteer/api/rpc",
-          headers: {
-            host: entry.host,
-            cookie,
-            "sec-fetch-site": "same-origin",
-            "sec-fetch-dest": "empty",
-            [appBridgeRequestHeader]: "1",
-            [appBridgeTokenHeader]: token!,
-          },
-          payload: { method, params, idempotencyKey: randomUUID() },
-        });
-    };
     expect(await (await fetch(host.origin)).text()).toContain("Standard Opensteer");
     const callDarkPage = await loadView(await pageView("dark"));
     const ownerCall = await callPluginTool(
@@ -666,7 +715,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     expect(JSON.stringify(customView.call.result)).toContain("ticked custom UI");
     const callLightPage = await loadView(customView.view);
     const discovery = (
-      await callDarkPage("tools.call", {
+      await callDarkPage("home.tools.call", {
         name: "discover",
         input: { query: "Ticker" },
       })
@@ -676,7 +725,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     );
     expect(item).toMatchObject({ access: "read-only" });
     const tick = (call: typeof callDarkPage, id: string) =>
-      call("tools.call", {
+      call("home.tools.call", {
         name: "plugin_call",
         input: { calls: { path: `${id}.tick`, input: { source: "plugin page" } } },
       });
@@ -723,7 +772,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
     await answerRequest(request!.id, "allow");
     expect((await waiting).body).toContain("ticked plugin page");
 
-    const proposed = await callControllerPage("tools.call", {
+    const proposed = await callControllerPage("home.tools.call", {
       name: "opensteer_command",
       input: {
         command: {

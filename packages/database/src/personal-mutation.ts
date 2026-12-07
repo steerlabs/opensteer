@@ -616,6 +616,8 @@ class Mutation {
       ...(this.#doneAgentSessions ? { doneAgentSessions: this.#doneAgentSessions } : {}),
       changedScopes: new Set([
         ...this.#scopes.keys(),
+        ...[...this.changedTabs].map((id) => `tab:${id}`),
+        ...(this.#pendingRequestsChanged ? ["requests"] : []),
         ...(Object.values(this.#counters).some(Boolean) || this.#pendingRequestsChanged
           ? ["shell"]
           : []),

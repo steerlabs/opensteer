@@ -109,13 +109,26 @@ function toolNamed(name: string, caller?: AgentCaller): AgentTool | undefined {
   return agentTools.find((spec) => spec.name === name);
 }
 
-const legacyPageReads = new Set([
+const pluginHomeReads = new Set([
   "opensteer_task_list",
   "opensteer_request_list",
   "tab_list",
   "opensteer_plugin_list",
   "opensteer_automation_list",
 ]);
+
+function pluginHomeReadOffered(caller: AgentCaller, name: AgentTool["name"]): boolean {
+  return (
+    caller.kind === "connection" &&
+    caller.agentConnection?.principalKind === "plugin" &&
+    pluginHomeReads.has(name) &&
+    grantOffersTool(
+      caller.grant,
+      name === "opensteer_plugin_list" ? "plugin_search" : name,
+      caller.accessMode,
+    )
+  );
+}
 /**
  * A connected agent learns of a task's pending Requests only from `pendingRequest`, which the
  * origin predicate chose; a task's count of them is never part of what it is told.
@@ -853,7 +866,13 @@ export class OpensteerMcpService {
   }
 
   async listInternalTools(caller: AgentCaller) {
-    return (await this.#toolsFor(caller)).map((tool) => ({
+    const offered = await this.#toolsFor(caller);
+    const names = new Set(offered.map(({ name }) => name));
+    const tools = [
+      ...offered,
+      ...agentTools.filter(({ name }) => !names.has(name) && pluginHomeReadOffered(caller, name)),
+    ];
+    return tools.map((tool) => ({
       name: tool.name,
       title: tool.title,
       description:
@@ -877,17 +896,7 @@ export class OpensteerMcpService {
     args: unknown,
     identity: { readonly operationKey: string; readonly signal?: AbortSignal },
   ) {
-    return this.#callToolResult(name, args, { ...identity, caller }, resolveCaller);
-  }
-
-  callInternalTool(
-    caller: AgentCaller,
-    resolveCaller: () => Promise<AgentCaller>,
-    name: string,
-    args: unknown,
-    identity: { readonly operationKey: string; readonly signal?: AbortSignal },
-  ) {
-    return this.#callTool(resolveCaller, name, args, { ...identity, caller }, true);
+    return this.#callToolResult(name, args, { ...identity, caller }, resolveCaller, true);
   }
 
   async #callToolResult(
@@ -895,6 +904,7 @@ export class OpensteerMcpService {
     args: unknown,
     identity: Parameters<OpensteerMcpService["callToolResult"]>[3],
     resolveCaller: () => Promise<AgentCaller>,
+    pluginHome = false,
   ) {
     let tool = toolNamed(name);
     const present =
@@ -927,12 +937,19 @@ export class OpensteerMcpService {
             }
           : null;
       const answered = await abortableToolResult(
-        this.#callTool(resolveCaller, name, args, {
-          caller: currentCaller,
-          operationKey: identity.operationKey,
-          signal,
-          ...(identity.keyed ? { keyed: identity.keyed } : {}),
-        }),
+        this.#callTool(
+          resolveCaller,
+          name,
+          args,
+          {
+            caller: currentCaller,
+            operationKey: identity.operationKey,
+            signal,
+            ...(identity.keyed ? { keyed: identity.keyed } : {}),
+            ...(pluginHome ? { resolveCaller } : {}),
+          },
+          pluginHome,
+        ),
         signal,
       );
       // What Opensteer wrote for its own agents never names a tool this connection lacks.
@@ -1074,7 +1091,7 @@ export class OpensteerMcpService {
     name: string,
     value: unknown,
     identity: Parameters<OpensteerMcpService["callTool"]>[3],
-    legacyPage = false,
+    pluginHome = false,
   ): Promise<Record<string, unknown> | string> {
     if (!toolNamed(name) && name !== "discover") throw unknownTool();
     let caller = identity.caller ?? (await authenticate());
@@ -1083,18 +1100,7 @@ export class OpensteerMcpService {
     const tool = found;
     const checkOffering = () => {
       if (caller.kind !== "connection") return;
-      if (
-        legacyPage &&
-        caller.agentConnection?.principalKind === "plugin" &&
-        legacyPageReads.has(name) &&
-        // The plugin list is cut by the same plugin grant as the canonical plugin reads.
-        grantOffersTool(
-          caller.grant,
-          tool.name === "opensteer_plugin_list" ? "plugin_search" : tool.name,
-          caller.accessMode,
-        )
-      )
-        return;
+      if (pluginHome && pluginHomeReadOffered(caller, tool.name)) return;
       return this.assertToolOffered(caller, name);
     };
     await checkOffering();

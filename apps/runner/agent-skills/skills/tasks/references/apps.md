@@ -13,13 +13,12 @@ An app is a plugin with a page. Build and publish one with opensteer:plugins whe
 
 Pages get `window.opensteer` automatically (types at `/__opensteer/sdk.d.ts`):
 
-- `opensteer.kv.get/set/delete/list`: private per-plugin storage, synced, always available.
-- `opensteer.info()`: `{ available, appId, version, access, stale, theme }`.
-- `opensteer.tools.list()` and `opensteer.tools.call(name, input)`: this plugin's own declared tools.
-- `opensteer.apps.list({ query? })`: the plugins with a page the plugin can see.
-- With a plugin connection (declared at publication), its grant and mode decide the rest: `tasks.list/get` (each with `folder`; `tasks.list({ folder })` filters), `requests.list`, `tabs.list`, `automations.list`, live `opensteer.subscribe(["tasks","tabs",…], fn)`, and changes through the command door: `tasks.create({ message, title?, folder? })`, `tasks.send`, `tasks.update` (`title`/`done`/`icon`), `tasks.interrupt`, `tabs.open/close/organize`. A change may return a receipt when the connection's mode asks the person.
+- `opensteer.info()` gives `{ available, appId, name, version, latestVersion, connectionAvailable, theme }`. Handle unavailable APIs and missing connections in the page.
+- `opensteer.kv.get/set/delete/list` stores private data for this plugin. `opensteer.tools.call(name, input, { idempotencyKey? })` calls the plugin's own declared tool as the owner. Both work without a connection. Reuse the key when retrying a write to retrieve its recorded result.
+- `opensteer.home.tools.list()` and `opensteer.home.tools.call(name, input)` use the plugin's connection. Its grant and mode apply. `opensteer.tools.list()` is the older name for listing Home tools.
+- The typed SDK methods use that same connection. Read with `tasks.list/get` (filter by `folder` with `tasks.list({ folder })`), `requests.list`, `tabs.list`, `apps.list({ query? })` or `automations.list`. Change things through `tasks.create({ message, title?, folder? })`, `tasks.send`, `tasks.update`, `tasks.interrupt` or `tabs.open/close/organize`. A change may return a receipt when the connection's mode asks the person.
+- `opensteer.subscribe(["kv", "tasks", "tabs", "requests", "apps", "automations"], fn)` signals when those views should refresh. Pass only the kinds the page displays and call the returned function to unsubscribe.
 - Frame actions: `opensteer.tasks.draft({ folder?, text?, taskId? })` and `opensteer.ui`: `theme`, `onTheme(cb)`, `navigate({ taskId | tabId | appId | path: "/" })`, `openRequest(id)` and `draftMessage({ taskId?, text?, folder? })` (both need a press), `openLink(url)`.
-- Handle `available === false` or a missing connection gracefully: tell the person what the page needs.
 - Native CSS tokens (`--os-bg`, `--os-surface`, `--os-surface-2`, `--os-border`, `--os-text`, `--os-text-muted`, `--os-accent`, `--os-danger`, `--os-success`, `--os-warning`, `--os-radius`, `--os-font-sans`, `--os-font-mono`) follow light and dark themes.
 - Most viewers give a page its own origin, so `localStorage`, cookies, WebSockets and public APIs work. Some have no storage, so the page must load without it. Pages can't receive webhooks or POST callbacks from other sites.
 

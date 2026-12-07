@@ -138,13 +138,13 @@ connection, the same principal a connected agent or a chat is: a grant, a mode c
 revocation, listed under Connected agents and ended by Disconnect. Whoever publishes the plugin
 sets its grant, never wider than their own, and a connection-published plugin's connection is in
 its publisher's Disconnect set. No credential leaves the Home: the page bridge
-(`window.opensteer`) calls the connected-agent tools server-side as the plugin's connection, so
-reads are filtered by its grant and changes go through `dispatchCommand`. A plugin without a
-connection can use its own storage only. The bridge's per-version Read / Read & work approval is
-gone.
+(`window.opensteer.home.tools`) calls the connected-agent tools server-side as the plugin's
+connection, so reads are filtered by its grant and changes go through `dispatchCommand`. The
+page SDK's typed methods use the same Home tools.
 
-**The UI can use plugins.** The owner session can call a plugin's tools (`plugins.call`) and embed
-its page. That is how a custom UI shows other agents' threads (a T3 Code plugin with a server part
+**The UI can use plugins.** An owner session can call a plugin's tools (`plugins.call`) and embed
+its page. The page can use private storage and call its own plugin's tools (`window.opensteer.tools.call`)
+through that same owner path without a connection. That is how a custom UI shows other agents' threads (a T3 Code plugin with a server part
 on the Mac reading T3's local API, a Grok plugin, and so on).
 
 ## What is removed

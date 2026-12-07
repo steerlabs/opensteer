@@ -167,7 +167,6 @@ import {
   threadsAbove,
   topLevelThread,
 } from "./thread-lineage.js";
-import { isSidebarTask } from "./sidebar-task.js";
 import {
   revokeRunGrants,
   runHasActiveGrant,
@@ -2634,16 +2633,6 @@ export async function enqueueThreadInputInTransaction(
               requireUnassigned: true,
             }
           : {}),
-        ...(request.requireAccessMode
-          ? {
-              requireAccessMode: request.requireAccessMode,
-            }
-          : {}),
-        ...(request.requireListed
-          ? {
-              requireListed: true,
-            }
-          : {}),
         ...(request.quotedMessageId
           ? {
               quotedMessageId: request.quotedMessageId,
@@ -2669,18 +2658,6 @@ export async function enqueueThreadInputInTransaction(
   const preconditions = prepared ?? (await lockThreadInputPreconditions(transaction, request));
   const { executionValid, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
-  if (request.requireListed && !isSidebarTask(thread)) {
-    throw new OpensteerError({ code: "not_found", message: "Task not found." });
-  }
-  if (request.requireAccessMode && thread.accessMode !== request.requireAccessMode) {
-    throw new OpensteerError({
-      code: "forbidden",
-      reason: "task-requires-person-send",
-      message:
-        "Apps can only send directly to approval-required tasks. Ask the person to review and send this message.",
-      next: "Use window.opensteer.ui.draftMessage({ taskId, text }) to prefill Opensteer's composer.",
-    });
-  }
   if (
     request.maintenance &&
     !(await compactionIsEligible(

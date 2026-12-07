@@ -10,7 +10,7 @@ import { readPersonalTaskPage } from "./personal-task-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
-import { createThread, enqueueThreadInput, listThreadsForOwner } from "./thread-store.js";
+import { createThread, listThreadsForOwner } from "./thread-store.js";
 
 async function withStore(
   test: (fixture: {
@@ -421,58 +421,5 @@ it("retires hosted deployments, revokes hosted links, and queues cloud cleanup o
 
     const activeAccess = await store.access(publisher.userId, [v1.appId]);
     expect(activeAccess.map((entry) => entry.id)).toEqual([granted.accessId]);
-  });
-});
-
-it("enforces requireAccessMode and requireListed atomically inside the thread write lock", async () => {
-  await withStore(async ({ database, publisher }) => {
-    const fullAccessThread = await createThread(database, {
-      createdBy: publisher.userId,
-      environmentId: publisher.environmentId,
-      harnessInstanceId: publisher.harnessInstanceId,
-      modelSelection: publisher.modelSelection,
-      accessMode: "full-access",
-      title: "Full Access Task",
-      idempotencyKey: randomUUID(),
-    });
-    await expect(
-      enqueueThreadInput(database, {
-        threadId: fullAccessThread.thread.id,
-        requestedBy: publisher.userId,
-        idempotencyKey: randomUUID(),
-        policy: "queue",
-        content: [{ type: "text", text: "from app" }],
-        source: { kind: "human" },
-        requireAccessMode: "approval-required",
-        requireListed: true,
-      }),
-    ).rejects.toMatchObject({ code: "forbidden", reason: "task-requires-person-send" });
-
-    const unlistedApprovalThread = await createThread(database, {
-      createdBy: publisher.userId,
-      environmentId: publisher.environmentId,
-      harnessInstanceId: publisher.harnessInstanceId,
-      modelSelection: publisher.modelSelection,
-      accessMode: "approval-required",
-      title: "Hidden Task",
-      idempotencyKey: randomUUID(),
-    });
-    await database
-      .updateTable("threads")
-      .set({ purpose: "background-job" })
-      .where("id", "=", unlistedApprovalThread.thread.id)
-      .execute();
-    await expect(
-      enqueueThreadInput(database, {
-        threadId: unlistedApprovalThread.thread.id,
-        requestedBy: publisher.userId,
-        idempotencyKey: randomUUID(),
-        policy: "queue",
-        content: [{ type: "text", text: "from app" }],
-        source: { kind: "human" },
-        requireAccessMode: "approval-required",
-        requireListed: true,
-      }),
-    ).rejects.toMatchObject({ code: "not_found" });
   });
 });

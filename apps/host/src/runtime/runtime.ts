@@ -3772,7 +3772,7 @@ export async function createHostRuntime(
     });
     const triggers = new TriggerService({
       runnerStore: store,
-      onChanged: () => realtime.publishTriggersChanged(),
+      onChanged: (triggerId) => realtime.publishTriggersChanged(triggerId),
       onInterruptFiring: (firing) => {
         firingInterrupts?.interrupt(firing);
       },
@@ -4117,7 +4117,8 @@ export async function createHostRuntime(
         realtime.publishConnectionsChanged(owner);
         connectionMaintenance?.wake();
       },
-      call: (owner, input, signal) => pluginExecutions!.callOwner(owner, input, signal),
+      call: (owner, input, signal, generation) =>
+        pluginExecutions!.callOwner(owner, input, signal, generation),
       registry: pluginCatalog,
       published: {
         registry: pluginCatalog,

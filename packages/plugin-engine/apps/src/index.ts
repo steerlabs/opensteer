@@ -384,6 +384,11 @@ export {
   type WorkflowControls,
 } from "./contracts/workflows.ts";
 export {
+  OpensteerCallFailed,
+  type OpensteerContext,
+  type OpensteerHomeTool,
+} from "./contracts/opensteer.ts";
+export {
   appCron,
   appInterval,
   userCron,

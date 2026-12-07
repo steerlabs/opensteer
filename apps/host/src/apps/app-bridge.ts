@@ -1,50 +1,28 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { grantOffersTool } from "@opensteer/agent-tools";
 import {
+  agentGrantAllows,
+  agentGrantAllowsTasks,
   AppKvKeySchema,
-  IconNameSchema,
   OpensteerError,
-  RelativeThreadFolderSchema,
   TabIdSchema,
-  TabKindSchema,
-  ThreadFolderSchema,
   ThreadIdSchema,
+  TriggerIdSchema,
   type AppId,
   type AuthSessionId,
-  type RunId,
-  type Tab,
-  type Thread,
-  type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import {
-  AgentConnectionStore,
-  PluginRegistryStore,
-  type OpensteerStore,
-} from "@opensteer/database";
-import {
-  opensteer_plugin_list,
-  opensteer_automation_list,
-  opensteer_request_list,
-  opensteer_task_list,
-  opensteer_task_read,
-  tab_list,
-} from "@opensteer/agent-tools/tools";
-import type { ConnectionCaller } from "../mcp/agent-caller.js";
-import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
-import type { HostApiCommand } from "@opensteer/protocol";
+import { PluginRegistryStore, TabStore, type OpensteerStore } from "@opensteer/database";
 import type { RealtimeHub } from "@opensteer/orchestration";
-import {
-  PluginIdSchema,
-  TabOrganizeInputSchema,
-  type HostToClientMessage,
-} from "@opensteer/protocol";
-import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { AppTheme } from "@opensteer/shared/appFrame";
 import { z } from "zod";
+import { PluginHomeTools, type PluginHomeToolService } from "../plugins/plugin-home-tools.js";
+import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
+import { callOwnPluginTool } from "../plugins/plugin-own-tools.js";
+import { tabReadAuthority } from "../tabs/tab-authority.js";
 import type { AppService } from "./app-service.js";
 
 export type AppBridgeEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv";
-type WithoutKey<T> = T extends unknown ? Omit<T, "idempotencyKey"> : never;
 
 export interface AppBridgeInfo {
   readonly available: true;
@@ -59,22 +37,15 @@ export interface AppBridgeInfo {
 export interface AppBridgeServiceOptions {
   readonly apps: Pick<AppService, "kvGet" | "kvList" | "kvSet" | "kvDelete" | "onBridgeRevoked">;
   readonly store: Pick<OpensteerStore, "database">;
-  readonly agentTools: Pick<
-    OpensteerMcpService,
-    "pluginCaller" | "listInternalTools" | "callInternalTool" | "callInternalToolResult"
-  >;
+  readonly agentTools: PluginHomeToolService;
+  readonly ownerTools?: Pick<PluginOwnerApi, "callTool"> | undefined;
   readonly realtime: Pick<
     RealtimeHub,
     "observe" | "observeScopes" | "observeResources" | "onSessionClosed"
   >;
-  readonly activeRunIdForThread?: (threadId: ThreadId) => Promise<RunId | null>;
   readonly now?: () => number;
 }
 
-const readRateLimitPerMinute = 120;
-const writeRateLimitPerMinute = 30;
-const rateWindowMs = 60_000;
-const maxConcurrentRpcsPerApp = 8;
 const maxConcurrentStreamsPerApp = 16;
 const sseCoalesceMs = 100;
 const sseHeartbeatMs = 25_000;
@@ -83,93 +54,6 @@ const rpcEnvelopeSchema = z.strictObject({
   method: z.string().min(1).max(64),
   params: z.record(z.string(), z.unknown()).optional(),
   idempotencyKey: z.string().min(1).max(128).optional(),
-});
-
-const tasksListParamsSchema = z.strictObject({
-  limit: z.number().int().min(1).max(200).optional(),
-  includeDone: z.boolean().optional(),
-  query: z.string().max(200).optional(),
-  folder: ThreadFolderSchema.optional(),
-});
-
-const tasksGetParamsSchema = z.strictObject({
-  taskId: ThreadIdSchema,
-  limit: z.number().int().min(1).max(100).optional(),
-});
-
-const tasksCreateParamsSchema = z.strictObject({
-  message: z.string().trim().min(1).max(32_768),
-  title: z.string().trim().min(1).max(240).optional(),
-  // Security invariant: programmatic app task creation stays inside Agent home.
-  folder: RelativeThreadFolderSchema.optional(),
-});
-
-const tasksSendParamsSchema = z.strictObject({
-  taskId: ThreadIdSchema,
-  text: z.string().trim().min(1).max(32_768),
-});
-
-const tasksUpdateParamsSchema = z
-  .strictObject({
-    taskId: ThreadIdSchema,
-    title: z.string().trim().min(1).max(240).optional(),
-    done: z.boolean().optional(),
-    icon: IconNameSchema.nullable().optional(),
-  })
-  .refine(
-    (value) => value.title !== undefined || value.done !== undefined || value.icon !== undefined,
-    { message: "Specify at least one field to update (title, done, or icon)." },
-  );
-
-const tasksInterruptParamsSchema = z.strictObject({
-  taskId: ThreadIdSchema,
-});
-
-const requestsListParamsSchema = z.strictObject({
-  status: z.enum(["pending"]).optional(),
-  taskId: ThreadIdSchema.optional(),
-  limit: z.number().int().min(1).max(100).optional(),
-});
-
-const tabsListParamsSchema = z.strictObject({
-  kind: TabKindSchema.optional(),
-});
-
-const safeHttpUrlSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(2048)
-  .refine((value) => {
-    try {
-      const parsed = new URL(value);
-      return (
-        (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-        !parsed.username &&
-        !parsed.password
-      );
-    } catch {
-      return false;
-    }
-  }, "URL must be a valid http:// or https:// address without credentials.");
-
-const tabsOpenParamsSchema = z.strictObject({
-  target: z.union([
-    z.strictObject({ kind: z.literal("app"), appId: PluginIdSchema }),
-    z.strictObject({ kind: z.literal("url"), url: safeHttpUrlSchema }),
-  ]),
-});
-
-const tabsCloseParamsSchema = z.strictObject({
-  tabIds: z.array(TabIdSchema).min(1).max(20),
-});
-
-const appsListParamsSchema = z.strictObject({
-  query: z.string().max(200).optional(),
-});
-
-const automationsListParamsSchema = z.strictObject({
-  limit: z.number().int().min(1).max(100).optional(),
 });
 
 const kvGetParamsSchema = z.strictObject({
@@ -189,69 +73,10 @@ const kvListParamsSchema = z.strictObject({
   prefix: z.string().max(128).optional(),
 });
 
-const methodMetadata: Readonly<Record<string, { write: boolean }>> = {
-  "tools.list": { write: false },
-  "tools.call": { write: true },
-  "kv.get": { write: false },
-  "kv.list": { write: false },
-  "kv.set": { write: true },
-  "kv.delete": { write: true },
-  "tasks.list": { write: false },
-  "tasks.get": { write: false },
-  "requests.list": { write: false },
-  "tabs.list": { write: false },
-  "apps.list": { write: false },
-  "automations.list": { write: false },
-  "tasks.create": { write: true },
-  "tasks.send": { write: true },
-  "tasks.update": { write: true },
-  "tasks.interrupt": { write: true },
-  "tabs.open": { write: true },
-  "tabs.close": { write: true },
-  "tabs.organize": { write: true },
-};
-
-function summarizeTask(
-  thread: Pick<
-    Thread,
-    | "id"
-    | "title"
-    | "status"
-    | "accessMode"
-    | "folder"
-    | "icon"
-    | "color"
-    | "pendingRequests"
-    | "createdAt"
-    | "updatedAt"
-  > & { doneAt?: string | null | undefined },
-) {
-  return {
-    id: thread.id,
-    title: thread.title,
-    status: thread.status,
-    done: thread.doneAt != null,
-    accessMode: thread.accessMode,
-    folder: thread.folder ?? null,
-    icon: thread.icon ?? null,
-    color: thread.color ?? "slate",
-    pendingRequestCount: thread.pendingRequests,
-    createdAt: thread.createdAt,
-    updatedAt: thread.updatedAt,
-  };
-}
-
-// App SDK v1 names a plugin ID `appId`.
-function summarizeTab(tab: Pick<Tab, "tabId" | "kind" | "title" | "url" | "pluginId" | "groupId">) {
-  return {
-    tabId: tab.tabId,
-    kind: tab.kind,
-    title: tab.title,
-    ...(tab.url ? { url: tab.url } : {}),
-    ...(tab.pluginId ? { appId: tab.pluginId } : {}),
-    groupId: tab.groupId ?? null,
-  };
-}
+const toolCallParamsSchema = z.strictObject({
+  name: z.string().min(1).max(240),
+  input: z.record(z.string(), z.unknown()),
+});
 
 function parseOrBadRequest<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
   const parsed = schema.safeParse(value);
@@ -264,50 +89,24 @@ function parseOrBadRequest<T extends z.ZodType>(schema: T, value: unknown): z.in
   return parsed.data;
 }
 
-function mapResourceKinds(kinds: ReadonlySet<PersonalResourceKind>): AppBridgeEventKind[] {
-  const out: AppBridgeEventKind[] = [];
-  if (kinds.has("tab") || kinds.has("tab-layout")) out.push("tabs");
-  return out;
-}
-
-function mapRealtimeNotice(notice: HostToClientMessage): AppBridgeEventKind[] {
-  if (notice.type === "host.plugins-changed") return ["apps"];
-  if (notice.type === "host.triggers-changed") return ["automations"];
-  return [];
-}
-
 export class AppBridgeService {
   readonly #apps: AppBridgeServiceOptions["apps"];
   readonly #store: AppBridgeServiceOptions["store"];
-  readonly #agentTools: AppBridgeServiceOptions["agentTools"];
+  readonly #homeTools: PluginHomeTools;
+  readonly #ownerTools: AppBridgeServiceOptions["ownerTools"];
   readonly #realtime: AppBridgeServiceOptions["realtime"];
-  readonly #activeRunIdForThread: NonNullable<AppBridgeServiceOptions["activeRunIdForThread"]>;
   readonly #now: () => number;
 
-  readonly #readHits = new Map<string, number[]>();
-  readonly #writeHits = new Map<string, number[]>();
-  readonly #inFlight = new Map<string, number>();
   readonly #streams = new Map<string, Set<AbortController>>();
   readonly #kvListeners = new Map<string, Set<() => void>>();
 
   constructor(options: AppBridgeServiceOptions) {
     this.#apps = options.apps;
     this.#store = options.store;
-    this.#agentTools = options.agentTools;
+    this.#homeTools = new PluginHomeTools(options.store.database, options.agentTools);
+    this.#ownerTools = options.ownerTools;
     this.#realtime = options.realtime;
     this.#now = options.now ?? (() => Date.now());
-    this.#activeRunIdForThread =
-      options.activeRunIdForThread ??
-      (async (threadId) => {
-        const row = await options.store.database
-          .selectFrom("runs")
-          .select("id")
-          .where("threadId", "=", threadId)
-          .where("status", "in", ["queued", "starting", "running", "waiting"])
-          .orderBy("createdAt", "desc")
-          .executeTakeFirst();
-        return row?.id ?? null;
-      });
   }
 
   async info(
@@ -325,7 +124,12 @@ export class AppBridgeService {
       version: plugin.version,
       latestVersion: plugin.latestVersion,
       connectionAvailable: Boolean(
-        await this.#caller(userId, appId, plugin.version, plugin.activationGeneration),
+        await this.#homeTools.caller({
+          userId,
+          pluginId: appId,
+          version: plugin.version,
+          generation: plugin.activationGeneration,
+        }),
       ),
       theme,
     };
@@ -346,24 +150,6 @@ export class AppBridgeService {
     return { ...plugin, version: plugin.activeVersion };
   }
 
-  async #caller(userId: UserId, appId: AppId, version: number, generation: number) {
-    const binding = await new AgentConnectionStore(this.#store.database).pluginBinding(
-      userId,
-      appId,
-      version,
-      generation,
-    );
-    if (!binding) return undefined;
-    return this.#agentTools.pluginCaller(userId, binding.id).catch((error: unknown) => {
-      if (
-        error instanceof OpensteerError &&
-        (error.code === "forbidden" || error.code === "not_found")
-      )
-        return undefined;
-      throw error;
-    });
-  }
-
   async rpc(
     userId: UserId,
     appId: AppId,
@@ -375,45 +161,73 @@ export class AppBridgeService {
     },
   ): Promise<unknown> {
     const envelope = parseOrBadRequest(rpcEnvelopeSchema, body);
-    const meta = methodMetadata[envelope.method];
-    if (!meta) {
-      throw new OpensteerError({
-        code: "bad_request",
-        reason: "unknown-method",
-        message: `Unknown app API method: ${envelope.method}`,
-      });
-    }
-    this.#enforceRateLimit(appId, meta.write);
-    const current = this.#inFlight.get(appId) ?? 0;
-    if (current >= maxConcurrentRpcsPerApp) {
-      throw new OpensteerError({
-        code: "resource_exhausted",
-        reason: "app-concurrency-limit",
-        message: "Too many concurrent app API requests.",
-        retryable: true,
-      });
-    }
-    this.#inFlight.set(appId, current + 1);
-    try {
-      const plugin = await this.#active(userId, appId, options?.calledVersion, options?.generation);
-      const caller = envelope.method.startsWith("kv.")
-        ? undefined
-        : await this.#caller(userId, appId, plugin.version, plugin.activationGeneration);
-      if (envelope.method === "tools.list" && !caller) return { tools: [] };
-      if (!caller && !envelope.method.startsWith("kv.")) throw unavailable();
-      return await this.#dispatch(
-        userId,
-        appId,
-        envelope.method,
-        envelope.params ?? {},
-        envelope.idempotencyKey ?? randomUUID(),
-        caller,
-        options?.signal,
-      );
-    } finally {
-      const remaining = (this.#inFlight.get(appId) ?? 1) - 1;
-      if (remaining <= 0) this.#inFlight.delete(appId);
-      else this.#inFlight.set(appId, remaining);
+    const plugin = await this.#active(userId, appId, options?.calledVersion, options?.generation);
+    const binding = {
+      userId,
+      pluginId: appId,
+      version: plugin.version,
+      generation: plugin.activationGeneration,
+    };
+    const params = envelope.params ?? {};
+    const operationKey = envelope.idempotencyKey ?? randomUUID();
+    switch (envelope.method) {
+      case "kv.get": {
+        const { key } = parseOrBadRequest(kvGetParamsSchema, params);
+        return { entry: await this.#apps.kvGet(userId, appId, key) };
+      }
+      case "kv.list": {
+        const { prefix } = parseOrBadRequest(kvListParamsSchema, params);
+        return { entries: await this.#apps.kvList(userId, appId, prefix) };
+      }
+      case "kv.set": {
+        const { key, value } = parseOrBadRequest(kvSetParamsSchema, params);
+        const entry = await this.#apps.kvSet(userId, appId, key, value);
+        this.#notifyKv(appId);
+        return { entry };
+      }
+      case "kv.delete": {
+        const { key } = parseOrBadRequest(kvDeleteParamsSchema, params);
+        const deleted = await this.#apps.kvDelete(userId, appId, key);
+        if (deleted) this.#notifyKv(appId);
+        return { deleted };
+      }
+      case "home.tools.list": {
+        parseOrBadRequest(z.strictObject({}), params);
+        return { tools: await this.#homeTools.list(binding) };
+      }
+      case "home.tools.call": {
+        const { name, input } = parseOrBadRequest(toolCallParamsSchema, params);
+        return this.#homeTools.call(binding, name, input, {
+          operationKey,
+          ...(options?.signal ? { signal: options.signal } : {}),
+        });
+      }
+      case "tools.call": {
+        const ownerTools = this.#ownerTools;
+        if (!ownerTools) throw unavailable();
+        const { name, input } = parseOrBadRequest(toolCallParamsSchema, params);
+        return callOwnPluginTool(
+          {
+            call: (call, signal, generation) =>
+              ownerTools.callTool(userId, call, signal, generation),
+          },
+          appId,
+          name,
+          input,
+          {
+            version: plugin.version,
+            generation: binding.generation,
+            operationKey,
+            ...(options?.signal ? { signal: options.signal } : {}),
+          },
+        );
+      }
+      default:
+        throw new OpensteerError({
+          code: "bad_request",
+          reason: "unknown-method",
+          message: `Unknown app API method: ${envelope.method}`,
+        });
     }
   }
 
@@ -423,6 +237,7 @@ export class AppBridgeService {
     readonly sessionId: AuthSessionId;
     readonly calledVersion?: number;
     readonly generation?: number;
+    readonly kinds?: string;
     readonly signal: AbortSignal;
     readonly write: (chunk: string) => void;
     readonly end: () => void;
@@ -433,12 +248,17 @@ export class AppBridgeService {
       input.calledVersion,
       input.generation,
     );
-    const caller = await this.#caller(
-      input.userId,
-      input.appId,
-      plugin.version,
-      plugin.activationGeneration,
-    );
+    const binding = {
+      userId: input.userId,
+      pluginId: input.appId,
+      version: plugin.version,
+      generation: plugin.activationGeneration,
+    };
+    const caller = await this.#homeTools.caller(binding);
+    const requestedKinds = new Set((input.kinds ?? "*").split(","));
+    const subscribed = (kind: AppBridgeEventKind) =>
+      requestedKinds.has("*") || requestedKinds.has(kind);
+    const all = caller?.grant.scope === "everything";
     const streams = this.#streams.get(input.appId) ?? new Set<AbortController>();
     if (streams.size >= maxConcurrentStreamsPerApp) {
       throw new OpensteerError({
@@ -453,9 +273,16 @@ export class AppBridgeService {
     this.#streams.set(input.appId, streams);
 
     const pending = new Set<AppBridgeEventKind>();
+    const scoped = {
+      tasks: new Set<string>(),
+      requests: new Set<string>(),
+      tabs: new Set<string>(),
+      automations: new Set<string>(),
+    };
     let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     const unsubs: (() => void)[] = [];
+    let connectionChanged = false;
     let closed = false;
 
     const close = () => {
@@ -473,42 +300,115 @@ export class AppBridgeService {
       input.end();
     };
 
+    const currentCaller = async () => {
+      const current = await this.#homeTools.caller(binding);
+      if (
+        current?.connectionId === caller?.connectionId &&
+        current?.grantRevision === caller?.grantRevision
+      )
+        return current;
+      close();
+      return undefined;
+    };
+
     const flush = async () => {
       coalesceTimer = null;
-      if (closed || pending.size === 0) return;
-      const kinds = [...pending];
+      if (closed) return;
+      const kinds = new Set(pending);
       pending.clear();
+      const checkConnection = connectionChanged;
+      connectionChanged = false;
+      const changes = {
+        tasks: [...scoped.tasks],
+        requests: [...scoped.requests],
+        tabs: [...scoped.tabs],
+        automations: [...scoped.automations],
+      };
+      for (const ids of Object.values(scoped)) ids.clear();
       try {
         if (
           caller &&
-          (
-            await this.#caller(
-              input.userId,
-              input.appId,
-              plugin.version,
-              plugin.activationGeneration,
-            )
-          )?.connectionId !== caller.connectionId
+          (checkConnection ||
+            [...kinds].some((kind) => kind !== "kv") ||
+            Object.values(changes).some((ids) => ids.length))
         ) {
-          close();
-          return;
+          const active = await currentCaller();
+          if (!active) return;
+          if (active.grant.scope === "selected") {
+            // Check only the identities that changed. No event runs the Home list tools.
+            const database = this.#store.database;
+            const threadIds = [...new Set([...changes.tasks, ...changes.requests])];
+            const [threads, tabs, automation] = await Promise.all([
+              threadIds.length
+                ? database
+                    .selectFrom("threads")
+                    .select("id")
+                    .where("createdBy", "=", input.userId)
+                    .where("originConnectionId", "=", active.connectionId)
+                    .where("worker", "=", "native")
+                    .where(
+                      "id",
+                      "in",
+                      threadIds.map((id) => ThreadIdSchema.parse(id)),
+                    )
+                    .execute()
+                : [],
+              changes.tabs.length
+                ? new TabStore(database).rows(
+                    input.userId,
+                    changes.tabs.map((id) => TabIdSchema.parse(id)),
+                    true,
+                  )
+                : [],
+              changes.automations.length
+                ? database
+                    .selectFrom("triggers")
+                    .select("id")
+                    .where("createdBy", "=", input.userId)
+                    .where("originConnectionId", "=", active.connectionId)
+                    .where(
+                      "id",
+                      "in",
+                      changes.automations.map((id) => TriggerIdSchema.parse(id)),
+                    )
+                    .executeTakeFirst()
+                : undefined,
+            ]);
+            if (threads.some(({ id }) => changes.tasks.includes(id))) kinds.add("tasks");
+            if (threads.some(({ id }) => changes.requests.includes(id))) kinds.add("requests");
+            if (tabs.length) {
+              const mayRead = await tabReadAuthority(
+                { kind: "connection", caller: active },
+                database,
+              );
+              for (const tab of tabs) {
+                if (await mayRead(tab)) {
+                  kinds.add("tabs");
+                  break;
+                }
+              }
+            }
+            if (automation) kinds.add("automations");
+          }
         }
-        if (closed) return;
+        if (closed || kinds.size === 0) return;
         input.write(
-          `event: changed\ndata: ${JSON.stringify({ kinds, at: new Date(this.#now()).toISOString() })}\n\n`,
+          `event: changed\ndata: ${JSON.stringify({ kinds: [...kinds], at: new Date(this.#now()).toISOString() })}\n\n`,
         );
       } catch {
         close();
       }
     };
 
-    const emit = (kinds: readonly AppBridgeEventKind[]) => {
-      if (closed || kinds.length === 0) return;
-      for (const kind of kinds) pending.add(kind);
-      if (!coalesceTimer) {
-        coalesceTimer = setTimeout(() => void flush(), sseCoalesceMs);
-        coalesceTimer.unref();
-      }
+    const schedule = () => {
+      if (closed || coalesceTimer) return;
+      coalesceTimer = setTimeout(() => void flush(), sseCoalesceMs);
+      coalesceTimer.unref();
+    };
+    const emit = (kind: AppBridgeEventKind) => {
+      if (!subscribed(kind)) return;
+      pending.add(kind);
+      schedule();
     };
 
     if (input.signal.aborted) {
@@ -533,7 +433,7 @@ export class AppBridgeService {
 
     // Per-app KV updates are always allowed on isolated owner origins.
     const kvListeners = this.#kvListeners.get(input.appId) ?? new Set<() => void>();
-    const onKv = () => emit(["kv"]);
+    const onKv = () => emit("kv");
     kvListeners.add(onKv);
     this.#kvListeners.set(input.appId, kvListeners);
     unsubs.push(() => {
@@ -544,79 +444,58 @@ export class AppBridgeService {
     });
 
     if (caller) {
-      // Broad notices are only a wake-up. Emit after this binding's own projection changes.
-      const methods = {
-        tasks: "tasks.list",
-        requests: "requests.list",
-        tabs: "tabs.list",
-        apps: "apps.list",
-        automations: "automations.list",
-      } as const;
-      const snapshots = new Map<AppBridgeEventKind, string>();
-      const queued = new Set<AppBridgeEventKind>();
-      let checking = false;
-      const check = async () => {
-        try {
-          checking = true;
-          while (queued.size > 0 && !closed) {
-            const kinds = [...queued];
-            queued.clear();
-            const active = await this.#caller(
-              input.userId,
-              input.appId,
-              plugin.version,
-              plugin.activationGeneration,
-            );
-            if (!active || active.connectionId !== caller.connectionId) {
-              close();
+      const tasks = agentGrantAllowsTasks(caller.grant);
+      const tabs = grantOffersTool(caller.grant, "tab_list", caller.accessMode);
+      unsubs.push(
+        this.#realtime.observeScopes(
+          ["shell", "requests", "thread:*", "tab:*", "automation:*"],
+          (scopes) => {
+            if (all) {
+              if (scopes.has("shell")) emit("tasks");
+              if (scopes.has("requests")) emit("requests");
               return;
             }
-            for (const kind of kinds) {
-              if (kind === "kv") continue;
-              const value = await this.#dispatch(
-                input.userId,
-                input.appId,
-                methods[kind],
-                {},
-                randomUUID(),
-                active,
-              ).catch((error: unknown) => {
-                if (
-                  error instanceof OpensteerError &&
-                  (error.code === "not_found" || error.code === "forbidden")
-                )
-                  return null;
-                throw error;
-              });
-              const snapshot = JSON.stringify(value);
-              const prior = snapshots.get(kind);
-              snapshots.set(kind, snapshot);
-              if (prior !== undefined && snapshot !== prior) emit([kind]);
+            for (const scope of scopes) {
+              const [type, id] = scope.split(":");
+              if (!id) continue;
+              if (type === "thread" && tasks) {
+                if (subscribed("tasks") && scopes.has("shell")) scoped.tasks.add(id);
+                if (subscribed("requests") && scopes.has("requests")) scoped.requests.add(id);
+              }
+              if (type === "tab" && tabs && subscribed("tabs")) scoped.tabs.add(id);
+              if (type === "automation" && tasks && subscribed("automations"))
+                scoped.automations.add(id);
             }
-          }
-        } catch {
-          close();
-        } finally {
-          checking = false;
-        }
-      };
-      const wake = (kinds: readonly AppBridgeEventKind[]) => {
-        if (closed) return;
-        for (const kind of kinds) queued.add(kind);
-        if (!checking) void check();
-      };
-      unsubs.push(
-        this.#realtime.observeScopes(["shell", "deployment"], () => wake(["tasks", "requests"])),
-        this.#realtime.observeResources((kinds) => wake(mapResourceKinds(kinds))),
-        this.#realtime.observe((notice) =>
-          wake(
-            notice.type === "host.connections-changed"
-              ? ["tasks", "tabs", "requests", "apps", "automations"]
-              : mapRealtimeNotice(notice),
-          ),
+            if (Object.values(scoped).some((ids) => ids.size)) schedule();
+          },
         ),
+        this.#realtime.observeResources((kinds) => {
+          if (all && (kinds.has("tab") || kinds.has("tab-layout"))) emit("tabs");
+        }),
+        this.#realtime.observe((notice) => {
+          if (notice.type === "host.connections-changed") {
+            connectionChanged = true;
+            schedule();
+          }
+          if (notice.type === "host.plugins-changed") {
+            const ids = new Set([...(notice.pluginIds ?? []), ...(notice.viewPluginIds ?? [])]);
+            if (
+              [...ids].some((pluginId) =>
+                agentGrantAllows(
+                  caller.grant,
+                  {
+                    kind: "plugin",
+                    target: { kind: "installed", pluginId },
+                  },
+                  "read",
+                ),
+              )
+            )
+              emit("apps");
+          }
+          if (notice.type === "host.triggers-changed" && all) emit("automations");
+        }, input.userId),
       );
-      wake(["tasks", "requests", "tabs", "apps", "automations"]);
     }
 
     try {
@@ -639,308 +518,6 @@ export class AppBridgeService {
 
   #notifyKv(appId: AppId): void {
     for (const listener of this.#kvListeners.get(appId) ?? []) listener();
-  }
-
-  #enforceRateLimit(appId: AppId, isWrite: boolean): void {
-    const now = this.#now();
-    const map = isWrite ? this.#writeHits : this.#readHits;
-    const limit = isWrite ? writeRateLimitPerMinute : readRateLimitPerMinute;
-    const cutoff = now - rateWindowMs;
-    const timestamps = (map.get(appId) ?? []).filter((ts) => ts > cutoff);
-    if (timestamps.length >= limit) {
-      map.set(appId, timestamps);
-      throw new OpensteerError({
-        code: "resource_exhausted",
-        reason: isWrite ? "app-write-rate-limit" : "app-read-rate-limit",
-        message: "Too many app API requests. Slow down and try again shortly.",
-        retryable: true,
-      });
-    }
-    timestamps.push(now);
-    map.set(appId, timestamps);
-  }
-
-  async #dispatch(
-    userId: UserId,
-    appId: AppId,
-    method: string,
-    rawParams: Record<string, unknown>,
-    idempotencyKey: string,
-    caller?: ConnectionCaller,
-    signal?: AbortSignal,
-  ): Promise<unknown> {
-    const resolveCaller = () => {
-      if (!caller) throw unavailable();
-      return this.#agentTools.pluginCaller(userId, caller.connectionId);
-    };
-    const tool = (name: string, args: unknown, key = idempotencyKey) =>
-      this.#agentTools.callInternalTool(caller!, resolveCaller, name, args, {
-        operationKey: key,
-        ...(signal ? { signal } : {}),
-      });
-    const command = async (command: WithoutKey<HostApiCommand>, suffix = command.type) =>
-      tool(
-        "opensteer_command",
-        {
-          command: {
-            ...command,
-            idempotencyKey: createHash("sha256")
-              .update(JSON.stringify([caller?.connectionId, idempotencyKey, suffix]))
-              .digest("hex"),
-          },
-        },
-        suffix + ":" + idempotencyKey,
-      );
-    const readTask = async (taskId: ThreadId, limit = 1) => {
-      const result = opensteer_task_read.output.parse(
-        await tool("opensteer_task_read", { taskId, limit }),
-      );
-      if (result.task.listed === false) throw unavailable();
-      return result;
-    };
-    switch (method) {
-      case "kv.get": {
-        const { key } = parseOrBadRequest(kvGetParamsSchema, rawParams);
-        return { entry: await this.#apps.kvGet(userId, appId, key) };
-      }
-      case "kv.list": {
-        const { prefix } = parseOrBadRequest(kvListParamsSchema, rawParams);
-        return { entries: await this.#apps.kvList(userId, appId, prefix) };
-      }
-      case "kv.set": {
-        const { key, value } = parseOrBadRequest(kvSetParamsSchema, rawParams);
-        const entry = await this.#apps.kvSet(userId, appId, key, value);
-        this.#notifyKv(appId);
-        return { entry };
-      }
-      case "kv.delete": {
-        const { key } = parseOrBadRequest(kvDeleteParamsSchema, rawParams);
-        const deleted = await this.#apps.kvDelete(userId, appId, key);
-        if (deleted) this.#notifyKv(appId);
-        return { deleted };
-      }
-      case "tools.list": {
-        parseOrBadRequest(z.strictObject({}), rawParams);
-        return { tools: await this.#agentTools.listInternalTools(caller!) };
-      }
-      case "tools.call": {
-        const { name, input } = parseOrBadRequest(
-          z.strictObject({
-            name: z.string().min(1).max(128),
-            input: z.record(z.string(), z.unknown()),
-          }),
-          rawParams,
-        );
-        return this.#agentTools.callInternalToolResult(caller!, resolveCaller, name, input, {
-          operationKey: idempotencyKey,
-          ...(signal ? { signal } : {}),
-        });
-      }
-      case "tasks.list": {
-        const {
-          limit = 50,
-          includeDone,
-          query,
-          folder,
-        } = parseOrBadRequest(tasksListParamsSchema, rawParams);
-        const tasks: ReturnType<typeof summarizeTask>[] = [];
-        let cursor: string | undefined;
-        do {
-          const page = opensteer_task_list.output.parse(
-            await tool("opensteer_task_list", {
-              limit: Math.min(50, limit - tasks.length),
-              ...(cursor ? { cursor } : {}),
-              ...(includeDone ? {} : { done: false }),
-              ...(query?.trim() ? { query } : {}),
-              ...(folder ? { folder } : {}),
-            }),
-          );
-          tasks.push(
-            ...page.tasks.map((task) =>
-              summarizeTask({
-                ...task,
-                title: task.title ?? "Task",
-                accessMode: task.accessMode ?? "approval-required",
-                createdAt: task.createdAt ?? task.updatedAt,
-              }),
-            ),
-          );
-          cursor = page.nextCursor ?? undefined;
-        } while (cursor && tasks.length < limit);
-        return { tasks };
-      }
-      case "tasks.get": {
-        const { taskId, limit = 50 } = parseOrBadRequest(tasksGetParamsSchema, rawParams);
-        const { task, items } = await readTask(taskId, limit);
-        return {
-          task: summarizeTask(task),
-          messages: items
-            .filter(({ type }) => type === "message")
-            .map((item) => ({
-              id: item.itemId,
-              role: item.author?.kind === "human" ? "user" : item.author?.kind,
-              text: item.text ?? "",
-              createdAt: item.createdAt,
-            })),
-        };
-      }
-      case "requests.list": {
-        const { taskId, limit = 50 } = parseOrBadRequest(requestsListParamsSchema, rawParams);
-        const { requests } = opensteer_request_list.output.parse(
-          await tool("opensteer_request_list", {
-            ...(taskId ? { taskId } : {}),
-            limit,
-            status: "pending",
-          }),
-        );
-        return {
-          requests: requests.map((request) => ({
-            id: request.id,
-            threadId: request.originatingTaskId ?? null,
-            kind: request.kind,
-            status: request.status,
-            title: request.title ?? request.kind,
-            createdAt: request.createdAt,
-          })),
-        };
-      }
-      case "tabs.list": {
-        const { kind } = parseOrBadRequest(tabsListParamsSchema, rawParams);
-        const result = await tool("tab_list", kind ? { kind } : {});
-        const { tabs, groups } = tab_list.output.parse(result);
-        return tabs ? { tabs: tabs.map(summarizeTab), groups: groups ?? [] } : result;
-      }
-      case "apps.list": {
-        const { query } = parseOrBadRequest(appsListParamsSchema, rawParams);
-        // An app is a plugin with a page: the SDK's summary of each, from the one plugin list.
-        // Every page of it: the SDK's answer has no cursor of its own.
-        const plugins = [];
-        let cursor: string | undefined;
-        do {
-          const page = opensteer_plugin_list.output.parse(
-            await tool("opensteer_plugin_list", {
-              hasPage: true,
-              ...(query?.trim() ? { query: query.trim() } : {}),
-              ...(cursor ? { cursor } : {}),
-            }),
-          );
-          plugins.push(...page.plugins);
-          cursor = page.cursor ?? undefined;
-        } while (cursor);
-        return {
-          apps: plugins.flatMap(({ id, name, server, version }) =>
-            version === null
-              ? []
-              : [
-                  {
-                    appId: id,
-                    name,
-                    kind: server ? ("server" as const) : ("html" as const),
-                    state: server?.state ?? "running",
-                    version,
-                  },
-                ],
-          ),
-        };
-      }
-      case "automations.list": {
-        const { limit = 50 } = parseOrBadRequest(automationsListParamsSchema, rawParams);
-        const { automations } = opensteer_automation_list.output.parse(
-          await tool("opensteer_automation_list", { limit }),
-        );
-        return {
-          automations: (automations ?? []).map(
-            ({ id, name, kind, status, taskId, createdAt, updatedAt }) => ({
-              id,
-              name,
-              kind,
-              status,
-              anchorThreadId: taskId,
-              createdAt,
-              updatedAt,
-            }),
-          ),
-        };
-      }
-      case "tasks.create": {
-        const { message, title, folder } = parseOrBadRequest(tasksCreateParamsSchema, rawParams);
-        const created = await tool("opensteer_task_create", {
-          message,
-          ...(title ? { title } : {}),
-          ...(folder ? { folder } : {}),
-        });
-        const taskId = z.object({ threadId: ThreadIdSchema }).safeParse(created).data?.threadId;
-        return taskId ? { task: summarizeTask((await readTask(taskId)).task) } : created;
-      }
-      case "tasks.send": {
-        const { taskId, text } = parseOrBadRequest(tasksSendParamsSchema, rawParams);
-        const { task: thread } = await readTask(taskId);
-        if (thread.accessMode !== "approval-required")
-          throw new OpensteerError({
-            code: "forbidden",
-            reason: "task-requires-person-send",
-            message: "This task needs the person to send the message.",
-            next: "Use window.opensteer.ui.draftMessage({ taskId, text }) to prefill Opensteer's composer.",
-          });
-        const sent = await command({
-          type: "thread.sendMessage",
-          threadId: taskId,
-          delivery: "queue",
-          content: [{ type: "text", text }],
-        });
-        return typeof sent !== "string" && sent.status === "done" ? { accepted: true } : sent;
-      }
-      case "tasks.update": {
-        const { taskId, title, done, icon } = parseOrBadRequest(tasksUpdateParamsSchema, rawParams);
-        await readTask(taskId);
-        const updates = [
-          ...(title === undefined
-            ? []
-            : [{ type: "thread.rename", threadId: taskId, title } as const]),
-          ...(done === undefined
-            ? []
-            : [{ type: "thread.done.set", threadId: taskId, done } as const]),
-          ...(icon === undefined
-            ? []
-            : [{ type: "thread.icon.set", threadId: taskId, icon } as const]),
-        ];
-        for (const update of updates) {
-          const result = await command(update);
-          if (typeof result === "string" || result.status !== "done") return result;
-        }
-        return { task: summarizeTask((await readTask(taskId)).task) };
-      }
-      case "tasks.interrupt": {
-        const { taskId } = parseOrBadRequest(tasksInterruptParamsSchema, rawParams);
-        await readTask(taskId);
-        const runId = await this.#activeRunIdForThread(taskId);
-        if (!runId) return { interrupted: false };
-        const result = await command({ type: "run.interrupt", threadId: taskId, runId });
-        return typeof result !== "string" && result.status === "done"
-          ? { interrupted: true }
-          : result;
-      }
-      case "tabs.open": {
-        const { target } = parseOrBadRequest(tabsOpenParamsSchema, rawParams);
-        return command({
-          type: "tab.open",
-          target:
-            target.kind === "app"
-              ? { kind: "plugin", pluginId: target.appId }
-              : { kind: "page", url: target.url, guest: true },
-        });
-      }
-      case "tabs.close": {
-        const { tabIds } = parseOrBadRequest(tabsCloseParamsSchema, rawParams);
-        return command({ type: "tab.close", tabIds: [...tabIds] });
-      }
-      case "tabs.organize": {
-        const parsed = parseOrBadRequest(TabOrganizeInputSchema, rawParams);
-        return command({ type: "tab.organize", ...parsed });
-      }
-      default:
-        throw unavailable();
-    }
   }
 }
 

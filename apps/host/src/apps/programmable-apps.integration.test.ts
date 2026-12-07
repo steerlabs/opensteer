@@ -456,7 +456,10 @@ describeStore("programmable apps end-to-end", (it) => {
             [appBridgeRequestHeader]: "1",
             [appBridgeTokenHeader]: v2Token,
           },
-          payload: JSON.stringify({ method: "tasks.list", params: {} }),
+          payload: JSON.stringify({
+            method: "home.tools.call",
+            params: { name: "opensteer_task_list", input: {} },
+          }),
         });
         expect(blockedTasks.statusCode).toBe(404);
 
@@ -493,14 +496,19 @@ describeStore("programmable apps end-to-end", (it) => {
             [appBridgeRequestHeader]: "1",
             [appBridgeTokenHeader]: v2Token,
           },
-          payload: JSON.stringify({ method: "tasks.list", params: {} }),
+          payload: JSON.stringify({
+            method: "home.tools.call",
+            params: { name: "opensteer_task_list", input: {} },
+          }),
         });
         expect(allowedTasks.statusCode, allowedTasks.body).toBe(200);
         expect(allowedTasks.json()).toMatchObject({
           result: {
-            tasks: expect.arrayContaining([
-              expect.objectContaining({ id: f.thread.id, pendingRequestCount: 1 }),
-            ]),
+            structuredContent: {
+              tasks: expect.arrayContaining([
+                expect.objectContaining({ id: f.thread.id, pendingRequests: 1 }),
+              ]),
+            },
           },
         });
 
@@ -512,20 +520,20 @@ describeStore("programmable apps end-to-end", (it) => {
           appId,
           sessionId: session.id,
           calledVersion: 2,
+          kinds: "tasks",
           signal: controller.signal,
           write: (frame) => notices.push(frame),
           end: () => undefined,
         });
         try {
-          await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
-          realtime.wake("1", new Set(["shell"]));
-          await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+          expect(reads).not.toHaveBeenCalled();
           await store.renameThread({
             requestedBy: f.userId,
             threadId: f.thread.id,
             title: "Updated from the owner",
             idempotencyKey: "bridge-events-rename",
           });
+          realtime.wake("1", new Set(["shell"]));
           realtime.wake("2", new Set(["shell"]));
           await vi.waitFor(() => {
             expect(notices).toEqual([
@@ -535,6 +543,7 @@ describeStore("programmable apps end-to-end", (it) => {
               ),
             ]);
           });
+          expect(reads).not.toHaveBeenCalled();
         } finally {
           controller.abort();
           reads.mockRestore();
@@ -602,12 +611,19 @@ describeStore("programmable apps end-to-end", (it) => {
             [appBridgeRequestHeader]: "1",
             [appBridgeTokenHeader]: v1Token,
           },
-          payload: JSON.stringify({ method: "tasks.list", params: {} }),
+          payload: JSON.stringify({
+            method: "home.tools.call",
+            params: { name: "opensteer_task_list", input: {} },
+          }),
         });
         expect(rolledBackTasks.statusCode).toBe(200);
         expect(rolledBackTasks.json()).toMatchObject({
           ok: true,
-          result: { tasks: expect.arrayContaining([expect.objectContaining({ id: f.thread.id })]) },
+          result: {
+            structuredContent: {
+              tasks: expect.arrayContaining([expect.objectContaining({ id: f.thread.id })]),
+            },
+          },
         });
 
         // The Home gateway stays strictly owner-only: unauthenticated share-link attempts are refused.
@@ -634,7 +650,10 @@ describeStore("programmable apps end-to-end", (it) => {
             [appBridgeRequestHeader]: "1",
             [appBridgeTokenHeader]: v2Token,
           },
-          payload: JSON.stringify({ method: "tasks.list", params: {} }),
+          payload: JSON.stringify({
+            method: "home.tools.call",
+            params: { name: "opensteer_task_list", input: {} },
+          }),
         });
         expect(borrowedTasks.statusCode).toBe(403);
         expect(borrowedTasks.json()).toMatchObject({
@@ -669,7 +688,10 @@ describeStore("programmable apps end-to-end", (it) => {
             [appBridgeRequestHeader]: "1",
             [appBridgeTokenHeader]: v1Token,
           },
-          payload: JSON.stringify({ method: "tasks.list", params: {} }),
+          payload: JSON.stringify({
+            method: "home.tools.call",
+            params: { name: "opensteer_task_list", input: {} },
+          }),
         });
         expect(v1Allowed.statusCode).toBe(200);
 

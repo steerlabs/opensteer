@@ -708,6 +708,18 @@ export const HostToolResultSchema = z.discriminatedUnion("kind", [
 ]);
 export type HostToolResult = z.infer<typeof HostToolResultSchema>;
 
+export const HomeCallResultSchema = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true), value: JsonSchema }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.string().min(1).max(100),
+    message: z.string().max(4000),
+    retryable: z.boolean().optional(),
+  }),
+]);
+export type HomeCallResult = z.infer<typeof HomeCallResultSchema>;
+export type HomeCallInput = z.infer<typeof callbackOperations.homeCall.input>;
+
 export const callbackOperations = {
   ...brokerCallbackOperations,
   oauthConfiguration: {
@@ -762,6 +774,27 @@ export const callbackOperations = {
     output: HostToolResultSchema,
   },
   webhookOrigin: { input: z.strictObject({}), output: z.url().nullable() },
+  /**
+   * `ctx.opensteer` from a plugin invocation. The engine stamps who is calling; the isolate only
+   * names the method, tool, input and key. Refusals and failures are values, so a refusal reads
+   * byte for byte as the Home wrote it.
+   */
+  homeCall: {
+    input: z.strictObject({
+      plugin: id,
+      deployment: id,
+      execution: id.optional(),
+      invocation: z.string().min(1).max(400),
+      seq: z.number().int().nonnegative(),
+      method: z.enum(["tools.call", "home.tools.list", "home.tools.call"]),
+      name: z.string().min(1).max(200).optional(),
+      input: JsonSchema.optional(),
+      key: z.string().min(1).max(200).optional(),
+    }),
+    output: HomeCallResultSchema,
+  },
+  /** `ctx.opensteer.changed()`: the plugin's data changed. Needs no connection. */
+  changed: { input: z.strictObject({ plugin: id }), output: z.null() },
 } as const;
 export type PluginCallback = keyof typeof callbackOperations;
 export const EngineErrorSchema = z.strictObject({
