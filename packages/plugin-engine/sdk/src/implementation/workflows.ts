@@ -28,7 +28,7 @@ import {
 import { AccountScope, SelectedAccounts } from "../contracts/apps.ts";
 import { AppId, VersionId, OwnerId, StorageError, type Json } from "../contracts/shared.ts";
 import type { Credentials } from "../contracts/storage.ts";
-import type { Runtime } from "../contracts/runtime.ts";
+import { InvocationStep, type Runtime } from "../contracts/runtime.ts";
 import type { PluginEngineDatabase } from "./storage.ts";
 import type { PluginEngine } from "../contracts/pluginEngine.ts";
 import type { makeOAuth } from "./oauth.ts";
@@ -334,6 +334,7 @@ export const makeWorkflowRuns = (
               : {}),
           })
           .pipe(
+            Effect.provideService(InvocationStep, `${run}:${input.stepId}`),
             Effect.catchTags({
               HostToolApprovalRequired: () => Effect.fail(failure("approval")),
               HostToolBlocked: () => Effect.fail(failure("approval")),

@@ -2,6 +2,12 @@
 import { Cause, Effect, Redacted, Schema } from "effect";
 import { ResolvedAccounts } from "../contracts/host.ts";
 import {
+  OpensteerCallFailed,
+  OpensteerReply,
+  type OpensteerCommand,
+  type OpensteerHostControls,
+} from "../contracts/opensteer.ts";
+import {
   WorkflowFailure,
   WorkflowRpcCommand,
   WorkflowRpcResult,
@@ -149,3 +155,44 @@ export const isolatedWorkflowControls = (
     list: (input) => request({ operation: "list", ...input }, WorkflowRunPage),
   };
 };
+
+/**
+ * Reconstruct `ctx.opensteer` from the same invocation-owned callback as workflow controls. A
+ * command rides as `{ operation: "opensteer", command }`; a lost reply is `outcome_unknown` for a
+ * Home call and is never repeated here.
+ */
+export const isolatedOpensteer = (
+  deliver: (input: unknown) => Promise<unknown>,
+): OpensteerHostControls => ({
+  request: (command) =>
+    // oxlint-disable-next-line pluginEngine/authored-code-through-adapter -- the host's Home RPC
+    Effect.tryPromise({
+      try: () => deliver({ operation: "opensteer", command }),
+      catch: () => opensteerUnanswered(command),
+    }).pipe(
+      Effect.flatMap((reply) =>
+        Schema.decodeUnknownEffect(OpensteerReply)(reply).pipe(
+          Effect.mapError(() => opensteerUnanswered(command)),
+        ),
+      ),
+      Effect.flatMap((reply) =>
+        reply.ok ? Effect.succeed(reply.value) : Effect.fail(reply.error),
+      ),
+    ),
+});
+
+/** A call whose reply never arrived: reads and signals are safe to repeat, Home and own calls are not. */
+const opensteerUnanswered = (command: OpensteerCommand) =>
+  command.method === "home.tools.list" || command.method === "changed"
+    ? new OpensteerCallFailed({
+        code: "unavailable",
+        message: "The Home did not answer. Nothing changed; try again.",
+        retryable: true,
+      })
+    : new OpensteerCallFailed({
+        code: "outcome_unknown",
+        message:
+          command.method === "home.tools.call"
+            ? "The Home did not answer, so the call may have happened. It was not repeated: call again with the same idempotencyKey to read its receipt."
+            : "The Home did not answer, so the call may have happened. It was not repeated.",
+      });

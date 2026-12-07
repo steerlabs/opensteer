@@ -128,4 +128,5 @@ export const isolatedElicitation =
 export {
   isolatedWorkflowExecution,
   isolatedWorkflowControls,
+  isolatedOpensteer,
 } from "./implementation/workflow-rpc.ts";

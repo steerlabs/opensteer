@@ -206,6 +206,14 @@ export const InvocationRun = Context.Reference<string | undefined>("pluginEngine
   defaultValue: () => undefined,
 });
 
+/**
+ * The workflow step an app invocation runs for, as `<run>:<step>`. A replayed step names the same
+ * step, so a host can give its outside calls the same identity on every attempt.
+ */
+export const InvocationStep = Context.Reference<string | undefined>("pluginEngine/InvocationStep", {
+  defaultValue: () => undefined,
+});
+
 /** Retained compiled output and declarations obtained without running the app factory. */
 export const UiAsset = Schema.Struct({
   path: Schema.NonEmptyString,

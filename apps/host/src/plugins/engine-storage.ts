@@ -412,3 +412,16 @@ export function qualifyEngineStorage(sql: SqlClient.SqlClient) {
     { discard: true },
   );
 }
+
+/**
+ * The engine deployment a running build belongs to, for stamping its Home calls. The active one
+ * when two deployments share a build; the Host decides whether it may still call.
+ */
+export const engineDeploymentOfBuild = (sql: SqlClient.SqlClient, app: string, build: string) =>
+  sql<{ deployment: string }>`
+    select deployment.id as deployment
+    from plugin_engine_deployments deployment
+    join plugin_engine_apps app on app.code = deployment.code
+    where app.id = ${app} and deployment.build = ${build}
+    order by (deployment.id = app.active_deployment) desc
+    limit 1`.pipe(Effect.map(([row]) => row?.deployment));

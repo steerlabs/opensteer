@@ -12,6 +12,7 @@ import {
   type PluginResourceCategory,
 } from "@opensteer/protocol";
 import { CurrentPluginRequest } from "./engine-authority.js";
+import { engineHomeControls, homeInvocation, type EngineHomeOptions } from "./engine-home-calls.js";
 import { projectDirectPluginTools } from "./local-tool-results.js";
 import {
   agentDefinitions,
@@ -23,6 +24,7 @@ import {
 } from "./engine-detail.js";
 import {
   recordEnginePageDeclaration,
+  engineDeploymentOfBuild,
   unknownEnginePageDeclarations,
   backgroundResourceChanges,
   engineOAuthAttempt,
@@ -508,12 +510,39 @@ export async function startEngine(
               .pipe(Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })));
             return yield* work;
           });
+        const home: EngineHomeOptions = {
+          homeCall: (input) => callback("homeCall", input),
+          changed: (plugin) => callback("changed", { plugin }),
+          deployment: (app, build) => engineDeploymentOfBuild(sql, app, build),
+        };
+        /** The engine stamps `ctx.opensteer`; the isolate never names who is calling. */
+        const withHome = <I extends { readonly app: string; readonly build: string }>(
+          input: I,
+          webhook = false,
+        ) =>
+          Effect.map(homeInvocation(webhook), (identity) =>
+            identity === undefined
+              ? input
+              : { ...input, opensteer: engineHomeControls(home, input, identity) },
+          );
         const runtime = runtimeAdapter({
           ...nativeRuntime,
-          call: (input) => dispatch(input, input.kind !== "query", nativeRuntime.call(input)),
-          query: (input) => dispatch(input, false, nativeRuntime.query(input)),
-          mutate: (input) => dispatch(input, true, nativeRuntime.mutate(input)),
-          webhook: (input) => dispatch(input, true, nativeRuntime.webhook(input)),
+          call: (input) =>
+            Effect.flatMap(withHome(input), (input) =>
+              dispatch(input, input.kind !== "query", nativeRuntime.call(input)),
+            ),
+          query: (input) =>
+            Effect.flatMap(withHome(input), (input) =>
+              dispatch(input, false, nativeRuntime.query(input)),
+            ),
+          mutate: (input) =>
+            Effect.flatMap(withHome(input), (input) =>
+              dispatch(input, true, nativeRuntime.mutate(input)),
+            ),
+          webhook: (input) =>
+            Effect.flatMap(withHome(input, true), (input) =>
+              dispatch(input, true, nativeRuntime.webhook(input)),
+            ),
           workflow: (input) =>
             dispatch(input, input.command.operation !== "workflows", nativeRuntime.workflow(input)),
         });

@@ -10,6 +10,10 @@ import {
   type WorkflowExecution,
   type WorkflowHostControls,
   type WorkflowRpc,
+  OpensteerCallFailed,
+  OpensteerCommand,
+  OpensteerReply,
+  type OpensteerHostControls,
 } from "apps/contracts";
 
 const reply = <A>(effect: Effect.Effect<A, unknown>) =>
@@ -151,4 +155,71 @@ export const invocationWorkflowControls = (controls: WorkflowHostControls, signa
         ),
         { signal },
       );
+  });
+
+/** A control call the app made for `ctx.opensteer`, not for its workflows. */
+const OpensteerControl = Schema.Struct({
+  operation: Schema.Literal("opensteer"),
+  command: Schema.Unknown,
+});
+const opensteerReply = (opensteer: OpensteerHostControls | undefined, command: unknown) =>
+  Schema.decodeUnknownEffect(OpensteerCommand)(command).pipe(
+    Effect.mapError(
+      () =>
+        new OpensteerCallFailed({
+          code: "bad_request",
+          message: "The ctx.opensteer call was refused before it reached the Home.",
+        }),
+    ),
+    Effect.flatMap((command) =>
+      opensteer === undefined
+        ? Effect.fail(
+            new OpensteerCallFailed({
+              code: "unavailable",
+              message: "This invocation cannot reach the Home; nothing was sent.",
+            }),
+          )
+        : opensteer.request(command),
+    ),
+    Effect.matchCause({
+      onSuccess: (value) => ({ ok: true as const, value }),
+      onFailure: (cause) => {
+        const error = Cause.squash(cause);
+        return {
+          ok: false as const,
+          // A defect after the request may have left the Home; it is never reported as refused.
+          error: Schema.is(OpensteerCallFailed)(error)
+            ? error
+            : new OpensteerCallFailed({
+                code: "outcome_unknown",
+                message: "The Home call failed after it may have been sent. It was not repeated.",
+              }),
+        };
+      },
+    }),
+    Effect.flatMap(Schema.encodeUnknownEffect(OpensteerReply)),
+    Effect.withSpan("opensteer.call"),
+  );
+/**
+ * One invocation's control callback: workflow management and `ctx.opensteer` share the transport
+ * the isolate already has. Either capability may be absent; a call to an absent one is refused.
+ */
+export const invocationControls = (
+  workflows: WorkflowHostControls | undefined,
+  opensteer: OpensteerHostControls | undefined,
+  signal: AbortSignal,
+) =>
+  Effect.gen(function* () {
+    const services = yield* Effect.context<never>();
+    const manage =
+      workflows === undefined ? undefined : yield* invocationWorkflowControls(workflows, signal);
+    return (input: unknown): Promise<unknown> =>
+      Schema.is(OpensteerControl)(input)
+        ? Effect.runPromiseWith(services)(opensteerReply(opensteer, input.command), { signal })
+        : manage !== undefined
+          ? manage(input)
+          : Effect.runPromiseWith(services)(
+              reply(Effect.fail(new WorkflowFailure({ reason: "unavailable", retryable: false }))),
+              { signal },
+            );
   });

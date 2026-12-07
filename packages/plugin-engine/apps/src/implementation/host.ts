@@ -71,7 +71,13 @@ import {
   type ElicitationHandler,
 } from "../contracts/elicitation.ts";
 import { makeElicit } from "./elicitation.ts";
-import { timedInvocation, workflowControlSpan } from "./invocation-timing.ts";
+import { opensteerCallSpan, timedInvocation, workflowControlSpan } from "./invocation-timing.ts";
+import {
+  OpensteerCallFailed,
+  OpensteerCommand,
+  type OpensteerContext,
+  type OpensteerHomeTool,
+} from "../contracts/opensteer.ts";
 import { inputInvalid } from "./input-problems.ts";
 import { ApprovalDecision } from "../contracts/approval.ts";
 import { jsonSchemaDocument } from "./schema.ts";
@@ -599,6 +605,77 @@ function dispatch(
         get: workflowControls.get,
         list: workflowControls.list,
       };
+      const opensteerRequest = (command: unknown) =>
+        Schema.decodeUnknownEffect(OpensteerCommand)(command).pipe(
+          Effect.mapError(
+            () =>
+              new OpensteerCallFailed({
+                code: "bad_request",
+                message:
+                  "ctx.opensteer takes a tool name of up to 200 characters and JSON input; nothing was sent.",
+              }),
+          ),
+          Effect.flatMap((command) =>
+            context.opensteer === undefined
+              ? Effect.fail(
+                  new OpensteerCallFailed({
+                    code: "unavailable",
+                    message: "This invocation cannot reach the Home; nothing was sent.",
+                  }),
+                )
+              : context.opensteer.request(command),
+          ),
+          owned("pluginEngine", opensteerCallSpan, {
+            attributes: {
+              "pluginEngine.opensteer.method":
+                typeof command === "object" && command !== null && "method" in command
+                  ? String(command.method).slice(0, 40)
+                  : "invalid",
+            },
+          }),
+        );
+      const withInput = (input: unknown) => (input === undefined ? {} : { input });
+      const opensteer: OpensteerContext = {
+        tools: {
+          call: toPromise(
+            (name: string, input?: unknown) =>
+              opensteerRequest({ method: "tools.call", name, ...withInput(input) }),
+            invocationSignal,
+            telemetry.context,
+          ),
+        },
+        home: {
+          tools: {
+            list: toPromise(
+              () =>
+                opensteerRequest({ method: "home.tools.list" }).pipe(
+                  // The Home's own listing; the app reads it as it is.
+                  Effect.map((tools) => tools as unknown as readonly OpensteerHomeTool[]),
+                ),
+              invocationSignal,
+              telemetry.context,
+            ),
+            call: toPromise(
+              (name: string, input?: unknown, options?: { readonly idempotencyKey?: string }) =>
+                opensteerRequest({
+                  method: "home.tools.call",
+                  name,
+                  ...withInput(input),
+                  ...(options?.idempotencyKey === undefined
+                    ? {}
+                    : { idempotencyKey: options.idempotencyKey }),
+                }),
+              invocationSignal,
+              telemetry.context,
+            ),
+          },
+        },
+        changed: toPromise(
+          () => opensteerRequest({ method: "changed" }).pipe(Effect.asVoid),
+          invocationSignal,
+          telemetry.context,
+        ),
+      };
       const files = yield* Schema.decodeUnknownEffect(Schema.Array(SkillFile))(
         context.files ?? [],
       ).pipe(Effect.mapError(() => new HostDeclarationInvalid()));
@@ -629,6 +706,7 @@ function dispatch(
         signal: invocationSignal,
         fetch: yield* appInvocationFetch(fetching.signal),
         elicit: makeElicit(delivery, invocationSignal, telemetry.context),
+        opensteer,
       };
       // Every bound account may be named; only the caller's count when an emit names none.
       const attributable = userAccountIds(bound);
@@ -824,6 +902,7 @@ function dispatch(
             workflows: workflowControls,
             signal: bound.signal,
             fetch: bound.fetch,
+            opensteer,
             sql: session.writer,
             events: emitter("sourceAccount" in request ? request.sourceAccount : undefined),
           },
