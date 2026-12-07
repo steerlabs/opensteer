@@ -246,6 +246,7 @@ export class EngineHome {
         pages: null,
         server: null,
       },
+      publisher: { subject: { kind: "person" }, homeSource: false },
     };
   }
 

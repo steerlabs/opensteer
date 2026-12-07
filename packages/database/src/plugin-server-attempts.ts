@@ -1,8 +1,14 @@
 import type { RunnerId } from "@opensteer/core";
 import type { Command } from "@opensteer/protocol/command-table";
 import { type Kysely, type Selectable } from "kysely";
-import { OpensteerError } from "@opensteer/core";
-import { admitCommand, commandNotFoundMessage, type AuthoritySubject } from "./resource-access.js";
+import { OpensteerError, raisedBeforeEffect } from "@opensteer/core";
+import {
+  admitCommand,
+  admitExecution,
+  admitPluginHomeSource,
+  commandNotFoundMessage,
+  type AuthoritySubject,
+} from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 
 export interface PluginServerFence {
@@ -34,6 +40,35 @@ export async function admitPluginServerCommand(
         : commandNotFoundMessage,
     ...(admission.answer === "ask" ? { reason: "authority-changed" } : {}),
   });
+}
+
+/** Who publishes or installs a plugin, as data: it crosses to the engine, which commits a sandbox. */
+export interface PluginPublisherStanding {
+  readonly subject: AuthoritySubject;
+  /** An agent's own command, which answers to its command rule; absent for a person's. */
+  readonly command?: Command;
+  /** A part is read out of Agent home: the Files switch of the computer that holds it. */
+  readonly homeSource: boolean;
+}
+
+/** The publisher's standing now: read where a publish starts and in the transaction that commits. */
+export async function admitPluginPublisher(
+  db: Kysely<DatabaseSchema>,
+  ownerUserId: import("@opensteer/core").UserId,
+  standing: PluginPublisherStanding,
+  activity?: Parameters<typeof admitPluginHomeSource>[2],
+) {
+  const execution = standing.command
+    ? await admitPluginServerCommand(db, ownerUserId, standing.subject, standing.command)
+    : await admitExecution(db, { ownerUserId, subject: standing.subject });
+  if (
+    standing.homeSource &&
+    (await admitPluginHomeSource(db, execution, activity)).answer !== "now"
+  )
+    throw raisedBeforeEffect(
+      new OpensteerError({ code: "not_found", message: commandNotFoundMessage }),
+    );
+  return execution;
 }
 
 /** Stop evidence applies to generations the Runner's exact stream acknowledged stopping. */

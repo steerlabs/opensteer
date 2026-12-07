@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AgentConnectionStore, PluginHostingStore } from "@opensteer/database";
+import { sql } from "kysely";
 import { expect, it, vi, type TestContext } from "vitest";
 import { z } from "zod";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
@@ -520,6 +521,64 @@ it("keeps the earlier version when the sandbox does not build after the server s
     ]),
   );
 }, 480_000);
+
+it.for([
+  // The refusal anything outside a grant gets.
+  ["lost its grant", { code: "not_found", message: "That item is unavailable.", next: null }],
+  // What an agent is told when its own access changed under a change it asked for.
+  [
+    "was moved off full access",
+    {
+      code: "access_changed",
+      message: "This agent's access changed before the change was made.",
+      next: null,
+    },
+  ],
+] as const)(
+  "refuses a sandbox publish whose connection %s while the engine built it, and keeps nothing of it",
+  { timeout: 240_000 },
+  async ([change, refusal], test) => {
+    const home = await publishingHome(test);
+    const { host, db } = home;
+    const agent = await connectAgent(host, { scope: "everything" });
+    test.onTestFinished(() => agent.close());
+    const name = `Standing ${change}`;
+    // The Host admits the connection one last time as it hands the sandbox to the engine. The
+    // person narrows the connection right after: the build and its commit come later.
+    const install = host.runtime.plugins.install.bind(host.runtime.plugins);
+    vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(
+      async (input, caller, signal, readmit) =>
+        install(input, caller, signal, async (...engine) => {
+          await readmit?.(...engine);
+          const { narrowed } = await new AgentConnectionStore(db).update(host.ownerId, {
+            connectionId: agent.id,
+            expectedRevision: 1,
+            ...(change === "lost its grant"
+              ? { grant: { scope: "selected", tasks: false, resources: [] } }
+              : { accessMode: "auto" }),
+          });
+          expect(narrowed).toBe(true);
+        }),
+    );
+    const answered = await agent.call("opensteer_command", {
+      command: {
+        type: "plugins.publish",
+        name,
+        idempotencyKey: randomUUID(),
+        parts: home.parts({ sandbox: "plain" }),
+      },
+    });
+    // No version of it is active, in the Home's registry or in the engine's own catalogue.
+    expect(await home.rows(name)).toEqual([]);
+    expect(
+      (
+        await sql<{ name: string }>`select name from plugin_engine.plugin_engine_apps
+          where name = ${name}`.execute(db)
+      ).rows,
+    ).toEqual([]);
+    expect(answered.structuredContent).toEqual({ error: refusal });
+  },
+);
 
 it("answers a publish that committed with its receipt, whatever its caller holds by then", async (test) => {
   const home = await publishingHome(test);

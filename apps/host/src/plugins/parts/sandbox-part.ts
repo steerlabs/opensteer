@@ -40,6 +40,14 @@ export function hostError(error: unknown): never {
       throw raisedBeforeEffect(
         new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
       );
+    if (error.tag === "PluginAuthorityChanged")
+      throw raisedBeforeEffect(
+        new OpensteerError({
+          code: "forbidden",
+          reason: "authority-changed",
+          message: error.message,
+        }),
+      );
     const code =
       error.code === "invalid"
         ? "bad_request"
@@ -101,20 +109,23 @@ export class SandboxPart {
 
   /**
    * Builds the source and, in the transaction that makes it active, commits `commit` as the
-   * plugin's next version. `readmit` runs in the Host just before the engine is asked: what the
-   * asker held may have narrowed since the publish was admitted.
+   * plugin's next version, admitting `publisher` once more there. `readmit` runs in the Host just
+   * before the engine is asked: what the asker held may have narrowed since the publish was
+   * admitted.
    */
   async install(input: {
     readonly source: SandboxSource;
     readonly name?: string;
     readonly key: string;
     readonly commit: SandboxCommit;
+    readonly publisher: SandboxPublication["publisher"];
     readonly serverTools?: readonly string[];
     readonly readmit?: () => Promise<void>;
     readonly signal?: AbortSignal;
   }): Promise<SandboxInstall> {
     const publication: SandboxPublication = {
       commit: input.commit,
+      publisher: input.publisher,
       ...(input.serverTools?.length ? { serverTools: [...input.serverTools] } : {}),
     };
     const { source } = input;

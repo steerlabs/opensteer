@@ -3,7 +3,7 @@ import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-s
 export { migrateEngineProduct };
 import { createHash } from "node:crypto";
 import { OpensteerError, UserIdSchema, type UserId } from "@opensteer/core";
-import { PluginStore, type DatabaseSchema } from "@opensteer/database";
+import { admitPluginPublisher, PluginStore, type DatabaseSchema } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option, Schema } from "effect";
 import type { Transaction } from "kysely";
@@ -790,11 +790,13 @@ export function engineAccounts(options: {
                 });
                 return;
               }
-              const commit = publication?.commit;
-              if (!commit || commit.ownerId !== userId || commit.pluginId !== app.id)
+              const { commit, publisher } = publication ?? {};
+              if (!commit || !publisher || commit.ownerId !== userId || commit.pluginId !== app.id)
                 throw new StorageError();
               await plugins.commitVersion(tx, {
                 ...commit,
+                // What the publisher held may have narrowed while the sandbox built.
+                admit: async (inner) => void (await admitPluginPublisher(inner, userId, publisher)),
                 name: app.name,
                 namespace: engineNamespace(app.slug),
                 ...(author ? { author } : {}),
@@ -826,7 +828,11 @@ export function engineAccounts(options: {
                     "PluginBindingUnavailable",
                   ),
                 )
-              : Effect.fail(homeCommitFailed(error)),
+              : error instanceof OpensteerError && error.reason === "authority-changed"
+                ? Effect.die(
+                    new PluginServiceError("forbidden", error.message, "PluginAuthorityChanged"),
+                  )
+                : Effect.fail(homeCommitFailed(error)),
           ),
         );
       }),

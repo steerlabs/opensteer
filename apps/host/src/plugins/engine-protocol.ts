@@ -1,6 +1,10 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
 import { BlockedSchema, PluginAccountConsentSchema } from "@opensteer/core";
-import type { PluginCommitInput, PluginPageSource } from "@opensteer/database";
+import type {
+  PluginCommitInput,
+  PluginPageSource,
+  PluginPublisherStanding,
+} from "@opensteer/database";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
   OAuthBrokerDrivePickerSchema,
@@ -269,8 +273,8 @@ export interface SandboxFiles {
  * The Home's half of an install: `PluginStore.commitVersion`'s input, prepared by the Host after
  * it reserved the plugin, less what only the build knows. The engine fills in the sandbox part
  * and, when the Host left it open, whether the sandbox's own page is the page. It crosses to
- * the engine process as JSON, so it carries no admission callback: the engine asks the Host to
- * authorize before the commit, as for every install.
+ * the engine process as JSON, so it carries no admission callback: the publication names its
+ * publisher, whom the engine's commit admits again in its own transaction.
  */
 export type SandboxCommit = Omit<
   PluginCommitInput,
@@ -278,6 +282,7 @@ export type SandboxCommit = Omit<
 > & { readonly pageSource?: PluginPageSource };
 export const SandboxPublicationSchema = z.strictObject({
   commit: z.custom<SandboxCommit>(isRecord),
+  publisher: z.custom<PluginPublisherStanding>(isRecord),
   /** Tool names of the staged server part, which the sandbox may not declare as well. */
   serverTools: z.array(z.string()).optional(),
 });

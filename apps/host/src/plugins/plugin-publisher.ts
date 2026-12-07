@@ -8,9 +8,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
-  admitExecution,
-  admitPluginHomeSource,
-  admitPluginServerCommand,
+  admitPluginPublisher,
   commandNotFoundMessage,
   type AgentConnectionStore,
   type AuthoritySubject,
@@ -19,6 +17,7 @@ import {
   type PluginCommitReceipt,
   type PluginPageSource,
   type PluginPlacedServer,
+  type PluginPublisherStanding,
   type PluginStore,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
@@ -492,6 +491,8 @@ export class PluginPublisher {
     const { callerKey, publishKey: key } = publishKey(context, command);
     return this.#options.sandbox.install({
       ...input,
+      // Only a folder's files are read out of Agent home.
+      publisher: standing(context, command, input.source.kind === "files"),
       key: JSON.stringify([callerKey, command.type, key]),
       ...(context.signal ? { signal: context.signal } : {}),
     });
@@ -550,21 +551,30 @@ export class PluginPublisher {
       context.signal?.throwIfAborted();
       if (database.isTransaction && context.readmit)
         await context.readmit(database as Transaction<DatabaseSchema>);
-      const subject = subjectOf(context);
-      // An agent's command answers to its command rule. A person's own, or their approval of an
-      // agent's ask, needs only the asker's standing.
-      const execution = context.authority
-        ? await admitPluginServerCommand(database, context.owner, subject, command)
-        : await admitExecution(database, { ownerUserId: context.owner, subject });
-      if (
-        homeSource &&
-        (await admitPluginHomeSource(database, execution, this.#options.runnerActivity)).answer !==
-          "now"
-      )
-        throw notFound();
-      return execution;
+      return admitPluginPublisher(
+        database,
+        context.owner,
+        standing(context, command, homeSource),
+        this.#options.runnerActivity,
+      );
     };
   }
+}
+
+/**
+ * An agent's command answers to its command rule. A person's own, or their approval of an agent's
+ * ask, needs only the asker's standing.
+ */
+function standing(
+  context: PublisherContext,
+  command: Command,
+  homeSource: boolean,
+): PluginPublisherStanding {
+  return {
+    subject: subjectOf(context),
+    ...(context.authority ? { command } : {}),
+    homeSource,
+  };
 }
 
 function subjectOf(context: PublisherContext): AuthoritySubject {
