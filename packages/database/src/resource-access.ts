@@ -1951,9 +1951,8 @@ function classRule(
   // lineage more than it holds and is out of reach of the caller's Stop and Disconnect: the person
   // is asked. For your own agents too (T1): a program put on the computer to run as a connected
   // agent's task is not their own work.
-  // A thing with no task lineage (a plugin, an app, a profile) is the person's: your own agents'
-  // own lineage, never a connection's.
-  const ownLineage = caller.ownLineage ?? !connection;
+  // A thing with no originating connection belongs to the person and their own agents.
+  const ownLineage = face.lineage === "person" ? !connection : (caller.ownLineage ?? !connection);
   if (face.lineage && !ownLineage) return { answer: "ask", reason: "lineage" };
   if (effect === "read") return { answer: "now" };
   const selected = connection?.grant === "selected";
@@ -2491,20 +2490,31 @@ async function commandReach(
   const owner = execution.ownerUserId;
   /** The task this caller works in: what it opens is its own work, and only that. */
   const ownTask = execution.threadId;
-  // A plugin that is not there is outside every caller's reach, whatever its grant: nothing is
-  // done to it, and nothing is asked of the person about it.
-  if (
-    resource.kind === "plugin" &&
-    resource.id !== null &&
-    !(await namesPlugin(database, owner, resource.id, command.type === "plugins.access.set"))
-  )
-    return outOfReach;
+  const hosted =
+    command.type === "plugins.hosted.deploy" ||
+    command.type === "plugins.hosted.cancel" ||
+    command.type === "plugins.hosted.remove";
+  const plugin =
+    resource.kind === "plugin" && resource.id !== null
+      ? await commandPlugin(database, owner, resource.id, {
+          providers: command.type === "plugins.access.set",
+          placement: command.type === "plugins.publish" || hosted,
+        })
+      : undefined;
+  // A missing plugin reads as outside the grant. A new plugin belongs to the caller's lineage.
+  if (resource.kind === "plugin" && resource.id !== null && !plugin) return outOfReach;
+  const pluginReach = {
+    ...inReach,
+    ownLineage:
+      resource.id === null ||
+      plugin?.originConnectionId === (connection?.agentConnectionId ?? null),
+  };
   const target = grantTargetOf(resource);
   const namedAccess = target && authorizeTarget(execution, target);
   const shape = face === undefined ? undefined : row.faces[face];
   if (connection && namedAccess && shape?.class === "narrow" && shape.also === undefined) {
     const ownStopId = await ownPluginStop(database, command, connection.agentConnectionId);
-    if (ownStopId !== undefined) return { ...inReach, ownLineage: true, ownStopId };
+    if (ownStopId !== undefined) return { ...pluginReach, ownStopId };
   }
   if (
     namedAccess === "read" &&
@@ -2517,22 +2527,13 @@ async function commandReach(
     throw forbidden(`${name} is shared for reading only.`);
   }
   if (command.type === "plugins.connection.set") {
-    const plugin = await database
-      .selectFrom("plugins")
-      .select(["id", "originConnectionId"])
-      .where("id", "=", command.pluginId)
-      .where("ownerId", "=", owner)
-      .where("deleting", "=", false)
-      .where("activeVersion", "is not", null)
-      .executeTakeFirst();
     if (
-      !plugin ||
-      plugin.originConnectionId !== (connection?.agentConnectionId ?? null) ||
+      !pluginReach.ownLineage ||
       connection?.principalKind === "plugin" ||
-      !(await reachesPluginForWrite(database, execution, plugin.id, null))
+      namedAccess !== "read-write"
     )
       return outOfReach;
-    return { ...inReach, ownLineage: true };
+    return pluginReach;
   }
   if (command.type === "plugins.publish") {
     const part = command.parts.server;
@@ -2554,48 +2555,16 @@ async function commandReach(
     }
     if (readsHomeFiles && (await admitPluginHomeSource(database, execution)).answer === "not_found")
       return outOfReach;
-    if (!command.pluginId) return { ...inReach, ownLineage: true };
-    const plugin = await database
-      .selectFrom("plugins")
-      .leftJoin("pluginServers as placement", "placement.pluginId", "plugins.id")
-      .select(["plugins.id", "plugins.originConnectionId", "placement.computerId"])
-      .where("plugins.id", "=", command.pluginId)
-      .where("plugins.ownerId", "=", owner)
-      .where("plugins.deleting", "=", false)
-      .where("plugins.activeVersion", "is not", null)
-      .executeTakeFirst();
     if (
-      !plugin ||
-      !(await reachesPluginForWrite(database, execution, plugin.id, plugin.computerId))
+      plugin &&
+      !(await reachesPluginForWrite(database, execution, plugin.id, plugin.computerId ?? null))
     )
       return outOfReach;
-    return {
-      ...inReach,
-      ownLineage: plugin.originConnectionId === (connection?.agentConnectionId ?? null),
-    };
+    return pluginReach;
   }
-  if (
-    command.type === "plugins.hosted.deploy" ||
-    command.type === "plugins.hosted.cancel" ||
-    command.type === "plugins.hosted.remove"
-  ) {
+  if (hosted) {
     // The cloud copy requires write access to the plugin. Lineage decides whether the face asks.
-    const plugin = await database
-      .selectFrom("plugins as plugin")
-      .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
-      .select([
-        "plugin.id",
-        "plugin.originConnectionId",
-        "plugin.activeVersion",
-        "placement.computerId",
-      ])
-      .where("plugin.id", "=", command.pluginId)
-      .where("plugin.ownerId", "=", owner)
-      .where("plugin.deleting", "=", false)
-      .where("plugin.activeVersion", "is not", null)
-      .executeTakeFirst();
     if (!plugin) return outOfReach;
-    const ownLineage = plugin.originConnectionId === (connection?.agentConnectionId ?? null);
     const writes = await reachesPluginForWrite(
       database,
       execution,
@@ -2634,38 +2603,7 @@ async function commandReach(
       )
         return outOfReach;
     }
-    return { ...inReach, ownLineage };
-  }
-  if (command.type === "plugins.schedule.configure") {
-    const plugin = await database
-      .selectFrom("plugins as plugin")
-      .leftJoin("pluginScheduleAuthority as schedule", (join) =>
-        join
-          .onRef("schedule.pluginId", "=", "plugin.id")
-          .on("schedule.scheduleName", "=", command.schedule),
-      )
-      .select(["plugin.id", "schedule.pluginId as configured", "schedule.enablerConnectionId"])
-      .where("plugin.id", "=", command.pluginId)
-      .where("plugin.ownerId", "=", owner)
-      .where("plugin.deleting", "=", false)
-      .executeTakeFirst();
-    if (
-      !plugin ||
-      authorizeTarget(execution, {
-        kind: "plugin",
-        target: {
-          kind: "installed",
-          pluginId: plugin.id,
-        },
-      }) !== "read-write"
-    )
-      return outOfReach;
-    return {
-      ...inReach,
-      ownLineage:
-        !plugin.configured ||
-        plugin.enablerConnectionId === (connection?.agentConnectionId ?? null),
-    };
+    return pluginReach;
   }
   if (
     command.type === "plugins.server.start" ||
@@ -2674,22 +2612,16 @@ async function commandReach(
   ) {
     const pluginId = command.pluginId;
     const placement = await database
-      .selectFrom("plugins as plugin")
-      .innerJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
+      .selectFrom("pluginServers as placement")
       .innerJoin("pluginVersions as version", (join) =>
         join
-          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.pluginId", "=", "placement.pluginId")
           .onRef("version.version", "=", "placement.version"),
       )
-      .select(["placement.computerId", "plugin.originConnectionId"])
-      .select("version.server")
-      .where("plugin.activeVersion", "is not", null)
-      .where("plugin.id", "=", pluginId)
-      .where("plugin.ownerId", "=", owner)
-      .where("plugin.deleting", "=", false)
+      .select(["placement.computerId", "version.server"])
+      .where("placement.pluginId", "=", pluginId)
       .executeTakeFirst();
     if (!placement) return outOfReach;
-    const ownLineage = placement.originConnectionId === (connection?.agentConnectionId ?? null);
     if (
       command.type === "plugins.server.place" &&
       !(await reachesPluginForWrite(database, execution, pluginId, placement.computerId))
@@ -2714,7 +2646,7 @@ async function commandReach(
         return outOfReach;
     } else if (
       !(
-        ownLineage &&
+        pluginReach.ownLineage &&
         (await admitServerPlacement(database, execution, placement.computerId, { purpose: "stop" }))
           .answer !== "not_found"
       ) &&
@@ -2723,10 +2655,7 @@ async function commandReach(
       authorizeTarget(execution, { kind: "plugin-server", pluginId }) !== "read-write"
     )
       return outOfReach;
-    return {
-      ...inReach,
-      ownLineage,
-    };
+    return pluginReach;
   }
   const own = (mode: ThreadAccessMode) => threadAccessModeAtMost(mode, execution.mode);
   // What the caller may see, as the task reader has it (T3): work in a memory pass's own task tree
@@ -3022,42 +2951,50 @@ async function commandReach(
       // A new thing (no id yet) has nothing to be outside of; an existing one is named or not.
       const reach = !selected || (row.scope === "new" && resource.id === null) || !!namedAccess;
       if (!reach) return outOfReach;
-      return resource.task === undefined ? inReach : task(resource.task);
+      if (resource.task !== undefined) return task(resource.task);
+      return resource.kind === "plugin" ? pluginReach : inReach;
     }
   }
 }
 
 /**
- * Whether an ID names a plugin the owner has: one with an active version. The access switch
+ * The plugin an ID names: one the owner has with an active version. The access switch
  * also takes the two names agents see tools listed under (`providers`): a plugin's server, by
  * its transport or the plugin's own ID, and a device's data app, by its connection.
  */
-async function namesPlugin(
+async function commandPlugin(
   database: Kysely<DatabaseSchema>,
   owner: UserId,
   id: string,
-  providers: boolean,
-): Promise<boolean> {
+  { providers, placement }: { readonly providers: boolean; readonly placement: boolean },
+) {
   const server = providers && id.startsWith("app_server_") ? id.slice("app_server_".length) : null;
-  if (providers && id.startsWith("app_device_"))
-    return (
-      (await database
-        .selectFrom("integrationConnections")
-        .select("id")
-        .where("id", "=", id.slice("app_device_".length) as never)
-        .where("ownerUserId", "=", owner)
-        .where("connectionKind", "=", "computer")
-        .where("status", "<>", "revoked")
-        .executeTakeFirst()) !== undefined
-    );
-  const plugin = await database
+  if (providers && id.startsWith("app_device_")) {
+    const device = await database
+      .selectFrom("integrationConnections")
+      .select("id")
+      .where("id", "=", id.slice("app_device_".length) as never)
+      .where("ownerUserId", "=", owner)
+      .where("connectionKind", "=", "computer")
+      .where("status", "<>", "revoked")
+      .executeTakeFirst();
+    return device
+      ? { id, originConnectionId: null, activeVersion: null, computerId: null }
+      : undefined;
+  }
+  return database
     .selectFrom("plugins as plugin")
     .innerJoin("pluginVersions as version", (join) =>
       join
         .onRef("version.pluginId", "=", "plugin.id")
         .onRef("version.version", "=", "plugin.activeVersion"),
     )
-    .select("plugin.id")
+    .select(["plugin.id", "plugin.originConnectionId", "plugin.activeVersion"])
+    .$if(placement, (query) =>
+      query
+        .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
+        .select("placement.computerId"),
+    )
     .where("plugin.ownerId", "=", owner)
     .where("plugin.deleting", "=", false)
     .where((eb) =>
@@ -3072,7 +3009,6 @@ async function namesPlugin(
           ]),
     )
     .executeTakeFirst();
-  return plugin !== undefined;
 }
 
 /**

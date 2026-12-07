@@ -266,12 +266,14 @@ export class PluginPublisher {
     const key = publishKey(context, command);
     const { source } = command;
     const admit = this.#admission(context, command, false);
+    const execution = await beforeEffect(admit(this.#options.database));
     const reservation = await beforeEffect(
       this.#plugins.reserve({
         ownerId: owner,
         // The engine names a catalog plugin when it reads the entry; the commit writes that name.
         name: source.kind === "catalog" ? source.catalogId : source.name,
         ...key,
+        originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
         source:
           source.kind === "catalog"
             ? { origin: "catalog", catalogId: source.catalogId }

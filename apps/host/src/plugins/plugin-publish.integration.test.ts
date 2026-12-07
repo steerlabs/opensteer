@@ -580,6 +580,52 @@ it.for([
   },
 );
 
+it("lets a Full-access connection install a catalog plugin and roll back its version", async (test) => {
+  const home = await publishingHome(test);
+  const agent = await connectAgent(home.host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  const call = async (command: object) =>
+    (
+      await agent.call("opensteer_command", {
+        command: { idempotencyKey: randomUUID(), ...command },
+      })
+    ).structuredContent;
+  const installed = await call({
+    type: "plugins.install",
+    source: { kind: "catalog", catalogId: "fixture" },
+  });
+  const { pluginId } = z
+    .object({
+      status: z.literal("done"),
+      result: z.object({
+        type: z.literal("plugins.install"),
+        result: z.object({ status: z.literal("installed"), pluginId: z.string() }),
+      }),
+    })
+    .parse(installed).result.result;
+  const plugin = () =>
+    home.db
+      .selectFrom("plugins")
+      .select(["originConnectionId", "activeVersion"])
+      .where("id", "=", pluginId)
+      .executeTakeFirstOrThrow();
+  expect(await plugin()).toEqual({ originConnectionId: agent.id, activeVersion: 1 });
+  expect(
+    await call({
+      type: "plugins.publish",
+      pluginId,
+      name: "Catalog fixture",
+      parts: home.parts({ sandbox: "plain" }),
+    }),
+  ).toMatchObject({ status: "done", result: { pluginId, version: 2 } });
+  expect(await plugin()).toEqual({ originConnectionId: agent.id, activeVersion: 2 });
+  expect(await call({ type: "plugins.version.activate", pluginId, version: 1 })).toMatchObject({
+    status: "done",
+    result: { type: "plugins.version.activate" },
+  });
+  expect(await plugin()).toEqual({ originConnectionId: agent.id, activeVersion: 1 });
+}, 240_000);
+
 it("gives a key to one command: a publish under the key of an install in flight is refused, and neither is answered as the other", async (test) => {
   const home = await publishingHome(test);
   const { host } = home;

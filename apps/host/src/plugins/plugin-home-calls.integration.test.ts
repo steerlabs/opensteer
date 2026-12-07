@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
-import type { AgentGrant } from "@opensteer/core";
+import { RequestIdSchema, type AgentGrant } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { hostApiVersion } from "@opensteer/deployment-authority";
@@ -731,7 +731,21 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
           idempotencyKey: randomUUID(),
         },
       });
-      expect(configured.structuredContent).toMatchObject({ status: "done" });
+      expect(configured.structuredContent).toMatchObject({ status: "pending" });
+      const requestId = RequestIdSchema.parse(configured.structuredContent?.requestId);
+      expect(
+        await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "request.command.approve",
+            idempotencyKey: randomUUID(),
+            requestId,
+            expectedRevision: (await host.store.requests.revision(requestId))!,
+          },
+          owner(),
+        ),
+      ).toMatchObject({ outcome: { status: "done" } });
       await sql`update plugin_engine.plugin_engine_schedules set next_at = (now() at time zone 'UTC') - interval '1 second'
         where app = ${pluginId} and name = 'nested'`.execute(db);
       const firing = await vi.waitFor(

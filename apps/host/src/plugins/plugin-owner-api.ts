@@ -451,9 +451,8 @@ export class PluginOwnerApi {
 
   /**
    * One plugin command. `authority` is an agent the door admitted; without it the person asked,
-   * with `proposal` when they approved an agent's Request. A command in
-   * `pluginCommandsAdmittedAtEffect` carries the agent to where it writes; any other acts as the
-   * owner.
+   * with `proposal` when they approved an agent's Request. Handlers that check standing at the
+   * effect use this authority to do it.
    */
   async #run(
     command: PluginCommand,
@@ -508,7 +507,7 @@ export class PluginOwnerApi {
           },
         );
       case "plugins.install": {
-        const result = await publisher.install(asOwner, command).catch(hostError);
+        const result = await publisher.install(context, command).catch(hostError);
         return {
           type: command.type,
           result:
@@ -758,9 +757,8 @@ export class PluginOwnerApi {
 }
 
 /**
- * The plugin commands whose effect admits an agent again where it is written (a publish, a
- * placement, a connection, a share): every other agent's plugin command acts as the owner, its
- * attempt recorded by the door under the last admission.
+ * Plugin commands whose handlers own admission and bookkeeping at the effect. For other commands
+ * the door records the attempt, including installs that also check standing before they commit.
  */
 export const pluginCommandsAdmittedAtEffect: ReadonlySet<string> = new Set([
   "plugins.publish",

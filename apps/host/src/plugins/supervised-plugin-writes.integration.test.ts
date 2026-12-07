@@ -994,7 +994,21 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
         idempotencyKey: randomUUID(),
       },
     });
-    expect(configured.structuredContent).toMatchObject({ status: "done" });
+    expect(configured.structuredContent).toMatchObject({ status: "pending" });
+    const requestId = RequestIdSchema.parse(configured.structuredContent?.requestId);
+    expect(
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.command.approve",
+          idempotencyKey: randomUUID(),
+          requestId,
+          expectedRevision: (await host.store.requests.revision(requestId))!,
+        },
+        { headers: host.ownerHeaders },
+      ),
+    ).toMatchObject({ outcome: { status: "done" } });
     await sql`update plugin_engine.plugin_engine_schedules
       set next_at = (now() at time zone 'UTC') - interval '1 second'
       where app = ${pluginId} and name = 'disconnect'`.execute(database);
