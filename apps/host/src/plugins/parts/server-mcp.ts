@@ -21,6 +21,7 @@ import {
   commandNotFoundMessage,
   withPersonalTransaction,
   type AuthoritySubject,
+  type ExecutionAuthority,
   type DatabaseSchema,
   type PluginAdmission,
   type PluginServerHandoff,
@@ -346,6 +347,7 @@ export type ServerToolResult = Awaited<ReturnType<Client["callTool"]>>;
 export type ServerAttempt = PluginServerHandoff & {
   readonly id: string;
   readonly connectionId?: string | null;
+  readonly execution?: ExecutionAuthority;
 };
 
 interface ServerMcpOptions {
@@ -366,7 +368,7 @@ interface ServerMcpOptions {
   readonly deviceId: (runnerId: RunnerId) => Promise<DeviceId>;
   readonly beginHttpCall: (input: ServerToolCall) => Promise<ServerAttempt>;
   readonly validateHandoff: (attempt: ServerAttempt) => Promise<void>;
-  readonly confirmStop: (attempt: ServerAttempt) => Promise<void>;
+  readonly confirmStop: (attempt: ServerAttempt) => Promise<unknown>;
   readonly authorize: (database: Kysely<DatabaseSchema>, server: ServerGeneration) => Promise<void>;
   readonly ended: (
     server: ServerGeneration,

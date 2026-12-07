@@ -1,0 +1,398 @@
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
+import { JSONRPCMessageSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { createId } from "@opensteer/core";
+import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
+import {
+  AgentConnectionStore,
+  connectionAttempts,
+  createDatabase,
+  migrateToLatest,
+  migrationProvider,
+  PluginServerStore,
+  PluginStore,
+  withPersonalTransaction,
+} from "@opensteer/database";
+import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import {
+  TaskRuntimeFenceSchema,
+  RunnerConnectionIdSchema,
+  type PluginCommand,
+} from "@opensteer/protocol";
+import { expect, it, vi, type TestContext } from "vitest";
+import {
+  applyPluginPartsContract,
+  pluginPartsContractMigrationName,
+} from "../../../../../packages/database/src/plugin-parts-contract-migration.js";
+import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
+import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
+import { SignedTokenService } from "../../identity/host-keys.js";
+import { PluginTunnel } from "../plugin-tunnel.js";
+import type { ComputerAppHub } from "../../computer-apps/computer-app-hub.js";
+import { createPluginChangeNotices } from "../../runtime/plugin-change-notices.js";
+import { ServerMcp } from "./server-mcp.js";
+import { ServerPart, type ServerCommandContext } from "./server-part.js";
+import { ServerSources } from "./server-source.js";
+
+async function fixture(test: TestContext) {
+  const clone = await cloneTestDatabase("host");
+  const database = createDatabase({ connectionString: clone.url });
+  test.onTestFinished(async () => {
+    try {
+      await database.destroy();
+    } finally {
+      await clone.drop();
+    }
+  });
+  await migrateToLatest(database, {
+    async getMigrations() {
+      return {
+        ...(await migrationProvider().getMigrations()),
+        [pluginPartsContractMigrationName]: { up: applyPluginPartsContract },
+      };
+    },
+  });
+  const home = await seedPersonalFixture(database, "/tmp/server-lifecycle-fixture");
+  const { deviceId } = await database
+    .selectFrom("deviceDrivers")
+    .select("deviceId")
+    .where("runnerId", "=", home.runnerId)
+    .where("role", "=", "self")
+    .executeTakeFirstOrThrow();
+  const store = new PluginServerStore(database);
+  const plugins = new PluginStore(database);
+  const forgetRunner = new AbortController();
+  const connection = {
+    bootId: `rbt_${randomUUID()}`,
+    connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
+    signal: forgetRunner.signal,
+  };
+  const wireFence = TaskRuntimeFenceSchema.parse({
+    runnerId: home.runnerId,
+    bootId: connection.bootId,
+    connectionId: connection.connectionId,
+    connectionGeneration: 1,
+    connectionLeaseId: `rls_${randomUUID()}`,
+    environmentId: home.environmentId,
+    bindingGeneration: 1,
+  });
+  const dispatches: { type: string; generation: number }[] = [];
+  let loseStop = false;
+  const tunnel = new PluginTunnel({
+    appConnection: () => (connection.signal.aborted ? undefined : connection),
+    syncApps: async (_runnerId, _connectionId, request) => ({
+      type: "runner.apps.sync.result",
+      requestId: request.requestId,
+      ok: true,
+      fence: wireFence,
+    }),
+    requestApp: async (_runnerId, _connectionId, request) => {
+      if (request.type !== "host.app.start" && request.type !== "host.app.stop")
+        throw new Error(`Unexpected frame ${request.type}`);
+      const start = request.type === "host.app.start";
+      const appId = start ? request.spec.appId : request.appId;
+      const generation = start ? request.spec.generation : request.generation;
+      if (start) {
+        const attempt = (await store.attempts({ pluginId: appId, generation }))[0];
+        expect(attempt).toMatchObject({
+          resourceId: appId,
+          generation,
+          runnerBootId: connection.bootId,
+          runnerConnectionId: connection.connectionId,
+        });
+      }
+      dispatches.push({ type: request.type, generation });
+      const fails = start && request.spec.command === "fail";
+      return {
+        type: "runner.app.result",
+        requestId: request.requestId,
+        appId,
+        generation,
+        ok: start ? !fails : !loseStop,
+        ...(start ? { port: request.spec.port } : {}),
+        ...(!start && loseStop ? { reason: "termination_unknown" as const } : {}),
+        fence: wireFence,
+      };
+    },
+  });
+  const keys = generateKeyPairSync("ed25519");
+  const sources = new ServerSources({
+    snapshotDirectory: "/tmp/server-lifecycle-unused",
+    runner: { tokens: new SignedTokenService(keys, home), publicUrl: new URL("http://127.0.0.1") },
+    canFetchSnapshot: async () => false,
+  });
+  const part = new ServerPart({
+    store,
+    sources,
+    tunnels: tunnel,
+    computer: {
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      openMcpSession: async () => {
+        throw new Error("This fixture has no MCP stream");
+      },
+      stopMcpServer: async () => {
+        throw new Error("This fixture has no MCP stream");
+      },
+      mcpServerFence: () => undefined,
+      removePluginData: async () => {},
+    },
+    vault: new AesGcmSecretVault(
+      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+    ),
+    notices: { pluginChanged: () => {}, dataChanged: () => {} },
+    agentHome: async () => home.agentHome,
+    files: async () => {
+      throw new Error("This fixture uses in-place source");
+    },
+    runnerForDevice: async () => home.runnerId,
+    deviceId: async () => deviceId,
+  });
+  test.onTestFinished(() => part.close());
+  expect(await part.reconcile(home.runnerId)).toBe(true);
+  const callerKey = "fixture";
+  const draft = await plugins.reserve({
+    ownerId: home.userId,
+    callerKey,
+    publishKey: "first",
+    name: "Server fixture",
+    source: { origin: "files" },
+  });
+  if (draft.kind !== "reserved") throw new Error("Expected the first version to reserve a draft");
+
+  const publish = (
+    start: string,
+    key: string,
+  ): Extract<PluginCommand, { type: "plugins.publish" }> => ({
+    type: "plugins.publish",
+    idempotencyKey: key,
+    ...(key === "first" ? {} : { pluginId: draft.pluginId }),
+    name: "Server fixture",
+    parts: {
+      server: {
+        kind: "start",
+        source: home.agentHome.path,
+        sourceOnTarget: true,
+        page: true,
+        targetDeviceId: deviceId,
+        start,
+      },
+    },
+  });
+
+  async function stage(
+    start: string,
+    key: string,
+    version: number,
+    subject?: ServerCommandContext["subject"],
+  ) {
+    const command = publish(start, key);
+    return part.stage({
+      command,
+      owner: home.userId,
+      pluginId: draft.pluginId,
+      version,
+      server: command.parts.server!,
+      ...(subject ? { subject } : {}),
+    });
+  }
+  async function first(subject?: ServerCommandContext["subject"]) {
+    const staged = await stage("start", "first", 1, subject);
+    await withPersonalTransaction(database, (tx) =>
+      plugins.commitVersion(tx, {
+        ownerId: home.userId,
+        pluginId: draft.pluginId,
+        nextVersion: 1,
+        callerKey,
+        publishKey: "first",
+        name: "Server fixture",
+        pageSource: "server",
+        server: staged.descriptor,
+        stagedServer: staged,
+      }),
+    );
+    return staged;
+  }
+  return {
+    database,
+    home,
+    store,
+    part,
+    dispatches,
+    stage,
+    first,
+    forgetRunner,
+    loseStop: () => {
+      loseStop = true;
+    },
+  };
+}
+
+it("halts its failed staging generation and resumes the active version at a new generation", async (test) => {
+  const f = await fixture(test);
+  const original = await f.first();
+  await expect(f.stage("fail", "next", 2)).rejects.toMatchObject({ reason: "app_start_failed" });
+  const current = await f.store.get(f.home.userId, original.pluginId);
+  expect(current).toMatchObject({ version: 1, staged: null, desiredState: "running" });
+  expect(f.dispatches).toEqual([
+    { type: "host.app.start", generation: original.generation },
+    { type: "host.app.stop", generation: original.generation },
+    { type: "host.app.start", generation: original.generation + 1 },
+    { type: "host.app.stop", generation: original.generation + 1 },
+    { type: "host.app.start", generation: original.generation + 2 },
+  ]);
+  expect(f.part.observed(original.pluginId, current!.generation)).toBe("running");
+});
+
+it("withdraws intent but throws when the Runner cannot confirm Stop", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  f.loseStop();
+  await expect(
+    f.part.stop({
+      owner: f.home.userId,
+      pluginId: server.pluginId,
+      command: { type: "plugins.server.stop", pluginId: server.pluginId, idempotencyKey: "stop" },
+    }),
+  ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+  });
+  expect(await f.store.attempts({ pluginId: server.pluginId })).toMatchObject([
+    { terminalEvidenceAt: null },
+  ]);
+});
+
+it("leaves the connection's server attempt unsettled when Disconnect loses Runner contact", async (test) => {
+  const f = await fixture(test);
+  const connections = new AgentConnectionStore(f.database);
+  const connectionId = `agc_${randomUUID()}`;
+  await connections.createToken({
+    userId: f.home.userId,
+    label: "Server publisher",
+    connectionId,
+    tokenHash: randomBytes(32).toString("hex"),
+    accessMode: "full-access",
+    grant: { scope: "everything" },
+  });
+  const server = await f.first({ kind: "connection", agentConnectionId: connectionId });
+  const [attempt] = await f.store.attempts({ pluginId: server.pluginId, connectionId });
+  expect(attempt).toMatchObject({ connectionId, generation: server.generation });
+  await connections.revoke(f.home.userId, connectionId);
+  f.forgetRunner.abort();
+  expect(
+    await f.part.stopConnectionServer({
+      ...attempt!,
+      backend: "http",
+      runnerId: attempt!.runnerId!,
+      runnerBootId: attempt!.runnerBootId!,
+      runnerConnectionId: attempt!.runnerConnectionId!,
+    }),
+  ).toBeUndefined();
+  expect(await connectionAttempts(f.database, connectionId)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "plugin-server",
+        id: attempt!.id,
+        terminalEvidenceAt: null,
+        contactLostAt: expect.any(Date),
+      }),
+    ]),
+  );
+});
+
+it("coalesces both list_changed notifications on the MCP session already opened for a catalogue", async (test) => {
+  const f = await fixture(test);
+  const delivered: unknown[] = [];
+  const notices = createPluginChangeNotices({
+    send: (_owner, message) => delivered.push(message),
+    tabs: () => {},
+    announce: () => {},
+    viewers: async () => [],
+  });
+  const upstream = new McpServer(
+    { name: "attached fixture", version: "1" },
+    { capabilities: { tools: { listChanged: true }, resources: { listChanged: true } } },
+  );
+  upstream.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+  const [toServer, toClient] = InMemoryTransport.createLinkedPair();
+  await upstream.connect(toServer);
+  const pluginId = `app_${randomUUID()}`;
+  const deviceId = createId("device");
+  const fence = {
+    runnerId: f.home.runnerId,
+    runnerBootId: "fixture",
+    runnerConnectionId: "integrations",
+  };
+  const openMcpSession = vi.fn<ComputerAppHub["openMcpSession"]>(async (input) => {
+    await input.beforeHandoff?.();
+    toClient.onmessage = input.onmessage;
+    await toClient.start();
+    return {
+      send: (message) => toClient.send(JSONRPCMessageSchema.parse(message)),
+      close: () => toClient.close(),
+    };
+  });
+  const mcp = new ServerMcp({
+    database: f.database,
+    notices,
+    computer: {
+      openMcpSession,
+      withRunnerAdmission: async (_id, work) => work(),
+      withDeviceAdmission: async (_id, work) => work(),
+      requireAgentAccess: async () => {},
+      stopMcpServer: async () => {},
+      mcpServerFence: () => fence,
+    },
+    tunnels: {
+      connect: async () => {
+        throw new Error("Attach does not connect an HTTP tunnel");
+      },
+    },
+    runtimeSpec: async () => {
+      throw new Error("Attach has no start spec");
+    },
+    secrets: async () => ({}),
+    deviceId: async () => deviceId,
+    beginHttpCall: async () => {
+      throw new Error("This fixture opens the Runner MCP transport");
+    },
+    validateHandoff: async () => {},
+    confirmStop: async () => {},
+    authorize: async () => {},
+    ended: async () => {},
+  });
+  test.onTestFinished(async () => {
+    await mcp.close();
+    await upstream.close();
+    await notices.close();
+  });
+  const subscriber = vi.fn();
+  const release = notices.observeData(pluginId, subscriber);
+  test.onTestFinished(release);
+  expect(openMcpSession).not.toHaveBeenCalled();
+  await mcp.catalogue(
+    {
+      owner: f.home.userId,
+      pluginId,
+      runnerId: f.home.runnerId,
+      port: null,
+      version: 1,
+      generation: 1,
+      descriptor: {
+        kind: "attach",
+        launch: { type: "streamable-http", url: "http://127.0.0.1:4001/mcp", headers: {} },
+      },
+    },
+    { ...fence, backend: "mcp", resourceId: pluginId, generation: 1, id: randomUUID() },
+  );
+  await upstream.sendResourceListChanged();
+  await upstream.sendToolListChanged();
+  await vi.waitFor(() =>
+    expect(delivered).toEqual([{ type: "host.plugins-changed", dataPluginIds: [pluginId] }]),
+  );
+  expect(subscriber).toHaveBeenCalledOnce();
+  expect(openMcpSession).toHaveBeenCalledOnce();
+});

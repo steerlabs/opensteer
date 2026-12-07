@@ -142,7 +142,7 @@ type FormParams = Exclude<ElicitRequest["params"], { mode: "url" }>;
 
 export const serverInputTimeoutMs = 180_000;
 
-class InputCall {
+export class InputCall {
   readonly #ending = new AbortController();
   readonly #started = Date.now();
   readonly pending = new Set<Promise<ElicitResult>>();

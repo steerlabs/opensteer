@@ -376,7 +376,12 @@ export class ServerPart {
       if (!row) return;
       if (row.staged) await this.#haltStaged(stagedGeneration(row));
       const server = currentGeneration(row);
-      if (server && !row.retired) await this.#stop(input, server, true);
+      if (server && !row.retired)
+        await this.#stop(
+          { owner: input.owner, pluginId: input.pluginId, command: input.command },
+          server,
+          true,
+        );
       const removals = new Map<RunnerId, Set<string>>();
       const remember = (runnerId: RunnerId, dataKey: string) => {
         const keys = removals.get(runnerId) ?? new Set<string>();
@@ -468,6 +473,7 @@ export class ServerPart {
       await this.#mutations.run(named.pluginId, async () => {
         const row = await this.#options.store.get(named.ownerId, named.pluginId);
         if (!row) return;
+        if (!row.staged) this.#staging.delete(row.pluginId);
         if (row.staged?.computerId === runnerId && !this.#staging.has(row.pluginId)) {
           try {
             await this.#haltStaged(stagedGeneration(row), false);
@@ -551,7 +557,7 @@ export class ServerPart {
     this.#notice(stored.ownerId, pluginId);
   }
 
-  async stopConnectionServer(attempt: ServerAttempt): Promise<"ended" | "contact-lost"> {
+  async stopConnectionServer(attempt: ServerAttempt): Promise<"ended" | undefined> {
     const { store } = this.#options;
     if (attempt.backend !== "http-mcp") await store.fenceAttempt(attempt);
     try {
@@ -569,7 +575,7 @@ export class ServerPart {
       return "ended";
     } catch {
       await store.recordContactLost(attempt.id);
-      return "contact-lost";
+      return undefined;
     }
   }
 
@@ -637,7 +643,12 @@ export class ServerPart {
         version,
         expectedGeneration: before?.generation ?? null,
         admit: async (tx) => {
-          execution = await this.#admit(tx, input, runnerId);
+          execution = await this.#admit(
+            tx,
+            input,
+            runnerId,
+            input.command.type === "plugins.publish" ? input.command.parts.server : undefined,
+          );
         },
         ...(fence
           ? {
@@ -781,9 +792,8 @@ export class ServerPart {
     const server = generation(before.owner, next, before.descriptor);
     let submitted = false;
     try {
-      if (
-        (await this.#attempts({ pluginId: before.pluginId, generation: before.generation })).length
-      )
+      const pending = await this.#attempts({ pluginId: before.pluginId });
+      if (pending.some((entry) => entry.generation <= before.generation))
         await this.#haltGeneration(before);
       await this.secrets.values(server);
       submitted = true;
@@ -1149,7 +1159,10 @@ export class ServerPart {
     if (
       ready &&
       computer &&
-      !(await withTimeout(computer.ready, 85_000, { ...(signal ? { signal } : {}) }))
+      !(await withTimeout(computer.ready, 85_000, {
+        ...(signal ? { signal } : {}),
+        timeoutError: () => unknown("The computer did not finish reconciling its plugin servers."),
+      }))
     )
       throw unknown("The computer did not finish reconciling its plugin servers.");
     if (
@@ -1178,7 +1191,7 @@ export class ServerPart {
     };
     const { id, connectionId: _connectionId, ...handoff } = attempt;
     await this.#options.store.recordHandoff(tx, handoff, execution, id);
-    return attempt;
+    return { ...attempt, ...(execution ? { execution } : {}) };
   }
 
   async #beginHttpCall(input: ServerToolCall) {
@@ -1215,6 +1228,18 @@ export class ServerPart {
   }
 
   async #validateHandoff(attempt: ServerAttempt) {
+    const execution = attempt.execution;
+    if (execution?.agentConnection) {
+      const live = await admitExecution(this.#options.store.database, {
+        ownerUserId: execution.ownerUserId,
+        subject: execution.subject,
+      }).catch(() => null);
+      if (
+        live?.agentConnection?.grantRevision !== execution.agentConnection.grantRevision ||
+        live.mode !== execution.mode
+      )
+        throw notFound();
+    }
     if (!(await this.#options.store.validateHandoff(attempt, attempt.id))) throw notFound();
   }
 
