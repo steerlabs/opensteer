@@ -1,5 +1,6 @@
 import { OpensteerError, raisedBeforeEffect } from "@opensteer/core";
 import { z } from "zod";
+import { confirmedCommandFailure } from "../../commands/command-effect.js";
 import {
   PluginServiceError,
   type PluginCaller,
@@ -28,12 +29,67 @@ export interface SandboxPartOptions {
   readonly folder?: (directory: string) => Promise<SandboxFiles>;
 }
 
-/**
- * Engine refusals keep their meaning on the wire; an engine that is starting says so. Two expected
- * refusals of a version change are said plainly: a version whose migrations the plugin's data has
- * moved past (the activation's migration check, the only `VersionBuildFailed` that is thrown rather
- * than returned as a build error), and a change that lost to another one (`AppVersionChanged`).
- */
+const engineRefusals = new Map<
+  string,
+  { readonly message?: string; readonly reason?: string; readonly confirmed: boolean }
+>([
+  // The saved copy and declaration are checked before a scheduling write. A revision conflict
+  // rolls back the transaction that would have changed the next firing.
+  [
+    "ScheduleNotFound",
+    {
+      message: "That schedule copy is unavailable. Check the plugin's schedules.",
+      confirmed: true,
+    },
+  ],
+  [
+    "ScheduleConflict",
+    {
+      message: "The schedule is off, already running, or changed. Check its settings.",
+      confirmed: true,
+    },
+  ],
+  // The SDK validates the fields before saving the account or its credentials.
+  ["AccountFieldsInvalid", { reason: "plugin-key-invalid", confirmed: true }],
+  // Removal checks for live subscriptions and runs in its transaction, before hiding the plugin.
+  [
+    "AppWebhooksActive",
+    {
+      message: "Remove this plugin's webhook subscriptions before removing the plugin.",
+      reason: "plugin-webhooks-active",
+      confirmed: true,
+    },
+  ],
+  [
+    "AppWorkflowsActive",
+    {
+      message: "Stop this plugin's workflow runs before removing the plugin.",
+      reason: "plugin-workflows-active",
+      confirmed: true,
+    },
+  ],
+  // A version refusal can follow a server stop or migration work. Keep its message and leave the
+  // command's outcome uncertain.
+  [
+    "VersionBuildFailed",
+    {
+      message:
+        "That older version isn't compatible with this plugin's data, so it can't be restored. The current version is still active.",
+      reason: "plugin-version-incompatible",
+      confirmed: false,
+    },
+  ],
+  [
+    "AppVersionChanged",
+    {
+      message: "Another change to this plugin finished first. Try again.",
+      reason: "plugin-version-changed",
+      confirmed: false,
+    },
+  ],
+]);
+
+/** Preserve the engine's typed evidence separately from a lost or interrupted reply. */
 export function hostError(error: unknown): never {
   if (error instanceof PluginServiceError) {
     if (error.tag === "PluginBindingUnavailable")
@@ -56,33 +112,17 @@ export function hostError(error: unknown): never {
           : error.code === "cancelled" || error.code === "interrupted"
             ? "timeout"
             : "conflict";
-    throw new OpensteerError({
+    const refusal = error.tag === undefined ? undefined : engineRefusals.get(error.tag);
+    const failure = new OpensteerError({
       code,
       message:
-        error.tag === "AppWebhooksActive"
-          ? "Remove this plugin's webhook subscriptions before removing the plugin."
-          : error.tag === "AppWorkflowsActive"
-            ? "Stop this plugin's workflow runs before removing the plugin."
-            : error.tag === "VersionBuildFailed"
-              ? "That older version isn't compatible with this plugin's data, so it can't be restored. The current version is still active."
-              : error.tag === "AppVersionChanged"
-                ? "Another change to this plugin finished first. Try again."
-                : error.message.slice(0, 1_000) || "The plugin engine refused this.",
+        refusal?.message ?? (error.message.slice(0, 1_000) || "The plugin engine refused this."),
       reason:
-        error.tag === "AccountFieldsInvalid"
-          ? "plugin-key-invalid"
-          : error.tag === "AppWebhooksActive"
-            ? "plugin-webhooks-active"
-            : error.tag === "AppWorkflowsActive"
-              ? "plugin-workflows-active"
-              : error.tag === "VersionBuildFailed"
-                ? "plugin-version-incompatible"
-                : error.tag === "AppVersionChanged"
-                  ? "plugin-version-changed"
-                  : error.code === "unavailable"
-                    ? "plugin-engine-unavailable"
-                    : `plugin-${error.code}`,
+        refusal?.reason ??
+        (error.code === "unavailable" ? "plugin-engine-unavailable" : `plugin-${error.code}`),
     });
+    if (error.code === "engine" && refusal?.confirmed) throw confirmedCommandFailure(failure);
+    throw failure;
   }
   throw error;
 }
