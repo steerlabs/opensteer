@@ -34,22 +34,29 @@ export async function lockCurrentMainComputer(
   if (!candidate) throw new ControlPlaneError("unauthorized", "Host credential is invalid");
   const query = transaction
     .selectFrom("deployments")
-    .innerJoin("deploymentCredentials", "deploymentCredentials.deploymentId", "deployments.id")
     .select([
-      "deployments.id as deploymentId",
-      "deployments.ownerAccountId as ownerAccountId",
-      "deployments.activeHostInstanceId as hostInstanceId",
-      "deployments.epoch as epoch",
-      "deployments.lifecycle as lifecycle",
-      "deploymentCredentials.tokenHash as tokenHash",
+      "id as deploymentId",
+      "ownerAccountId",
+      "activeHostInstanceId as hostInstanceId",
+      "epoch",
+      "lifecycle",
     ])
-    .where("deployments.id", "=", candidate.deploymentId);
+    .where("id", "=", candidate.deploymentId);
   const row = await (
-    mode === "update" ? query.forNoKeyUpdate("deployments") : query.forShare("deployments")
+    mode === "update" ? query.forNoKeyUpdate() : query.forShare()
   ).executeTakeFirst();
+  // Read the credential in its own statement after locking `deployments` so a racing flip's
+  // rotation is always visible here.
+  const credential = row
+    ? await transaction
+        .selectFrom("deploymentCredentials")
+        .select("tokenHash")
+        .where("deploymentId", "=", row.deploymentId)
+        .executeTakeFirst()
+    : undefined;
+  if (!row || !credential || credential.tokenHash !== credentialHash)
+    throw new ControlPlaneError("unauthorized", "Host credential is invalid");
   if (
-    !row ||
-    row.tokenHash !== credentialHash ||
     row.lifecycle !== "active" ||
     (fence.deploymentId !== undefined && fence.deploymentId !== row.deploymentId) ||
     (fence.hostInstanceId !== undefined && fence.hostInstanceId !== row.hostInstanceId)

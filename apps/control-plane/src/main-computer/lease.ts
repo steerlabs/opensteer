@@ -96,19 +96,22 @@ export class MainComputerLeaseStore {
       if (!current) return this.#superseded(transaction, credentialHash, request);
       const deployment = await transaction
         .selectFrom("deployments")
-        .innerJoin("deploymentCredentials", "deploymentCredentials.deploymentId", "deployments.id")
-        .select([
-          "deployments.id as id",
-          "deployments.activeHostInstanceId as activeHostInstanceId",
-          "deployments.epoch as epoch",
-          "deployments.lifecycle as lifecycle",
-          "deploymentCredentials.tokenHash as tokenHash",
-        ])
-        .where("deployments.id", "=", current.id)
-        .forNoKeyUpdate("deployments")
-        .executeTakeFirstOrThrow();
+        .select(["id", "activeHostInstanceId", "epoch", "lifecycle"])
+        .where("id", "=", current.id)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      // Read the credential after locking `deployments` so a racing flip is visible in this
+      // statement's snapshot rather than masked by an unlocked join.
+      const credential = deployment
+        ? await transaction
+            .selectFrom("deploymentCredentials")
+            .select("tokenHash")
+            .where("deploymentId", "=", deployment.id)
+            .executeTakeFirst()
+        : undefined;
+      if (!deployment || !credential || credential.tokenHash !== credentialHash)
+        return this.#superseded(transaction, credentialHash, request);
       if (
-        deployment.tokenHash !== credentialHash ||
         deployment.lifecycle !== "active" ||
         deployment.id !== request.deploymentId ||
         deployment.activeHostInstanceId !== request.hostInstanceId
@@ -155,6 +158,7 @@ export class MainComputerLeaseStore {
       .select([
         "deploymentFormerInstances.deploymentId as deploymentId",
         "deploymentFormerInstances.hostInstanceId as hostInstanceId",
+        "deploymentFormerInstances.epoch as formerEpoch",
         "deployments.epoch as epoch",
       ])
       .where("deploymentFormerInstances.credentialHash", "=", credentialHash)
@@ -162,7 +166,9 @@ export class MainComputerLeaseStore {
     if (
       !former ||
       former.deploymentId !== request.deploymentId ||
-      former.hostInstanceId !== request.hostInstanceId
+      former.hostInstanceId !== request.hostInstanceId ||
+      former.formerEpoch !== request.epoch ||
+      former.epoch <= former.formerEpoch
     )
       throw new ControlPlaneError("unauthorized", "Host credential is invalid");
     return HostLeaseResponseSchema.parse({ status: "superseded", epoch: former.epoch });

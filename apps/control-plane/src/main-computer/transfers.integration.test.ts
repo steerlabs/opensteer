@@ -146,7 +146,8 @@ integration("moving an Opensteer to another computer", () => {
 
     const target = testHost(host.deploymentId);
     const completed = await transfers.complete(transferId, completionRequest(claim, target));
-    expect(completed).toMatchObject({ deploymentId: host.deploymentId, epoch: 2 });
+    expect(completed).toMatchObject({ epoch: 2 });
+    expect(completed.deploymentCredential).toMatch(/^osc_/u);
     // The same token and instance get the same answer.
     await expect(transfers.complete(transferId, completionRequest(claim, target))).resolves.toEqual(
       completed,
@@ -169,7 +170,7 @@ integration("moving an Opensteer to another computer", () => {
 
     // The new instance holds the lease at epoch 2.
     await expect(
-      lease.renew(bearer(completed.hostCredential), leaseRequest(target, 2)),
+      lease.renew(bearer(completed.deploymentCredential), leaseRequest(target, 2)),
     ).resolves.toMatchObject({ status: "current", epoch: 2, transfer: null });
     const [listed] = await store.listDeployments(owner);
     expect(listed).toMatchObject({
@@ -215,7 +216,7 @@ integration("moving an Opensteer to another computer", () => {
         operationId: `cop_${crypto.randomUUID()}` as never,
       }),
     ).rejects.toMatchObject({ code: "forbidden" });
-    const current = await store.authenticateHostCredential(bearer(completed.hostCredential));
+    const current = await store.authenticateHostCredential(bearer(completed.deploymentCredential));
     await expect(
       connect.provision(current, host.deploymentId, {
         hostInstanceId: target.hostInstanceId,

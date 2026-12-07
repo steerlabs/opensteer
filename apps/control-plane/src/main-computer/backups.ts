@@ -293,6 +293,7 @@ export class DeploymentBackupService {
       .limit(keptBackups)
       .execute();
     const kept = [...keep.map((row) => row.id), ...(await this.#protected(tx, deploymentId))];
+    if (kept.length === 0) return;
     await tx
       .deleteFrom("deploymentBackups")
       .where("deploymentId", "=", deploymentId)

@@ -1,9 +1,9 @@
 import { CloudComputerReasonCodeSchema } from "./cloud-computers.js";
+import { TransferViewSchema } from "./main-computer.js";
 import {
   MainComputerRefusalReasonSchema,
   MainComputerViewSchema,
-  TransferViewSchema,
-} from "./main-computer.js";
+} from "./main-computer-completion.js";
 import {
   AccountSignInProviderSchema,
   AuthSessionIdSchema,
@@ -48,6 +48,8 @@ export * from "./cloud-computer-deletion.js";
 export * from "./cloud-computer-copy.js";
 export * from "./home-kind-copy.js";
 export * from "./hosted-apps.js";
+export * from "./main-computer.js";
+export * from "./main-computer-completion.js";
 export * from "./notifications.js";
 export * from "./oauth-broker.js";
 export * from "./telemetry.js";

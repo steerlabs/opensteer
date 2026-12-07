@@ -153,7 +153,7 @@ integration("main computer rules", () => {
 
     // Exactly one instance is current, at the raised epoch; everyone else is superseded.
     await expect(
-      lease.renew(bearer(completed[0]!.hostCredential), renewal(winner, 2)),
+      lease.renew(bearer(completed[0]!.deploymentCredential), renewal(winner, 2)),
     ).resolves.toMatchObject({ status: "current", epoch: 2 });
     await expect(lease.renew(bearer(credential), renewal(host, 1))).resolves.toEqual({
       status: "superseded",
@@ -168,20 +168,20 @@ integration("main computer rules", () => {
     expect(row.activeHostInstanceId).not.toBe(loser.hostInstanceId);
 
     // A second move keeps the rule: only the newest of three instances is current.
-    const next = await claimedChange(owner, completed[0]!.hostCredential, winner, 2);
+    const next = await claimedChange(owner, completed[0]!.deploymentCredential, winner, 2);
     const third = testHost(host.deploymentId);
     const moved = await transfers.complete(next.transferId, completionRequest(next.claim, third));
     expect(moved.epoch).toBe(3);
     for (const [held, instance, epoch] of [
       [credential, host, 1],
-      [completed[0]!.hostCredential, winner, 2],
+      [completed[0]!.deploymentCredential, winner, 2],
     ] as const)
       await expect(lease.renew(bearer(held), renewal(instance, epoch))).resolves.toEqual({
         status: "superseded",
         epoch: 3,
       });
     await expect(
-      lease.renew(bearer(moved.hostCredential), renewal(third, 3)),
+      lease.renew(bearer(moved.deploymentCredential), renewal(third, 3)),
     ).resolves.toMatchObject({ status: "current", epoch: 3 });
   });
 

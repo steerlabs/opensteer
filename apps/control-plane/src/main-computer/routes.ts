@@ -1,20 +1,22 @@
 import {
-  AccountDeploymentRestoreResponseSchema,
-  AccountTransferClaimRequestSchema,
   HostBackupBeginResponseSchema,
   HostBackupCompleteResponseSchema,
   HostBackupPartResponseSchema,
   HostLeaseRequestSchema,
   HostLeaseResponseSchema,
-  HostTransferArchiveResponseSchema,
   HostTransferBeginResponseSchema,
-  HostTransferCompleteResponseSchema,
-  TransferCancelResponseSchema,
-  TransferClaimSchema,
   hostBackupsPath,
   hostLeasePath,
   hostTransfersPath,
 } from "@opensteer/control-plane-protocol/main-computer";
+import {
+  AccountDeploymentRestoreResponseSchema,
+  AccountTransferClaimRequestSchema,
+  HostTransferArchiveResponseSchema,
+  HostTransferCompleteResponseSchema,
+  TransferCancelResponseSchema,
+  TransferClaimSchema,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
 import { DeploymentIdSchema } from "@opensteer/core";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";

@@ -154,13 +154,16 @@ integration("main computer lease", () => {
       status: "superseded",
       epoch: 2,
     });
-    // It cannot borrow another instance's or Deployment's name to learn anything else.
+    // It cannot borrow another instance's or Deployment's name, or claim a different epoch.
     await expect(
       lease.renew(bearer(credential), {
         ...request(host),
         hostInstanceId: createId("hostInstance"),
       }),
     ).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(lease.renew(bearer(credential), request(host, 2))).rejects.toMatchObject({
+      code: "unauthorized",
+    });
     // Nothing else accepts the old credential.
     await expect(store.authenticateHostCredential(bearer(credential))).rejects.toMatchObject({
       code: "unauthorized",

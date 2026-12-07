@@ -1,28 +1,30 @@
-import { createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   PersonalHostAccountAuthoritySchema,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import {
-  AccountTransferClaimRequestSchema,
   BackupManifestSummarySchema,
   HostTransferArchiveRequestSchema,
   HostTransferBeginRequestSchema,
-  HostTransferCompleteRequestSchema,
-  HostTransferCompleteResponseSchema,
-  TransferClaimSchema,
   TransferTargetSchema,
-  mainComputerTransferProofSigningBytes,
-  type AccountDeploymentRestoreResponse,
-  type AccountTransferClaimRequest,
   type HostTransferBeginRequest,
-  type HostTransferCompleteRequest,
-  type HostTransferCompleteResponse,
-  type TransferClaim,
   type TransferState,
   type TransferView,
 } from "@opensteer/control-plane-protocol/main-computer";
+import {
+  AccountTransferClaimRequestSchema,
+  HostTransferCompleteRequestSchema,
+  HostTransferCompleteResponseSchema,
+  TransferClaimSchema,
+  mainComputerTransferProofSigningBytes,
+  type AccountDeploymentRestoreResponse,
+  type AccountTransferClaimRequest,
+  type HostTransferCompleteRequest,
+  type HostTransferCompleteResponse,
+  type TransferClaim,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { ConnectOperationId } from "@opensteer/control-plane-protocol";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
@@ -33,7 +35,7 @@ import {
   type HostDiscoveryEnvelope,
 } from "@opensteer/deployment-authority";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { personalReachability } from "../account/personal-host-proof.js";
+import { personalReachability, verifyHostEnvelope } from "../account/personal-host-proof.js";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { lockConnectSession } from "../database/advisory-locks.js";
@@ -42,9 +44,9 @@ import { ControlPlaneError } from "../server/errors.js";
 import { lockCurrentMainComputer } from "./authority.js";
 import type { DeploymentBackupService, ProtectedBackups } from "./backups.js";
 import {
+  deploymentTakeover,
   freshLease,
   hostLeaseSeconds,
-  leaseRunOut,
   presentedHostCredentialHash,
   type LeaseTransferLookup,
 } from "./lease.js";
@@ -342,7 +344,8 @@ export class DeploymentTransferService {
       if (open?.kind === "change")
         throw refusal("A move of this Opensteer is open", "main-computer-transfer-open");
       if (open) return { status: "opened", ...(await restoreAnswer(tx, open)) };
-      if (!leaseRunOut(deployment.leaseExpiresAt, now))
+      const takeover = await deploymentTakeover(tx, deploymentId, now);
+      if (!takeover?.allowed)
         return { status: "lease-active", leaseEndsAt: deployment.leaseExpiresAt.toISOString() };
       const newest = await tx
         .selectFrom("deploymentBackups")
@@ -450,6 +453,7 @@ export class DeploymentTransferService {
     );
     const tokenHash = sha256Base64Url(request.completionToken);
     let flipped = false;
+    let completedDeploymentId: DeploymentId | undefined;
     const answer = await this.#database.transaction().execute(async (tx) => {
       const candidate = await tx
         .selectFrom("deploymentTransfers")
@@ -458,6 +462,7 @@ export class DeploymentTransferService {
         .executeTakeFirst();
       if (!candidate) throw transferNotFound();
       const deploymentId = candidate.deploymentId;
+      completedDeploymentId = deploymentId;
       // The same order unlink takes: the Connect session, the link, then the Deployment.
       await lockConnectSession(tx, deploymentId);
       const challenge = await tx
@@ -469,19 +474,17 @@ export class DeploymentTransferService {
         .executeTakeFirst();
       const deployment = await tx
         .selectFrom("deployments")
-        .innerJoin("deploymentCredentials", "deploymentCredentials.deploymentId", "deployments.id")
         .select([
-          "deployments.id as id",
-          "deployments.ownerAccountId as ownerAccountId",
-          "deployments.epoch as epoch",
-          "deployments.lifecycle as lifecycle",
-          "deployments.activeHostInstanceId as activeHostInstanceId",
-          "deployments.leaseExpiresAt as leaseExpiresAt",
-          "deployments.accountLink as accountLink",
-          "deploymentCredentials.tokenHash as credentialHash",
+          "id",
+          "ownerAccountId",
+          "epoch",
+          "lifecycle",
+          "activeHostInstanceId",
+          "leaseExpiresAt",
+          "accountLink",
         ])
-        .where("deployments.id", "=", deploymentId)
-        .forNoKeyUpdate("deployments")
+        .where("id", "=", deploymentId)
+        .forNoKeyUpdate()
         .executeTakeFirst();
       if (!deployment) throw transferNotFound();
       const resource = await tx
@@ -491,12 +494,13 @@ export class DeploymentTransferService {
         .forNoKeyUpdate()
         .executeTakeFirst();
       // Every row the flip writes, in the declared order, before the transfer itself.
-      await tx
+      const credentialRow = await tx
         .selectFrom("deploymentCredentials")
-        .select("deploymentId")
+        .select(["deploymentId", "tokenHash"])
         .where("deploymentId", "=", deploymentId)
         .forNoKeyUpdate()
         .executeTakeFirst();
+      if (!credentialRow) throw transferNotFound();
       await tx
         .selectFrom("deploymentConnect")
         .select("deploymentId")
@@ -515,13 +519,12 @@ export class DeploymentTransferService {
         )
           throw refusal("This move was completed by another Host", "main-computer-epoch-moved");
         return HostTransferCompleteResponseSchema.parse({
-          deploymentId,
-          epoch: deployment.epoch,
-          hostCredential: this.#cipher.open(
+          deploymentCredential: this.#cipher.open(
             `transfer:${transfer.id}`,
             deployment.epoch,
             transfer.sealedResult,
           ),
+          epoch: deployment.epoch,
           leaseSeconds: hostLeaseSeconds,
         });
       }
@@ -530,7 +533,7 @@ export class DeploymentTransferService {
       if (deployment.lifecycle !== "active" || deployment.epoch !== transfer.fromEpoch)
         throw refusal("This Opensteer moved on", "main-computer-epoch-moved");
       const now = this.#now();
-      if (transfer.kind === "restore" && !(await leaseOver(tx, deploymentId, now)))
+      if (transfer.kind === "restore" && !(await deploymentTakeover(tx, deploymentId, now))?.allowed)
         throw refusal("The old main computer's lease is held again", "main-computer-epoch-moved");
       verifyProof(request, authority, transfer, tokenHash, envelope, now);
       if (authority.deploymentId !== deploymentId)
@@ -563,8 +566,10 @@ export class DeploymentTransferService {
           "That Cloud Computer can no longer take this Opensteer",
           "main-computer-target-unavailable",
         );
+      if (placement && authority.canonicalOrigin !== placement.canonicalOrigin)
+        throw new ControlPlaneError("bad_request", "The Host origin does not match this computer");
       const reachability = onCloudComputer ? "canonical" : personalReachability(authority);
-      const hostCredential = createHostCredential();
+      const deploymentCredential = createHostCredential();
       await tx
         .updateTable("deployments")
         .set({
@@ -601,7 +606,7 @@ export class DeploymentTransferService {
           .execute();
       await tx
         .updateTable("deploymentCredentials")
-        .set({ tokenHash: hashCredential(hostCredential), rotatedAt: now })
+        .set({ tokenHash: hashCredential(deploymentCredential), rotatedAt: now })
         .where("deploymentId", "=", deploymentId)
         .executeTakeFirstOrThrow();
       await tx
@@ -621,7 +626,7 @@ export class DeploymentTransferService {
           state: "completed",
           completedAt: now,
           completedHostInstanceId: authority.hostInstanceId,
-          sealedResult: this.#cipher.seal(`transfer:${transfer.id}`, epoch, hostCredential),
+          sealedResult: this.#cipher.seal(`transfer:${transfer.id}`, epoch, deploymentCredential),
         })
         .where("id", "=", transfer.id)
         .executeTakeFirstOrThrow();
@@ -631,14 +636,14 @@ export class DeploymentTransferService {
           deploymentId,
           epoch: transfer.fromEpoch,
           hostInstanceId: deployment.activeHostInstanceId,
-          credentialHash: deployment.credentialHash,
+          credentialHash: credentialRow.tokenHash,
           supersededAt: now,
         })
         .execute();
       if (challenge)
         await tx
           .updateTable("personalHostAccountLinkChallenges")
-          .set({ hostCredentialHash: hashCredential(hostCredential), updatedAt: now })
+          .set({ hostCredentialHash: hashCredential(deploymentCredential), updatedAt: now })
           .where("challengeId", "=", challenge.challengeId)
           .executeTakeFirstOrThrow();
       if (
@@ -651,13 +656,13 @@ export class DeploymentTransferService {
       )
         flipped = true;
       return HostTransferCompleteResponseSchema.parse({
-        deploymentId,
+        deploymentCredential,
         epoch,
-        hostCredential,
         leaseSeconds: hostLeaseSeconds,
       });
     });
-    await this.#settleConnectHandoff(answer.deploymentId).catch(() => undefined);
+    if (completedDeploymentId)
+      await this.#settleConnectHandoff(completedDeploymentId).catch(() => undefined);
     if (flipped) this.#cloudComputers?.afterFlip();
     return answer;
   }
@@ -901,15 +906,6 @@ async function lockOwnedDeployment(
   return deployment;
 }
 
-async function leaseOver(tx: Tx, deploymentId: DeploymentId, now: Date) {
-  const row = await tx
-    .selectFrom("deployments")
-    .select("leaseExpiresAt")
-    .where("id", "=", deploymentId)
-    .executeTakeFirstOrThrow();
-  return leaseRunOut(row.leaseExpiresAt, now);
-}
-
 async function restoreAnswer(tx: Tx, transfer: TransferRow) {
   const backup = await tx
     .selectFrom("deploymentBackups")
@@ -945,16 +941,12 @@ function verifyProof(
   const expiresAt = Date.parse(document.expiresAt);
   const signed = (() => {
     try {
-      return verify(
-        null,
+      verifyHostEnvelope(
+        envelope.publicKey.spki,
+        request.proof.signature,
         mainComputerTransferProofSigningBytes(document),
-        createPublicKey({
-          key: Buffer.from(envelope.publicKey.spki, "base64url"),
-          format: "der",
-          type: "spki",
-        }),
-        Buffer.from(request.proof.signature, "base64url"),
       );
+      return true;
     } catch {
       return false;
     }

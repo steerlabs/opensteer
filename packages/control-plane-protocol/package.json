@@ -11,6 +11,7 @@
     "./broker-sealing": "./src/broker-sealing.ts",
     "./hosted-apps": "./src/hosted-apps.ts",
     "./main-computer": "./src/main-computer.ts",
+    "./main-computer-completion": "./src/main-computer-completion.ts",
     "./telemetry": "./src/telemetry.ts"
   },
   "scripts": {

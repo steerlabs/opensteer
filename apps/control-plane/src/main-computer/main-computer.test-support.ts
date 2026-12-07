@@ -8,7 +8,7 @@ import {
   mainComputerTransferProofSigningBytes,
   type HostTransferCompleteRequest,
   type TransferClaim,
-} from "@opensteer/control-plane-protocol/main-computer";
+} from "@opensteer/control-plane-protocol/main-computer-completion";
 import { createId, type DeploymentId, type HostInstanceId } from "@opensteer/core";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import {
