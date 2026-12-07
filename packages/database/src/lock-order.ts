@@ -301,6 +301,8 @@ export const databaseLockOrder = [
   "personal_attention",
   "client_changes",
   "plugin_server_attempts",
+  // Queue cleanup after fencing the placement and confirming its last Runner attempt.
+  "runner_plugin_data_removals",
   // The deferred integration trigger writes generations at COMMIT, after Personal projections.
   "integration_authority_generations",
   "plugin_registry_ids",
