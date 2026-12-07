@@ -108,4 +108,75 @@ describeStore("adopting a Deployment", (test) => {
     }
   });
 
+  test("a restore settles a queued Run and its pending execute as unknown; a change leaves it queued", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-queued");
+    const queued = await f.enqueueHumanTrigger({
+      requestedBy: task.userId,
+      threadId: task.threadId,
+      content: [{ type: "text", text: "Queued" }],
+      idempotencyKey: "adopt-queued",
+    });
+    expect(queued.run.status).toBe("queued");
+
+    await adopt(f, "restore");
+
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select(["status", "failure"])
+        .where("id", "=", queued.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({ status: "failed", failure: { code: runTerminationUnprovenCode } });
+    expect(
+      await f.database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", queued.command.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "unknown" });
+    // What it would have taken may have been taken: neither cancelled nor offered again.
+    expect(
+      await f.database
+        .selectFrom("threadInputs")
+        .select(["state", "cancelReason"])
+        .where("messageId", "=", queued.run.seedInputId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ state: "unknown", cancelReason: null });
+    // Nothing is left for a Runner to be sent.
+    expect(
+      await f.database
+        .selectFrom("commands")
+        .select("id")
+        .where("status", "in", ["pending", "dispatched"])
+        .execute(),
+    ).toEqual([]);
+  });
+
+  test("a change runs a queued Run on the new computer", async ({ storeFixture: f }) => {
+    const task = await f.createRunFixture("adopt-queued-change");
+    const queued = await f.enqueueHumanTrigger({
+      requestedBy: task.userId,
+      threadId: task.threadId,
+      content: [{ type: "text", text: "Queued" }],
+      idempotencyKey: "adopt-queued-change",
+    });
+    await adopt(f, "change");
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", queued.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "queued" });
+    expect(
+      await f.database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", queued.command.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "pending" });
+  });
+
 });

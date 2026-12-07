@@ -235,12 +235,15 @@ async function settleInFlightWork(
 ) {
   const step = settlementStep(database);
   const unknown = { code: "outcome_unknown", message: movedMessage };
+  // From a backup, anything the old Home could still send or start may have happened since:
+  // the waiting ones too. A change's source was sealed and sent nothing after its archive.
   const restored = input.kind === "restore";
 
-  // Commands the old Host sent and never heard back about: before the Runs below, so ending a
-  // Run never turns one into a failure. A steer is settled the way a Host restart settles one;
-  // the rest stay unknown and are never sent again.
-  const sendable = ["dispatched"] as const;
+  // Commands the old Home sent and never heard back about, and, from a backup, those it could
+  // still send: before the Runs below, so ending a Run never turns one into a failure. A steer
+  // is settled the way a Host restart settles one; the rest stay unknown and are never sent
+  // again.
+  const sendable = restored ? (["pending", "dispatched"] as const) : (["dispatched"] as const);
   const commands = await database
     .selectFrom("commands")
     .select(["id", "type"])
@@ -266,13 +269,10 @@ async function settleInFlightWork(
   const runs = await database
     .selectFrom("runs")
     .select("id")
-    .where((eb) =>
-      restored
-        ? eb.or([
-            eb("status", "in", ["starting", "running", "waiting"]),
-            eb.and([eb("status", "=", "queued"), eb("executeClaimState", "=", "claimed")]),
-          ])
-        : eb("status", "in", ["starting", "running", "waiting"]),
+    .where(
+      "status",
+      "in",
+      restored ? ["queued", "starting", "running", "waiting"] : ["starting", "running", "waiting"],
     )
     .orderBy("id")
     .execute();

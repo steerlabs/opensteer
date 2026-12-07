@@ -696,18 +696,23 @@ async function finalizeRunOutcome(
         .execute();
     }
   }
+  // A queued Run whose end is unproven may have started after all: what it would have taken
+  // may have been taken, so it is neither cancelled nor offered again.
+  const queuedOutcome = outcomeUnproven(input)
+    ? ({ cancelReason: null, state: "unknown", updatedAt: input.completedAt } as const)
+    : ({
+        cancelReason:
+          input.queuedInputCancellation === "authority-cohort"
+            ? "execution-authority-unavailable"
+            : "run-ended-before-start",
+        state: "cancelled",
+        updatedAt: input.completedAt,
+      } as const);
   const cancelled =
     run.runStatus === "queued"
       ? await transaction
           .updateTable("threadInputs")
-          .set({
-            cancelReason:
-              input.queuedInputCancellation === "authority-cohort"
-                ? "execution-authority-unavailable"
-                : "run-ended-before-start",
-            state: "cancelled",
-            updatedAt: input.completedAt,
-          })
+          .set(queuedOutcome)
           .where("threadId", "=", run.threadId)
           .where("policy", "!=", "report")
           .$if(input.queuedInputCancellation === "authority-cohort", (query) =>
@@ -739,14 +744,7 @@ async function finalizeRunOutcome(
     cancelled.push(
       ...(await transaction
         .updateTable("threadInputs")
-        .set({
-          cancelReason:
-            input.queuedInputCancellation === "authority-cohort"
-              ? "execution-authority-unavailable"
-              : "run-ended-before-start",
-          state: "cancelled",
-          updatedAt: input.completedAt,
-        })
+        .set(queuedOutcome)
         .where("runId", "=", run.id)
         .where("policy", "!=", "report")
         .where("steerCommandId", "is", null)
