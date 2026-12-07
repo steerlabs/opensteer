@@ -1067,7 +1067,7 @@ host_is_superseded() { return 0; }
 `;
     const testable = command
       .replace(prelude, `own="${join(deployHome, "opensteer-home")}"\nhome_dir="${home}"\n`)
-      .replace('case "\${1:-}" in', `${stubs}case "\${1:-}" in`);
+      .replace('case "${1:-}" in', `${stubs}case "\${1:-}" in`);
     expect(testable).toContain(stubs);
     const commandPath = join(work, "opensteer-home");
     writeFileSync(commandPath, testable, { mode: 0o700 });
