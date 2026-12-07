@@ -72,7 +72,7 @@ import {
   settleFinishChildren,
 } from "./run-finalization.js";
 import {
-  runAssignmentAcceptsRequests,
+  runAssignmentAcceptsWork,
   assignmentActivityEventsForRun,
   settleAssignmentAfterRun,
 } from "./assignment-store.js";
@@ -662,7 +662,7 @@ async function applyEventProjection(
       const accepted =
         !event.runId ||
         ((await runHasActiveGrant(transaction, event.runId)) &&
-          (await runAssignmentAcceptsRequests(transaction, event.runId)));
+          (await runAssignmentAcceptsWork(transaction, event.runId)));
       const request = event.data.request;
       const presentation =
         request.kind === "harness.approval"

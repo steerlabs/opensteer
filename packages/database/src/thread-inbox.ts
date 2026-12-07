@@ -186,8 +186,10 @@ import { claimMessageAttachments } from "./attachment-store.js";
 import { resolveMessageQuote } from "./message-quotes.js";
 import { describeTranscriptMessage, transcriptMessageTextBytes } from "./transcript-store.js";
 import {
+  assignmentAcceptsRunWork,
   assignmentSummaryInTransaction,
   publishAssignmentSummaries,
+  runAssignmentAcceptsWork,
   wakeAssignmentReturnOnCommit,
 } from "./assignment-store.js";
 import {
@@ -2859,7 +2861,7 @@ export async function enqueueThreadInputInTransaction(
   const sourceRun = sourceRunId
     ? await transaction
         .selectFrom("runs")
-        .select(["assignmentId", "threadId"])
+        .select(["id", "assignmentId", "status", "threadId"])
         .where("id", "=", sourceRunId)
         .executeTakeFirst()
     : null;
@@ -2889,10 +2891,16 @@ export async function enqueueThreadInputInTransaction(
   if (sourceRun?.assignmentId) {
     const sourceAssignment = await transaction
       .selectFrom("delegations")
-      .select("status")
+      .select(["id as assignmentId", "status as assignmentStatus", "resultRunId"])
       .where("id", "=", sourceRun.assignmentId)
       .executeTakeFirstOrThrow();
-    if (sourceAssignment.status !== "open") {
+    if (
+      !(await assignmentAcceptsRunWork(transaction, {
+        ...sourceAssignment,
+        runId: sourceRun.id,
+        runStatus: sourceRun.status,
+      }))
+    ) {
       throw new OpensteerError({
         code: "conflict",
         message: "Source delegation is finished",
@@ -5700,19 +5708,15 @@ export async function delegateThreadInTransaction(
     causalChainIds: [parentCausalChainId],
     assignmentIds: parentAssignmentId ? [parentAssignmentId] : [],
   });
-  if (parentAssignmentId) {
-    const parentAssignment = await transaction
-      .selectFrom("delegations")
-      .select("status")
-      .where("id", "=", parentAssignmentId)
-      .forShare()
-      .executeTakeFirstOrThrow();
-    if (parentAssignment.status !== "open") {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Parent delegation is finished",
-      });
-    }
+  if (
+    input.origin.kind === "run" &&
+    parentAssignmentId &&
+    !(await runAssignmentAcceptsWork(transaction, input.origin.parentRunId))
+  ) {
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Parent delegation is finished",
+    });
   }
   const delegationBudget = await transaction
     .updateTable("causalChains")

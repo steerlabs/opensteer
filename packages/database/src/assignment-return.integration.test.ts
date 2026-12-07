@@ -1,3 +1,5 @@
+import { cancelAssignmentInTransaction } from "./assignment-store.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { lockPersonalSyncState } from "./personal-transaction.js";
 import { createId, type AssignmentId } from "@opensteer/core";
@@ -8,6 +10,7 @@ import { sql } from "kysely";
 import { expect, vi } from "vitest";
 import {
   beginAssignmentResultWait,
+  deliverTaskQuestionNotice,
   endAssignmentResultWait,
   readAssignmentResult,
   recoverAssignmentResultWaits,
@@ -15,7 +18,9 @@ import {
 import type { ThreadCallerAuthority } from "./thread-caller.js";
 import {
   describeStore,
+  liveRequest,
   pendingEvent,
+  sealedTestRequestResponse,
   testContinuationIdentity,
   testModelSelection,
   type StoreFixture,
@@ -305,6 +310,140 @@ describeStore("Assignment result delivery", (it) => {
       expect(await assignmentResult()).toEqual(settled);
       expect(await s.returns()).toEqual([returned]);
       expect((await readRun()).status).toBe("completed");
+    });
+  }
+  for (const cancelled of [false, true]) {
+    it(`checks new work from a live Run after its assignment settles (cancelled: ${cancelled})`, async ({
+      storeFixture,
+    }) => {
+      const s = await deliveryFixture(storeFixture, "return-background-new-work");
+      const task = await s.delegate("Background worker");
+      let ordinal = 1;
+      if (cancelled) {
+        // Exercise the gates before cancellation cleanup revokes the Run's grant.
+        await commitPersonalMutation(s.database, (tx) =>
+          cancelAssignmentInTransaction(tx, {
+            actorRunId: s.f.run.id,
+            assignmentId: task.assignment.id,
+            idempotencyKey: "cancel-background-worker",
+            requestedBy: s.f.userId,
+          }),
+        );
+      } else {
+        await task.reply(ordinal++, "The initial answer.");
+        await task.emit({
+          ordinal: ordinal++,
+          type: "run.phase",
+          data: { phase: "background", holdsCompletion: false },
+        });
+        await expect(s.store.drainAssignmentReturn(task.assignment.id)).resolves.toBe("settled");
+        await expect(
+          s.database
+            .selectFrom("delegations")
+            .select(["status", "resultRunId", "resultStatus"])
+            .where("id", "=", task.assignment.id)
+            .executeTakeFirstOrThrow(),
+        ).resolves.toEqual({
+          status: "completed",
+          resultRunId: task.run.id,
+          resultStatus: "delivered",
+        });
+        await task.emit({ ordinal: ordinal++, type: "run.phase", data: { phase: "turn" } });
+      }
+
+      const requestId = createId("request");
+      await task.emit({
+        ordinal,
+        type: "request.opened",
+        data: {
+          request: liveRequest({
+            harnessInstanceId: task.run.harnessInstanceId,
+            id: requestId,
+            presentation: {
+              kind: "choice",
+              options: [{ hint: "confirm", id: "yes", label: "Yes" }],
+              title: "Confirm the next step",
+            },
+            requestedBy: s.f.userId,
+            runId: task.run.id,
+            threadId: task.thread.id,
+          }),
+        },
+      });
+      expect(await s.store.requests.get(requestId)).toMatchObject({
+        status: cancelled ? "cancelled" : "pending",
+        cancellationReason: cancelled ? "source-closed" : null,
+      });
+
+      await deliverTaskQuestionNotice(s.database, requestId, () => false);
+      const notice = await s.database
+        .selectFrom("taskQuestionNotices")
+        .select("messageId")
+        .where("requestId", "=", requestId)
+        .executeTakeFirst();
+      if (cancelled) {
+        expect(notice).toBeUndefined();
+      } else {
+        expect(notice).toEqual({ messageId: expect.any(String) });
+        const { command } = await s.store.enqueueRunnerControl({
+          type: "request.respond",
+          idempotencyKey: "answer-background-worker",
+          requestId,
+          expectedRevision: (await s.store.requests.revision(requestId))!,
+          requestedBy: s.f.userId,
+          response: { kind: "choice", optionId: "yes" },
+          sealedResponse: sealedTestRequestResponse(),
+          runId: task.run.id,
+          threadId: task.thread.id,
+        });
+        await s.store.claimCommand(command.id, "background-answer-dispatcher");
+        await s.store.succeedCommand(command.id);
+        expect(await s.store.requests.get(requestId)).toMatchObject({ status: "fulfilled" });
+      }
+
+      const hostRequest = s.store.requests.create({
+        callId: "ask-about-command",
+        kind: "person.question",
+        mode: "durable",
+        originatingRunId: task.run.id,
+        originatingThreadId: task.thread.id,
+        requestedBy: s.f.userId,
+        requiredActor: "requester",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title: "Choose a format",
+          fields: [
+            {
+              id: "format",
+              prompt: "Which format?",
+              custom: true,
+              multiSelect: false,
+              secret: false,
+            },
+          ],
+        },
+      });
+      const nestedOrigin = {
+        kind: "run",
+        parentRunId: task.run.id,
+        parentThreadId: task.thread.id,
+      } as const;
+      if (cancelled) {
+        await expect(hostRequest).rejects.toMatchObject({
+          code: "conflict",
+          message: "This task is no longer open, so it cannot ask for anything new",
+        });
+        await expect(s.delegate("Follow-up task", nestedOrigin)).rejects.toMatchObject({
+          code: "conflict",
+          message: "Parent delegation is finished",
+        });
+      } else {
+        await expect(hostRequest).resolves.toMatchObject({ request: { status: "pending" } });
+        await expect(s.delegate("Follow-up task", nestedOrigin)).resolves.toMatchObject({
+          assignment: { parentThreadId: task.thread.id, status: "open" },
+        });
+      }
     });
   }
   for (const kind of ["trigger", "watch"] as const) {

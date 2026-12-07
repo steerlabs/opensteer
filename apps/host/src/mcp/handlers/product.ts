@@ -968,17 +968,17 @@ export class ProductToolHandlers {
     const { interruptedRunIds, unconfirmedRunIds } = await this.#through(caller, command, (door) =>
       this.#threads.stopTask(caller, command, door),
     );
-    const rootRun =
-      interruptedRunIds.length > 1
-        ? await this.#store.database
-            .selectFrom("runs")
-            .select("id")
-            .where("threadId", "=", threadId)
-            .where("id", "in", interruptedRunIds)
-            .executeTakeFirst()
-        : undefined;
+    // The task's own Run, never a descendant's: an idle parent's Stop reaches only its children.
+    const rootRun = interruptedRunIds.length
+      ? await this.#store.database
+          .selectFrom("runs")
+          .select("id")
+          .where("threadId", "=", threadId)
+          .where("id", "in", interruptedRunIds)
+          .executeTakeFirst()
+      : undefined;
     return {
-      interruptedRunId: rootRun?.id ?? interruptedRunIds[0] ?? null,
+      interruptedRunId: rootRun?.id ?? null,
       ...(interruptedRunIds.length ? { interruptedRunIds } : {}),
       ...(unconfirmedRunIds ? { unconfirmedRunIds } : {}),
       link,

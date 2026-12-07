@@ -17,16 +17,9 @@ import { outstandingDelegation, runHoldsCompletion } from "./work-predicates.js"
 const activeStatuses = sql.join(nonTerminalRunStatuses.map((status) => sql.lit(status)));
 const alwaysVisible = () => sql<boolean>`true`;
 
-export function readTaskWork(
-  tx: PersonalMutationTransaction,
-  threadIds: readonly ThreadId[],
-  opts?: { readonly visibleThreadIds?: ReadonlySet<ThreadId> },
-) {
-  const visibleIds = opts?.visibleThreadIds && [...opts.visibleThreadIds];
-  const visible = visibleIds
-    ? (id: string) => sql<boolean>`${sql.ref(id)} = any(${visibleIds}::text[])`
-    : alwaysVisible;
-  return readWork(tx, threadIds, [], visible);
+/** The person's own read: every task in their Home is theirs to see. */
+export function readTaskWork(tx: PersonalMutationTransaction, threadIds: readonly ThreadId[]) {
+  return readWork(tx, threadIds, [], alwaysVisible);
 }
 
 /** Resolve the caller's visible set on each edge, without scanning all tasks in their Home. */

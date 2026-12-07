@@ -25,7 +25,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
-import type { CommandRow, DatabaseSchema, DelegationTable } from "./schema.js";
+import type { CommandRow, DatabaseSchema, DelegationTable, RunRow } from "./schema.js";
 import {
   idempotencyConflict,
   jsonValue,
@@ -336,26 +336,45 @@ export async function assignmentActivityEventsForRun(
   if (run?.assignmentId) await touchAssignment(transaction, run.assignmentId);
 }
 
-/**
- * A Run may open a Request only while the work it serves is open. The share
- * lock orders this against cancellation, which takes an exclusive row lock
- * before it cancels the tree's pending Requests.
- */
-export async function runAssignmentAcceptsRequests(
+/** An unawaited command can end the Assignment while its Run can still take turns. */
+export async function assignmentAcceptsRunWork(
+  database: Kysely<DatabaseSchema>,
+  source: {
+    readonly assignmentId: AssignmentId;
+    readonly assignmentStatus: DelegationTable["status"];
+    readonly resultRunId: RunId | null;
+    readonly runId: RunId;
+    readonly runStatus: RunRow["status"];
+  },
+): Promise<boolean> {
+  return (
+    (source.assignmentStatus === "open" ||
+      (source.assignmentStatus === "completed" &&
+        source.resultRunId === source.runId &&
+        nonTerminalRunStatuses.some((status) => status === source.runStatus))) &&
+    !(await assignmentWasCancelled(database, source.assignmentId))
+  );
+}
+
+/** Order new work against cancellation, which locks the Assignment before draining its tree. */
+export async function runAssignmentAcceptsWork(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
 ): Promise<boolean> {
-  const assignment = await transaction
+  const source = await transaction
     .selectFrom("runs")
     .innerJoin("delegations", "delegations.id", "runs.assignmentId")
-    .select(["delegations.id", "delegations.status"])
+    .select([
+      "delegations.id as assignmentId",
+      "delegations.status as assignmentStatus",
+      "delegations.resultRunId",
+      "runs.id as runId",
+      "runs.status as runStatus",
+    ])
     .where("runs.id", "=", runId)
     .forShare("delegations")
     .executeTakeFirst();
-  return (
-    !assignment ||
-    (assignment.status === "open" && !(await assignmentWasCancelled(transaction, assignment.id)))
-  );
+  return !source || (await assignmentAcceptsRunWork(transaction, source));
 }
 export const assignmentClosedToRequestsMessage =
   "This task is no longer open, so it cannot ask for anything new";

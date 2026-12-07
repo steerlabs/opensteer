@@ -488,8 +488,9 @@ integration("Task Stop", () => {
       operationKey: "mcp-stop",
     };
     const result = await handlers.opensteer_task_interrupt(call);
+    // The parent had no Run of its own: the singular field never names a descendant's.
     expect(result).toMatchObject({
-      interruptedRunId: child.run.id,
+      interruptedRunId: null,
       interruptedRunIds: [child.run.id],
     });
     expect(await handlers.opensteer_task_interrupt(call)).toEqual(result);

@@ -221,9 +221,9 @@ describeStore("Task work", (it) => {
     expect((await shell()).activeTaskIds).not.toContain(f.threadId);
   }, 60_000);
 
-  it("reads cycle-safe closures and applies visibility before classifying edges", async ({
-    storeFixture,
-  }) => {
+  // An agent's visibility of children and Requests is covered where the MCP reads it:
+  // apps/host/src/mcp/lineage-visibility.integration.test.ts.
+  it("reads cycle-safe closures", async ({ storeFixture }) => {
     const { database, store, startRunFixture } = storeFixture;
     const f = await startRunFixture("task-work-cycle");
     const child = await store.delegateThread({
@@ -248,10 +248,6 @@ describeStore("Task work", (it) => {
       expect([...works.keys()].sort()).toEqual([child.thread.id, f.threadId].sort());
       expect(works.get(f.threadId)).toMatchObject({ phase: "turn", tasks: { working: 1 } });
       expect(works.get(child.thread.id)).toMatchObject({ phase: "queued", tasks: { working: 1 } });
-      const visible = await readTaskWork(tx, [f.threadId], {
-        visibleThreadIds: new Set([f.threadId]),
-      });
-      expect(visible.get(f.threadId)).toEqual({ ...idleTaskWork, phase: "turn" });
       const absent = createId("thread");
       expect((await readTaskWork(tx, [absent])).get(absent)).toEqual(idleTaskWork);
     });

@@ -205,6 +205,8 @@ export type PersonalTaskExternalWork = z.infer<typeof PersonalTaskExternalWorkSc
 
 export const TaskWorkViewSchema = z.object({
   ...TaskWorkSchema.shape,
+  /** A phase a later Home adds reads as none, so the row and its counts still parse. */
+  phase: TaskWorkSchema.shape.phase.catch("none"),
   tasks: z.object(TaskWorkSchema.shape.tasks.shape),
 });
 
