@@ -44,6 +44,7 @@
     "@opensteer/control-plane-protocol": "workspace:*"
   },
   "devDependencies": {
+    "@opensteer/access": "workspace:*",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "typescript": "catalog:",
