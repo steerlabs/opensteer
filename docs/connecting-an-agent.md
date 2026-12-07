@@ -45,3 +45,9 @@ agents** and gives it to the client. Send it the same way. It lasts until the co
 The Home's `initialize` answer carries instructions written for this connection; pass them to your
 model. The tools describe themselves, and `discover` lists what the person shared. Anything the
 person did not share reads as not found.
+
+A device's own switch still applies after it is shared: while "Let agents use" is off on a device,
+nothing there is usable, and `computer_access_request` refuses rather than asks (the grant itself
+is unchanged and works again when the switch is on). With it on, an agent may ask for a capability
+the device reports but the person has not allowed yet (`browser`, `apps`, `files`, `commands`);
+the person answers Allow or Not now. Apps on a device are asked for with `app_access_request`.
