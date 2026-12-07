@@ -1141,6 +1141,8 @@ async function runDesktop(
     leaveFetch: serviceNetwork.fetch.bind(serviceNetwork),
     // Bind, retire and leave reach a Home the way the window does, with its own sign-in.
     hostApi: (deploymentId) => ownerHost(deploymentId),
+    // This Mac as the main computer proves presence with its own Runner's key.
+    mainComputer: (deploymentId) => personal.mainComputerKey(deploymentId),
     profileErasure,
     erasePasswords: () => passwords.eraseVault(),
     log: reportEvent,

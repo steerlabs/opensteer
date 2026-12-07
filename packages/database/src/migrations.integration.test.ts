@@ -2789,15 +2789,61 @@ it("gives every device its use switch, on where anything was on, and keeps what 
   await seed("dev_files", "computer", { ...off, reach: "owner" });
   await seed("dev_legacy", "computer", { reach: "nobody", ...shell });
   await seed("dev_main", "home", off);
+  // A phone attached only through a Mac's screen: it never ran tasks, so its omitted Run tasks
+  // was nothing it could provide.
+  await seed("dev_screen_phone", "phone", {
+    browser: false,
+    apps: false,
+    reach: "nobody",
+    commands: false,
+    forwarding: false,
+    shares: [],
+  });
+  // A Mac being added: its issuance input is replayed with the same key and must still match.
+  const initialAccess = { browser: true, apps: false, files: false };
+  await database
+    .insertInto("runnerEnrollments")
+    .values({
+      id: "enr_pending",
+      name: "Pending Mac",
+      tokenHash: "pending-token-hash",
+      allowedModules: jsonValue(["shell"]),
+      createdBy: null,
+      ownerKind: "deployment",
+      ownerUserId: null,
+      idempotencyKey: "pending-mac",
+      requestFingerprint: "pending-fingerprint",
+      runnerKind: "local",
+      expiresAt: new Date(Date.now() + 600_000),
+      consumedAt: null,
+      runnerId: null,
+      initialAccess: jsonValue(initialAccess),
+    } as never)
+    .execute();
 
   await migrateToLatest(database);
+  expect(
+    (
+      await database
+        .selectFrom("runnerEnrollments")
+        .select("initialAccess")
+        .where("id", "=", "enr_pending")
+        .executeTakeFirstOrThrow()
+    ).initialAccess,
+  ).toEqual(initialAccess);
 
   const policies = Object.fromEntries(
     (
       await database
         .selectFrom("devices")
         .select(["id", "accessPolicy"])
-        .where("id", "in", ["dev_off", "dev_files", "dev_legacy", "dev_main"] as never[])
+        .where("id", "in", [
+          "dev_off",
+          "dev_files",
+          "dev_legacy",
+          "dev_main",
+          "dev_screen_phone",
+        ] as never[])
         .execute()
     ).map(({ id, accessPolicy }) => [id, accessPolicy]),
   );
@@ -2809,6 +2855,15 @@ it("gives every device its use switch, on where anything was on, and keeps what 
     dev_legacy: { reach: "nobody", ...shell, use: true },
     // The main computer is always in use.
     dev_main: { ...off, use: true },
+    dev_screen_phone: {
+      browser: false,
+      apps: false,
+      reach: "nobody",
+      commands: false,
+      forwarding: false,
+      shares: [],
+      use: false,
+    },
   });
 });
 

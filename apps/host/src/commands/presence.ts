@@ -6,9 +6,14 @@ import {
   presenceProofLifetimeMs,
   presenceRecentSignInMs,
   presenceRequiredReason,
+  type AuthSessionId,
   type AuthenticatedSession,
 } from "@opensteer/core";
-import { readPresenceStanding, type DatabaseSchema } from "@opensteer/database";
+import {
+  deviceSignedOutWith,
+  readPresenceStanding,
+  type DatabaseSchema,
+} from "@opensteer/database";
 import type { HostApiServerContext } from "@opensteer/protocol";
 import { verifyPresenceSignature } from "@opensteer/runner-auth";
 import type { Kysely } from "kysely";
@@ -24,6 +29,11 @@ export interface PresenceAction {
   readonly request: Pick<HostApiServerContext, "headers" | "requestId">;
   /** The device it removes, when the device in your hand removing itself needs no prompt. */
   readonly unlessOwnDevice?: string | null;
+  /**
+   * The session it signs out: presence is needed only when that removes a device, and not when
+   * it is the device in your hand.
+   */
+  readonly signsOut?: AuthSessionId;
 }
 
 /**
@@ -57,14 +67,20 @@ export function createPresenceCheck(
   const used = new Map<string, { readonly until: number; readonly by: string }>();
   return {
     async require(action) {
+      const signedOut = action.signsOut
+        ? await deviceSignedOutWith(database, action.signsOut, action.session.user.id)
+        : undefined;
+      // Signing out a session that removes no device is no removal: nothing to confirm.
+      if (signedOut === null) return;
       const standing = await readPresenceStanding(database, action.session.id);
       if (!standing) throw presenceRequired();
+      const ownDevice = signedOut?.deviceId ?? action.unlessOwnDevice;
       if (
-        action.unlessOwnDevice !== undefined &&
-        action.unlessOwnDevice !== null &&
+        ownDevice !== undefined &&
+        ownDevice !== null &&
         standing.deviceId !== null &&
         standing.devicePublicKeyPem !== null &&
-        standing.deviceId === action.unlessOwnDevice
+        standing.deviceId === ownDevice
       )
         return;
       const at = now();

@@ -339,10 +339,17 @@ export const machineAccessPolicyDefault: MachineAccessPolicy = Object.freeze({
   shares: [],
 });
 
-/** A device the Home has just met: agents may not use it until the person turns it on. */
+/**
+ * A device the Home has just met: agents may not use it until the person turns it on, and then
+ * use nothing nobody allowed ("Not yet: agents ask first"). Every capability is written out, since
+ * an omitted one reads as allowed.
+ */
 export const newDeviceAccessPolicy: MachineAccessPolicy = Object.freeze({
   ...machineAccessPolicyDefault,
   use: false,
+  browser: false,
+  apps: false,
+  agents: false,
 });
 
 /** Who the target is serving, so its audit and its refusals can say so. */

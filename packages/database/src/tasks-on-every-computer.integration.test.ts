@@ -78,6 +78,19 @@ describeStore("a task runs on its own environment's computer", (it) => {
           .executeTakeFirstOrThrow()
       ).deviceId,
     );
+    // A new device starts off with nothing allowed: the person turns it on to run tasks there.
+    const added = await database
+      .selectFrom("devices")
+      .select(["accessPolicy", "accessPolicyRevision"])
+      .where("id", "=", deviceId)
+      .executeTakeFirstOrThrow();
+    await store.updateDeviceAccessPolicy({
+      allowDeployment: true,
+      deviceId,
+      expectedRevision: added.accessPolicyRevision,
+      ownerId: home.userId,
+      policy: { ...added.accessPolicy, use: true, agents: true },
+    });
     const createTask = (key: string, createdBy: UserId = home.userId) =>
       store.createThread({
         createdBy,
@@ -1010,6 +1023,23 @@ describeStore("a task runs on its own environment's computer", (it) => {
       .execute();
     await expect(store.assertActiveGrant(grant)).rejects.toMatchObject({ code: "forbidden" });
     await expect(renew()).resolves.toEqual([]);
+  });
+
+  it("names the tasks with a Run executing on a computer, which its switch going off stops", async ({
+    storeFixture,
+  }) => {
+    const { store } = storeFixture;
+    const computer = await laptop(storeFixture);
+    const { thread } = await computer.createTask("executing");
+    const { run } = await computer.queue(thread.id);
+    const { thread: waiting } = await computer.createTask("queued-only");
+    await computer.queue(waiting.id);
+    // Queued is held, never stopped: only the Run started there is executing.
+    expect(await store.threadsExecutingOnRunner(computer.runnerId)).toEqual([]);
+    await startPersonalQueuedRunFixture(store, run.id, "executing-boot");
+    expect(await store.threadsExecutingOnRunner(computer.runnerId)).toEqual([
+      { threadId: thread.id, requestedBy: computer.home.userId },
+    ]);
   });
 
   it("leaves a Run queued when its computer's Agents switch goes off between listing and claim", async ({

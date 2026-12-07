@@ -1,6 +1,7 @@
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { delay } from "@opensteer/shared/delay";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
+import { SignJWT, exportJWK } from "jose";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -735,6 +736,9 @@ integration("IdentityService", () => {
   it("signs a managed Home's owner in with their Account, and nobody else", async () => {
     let subject = "acct_bound_subject";
     let expectedCodeChallenge: string | null = null;
+    // The Account's signing key, and when it says the person last authenticated there.
+    const signing = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const authenticatedAt = new Date(Math.floor(Date.now() / 1_000 - 90) * 1_000);
     const issuer = createServer((request, response) => {
       void (async () => {
         const origin = `http://127.0.0.1:${(issuer.address() as AddressInfo).port}`;
@@ -763,11 +767,35 @@ integration("IdentityService", () => {
             response.end(JSON.stringify({ error: "invalid_grant" }));
             return;
           }
+          const idToken = await new SignJWT({ auth_time: authenticatedAt.getTime() / 1_000 })
+            .setProtectedHeader({ alg: "ES256", kid: "account-key" })
+            .setIssuer(origin)
+            .setAudience(accountProvider(origin).clientId)
+            .setSubject(subject)
+            .setIssuedAt()
+            .setExpirationTime("10m")
+            .sign(signing.privateKey);
           response.end(
             JSON.stringify({
               access_token: "account-access",
               expires_in: 600,
+              id_token: idToken,
               token_type: "Bearer",
+            }),
+          );
+          return;
+        }
+        if (request.url === "/jwks") {
+          response.end(
+            JSON.stringify({
+              keys: [
+                {
+                  ...(await exportJWK(signing.publicKey)),
+                  alg: "ES256",
+                  kid: "account-key",
+                  use: "sig",
+                },
+              ],
             }),
           );
           return;
@@ -840,7 +868,19 @@ integration("IdentityService", () => {
       };
 
       // The bound subject is the owner, even under an Account email the Home never saw.
-      await expect(signIn()).resolves.toMatchObject({ user: { email: "pat@example.test" } });
+      const owner = await signIn();
+      expect(owner).toMatchObject({ user: { email: "pat@example.test" } });
+      // The session carries when the Account says the person authenticated, so signing in again
+      // counts as presence on this Home.
+      expect(
+        (
+          await database
+            .selectFrom("authSessions")
+            .select("signedInAt")
+            .where("id", "=", owner!.id)
+            .executeTakeFirstOrThrow()
+        ).signedInAt,
+      ).toEqual(authenticatedAt);
 
       // Anyone else the Account vouches for is not admitted, and no account is created.
       subject = "acct_someone_else";

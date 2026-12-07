@@ -209,7 +209,11 @@ describe("dispatchCommand", () => {
       "machine.revoke",
       "runner.enrollment.createLocal",
       "runner.enrollment.createPhone",
+      "session.revoke",
     ]);
+    // Signing a session out needs presence only where it removes a device: the check is told which.
+    const signOut = presenceAsked.find((action) => action.name === "session.revoke")!;
+    expect(signOut.signsOut).toBe((signOut.input as { sessionId: string }).sessionId);
     const revoke = presenceAsked.find((action) => action.name === "machine.revoke")!;
     expect(revoke.unlessOwnDevice).toBe(
       (sample("machine.revoke") as { machineId: string }).machineId,

@@ -294,4 +294,60 @@ describeStore("presence: the person proves they are at one of their own devices"
       }),
     ).rejects.toMatchObject({ reason: "presence-required" });
   });
+
+  it("asks for presence to sign out another device, as removing it does, and not for a plain sign-in", async ({
+    storeFixture,
+  }) => {
+    const target = await bound(storeFixture);
+    // A device other than the main computer, so signing it out removes it.
+    await target.database
+      .updateTable("runners")
+      .set({ kind: "local" })
+      .where(
+        "id",
+        "=",
+        (
+          await target.database
+            .selectFrom("deviceDrivers")
+            .select("runnerId")
+            .where("deviceId", "=", target.deviceId)
+            .where("role", "=", "self")
+            .executeTakeFirstOrThrow()
+        ).runnerId,
+      )
+      .execute();
+    const check = createPresenceCheck(target.database);
+    const userId = target.session.user.id as UserId;
+    const onThePhone = await newSession(target.database, userId, { deviceId: target.deviceId });
+    const signOut = (sessionId: string) =>
+      ({
+        type: "session.revoke",
+        idempotencyKey: randomUUID(),
+        sessionId,
+      }) as unknown as HostApiCommand;
+    const elsewhere = await newSession(target.database, userId);
+    const fromElsewhere = (command: HostApiCommand) => ({
+      session: elsewhere,
+      name: command.type,
+      input: command as unknown as Record<string, unknown>,
+      request: request(),
+      signsOut: (command as unknown as { sessionId: never }).sessionId,
+    });
+    // An old browser session cannot remove the phone without presence.
+    await expect(check.require(fromElsewhere(signOut(onThePhone.id)))).rejects.toMatchObject({
+      reason: "presence-required",
+    });
+    // A sign-in that removes no device needs none.
+    const plain = await newSession(target.database, userId);
+    await expect(check.require(fromElsewhere(signOut(plain.id)))).resolves.toBe(undefined);
+    // The device in your hand signing itself out needs none either.
+    const own = signOut(onThePhone.id);
+    await expect(
+      check.require({
+        ...action(target, own),
+        request: request(),
+        signsOut: onThePhone.id as never,
+      }),
+    ).resolves.toBe(undefined);
+  });
 });

@@ -112,6 +112,25 @@ export async function assertActiveExecutionBinding(
   )
     refuseExecutionBinding();
 }
+/**
+ * The tasks with a Run executing on this Runner now: starting, running or waiting on its active
+ * provider session. Turning a device's switch off stops these through the person's Stop.
+ */
+export async function threadsExecutingOnRunner(
+  database: Database,
+  runnerId: RunnerId,
+): Promise<readonly { readonly threadId: ThreadId; readonly requestedBy: UserId }[]> {
+  return database
+    .selectFrom("runs")
+    .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
+    .select(["runs.threadId", "runs.requestedBy"])
+    .distinct()
+    .where("providerSessions.runnerId", "=", runnerId)
+    .where("providerSessions.active", "=", true)
+    .where("runs.status", "in", ["starting", "running", "waiting"])
+    .orderBy("runs.threadId")
+    .execute();
+}
 export async function assignmentWasCancelled(
   database: Database,
   assignmentId: AssignmentId | null,

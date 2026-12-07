@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createId, type AuthSessionId, type RunnerId, type UserId } from "@opensteer/core";
 import {
   deviceAccess,
+  deviceAllowed,
   machineAccessPolicyDefault,
   type DeviceInitialAccess,
 } from "@opensteer/protocol";
@@ -12,7 +13,7 @@ import {
 } from "@opensteer/runner-auth";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { type Kysely } from "kysely";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDatabase } from "./connection.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
@@ -163,6 +164,28 @@ async function policy(runnerId: RunnerId) {
     .where("id", "=", DeviceIdSchema.parse(runnerId))
     .executeTakeFirstOrThrow();
 }
+
+it("starts a device added without choices with every capability not yet allowed", async () => {
+  const target = await device();
+  const stored = (await policy(target.runnerId)).accessPolicy;
+  expect(stored).toMatchObject({
+    use: false,
+    browser: false,
+    apps: false,
+    agents: false,
+    reach: "nobody",
+    commands: false,
+  });
+  // Turning the device on allows nothing nobody chose: agents ask first.
+  expect(deviceAllowed({ ...stored, use: true })).toEqual({
+    use: true,
+    browser: false,
+    apps: false,
+    files: false,
+    commands: false,
+    agents: false,
+  });
+});
 
 it("preserves false switches in old-shaped updates and fingerprints stale retry intent", async () => {
   const target = await device({ browser: false, apps: false, files: true });
@@ -321,6 +344,39 @@ it("tombstones and deletes every bound session atomically; session revoke uses t
   await expect(
     store.revokeDeviceSession({ sessionId: one, userId: fixture.userId }),
   ).resolves.toMatchObject({ runnerId: null });
+});
+
+it("signing out a device's session removes it only when the removal check allows it", async () => {
+  const target = await device();
+  const one = await session();
+  await bind(target, one);
+  const deviceId = (
+    await db
+      .selectFrom("authSessions")
+      .select("deviceId")
+      .where("id", "=", one)
+      .executeTakeFirstOrThrow()
+  ).deviceId;
+  const refused = new Error("Confirm it's you");
+  const removesDevice = vi.fn(async () => {
+    throw refused;
+  });
+  await expect(
+    store.revokeDeviceSession({ sessionId: one, userId: fixture.userId, removesDevice }),
+  ).rejects.toBe(refused);
+  expect(removesDevice).toHaveBeenCalledWith(deviceId);
+  expect((await policy(target.runnerId)).revokedAt).toBeNull();
+  expect(
+    await db.selectFrom("authSessions").select("id").where("id", "=", one).executeTakeFirst(),
+  ).toBeDefined();
+  const allowed = vi.fn(async () => {});
+  await store.revokeDeviceSession({
+    sessionId: one,
+    userId: fixture.userId,
+    removesDevice: allowed,
+  });
+  expect(allowed).toHaveBeenCalledWith(deviceId);
+  expect((await policy(target.runnerId)).revokedAt).not.toBeNull();
 });
 
 it("Home sign-out deletes only its session", async () => {

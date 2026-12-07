@@ -128,6 +128,26 @@ describe("device proofs", () => {
       ),
     ).toBe(false);
   });
+  it("accepts one spelling of a signature only, so a used proof cannot be spelled anew", () => {
+    const key = generateKeyPairSync("ed25519");
+    const proof = {
+      deploymentId: "deployment",
+      sessionId: "session",
+      command: "machine.revoke",
+      inputDigest: presenceInputDigest({ type: "machine.revoke", machineId: "dev_1" }),
+      issuedAt: input.issuedAt,
+    };
+    const signature = createPresenceSignature(key.privateKey, proof);
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const last = alphabet.indexOf(signature.at(-1)!);
+    // The last of 86 characters carries four bits no byte reads: the same bytes, spelled again.
+    const respelled = signature.slice(0, -1) + alphabet[last ^ 1];
+    expect(Buffer.from(respelled, "base64url")).toEqual(Buffer.from(signature, "base64url"));
+    expect(verifyPresenceSignature(key.publicKey, { ...proof, signature }, now)).toBe(true);
+    expect(verifyPresenceSignature(key.publicKey, { ...proof, signature: respelled }, now)).toBe(
+      false,
+    );
+  });
   it("digests a command's input without its type or key, in canonical order", () => {
     expect(
       presenceInputDigest({ type: "machine.revoke", idempotencyKey: "a", machineId: "dev_1" }),

@@ -3,6 +3,7 @@ import { desktopDeploymentPaths } from "../app/application-paths.js";
 import {
   verifyDeviceLeaveSignature,
   verifyDeviceSessionBindingSignature,
+  verifyPresenceSignature,
 } from "@opensteer/runner-auth";
 import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -647,6 +648,58 @@ describe("LocalRunnerService", () => {
     await signingOut;
     expect(delivered).toHaveBeenCalledTimes(2);
     expect(hasStopMessage(childFor(running.children, manual.hostUrl))).toBe(false);
+  });
+
+  it("proves presence on the main Mac with its main computer's key, binding the window's session first", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const home = targets.add("https://main-mac.opensteer.test");
+    const config = await configuration(directory);
+    const key = generateKeyPairSync("ed25519");
+    const publicKeyPem = key.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const runnerId = RunnerIdSchema.parse(createId("runner"));
+    const session: FakeSession = {
+      id: createId("authSession"),
+      deviceId: null,
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      absoluteExpiresAt: "2099-01-01T00:00:00.000Z",
+    };
+    const running = fixture(config, targets, undefined, undefined, {
+      currentSession: async () => session,
+      mainComputer: async (deploymentId) =>
+        deploymentId === home.deploymentId
+          ? { runnerId, privateKey: key.privateKey, origin: home.hostUrl }
+          : null,
+    });
+    // Not this window's session: nothing signs.
+    await expect(
+      running.service.presenceSigner(home.deploymentId, createId("authSession")),
+    ).resolves.toBeNull();
+    const sign = await running.service.presenceSigner(home.deploymentId, session.id);
+    expect(sign).not.toBeNull();
+    const [bind] = running.host.binds;
+    expect(bind).toMatchObject({ deploymentId: home.deploymentId, machineId: runnerId });
+    expect(
+      verifyDeviceSessionBindingSignature(publicKeyPem, {
+        ...bind!.proof,
+        deploymentId: home.deploymentId,
+        runnerId,
+        sessionId: session.id,
+      }),
+    ).toBe(true);
+    const proof = sign!({ command: "machine.revoke", inputDigest: "digest" });
+    expect(
+      verifyPresenceSignature(publicKeyPem, {
+        deploymentId: home.deploymentId,
+        sessionId: session.id,
+        command: "machine.revoke",
+        inputDigest: "digest",
+        ...proof,
+      }),
+    ).toBe(true);
+    // Bound once: the next proof signs without binding again.
+    await running.service.presenceSigner(home.deploymentId, session.id);
+    expect(running.host.binds).toHaveLength(1);
   });
 
   it("binds its own session with only this Deployment's key and keeps removed attempts fenced until explicit setup", async () => {
@@ -3485,6 +3538,7 @@ function fixture(
     readonly agentsStoppedSince?: LocalRunnerServiceDependencies["agentsStoppedSince"];
     readonly onUncontainedBoot?: LocalRunnerServiceDependencies["onUncontainedBoot"];
     readonly userEnvironment?: LocalRunnerServiceDependencies["userEnvironment"];
+    readonly mainComputer?: LocalRunnerServiceDependencies["mainComputer"];
   } = {},
 ) {
   const children: FakeUtilityProcess[] = [];
@@ -3514,6 +3568,7 @@ function fixture(
   const service = new LocalRunnerService(config, {
     ...(options.assertAccountSource ? { assertAccountSource: options.assertAccountSource } : {}),
     hostApi: host.api,
+    ...(options.mainComputer ? { mainComputer: options.mainComputer } : {}),
     ...(options.leaveFetch ? { leaveFetch: options.leaveFetch } : {}),
     ...(options.fenceDeployment ? { fenceDeployment: options.fenceDeployment } : {}),
     ...(options.clearDeploymentSession

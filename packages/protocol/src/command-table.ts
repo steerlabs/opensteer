@@ -245,8 +245,11 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * the device in your hand). `unless-own-key`: not when the command carries the key the joining
    * device made for itself (`preparedIdentity`): what comes back is useless without that key, so
    * nothing is revealed, and signing in is all it takes for a person's own device to join.
+   * `if-it-signs-out-a-device`: only when the session it governs is bound to a device other than
+   * the main computer, since signing that out removes the device, and not when that device is the
+   * one in your hand.
    */
-  readonly presence?: true | "unless-own-device" | "unless-own-key";
+  readonly presence?: true | "unless-own-device" | "unless-own-key" | "if-it-signs-out-a-device";
 }
 
 /** The screen that performs a command, filled in for the person to review. */
@@ -1020,6 +1023,7 @@ export const commandTable: CommandTable = {
     faces: one("narrow"),
     governsKinds: ["session"],
     governs: (c) => resource("session", c.sessionId),
+    presence: "if-it-signs-out-a-device",
   },
 
   // Connected agents

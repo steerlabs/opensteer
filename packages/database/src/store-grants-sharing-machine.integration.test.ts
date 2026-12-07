@@ -1577,6 +1577,7 @@ describeStore("PostgreSQL store", (it) => {
             ownerId,
             policy: {
               ...openPolicy,
+              use: true,
               reach,
             },
             runnerId,
@@ -1634,6 +1635,7 @@ describeStore("PostgreSQL store", (it) => {
           ownerId,
           policy: {
             ...openPolicy,
+            use: true,
             reach: "owner",
           },
           runnerId,
@@ -1644,6 +1646,41 @@ describeStore("PostgreSQL store", (it) => {
           .listReachableMachines(ownerId, self)
           .then((machines) => machines.map((machine) => machine.name)),
       ).resolves.toEqual(["Alpha", "Mike", "Zulu"]);
+    });
+    it("leaves a computer whose device switch is off out of what a Run reaches", async ({
+      storeFixture,
+    }) => {
+      const { store } = storeFixture;
+      const { userId: ownerId } = await storeFixture.createRunFixture("machine-owner");
+      const self = await shellMachine(storeFixture, {
+        ownerId,
+        name: "Caller",
+        tokenSuffix: "switch-self",
+      });
+      const target = await shellMachine(storeFixture, {
+        ownerId,
+        name: "Laptop",
+        tokenSuffix: "switch-target",
+      });
+      await store.updateMachineAccessPolicy({
+        allowDeployment: false,
+        expectedRevision: 1,
+        ownerId,
+        policy: { ...openPolicy, use: true },
+        runnerId: target,
+      });
+      await expect(
+        store.listReachableMachines(ownerId, self).then((all) => all.map((m) => m.runnerId)),
+      ).resolves.toEqual([target]);
+      await store.updateMachineAccessPolicy({
+        allowDeployment: false,
+        expectedRevision: 2,
+        ownerId,
+        policy: { ...openPolicy, use: false },
+        runnerId: target,
+      });
+      // Files stays allowed as stored; "Let agents use this device" is off, so nothing reaches it.
+      await expect(store.listReachableMachines(ownerId, self)).resolves.toEqual([]);
     });
     it("resolves a connect target whatever its reach says, and forgets a revoked one", async ({
       storeFixture,
@@ -1690,7 +1727,7 @@ describeStore("PostgreSQL store", (it) => {
         allowDeployment: false,
         expectedRevision: 1,
         ownerId,
-        policy: openPolicy,
+        policy: { ...openPolicy, use: true },
         runnerId: target,
       });
       await expect(store.getMachineAccessTarget(target)).resolves.toMatchObject({
