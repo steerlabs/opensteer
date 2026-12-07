@@ -1103,6 +1103,35 @@ integration("notification decision boundary", () => {
         }),
       ).rejects.toMatchObject({ code: "forbidden" });
     });
+    it("refuses a Home-started message after the first in the owner's own task", async ({
+      storeFixture,
+    }) => {
+      const { createFixture, store, text } = storeFixture;
+      const base = await createFixture("home-started-second");
+      const { thread } = await store.createThread({
+        createdBy: base.ownerId,
+        environmentId: base.environmentId,
+        harnessInstanceId: base.harnessInstance.id,
+        idempotencyKey: "home-started-second",
+        modelSelection,
+        title: "Update the web interface",
+      });
+      const first = {
+        content: text("Opensteer started this task to update the custom web interface."),
+        idempotencyKey: randomUUID(),
+        policy: "queue" as const,
+        requestedBy: base.ownerId,
+        threadId: thread.id,
+        source: { kind: "platform" as const, cause: "interface-update", referenceId: "uiu_test" },
+      };
+      const admitted = await store.enqueueThreadInput(first);
+      // The first message again is the same message: a start that stopped finds it.
+      expect((await store.enqueueThreadInput(first)).message.id).toBe(admitted.message.id);
+      // Any later one is not work the Home starts on its own.
+      await expect(
+        store.enqueueThreadInput({ ...first, idempotencyKey: randomUUID() }),
+      ).rejects.toMatchObject({ code: "forbidden", message: "Platform source is invalid" });
+    });
     it.for([true, false])(
       "a live Request answer joins an automatic Run (person: %s)",
       async (person, { storeFixture }) => {

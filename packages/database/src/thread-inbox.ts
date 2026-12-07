@@ -3717,12 +3717,13 @@ async function resolveThreadInputFacts(
     ...(source.referenceId ? { referenceId: source.referenceId } : {}),
   });
   if (!source.sourceRunId) {
-    // Work the Home starts on its own begins only the owner's own top-level task.
+    // Work the Home starts on its own is only the first message of the owner's own top-level task.
     const target = input.targetThread;
     if (
       target.createdBy !== input.requestedBy ||
       target.parentThreadId !== null ||
-      target.originConnectionId !== null
+      target.originConnectionId !== null ||
+      BigInt(target.nextMessageSequence) !== 0n
     )
       throw new OpensteerError({ code: "forbidden", message: "Platform source is invalid" });
     return {
