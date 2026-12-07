@@ -111,6 +111,7 @@ import { createFakeIphoneApps, type FakeIphoneApps } from "./iphone-apps/fake-br
 import { iphoneNotTold, opensteerOn } from "./iphone-apps/model.js";
 import { createShownApprovalsFile } from "./iphone-apps/shown-approvals-file.js";
 import { iphoneApps } from "./platform/iphone-apps.js";
+import { phonePresenceProver } from "./platform/device-presence.js";
 import { AppLinksProvider, type AppLinks } from "./ui/app-links-context.js";
 import { NativeLayoutProvider } from "./ui/native-layout.js";
 import { MobileClientProvider, useMobileClient } from "./ui/mobile-client-context.js";
@@ -377,6 +378,8 @@ function mobileClient(): MobileRoot {
             new File(`${root}${storeName}/browsing-choices.json`),
           ),
           streamCache: () => personalStreamCache,
+          presence: (deploymentId) =>
+            phonePresenceProver({ deploymentId, bridge: androidPhoneBridge ?? iphoneApps }),
           fetch: mobileHostFetch,
           lifecycle,
           now: () => new Date(),

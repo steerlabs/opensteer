@@ -19,6 +19,7 @@ import {
   type HostCapabilityReader,
   type BrowserPreferencesStorage,
   type PersonalStreamCache,
+  type PresenceProver,
 } from "@opensteer/client/host";
 import { DeploymentIdSchema, type DeploymentId, type MessageOrigin } from "@opensteer/core";
 import type { HostCapability } from "@opensteer/deployment-authority";
@@ -93,6 +94,8 @@ export type MobileHostPortFactory = (input: {
 export function createNetworkHostPort(options: {
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
   readonly streamCache?: (deploymentId: DeploymentId) => PersonalStreamCache;
+  /** How this phone proves the person present for one Opensteer, when the Home asks. */
+  readonly presence?: (deploymentId: DeploymentId) => PresenceProver;
   readonly fetch: HostFetch;
   readonly lifecycle: ClientLifecycle;
   readonly now: () => Date;
@@ -164,6 +167,7 @@ export function createNetworkHostPort(options: {
         ...(cache ? { streamCache: cache, cacheDeploymentId } : {}),
         ...(connectionController ? { connectionController } : {}),
         ...(clientScope ? { clientScope } : {}),
+        ...(options.presence ? { presence: options.presence(cacheDeploymentId) } : {}),
         baseUrl: origin,
         authorizationHeader: () => authorization.cached(),
         ...(options.browserPreferencesStorage

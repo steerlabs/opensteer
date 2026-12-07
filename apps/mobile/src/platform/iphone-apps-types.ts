@@ -131,6 +131,17 @@ export interface IphoneAppsBridge {
     readonly deploymentId: string;
     readonly sessionId: string;
   }): Promise<IphoneSessionBinding>;
+  /**
+   * A presence proof for one command in a session on the Opensteer this phone was added to,
+   * signed by its device key. Only after the phone's own prompt succeeded. Absent from an older
+   * build, and from a phone that is no device.
+   */
+  signPresence?(input: {
+    readonly deploymentId: string;
+    readonly sessionId: string;
+    readonly command: string;
+    readonly inputDigest: string;
+  }): Promise<{ readonly issuedAt: string; readonly signature: string }>;
   requestPermission(app: IphoneAppId): Promise<IphonePermission>;
   chooseContacts(): Promise<IphonePermission>;
   /** Apple's limited-library picker, from a tap; what comes back is iOS's answer read afresh. */
