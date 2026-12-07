@@ -6,7 +6,6 @@ import { createId } from "@opensteer/core";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import {
   AgentConnectionStore,
-  connectionAttempts,
   createDatabase,
   migrateToLatest,
   migrationProvider,
@@ -25,6 +24,7 @@ import {
   applyPluginPartsContract,
   pluginPartsContractMigrationName,
 } from "../../../../../packages/database/src/plugin-parts-contract-migration.js";
+import { connectionAttempts } from "../../../../../packages/database/src/connection-disconnect.js";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
 import { SignedTokenService } from "../../identity/host-keys.js";
@@ -79,6 +79,9 @@ async function fixture(test: TestContext) {
   });
   const dispatches: { type: string; generation: number }[] = [];
   let loseStop = false;
+  let failRemoval = false;
+  let dataOnline = false;
+  const removals: string[] = [];
   const tunnel = new PluginTunnel({
     appConnection: () => (connection.signal.aborted ? undefined : connection),
     syncApps: async (_runnerId, _connectionId, request) => ({
@@ -109,9 +112,15 @@ async function fixture(test: TestContext) {
         requestId: request.requestId,
         appId,
         generation,
-        ok: start ? !fails : !loseStop,
+        ok: start ? !fails : !loseStop && !(request.removeData && failRemoval),
         ...(start ? { port: request.spec.port } : {}),
         ...(!start && loseStop ? { reason: "termination_unknown" as const } : {}),
+        ...(!start && request.removeData && failRemoval
+          ? {
+              reason: "data_removal_failed" as const,
+              error: "Could not remove Runner data.",
+            }
+          : {}),
         fence: wireFence,
       };
     },
@@ -136,8 +145,17 @@ async function fixture(test: TestContext) {
       stopMcpServer: async () => {
         throw new Error("This fixture has no MCP stream");
       },
-      mcpServerFence: () => undefined,
-      removePluginData: async () => {},
+      mcpServerFence: () =>
+        dataOnline
+          ? {
+              runnerId: home.runnerId,
+              runnerBootId: connection.bootId,
+              runnerConnectionId: "fixture-integrations",
+            }
+          : undefined,
+      removePluginData: async (_runnerId, dataKey) => {
+        if (dataOnline) removals.push(dataKey);
+      },
     },
     vault: new AesGcmSecretVault(
       new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
@@ -224,6 +242,14 @@ async function fixture(test: TestContext) {
     stage,
     first,
     forgetRunner,
+    plugins,
+    removals,
+    reconnectData: () => {
+      dataOnline = true;
+    },
+    failRemoval: () => {
+      failRemoval = true;
+    },
     loseStop: () => {
       loseStop = true;
     },
@@ -395,4 +421,43 @@ it("coalesces both list_changed notifications on the MCP session already opened 
   );
   expect(subscriber).toHaveBeenCalledOnce();
   expect(openMcpSession).toHaveBeenCalledOnce();
+});
+
+it("preserves terminal stop evidence when the Runner confirms that removing data failed", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  await f.plugins.markDeleting(f.home.userId, server.pluginId);
+  f.failRemoval();
+  await expect(
+    f.part.remove({
+      owner: f.home.userId,
+      pluginId: server.pluginId,
+      command: { type: "plugins.remove", pluginId: server.pluginId, idempotencyKey: "remove-data" },
+    }),
+  ).rejects.toMatchObject({
+    reason: "data_removal_failed",
+    message: "Could not remove Runner data.",
+  });
+  expect(await f.store.attempts({ pluginId: server.pluginId })).toEqual([]);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+  });
+});
+
+it("delivers data removal queued offline at reconnect and retires it only after the ACK", async (test) => {
+  const f = await fixture(test);
+  await withPersonalTransaction(f.database, (tx) =>
+    f.store.queueDataRemoval(tx, f.home.runnerId, "legacy-data"),
+  );
+  await f.part.recover();
+  expect(f.removals).toEqual([]);
+  expect(await f.store.pendingDataRemovals(f.home.runnerId)).toEqual([
+    { runnerId: f.home.runnerId, pluginId: "legacy-data" },
+  ]);
+  f.reconnectData();
+  await f.part.reconcile(f.home.runnerId);
+  expect(f.removals).toEqual(["legacy-data"]);
+  expect(await f.store.pendingDataRemovals(f.home.runnerId)).toHaveLength(1);
+  await f.part.onDataRemoved(f.home.runnerId, "legacy-data");
+  expect(await f.store.pendingDataRemovals(f.home.runnerId)).toEqual([]);
 });

@@ -261,13 +261,13 @@ export class ServerInput {
 
   async #forward(call: InputCall, params: FormParams, signal: AbortSignal): Promise<ElicitResult> {
     call.extend();
-    const redact = call.redactor().redactText;
+    const redactor = call.redactor();
     try {
       const answer = await call.caller.elicit!(
         JSON.parse(
           JSON.stringify({
             mode: "form",
-            message: redact(params.message),
+            message: redactor.redactText(params.message),
             requestedSchema: {
               ...params.requestedSchema,
               properties: Object.fromEntries(
@@ -275,10 +275,12 @@ export class ServerInput {
                   name,
                   {
                     ...property,
-                    ...(property.title === undefined ? {} : { title: redact(property.title) }),
+                    ...(property.title === undefined
+                      ? {}
+                      : { title: redactor.redactText(property.title) }),
                     ...(property.description === undefined
                       ? {}
-                      : { description: redact(property.description) }),
+                      : { description: redactor.redactText(property.description) }),
                   },
                 ]),
               ),

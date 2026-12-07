@@ -2624,7 +2624,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
         // Older starts and tunnels end with the generation they served.
         for (const [id, entry] of this.#appRequests)
           if (id !== request.requestId && entry.appId === appId) entry.controller.abort();
-        await manager.stop(appId, request.generation, request.removePrepared);
+        await manager.stop(appId, request.generation, request.removePrepared, request.removeData);
         await this.#sendAppReport({ ...echo, ok: true });
         return;
       }

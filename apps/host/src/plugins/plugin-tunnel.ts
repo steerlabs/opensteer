@@ -29,10 +29,12 @@ export class PluginTunnelError extends Error {
   readonly logTail: string;
   /** The Runner refused to treat another program's listener as this app. */
   readonly portInUse: boolean;
-  constructor(message: string, logTail = "", reason?: "port_in_use") {
+  readonly reason: RunnerAppResult["reason"];
+  constructor(message: string, logTail = "", reason?: RunnerAppResult["reason"]) {
     super(message);
     this.logTail = logTail;
     this.portInUse = reason === "port_in_use";
+    this.reason = reason;
   }
 }
 
@@ -111,7 +113,7 @@ export class PluginTunnel {
     connection: PluginRunnerConnection,
     appId: AppId,
     generation: number,
-    removePrepared = false,
+    cleanup?: { readonly removePrepared?: true; readonly removeData?: true },
   ): Promise<void> {
     check(
       await this.#runners.requestApp(
@@ -122,7 +124,7 @@ export class PluginTunnel {
           requestId: randomUUID(),
           appId,
           generation,
-          ...(removePrepared ? { removePrepared: true } : {}),
+          ...cleanup,
         },
         AbortSignal.any([AbortSignal.timeout(30_000), connection.signal]),
       ),
@@ -263,11 +265,7 @@ function check(result: RunnerAppResult): RunnerAppResult {
   if (!result.ok && result.reason === "termination_unknown")
     throw new Error(result.error ?? "The computer did not confirm the server process ended");
   if (!result.ok)
-    throw new PluginTunnelError(
-      result.error ?? "App server failed",
-      result.logTail,
-      result.reason === "port_in_use" ? result.reason : undefined,
-    );
+    throw new PluginTunnelError(result.error ?? "App server failed", result.logTail, result.reason);
   return result;
 }
 

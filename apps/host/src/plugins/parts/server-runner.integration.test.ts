@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi, type TestContext } from "vitest";
 import WebSocket from "ws";
 import { sql } from "kysely";
 import { z } from "zod";
@@ -18,9 +18,18 @@ import {
   enrollmentToken,
   startPrivateMachineHost,
 } from "../../runtime/private-machine-host.test-support.js";
-import { testNativeFsHelperBinary } from "../../threads/home-files.test-support.js";
+import {
+  createInProcessHomeFilesTransport,
+  testNativeFsHelperBinary,
+} from "../../threads/home-files.test-support.js";
+import { RunFileRelay } from "../../agents/run-file-relay.js";
+import type { HomeFilesTransport } from "../../threads/rooted-file-reader.js";
+import type { PrivateMachineHost } from "../../runtime/private-machine-host.test-support.js";
 
 const methods = String.raw`
+if (process.env.PLUGIN_DATA) {
+  require("node:fs").writeFileSync(require("node:path").join(process.env.PLUGIN_DATA, "fixture.txt"), "retained");
+}
 const answer = (req) => {
   switch (req.method) {
     case "initialize":
@@ -93,76 +102,35 @@ require("node:http").createServer(async (request, reply) => {
 }).listen(Number(process.env.PORT), "127.0.0.1");
 `;
 
-it("publishes, calls and disconnects start, launch and attach servers on one real Runner", async (test) => {
+it("publishes and disconnects all server variants and preserves data until removal on real Runners", async (test) => {
   const database = await cloneTestDatabase("host");
-  const work = await mkdtemp(join(tmpdir(), "plugin-part-runner-"));
+  const work = await realpath(await mkdtemp(join(tmpdir(), "plugin-part-runner-")));
   test.onTestFinished(async () => {
     await rm(work, { recursive: true, force: true });
     await database.drop();
   });
-  const host = await startPrivateMachineHost(database.url, { remoteAccess: true });
+  const relay = new RunFileRelay();
+  let sourceTransport: HomeFilesTransport;
+  const host = await startPrivateMachineHost(database.url, {
+    remoteAccess: true,
+    homeFilesTransport: {
+      relay,
+      requestHomeFile: (...args) => sourceTransport.requestHomeFile(...args),
+    },
+  });
+  sourceTransport = createInProcessHomeFilesTransport({
+    relay,
+    runnerId: host.agentHome.computerId,
+    agentHomePath: host.agentHome.path,
+    helperBinary: testNativeFsHelperBinary,
+  }).transport;
   test.onTestFinished(() => host.close());
 
-  const name = "Plugin parts Runner";
-  const token = await enrollmentToken(host, {
-    name,
-    allowedModules: ["agents", "integrations"],
-    idempotencyKey: "server-part-runner",
-  });
-  const fixtureHome = join(work, "home");
-  const fixtureTemp = join(work, "temp");
-  const source = join(work, "source");
-  await Promise.all([fixtureHome, fixtureTemp, source].map((directory) => mkdir(directory)));
-  await writeFile(join(source, "plugin.cjs"), http);
-  const runner = spawn(process.execPath, ["--import", "tsx", resolve("apps/runner/src/main.ts")], {
-    env: {
-      PATH: process.env.PATH,
-      HOME: fixtureHome,
-      TMPDIR: fixtureTemp,
-      OPENSTEER_DEPLOYMENT_KIND: "personal",
-      OPENSTEER_HOST_URL: host.origin.origin,
-      OPENSTEER_MODE: "development",
-      OPENSTEER_NODE_EXECUTABLE: process.execPath,
-      OPENSTEER_RUNNER_DATA_DIR: join(work, "runner"),
-      OPENSTEER_RUNNER_ENROLLMENT_TOKEN: token,
-      OPENSTEER_RUNNER_KIND: "local",
-      OPENSTEER_RUNNER_MODULES: "agents,integrations",
-      OPENSTEER_RUNNER_NAME: name,
-      OPENSTEER_NATIVE_FS_HELPER: testNativeFsHelperBinary,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const owned = ownChild(runner);
-  test.onTestFinished(() => owned.close(() => runner.kill("SIGTERM"), 10_000));
-  let logs = "";
-  const log = (chunk: Buffer) => {
-    logs = (logs + chunk.toString()).slice(-8_000);
-  };
-  runner.stdout.on("data", log);
-  runner.stderr.on("data", log);
+  const device = await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
   const { database: db } = host.store;
-  const device = await vi.waitFor(
-    async () => {
-      if (runner.exitCode !== null) throw new Error(`Runner exited: ${logs}`);
-      const runnerRow = await db
-        .selectFrom("runners")
-        .select("id")
-        .where("name", "=", name)
-        .executeTakeFirst();
-      if (!runnerRow || !host.runtime.computerApps.mcpServerFence(runnerRow.id))
-        throw new Error(`Runner has not attached: ${logs}`);
-      return { id: await host.store.requireSelfDeviceId(runnerRow.id), runnerId: runnerRow.id };
-    },
-    { timeout: 15_000 },
-  );
-
-  await db
-    .updateTable("devices")
-    .set({
-      accessPolicy: sql`jsonb_set(access_policy, '{reach}', '"owner"'::jsonb)`,
-    })
-    .where("id", "=", device.id)
-    .execute();
+  const source = join(host.agentHome.path, "source");
+  await mkdir(source);
+  await writeFile(join(source, "plugin.cjs"), http);
 
   // Attach to an independent loopback program so stopping start is not evidence about attach.
   const port = await freePort();
@@ -222,9 +190,9 @@ it("publishes, calls and disconnects start, launch and attach servers on one rea
   const servers = {
     start: {
       kind: "start",
-      source,
-      sourceOnTarget: true,
+      source: "source",
       start: "node plugin.cjs",
+      prepare: "node -e \"require('node:fs').writeFileSync('prepared.txt', 'prepared')\"",
       page: true,
       mcpPath: "/mcp",
     },
@@ -232,6 +200,7 @@ it("publishes, calls and disconnects start, launch and attach servers on one rea
     attach: { kind: "attach", url: `${attachOrigin}/mcp` },
   } as const;
   const ids: string[] = [];
+  const publishedIds = new Map<string, string>();
   for (const [kind, server] of Object.entries(servers)) {
     const published = await agent.call("opensteer_command", {
       command: {
@@ -246,6 +215,7 @@ it("publishes, calls and disconnects start, launch and attach servers on one rea
       .object({ pluginId: z.string(), version: z.literal(1) })
       .parse(published.structuredContent?.result);
     ids.push(pluginId);
+    publishedIds.set(kind, pluginId);
     const placement = await db
       .selectFrom("pluginServers")
       .select(["computerId", "staged", "desiredState"])
@@ -319,4 +289,152 @@ it("publishes, calls and disconnects start, launch and attach servers on one rea
     },
     { timeout: 15_000 },
   );
+  const held = publishedIds.get("start")!;
+  const launched = publishedIds.get("launch")!;
+  const oldData = join(device.dataDirectory, "plugin-data", held);
+  const launchData = join(
+    device.dataDirectory,
+    "private",
+    "harness-state",
+    "plugin-data",
+    launched,
+  );
+  expect(await readFile(join(oldData, "fixture.txt"), "utf8")).toBe("retained");
+  expect(await readFile(join(launchData, "fixture.txt"), "utf8")).toBe("retained");
+
+  const second = await startRunner(test, host, join(work, "second"), "Second plugin parts Runner");
+  const restarted = await host.api["commands.dispatch"]({
+    type: "plugins.server.start",
+    pluginId: held,
+    idempotencyKey: "restart-before-move",
+  });
+  expect(restarted.ok, JSON.stringify(restarted)).toBe(true);
+  const placed = await host.api["commands.dispatch"]({
+    type: "plugins.server.place",
+    pluginId: held,
+    version: 1,
+    targetDeviceId: second.id,
+    idempotencyKey: "move-server",
+  });
+  expect(placed.ok, JSON.stringify(placed)).toBe(true);
+  expect(await readFile(join(oldData, "fixture.txt"), "utf8")).toBe("retained");
+
+  const newData = join(second.dataDirectory, "plugin-data", held);
+  const prepared = join(second.dataDirectory, "private", "app-servers", "prepared", held);
+  expect(await readFile(join(newData, "fixture.txt"), "utf8")).toBe("retained");
+  expect((await stat(prepared)).isDirectory()).toBe(true);
+  const removed = await host.api["commands.dispatch"]({
+    type: "plugins.remove",
+    pluginId: held,
+    idempotencyKey: "remove-start",
+  });
+  expect(removed.ok, JSON.stringify(removed)).toBe(true);
+  await expect(stat(newData)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(prepared)).rejects.toMatchObject({ code: "ENOENT" });
+
+  // A confirmed stopped launch may be removed while the computer is away.
+  await device.close();
+  await vi.waitFor(() =>
+    expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+  );
+  const removedLaunch = await host.api["commands.dispatch"]({
+    type: "plugins.remove",
+    pluginId: launched,
+    idempotencyKey: "remove-launch-offline",
+  });
+  expect(removedLaunch.ok, JSON.stringify(removedLaunch)).toBe(true);
+  expect(
+    await db
+      .selectFrom("runnerPluginDataRemovals")
+      .select("pluginId")
+      .where("runnerId", "=", device.runnerId)
+      .where("pluginId", "=", launched)
+      .execute(),
+  ).toEqual([{ pluginId: launched }]);
+  expect(await readFile(join(launchData, "fixture.txt"), "utf8")).toBe("retained");
+
+  const reconnected = await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+  expect(reconnected.runnerId).toBe(device.runnerId);
+  await vi.waitFor(async () => {
+    await expect(stat(launchData)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(
+      await db
+        .selectFrom("runnerPluginDataRemovals")
+        .select("pluginId")
+        .where("runnerId", "=", device.runnerId)
+        .where("pluginId", "=", launched)
+        .execute(),
+    ).toEqual([]);
+  });
 }, 120_000);
+
+async function startRunner(
+  test: TestContext,
+  host: PrivateMachineHost,
+  work: string,
+  name: string,
+) {
+  const token = await enrollmentToken(host, {
+    name,
+    allowedModules: ["agents", "integrations"],
+    idempotencyKey: name,
+  });
+  const fixtureHome = join(work, "home");
+  const fixtureTemp = join(work, "temp");
+  await Promise.all(
+    [fixtureHome, fixtureTemp].map((directory) => mkdir(directory, { recursive: true })),
+  );
+  const runner = spawn(process.execPath, ["--import", "tsx", resolve("apps/runner/src/main.ts")], {
+    env: {
+      PATH: process.env.PATH,
+      HOME: fixtureHome,
+      TMPDIR: fixtureTemp,
+      OPENSTEER_DEPLOYMENT_KIND: "personal",
+      OPENSTEER_HOST_URL: host.origin.origin,
+      OPENSTEER_MODE: "development",
+      OPENSTEER_NODE_EXECUTABLE: process.execPath,
+      OPENSTEER_RUNNER_DATA_DIR: join(work, "runner"),
+      OPENSTEER_RUNNER_ENROLLMENT_TOKEN: token,
+      OPENSTEER_RUNNER_KIND: "local",
+      OPENSTEER_RUNNER_MODULES: "agents,integrations",
+      OPENSTEER_RUNNER_NAME: name,
+      OPENSTEER_NATIVE_FS_HELPER: testNativeFsHelperBinary,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const owned = ownChild(runner);
+  const close = () => owned.close(() => runner.kill("SIGTERM"), 10_000);
+  test.onTestFinished(close);
+  let logs = "";
+  const log = (chunk: Buffer) => {
+    logs = (logs + chunk.toString()).slice(-8_000);
+  };
+  runner.stdout.on("data", log);
+  runner.stderr.on("data", log);
+  const { database: db } = host.store;
+  const dataDirectory = join(work, "runner");
+  const device = await vi.waitFor(
+    async () => {
+      if (runner.exitCode !== null) throw new Error(`Runner exited: ${logs}`);
+      const runnerRow = await db
+        .selectFrom("runners")
+        .select("id")
+        .where("name", "=", name)
+        .executeTakeFirst();
+      if (!runnerRow || !host.runtime.computerApps.mcpServerFence(runnerRow.id))
+        throw new Error(`Runner has not attached: ${logs}`);
+      return { id: await host.store.requireSelfDeviceId(runnerRow.id), runnerId: runnerRow.id };
+    },
+    { timeout: 15_000 },
+  );
+
+  await db
+    .updateTable("devices")
+    .set({
+      accessPolicy: sql`jsonb_set(access_policy, '{reach}', '"owner"'::jsonb)`,
+    })
+    .where("id", "=", device.id)
+    .execute();
+
+  return { ...device, dataDirectory, close };
+}
