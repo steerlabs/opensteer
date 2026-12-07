@@ -27,7 +27,7 @@ export function engineHomeTransaction<A>(
     const connection: DatabaseConnection = {
       async executeQuery<R>(query: CompiledQuery) {
         const result = (await Effect.runPromise(
-          engine.executeRaw(query.sql, query.parameters),
+          engine.executeRaw(query.sql, query.parameters.map(homeParameter)),
         )) as Result;
         const integers = result.fields.filter(({ dataTypeId }) => dataTypeId === 20);
         const rows = integers.length
@@ -67,4 +67,21 @@ export function engineHomeTransaction<A>(
     });
     return yield* Effect.tryPromise({ try: () => use(database), catch: (error) => error });
   });
+}
+
+/**
+ * A Home store parameter as the Home's own driver sends it: node-postgres writes a plain object
+ * (a `jsonb` value such as the sync state's resource revisions) as JSON text, which the engine's
+ * driver cannot infer a type for. Dates, bytes and arrays pass through unchanged.
+ */
+export function homeParameter(value: unknown): unknown {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    value instanceof Date ||
+    ArrayBuffer.isView(value)
+  )
+    return value;
+  return JSON.stringify(value);
 }
