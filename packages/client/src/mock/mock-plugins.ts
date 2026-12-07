@@ -356,7 +356,7 @@ export interface MockPlugin {
   id: string;
   name: string;
   author: "catalog" | "agent";
-  access: "all" | "read-only" | "off";
+  access: "all" | "off";
   activeVersion: string | null;
   versions: { id: string; createdAt: string; author: "catalog" | "agent" }[];
   requirements: MockRequirement[];
@@ -565,7 +565,7 @@ function seedPlugins(): MockPlugin[] {
       id: "plg_stripe",
       name: "Stripe",
       author: "catalog",
-      access: "read-only",
+      access: "all",
       activeVersion: "ver_stripe_1",
       versions: [{ id: "ver_stripe_1", createdAt: "2026-11-10T08:00:00.000Z", author: "catalog" }],
       requirements: [

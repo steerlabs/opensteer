@@ -348,7 +348,6 @@ export function pluginStatusView(plugin: PluginSummaryView): {
     return { label: "Review account access", tone: "attention" };
   if (plugin.status === "needs-account") return { label: "Connect an account", tone: "attention" };
   if (plugin.access === "off") return { label: "Off for agents", tone: "muted" };
-  if (plugin.access === "read-only") return { label: "Read-only", tone: "ok" };
   return { label: "On", tone: "ok" };
 }
 
@@ -407,11 +406,10 @@ export const pluginAccessChoices: readonly {
   readonly label: string;
   readonly detail: string;
 }[] = [
-  { value: "all", label: "All tools", detail: "Agents can use every tool this plugin has." },
   {
-    value: "read-only",
-    label: "Read-only",
-    detail: "Only tools the plugin marks as reading. Unmarked tools count as writing.",
+    value: "all",
+    label: "On",
+    detail: "Agents can use this plugin. Each agent's grant and task mode decide what it may do.",
   },
   { value: "off", label: "Off", detail: "Agents can't see or use this plugin." },
 ];
@@ -749,7 +747,6 @@ export function pluginLocalToolStatus(tool: PluginLocalToolSummaryView): {
 } {
   if (tool.access === "off") return { label: "Off for agents", tone: "muted" };
   if (tool.unavailable) return { label: tool.unavailable, tone: "attention" };
-  if (tool.access === "read-only") return { label: "Read-only", tone: "ok" };
   return { label: "On", tone: "ok" };
 }
 

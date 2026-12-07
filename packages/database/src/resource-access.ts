@@ -1205,6 +1205,30 @@ async function ownedThread(database: Kysely<DatabaseSchema>, id: ThreadId, owner
  * May this admitted execution touch this concrete resource? The grant's ceiling only: the
  * owner's own approval, its access level and the Device switch are intersected by the caller.
  */
+/**
+ * The person's switch on a plugin, Off or All, read here and nowhere else. Off: for every agent the
+ * plugin is nothing at all (its tools, its page, its schedules, its engine's calls). All: the grant
+ * and the task's mode decide, at the door, as for anything else the Home holds.
+ */
+export function pluginsOff(database: Kysely<DatabaseSchema>, ownerId: UserId) {
+  return database
+    .selectFrom("pluginAgentSettings as switch")
+    .select("switch.pluginId")
+    .where("switch.ownerUserId", "=", ownerId)
+    .where("switch.access", "=", "off");
+}
+/** Whether the person left this plugin on (All); see `pluginsOff`. */
+export async function pluginOn(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  pluginId: string,
+): Promise<boolean> {
+  const off = await pluginsOff(database, ownerId)
+    .where("switch.pluginId", "=", pluginId)
+    .executeTakeFirst();
+  return off === undefined;
+}
+
 export function authorizeTarget(
   execution: Pick<ExecutionAuthority, "actor" | "agentConnection">,
   target: ExecutionGrantTarget,

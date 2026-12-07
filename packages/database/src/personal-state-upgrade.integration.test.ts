@@ -176,6 +176,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         pluginConnectionsMigrationName,
         "0152_hosted_plugin_versions_contract",
         pluginFinalCutoverMigrationName,
+        "0154_plugin_access_off_or_all",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

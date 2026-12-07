@@ -248,7 +248,7 @@ export interface PluginOwnerApiOptions {
 
 const settingsRow = z.object({
   pluginId: z.string(),
-  access: z.enum(["all", "read-only", "off"]),
+  access: z.enum(["all", "off"]),
   author: z.enum(["catalog", "agent"]),
   versionAuthors: z.record(z.string(), z.enum(["catalog", "agent"])),
 });
@@ -949,11 +949,9 @@ export class PluginOwnerApi {
       backgroundUnavailable:
         row?.access === "off"
           ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
-          : row?.access === "read-only"
-            ? "This plugin is read-only. Its schedules, webhooks and workflows cannot run."
-            : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
-              ? "Review and link the changed account declaration before this plugin can run."
-              : null,
+          : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
+            ? "Review and link the changed account declaration before this plugin can run."
+            : null,
       webhookUnavailable: await this.#webhookIssue(
         detail.webhooks.map((webhook) => webhook.callbackUrl),
       ),

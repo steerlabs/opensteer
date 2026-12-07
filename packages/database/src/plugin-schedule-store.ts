@@ -4,6 +4,7 @@ import { createExternalWorkTask } from "./agent-session-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { RequestStore } from "./request-store.js";
 import {
+  pluginOn,
   admitExecution,
   authorizeTarget,
   commandNotFoundMessage,
@@ -49,18 +50,13 @@ export function configurePluginSchedule(
         : first;
       const plugin = await tx
         .selectFrom("plugins as plugin")
-        .leftJoin("pluginAgentSettings as settings", (join) =>
-          join
-            .onRef("settings.pluginId", "=", "plugin.id")
-            .onRef("settings.ownerUserId", "=", "plugin.ownerId"),
-        )
-        .select(["plugin.id", "settings.access"])
+        .select("plugin.id")
         .where("plugin.ownerId", "=", ownerId)
         .where("plugin.id", "=", pluginId)
         .where("plugin.deleting", "=", false)
         .executeTakeFirst();
       if (!plugin || authorizeTarget(execution, target(pluginId)) !== "read-write") throw missing();
-      if (enabled && plugin.access && plugin.access !== "all") throw missing();
+      if (enabled && !(await pluginOn(tx, ownerId, pluginId))) throw missing();
       if (!enabled) {
         await tx
           .deleteFrom("pluginScheduleAuthority")
@@ -169,13 +165,7 @@ export function admitPluginSchedule(
             .onRef("settings.pluginId", "=", "plugin.id")
             .onRef("settings.ownerUserId", "=", "plugin.ownerId"),
         )
-        .select([
-          "plugin.name",
-          "version.version",
-          "version.sandbox",
-          "settings.author",
-          "settings.access",
-        ])
+        .select(["plugin.name", "version.version", "version.sandbox", "settings.author"])
         .where("plugin.id", "=", input.pluginId)
         .where("plugin.ownerId", "=", ownerId)
         .where("plugin.deleting", "=", false)
@@ -183,7 +173,7 @@ export function admitPluginSchedule(
       if (
         !plugin ||
         plugin.sandbox?.deploymentId !== input.deploymentId ||
-        (plugin.access && plugin.access !== "all")
+        !(await pluginOn(tx, ownerId, input.pluginId))
       )
         return "decline";
 

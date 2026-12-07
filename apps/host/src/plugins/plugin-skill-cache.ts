@@ -127,7 +127,7 @@ export class PluginSkillCache {
     await rm(join(this.#root, plugin + ".json"), { force: true });
   }
   async versions(
-    settings: readonly { pluginId: string; access: "all" | "read-only" | "off" }[],
+    settings: readonly { pluginId: string; access: "all" | "off" }[],
   ): Promise<z.infer<typeof PinnedPluginSchema>[]> {
     const names = await readdir(this.#root).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];

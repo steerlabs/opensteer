@@ -10,6 +10,7 @@ import {
   pluginServerCutoverMigrationName,
   pluginHostedVersionsMigrationName,
   pluginFinalCutoverMigrationName,
+  pluginAccessOffOrAllMigrationName,
   runsWithoutACountMigrationName,
   tasksOnEveryComputerMigrationName,
   temporaryComputersMigrationName,
@@ -149,6 +150,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     pluginConnectionsMigrationName,
     pluginHostedVersionsMigrationName,
     pluginFinalCutoverMigrationName,
+    pluginAccessOffOrAllMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

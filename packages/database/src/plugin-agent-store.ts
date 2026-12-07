@@ -7,7 +7,8 @@ import { preparePendingCancellation } from "./request-cancellation.js";
 import { lockRequestThreads, refreshRequestState } from "./request-persistence.js";
 import { jsonValue } from "./store-primitives.js";
 
-export type PluginAgentAccess = "all" | "read-only" | "off";
+/** The person's switch on a plugin for agents: Off, or All (the grant and the mode decide). */
+export type PluginAgentAccess = "all" | "off";
 export type PluginExecutionRecord = Selectable<DatabaseSchema["pluginExecutions"]>;
 export const pluginAccountDisconnected =
   "Plugin account disconnected. Reconnect it before starting new work.";
@@ -102,8 +103,8 @@ export class PluginAgentStore {
     );
   }
   async setAccess(owner: UserId, plugin: string, access: PluginAgentAccess) {
-    if (!["all", "read-only", "off"].includes(access))
-      throw new OpensteerError({ code: "bad_request", message: "Choose all, read-only or off." });
+    if (!["all", "off"].includes(access))
+      throw new OpensteerError({ code: "bad_request", message: "Choose all or off." });
     await commitPersonalMutation(this.database, async (tx, mutation) => {
       await requirePersonalOwner(tx, owner);
       const changed = await tx

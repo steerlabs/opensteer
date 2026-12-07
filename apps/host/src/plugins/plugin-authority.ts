@@ -253,7 +253,8 @@ export class PluginAuthority {
       access(plugin: string) {
         return pluginAccess(grant, plugin);
       },
-      async grants(settings: Readonly<Record<string, "all" | "read-only" | "off">>) {
+      /** The person's switch (Off or All) on each plugin, cut to what the grant holds. */
+      async grants(settings: Readonly<Record<string, "all" | "off">>) {
         const installed = await store.database
           .selectFrom("plugins")
           .select("id")
@@ -271,11 +272,7 @@ export class PluginAuthority {
             const held = settings[id] ?? "all";
             return [
               id,
-              access === null || held === "off"
-                ? "off"
-                : access === "read" || held === "read-only"
-                  ? "read-only"
-                  : held,
+              access === null || held === "off" ? "off" : access === "read" ? "read-only" : held,
             ] as const;
           }),
         );
@@ -315,6 +312,7 @@ export class PluginAuthority {
     const aliases = components.flatMap((row) =>
       row.id ? [{ ...row, id: row.id, alias: `app_server_${row.legacyId}` }] : [],
     );
+    // The person's switch on each plugin; a read-only entry comes only from a grant or a session.
     let grants: Record<string, "all" | "read-only" | "off"> = Object.fromEntries(
       settings.flatMap((s) =>
         AppIdSchema.safeParse(s.pluginId).success
@@ -404,7 +402,7 @@ export class PluginAuthority {
         const access = ceiling.access(input.plugin);
         if (access === null || (input.write && access !== "read-write")) return { allowed: false };
       }
-      grants = await ceiling.grants(grants);
+      grants = await ceiling.grants(grants as Record<string, "all" | "off">);
     }
     // The apps a connection's grant holds for reading only: a write there is outside the grant,
     // and reads exactly as absent, never as the person's Read-only setting.

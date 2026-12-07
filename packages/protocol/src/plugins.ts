@@ -73,7 +73,8 @@ const idempotencyKey = z.string().trim().min(1).max(255);
 const json = z.json();
 const jsonObject = z.record(z.string(), z.json());
 
-export const PluginAccessSchema = z.enum(["all", "read-only", "off"]);
+/** The person's switch on a plugin for agents: Off, or All (the grant and the mode decide). */
+export const PluginAccessSchema = z.enum(["all", "off"]);
 export type PluginAccess = z.infer<typeof PluginAccessSchema>;
 export const PluginAuthorSchema = z.enum(["catalog", "agent"]);
 export type PluginAuthor = z.infer<typeof PluginAuthorSchema>;

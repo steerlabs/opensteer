@@ -14,6 +14,7 @@ import { jsonValue } from "./store-primitives.js";
 import { packagePluginId } from "./plugin-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
+  pluginsOff,
   admitExecution,
   admitPluginHomeSource,
   commandNotFoundMessage,
@@ -480,17 +481,7 @@ export class PluginRegistryStore {
             ),
         ),
       )
-      .where(({ not, exists, selectFrom }) =>
-        not(
-          exists(
-            selectFrom("pluginAgentSettings as settings")
-              .select("settings.pluginId")
-              .whereRef("settings.pluginId", "=", "plugin.id")
-              .whereRef("settings.ownerUserId", "=", "plugin.ownerId")
-              .where("settings.access", "=", "off"),
-          ),
-        ),
-      )
+      .where("plugin.id", "not in", pluginsOff(this.database, owner))
       .executeTakeFirst();
     return row?.version ? { version: row.version, generation: row.generation } : undefined;
   }

@@ -1393,6 +1393,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     .execute();
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginFinalCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: "0154_plugin_access_off_or_all", direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -1811,7 +1812,7 @@ it("retains Runner secrets and catalogue data, and migrates the schedule enabler
 });
 type FinalCutoverFixture = Awaited<ReturnType<typeof finalCutoverFixture>>;
 
-it("carries active Runner grants to plugin access and keeps an explicit restriction", async () => {
+it("carries active Runner grants to plugin access, keeps Off, and turns Read-only into All (0154)", async () => {
   const { id, installationId, pluginId } = await finalCutoverFixture();
   await sql`insert into integration_grants
     (id, owner_user_id, installation_id, access, alias, is_default, status, created_by, revoked_at)
@@ -1825,13 +1826,45 @@ it("carries active Runner grants to plugin access and keeps an explicit restrict
   expect(
     await database.selectFrom("pluginAgentSettings").select(["pluginId", "access"]).execute(),
   ).toEqual(
+    // 0153 carried the read grant as Read-only; 0154 turns Read-only into All, and keeps Off.
     expect.arrayContaining([
-      { pluginId, access: "read-only" },
+      { pluginId, access: "all" },
       { pluginId: id, access: "off" },
     ]),
   );
   expect(await database.selectFrom("integrationGrants").select("id").execute()).toEqual([]);
   expect(await database.selectFrom("integrationInstallations").select("id").execute()).toEqual([]);
+});
+
+it("turns a plugin the person set to Read-only into All, and holds Off or All after (0154)", async () => {
+  const { id } = await finalCutoverFixture();
+  await migrateToLatest(database, {
+    async getMigrations() {
+      return Object.fromEntries(
+        Object.entries(await migrationProvider().getMigrations()).filter(
+          ([name]) => name < "0154_plugin_access_off_or_all",
+        ),
+      );
+    },
+  });
+  await sql`insert into plugin_agent_settings (owner_user_id, plugin_id, access, author)
+    values (${home.userId}, ${id}, 'read-only', 'catalog')
+    on conflict (owner_user_id, plugin_id) do update set access = 'read-only'`.execute(database);
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: "0154_plugin_access_off_or_all", direction: "Up", status: "Success" },
+  ]);
+  expect(
+    await database
+      .selectFrom("pluginAgentSettings")
+      .select("access")
+      .where("pluginId", "=", id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ access: "all" });
+  await expect(
+    sql`update plugin_agent_settings set access = 'read-only' where plugin_id = ${id}`.execute(
+      database,
+    ),
+  ).rejects.toThrow(/plugin_agent_settings_access_check/u);
 });
 
 it("removes a rebuildable Runner connection and detaches an independently retained one", async () => {
@@ -1935,7 +1968,8 @@ it("retargets a pending Runner access Request and detaches the terminal Request'
     originatingRunId: home.runId,
     kind: "person.question",
     command: {
-      command: { type: "plugins.access.set", pluginId, access: "read-only" },
+      // 0153 proposed Read-only; 0154 proposes All, what approving it now does.
+      command: { type: "plugins.access.set", pluginId, access: "all" },
       governs: { kind: "plugin", id: pluginId },
     },
   });
