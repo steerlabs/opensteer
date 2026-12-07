@@ -5,7 +5,6 @@ import { createId } from "@opensteer/core";
 import { NotificationPreviewKeyStore } from "./notification-preview-key-store.js";
 import { cloneTestDatabase, ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { createDatabase } from "./connection.js";
-import { AccountDirectoryStore } from "./account-directory-store.js";
 
 // Skip outside the integration launcher, which supplies an isolated PostgreSQL clone.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
@@ -18,27 +17,21 @@ integration("session-bound notification preview keys", () => {
     });
     const { userId } = await personalFixtureOwner(database, clone.url);
     const issuer = "https://accounts.preview.invalid";
-    await new AccountDirectoryStore(database).configureProvider({
-      issuer,
-      providerId: "preview-account",
-    });
     const accountId = `acct_${crypto.randomUUID()}`;
     let now = new Date();
+    // The owner reaches their Account through the Home's one Account link.
     await database
-      .insertInto("authAccounts")
+      .insertInto("personalRemoteAccountLink")
       .values({
-        id: createId("authAccount"),
-        userId,
-        accountId,
-        providerId: "preview-account",
-        password: null,
-        accessToken: null,
-        refreshToken: null,
-        idToken: null,
-        accessTokenExpiresAt: null,
-        refreshTokenExpiresAt: null,
-        scope: null,
-        createdAt: now,
+        challengeId: `phc_${crypto.randomUUID()}`,
+        grantId: `phg_${crypto.randomUUID()}`,
+        hostCredential: `osc_${"c".repeat(43)}`,
+        issuer,
+        linkGeneration: "g".repeat(43),
+        linkedAt: now,
+        singletonKey: "opensteer-account",
+        state: "active",
+        subject: accountId,
         updatedAt: now,
       })
       .execute();

@@ -67,8 +67,6 @@ integration("IdentityService", () => {
         personal_remote_sessions,
         personal_remote_pairing_codes,
         personal_remote_account_link,
-        account_directory_projections,
-        account_directory_provider,
         host_account_adoption_proofs,
         host_oauth_consents,
         host_oauth_access_tokens,

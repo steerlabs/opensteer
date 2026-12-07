@@ -491,34 +491,6 @@ interface HostOAuthClientAssertionTable {
   expiresAt: Timestamp;
 }
 
-interface AccountDirectoryProjectionTable {
-  providerId: string;
-  accountId: string;
-  userId: UserId;
-  present: boolean;
-  generation: ColumnType<string, number | string, number | string>;
-  publishedGeneration: ColumnType<string, number | string, number | string>;
-  attempts: Generated<number>;
-  nextAttemptAt: Timestamp;
-  lastError: string | null;
-  leaseToken: string | null;
-  leaseExpiresAt: NullableTimestamp;
-  updatedAt: Timestamp;
-}
-
-/**
- * The one upstream identity provider whose subjects may be published to the
- * Opensteer Account directory. Operator-owned OIDC providers are deliberately
- * absent from this table and therefore never leave the Host.
- */
-interface AccountDirectoryProviderTable {
-  singletonKey: "opensteer-account";
-  providerId: string;
-  issuer: string;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
-}
-
 /**
  * Short-lived authorization from one fresh local administrator session to
  * attach this existing Deployment to one authenticated Opensteer Account.
@@ -2306,8 +2278,6 @@ export interface DatabaseSchema {
   hostOAuthRefreshTokens: HostOAuthRefreshTokenTable;
   hostOAuthAccessTokens: HostOAuthAccessTokenTable;
   hostOAuthConsents: HostOAuthConsentTable;
-  accountDirectoryProvider: AccountDirectoryProviderTable;
-  accountDirectoryProjections: AccountDirectoryProjectionTable;
   hostAccountAdoptionProofs: HostAccountAdoptionProofTable;
   ownerEnrollments: OwnerEnrollmentTable;
   runners: RunnerTable;

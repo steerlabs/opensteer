@@ -1172,17 +1172,6 @@ export class IdentityService {
       );
       await requireLiveAdministratorSession(transaction, session, now);
 
-      const configuredAccount = await transaction
-        .selectFrom("accountDirectoryProvider")
-        .select("providerId")
-        .executeTakeFirst();
-      if (configuredAccount) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "This Deployment is already attached to an Opensteer Account",
-        });
-      }
-
       await transaction
         .deleteFrom("hostAccountAdoptionProofs")
         .where("consumedAt", "is", null)

@@ -28,7 +28,6 @@ import {
   type ThreadId,
 } from "@opensteer/core";
 import {
-  AccountDirectoryStore,
   AgentConnectionStore,
   OpensteerStore,
   TriggerStore,
@@ -77,7 +76,6 @@ import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { gate } from "@opensteer/shared/test-support/observation";
 import { SignJWT, exportJWK } from "jose";
-import { sql } from "kysely";
 import { generateKeyPairSync, randomUUID, type KeyObject } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -3199,40 +3197,6 @@ integration("Host vertical slice", () => {
       { headers: { cookie: connectCookieHeader!, "sec-fetch-site": "same-origin" } },
     );
     expect(revokedConnectCookie.status).toBe(401);
-    const directory = new AccountDirectoryStore(runtime.store.database);
-    const directoryProviderId = "oidc:opensteer-account";
-    await directory.configureProvider({
-      issuer: accountIssuer.origin,
-      providerId: directoryProviderId,
-    });
-    await runtime.store.database
-      .insertInto("authAccounts")
-      .values({
-        accessToken: null,
-        accessTokenExpiresAt: null,
-        accountId,
-        createdAt: new Date(),
-        id: createId("authAccount"),
-        idToken: null,
-        password: null,
-        providerId: directoryProviderId,
-        refreshToken: null,
-        refreshTokenExpiresAt: null,
-        scope: "openid",
-        updatedAt: new Date(),
-        userId: bootstrap.session.user.id,
-      })
-      .executeTakeFirstOrThrow();
-    await runtime.store.database
-      .updateTable("accountDirectoryProjections")
-      .set({ publishedGeneration: sql`generation` })
-      .where("providerId", "=", directoryProviderId)
-      .executeTakeFirstOrThrow();
-    const publishedProjection = await runtime.store.database
-      .selectFrom("accountDirectoryProjections")
-      .select(["generation", "publishedGeneration"])
-      .where("accountId", "=", accountId)
-      .executeTakeFirstOrThrow();
     await runtime.close();
     hostAuthorityPublications.length = 0;
     runtime = await createHostRuntime(config, {
@@ -3240,22 +3204,13 @@ integration("Host vertical slice", () => {
       personalAccountGrantFetch,
     });
 
-    // Identity now travels on its own path, so a restart re-asserts the signed
-    // discovery envelope to the linked Account and leaves every already
-    // published membership projection exactly where it was.
+    // A restart re-asserts the signed discovery envelope to the linked Account.
     await vi.waitFor(() => expect(hostAuthorityPublications).toHaveLength(1));
     expect(hostAuthorityPublications[0]).toEqual({
       authorization: `Bearer ${hostCredential}`,
       deploymentId: authority.deploymentId,
       method: "PUT",
     });
-    await expect(
-      runtime.store.database
-        .selectFrom("accountDirectoryProjections")
-        .select(["generation", "publishedGeneration"])
-        .where("accountId", "=", accountId)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual(publishedProjection);
   });
 
   it("fences every Account-derived capability behind an activated link and cancels from activating", async () => {
