@@ -140,10 +140,8 @@ const decided: Readonly<Record<string, string>> = {
     "the test's Home has no address other people can reach: the grant was admitted and then refused there (conflict)",
   "plugins.remove / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-  "plugins.workflow.start / own-supervised":
-    "the resource-update tool is offered for schedules in Supervised and still requires Full access for workflow actions",
-  "plugins.workflow.stop / own-supervised":
-    "the resource-update tool is offered for schedules in Supervised and still requires Full access for workflow actions",
+  "plugins.workflow.stop / everything":
+    "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "plugins.install / selected-not":
     "differs from the tool at f4d789f84: a grant holding nothing has no tool server today; a new plugin is outside the grant and the door asks for more (the table's (d))",
   "tab.organize (into a new group) / everything":
@@ -181,7 +179,7 @@ const decided: Readonly<Record<string, string>> = {
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
 };
 
-/** Step-A commands no tool performs today, each with why; a scenario for one of them fails. */
+/** Commands an agent runs now that no tool performs today, each with why; a scenario fails. */
 const withoutTool: Readonly<Record<string, string>> = {
   "channel.connection.status.set":
     "the messaging bridge tools were removed at 5766f3613; a chat account is another connection (X13)",
@@ -208,11 +206,87 @@ const withoutTool: Readonly<Record<string, string>> = {
     "no legacy tool cancels a plugin's cloud publish; the canonical command has no tool of the same shape",
   "plugins.hosted.remove":
     "no legacy tool removes a plugin's cloud copy; the canonical command has no tool of the same shape",
+  "agent.session.stop":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "browser.pool.restart":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "browser.session.close":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "browser.session.start":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "browser.source.rename":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "browser.source.revoke":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "connection.remove":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "connection.revoke":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "connection.update":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "harness.authentication.cancel":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "harness.authentication.logout":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "harness.create":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "harness.delete":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "harness.update":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "integration.computer.app.block":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "integration.computer.policy.set":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "integration.computer.session.stop":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "integration.computer.setup.cancel":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "iphone.screen.detach":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "machine.access.update":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "personal.remoteAccess.request":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugin.authorization.cancel":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugin.oauthApp.remove":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugins.access.set":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugins.account.remove":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugins.account.unlink":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugins.rename":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugins.webhook.removal.confirm":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugins.webhook.setup.complete":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "runner.enrollment.retire":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "session.revoke":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "settings.idleCompaction.set":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "settings.plugin.enabled.set":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "tab.group.close":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "tab.group.delete":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "tab.reopen":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "thread.access.update":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "thread.icon.set":
+    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "browser.profile.create":
     "no tool makes a profile: browser_profile_request opens a browser.access Request for the person (and holds the Run's call for their answer); the door's own answers are held below",
 };
 /**
- * Step-A commands a tool performs that the recording does not cover yet, each with its tool;
+ * Commands an agent runs now that a tool performs and the recording does not cover yet, each with its tool;
  * owed before this branch is trial-merged (the lead's item 2). The list only shrinks.
  */
 const owed: Readonly<Record<string, string>> = {
@@ -609,6 +683,8 @@ async function setUpParity() {
         .execute();
     };
     /** Its turn back, and the asks the scenario opened declined by the person. */
+    /** The person's copy of the featured plugin's schedule, once they turn it on. */
+    let tickCopy = "";
     const settleAsks = async (commandType = "plugins.share.%") => {
       await host.store.database
         .updateTable("runs")
@@ -956,7 +1032,7 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "plugins.install",
         tool: "opensteer_plugin_install",
-        args: () => ({ source: "catalog", catalogId: "fixture" }),
+        args: () => ({ source: { kind: "catalog", catalogId: "fixture" } }),
         command: () => ({
           type: "plugins.install",
           source: { kind: "catalog", catalogId: "fixture" },
@@ -1011,7 +1087,49 @@ export default defineApp({}, { tools: router({ tick }),
         }),
       },
       {
+        name: "plugins.schedule.run",
+        tool: "opensteer_plugin_resource_update",
+        // A schedule runs once now only while the person has it on: its copy is what runs.
+        before: async () => {
+          await asPerson({
+            type: "plugins.schedule.configure",
+            pluginId: featured.pluginId,
+            schedule: "tick",
+            enabled: true,
+          });
+          const detail = (await testRpcData(
+            host.origin,
+            "plugins.get",
+            { pluginId: featured.pluginId } as never,
+            { headers: host.ownerHeaders },
+          )) as { schedules: readonly { name: string; settings: { id: string } | null }[] };
+          tickCopy = detail.schedules.find(({ name }) => name === "tick")!.settings!.id;
+        },
+        // Asked below Full access: the person declines, so the Run's asks do not pile up.
+        after: async () => {
+          await settleAsks("plugins.schedule.run");
+          await asPerson({
+            type: "plugins.schedule.configure",
+            pluginId: featured.pluginId,
+            schedule: "tick",
+            enabled: false,
+          });
+        },
+        args: () => ({
+          pluginId: featured.pluginId,
+          change: { action: "schedule.run", schedule: "tick", scheduleId: tickCopy },
+        }),
+        command: () => ({
+          type: "plugins.schedule.run",
+          pluginId: featured.pluginId,
+          schedule: "tick",
+          scheduleId: tickCopy,
+        }),
+      },
+      {
         name: "plugins.workflow.start",
+        // Asked below Full access: the person declines, so the Run's asks do not pile up.
+        after: () => settleAsks("plugins.workflow.%"),
         tool: "opensteer_plugin_resource_update",
         args: (c) => ({
           pluginId: featured.pluginId,
@@ -1026,6 +1144,8 @@ export default defineApp({}, { tools: router({ tick }),
       },
       {
         name: "plugins.workflow.stop",
+        // Asked below Full access: the person declines, so the Run's asks do not pile up.
+        after: () => settleAsks("plugins.workflow.%"),
         tool: "opensteer_plugin_resource_update",
         args: async (c) => ({
           pluginId: featured.pluginId,
@@ -1386,6 +1506,8 @@ export default defineApp({}, { tools: router({ tick }),
       // Tabs (X12): the door is held to what today's tab tools do, page by page.
       {
         name: "tab.open (guest)",
+        // Asked below Full access: the person declines, so the Run's asks do not pile up.
+        after: () => settleAsks("tab.%"),
         tool: "tab_open",
         args: () => ({ target: { kind: "page", guest: true, url: "about:blank" } }),
         command: () => ({
@@ -1395,6 +1517,8 @@ export default defineApp({}, { tools: router({ tick }),
       },
       {
         name: "tab.open (profile)",
+        // Asked below Full access: the person declines, so the Run's asks do not pile up.
+        after: () => settleAsks("tab.%"),
         tool: "tab_open",
         args: (c) => ({
           target: { kind: "page", profileId: profiles[c].id, url: "about:blank" },
