@@ -188,13 +188,12 @@ it("keeps a reconnect failure visible after the starter's task mode requires app
       ok: true,
       data: { server: { state: "failed", lastError: failure } },
     });
-    expect(
-      await db
-        .selectFrom("pluginServers")
-        .select(["desiredState", "generation", "lastError"])
-        .where("pluginId", "=", pluginId)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({
+    const saved = await db
+      .selectFrom("pluginServers")
+      .select(["desiredState", "generation", "lastError"])
+      .where("pluginId", "=", pluginId)
+      .executeTakeFirstOrThrow();
+    expect({ ...saved, generation: Number(saved.generation) }).toEqual({
       desiredState: "running",
       generation: attempt.generation,
       lastError: failure,
