@@ -70,7 +70,8 @@ person approved (a Run's connection where it has one; none for the person or the
 transaction that ends a connection also returns any web or mobile build it published or activated
 to the stock interface, then tells open clients and the phone as an activation does. This happens
 on Disconnect, expiry, a chat ending, and the end of a plugin's own connection with nothing after
-it (the plugin disconnected, its connection set to none, or its parent gone or expired). A
+it (the plugin disconnected or removed, its connection set to none, or its parent gone or
+expired). A
 plugin's new version, or a new grant or mode for it, hands its connection to a successor: that is
 not a Disconnect, so its builds move to the successor and stay as they are. The builds stay
 listed, so the person, or an agent at that trust level, can activate one again knowingly. A
