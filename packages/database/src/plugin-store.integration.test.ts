@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { KyselyPlugin } from "kysely";
 import { expect } from "vitest";
-import { PluginStore } from "./plugin-store.js";
+import { PluginPackageStore } from "./plugin-store.js";
 import { PluginSettingsStore } from "./plugin-settings-store.js";
 import { describeStore } from "./store.integration.test-support.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
@@ -169,7 +169,7 @@ describeStore("personal plugin packages", (test) => {
     storeFixture: f,
   }) => {
     const owner = await f.createRunFixture("plugin-update");
-    const plugins = new PluginStore(f.database),
+    const plugins = new PluginPackageStore(f.database),
       settings = new PluginSettingsStore(f.database);
     const pluginId = randomUUID();
     await plugins.install({
@@ -211,7 +211,7 @@ describeStore("personal plugin packages", (test) => {
     storeFixture: f,
   }) => {
     const owner = await f.createRunFixture("plugin-one-name");
-    const plugins = new PluginStore(f.database);
+    const plugins = new PluginPackageStore(f.database);
     const install = () =>
       plugins.install({
         id: randomUUID(),
@@ -245,7 +245,7 @@ describeStore("personal plugin packages", (test) => {
         return result;
       },
     };
-    const plugins = new PluginStore(f.database.withPlugin(counter));
+    const plugins = new PluginPackageStore(f.database.withPlugin(counter));
     const install = (name: string) =>
       plugins.install({
         id: randomUUID(),
@@ -268,7 +268,7 @@ describeStore("personal plugin packages", (test) => {
 
   test("reserves Opensteer's name and requires the personal owner", async ({ storeFixture: f }) => {
     const owner = await f.createRunFixture("plugin-owner");
-    const plugins = new PluginStore(f.database);
+    const plugins = new PluginPackageStore(f.database);
     const outsider = await f.store.createUser("Other person");
     const install = (name: string, actorUserId = owner.userId) =>
       plugins.install({
