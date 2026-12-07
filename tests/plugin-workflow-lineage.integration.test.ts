@@ -41,7 +41,10 @@ import type { HostApiServerContext } from "../packages/protocol/src/index.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
-import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
+import {
+  PluginOwnerApi,
+  type PluginOwnerApiOptions,
+} from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import type { PluginAuthorization } from "../apps/host/src/plugins/engine-protocol.js";
@@ -88,7 +91,7 @@ let plugin: string;
 /** Every authorization of a workflow run the engine asked for, in order. */
 let checks: PluginAuthorization[];
 /** Runs once, before the first step of a run is admitted (its second check: the start is first). */
-let beforeFirstStep: (() => Promise<void>) | undefined;
+let beforeFirstStep: (() => Promise<unknown>) | undefined;
 
 beforeEach(async (testContext) => {
   const clone = await cloneTestDatabase("host");
@@ -145,7 +148,7 @@ beforeEach(async (testContext) => {
   testContext.onTestFinished(() => service.close());
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
   // Only the commands this file sends reach the owner API; the rest of it is not exercised.
-  api = new PluginOwnerApi({
+  const ownerApi: Partial<PluginOwnerApiOptions> = {
     service,
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
@@ -153,7 +156,8 @@ beforeEach(async (testContext) => {
     changed: () => {},
     recordWorkflowStart: (ownerId, subject, pluginId, key) =>
       recordWorkflowStart(database, ownerId, subject, pluginId, key),
-  } as unknown as ConstructorParameters<typeof PluginOwnerApi>[0]);
+  };
+  api = new PluginOwnerApi(ownerApi as PluginOwnerApiOptions);
   requests = new CommandRequestService({
     store: new CommandRequestStore(database, store.requests),
     database,
