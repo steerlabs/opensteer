@@ -3947,6 +3947,17 @@ integration("Cloud Computer Account service", () => {
       await bootReplacement(id, first);
       await expect(owned()).resolves.toEqual([mac]);
       expect(await slots(account.id)).toBe(1);
+      // Late recordClaim bumps to a fresh generation so the VM boots into adoption mode before
+      // advertising waiting-for-opensteer.
+      expect(await cloud.show(id, account.id)).toMatchObject({
+        status: "preparing",
+        adoptsDeploymentId: mac,
+      });
+      const adoptingDesired = (await getDesired(id))!;
+      expect(adoptingDesired.generation).toBe(first.generation + 2);
+      expect(adoptingDesired.waitingToAdopt).toBeUndefined();
+      const adoptingBoot = await bootable(adoptingDesired);
+      expect(adoptingBoot.adoptsDeploymentId).toBe(mac);
       expect(await cloud.show(id, account.id)).toMatchObject({
         status: "waiting-for-opensteer",
         adoptsDeploymentId: mac,
@@ -4898,7 +4909,7 @@ integration("Cloud Computer Account service", () => {
       expect(await slots(account.id)).toBe(1);
     });
 
-    it("adopts an existing Opensteer at recordClaim if one appeared after payment and before claim", async () => {
+    it("reboots into a fresh adoption generation at recordClaim if an Opensteer appeared after payment and before claim", async () => {
       const account = await createAccount();
       const order = purchase(account.id);
       expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
@@ -4914,26 +4925,112 @@ integration("Cloud Computer Account service", () => {
       expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
 
       // A Mac's Opensteer appears before the claim records its Deployment.
-      const mac = await ownedMac(account.id);
+      const { host: macHost, credential: macCredential } = await insertMacDeployment(
+        database,
+        account.id,
+      );
+      const mac = macHost.deploymentId;
       expect(
         await claimer(fakeHome({ hostname: computer.hostname, boot: booted }).fetch).runOnce(),
       ).toBe(1);
 
+      // The Account must bump to a fresh generation and NOT advertise waitingToAdopt /
+      // waitingCloudComputer until the new VM boots into adoption mode.
       const updated = await database
         .selectFrom("cloudComputers")
-        .select(["adoptDeploymentId", "deploymentId", "hostKeyFingerprint", "bootstrapReceiptAt"])
+        .select([
+          "generation",
+          "adoptDeploymentId",
+          "deploymentId",
+          "hostKeyFingerprint",
+          "bootstrapReceiptAt",
+          "oidcClientId",
+          "sealedOidcClientSecret",
+          "providerServerId",
+          "previousProviderServerId",
+          "phase",
+        ])
         .where("id", "=", id)
         .executeTakeFirstOrThrow();
       expect(updated).toEqual({
+        generation: computer.generation + 1,
         adoptDeploymentId: mac,
         deploymentId: null,
         hostKeyFingerprint: null,
         bootstrapReceiptAt: null,
+        oidcClientId: null,
+        sealedOidcClientSecret: null,
+        providerServerId: null,
+        previousProviderServerId: "7",
+        phase: "provisioning",
       });
+      expect(await cloud.show(id, account.id)).toMatchObject({
+        status: "preparing",
+        adoptsDeploymentId: mac,
+      });
+      const nextGen = (await getDesired(id))!;
+      expect(nextGen).toMatchObject({
+        generation: computer.generation + 1,
+        previousProviderServerId: 7,
+        bootCompleted: false,
+      });
+      expect(nextGen.bootstrapToken).toBeDefined();
+      expect(nextGen.waitingToAdopt).toBeUndefined();
+      // The Mac's lease renewal does not see waitingCloudComputer before generation 2 boots.
+      const renew = async () =>
+        (
+          await http({
+            method: "POST",
+            url: hostLeasePath,
+            headers: { authorization: bearer(macCredential) },
+            payload: {
+              deploymentId: mac,
+              hostInstanceId: macHost.hostInstanceId,
+              epoch: 1,
+              mainComputer: { kind: "mac", name: "Mac" },
+            },
+          })
+        ).json() as { waitingCloudComputer?: { computerId: string; name: string } };
+      expect((await renew()).waitingCloudComputer).toBeUndefined();
+
+      // Once generation 2 boots via /boot, it receives adoptsDeploymentId, waitingToAdopt flips
+      // true, and the Mac sees the waiting Cloud Computer hint.
+      const gen2Boot = await bootable(nextGen);
+      expect(gen2Boot.adoptsDeploymentId).toBe(mac);
+      expect((await getDesired(id))?.waitingToAdopt).toBe(true);
       expect(await cloud.show(id, account.id)).toMatchObject({
         status: "waiting-for-opensteer",
         adoptsDeploymentId: mac,
       });
+      expect((await renew()).waitingCloudComputer).toEqual({
+        computerId: id,
+        name: "Cloud Computer",
+      });
+      // Generation 1's old OIDC credentials can no longer poll transfer/claim, while gen 2's can.
+      const gen1Auth = `Basic ${Buffer.from(
+        `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
+      ).toString("base64")}`;
+      const gen2Auth = `Basic ${Buffer.from(
+        `${gen2Boot.managedHome!.oidc.clientId}:${gen2Boot.managedHome!.oidc.clientSecret}`,
+      ).toString("base64")}`;
+      expect(
+        (
+          await http({
+            method: "POST",
+            url: cloudComputerTransferClaimPath(id),
+            headers: { authorization: gen1Auth },
+          })
+        ).statusCode,
+      ).toBe(401);
+      expect(
+        (
+          await http({
+            method: "POST",
+            url: cloudComputerTransferClaimPath(id),
+            headers: { authorization: gen2Auth },
+          })
+        ).json(),
+      ).toEqual({ claim: null });
       await expect(
         database
           .selectFrom("deployments")

@@ -2704,6 +2704,15 @@ export class CloudComputerStore {
           })
           .executeTakeFirstOrThrow();
       }
+      if (!listed && existingOther && row.oidcClientId) {
+        await tx
+          .selectFrom("oauthClients")
+          .select("id")
+          .where("clientId", "=", row.oidcClientId)
+          // FOR UPDATE: lock the OAuth client before revoking it for a fresh adoption generation.
+          .forUpdate()
+          .executeTakeFirst();
+      }
       const pinned = await lockedComputer(tx, job.id);
       if (
         pinned.generation !== job.generation ||
@@ -2715,28 +2724,63 @@ export class CloudComputerStore {
         pinned.adoptDeploymentId !== null ||
         pinned.deploymentId !== job.deploymentId ||
         pinned.hostKeyFingerprint !== job.hostKeyFingerprint ||
-        pinned.sealedHostCredential !== row.sealedHostCredential
+        pinned.sealedHostCredential !== row.sealedHostCredential ||
+        pinned.oidcClientId !== row.oidcClientId
       )
         throw new CloudComputerClaimSupersededError();
       if (pinned.bootstrapReceiptAt) return;
       if (!listed && existingOther) {
-        // The account already owns an Opensteer: adopt it instead of creating a second one.
+        // The account already owns an Opensteer: rebuild onto a fresh VM generation in adoption
+        // mode so the replacement boots into the adoption controller instead of reusing a fresh
+        // install whose boot marker skips adoption.
+        const generation = pinned.generation + 1;
+        const setupCode = newSecret();
         await tx
           .updateTable("cloudComputers")
           .set({
+            ...clearBootToken,
+            generation,
+            generationReady: false,
+            dnsQuarantined: false,
             adoptDeploymentId: existingOther.id,
             deploymentId: null,
             hostKeyFingerprint: null,
+            previousProviderServerId: pinned.providerServerId ?? pinned.previousProviderServerId,
+            previousProviderServerRef: pinned.providerServerRef ?? pinned.previousProviderServerRef,
+            providerServerId: null,
+            providerServerRef: null,
+            ipv4: null,
+            ipv6: null,
             bootCompletedAt: null,
             completedBootDigest: null,
+            createAttempted: false,
             bootstrapReceipt: null,
             bootstrapReceiptAt: null,
             restoreSnapshot: null,
+            ownerAccessAt: null,
+            phase: "provisioning",
+            readinessStartedAt: now,
+            ...outageBegin(pinned, now, this.#stableMs),
+            reportedAt: null,
+            setupCodeDigest: digestSecret(setupCode),
+            sealedSetupCode: this.#options.cipher.seal(pinned.id, generation, setupCode),
+            egressUnavailable: false,
+            oidcClientId: null,
+            sealedOidcClientSecret: null,
+            sealedHostCredential: null,
+            claimAttempt: 0,
             claimNextAt: null,
+            claimError: null,
+            lastError: null,
             updatedAt: now,
           })
           .where("id", "=", row.id)
           .executeTakeFirstOrThrow();
+        if (pinned.oidcClientId)
+          await tx
+            .deleteFrom("oauthClients")
+            .where("clientId", "=", pinned.oidcClientId)
+            .executeTakeFirst();
         return;
       }
       await tx
