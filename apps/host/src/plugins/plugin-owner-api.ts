@@ -155,6 +155,13 @@ export interface PluginOwnerApiOptions {
   readonly changed: (owner: UserId, change?: PluginChange) => void;
   /** A published version has a page: counted, anonymously, as the `app_publish` feature. */
   readonly pagePublished?: () => void;
+  /** Records who an agent's workflow start runs under, by its key, before the engine makes it. */
+  readonly recordWorkflowStart?: (
+    owner: UserId,
+    subject: CommandAuthority["subject"],
+    pluginId: string,
+    key: string,
+  ) => Promise<void>;
 }
 
 const settingsRow = z.object({
@@ -1089,7 +1096,17 @@ export class PluginOwnerApi {
     const key = `${session.user.id}:${command.type}:${command.idempotencyKey}`;
     const existing = this.#recent.get(key);
     if (existing) return existing;
-    const run = () => this.#run(command, session.user.id, session.id, proposal);
+    const run = async () => {
+      // An agent's start the person approved runs under that agent, as one the door ran now.
+      if (command.type === "plugins.workflow.start" && proposal?.subject)
+        await this.#options.recordWorkflowStart?.(
+          session.user.id,
+          proposal.subject,
+          command.pluginId,
+          workflowStartKey(session.user.id, command),
+        );
+      return this.#run(command, session.user.id, session.id, proposal);
+    };
     const versioned =
       command.type === "plugins.publish" ||
       command.type === "plugins.connection.set" ||
@@ -1149,6 +1166,13 @@ export class PluginOwnerApi {
         return this.#hosted(command, userId, authority);
       if (command.type === "plugins.server.start" || command.type === "plugins.server.stop")
         return this.#serverState(userId, command, authority);
+      if (command.type === "plugins.workflow.start")
+        await this.#options.recordWorkflowStart?.(
+          userId,
+          authority.subject,
+          command.pluginId,
+          workflowStartKey(userId, command),
+        );
       return this.#run(command, userId, null);
     };
     const queueKey =
@@ -1538,7 +1562,7 @@ export class PluginOwnerApi {
             app: command.pluginId,
             workflow: command.workflow,
             input: command.input,
-            key: createHash("sha256").update(creationKey).digest("hex"),
+            key: workflowStartKey(userId, command),
           }),
         );
         resourceChanged(command.pluginId, "workflowRuns");
@@ -1629,6 +1653,13 @@ function personSession(sessionId: string | null): string {
   if (sessionId === null)
     throw new OpensteerError({ code: "internal", message: "Linking an account needs the person" });
   return sessionId;
+}
+
+/** The engine key of a workflow start: the Host's starter record is found by it too. */
+function workflowStartKey(userId: UserId, command: PluginCommand) {
+  return createHash("sha256")
+    .update(JSON.stringify([userId, command.type, command.idempotencyKey]))
+    .digest("hex");
 }
 
 export function isPluginCommand(command: { type: string }): command is PluginCommand {

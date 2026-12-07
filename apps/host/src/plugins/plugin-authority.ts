@@ -25,6 +25,8 @@ import {
   TriggerStore,
   type DatabaseSchema,
   liveConnection,
+  admitWorkflowStep,
+  recordWorkflowStartFromExecution,
 } from "@opensteer/database";
 import type { Transaction } from "kysely";
 import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
@@ -363,6 +365,21 @@ export class PluginAuthority {
         this.options.computerStopped?.()
       )
         return { allowed: false, reason: pluginComputerStoppedReason };
+      if (input.workflowRun && input.plugin) {
+        // A run plugin code starts inside an agent's call or a schedule's firing runs under that
+        // execution's admission; every step is admitted under its starter as they stand now.
+        const database = settingsStore.database;
+        if (input.execution)
+          await recordWorkflowStartFromExecution(
+            database,
+            owner,
+            input.plugin,
+            input.workflowRun,
+            input.execution,
+          );
+        if ((await admitWorkflowStep(database, owner, input.plugin, input.workflowRun)) !== "run")
+          return { allowed: false, reason: "starter_changed" };
+      }
       return {
         allowed:
           input.operation === "background" || input.operation === "personWorkflow"

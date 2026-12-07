@@ -216,6 +216,8 @@ export interface ResourceLifecycle {
   readonly workflowContextResolved?: (
     app: AppId,
     context: import("apps/contracts").HostContext,
+    /** The run whose step this is: the product admits it under whoever started the run. */
+    run: string,
   ) => Effect.Effect<void, Error>;
   /** Called once after inserting a new configured app, before its transaction commits. */
   readonly appCreated: (app: App) => Effect.Effect<void, StorageError>;
