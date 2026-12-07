@@ -1090,6 +1090,7 @@ it("moves a retained server and retires several placements in registry key order
   const first = await legacyServer(await legacyInstallation(source.id), source.id, "approved");
   const second = await legacyServer(await legacyInstallation(null), undefined, "approved");
   const third = await legacyServer(await legacyInstallation(null), undefined, "approved");
+  const staging = await legacyServer(await legacyInstallation(null), undefined, "approved");
   await migrateToLatest(database);
   const plugins = new PluginStore(database);
   const servers = new PluginServerStore(database);
@@ -1167,12 +1168,38 @@ it("moves a retained server and retires several placements in registry key order
   expect(authorizeTarget(execution, agentOperationGrantTarget(receipt))).toBe("read-write");
   const otherIds = await Promise.all([second, third].map(({ id }) => migratedServerId(id)));
   for (const pluginId of otherIds) await move(pluginId);
+  const stagingId = await migratedServerId(staging.id);
+  const unchanged = (await servers.get(ownerId, stagingId))!;
+  const staged = await servers.stage({
+    ownerId,
+    pluginId: stagingId,
+    computerId: runnerId,
+    version: unchanged.version!,
+    descriptor: unchanged.descriptor!,
+  });
   await new OpensteerStore(database).revokeRunner(runnerId, ownerId);
   for (const pluginId of [firstId, ...otherIds])
     expect(await servers.get(ownerId, pluginId)).toMatchObject({
       desiredState: "stopped",
       retired: true,
     });
+  expect(await servers.get(ownerId, stagingId)).toMatchObject({
+    computerId: home.runnerId,
+    generation: unchanged.generation,
+    desiredState: "running",
+    retired: false,
+    staged: { computerId: runnerId, generation: staged.generation, fenced: true },
+  });
+  await expect(
+    commitPersonalMutation(database, (tx) =>
+      servers.commitPlacement(tx, {
+        ownerId,
+        pluginId: stagingId,
+        version: unchanged.version!,
+        stagedServer: { computerId: runnerId, generation: staged.generation, tools: [] },
+      }),
+    ),
+  ).rejects.toMatchObject({ code: "conflict" });
   expect(await plugins.get(ownerId, firstId)).toMatchObject({
     activeVersion: base,
     version: { server: descriptor },
