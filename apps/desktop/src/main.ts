@@ -256,6 +256,7 @@ import {
   bundledChromeNativeHostPath,
   chromeNativeHostSocketPath,
   registerChromeNativeMessagingManifests,
+  removeChromeNativeMessagingManifests,
   verifyChromeNativeHostExecutable,
 } from "./chrome-native-host/manifest.js";
 import { createChromeNativeConnectHandler } from "./chrome-native-host/pairing.js";
@@ -1601,9 +1602,22 @@ async function runDesktop(
       packaged: app.isPackaged,
       resourcesPath: resourcesDirectory,
     });
-    if (rawChromeNativeHelper) {
+    const usableHelper = rawChromeNativeHelper
+      ? await verifyChromeNativeHostExecutable(rawChromeNativeHelper).catch((error: unknown) => {
+          reportNonFatal("desktop.chrome-native-host.helper-unusable", error);
+          return null;
+        })
+      : null;
+    // An installed app without a usable helper leaves Chrome nothing to start: take back the
+    // manifests an earlier launch wrote, rather than leave them naming a missing helper.
+    if (!usableHelper && app.isPackaged) {
+      await removeChromeNativeMessagingManifests().catch((error: unknown) =>
+        reportNonFatal("desktop.chrome-native-host.manifest-remove-failed", error),
+      );
+    }
+    if (usableHelper) {
+      const helperPath = usableHelper;
       try {
-        const helperPath = await verifyChromeNativeHostExecutable(rawChromeNativeHelper);
         await registerChromeNativeMessagingManifests({ helperPath }).catch((error: unknown) =>
           reportNonFatal("desktop.chrome-native-host.manifest-failed", error),
         );
