@@ -69,30 +69,44 @@ import WebKit
   }
 
   func eraseDeployment(_ input: BrowserDeploymentInput) async throws -> [[String: Any]] {
+    var tracker = DeploymentErasureTracker()
     let bindings = try gate.perform(input.epoch) {
       guard input.deploymentId == stores.deploymentId else { throw BrowserRefusal.bindingMismatch }
       let bindings = stores.bindings(input.deploymentId)
-      for binding in bindings { try stores.tombstone(binding, deletionId: UUID()) }
-      for tab in Array(tabs.values) { destroy(tab.id) }
+      for binding in bindings {
+        try tracker.run { try stores.tombstone(binding, deletionId: UUID()) }
+      }
+      for tab in Array(tabs.values) { destroy(tab.id); tracker.markMutated() }
       files.clearAll()
       stores.releaseHeld()
       return bindings
     }
     var result: [[String: Any]] = []
-    for binding in bindings { result.append(["binding": stores.bindingDictionary(binding), "state": try await stores.erase(binding)]) }
-    try gate.check(input.epoch)
+    for binding in bindings {
+      let state = try await tracker.runAsync { try await stores.erase(binding) }
+      result.append(["binding": stores.bindingDictionary(binding), "state": state])
+    }
+    try tracker.runAfterMutation { try gate.check(input.epoch) }
     return result
   }
 
-  func invalidateWork(before epoch: Int) {
+  func invalidateWork(before epoch: Int, preservePersonInteractions: Bool = false) {
     files.invalidate(before: epoch)
     for tab in tabs.values {
       tab.captureGate.advance()
       tab.clipboardPastes = tab.clipboardPastes.filter { $0.value.epoch >= epoch }
       cancelAgent(tab)
-      if let dialog = tab.pendingDialog, dialog.epoch < epoch { cancelDialog(tab) }
-      if tab.externalEpoch < epoch { tab.externalPrompt?.dismiss(animated: false); tab.externalPrompt = nil }
-      if let chooser = tab.chooser, chooser.epoch < epoch { cancelChooser(tab) }
+      if let dialog = tab.pendingDialog, dialog.epoch < epoch, !(preservePersonInteractions && dialog.policy.survivesFence) {
+        cancelDialog(tab)
+      }
+      if tab.externalEpoch < epoch, !(preservePersonInteractions && tab.externalPromptPersonOwned) {
+        tab.externalPrompt?.dismiss(animated: false); tab.externalPrompt = nil; tab.externalPromptPersonOwned = false
+      }
+      if tab.stagedSelection != nil {
+        cancelChooser(tab)
+      } else if let chooser = tab.chooser, chooser.epoch < epoch, !(preservePersonInteractions && chooser.policy.survivesFence) {
+        cancelChooser(tab)
+      }
       if tab.inputEpoch < epoch { cancelComposition(tab) }
       if tab.contextEpoch < epoch { tab.contextId = nil }
       for id in Array(tab.pendingCalls.keys) where (tab.callEpochs[id] ?? -1) < epoch {
@@ -134,32 +148,48 @@ import WebKit
   }
 
   func navigate(_ input: BrowserNavigationInput) throws -> [String: Any] {
-    try gate.perform(input.epoch) {
-      let tab = try tab(input.tabId)
-      guard foreground, let view = tab.webView else { throw BrowserRefusal.notActionable }
-      cancelDialog(tab)
-      cancelChooser(tab)
-      let id = input.navigationId ?? UUID().uuidString
-      var submitted: WKNavigation?
-      switch input.kind {
-      case "go":
-        guard let address = input.url else { throw BrowserRefusal.invalidArgument }
-        if address == "about:blank" {
-          tab.readiness.provisional()
-          submitted = loadBlank(view)
-          break
+    flushPendingFence()
+    return try gate.perform(input.epoch) {
+      @MainActor func execute() throws -> [String: Any] {
+        let tab = try self.tab(input.tabId)
+        guard self.foreground, let view = tab.webView else { throw BrowserRefusal.notActionable }
+        let now = ProcessInfo.processInfo.systemUptime
+        if input.channelId != nil {
+          tab.interactionOrigin.recordRemoteInteraction(at: now)
+        } else if tab.interactionOrigin.activeRemoteActions == 0 {
+          tab.interactionOrigin.recordPersonTouch(at: now)
         }
-        let url = try webURL(address)
-        tab.readiness.provisional()
-        submitted = view.load(URLRequest(url: url))
-      case "back": guard view.canGoBack else { throw BrowserRefusal.notActionable }; tab.readiness.provisional(); submitted = view.goBack()
-      case "forward": guard view.canGoForward else { throw BrowserRefusal.notActionable }; tab.readiness.provisional(); submitted = view.goForward()
-      case "reload": tab.readiness.provisional(); submitted = input.ignoreCache ? view.reloadFromOrigin() : view.reload()
-      case "stop": view.stopLoading()
-      default: throw BrowserRefusal.invalidArgument
+        self.cancelDialog(tab)
+        self.cancelChooser(tab)
+        let id = input.navigationId ?? UUID().uuidString
+        var submitted: WKNavigation?
+        switch input.kind {
+        case "go":
+          guard let address = input.url else { throw BrowserRefusal.invalidArgument }
+          if address == "about:blank" {
+            tab.readiness.provisional()
+            submitted = self.loadBlank(view)
+            break
+          }
+          let url = try self.webURL(address)
+          tab.readiness.provisional()
+          submitted = view.load(URLRequest(url: url))
+        case "back": guard view.canGoBack else { throw BrowserRefusal.notActionable }; tab.readiness.provisional(); submitted = view.goBack()
+        case "forward": guard view.canGoForward else { throw BrowserRefusal.notActionable }; tab.readiness.provisional(); submitted = view.goForward()
+        case "reload": tab.readiness.provisional(); submitted = input.ignoreCache ? view.reloadFromOrigin() : view.reload()
+        case "stop": view.stopLoading()
+        default: throw BrowserRefusal.invalidArgument
+        }
+        if let submitted { tab.navigations.submit(ObjectIdentifier(submitted), id: id); tab.navigatingId = id }
+        return ["submitted": true, "navigationId": id]
       }
-      if let submitted { tab.navigations.submit(ObjectIdentifier(submitted), id: id); tab.navigatingId = id }
-      return ["submitted": true, "navigationId": id]
+      if let channelId = input.channelId {
+        guard let admission else { throw BrowserRefusal.forbidden }
+        return try admission.performViewer(channelId: channelId, sessionId: input.sessionId, epoch: input.epoch, control: true) {
+          try execute()
+        }
+      }
+      return try execute()
     }
   }
 
@@ -205,14 +235,19 @@ import WebKit
       alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
       alert.addAction(UIAlertAction(title: "Open", style: .default) { [weak self, weak tab] _ in
         guard let self, let tab else { return }
-        try? self.gate.perform(epoch) {
-          guard self.foreground, tab.documentId == document, self.state.visible == tab.id else { return }
+        if self.lifecyclePhase != .background, tab.documentId == document, self.state.visible == tab.id {
           UIApplication.shared.open(url)
         }
         tab.externalPrompt = nil
       })
+      let isPerson = tab.interactionOrigin.isPersonOwned(
+        mountedInteractive: tab.mountedInteractive && state.visible == tab.id,
+        hasActiveRemoteAttachment: !tab.agentOperations.isEmpty,
+        now: ProcessInfo.processInfo.systemUptime
+      )
       tab.externalPrompt = alert
       tab.externalEpoch = epoch
+      tab.externalPromptPersonOwned = isPerson
       presenter()?.present(alert, animated: true)
     }
   }

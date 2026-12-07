@@ -1,11 +1,12 @@
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
 import { mockBrowserPoolReport } from "@opensteer/client/mock";
+import { ClientOperationError } from "@opensteer/client/connections";
 import { DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { act, StrictMode, useEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   BrowserEditingStore,
   TabStore,
@@ -40,6 +41,7 @@ import {
 } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { WorkspaceBrowserScreen } from "./workspace-browser.js";
+import { tabViewerWaitsMs } from "../tabs/use-tab-viewer.js";
 import { addressWords } from "../ui/address-words.js";
 
 /*
@@ -92,12 +94,20 @@ const state = vi.hoisted(() => ({
   focusedInput: null as object | null,
   fontScale: 1,
   foreground: true,
+  /** Control Center, Face ID or a call banner over the app: inactive, not in the background. */
+  interrupted: false,
   /** This phone's own device in the Deployment, when it is one. */
   hereId: null as string | null,
   conversationMounts: 0,
   /** How the conversation beside the page shows one of its tabs there, as its live card does. */
   besideShowTab: null as ((tabId: string) => void) | null,
   pageMounts: 0,
+  /** This phone's own browser, when a test puts a page on it. */
+  phoneManager: null as unknown,
+  /** How many times this phone's own page view mounted. */
+  localMounts: 0,
+  /** The window, as a phone held sideways or an iPad measures it. */
+  window: { height: 844, width: 390 },
   /** Every claim of the active Thread a pane beside the page made. */
   conversationClaims: [] as string[],
   drafts: null as ThreadDraftStore | null,
@@ -227,7 +237,21 @@ vi.mock("../sidebar/sidebar-context.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../sidebar/sidebar-context.js")>()),
   useSidebarControl: () => ({ close: vi.fn(), open: state.openSidebar }),
 }));
-vi.mock("../phone-browser/runtime.js", () => ({ usePhoneBrowserManager: () => null }));
+vi.mock("../phone-browser/runtime.js", () => ({
+  usePhoneBrowserManager: () => state.phoneManager,
+}));
+// This phone's own page: the native view stands in as a probe of how often it mounts.
+vi.mock("../phone-browser/local-tab.js", async () => {
+  const React = await vi.importActual<typeof import("react")>("react");
+  return {
+    LocalPhoneTab: (props: { admission: { sessionId: string } }) => {
+      React.useEffect(() => {
+        state.localMounts += 1;
+      }, []);
+      return <div data-testid="local-tab">Local page {props.admission.sessionId}</div>;
+    },
+  };
+});
 vi.mock("react-native", () => ({
   PixelRatio: { get: () => 3 },
   AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
@@ -340,7 +364,7 @@ vi.mock("react-native", () => ({
     { State: { currentlyFocusedInput: () => state.focusedInput } },
   ),
   StyleSheet: { create: (styles: object) => styles, flatten, hairlineWidth: 1 },
-  useWindowDimensions: () => ({ fontScale: state.fontScale, height: 844, width: 390 }),
+  useWindowDimensions: () => ({ fontScale: state.fontScale, ...state.window }),
   View: ({
     children,
     accessibilityLabel,
@@ -398,11 +422,18 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => state.safeArea,
 }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => state.keyboard }));
-vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => state.foreground }));
-vi.mock(
-  "../browser/toolbar.js",
-  async () => (await import("../../test-support/native-chrome.js")).toolbar,
-);
+vi.mock("../ui/foreground.js", () => ({
+  useAppForeground: () => state.foreground,
+  useAppNotBackground: () => state.foreground || state.interrupted,
+  useAppLifecyclePhase: () =>
+    state.foreground ? "active" : state.interrupted ? "interrupted" : "background",
+}));
+vi.mock("../browser/toolbar.js", async () => ({
+  ...(await import("../../test-support/native-chrome.js")).toolbar,
+  // A page on this phone floats its bar, which shrinks as the page is read.
+  ToolbarShrinkProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  shrunkTravel: 0,
+}));
 vi.mock("../ui/glass.js", async () => (await import("../../test-support/native-chrome.js")).glass);
 vi.mock("react-native-gesture-handler", async () => ({
   ...(await import("../../test-support/native-chrome.js")).gestureHandler,
@@ -706,12 +737,16 @@ afterEach(() => {
   state.regionsReady = true;
   state.keyboard = false;
   state.foreground = true;
+  state.interrupted = false;
   state.hereId = null;
   state.focusedInput = null;
   state.fontScale = 1;
   state.conversationMounts = 0;
   state.besideShowTab = null;
   state.pageMounts = 0;
+  state.phoneManager = null;
+  state.localMounts = 0;
+  state.window = { height: 844, width: 390 };
   state.conversationClaims = [];
   state.drafts = null;
   state.extraTabs = [];
@@ -1429,6 +1464,29 @@ describe("mobile pages", () => {
     await render();
     expect(container.textContent).toBe(shown);
     expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks exactly once more when a tab answered and held as a page falls asleep under it", async () => {
+    // The Home's binding for the tab, once it has one: the page is shown from it at once.
+    let bound: TabViewer | null = null;
+    state.hostClient.tabViewer = () => bound;
+    const { container, render } = await setup({ sessionId: "chosen" });
+    state.snapshot = snapshot([session("chosen")]);
+    await render();
+    expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+    bound = { kind: "page", sessionId: "chosen" as never, surfaceId: "page-1" as TabId };
+    await render();
+    await settle();
+    expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("Viewing chosen");
+    // The row says the tab slept: the shown page's binding no longer stands and the answer is
+    // stale at once. Either alone asks again; together they must still ask only once.
+    const asleep = { ...firstPage, tabState: "asleep" } as PageInput;
+    state.snapshot = snapshot([session("chosen", "ready", [asleep])]);
+    await render();
+    await settle();
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("page-1", asked(false));
   });
 
   /*
@@ -3627,3 +3685,418 @@ describe("a Cloud Computer's browser", () => {
 
 /** An ask as the viewer sends it: the person's Open or not, and its answer's reader (V8). */
 const asked = (wake: boolean) => ({ wake, answered: expect.any(Function) });
+
+describe("a page this phone draws itself", () => {
+  const listedPage: PageInput = {
+    id: "page-1",
+    title: "Listed",
+    url: "https://listed.example/",
+  };
+  /** This phone's own browser, holding page-1 in the session `held.sessionId` names. */
+  function phone(patch: Record<string, unknown> = {}) {
+    let presentation: Record<string, unknown> = {
+      surfaceId: "page-1",
+      nativeGeneration: 1,
+      state: "live-visible",
+      live: true,
+      mount: true,
+      title: "Local Title",
+      url: "https://local.example/read",
+      loading: false,
+      navigationFailed: false,
+      canGoBack: true,
+      canGoForward: false,
+      documentId: "local-doc",
+      geometryRevision: 1,
+      dialog: null,
+      offlineStanding: "online",
+      offlineStandingUntil: null,
+      ...patch,
+    };
+    const listeners = new Set<() => void>();
+    const held = { sessionId: "chosen" };
+    const manager = {
+      runnerId: "runner-a",
+      // Past its time offline the page is no longer this phone's to draw, though it still says
+      // where it stands.
+      localPresentation: (_deploymentId: string, surfaceId: string) =>
+        surfaceId === "page-1" && presentation["offlineStanding"] !== "offline-expired"
+          ? {
+              sessionId: held.sessionId,
+              surfaceId,
+              runtimeId: "runtime-a",
+              bindingId: null,
+              targetControl: 1,
+            }
+          : null,
+      getTabPresentation: (surfaceId: string) => (surfaceId === "page-1" ? presentation : null),
+      subscribeTab: (_surfaceId: string, listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      hasLiveSession: () => true,
+      go: vi.fn(async () => undefined),
+      goBack: vi.fn(async () => undefined),
+      goForward: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      stop: vi.fn(async () => undefined),
+      respondDialog: vi.fn(async () => undefined),
+    };
+    state.phoneManager = manager;
+    return {
+      held,
+      manager,
+      update(next: Record<string, unknown>) {
+        presentation = { ...presentation, ...next };
+        act(() => {
+          for (const listener of listeners) listener();
+        });
+      },
+    };
+  }
+  const text = (container: HTMLElement) => container.textContent?.replace(/[⁠​]/gu, "") ?? "";
+  const offlineHost = (sessions: BrowserSessionSummary[]) =>
+    ({
+      ...snapshot(sessions),
+      connection: "reconnecting",
+      network: "offline",
+    }) as unknown as HostSnapshot;
+  function styleOf(container: HTMLElement, selector: string): Record<string, unknown> {
+    const found = container.querySelector<HTMLElement>(selector);
+    if (found === null) throw new Error(`Nothing matches ${selector}.`);
+    return JSON.parse(found.dataset["style"] ?? "{}") as Record<string, unknown>;
+  }
+  async function openLocal(patch: Record<string, unknown> = {}) {
+    const local = phone(patch);
+    state.hostClient = { sendBrowserCommand: vi.fn() };
+    const opened = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen", "ready", [listedPage])]) },
+    );
+    await vi.waitFor(() => expect(opened.container.textContent).toContain("Local page"));
+    return { ...opened, ...local };
+  }
+
+  it("reads its bar from its own browser and answers Back, Forward and Reload there at once", async () => {
+    const { container, manager } = await openLocal();
+    expect(text(container)).toContain("Local page chosen");
+    expect(text(container)).toContain("local.example");
+    expect(text(container)).not.toContain("listed.example");
+    const forward = [...menu().querySelectorAll("button")].find(
+      (button) => button.textContent === "Forward",
+    );
+    expect(forward?.disabled).toBe(true);
+    await pressAsync(menu(), "Back");
+    expect(manager.goBack).toHaveBeenCalledExactlyOnceWith("page-1");
+    await pressAsync(menu(), "Reload");
+    expect(manager.reload).toHaveBeenCalledExactlyOnceWith("page-1");
+    // The Host is never asked to carry the page's own controls.
+    expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
+  });
+
+  it("never offers Fit to screen: a page on this phone always fills its place", async () => {
+    await openLocal();
+    expect(menu().textContent).not.toContain("Fit to screen");
+    expect(menu().textContent).toContain("Reload");
+    expect(menu().textContent).toContain("Copy link");
+  });
+
+  it("keeps a waking page's row address and title, never a blank bar", async () => {
+    const { container } = await openLocal({ url: "about:blank", title: "" });
+    expect(text(container)).toContain("listed.example");
+  });
+
+  it("goes where the person types through its own browser, even while the Host is away", async () => {
+    const { container, manager, render } = await openLocal({
+      offlineStanding: "offline-covered",
+      offlineStandingUntil: 60_000,
+    });
+    state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
+    await render();
+    press(container, "Address, local.example");
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="Website address"]');
+    expect(field).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(field, "example.org");
+      field!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      field!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await settle();
+    expect(manager.go).toHaveBeenCalledExactlyOnceWith("page-1", "https://example.org/");
+    expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
+  });
+
+  it("presents the page's own dialog and answers it on this phone while offline", async () => {
+    const { container, manager, render, update } = await openLocal({
+      offlineStanding: "offline-covered",
+      offlineStandingUntil: 60_000,
+    });
+    state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
+    await render();
+    update({
+      dialog: { id: "dialog-1", surfaceId: "page-1", type: "confirm", message: "Leave this page?" },
+    });
+    expect(text(container)).toContain("Leave this page?");
+    await pressAsync(container, "OK");
+    expect(manager.respondDialog).toHaveBeenCalledExactlyOnceWith("page-1", {
+      accept: true,
+      dialogId: "dialog-1",
+    });
+    expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
+  });
+
+  it("says it is browsing locally while offline, pauses calmly once that runs out, and clears on return", async () => {
+    const { container, render, update } = await openLocal();
+    expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
+    update({ offlineStanding: "offline-covered", offlineStandingUntil: 60_000 });
+    state.snapshot = offlineHost([session("chosen", "ready", [listedPage])]);
+    await render();
+    expect(text(container)).toContain("Offline · Browsing locally");
+    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
+    // The page stays live and touchable under the pill.
+    expect(text(container)).toContain("Local page chosen");
+    expect(menu().querySelector<HTMLButtonElement>("button:not([disabled])")).not.toBeNull();
+    update({ offlineStanding: "offline-expired", offlineStandingUntil: null, live: false });
+    expect(text(container)).toContain("Browsing paused while offline");
+    expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
+    const back = [...menu().querySelectorAll("button")].find(
+      (button) => button.textContent === "Back",
+    );
+    expect(back?.disabled).toBe(true);
+    update({ offlineStanding: "online", live: true });
+    state.snapshot = snapshot([session("chosen", "ready", [listedPage])]);
+    await render();
+    expect(container.querySelector('[data-testid="offline-pill"]')).toBeNull();
+    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
+  });
+
+  it("keeps its bar, cover and Try again once local browsing expires with neither its view nor the Host's session", async () => {
+    const { container, render, update } = await openLocal({
+      offlineStanding: "offline-covered",
+      offlineStandingUntil: 60_000,
+    });
+    const retry = vi.fn();
+    (state.hostClient.connection as { retry: () => void }).retry = retry;
+    // The Host's browser is gone and this phone's own view has expired: only the tab row is left.
+    state.extraTabs = [pageTab({ ...listedPage, id: TabIdSchema.parse(listedPage.id) })];
+    state.snapshot = offlineHost([]);
+    await render();
+    update({ offlineStanding: "offline-expired", offlineStandingUntil: null, live: false });
+    await render();
+    expect(container.querySelectorAll('[data-testid="browser-page"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="local-tab"]')).toBeNull();
+    expect(container.querySelector('[data-testid="offline-cover"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="page-toolbar"]')).not.toBeNull();
+    expect(text(container)).toContain("Browsing paused while offline");
+    expect(text(container)).not.toContain("Opening…");
+    press(container, "Try again");
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("shows the Host's live session rather than the expired cover once the Host streams it again", async () => {
+    const { container, render, update } = await openLocal({
+      offlineStanding: "offline-covered",
+      offlineStandingUntil: 60_000,
+    });
+    // This phone's own view has expired, but the Host is back and streams the tab's session
+    // (an agent's tab): the live page is shown, not the paused cover.
+    update({ offlineStanding: "offline-expired", offlineStandingUntil: null, live: false });
+    state.snapshot = snapshot([session("chosen", "ready", [listedPage])]);
+    await render();
+    expect(container.querySelector('[data-testid="local-tab"]')).toBeNull();
+    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
+    expect(text(container)).not.toContain("Browsing paused while offline");
+    expect(text(container)).toContain("Viewing chosen");
+  });
+
+  it("says it is browsing locally when only this phone's browser link is down", async () => {
+    // The app's own link to the Home is healthy; the phone's browser stream is not.
+    const { container } = await openLocal({
+      offlineStanding: "offline-covered",
+      offlineStandingUntil: 60_000,
+    });
+    expect(text(container)).toContain("Offline · Browsing locally");
+    expect(container.querySelector('[data-testid="offline-pill"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="offline-cover"]')).toBeNull();
+  });
+
+  it("never brings back a dialog this phone answered from the Host's older word of it", async () => {
+    const dialog = {
+      id: "dialog-1",
+      surfaceId: "page-1",
+      type: "confirm",
+      message: "Leave this page?",
+    } as const;
+    const { container, render, update } = await openLocal({
+      dialog,
+      offlineStanding: "offline-covered",
+      offlineStandingUntil: 60_000,
+    });
+    // The Host still says the dialog is open: it has not heard this phone's answer yet.
+    state.snapshot = snapshot([
+      { ...session("chosen", "ready", [listedPage]), dialog } as unknown as BrowserSessionSummary,
+    ]);
+    await render();
+    expect(text(container)).toContain("Leave this page?");
+    update({ dialog: null });
+    await render();
+    expect(text(container)).not.toContain("Leave this page?");
+  });
+
+  it("keeps the same page and bar through the Host's session leaving and returning under a new id", async () => {
+    const { container, held, render } = await openLocal();
+    expect(state.localMounts).toBe(1);
+    // The Host's browser is gone for a moment; the tab stays listed.
+    state.extraTabs = [pageTab({ ...listedPage, id: TabIdSchema.parse(listedPage.id) })];
+    state.snapshot = snapshot([]);
+    await render();
+    expect(container.querySelector('[data-testid="page-toolbar"]')).not.toBeNull();
+    expect(text(container)).toContain("Local page chosen");
+    // It comes back under a new session: followed in place, never remounted.
+    held.sessionId = "renewed";
+    state.snapshot = snapshot([session("renewed", "ready", [listedPage])]);
+    await render();
+    expect(text(container)).toContain("Local page renewed");
+    expect(state.localMounts).toBe(1);
+    expect(container.querySelectorAll('[data-testid="browser-page"]')).toHaveLength(1);
+  });
+
+  describe("runs edge to edge, with its bar clear of what the screen reserves", () => {
+    it("a phone held upright: under the status bar and home indicator, its bar floating over the foot", async () => {
+      state.safeArea = { bottom: 34, left: 0, right: 0, top: 59 };
+      state.layout = { height: 844, width: 390 };
+      const { container } = await openLocal();
+      expect(styleOf(container, '[data-testid="page-content"]')).not.toHaveProperty("paddingTop");
+      expect(styleOf(container, '[data-testid="page-content"]')).not.toHaveProperty(
+        "paddingBottom",
+      );
+      expect(container.querySelector('[data-testid="page-head"]')).toBeNull();
+      const foot = container
+        .querySelector('[data-testid="page-toolbar"]')!
+        .closest<HTMLElement>('[data-style*="paddingBottom"]');
+      expect(JSON.parse(foot!.dataset["style"]!)).toMatchObject({ bottom: 0, paddingBottom: 34 });
+    });
+
+    it("a phone held sideways: the bar floats at the head, clear of the notch on either side", async () => {
+      state.window = { height: 390, width: 844 };
+      state.safeArea = { bottom: 21, left: 59, right: 59, top: 0 };
+      state.layout = { height: 390, width: 844 };
+      const { container } = await openLocal();
+      const head = container
+        .querySelector('[data-testid="page-toolbar"]')!
+        .closest<HTMLElement>('[data-style*="paddingTop"]');
+      expect(JSON.parse(head!.dataset["style"]!)).toMatchObject({
+        paddingLeft: 59,
+        paddingRight: 59,
+        paddingTop: 0,
+        top: 0,
+      });
+    });
+
+    it("an iPad: the bar stands over the page, with Back and Forward beside the address", async () => {
+      state.window = { height: 1180, width: 820 };
+      state.pair = { height: 1180, width: 820 };
+      state.safeArea = { bottom: 20, left: 0, right: 0, top: 24 };
+      state.layout = { height: 1180, width: 820 };
+      const { container } = await openLocal();
+      expect(styleOf(container, '[data-testid="page-head"]')).toMatchObject({ paddingTop: 24 });
+      expect(container.querySelector('[aria-label="Back"]')).not.toBeNull();
+      expect(menu().textContent).not.toContain("Back");
+    });
+  });
+});
+
+describe("opening a tab while its device is away", () => {
+  const runnerOffline = () =>
+    new ClientOperationError("The runner is offline.", "transient", {
+      code: "runner_offline",
+      kind: "service",
+      provenance: "host",
+      retryable: true,
+    });
+
+  it("waits calmly and asks again on its own, never saying it couldn't confirm", async () => {
+    state.activate = async () => {
+      throw runnerOffline();
+    };
+    // The wait before asking again runs on the screen's clock, held here.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { container } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen")]) },
+    );
+    await settle();
+    expect(container.textContent).toContain("Reconnecting…");
+    expect(container.textContent).not.toContain("Couldn't");
+    expect(container.textContent).not.toContain("could not open");
+    expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+    state.activate = null;
+    // Nothing is asked before the first wait is over; then it is asked once more, on its own.
+    await act(async () => vi.advanceTimersByTime(tabViewerWaitsMs[0]! - 1));
+    expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+    await act(async () => vi.advanceTimersByTime(1));
+    await settle();
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Viewing chosen");
+  });
+
+  it("says it waits for this phone when the tab is this phone's own", async () => {
+    state.phoneManager = { runnerId: studio.computerId, localPresentation: () => null };
+    state.activate = async () => {
+      throw runnerOffline();
+    };
+    const { container } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen")]) },
+    );
+    await settle();
+    expect(container.textContent).toContain("Waiting for this phone…");
+    expect(container.textContent).not.toContain("Reconnecting…");
+  });
+
+  it("still says a definite refusal plainly", async () => {
+    state.activate = async () => {
+      throw new ClientOperationError("No such tab.", "blocked", {
+        code: "not_found",
+        kind: "rejection",
+        provenance: "host",
+        retryable: false,
+      });
+    };
+    const { container } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen")]) },
+    );
+    await settle();
+    expect(container.textContent).not.toContain("Reconnecting…");
+    expect(container.textContent).toContain("Try again");
+  });
+
+  it("keeps the page through Control Center or Face ID, and asks again only after the background", async () => {
+    const { container, render } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: snapshot([session("chosen")]) },
+    );
+    expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+    state.foreground = false;
+    state.interrupted = true;
+    await render();
+    expect(container.textContent).toContain("Viewing chosen");
+    state.foreground = true;
+    state.interrupted = false;
+    await render();
+    expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("Viewing chosen");
+    state.foreground = false;
+    await render();
+    state.foreground = true;
+    await render();
+    expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+  });
+});

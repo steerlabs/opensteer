@@ -17,4 +17,16 @@ class CaptureAndDownloadPolicyTest {
     assertFalse(DownloadCookies.maySend("https://bank.example:444/page","https://bank.example/file"))
     assertFalse(DownloadCookies.maySend("about:blank","https://bank.example/file"))
   }
+  @Test fun navigationAllowsExactAboutBlankWhileDownloadUrlValidationStaysHttpHttpsOnly() {
+    assertEquals("about:blank", BrowserUrlPolicy.validateNavigationTarget("about:blank"))
+    assertEquals("https://example.test/page", BrowserUrlPolicy.validateNavigationTarget("https://example.test/page"))
+    assertEquals("http://example.test/page", BrowserUrlPolicy.validateNavigationTarget("http://example.test/page"))
+    assertThrows(BrowserFailure::class.java) { BrowserUrlPolicy.validateNavigationTarget("about:blank?x=1") }
+    assertThrows(BrowserFailure::class.java) { BrowserUrlPolicy.validateNavigationTarget("about:srcdoc") }
+    assertThrows(BrowserFailure::class.java) { BrowserUrlPolicy.validateNavigationTarget("javascript:alert(1)") }
+    assertThrows(BrowserFailure::class.java) { BrowserUrlPolicy.validateNavigationTarget("file:///etc/passwd") }
+    // Downloads (validateBrowserUrl -> validateHttpUrl) MUST remain strictly HTTP/HTTPS-only.
+    assertThrows(BrowserFailure::class.java) { BrowserUrlPolicy.validateHttpUrl("about:blank") }
+    assertEquals("https://example.test/file.pdf", BrowserUrlPolicy.validateHttpUrl("https://example.test/file.pdf"))
+  }
 }

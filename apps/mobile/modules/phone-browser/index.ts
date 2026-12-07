@@ -14,6 +14,12 @@ const native = requireNativeModule<PhoneBrowserModule>("PhoneBrowser");
 export const phoneBrowser: Browser.PhoneBrowserNativePort = {
   initialize: (input) => native.initialize(input),
   fence: (reason) => native.fence(reason),
+  ...(typeof native.currentEpoch === "function"
+    ? { currentEpoch: () => native.currentEpoch!() }
+    : {}),
+  ...(typeof native.currentLifecycle === "function"
+    ? { currentLifecycle: () => native.currentLifecycle!() }
+    : {}),
   setForeground: (input) => native.setForeground(input),
   ensureProfile: (input) => native.ensureProfile(input),
   listProfiles: (input) => native.listProfiles(input),

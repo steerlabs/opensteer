@@ -1,3 +1,4 @@
+import IphoneApps
 import UIKit
 import WebKit
 
@@ -36,6 +37,7 @@ import WebKit
   var pendingDialog: BrowserDialog?
   var externalPrompt: UIAlertController?
   var externalEpoch = -1
+  var externalPromptPersonOwned = false
   var observers: [NSKeyValueObservation] = []
   var latestPicture: UIImage?
   var frameDocuments: [String: String] = [:]
@@ -57,6 +59,11 @@ import WebKit
   var chosenSelectionId: UUID?
   var chosenWaiters: [UUID: ([[String: Any]]) -> Void] = [:]
   var popupOpener: String?
+  var mountedInteractive = false
+  var mountedHostId: String?
+  var interactionOrigin = TabInteractionOrigin()
+  var pendingRecoveryAnchor: [String: Any]?
+  var processRecovery = ProcessRecoveryPolicy()
 
   init(id: String, sessionId: String, url: URL?, storeHandle: String = "") {
     self.id = id
@@ -69,20 +76,20 @@ import WebKit
 @available(iOS 17, *)
 @MainActor final class BrowserDialog {
   let id = UUID().uuidString
-  let documentId: String
+  let policy: PageDialogPolicy
   let kind: String
   let message: String
   let defaultText: String?
-  let epoch: Int
+  var documentId: String { policy.documentId }
+  var epoch: Int { policy.epoch }
   private var completion: ((Bool, String?) -> Void)?
 
-  init(documentId: String, kind: String, message: String, defaultText: String? = nil, epoch: Int,
+  init(policy: PageDialogPolicy, kind: String, message: String, defaultText: String? = nil,
     completion: @escaping (Bool, String?) -> Void) {
-    self.documentId = documentId
+    self.policy = policy
     self.kind = kind
     self.message = message
     self.defaultText = defaultText
-    self.epoch = epoch
     self.completion = completion
   }
 
@@ -97,12 +104,16 @@ import WebKit
 @MainActor final class PhoneBrowserPool: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
   static let shared = PhoneBrowserPool()
   nonisolated static let epochGate = EpochGate()
+  nonisolated static let fenceTracker = PendingFenceTracker()
   nonisolated var gate: EpochGate { Self.epochGate }
   let world = WKContentWorld.world(name: "com.opensteer.phone-browser")
   var tabs: [String: PhoneBrowserTab] = [:]
   var state = TabPoolState()
+  var emitOwner: UUID?
+  var emitOwnerEpoch = 0
   var emit: ((String, [String: Any]) -> Void)?
   var foreground = true
+  var lifecyclePhase: PhoneLifecyclePhase = .active
   let stores = BrowserStores()
   lazy var files = BrowserFiles(pool: self)
   lazy var capture = BrowserCapture(pool: self)
@@ -117,18 +128,25 @@ import WebKit
   private var coveredHolder: UIView?
   private var cover: UIView?
   private var lifecycle: [NSObjectProtocol] = []
+  private var lifecycleUnsubscribe: (() -> Void)?
 
   override init() {
     super.init()
-    for name in [UIApplication.willResignActiveNotification, UIApplication.didReceiveMemoryWarningNotification,
+    let initial = IphoneLifecycleMonitor.shared.current
+    lifecyclePhase = initial.phase
+    foreground = initial.phase == .active
+    lifecycleUnsubscribe = IphoneLifecycleMonitor.shared.subscribe { [weak self] state in
+      let apply: @MainActor () -> Void = { self?.handleLifecycle(state) }
+      if Thread.isMainThread { MainActor.assumeIsolated(apply) }
+      else { DispatchQueue.main.async { MainActor.assumeIsolated(apply) } }
+    }
+    for name in [UIApplication.didReceiveMemoryWarningNotification,
       UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification,
       UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardDidHideNotification] {
       lifecycle.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
         MainActor.assumeIsolated {
           guard let self else { return }
-          if notification.name == UIApplication.willResignActiveNotification {
-            self.setForeground(false)
-          } else if notification.name == UIApplication.didReceiveMemoryWarningNotification {
+          if notification.name == UIApplication.didReceiveMemoryWarningNotification {
             for id in self.state.memoryPressure() { self.releaseView(id) }
             self.capture.trimPictures()
             self.emit?("memoryPressure", ["level": "critical"])
@@ -148,6 +166,53 @@ import WebKit
         }
       })
     }
+  }
+
+  func flushPendingFence() {
+    guard let pending = Self.fenceTracker.takePending() else { return }
+    applyFenceNow(epoch: pending.epoch, reason: pending.reason, fullSuspend: pending.fullSuspend)
+  }
+
+  func applyFenceNow(epoch: Int, reason: String, fullSuspend: Bool) {
+    media.fence()
+    let preservePerson = !fullSuspend
+    invalidateWork(before: epoch + 1, preservePersonInteractions: preservePerson)
+    let exemptTabId: String? = fullSuspend ? nil : tabs.values.first(where: {
+      $0.mountedInteractive && state.visible == $0.id && $0.webView?.superview is PhoneBrowserHostView
+    })?.id
+    let plan = state.applyFence(exemptVisibleTab: exemptTabId)
+    for id in plan.suspended {
+      guard let tab = tabs[id] else { continue }
+      preserveScroll(tab)
+      tab.mountedInteractive = false
+      tab.mountedHostId = nil
+      cancelDialog(tab)
+      cancelChooser(tab)
+      if let host = tab.webView?.superview as? PhoneBrowserHostView { host.tabId = nil }
+      tab.webView?.removeFromSuperview()
+    }
+    for discarded in plan.evicted {
+      releaseView(discarded)
+    }
+  }
+
+  func handleLifecycle(_ next: PhoneLifecycleState) {
+    flushPendingFence()
+    lifecyclePhase = next.phase
+    switch next.phase {
+    case .active:
+      foreground = true
+      capture.refresh()
+    case .interrupted:
+      foreground = false
+      capture.stop()
+      invalidateWork(before: gate.current + 1, preservePersonInteractions: true)
+    case .background:
+      foreground = false
+      capture.stop()
+      applyFenceNow(epoch: gate.current, reason: "background", fullSuspend: true)
+    }
+    emit?("lifecycle", ["phase": next.phase.rawValue, "seq": next.seq])
   }
 
   func tab(_ id: String, live: Bool = true) throws -> PhoneBrowserTab {
@@ -212,6 +277,7 @@ import WebKit
     view.isInspectable = false
     let personInput = BrowserPersonGesture { [weak self, weak tab] point in
       if let self, let tab {
+        tab.interactionOrigin.recordPersonTouch(at: ProcessInfo.processInfo.systemUptime)
         if tab.stagedSelection != nil {
           self.cancelChooser(tab)
           let pending = tab.pendingCalls.values
@@ -351,10 +417,36 @@ import WebKit
     guard let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
     guard let navigation, tab.navigations.current(ObjectIdentifier(navigation)) != nil else { return }
     tab.navigations.finish(ObjectIdentifier(navigation))
+    tab.processRecovery.noteLoadFinished(at: ProcessInfo.processInfo.systemUptime)
     let waiters = tab.loadWaiters.values
     tab.loadWaiters.removeAll()
     for waiter in waiters { waiter(.success(())) }
+    if let recoveryAnchor = tab.pendingRecoveryAnchor {
+      tab.pendingRecoveryAnchor = nil
+      restoreRecoveryAnchor(tab, anchor: recoveryAnchor)
+    }
     changed(tab)
+  }
+
+  private func restoreRecoveryAnchor(_ tab: PhoneBrowserTab, anchor: [String: Any]) {
+    let documentId = tab.documentId
+    Task { @MainActor [weak self, weak tab] in
+      guard let self, let tab, tab.documentId == documentId, let webView = tab.webView else { return }
+      if (try? await self.helper(tab, function: "restoreAnchor", arguments: ["argument": anchor])) != nil {
+        return
+      }
+      guard tab.documentId == documentId, tab.webView === webView else { return }
+      let scroll = webView.scrollView
+      let inset = scroll.adjustedContentInset
+      let scale = max(scroll.zoomScale, 0.01)
+      let targetX = ((anchor["x"] as? Double) ?? 0) * scale - inset.left
+      let targetY = ((anchor["y"] as? Double) ?? 0) * scale - inset.top
+      let x = ScrollAnchor.clamped(target: targetX, content: scroll.contentSize.width,
+        viewport: scroll.bounds.width, leadingInset: inset.left)
+      let y = ScrollAnchor.clamped(target: targetY, content: scroll.contentSize.height,
+        viewport: scroll.bounds.height, leadingInset: inset.top)
+      scroll.setContentOffset(CGPoint(x: x, y: y), animated: false)
+    }
   }
 
   func signalReady(_ tab: PhoneBrowserTab) {
@@ -456,6 +548,7 @@ import WebKit
   }
 
   func mount(_ input: BrowserMountInput) async throws -> [String: Any] {
+    flushPendingFence()
     try gate.check(input.epoch)
     let tab = try tab(input.tabId, live: false)
     guard let host = hosts.object(forKey: input.hostId as NSString), host.window != nil else {
@@ -479,10 +572,20 @@ import WebKit
       if let current = state.visible, current != tab.id { throw BrowserRefusal.targetSuspended }
       try state.activate(tab.id, covered: !input.interactive)
       tab.presentationGeneration = input.presentationGeneration
-      if let old = view.superview as? PhoneBrowserHostView { old.tabId = nil }
-      try holder().insertSubview(view, at: 0)
-      host.tabId = tab.id
-      host.addSubview(view)
+      tab.mountedInteractive = input.interactive
+      let needsReattach = MountAttachmentPolicy.needsReattach(
+        cachedTabId: host.tabId,
+        requestedTabId: tab.id,
+        cachedHostId: tab.mountedHostId,
+        requestedHostId: input.hostId,
+        actualParentMatchesHost: host.isPresenting(view)
+      )
+      if needsReattach {
+        if let old = view.superview as? PhoneBrowserHostView, old !== host { old.tabId = nil }
+        if view.superview !== host { host.addSubview(view) }
+        host.tabId = tab.id
+      }
+      tab.mountedHostId = input.hostId
       view.frame = host.bounds
       view.isUserInteractionEnabled = input.interactive
       host.layoutIfNeeded()
@@ -494,12 +597,15 @@ import WebKit
 
   func parkView(_ tab: PhoneBrowserTab) throws {
     guard let view = tab.webView else { throw BrowserRefusal.targetSuspended }
+    tab.mountedInteractive = false
+    tab.mountedHostId = nil
     if let old = view.superview as? PhoneBrowserHostView { old.tabId = nil }
     try holder().insertSubview(view, at: 0)
     view.isUserInteractionEnabled = false
   }
 
   func suspend(_ input: BrowserTabInput) async throws -> [String: Any] {
+    flushPendingFence()
     try gate.check(input.epoch)
     let tab = try tab(input.tabId)
     cancelDialog(tab)
@@ -509,6 +615,8 @@ import WebKit
       tab.anchor = anchor
       tab.retainedScrollOffset = tab.webView?.scrollView.contentOffset
       tab.url = tab.webView?.url ?? tab.url
+      tab.mountedInteractive = false
+      tab.mountedHostId = nil
       cancelDialog(tab)
       cancelChooser(tab)
       if let host = tab.webView?.superview as? PhoneBrowserHostView { host.tabId = nil }
@@ -521,6 +629,7 @@ import WebKit
   }
 
   func resume(_ input: BrowserTabInput, covered: Bool = true) async throws -> [String: Any] {
+    flushPendingFence()
     try input.anchor?.validate()
     var reloaded = false
     let tab: PhoneBrowserTab = try gate.perform(input.epoch) {
@@ -550,6 +659,12 @@ import WebKit
   func releaseView(_ id: String) {
     guard let tab = tabs[id] else { return }
     tab.captureGate.advance()
+    tab.mountedInteractive = false
+    tab.mountedHostId = nil
+    tab.externalPromptPersonOwned = false
+    tab.interactionOrigin.reset()
+    tab.processRecovery.reset()
+    tab.pendingRecoveryAnchor = nil
     cancelAgent(tab)
     tab.url = tab.webView?.url ?? tab.url
     cancelDialog(tab)
@@ -637,6 +752,7 @@ import WebKit
   func cancelDialog(_ tab: PhoneBrowserTab) {
     tab.externalPrompt?.dismiss(animated: false)
     tab.externalPrompt = nil
+    tab.externalPromptPersonOwned = false
     guard let dialog = tab.pendingDialog else { return }
     tab.pendingDialog = nil
     try? dialog.answer(accept: false, text: nil)
@@ -645,13 +761,23 @@ import WebKit
 
   func dialog(_ view: WKWebView, kind: String, message: String, defaultText: String? = nil,
     completion: @escaping (Bool, String?) -> Void) {
-    guard foreground, let tab = tabs.values.first(where: { $0.webView === view }) else {
+    guard let tab = tabs.values.first(where: { $0.webView === view }) else {
+      completion(false, nil)
+      return
+    }
+    let isPerson = tab.interactionOrigin.isPersonOwned(
+      mountedInteractive: tab.mountedInteractive && state.visible == tab.id,
+      hasActiveRemoteAttachment: !tab.agentOperations.isEmpty,
+      now: ProcessInfo.processInfo.systemUptime
+    )
+    guard lifecyclePhase != .background, foreground || isPerson else {
       completion(false, nil)
       return
     }
     cancelDialog(tab)
-    let dialog = BrowserDialog(documentId: tab.documentId, kind: kind, message: message,
-      defaultText: defaultText, epoch: gate.current, completion: completion)
+    let policy = PageDialogPolicy(epoch: gate.current, generation: tab.generation, documentId: tab.documentId, person: isPerson)
+    let dialog = BrowserDialog(policy: policy, kind: kind, message: message,
+      defaultText: defaultText, completion: completion)
     tab.pendingDialog = dialog
     emit?("dialog", ["tabId": tab.id, "documentId": tab.documentId,
       "dialog": ["id": dialog.id, "kind": kind, "message": String(message.prefix(16384)), "defaultText": defaultText as Any? ?? NSNull()]])
@@ -661,14 +787,31 @@ import WebKit
   }
 
   func respondDialog(_ input: BrowserDialogInput) throws {
-    try gate.perform(input.epoch) {
-      let tab = try tab(input.tabId)
-      guard tab.documentId == input.documentId, let dialog = tab.pendingDialog,
-        dialog.id == input.dialogId, dialog.epoch == input.epoch else { throw BrowserRefusal.staleDialog }
-      tab.pendingDialog = nil
-      try dialog.answer(accept: input.accept, text: input.promptText)
-      emit?("dialog", ["tabId": tab.id, "documentId": tab.documentId, "dialog": NSNull(), "dialogId": dialog.id])
+    flushPendingFence()
+    let answered: (tabId: String, documentId: String, dialogId: String) = try gate.perform(input.epoch) {
+      @MainActor func execute() throws -> (tabId: String, documentId: String, dialogId: String) {
+        let tab = try self.tab(input.tabId)
+        guard tab.documentId == input.documentId, let dialog = tab.pendingDialog,
+          dialog.id == input.dialogId,
+          dialog.policy.isCurrent(epoch: input.epoch, generation: tab.generation, documentId: input.documentId) else {
+          throw BrowserRefusal.staleDialog
+        }
+        tab.pendingDialog = nil
+        if input.channelId != nil {
+          tab.interactionOrigin.recordRemoteInteraction(at: ProcessInfo.processInfo.systemUptime)
+        }
+        try dialog.answer(accept: input.accept, text: input.promptText)
+        return (tab.id, tab.documentId, dialog.id)
+      }
+      if let channelId = input.channelId {
+        guard let admission else { throw BrowserRefusal.forbidden }
+        return try admission.performViewer(channelId: channelId, sessionId: input.sessionId, epoch: input.epoch, control: true) {
+          try execute()
+        }
+      }
+      return try execute()
     }
+    emit?("dialog", ["tabId": answered.tabId, "documentId": answered.documentId, "dialog": NSNull(), "dialogId": answered.dialogId])
   }
 
   func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
@@ -730,6 +873,40 @@ import WebKit
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
+    let recoveryURL = webView.url ?? tab.url
+    preserveScroll(tab)
+    let mountedActive = state.tabs[tab.id] == .live && webView.superview is PhoneBrowserHostView && lifecyclePhase != .background
+    if tab.processRecovery.shouldReloadInPlace(mountedActive: mountedActive, now: ProcessInfo.processInfo.systemUptime) {
+      tab.captureGate.advance()
+      cancelAgent(tab)
+      cancelDialog(tab)
+      cancelChooser(tab)
+      cancelComposition(tab)
+      tab.contextId = nil
+      let pending = tab.pendingCalls.values
+      tab.pendingCalls.removeAll(); tab.callEpochs.removeAll(); tab.callOwners.removeAll()
+      for cancel in pending { cancel(BrowserRefusal.staleDocument) }
+      tab.frames.removeAll()
+      tab.frameDocuments.removeAll()
+      tab.failedURL = nil
+      tab.readiness.provisional()
+      tab.url = recoveryURL
+      tab.pendingRecoveryAnchor = tab.anchor
+      emit?("rendererGone", ["tabIds": [tab.id], "reason": "web-content-process-terminated", "reloading": true])
+      let navId = UUID().uuidString
+      let navigation: WKNavigation?
+      if let url = recoveryURL, ["http", "https"].contains(url.scheme?.lowercased()) {
+        navigation = webView.reload() ?? webView.load(URLRequest(url: url))
+      } else {
+        navigation = loadBlank(webView)
+      }
+      if let navigation {
+        tab.navigations.submit(ObjectIdentifier(navigation), id: navId)
+        tab.navigatingId = navId
+      }
+      changed(tab)
+      return
+    }
     try? state.discard(tab.id)
     releaseView(tab.id)
     emit?("rendererGone", ["tabIds": [tab.id], "reason": "web-content-process-terminated"])

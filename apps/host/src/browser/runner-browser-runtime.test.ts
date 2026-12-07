@@ -8,6 +8,7 @@ import {
 } from "@opensteer/protocol";
 import { type RoutedHostToBrowserRelayMessage } from "@opensteer/protocol/browser-relay";
 import { afterEach, expect, it, vi } from "vitest";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import type { BrowserRuntimeConnection } from "./browser-service.js";
 import {
   RunnerBrowserHub,
@@ -17,6 +18,7 @@ import {
   type RunnerBrowserRegistry,
 } from "./runner-browser-hub.js";
 import {
+  BrowserRuntimeProtocolFailure,
   RunnerBrowserRuntimeRouter,
   type BrowserRuntimeRelayRequest,
 } from "./runner-browser-runtime.js";
@@ -149,6 +151,8 @@ interface BootOptions {
   /** The Runner refuses every browser attach with this error. */
   readonly refuseAttach?: ProtocolError;
   readonly runtimeId?: string;
+  readonly bootId?: Boot["stream"]["identity"]["bootId"];
+  readonly personTransportReattach?: 1;
   /**
    * Booted by "Stop everything on this Mac": answers as `BrowserModuleRelay`
    * does in stopped mode (`packages/runner-client/src/browser-relay.ts`, the
@@ -267,7 +271,7 @@ function restartFixture(options: { readonly copyOnRead?: boolean } = {}) {
     relayFailures,
     boot(bootOptions: BootOptions = {}): Boot {
       generation += 1;
-      const bootId = `rbt_${crypto.randomUUID()}`;
+      const bootId = bootOptions.bootId ?? RunnerBootIdSchema.parse(`rbt_${crypto.randomUUID()}`);
       const fence = RunnerAuxiliaryFrameFenceSchema.parse({
         auxiliaryStreamId: `rax_${crypto.randomUUID()}`,
         bootId,
@@ -303,7 +307,11 @@ function restartFixture(options: { readonly copyOnRead?: boolean } = {}) {
             name: "This Mac",
             runnerKind: "main",
             modules: {
-              browser: { runtimeId: bootOptions.runtimeId ?? "browser", wireVersion: 2 },
+              browser: {
+                runtimeId: bootOptions.runtimeId ?? "browser",
+                wireVersion: 2,
+                ...(bootOptions.personTransportReattach ? { personTransportReattach: 1 } : {}),
+              },
             },
           },
           streamLeaseExpiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -429,6 +437,62 @@ it("reattaches only the person's channel on the replacement boot, with fresh aut
     f.close();
   }
 });
+
+it.each(["transport-disconnected", "primary-lost"] as const)(
+  "reattaches a person's phone tab on the same boot after %s",
+  async (reason) => {
+    const f = restartFixture();
+    try {
+      const first = f.boot({ personTransportReattach: 1 });
+      expect(f.target().personTransportReattach).toBe(true);
+      const person = f.person();
+      const agent = f.agent();
+      person.ticket.mockReturnValue(JSON.stringify({ reattach: true }));
+      await vi.waitFor(() => {
+        expect(person.connection.readyState).toBe(1);
+        expect(agent.connection.readyState).toBe(1);
+      });
+
+      f.lose(first, reason);
+      expect(person.connection.readyState).toBe(0);
+      expect(agent.connection.readyState).toBe(3);
+      const next = f.boot({
+        bootId: first.stream.identity.bootId,
+        personTransportReattach: 1,
+      });
+      await vi.waitFor(() => expect(person.connection.readyState).toBe(1));
+      expect(person.prepare).toHaveBeenCalledOnce();
+      expect(person.ticket).toHaveBeenCalledOnce();
+      expect(person.errors).toEqual([]);
+      expect(person.closes).toEqual([]);
+      expect(f.of(next, "browser.attach")).toMatchObject([
+        { attachTicket: '{"reattach":true}', connectionGeneration: 2 },
+      ]);
+    } finally {
+      f.close();
+    }
+  },
+);
+
+it.each(["transport-disconnected", "primary-lost"] as const)(
+  "closes a person's ordinary Runner tab immediately after %s",
+  async (reason) => {
+    const f = restartFixture();
+    try {
+      const first = f.boot();
+      expect(f.target().personTransportReattach).toBe(false);
+      const person = f.person();
+      await vi.waitFor(() => expect(person.connection.readyState).toBe(1));
+      f.lose(first, reason);
+      expect(person.connection.readyState).toBe(3);
+      expect(person.closes).toEqual([[1011, "Browser stream lost"]]);
+      expect(person.prepare).not.toHaveBeenCalled();
+      expect(person.ticket).not.toHaveBeenCalled();
+    } finally {
+      f.close();
+    }
+  },
+);
 
 it.each([
   ["capability.grant", "the same object"],
@@ -1855,7 +1919,7 @@ it("reports a rejected attachment's reason before closing its channel", async ()
             channelId: message.channelId,
             requestId: message.requestId,
             error: {
-              code: "conflict",
+              code: "forbidden",
               message: "Profile initialization was refused",
               retryable: false,
             },
@@ -1873,8 +1937,8 @@ it("reports a rejected attachment's reason before closing its channel", async ()
   });
   try {
     const connection = router.resolve({ kind: "runner", runnerId })!.connect("ticket");
-    const errors: string[] = [];
-    connection.on("error", (error: Error) => errors.push(error.message));
+    const errors: Error[] = [];
+    connection.on("error", (error: Error) => errors.push(error));
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(
         () => reject(new Error("Rejected browser attachment never closed")),
@@ -1885,11 +1949,43 @@ it("reports a rejected attachment's reason before closing its channel", async ()
         resolve();
       });
     });
-    expect(errors).toEqual(["Profile initialization was refused"]);
+    expect(errors).toEqual([
+      expect.objectContaining({
+        code: "forbidden",
+        message: "Profile initialization was refused",
+      }),
+    ]);
+    expect(errors[0]).toBeInstanceOf(BrowserRuntimeProtocolFailure);
   } finally {
     router.close();
   }
 });
+
+it.each(["capability.grant", "browser.attach"] as const)(
+  "distinguishes startup stream loss during %s from confirmed refusal",
+  async (held) => {
+    const fixture = restartFixture();
+    const boot = fixture.boot({
+      hold: (message) => message.type === held,
+      personTransportReattach: 1,
+    });
+    try {
+      const { connection, ticket, prepare } = fixture.person();
+      const failed = new Promise<Error>((resolve) => connection.on("error", resolve));
+      await turns();
+      expect(boot.held).toHaveLength(1);
+      if (held === "capability.grant") expect(fixture.attaches()).toHaveLength(0);
+      fixture.lose(boot, "transport-disconnected");
+      if (held === "browser.attach") expect(await failed).toBeInstanceOf(OperationOutcomeUnknown);
+      else
+        expect(await failed).toMatchObject({ reason: "transport-disconnected", retryable: true });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(ticket).not.toHaveBeenCalled();
+    } finally {
+      fixture.close();
+    }
+  },
+);
 
 it("gives attachment the startup budget", async () => {
   vi.useFakeTimers();
@@ -2149,3 +2245,31 @@ it("waits for stream admission and complete inventory, independently cancels wai
   await closing;
   hub.close();
 });
+
+it.each([
+  ["bad_message", "invalid-argument", "bad_request"],
+  ["forbidden", "profile-deleted", "forbidden"],
+  ["not_found", "target-closed", "not_found"],
+  ["conflict", "unsupported-operation", "conflict"],
+  ["conflict", "outcome-unknown", "conflict"],
+] as const)(
+  "preserves a runtime attach refusal's code and reason (%s, %s)",
+  async (code, reason, expected) => {
+    const f = restartFixture();
+    try {
+      const message = "The phone refused to open its browser.";
+      f.boot({ refuseAttach: { code, reason, message, retryable: false } });
+      const person = f.person();
+      const received = new Promise<Error>((resolve) => person.connection.on("error", resolve));
+      await expect(received).resolves.toMatchObject({
+        code: expected,
+        reason,
+        message,
+        retryable: false,
+      });
+      expect(person.prepare).not.toHaveBeenCalled();
+    } finally {
+      f.close();
+    }
+  },
+);

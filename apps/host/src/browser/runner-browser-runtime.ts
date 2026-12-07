@@ -9,7 +9,6 @@ import { OpensteerError, type RunnerId } from "@opensteer/core";
 import { sameProfileBinding } from "@opensteer/database";
 import type { RunnerAuxiliaryStream, RunnerStreamLossReason } from "@opensteer/orchestration";
 import {
-  browserPoolSessionGoneReason,
   RunnerAuxiliaryFrameFenceSchema,
   RunnerAuxiliaryRequestIdSchema,
   sameRunnerAuxiliaryFence,
@@ -35,6 +34,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import WebSocket, { type RawData } from "ws";
 import { z } from "zod";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import type { BrowserLocalProfiles } from "./browser-local-profiles.js";
 import { browserRuntimeCompatibilityReason } from "./browser-runtime-compatibility.js";
 import type {
@@ -81,8 +81,8 @@ const maxPendingRequests = 64;
 const maxQueuedControlBytes = 2 * 1_024 * 1_024;
 const maxQueuedControlItems = 256;
 /**
- * How long a person's own tab keeps reconnecting after its Runner restarts:
- * once, from the first loss, however many restarts follow inside it.
+ * How long a person's own tab keeps reconnecting after an eligible stream loss,
+ * measured from the first loss across any replacement streams.
  *
  * It is the browser runtime's promise that bounds it. When the old Runner's
  * bridge closes during a restart, the runtime keeps the person's detached tab
@@ -103,6 +103,7 @@ const maxQueuedControlItems = 256;
 const personReconnectDeadlineMs = 15_000;
 
 interface PendingRequest {
+  attachHandedOff?: true;
   readonly erasure?: { binding: LocalProfileBinding; deletionId: string };
   readonly capability: BrowserCapabilityReference | undefined;
   readonly channelId: BrowserChannelId | undefined;
@@ -273,6 +274,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
     signal: AbortSignal,
     oldBootId: string | undefined,
     admitted: (stream: RunnerAuxiliaryStream) => T,
+    previousFence?: RunnerAuxiliaryFrameFence,
   ): Promise<T> {
     return new Promise((resolve, reject) => {
       const finish = (error?: unknown, value?: T) => {
@@ -286,7 +288,12 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
         if (signal.aborted) return abort();
         if (this.#closed) return finish(relayError("The browser relay router is closed."));
         const stream = this.#registry.stream(runnerId);
-        if (!stream || (oldBootId !== undefined && stream.identity.bootId === oldBootId)) return;
+        if (
+          !stream ||
+          (oldBootId !== undefined && stream.identity.bootId === oldBootId) ||
+          (previousFence && sameRunnerAuxiliaryFence(stream.fence, previousFence))
+        )
+          return;
         const reason = this.#admissionReason(stream);
         if (!reason) finish(undefined, admitted(stream));
         else if (!this.pendingAdmission(runnerId)) finish(relayError(reason));
@@ -312,6 +319,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       throw new OpensteerError({
         code: "runner_offline",
         message: incompatibility,
+        retryable: this.pendingAdmission(placement.runnerId),
       });
     }
     const expectedFence = stream.fence;
@@ -339,6 +347,8 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       tabRestoreVersion: browser.tabRestoreVersion === 1,
       popupFollowVersion: browser.popupFollowVersion === 1,
       actorClaim: browser.actorClaim === 1,
+      homeAddresses: browser.actorClaim === 1 && stream.identity.device?.form !== "phone",
+      personTransportReattach: browser.personTransportReattach === 1,
       computer: { name: stream.identity.name, runnerId: placement.runnerId },
       wholeContextCdp: browser.wholeContextCdp === 1 && browser.standardCdpLeaseRecovery === 1,
       standardCdpLineage: browser.standardCdpLineage === 1,
@@ -448,7 +458,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
     const error = new Error("The browser relay router is closed.");
     for (const pending of this.#pending.values()) {
       clearTimeout(pending.timer);
-      pending.reject(error);
+      pending.reject(attachLoss(pending, error));
     }
     this.#pending.clear();
     this.#lateErasures.clear();
@@ -508,7 +518,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       if (this.#closed) throw new Error("The browser relay router is closed.");
       const stream = this.#requireExpectedStream(runnerId, expectedFence);
       const reason = this.#admissionReason(stream);
-      if (reason) throw relayError(reason);
+      if (reason) throw runnerUnavailable(reason);
       placementLease = await this.#acquirePlacementLease(stream, runtimeId);
       if (placementLease.renewal) await placementLease.renewal;
       this.#assertCurrentPlacementLease(placementLease);
@@ -536,6 +546,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
         capability: activePlacementLease.capability,
         channelId,
         expectedType: "browser.attached",
+        onAttachHandoff: restart ? undefined : () => (connection.attachHandedOff = true),
         // Initial page readiness shares the Host opening budget.
         timeoutMs: 20_000,
         message: {
@@ -554,6 +565,10 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       }
       if (attached.type !== "browser.attached")
         throw relayError("The browser did not acknowledge attachment.");
+      if (activePlacementLease.released)
+        throw connection.attachHandedOff
+          ? unconfirmedAttach()
+          : runnerUnavailable("The computer's browser stream went away.");
       const initialPage = attached.initialPage;
       connection.initialPage = initialPage;
       connection.standardCdpMode = attached.standardCdpMode;
@@ -567,7 +582,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       const normalized = normalizeError(error);
       if (
         restart?.restarted === true &&
-        !protocolRejection.has(normalized) &&
+        !(normalized instanceof BrowserRuntimeProtocolFailure) &&
         connection.readyState === WebSocket.CONNECTING
       ) {
         // #handleDisconnect already forgot the channel and dropped what it queued.
@@ -826,7 +841,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
           message.channelId ?? undefined,
           pending.capability,
         );
-        pending.reject(protocolFailure(message.error));
+        pending.reject(new BrowserRuntimeProtocolFailure(message.error));
         return;
       }
       const late = this.#lateErasures.get(message.requestId);
@@ -843,7 +858,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       const channel = this.#channels.get(message.channelId);
       if (!channel) return;
       this.#requireChannel(stream, message.channelId, message.capability);
-      channel.connection.acceptError(protocolFailure(message.error));
+      channel.connection.acceptError(new BrowserRuntimeProtocolFailure(message.error, false));
       this.#dropChannel(channel, 1011, "Browser relay channel failed");
       return;
     }
@@ -887,7 +902,12 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
         "capability" in message ? message.capability : undefined,
       );
       if (pending.expectedType !== message.type) {
-        pending.reject(new Error("The browser relay returned the wrong correlated response."));
+        pending.reject(
+          attachLoss(
+            pending,
+            new Error("The browser relay returned the wrong correlated response."),
+          ),
+        );
         throw relayError("The browser relay returned the wrong correlated response.");
       }
       pending.resolve(message);
@@ -911,7 +931,12 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       if (pending) {
         this.#assertPendingResponse(pending, stream, message.channelId, message.capability);
         if (pending.expectedType !== "browser.closed") {
-          pending.reject(new Error("The browser relay returned the wrong correlated response."));
+          pending.reject(
+            attachLoss(
+              pending,
+              new Error("The browser relay returned the wrong correlated response."),
+            ),
+          );
           throw relayError("The browser close response is unexpected.");
         }
         pending.resolve(message);
@@ -929,7 +954,11 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
   }
 
   #handleDisconnect(stream: RunnerAuxiliaryStream, reason: RunnerStreamLossReason): void {
-    if (reason === "device-restarting")
+    const canReattach =
+      reason === "device-restarting" ||
+      (stream.identity.modules.browser?.personTransportReattach === 1 &&
+        (reason === "transport-disconnected" || reason === "primary-lost"));
+    if (canReattach)
       for (const watch of this.#restartWatches)
         if (sameRunnerAuxiliaryFence(watch.fence, stream.fence)) watch.restarted = true;
     for (const [id, late] of this.#lateErasures)
@@ -946,7 +975,12 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       lease.renewalTimer = undefined;
       this.#leaseByPlacement.delete(key);
     }
-    const error = relayError("The computer's browser stream went away.", true);
+    const error = new OpensteerError({
+      code: "conflict",
+      message: "The computer's browser stream went away.",
+      reason,
+      retryable: true,
+    });
     for (const [requestId, pending] of this.#pending) {
       if (
         pending.runnerId !== stream.fence.runnerId ||
@@ -956,23 +990,27 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       }
       this.#pending.delete(requestId);
       clearTimeout(pending.timer);
-      pending.reject(error);
+      pending.reject(attachLoss(pending, error));
     }
     for (const channel of this.#channels.values()) {
       if (!sameRunnerAuxiliaryFence(channel.placementLease.fence, stream.fence)) continue;
       const reconnect = channel.connection.reconnect;
       if (
-        reason === "device-restarting" &&
+        canReattach &&
         channel.reconnecting &&
         channel.connection.readyState === WebSocket.CONNECTING
       ) {
-        // #reconnectPerson owns this connection and will retry on the next boot.
-        // Nothing this boot sent may reach the person once a later boot opens.
+        // #reconnectPerson owns this connection and will retry on the next stream.
+        // Discard frames from the interrupted stream before its replacement opens.
         channel.connection.discardQueued();
         this.#forgetChannel(channel);
+      } else if (channel.connection.readyState === WebSocket.CONNECTING && !channel.reconnecting) {
+        // The pending attach reports the correlated refusal or loss before closing this channel.
+        continue;
       } else if (
-        reason === "device-restarting" &&
+        canReattach &&
         reconnect &&
+        reconnect.canReconnect?.() !== false &&
         channel.connection.prepareForRestart()
       ) {
         this.#forgetChannel(channel);
@@ -992,7 +1030,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
     lease: PlacementCapabilityLease,
     oldStream: RunnerAuxiliaryStream,
   ): Promise<void> {
-    // One deadline from the first loss, for every boot that follows it.
+    // One deadline for every replacement after the first loss.
     const expired = new AbortController();
     const timer = setTimeout(() => expired.abort(), personReconnectDeadlineMs);
     timer.unref();
@@ -1005,7 +1043,8 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       );
     expired.signal.addEventListener("abort", expire, { once: true });
     const deadline = AbortSignal.any([connection.lifetime, expired.signal]);
-    let previousBootId = oldStream.identity.bootId;
+    const allowSameBoot = oldStream.identity.modules.browser?.personTransportReattach === 1;
+    let previousFence = oldStream.fence;
     try {
       await reconnect.prepare();
       while (true) {
@@ -1013,15 +1052,16 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
         let watch = await this.#waitForAdmission(
           lease.runnerId,
           deadline,
-          previousBootId,
+          allowSameBoot ? undefined : previousFence.bootId,
           (stream) => this.#watchRestart(stream.fence),
+          allowSameBoot ? previousFence : undefined,
         );
         try {
           const stream = this.#registry.stream(lease.runnerId);
           if (!stream || !sameRunnerAuxiliaryFence(stream.fence, watch.fence)) {
-            // The boot that ended the wait is already gone again.
+            // The stream that ended the wait is already gone again.
             if (watch.restarted) {
-              previousBootId = watch.fence.bootId;
+              previousFence = watch.fence;
               continue;
             }
             if (!stream) throw relayError("The browser computer could not reconnect the page.");
@@ -1030,7 +1070,10 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
           }
           if (
             stream.identity.modules.browser?.runtimeId !== lease.runtimeId ||
-            stream.identity.bootId === previousBootId
+            (stream.identity.bootId === previousFence.bootId &&
+              (!allowSameBoot ||
+                stream.identity.modules.browser?.personTransportReattach !== 1 ||
+                sameRunnerAuxiliaryFence(stream.fence, previousFence)))
           )
             throw relayError("The browser computer could not reconnect the page.");
           const outcome = await this.#open(
@@ -1042,7 +1085,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
             watch,
           );
           if (outcome !== "restarting") return;
-          previousBootId = stream.identity.bootId;
+          previousFence = stream.fence;
         } finally {
           this.#restartWatches.delete(watch);
         }
@@ -1205,6 +1248,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       readonly capability?: BrowserCapabilityReference;
       readonly channelId?: BrowserChannelId;
       readonly expectedType: PendingRequest["expectedType"];
+      readonly onAttachHandoff?: (() => void) | undefined;
       readonly message: Record<string, unknown>;
       readonly timeoutMs?: number | null | undefined;
       readonly erasure?: { binding: LocalProfileBinding; deletionId: string };
@@ -1238,10 +1282,10 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
               if (!pending) return;
               this.#pending.delete(id);
               if (pending.erasure) this.#lateErasures.set(id, pending);
-              reject(relayError("The browser relay request timed out.", true));
+              reject(attachLoss(pending, relayError("The browser relay request timed out.", true)));
             }, options.timeoutMs ?? this.#requestTimeoutMs);
       timer?.unref();
-      this.#pending.set(id, {
+      const pending: PendingRequest = {
         ...(options.erasure ? { erasure: options.erasure } : {}),
         capability: options.capability,
         channelId: options.channelId,
@@ -1251,7 +1295,19 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
         reject,
         resolve,
         timer,
-      });
+      };
+      if (options.onAttachHandoff) {
+        const stream = this.#registry.stream(runnerId);
+        if (!stream || !sameRunnerAuxiliaryFence(stream.fence, fence)) {
+          clearTimeout(timer);
+          reject(runnerUnavailable("The computer's browser stream went away."));
+          return;
+        }
+        // From the transport handoff onward, loss alone cannot prove the page did not open.
+        pending.attachHandedOff = true;
+        options.onAttachHandoff();
+      }
+      this.#pending.set(id, pending);
       void this.#registry
         .send(runnerId, { ...options.message, requestId: id } as BrowserRuntimeRelayRequest)
         .catch((error: unknown) => {
@@ -1262,7 +1318,7 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
           const stream = this.#registry.stream(runnerId);
           if (timer && stream && sameRunnerAuxiliaryFence(stream.fence, fence)) return;
           const pending = this.#takePending(id);
-          pending?.reject(error);
+          if (pending) pending.reject(attachLoss(pending, error));
         });
     });
   }
@@ -1280,7 +1336,9 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       (pending.capability &&
         (!capability || !sameBrowserCapability(pending.capability, capability)))
     ) {
-      pending.reject(new Error("The browser relay response fence is not correlated."));
+      pending.reject(
+        attachLoss(pending, new Error("The browser relay response fence is not correlated.")),
+      );
       throw relayError("The browser relay response fence is not correlated.");
     }
   }
@@ -1337,9 +1395,9 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
     expectedFence: RunnerAuxiliaryFrameFence,
   ): RunnerAuxiliaryStream {
     const stream = this.#registry.stream(runnerId);
-    if (!stream) throw relayError("That computer's browser is not connected.");
+    if (!stream) throw runnerUnavailable("That computer's browser is not connected.");
     if (!sameRunnerAuxiliaryFence(stream.fence, expectedFence)) {
-      throw relayError("That computer's browser stream was replaced.");
+      throw runnerUnavailable("That computer's browser stream was replaced.");
     }
     return stream;
   }
@@ -1388,6 +1446,7 @@ class RunnerBrowserConnection extends EventEmitter implements BrowserRuntimeConn
   #pumpScheduled = false;
   readonly #router: RunnerBrowserRuntimeRouter;
   initialPage: InitialPageReady | undefined;
+  attachHandedOff = false;
   standardCdpMode: StandardCdpMode | undefined;
   readonly raw: { reader: RawCdpChunks; writer: RawCdpWriter } | undefined;
   readyState: number = WebSocket.CONNECTING;
@@ -1542,13 +1601,13 @@ function runnerPlacementKey(runnerId: RunnerId, runtimeId: string): string {
   return `device:${runnerId}:${runtimeId}`;
 }
 
-/**
- * The relay's failures are all the same kind of thing to a caller: this Runner
- * cannot serve the session right now, and whether waiting helps is the only
- * distinction worth keeping.
- */
+/** A failure generated by the relay, independently of any Runtime reply. */
 function relayError(message: string, retryable = false): OpensteerError {
   return new OpensteerError({ code: retryable ? "conflict" : "forbidden", message, retryable });
+}
+
+function runnerUnavailable(message: string): OpensteerError {
+  return new OpensteerError({ code: "runner_offline", message, retryable: true });
 }
 
 function requestId(prefix: string): RunnerAuxiliaryRequestId {
@@ -1563,15 +1622,26 @@ function capabilityReference(lease: BrowserCapabilityLease): BrowserCapabilityRe
   };
 }
 
-const protocolRejection = new WeakSet<Error>();
+function unconfirmedAttach(): OperationOutcomeUnknown {
+  return new OperationOutcomeUnknown("Couldn't confirm that the browser opened.");
+}
 
-function protocolFailure(error: ProtocolError): Error {
-  const failure =
-    error.code === "not_found" && error.reason === browserPoolSessionGoneReason
-      ? new OpensteerError({ code: "not_found", reason: error.reason, message: error.message })
-      : relayError(error.message, error.retryable);
-  protocolRejection.add(failure);
-  return failure;
+function attachLoss(pending: PendingRequest, cause: unknown): unknown {
+  return pending.attachHandedOff ? unconfirmedAttach() : cause;
+}
+
+export class BrowserRuntimeProtocolFailure extends OpensteerError {
+  readonly correlated: boolean;
+
+  constructor(error: ProtocolError, correlated = true) {
+    super({
+      code: error.code === "bad_message" ? "bad_request" : error.code,
+      message: error.message,
+      retryable: error.retryable,
+      ...(error.reason ? { reason: error.reason } : {}),
+    });
+    this.correlated = correlated;
+  }
 }
 
 function normalizeError(error: unknown): Error {

@@ -7,7 +7,7 @@ import type {
   BrowserCapabilityReference,
   BrowserChannelId,
 } from "@opensteer/protocol/browser-relay";
-import type { NativeTabMetadata } from "./native-port.js";
+import type { NativeTabMetadata, PhoneLifecycleState } from "./native-port.js";
 
 export type PhoneTabState = "live-visible" | "live-covered" | "retained" | "discarded" | "closed";
 export interface PhoneTab {
@@ -51,4 +51,30 @@ export interface PhoneChannel {
 }
 export function isLive(tab: PhoneTab): boolean {
   return tab.state === "live-visible" || tab.state === "live-covered";
+}
+
+let nativeLifecycle: PhoneLifecycleState | null = null;
+const lifecycleListeners = new Set<() => void>();
+
+export function publishNativeLifecycle(state: PhoneLifecycleState): void {
+  if (nativeLifecycle && state.seq <= nativeLifecycle.seq) return;
+  nativeLifecycle = state;
+  for (const listener of lifecycleListeners) listener();
+}
+
+export function resetNativeLifecycle(): void {
+  if (!nativeLifecycle) return;
+  nativeLifecycle = null;
+  for (const listener of lifecycleListeners) listener();
+}
+
+export function subscribeNativeLifecycle(listener: () => void): () => void {
+  lifecycleListeners.add(listener);
+  return () => {
+    lifecycleListeners.delete(listener);
+  };
+}
+
+export function getNativeLifecyclePhase() {
+  return nativeLifecycle?.phase ?? null;
 }

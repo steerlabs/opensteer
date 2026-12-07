@@ -40,6 +40,11 @@
 - **Stop while watching** interrupts the picture until the viewer reconnects.
 - **A Mac's sleep notice** reaches the device Runners it serves, not the Runner of a Home on the
   same Mac, and ends only connected agents' computer-use scripts.
+- **Phone browser local offline standing lasts up to 30 minutes.** An already-open tab on the
+  phone's native browser can keep browsing locally for up to 30 minutes after losing contact with
+  the Home; a Home-side revocation that cannot reach the phone takes effect once the phone
+  reconnects or local standing expires. Explicit device removal, sign-out, or profile erasure on
+  the phone ends local standing immediately.
 - **Backups and the old VM.** "Last backup" is what the Cloud Computer reported. A replaced VM is
   deleted once the account issued the owner a sign-in to the new one, not once a session there is
   proved.

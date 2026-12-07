@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyClientFailure,
   clientEndpointUnavailable,
+  ClientOperationError,
   hostUnanswered,
   isMissingClientResource,
 } from "./operation-error.js";
@@ -148,3 +149,29 @@ it("distinguishes confirmed refusal from an unknown commit outcome", () => {
     ),
   ).toBe(false);
 });
+
+it.each([
+  [refused("bad_request", 400, { retryable: true }), "rejection", undefined],
+  [refused("forbidden", 403, { retryable: true }), "rejection", undefined],
+  [refused("runner_offline", 503), "service", undefined],
+  [
+    refused("runner_offline", 503, { reason: "runner-unavailable", retryable: true }),
+    "service",
+    undefined,
+  ],
+  [refused("internal", 500, { reason: "invalid-payload" }), "local", undefined],
+  [refused("internal", 500, { reason: "invalid-response" }), "protocol", undefined],
+  [refused("internal", 500), "service", true],
+  [refused("internal", 500, { reason: "transport-timed-out" }), "transport", true],
+  [refused("conflict", 409, { reason: "outcome-unknown" }), "rejection", true],
+  [new HostTransportError("unreachable"), "transport", undefined],
+  [new HostTransportError("unreachable", { outcomeUnknown: true }), "transport", true],
+  [new ClientOperationError("A local operation timed out.", "transient"), "unexpected", undefined],
+] as const)(
+  "keeps retryability separate from an indeterminate outcome (%#)",
+  (error, kind, outcomeUnknown) => {
+    const failure = classifyClientFailure(error);
+    expect(failure.kind).toBe(kind);
+    expect(failure.outcomeUnknown).toBe(outcomeUnknown);
+  },
+);

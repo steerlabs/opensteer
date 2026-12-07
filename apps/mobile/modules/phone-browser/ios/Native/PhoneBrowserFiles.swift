@@ -14,13 +14,14 @@ struct BrowserStagedSelection {
 @available(iOS 17, *)
 @MainActor final class BrowserChooser {
   let id = UUID().uuidString
-  let documentId: String
-  let epoch: Int
+  let policy: PageChooserPolicy
   let multiple: Bool
+  var documentId: String { policy.documentId }
+  var epoch: Int { policy.epoch }
   var completion: (([URL]?) -> Void)?
   var picker: UIDocumentPickerViewController?
-  init(documentId: String, epoch: Int, multiple: Bool, completion: @escaping ([URL]?) -> Void) {
-    self.documentId = documentId; self.epoch = epoch; self.multiple = multiple; self.completion = completion
+  init(policy: PageChooserPolicy, multiple: Bool, completion: @escaping ([URL]?) -> Void) {
+    self.policy = policy; self.multiple = multiple; self.completion = completion
   }
   func finish(_ urls: [URL]?) {
     let callback = completion; completion = nil
@@ -236,7 +237,8 @@ struct BrowserStagedSelection {
   }
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
     guard let tab = pool.tabs.values.first(where: { $0.chooser?.picker === controller }), let chooser = tab.chooser,
-      chooser.epoch == pool.gate.current, tab.documentId == chooser.documentId, pool.foreground else {
+      chooser.policy.isCurrent(epoch: pool.gate.current, generation: tab.generation, documentId: tab.documentId),
+      pool.lifecyclePhase != .background else {
       documentPickerWasCancelled(controller); return
     }
     do {
@@ -289,11 +291,19 @@ struct BrowserStagedSelection {
   @available(iOS 18.4, *)
   func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
-    guard foreground, let tab = tabs.values.first(where: { $0.webView === webView }) else { completionHandler(nil); return }
+    guard let tab = tabs.values.first(where: { $0.webView === webView }) else { completionHandler(nil); return }
     let staged = tab.stagedChooser
     let selection = tab.stagedSelection
+    let isPerson = !staged && selection == nil && !tab.inputBusy &&
+      tab.interactionOrigin.isPersonOwned(
+        mountedInteractive: tab.mountedInteractive && state.visible == tab.id,
+        hasActiveRemoteAttachment: !tab.agentOperations.isEmpty,
+        now: ProcessInfo.processInfo.systemUptime
+      )
+    guard lifecyclePhase != .background, foreground || isPerson else { completionHandler(nil); return }
     cancelChooser(tab, preserving: selection?.operationId)
-    let chooser = BrowserChooser(documentId: tab.documentId, epoch: gate.current, multiple: parameters.allowsMultipleSelection,
+    let policy = PageChooserPolicy(epoch: gate.current, generation: tab.generation, documentId: tab.documentId, person: isPerson)
+    let chooser = BrowserChooser(policy: policy, multiple: parameters.allowsMultipleSelection,
       completion: completionHandler)
     tab.chooser = chooser
     if let selection {
@@ -328,10 +338,12 @@ struct BrowserStagedSelection {
 
   func respondUpload(_ input: BrowserUploadInput) throws -> [[String: Any]] {
     guard #available(iOS 18.4, *) else { throw BrowserRefusal.unsupportedOperation }
+    flushPendingFence()
     return try gate.perform(input.epoch) {
       let tab = try tab(input.tabId)
-      guard let chooser = tab.chooser, chooser.id == input.chooserId, chooser.documentId == input.documentId,
-        tab.documentId == input.documentId, chooser.epoch == input.epoch, chooser.picker == nil else { throw BrowserRefusal.staleChooser }
+      guard let chooser = tab.chooser, !chooser.policy.person, chooser.id == input.chooserId,
+        chooser.policy.isCurrent(epoch: input.epoch, generation: tab.generation, documentId: input.documentId),
+        tab.documentId == input.documentId, chooser.picker == nil else { throw BrowserRefusal.staleChooser }
       let selected = try files.selected(input.stagedFileIds, session: tab.sessionId)
       guard chooser.multiple || selected.count <= 1 else { throw BrowserRefusal.invalidArgument }
       tab.chooser = nil; chooser.finish(selected.isEmpty ? nil : selected.map(\.url))

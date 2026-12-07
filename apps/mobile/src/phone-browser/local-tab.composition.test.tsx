@@ -90,8 +90,8 @@ test.each([false, true])(
     const f = await setup();
     const original = f.manager.localPresentation(f.deploymentId, f.surfaceId)!;
     if (restore) {
-      await f.manager.setForeground(false);
-      await f.manager.setForeground(true);
+      await f.native.transition("background");
+      await f.native.transition("active");
       await f.reconnect();
       await f.open("agent-tab");
       await f.agentAttach();
@@ -265,16 +265,14 @@ test.each([false, true])(
     const root = createRoot(container);
     const present = vi.spyOn(f.manager, "presentTab");
     const hide = vi.spyOn(f.manager, "hideTab");
-    const render = (presence: PagePresence, liveSession = !restore) =>
+    const render = (presence: PagePresence) =>
       root.render(
         <LocalPhoneTab
           presence={presence}
-          available
           deploymentId={f.deploymentId}
           hostClient={client}
           manager={f.manager}
           admission={restore ? original : admission}
-          liveSession={liveSession}
           status={(message) => <div>{message}</div>}
         />,
       );
@@ -292,8 +290,9 @@ test.each([false, true])(
           ).toBeDefined(),
         { timeout: 1000 },
       );
-      // The screen's own activation binds a live page's viewer before the page draws.
-      if (!restore) await client.activateTab(tabId);
+      // The screen's own viewer is the one Open of the tab: it binds a live page's viewer, or has
+      // the Host restore a sleeping one, before the page draws. The page never asks itself.
+      await client.activateTab(tabId);
       await act(async () => render(front));
       expect(container.textContent).toBe("Opening…");
       expect(present).not.toHaveBeenCalled();
@@ -343,7 +342,7 @@ test.each([false, true])(
       }
       // A sheet over the page, then a screen over it: the page, its viewer and its slot stay.
       for (const covered of [underSheet, offScreen, front]) {
-        await act(async () => render(covered, true));
+        await act(async () => render(covered));
         expect(container.textContent).toBe("Presented");
         expect(f.presentation().state).toBe("live-visible");
       }
@@ -352,7 +351,7 @@ test.each([false, true])(
       expect(present).toHaveBeenCalledTimes(1);
       expect(hide).not.toHaveBeenCalled();
       if (restore) expect(dispatch).toHaveBeenCalledTimes(1);
-      await act(async () => render(background, true));
+      await act(async () => render(background));
       await vi.waitFor(
         () =>
           expect(f.presentation().state, "The hidden local tab never returned to sleep").toBe(
@@ -361,7 +360,7 @@ test.each([false, true])(
         { timeout: 1_000 },
       );
       act(publish);
-      await act(async () => render(front, true));
+      await act(async () => render(front));
       expect(container.textContent).toBe("Opening…");
       expect(present).toHaveBeenCalledTimes(1);
       expect(viewers()).toHaveLength(2);

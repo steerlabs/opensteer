@@ -4,12 +4,29 @@ import { describe, expect, it } from "vitest";
 import {
   HarnessInstanceCatalogSchema,
   HarnessInstanceCatalogViewSchema,
+  RunnerBrowserModuleSchema,
   RunnerCommandSchema,
   RunnerDescriptorSchema,
   RunnerHarnessDriverSchema,
   RunnerHarnessDriverViewSchema,
   RunnerWireProofSchema,
 } from "./runner.js";
+
+it("recognizes only version one of the person transport reattach capability", () => {
+  const browser = { runtimeId: "phone" };
+  expect(RunnerBrowserModuleSchema.parse(browser)).not.toHaveProperty("personTransportReattach");
+  expect(
+    RunnerBrowserModuleSchema.parse({ ...browser, actorClaim: 1, personTransportReattach: 1 }),
+  ).toMatchObject({ actorClaim: 1, personTransportReattach: 1 });
+  expect(
+    RunnerBrowserModuleSchema.parse({ ...browser, personTransportReattach: 2 })
+      .personTransportReattach,
+  ).toBeUndefined();
+  for (const version of [0, -1, 1.5, "1"])
+    expect(
+      RunnerBrowserModuleSchema.safeParse({ ...browser, personTransportReattach: version }).success,
+    ).toBe(false);
+});
 
 const source = {
   sourceId: "openai",

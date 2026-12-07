@@ -102,10 +102,36 @@ final class PhoneBrowserTransportTests: XCTestCase {
     let ios = try vector("phone-descriptors")["ios"] as! [String: Any]
     let browser = ios["browser"] as! [String: Any]
     let qualification = ios["qualification"] as! [String: Any]
+    XCTAssertEqual(browser["actorClaim"] as? Int, 1)
+    XCTAssertEqual(browser["personTransportReattach"] as? Int, 1)
     XCTAssertEqual(try PhoneBrowserValidation.descriptor(browser, qualification: qualification),
       (browser["localProfileStorage"] as! [String: Any])["storageInstanceId"] as? String)
     XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser.merging(["unknown": 1]) { _, next in next }, qualification: qualification))
+    XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser.merging(["actorClaim": 2]) { _, next in next }, qualification: qualification))
+    XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser.merging(["personTransportReattach": true]) { _, next in next }, qualification: qualification))
     XCTAssertThrowsError(try PhoneBrowserValidation.descriptor(browser, qualification: qualification.merging(["agentActions": false]) { _, next in next }))
+  }
+
+  func testTicketClaimsAcceptValidActorAndReattachAndRejectInvalid() throws {
+    let fixture = try vector("attach-tickets")
+    let base = fixture["claims"] as! [String: Any]
+    for actor in ["person", "agent"] {
+      var valid = base
+      valid["actor"] = actor
+      valid["reattach"] = true
+      XCTAssertNoThrow(try PhoneBrowserTickets.validateClaims(valid))
+    }
+    for invalid: [String: Any] in [
+      ["reattach": false],
+      ["reattach": 1],
+      ["reattach": "true"],
+      ["actor": "other"],
+      ["actor": 1],
+      ["actor": true],
+      ["actor": ["kind": "person"]],
+    ] {
+      XCTAssertThrowsError(try PhoneBrowserTickets.validateClaims(base.merging(invalid) { _, next in next }))
+    }
   }
 
   func testSignedInvalidClaimsAndNoncanonicalSignatureAreRefused() throws {
@@ -363,8 +389,9 @@ final class PhoneBrowserTransportTests: XCTestCase {
     XCTAssertNotNil(events.last!["authorityHandle"])
     XCTAssertFalse(String(decoding: try JSONSerialization.data(withJSONObject: events.last!), as: UTF8.self).contains(token))
     connection.offline(reason: "reconnect")
-    XCTAssertEqual(connection.epoch, 0)
+    XCTAssertEqual(connection.epoch, 1)
     XCTAssertEqual(events.last!["state"] as? String, "offline")
+    XCTAssertEqual(events.last!["epoch"] as? Int, 1)
     XCTAssertEqual(events.last!["reason"] as? String, "reconnect")
     XCTAssertEqual(try AuxiliaryFence(events.last!["fence"] as! [String: Any]), try AuxiliaryFence(fence))
     let dropped = expectation(description: "Writer from a lost stream drops native pictures")
@@ -374,6 +401,8 @@ final class PhoneBrowserTransportTests: XCTestCase {
     XCTAssertEqual(sends.binaryCount(), 0, "Pictures of tabs never travel on the browser module stream")
     XCTAssertThrowsError(try connection.permit(permit, epoch: 0))
     try connection.adopt(welcome, sender: { _, completion in completion(nil) }, close: {})
+    XCTAssertEqual(events.last!["state"] as? String, "online")
+    XCTAssertEqual(events.last!["epoch"] as? Int, 1)
     try connection.receive(fence.merging(["type": "capability.grant", "lease": lease, "requestId": "grant"]) { _, next in next })
     try connection.receive(attach)
     let nextHandle = (events.last!["message"] as! [String: Any])["attachHandle"] as! String
@@ -521,6 +550,269 @@ final class PhoneBrowserTransportTests: XCTestCase {
     try connection.receive(currentFence.merging(["type": "capability.grant", "requestId": "grant2", "lease": replacement.merging(["expiresAt": "2026-11-09T12:00:01.000Z"]) { _, next in next }]) { _, next in next })
     queue.resume()
     await fulfillment(of: [replacedCapability], timeout: 2)
+  }
+
+  func testRealisticHostSignedPhoneAttachTicketAndUnexpectedHomeAddressesRejection() throws {
+    let fixture = try vector("attach-tickets")
+    let now = (fixture["now"] as! NSNumber).int64Value
+    let key = Curve25519.Signing.PrivateKey()
+    let header = IphoneProofs.base64url(try JSONSerialization.data(withJSONObject: ["alg": "EdDSA", "kid": "host-k1", "typ": "opensteer-browser-attach+jwt"]))
+    let keys: [[String: Any]] = [["keyId": "host-k1", "publicKeyPem": IphoneProofs.publicKeyPem(key)]]
+    func sign(_ claims: [String: Any]) throws -> String {
+      let body = header + "." + IphoneProofs.base64url(try JSONSerialization.data(withJSONObject: claims))
+      return body + "." + IphoneProofs.base64url(try key.signature(for: Data(body.utf8)))
+    }
+    let realisticClaims: [String: Any] = [
+      "audience": "opensteer-browser-runtime",
+      "wireVersion": 2,
+      "runtimeId": "phone",
+      "sessionId": "bsn_11111111-1111-4111-8111-111111111111",
+      "subject": "usr_person",
+      "access": "read-write",
+      "creationOrigin": "person",
+      "actor": "person",
+      "reattach": true,
+      "nonce": "host-signed-phone-reattach-nonce-01",
+      "issuedAt": "2026-11-09T12:00:00.000Z",
+      "expiresAt": "2026-11-09T12:01:00.000Z",
+      "operationExpiresAt": "2026-11-09T12:00:20.000Z",
+      "remainingBudgetMs": 15000,
+      "passkeys": 1,
+      "navigationVersion": 1,
+      "navigationAttributionVersion": 1,
+      "editingVersion": 2,
+      "clipboard": true,
+      "basicInput": 1,
+      "surfaceState": 1,
+      "tabRestoreVersion": 1,
+      "popupFollowVersion": 1,
+      "initialSurfaceId": "tab-main",
+      "viewport": ["width": 390, "height": 844],
+      "initialNavigation": ["operationKey": "open", "url": "https://example.test/home"],
+      "identity": [
+        "kind": "profile-local",
+        "binding": [
+          "version": 1,
+          "deploymentId": "dep_11111111-1111-4111-8111-111111111111",
+          "runnerId": "rnr_11111111-1111-4111-8111-111111111111",
+          "storageInstanceId": "11111111-1111-4111-8111-111111111111",
+          "profileId": "bpr_11111111-1111-4111-8111-111111111111",
+          "bindingId": "11111111-1111-4111-8111-111111111111",
+          "engine": "wkwebview",
+        ],
+        "initialized": true,
+        "readyUrl": "https://example.test/",
+      ],
+    ]
+    let verified = try PhoneBrowserTickets.verify(try sign(realisticClaims), keys: keys, runtimeId: "phone", now: now)
+    XCTAssertEqual(verified.claims["actor"] as? String, "person")
+    XCTAssertEqual(verified.claims["reattach"] as? Bool, true)
+    XCTAssertNil(verified.claims["homeAddresses"])
+
+    var withUnexpectedClaim = realisticClaims
+    withUnexpectedClaim["homeAddresses"] = ["https://host.example.test"]
+    XCTAssertThrowsError(try PhoneBrowserTickets.verify(try sign(withUnexpectedClaim), keys: keys, runtimeId: "phone", now: now))
+  }
+
+  func testOfflineAdvancesEpochPublishesWithoutStreamAndReleasesLockBeforeOnRetire() throws {
+    let fixture = try vector("fences")
+    let ticketFixture = try vector("attach-tickets")
+    let now = (fixture["now"] as! NSNumber).int64Value
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let ledger = try PhoneBrowserReplayLedger(directory: directory)
+    let simulatedEpochGateLock = NSLock()
+    let retiredStarted = DispatchSemaphore(value: 0)
+    let allowRetireFinish = DispatchSemaphore(value: 0)
+    var retiredCalls: [(Int, String)] = []
+    var events: [[String: Any]] = []
+    var connectionRef: PhoneBrowserConnection?
+
+    let connection = PhoneBrowserConnection(now: { now }, onRetire: { epoch, reason in
+      retiredCalls.append((epoch, reason))
+      if reason == "lock-order-check" {
+        // Prove connection lock is NOT held during onRetire: acquiring simulatedEpochGateLock
+        // while another thread holds simulatedEpochGateLock and calls into connection must not deadlock.
+        retiredStarted.signal()
+        simulatedEpochGateLock.lock()
+        // Re-entrantly reading connection.epoch while holding simulatedEpochGateLock follows
+        // the strict EpochGate -> connection.lock ordering.
+        XCTAssertEqual(connectionRef?.epoch, epoch)
+        simulatedEpochGateLock.unlock()
+        allowRetireFinish.signal()
+      }
+      return reason == "background"
+    })
+    connectionRef = connection
+    try connection.configure(epoch: 0, runtimeId: "phone", ledger: ledger)
+    connection.setObserver { events.append($0) }
+
+    // Offline before any stream was adopted still advances epoch and publishes authoritative epoch.
+    connection.offline(reason: "pre-stream-drop")
+    XCTAssertEqual(connection.epoch, 1)
+    XCTAssertEqual(retiredCalls.last?.0, 1)
+    XCTAssertEqual(retiredCalls.last?.1, "pre-stream-drop")
+    XCTAssertEqual(events.last?["state"] as? String, "offline")
+    XCTAssertEqual(events.last?["epoch"] as? Int, 1)
+    XCTAssertEqual(events.last?["parked"] as? Bool, false)
+    XCTAssertNil(events.last?["fence"])
+
+    var welcome = fixture["welcome"] as! [String: Any]
+    welcome["browserWireVersion"] = 2
+    welcome["browserAttachPublicKeys"] = [["keyId": "fixture", "publicKeyPem": ticketFixture["publicKeyPem"]!]]
+    try connection.adopt(welcome, sender: { _, completion in completion(nil) }, close: {})
+    XCTAssertEqual(events.last?["state"] as? String, "online")
+    XCTAssertEqual(events.last?["epoch"] as? Int, 1)
+
+    // Simulate AB-BA lock-order race:
+    // Main thread holds simulatedEpochGateLock, background calls offline(),
+    // then main thread calls connection.checkViewer(...) while holding simulatedEpochGateLock!
+    simulatedEpochGateLock.lock()
+    let bgDone = expectation(description: "offline completes without AB-BA deadlock")
+    DispatchQueue.global(qos: .userInitiated).async {
+      connection.offline(reason: "lock-order-check")
+      bgDone.fulfill()
+    }
+    XCTAssertEqual(retiredStarted.wait(timeout: .now() + 2), .success)
+    // While holding simulatedEpochGateLock, call into connection (acquires connection.lock).
+    // If offline() had held connection.lock during onRetire, this would deadlock!
+    XCTAssertEqual(connection.epoch, 2)
+    XCTAssertThrowsError(try connection.checkViewer(epoch: 1, channelId: "ch", sessionId: "s", control: true))
+    simulatedEpochGateLock.unlock()
+    XCTAssertEqual(allowRetireFinish.wait(timeout: .now() + 2), .success)
+    wait(for: [bgDone], timeout: 2)
+    XCTAssertEqual(events.last?["state"] as? String, "offline")
+    XCTAssertEqual(events.last?["epoch"] as? Int, 2)
+    XCTAssertNotNil(events.last?["fence"])
+  }
+
+  func testConcurrentMediaOpenAndOfflineCannotDeadlockAndDiscardsStaleSocket() throws {
+    let fixture = try vector("fences")
+    let ticketFixture = try vector("attach-tickets")
+    let now = (fixture["now"] as! NSNumber).int64Value
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let ledger = try PhoneBrowserReplayLedger(directory: directory)
+    let connection = PhoneBrowserConnection(now: { now })
+    try connection.configure(epoch: 0, runtimeId: "phone", ledger: ledger)
+    var welcome = fixture["welcome"] as! [String: Any]
+    welcome["browserWireVersion"] = 2
+    welcome["browserAttachPublicKeys"] = [["keyId": "fixture", "publicKeyPem": ticketFixture["publicKeyPem"]!]]
+    let openEntered = DispatchSemaphore(value: 0)
+    let allowOpenFinish = DispatchSemaphore(value: 0)
+    let socketLock = NSLock()
+    var createdSockets: [MediaTestSocket] = []
+    try connection.adopt(welcome, sender: { _, completion in completion(nil) }, close: {}, openMedia: { ticket in
+      openEntered.signal()
+      _ = allowOpenFinish.wait(timeout: .now() + 5)
+      let socket = MediaTestSocket(ticket: ticket)
+      socketLock.lock(); createdSockets.append(socket); socketLock.unlock()
+      return socket
+    })
+    let fence = fixture["fence"] as! [String: Any]
+    let mediaFrame = fence.merging(["type": "browser.media.uplink", "ticket": "race-ticket"]) { _, next in next }
+
+    let receiveDone = expectation(description: "media ticket connect finishes without deadlocking")
+    DispatchQueue.global(qos: .userInitiated).async {
+      do { try connection.receive(mediaFrame) } catch { XCTFail("Unexpected error: \(error)") }
+      receiveDone.fulfill()
+    }
+    XCTAssertEqual(openEntered.wait(timeout: .now() + 2), .success)
+
+    // While openMedia is in flight (outside media.lock), offline() acquires & releases connection.lock
+    // and then calls media.release(generation:) — this MUST NOT deadlock.
+    let offlineDone = expectation(description: "offline completes while openMedia is blocked")
+    DispatchQueue.global(qos: .userInitiated).async {
+      connection.offline(reason: "concurrent-media-race")
+      offlineDone.fulfill()
+    }
+    wait(for: [offlineDone], timeout: 2)
+
+    // Now let openMedia return the stale socket; PhoneBrowserMediaUplink must close and discard it.
+    allowOpenFinish.signal()
+    wait(for: [receiveDone], timeout: 2)
+
+    socketLock.lock()
+    let sockets = createdSockets
+    socketLock.unlock()
+    XCTAssertEqual(sockets.count, 1)
+    XCTAssertTrue(sockets[0].closed, "Stale socket opened concurrently with offline must be closed immediately")
+    XCTAssertFalse(connection.media.isConnected)
+    XCTAssertFalse(connection.hasActiveStream)
+    XCTAssertEqual(connection.currentEpoch, 1)
+  }
+
+  func testPerformAuthorizedViewerSerializesWithBrowserClose() throws {
+    let ticketFixture = try vector("attach-tickets")
+    let fenceFixture = try vector("fences")
+    let now = (ticketFixture["now"] as! NSNumber).int64Value
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let ledger = try PhoneBrowserReplayLedger(directory: directory)
+    let connection = PhoneBrowserConnection(now: { now })
+    try connection.configure(epoch: 0, runtimeId: "phone", ledger: ledger)
+    defer { connection.offline(reason: "test-finished") }
+    var welcome = fenceFixture["welcome"] as! [String: Any]
+    welcome["browserWireVersion"] = 2
+    welcome["browserAttachPublicKeys"] = [["keyId": "fixture", "publicKeyPem": ticketFixture["publicKeyPem"]!]]
+    var events: [[String: Any]] = []
+    connection.setObserver { events.append($0) }
+    try connection.adopt(welcome, sender: { _, completion in completion(nil) }, close: {})
+    let fence = fenceFixture["fence"] as! [String: Any]
+    let capability: [String: Any] = ["capabilityGeneration": 1, "capabilityLeaseId": "bcl_11111111-1111-4111-8111-111111111111", "runtimeId": "phone"]
+    let lease = capability.merging(["expiresAt": "2026-11-09T12:00:01.000Z"]) { _, next in next }
+    try connection.receive(fence.merging(["type": "capability.grant", "lease": lease, "requestId": "grant"]) { _, next in next })
+    let token = (ticketFixture["cases"] as! [[String: Any]])[0]["token"] as! String
+    let channelId = "bch_11111111-1111-4111-8111-111111111111"
+    try connection.receive(fence.merging(["type": "browser.attach", "requestId": "attach", "channelId": channelId, "capability": capability, "attachTicket": token]) { _, next in next })
+    let handle = (events.last!["message"] as! [String: Any])["attachHandle"] as! String
+    let verified = try connection.verifyAttach(epoch: 0, attachHandle: handle)
+    let transition = try ledger.snapshot().claiming(nonce: "fixture-ticket-nonce-0001", expiresAt: now + 60_000, now: now, capacity: ledger.capacity)
+    let proposed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(transition)) as! [String: Any]
+    _ = try connection.commitAttach(epoch: 0, attachHandle: handle, claimsDigest: verified["claimsDigest"] as! String, replayTransition: proposed)
+    let sessionId = (verified["claims"] as! [String: Any])["sessionId"] as! String
+
+    // While performAuthorizedViewer is in its synchronous submission body, a racing browser.close
+    // must wait until submission finishes; once browser.close completes, further submissions are refused.
+    let bodyEntered = DispatchSemaphore(value: 0)
+    let allowBodyFinish = DispatchSemaphore(value: 0)
+    let closeFrame = fence.merging(["type": "browser.close", "requestId": "close-1", "channelId": channelId, "capability": capability]) { _, next in next }
+    let orderLock = NSLock()
+    var order: [String] = []
+
+    let viewerDone = expectation(description: "in-flight authorized viewer submission completes atomically")
+    DispatchQueue.global(qos: .userInitiated).async {
+      do {
+        try connection.performAuthorizedViewer(epoch: 0, channelId: channelId, sessionId: sessionId, control: true) {
+          bodyEntered.signal()
+          _ = allowBodyFinish.wait(timeout: .now() + 2)
+          orderLock.lock(); order.append("submitted"); orderLock.unlock()
+        }
+      } catch {
+        XCTFail("Unexpected error: \(error)")
+      }
+      viewerDone.fulfill()
+    }
+    XCTAssertEqual(bodyEntered.wait(timeout: .now() + 2), .success)
+
+    let closeDone = expectation(description: "racing browser.close waits for atomic viewer submission then retires channel")
+    DispatchQueue.global(qos: .userInitiated).async {
+      do { try connection.receive(closeFrame) } catch { XCTFail("Unexpected error: \(error)") }
+      orderLock.lock(); order.append("closed"); orderLock.unlock()
+      closeDone.fulfill()
+    }
+    // Give close thread a moment to block on connection.lock, then allow submission to finish.
+    Thread.sleep(forTimeInterval: 0.05)
+    allowBodyFinish.signal()
+    wait(for: [viewerDone, closeDone], timeout: 2)
+    XCTAssertEqual(order, ["submitted", "closed"])
+
+    // Once browser.close has been received (even before JS calls closeChannel), remote submission MUST be rejected.
+    var postCloseSubmissions = 0
+    XCTAssertThrowsError(try connection.performAuthorizedViewer(epoch: 0, channelId: channelId, sessionId: sessionId, control: true) {
+      postCloseSubmissions += 1
+    })
+    XCTAssertEqual(postCloseSubmissions, 0)
   }
 }
 

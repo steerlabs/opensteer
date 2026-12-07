@@ -294,4 +294,126 @@ class TransportTest {
             assertFalse(delivered)
         }
     }
+    @Test fun `offline always emits authoritative epoch even before stream established and online includes epoch`() {
+        val fences = vector("fences")
+        val tickets = vector("attach-tickets")
+        val now = fences.number("now")
+        val admission = Admission({ now }).apply { active = true }
+        val ledger = ReplayLedger(Memory()).apply { initialize() }
+        val events = mutableListOf<JsonObject>()
+        val fenced = mutableListOf<Pair<Int, String>>()
+        val transport = BrowserTransport(
+            admission,
+            AttachTickets("phone", ledger) { now },
+            Executor { it.run() },
+            { events.add(it) },
+            {},
+            fenceBrowserWithReason = { epoch, reason ->
+                fenced.add(epoch to reason)
+                reason == "background"
+            },
+        )
+
+        // Failed reconnect attempt before any auxiliary stream was established still advances epoch
+        // AND emits an offline connection event with the authoritative epoch.
+        transport.offline("host-unreachable")
+        assertEquals(1, admission.epoch)
+        assertEquals(listOf(1 to "host-unreachable"), fenced)
+        val preStreamOffline = events.last()
+        assertEquals(JsonPrimitive("connection"), preStreamOffline["type"])
+        assertEquals(JsonPrimitive("offline"), preStreamOffline["state"])
+        assertEquals(JsonPrimitive(1), preStreamOffline["epoch"])
+        assertEquals(JsonPrimitive("host-unreachable"), preStreamOffline["reason"])
+        assertEquals(JsonPrimitive(false), preStreamOffline["parked"])
+        assertFalse(preStreamOffline.containsKey("fence"))
+
+        // Coming online carries the current epoch; renew & reportOnline also include epoch.
+        val welcome = JsonObject(fences.obj("welcome") + mapOf(
+            "browserWireVersion" to JsonPrimitive(2),
+            "browserAttachPublicKeys" to JsonArray(listOf(
+                Wire.fields("keyId" to JsonPrimitive("fixture"), "publicKeyPem" to tickets.getValue("publicKeyPem")),
+            )),
+        ))
+        transport.online(Socket(), welcome)
+        val onlineEvent = events.last()
+        assertEquals(JsonPrimitive("online"), onlineEvent["state"])
+        assertEquals(JsonPrimitive(1), onlineEvent["epoch"])
+
+        transport.reportOnline()
+        assertEquals(JsonPrimitive(1), events.last()["epoch"])
+
+        // Offline after an active stream advances epoch and includes both epoch and fence.
+        transport.offline("interrupted")
+        assertEquals(2, admission.epoch)
+        val postStreamOffline = events.last()
+        assertEquals(JsonPrimitive("offline"), postStreamOffline["state"])
+        assertEquals(JsonPrimitive(2), postStreamOffline["epoch"])
+        assertEquals(JsonPrimitive("interrupted"), postStreamOffline["reason"])
+        assertTrue(postStreamOffline.containsKey("fence"))
+    }
+
+    @Test fun `browser close immediately retires channel before JS closes and serializes with withViewer`() {
+        val fixture = Fixture()
+        fixture.admit()
+        fixture.agent()
+        val epoch = fixture.admission.epoch
+        val sessionId = "bsn_11111111-1111-4111-8111-111111111111"
+        val closeFrame = JsonObject(fixture.fences.obj("fence") + mapOf(
+            "type" to JsonPrimitive("browser.close"),
+            "requestId" to JsonPrimitive("close-1"),
+            "channelId" to JsonPrimitive(fixture.channelId),
+            "capability" to fixture.capability,
+        ))
+
+        // While withViewer holds the channel lock during synchronous submission, a racing browser.close
+        // blocks until submission finishes, and immediately prevents any subsequent remote submission.
+        val bodyEntered = java.util.concurrent.CountDownLatch(1)
+        val allowFinish = java.util.concurrent.CountDownLatch(1)
+        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val viewerError = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val closeError = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+
+        val viewerThread = Thread {
+            try {
+                fixture.transport.withViewer(epoch, fixture.channelId, sessionId, true) {
+                    bodyEntered.countDown()
+                    assertTrue(allowFinish.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                    order.add("submitted")
+                }
+            } catch (error: Throwable) {
+                viewerError.set(error)
+            }
+        }
+        viewerThread.start()
+        assertTrue(bodyEntered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+        val closeThread = Thread {
+            try {
+                fixture.transport.receive(closeFrame)
+                order.add("closed")
+            } catch (error: Throwable) {
+                closeError.set(error)
+            }
+        }
+        closeThread.start()
+        Thread.sleep(50)
+        allowFinish.countDown()
+        viewerThread.join(2000)
+        closeThread.join(2000)
+        assertNull(viewerError.get())
+        assertNull(closeError.get())
+        assertEquals(listOf("submitted", "closed"), order)
+
+        // Immediately after browser.close (before JS calls closeChannel), remote viewer submission and
+        // agent attachment checks are refused and never execute their body.
+        var postCloseSubmissions = 0
+        refused {
+            fixture.transport.withViewer(epoch, fixture.channelId, sessionId, true) {
+                postCloseSubmissions += 1
+            }
+        }
+        assertEquals(0, postCloseSubmissions)
+        refused { fixture.transport.viewer(epoch, fixture.channelId, sessionId, true) }
+        refused { fixture.transport.requireAgent(epoch, fixture.channelId, "actor", "attachment") }
+    }
 }

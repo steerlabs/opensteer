@@ -1,6 +1,16 @@
 import ExpoModulesCore
 import IphoneApps
 
+private func mapPhoneBrowserFailureCode(_ error: PhoneBrowserFailure) -> String {
+  switch error {
+  case .forbidden: return BrowserRefusal.forbidden.rawValue
+  case .unavailable: return BrowserRefusal.notActionable.rawValue
+  case .alreadyUsed: return BrowserRefusal.forbidden.rawValue
+  case .full: return BrowserRefusal.tooLarge.rawValue
+  case .invalidFrame: return BrowserRefusal.invalidArgument.rawValue
+  }
+}
+
 private func browserAsyncFunction<Input: AnyArgument, Output>(_ name: String,
   _ body: sending @escaping @Sendable (Input) async throws -> sending Output) -> ConcurrentFunctionDefinition<Input, Input, Output> {
   AsyncFunction(name) { [body] (input: Input) async throws -> sending Output in
@@ -8,8 +18,12 @@ private func browserAsyncFunction<Input: AnyArgument, Output>(_ name: String,
     catch let error as Exception { throw error }
     catch let error as CodedError {
       throw Exception(name: "PhoneBrowserError", description: error.description, code: error.code)
+    } catch let error as PhoneBrowserFailure {
+      let code = mapPhoneBrowserFailureCode(error)
+      throw Exception(name: "PhoneBrowserError", description: code, code: code)
     } catch {
-      throw Exception(name: "PhoneBrowserError", description: "outcome-unknown", code: "outcome-unknown")
+      let code = BrowserBridgeErrorCode.map(error)
+      throw Exception(name: "PhoneBrowserError", description: code, code: code)
     }
   }
 }
@@ -50,6 +64,7 @@ struct BrowserCreateInput: Record {
   @Field var storeHandle: String?
   @Field var allocationPermit: String = ""
   @Field var restoreFrom: BrowserRestoreRef?
+  @Field var adoptLive: Bool = false
   @Field var state: String = "live"
   @Field var navigationId: String?
   @Field var viewport: BrowserViewport = BrowserViewport()
@@ -75,6 +90,7 @@ struct BrowserDialogInput: Record {
   @Field var dialogId: String = ""
   @Field var accept: Bool = false
   @Field var promptText: String?
+  @Field var channelId: String?
   @Field var sessionId: String = ""
   @Field var generation: Int = -1
 }
@@ -84,35 +100,67 @@ struct BrowserPreviewInput: Record {
   @Field var surfaceId: String = ""
   @Field var maxWidth: Double = 512
   @Field var quality: Double = 60
+  @Field var expectedGeneration: Int?
+  @Field var expectedDocumentId: String?
 }
 
 public final class PhoneBrowserModule: Module {
+  private let ownerId = UUID()
+
   public func definition() -> ModuleDefinition {
+    let ownerId = self.ownerId
     Name("PhoneBrowser")
     Events("event")
     OnCreate { [weak self] in
-      Task { @MainActor in
+      let setup: @MainActor () -> Void = { [weak self] in
+        guard let self else { return }
         if #available(iOS 17, *) {
+          IphoneLifecycleMonitor.shared.install()
           let pool = PhoneBrowserPool.shared
-          do { try PhoneBrowserServices.shared.install() } catch { return }
+          pool.emitOwner = ownerId
+          pool.emitOwnerEpoch = max(pool.gate.current, IphoneBrowserTransport.shared.connection.currentEpoch)
           pool.emit = { [weak self] name, body in
             for event in pool.portEvents(name, body) { self?.sendEvent("event", event) }
           }
+          for _ in 0..<3 {
+            do {
+              try PhoneBrowserServices.shared.install()
+              break
+            } catch BrowserRefusal.staleEpoch {
+              continue
+            } catch {
+              break
+            }
+          }
         }
       }
+      if Thread.isMainThread { MainActor.assumeIsolated(setup) }
+      else { DispatchQueue.main.async { MainActor.assumeIsolated(setup) } }
     }
     OnDestroy {
       if #available(iOS 17, *) {
         let epoch = IphoneBrowserTransport.shared.connection.fence()
         PhoneBrowserServices.shared.fence(epoch: epoch, reason: "module-destroyed")
-        Task { @MainActor in
+        let cleanup: @MainActor () -> Void = {
           let pool = PhoneBrowserPool.shared
-          pool.invalidateWork(before: epoch)
-          pool.setForeground(false)
+          guard pool.emitOwner == ownerId else {
+            // A newer module already took ownership; reclaim only tabs allocated before ownership handed over.
+            for (id, tab) in Array(pool.tabs) where tab.allocationEpoch < pool.emitOwnerEpoch {
+              pool.destroy(id)
+            }
+            return
+          }
+          pool.flushPendingFence()
+          pool.invalidateWork(before: epoch + 1, preservePersonInteractions: false)
+          pool.foreground = false
+          pool.capture.stop()
           pool.emit = nil
+          pool.emitOwner = nil
           for id in Array(pool.tabs.keys) { pool.destroy(id) }
           pool.stores.releaseHeld()
         }
+        if Thread.isMainThread { MainActor.assumeIsolated(cleanup) }
+        else { DispatchQueue.main.async { MainActor.assumeIsolated(cleanup) } }
       }
     }
     Function("fence") { (_: String) -> Int in
@@ -121,9 +169,19 @@ public final class PhoneBrowserModule: Module {
       PhoneBrowserServices.shared.fence(epoch: epoch, reason: "manager-fenced")
       return epoch
     }
+    Function("currentEpoch") { () -> Int in
+      guard #available(iOS 17, *) else { return 0 }
+      let epoch = IphoneBrowserTransport.shared.connection.currentEpoch
+      try? PhoneBrowserPool.epochGate.adopt(epoch)
+      return max(epoch, PhoneBrowserPool.epochGate.current)
+    }
+    Function("currentLifecycle") { () -> [String: Any]? in
+      guard #available(iOS 17, *) else { return nil }
+      return IphoneLifecycleMonitor.shared.current.dictionary
+    }
     browserAsyncFunction("initialize") { (input: BrowserInitializeInput) async throws -> [String: Any] in
       guard #available(iOS 17, *) else {
-        return ["platform": "ios", "runtimeId": "unavailable", "storageInstanceId": "unavailable", "browser": false,
+        return ["platform": "ios", "runtimeId": "unavailable", "storageInstanceId": "unavailable", "epoch": 0, "browser": false,
           "sharedControl": false, "agentActions": false, "cdpBoundary": false, "fileStaging": false]
       }
       return try await PhoneBrowserPool.shared.qualification(input)
@@ -132,7 +190,15 @@ public final class PhoneBrowserModule: Module {
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
       try await MainActor.run {
         let pool = PhoneBrowserPool.shared
-        try pool.gate.perform(input.epoch) { pool.setForeground(input.active) }
+        pool.flushPendingFence()
+        try pool.gate.perform(input.epoch) {
+          // Compatibility no-op during Wave 1: native lifecycle owns foreground state.
+          // Never allow a stale JS setForeground(false) to lock an active UIApplication.
+          if input.active, UIApplication.shared.applicationState == .active {
+            pool.foreground = true
+            pool.capture.refresh()
+          }
+        }
       }
     }
     browserAsyncFunction("ensureProfile") { (input: BrowserProfileInput) async throws -> String in
@@ -313,7 +379,9 @@ public final class PhoneBrowserModule: Module {
       tabId: input.surfaceId,
       maxWidth: input.maxWidth,
       quality: input.quality,
-      epoch: input.epoch
+      epoch: input.epoch,
+      expectedGeneration: input.expectedGeneration,
+      expectedDocumentId: input.expectedDocumentId
     )
   }
 }

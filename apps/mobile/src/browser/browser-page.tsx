@@ -98,6 +98,7 @@ import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foo
 import { barFloats } from "./floating-bar.js";
 import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
 import { useContentInsets } from "../ui/pane.js";
+import { useKeyboardVisible } from "../ui/keyboard.js";
 import type { PagePresence } from "../ui/page-presence.js";
 import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarMenu } from "./toolbar.js";
 import { systemBrowserLabel } from "./system-browser.js";
@@ -105,6 +106,12 @@ import { failureWords, refusal } from "../ui/client-feedback.js";
 import { tabActionSpecs } from "../tabs/tab-actions.js";
 import type { SentencePart } from "../ui/sentence-parts.js";
 import { PageDialog } from "./page-dialog.js";
+import { OfflineCover, OfflinePill, useOfflineStanding } from "./offline-cover.js";
+import type { PhoneBrowserManager } from "../phone-browser/manager.js";
+import { usePhoneTabPresentation } from "../phone-browser/presentation.js";
+
+/** What a control on a page this phone draws was for, when its own browser refuses it. */
+const localCommandWords = { label: "reach this page" } as const;
 
 /** The shape a page takes before its first picture says otherwise. */
 const defaultPageAspect = 16 / 9;
@@ -163,7 +170,23 @@ export function BrowserPage(props: {
   readonly onViewing: (page: BrowserPageContentPart | null) => void;
   /** The person is typing into the page, and the page's pane should make room. */
   readonly onTyping: (typing: boolean) => void;
-  readonly session: BrowserSessionSummary;
+  /**
+   * The Host's session for the page. A page on this phone keeps its whole bar while the Host is
+   * away or catching up, so it may have none for a while; a streamed page always has one.
+   */
+  readonly session: BrowserSessionSummary | null;
+  /** The session the page belongs to, whether or not the Host has said so yet. */
+  readonly sessionId: string;
+  /**
+   * This phone's own browser, for a page it draws itself: the page's title, address, history and
+   * dialogs are read from it, and the bar's controls answered by it at once, Host or no Host.
+   */
+  readonly phoneManager?: PhoneBrowserManager | null;
+  /**
+   * A page this phone held until a long time offline paused it: its own view is gone, but the
+   * page keeps its place, its bar and the calm cover that says so, with a way to try again.
+   */
+  readonly localExpired?: boolean;
   readonly tabId: string;
   readonly editAddress: boolean;
   /** A new tab of this browser's profile, at this address, opened by the person. */
@@ -176,18 +199,29 @@ export function BrowserPage(props: {
   readonly device?: PageDevice | null;
   readonly pair?: PagePairChrome | null;
 }): ReactNode {
-  const { hostClient, onSwitchTab, onTyping, onViewing, session, tabId } = props;
+  const { hostClient, onSwitchTab, onTyping, onViewing, session, sessionId, tabId } = props;
   const { interactive } = props.presence;
   const surfaceId = BrowserSurfaceIdSchema.parse(tabId);
   useNativeBarAway();
-  const dialog = session.dialog?.surfaceId === tabId ? session.dialog : null;
+  // A page on this phone runs under its own controls, as Safari's does: they float over it and
+  // the bar shrinks as it is read. A streamed page cannot leave room for them, so its bar stands.
+  const local =
+    (props.nativeContent !== undefined && props.nativeContent !== null) ||
+    props.localExpired === true;
+  const localManager = local ? (props.phoneManager ?? null) : null;
+  // What this phone's own browser says of the page, the moment it says it.
+  const localPresentation = usePhoneTabPresentation(localManager, tabId);
+  const hostDialog = session?.dialog?.surfaceId === tabId ? session.dialog : null;
+  // While this phone's own browser holds the page its word on a dialog is the only one: one it
+  // has answered (or never had) is never brought back by an older word of the Host's.
+  const dialog = local && localPresentation !== null ? localPresentation.dialog : hostDialog;
   const [prompt, setPrompt] = useState<{ readonly id: string; readonly text: string } | null>(null);
   const promptText = prompt?.id === dialog?.id ? (prompt?.text ?? "") : "";
   // This tab's own row, and the exact page a viewer holds: nothing of the other tabs.
   const listed = useTab(hostClient, tabId);
   // A Cloud Computer's browser sleeps and wakes; every other browser is `not-pooled` and shows
   // nothing of it.
-  const viewer = useBrowserViewerSurface(hostClient, session.id, tabId);
+  const viewer = useBrowserViewerSurface(hostClient, sessionId, tabId);
   const sleep = useBrowserSleep(hostClient, tabId, viewer?.reopenedAt);
   const pooledComputer = sleep.browser.kind === "not-pooled" ? null : sleep.browser.computerId;
   const [restarting, setRestarting] = useState(false);
@@ -258,7 +292,31 @@ export function BrowserPage(props: {
         : undefined,
     [catalogTab, committed, surfaceId],
   );
+  // The page on this phone as its own browser has it. While it wakes it may say nothing yet, or
+  // about:blank: the row's own title and address stand in, so the bar never goes blank.
+  const waking =
+    localPresentation !== null &&
+    (localPresentation.url === "" || localPresentation.url === "about:blank") &&
+    !!listed?.url &&
+    listed.url !== "about:blank";
+  const localTab = useMemo(
+    () =>
+      localPresentation
+        ? {
+            active: false,
+            documentId: localPresentation.documentId || undefined,
+            favicon: viewer?.favicon ?? undefined,
+            id: surfaceId,
+            loading: localPresentation.loading,
+            navigationFailed: localPresentation.navigationFailed,
+            title: (waking ? "" : localPresentation.title) || listed?.title || "",
+            url: waking ? (listed?.url ?? "") : localPresentation.url || (listed?.url ?? ""),
+          }
+        : undefined,
+    [listed?.title, listed?.url, localPresentation, surfaceId, viewer?.favicon, waking],
+  );
   const tab =
+    localTab ??
     liveTab ??
     (catalogTab
       ? {
@@ -269,7 +327,9 @@ export function BrowserPage(props: {
           navigationFailed: catalogTab.navigationFailed,
         }
       : undefined);
-  const navigationFailed = tab?.navigationFailed || catalogTab?.navigationFailed;
+  const navigationFailed = localTab
+    ? localTab.navigationFailed
+    : tab?.navigationFailed || catalogTab?.navigationFailed;
   const [problem, setProblem] = useState<string | null>(null);
   const [addressOpen, setAddressOpen] = useState(props.editAddress);
   // Null shows the page's own address; anything else is the person's, kept
@@ -306,17 +366,17 @@ export function BrowserPage(props: {
   const onPageSize = useCallback((size: { readonly height: number; readonly width: number }) => {
     if (size.width > 0 && size.height > 0) setAspect(size.width / size.height);
   }, []);
-  const feed = useBrowserFeedState(hostClient, session.id, tabId);
+  const feed = useBrowserFeedState(hostClient, sessionId, tabId);
   // The Home's still of the page: what the view shows while the media link has drawn nothing yet.
   const still = useTabStill(hostClient, tabId, catalogTab?.documentId ?? "");
   const subscribePasskeys = useCallback(
     (listener: () => void) =>
-      hostClient.browserPasskeys?.subscribe(session.id, tabId, listener) ?? (() => {}),
-    [hostClient, session.id, tabId],
+      hostClient.browserPasskeys?.subscribe(sessionId, tabId, listener) ?? (() => {}),
+    [hostClient, sessionId, tabId],
   );
   const readPasskeys = useCallback(
-    () => hostClient.browserPasskeys?.get(session.id, tabId) ?? null,
-    [hostClient, session.id, tabId],
+    () => hostClient.browserPasskeys?.get(sessionId, tabId) ?? null,
+    [hostClient, sessionId, tabId],
   );
   const passkey = useSyncExternalStore(subscribePasskeys, readPasskeys, readPasskeys);
 
@@ -340,12 +400,12 @@ export function BrowserPage(props: {
     () =>
       createMobileBrowserEditing(
         hostClient,
-        session.id,
+        sessionId,
         tabId,
         (command) => latestSend.current(command),
         clipboard,
       ),
-    [hostClient, session.id, tabId, clipboard],
+    [hostClient, sessionId, tabId, clipboard],
   );
   const editingState = useSyncExternalStore(editing.subscribe, editing.get);
   const editable = !editingState.negotiated || editingState.context?.field != null;
@@ -367,7 +427,7 @@ export function BrowserPage(props: {
     }
   }, [editable]);
   useEffect(() => {
-    if (!interactive || !props.connected || props.nativeContent) {
+    if (!interactive || !props.connected || local) {
       setTyping(false);
       return;
     }
@@ -375,7 +435,7 @@ export function BrowserPage(props: {
       setProblem(message);
       if (!editing.get().negotiated) setTyping(false);
     });
-  }, [editing, interactive, props.connected, props.nativeContent]);
+  }, [editing, interactive, local, props.connected]);
   const [confirmingLogin, setConfirmingLogin] = useState<string | null>(null);
   const [fillNotice, setFillNotice] = useState<string | null>(null);
   useEffect(() => {
@@ -454,9 +514,19 @@ export function BrowserPage(props: {
   const channelReady =
     interactive &&
     props.connected &&
-    session.state === "ready" &&
+    session?.state === "ready" &&
     browserViewState(feed, null, "control").keyboard;
-  const ready = channelReady;
+  // A page on this phone answers its own controls while its browser holds it live, and until a
+  // long time offline pauses it: the Host is not asked, and need not be there.
+  const localReady =
+    local &&
+    localManager !== null &&
+    localPresentation !== null &&
+    localPresentation.live &&
+    localPresentation.offlineStanding !== "offline-expired";
+  const ready = local ? localReady : channelReady;
+  // Said from this phone's own browser: its link to the Home may be down while the app's is not.
+  const offline = useOfflineStanding(localPresentation?.offlineStanding ?? null);
   // A tap the page answers by focusing a field brings the keyboard up, as a
   // tap on a field does in Safari. Only a page that reports its fields can say
   // so; on an older one the tap offers the keyboard instead.
@@ -475,7 +545,10 @@ export function BrowserPage(props: {
     }
   }, [clearTapReopen, fieldContextId, fieldFocused, mayType, ready, typing]);
 
-  const viewed = tab === undefined ? null : viewedPage(session, { ...tab, navigationFailed });
+  const viewed =
+    tab === undefined
+      ? null
+      : viewedPage({ id: sessionId }, { ...tab, navigationFailed: navigationFailed === true });
   const viewedKey =
     viewed === null ? null : `${viewed.tabId}\u0000${viewed.url}\u0000${viewed.title}`;
   const latestViewed = useRef(viewed);
@@ -524,14 +597,46 @@ export function BrowserPage(props: {
   // A control the page refused because its feed went away: the stale picture's
   // chip acknowledges it, rather than any words about the connection.
   const [refusals, setRefusals] = useState(0);
+  // The bar's controls on a page this phone draws go to its own browser, at once: no Host round
+  // trip, and nothing lost while the Host is away. What it refuses is said over the page.
+  const sendLocal = (command: BrowserCommand): boolean => {
+    const manager = localManager;
+    if (manager === null) return false;
+    const run =
+      command.type === "navigation.go"
+        ? manager.go(surfaceId, command.url)
+        : command.type === "navigation.back"
+          ? manager.goBack(surfaceId)
+          : command.type === "navigation.forward"
+            ? manager.goForward(surfaceId)
+            : command.type === "navigation.reload"
+              ? manager.reload(surfaceId)
+              : command.type === "navigation.stop"
+                ? manager.stop(surfaceId)
+                : command.type === "dialog.respond"
+                  ? manager.respondDialog(surfaceId, {
+                      accept: command.accept,
+                      dialogId: command.dialogId,
+                      ...(command.promptText === undefined
+                        ? {}
+                        : { promptText: command.promptText }),
+                    })
+                  : null;
+    if (run === null) return false;
+    void run.catch((error: unknown) =>
+      setProblem(failureWords(error, localCommandWords) ?? "That didn’t reach the page."),
+    );
+    return true;
+  };
   const send = (command: BrowserCommand): boolean => {
     if (!ready) return false;
     if (command.type.startsWith("navigation.")) {
       setInputEpoch((value) => value + 1);
       editing.dismissMenu();
     }
+    if (local) return sendLocal(command);
     const targeted = { ...command, surfaceId };
-    const taken = submitBrowserCommand(hostClient, session.id, targeted);
+    const taken = submitBrowserCommand(hostClient, sessionId, targeted);
     if (!taken) setRefusals((count) => count + 1);
     return taken;
   };
@@ -560,9 +665,10 @@ export function BrowserPage(props: {
     }
     // The address stays as typed until the page has taken it.
     if (!send({ type: "navigation.go", url, typed: true })) return;
-    hostClient.browserPreferences.lastBrowsingChoice = session.profileId
-      ? { kind: "profile", profileId: session.profileId }
-      : { kind: "guest" };
+    if (session !== null && hostClient.browserPreferences)
+      hostClient.browserPreferences.lastBrowsingChoice = session.profileId
+        ? { kind: "profile", profileId: session.profileId }
+        : { kind: "guest" };
     setProblem(null);
     setAddressDraft(null);
     setAddressOpen(false);
@@ -607,16 +713,24 @@ export function BrowserPage(props: {
   const site = tab ? pageSite(tab.url) : null;
   const title = tab ? browserTabTitle(tab) : "Page";
   const signInSite =
-    session.state === "ready" && tab ? browserSiteForTab({ navigationFailed, url: tab.url }) : null;
+    session?.state === "ready" && tab
+      ? browserSiteForTab({ navigationFailed: navigationFailed === true, url: tab.url })
+      : null;
   const pageUrl = site === null ? null : (tab?.url ?? null);
   // An agent acts in this very tab now, as the Host's activity for it says.
   const acting = usePlaceActivity(hostClient, tabId).length > 0;
   const place = useMemo(() => ({ hostClient, tabId }), [hostClient, tabId]);
-  const loading = liveTab?.loading === true || catalogTab?.loading === true;
+  const loading = localPresentation
+    ? localPresentation.loading
+    : liveTab?.loading === true || catalogTab?.loading === true;
   // A browser that reports where its history goes says so; one that does not
-  // leaves both ways open, as it did before it could say.
-  const canGoBack = catalogTab?.canGoBack !== false;
-  const canGoForward = catalogTab?.canGoForward !== false;
+  // leaves both ways open, as it did before it could say. This phone's own browser always says.
+  const canGoBack = localPresentation
+    ? localPresentation.canGoBack
+    : catalogTab?.canGoBack !== false;
+  const canGoForward = localPresentation
+    ? localPresentation.canGoForward
+    : catalogTab?.canGoForward !== false;
 
   // The pages of this same browser, profile and computer, in the one list's order: the address
   // swipes between them.
@@ -726,15 +840,23 @@ export function BrowserPage(props: {
   const { height: windowHeight } = useWindowDimensions();
   const reduceMotion = useReducedMotion();
   const arrival = props.arrival ?? 0;
-  // A page on this phone runs under its own controls, as Safari's does: they float over it and
-  // the bar shrinks as it is read. A streamed page cannot leave room for them, so its bar stands.
-  const local = props.nativeContent !== undefined && props.nativeContent !== null;
   const edge = top ? "top" : "bottom";
   const floats = local && barFloats({ edge, height: windowHeight, paired: pair !== null });
-  const floating = useFloatingBar(edge, !floats || addressOpen || dialog !== null || signingIn);
+  const floating = useFloatingBar(
+    edge,
+    !floats || addressOpen || dialog !== null || signingIn || offline.cover,
+  );
+  // A page on this phone runs edge to edge, under the status bar and the home indicator, and its
+  // bars keep clear of them and of a notch or rounded corner beside: the room the pane leaves it.
   const insets = useContentInsets();
-  // Under the home indicator too, where the bar floats over the page's foot.
-  const bleed = floats && edge === "bottom" ? insets.bottom : 0;
+  const keyboardUp = useKeyboardVisible();
+  // The foot keeps clear of the home indicator, which the keyboard covers while it is up.
+  const footOutset = local && !keyboardUp ? insets.bottom : 0;
+  const headOutset = local ? insets.top : 0;
+  const sides = useMemo(
+    () => ({ left: local ? insets.left : 0, right: local ? insets.right : 0 }),
+    [insets.left, insets.right, local],
+  );
   const [footHeight, setFootHeight] = useState(0);
   const [headHeight, setHeadHeight] = useState(0);
   // The editor stands where the bar was without moving the page's own edges.
@@ -754,11 +876,17 @@ export function BrowserPage(props: {
     (): PageChrome | null =>
       local
         ? {
-            barInsets: { bottom: footHeight, top: floats && edge === "top" ? headHeight : 0 },
+            barInsets: {
+              bottom: footHeight,
+              // A bar floating at the head covers the page's top; with the bar at the foot, the
+              // page starts clear of the status bar and scrolls on under it, as Safari's does.
+              // A bar standing over the page leaves the page below it.
+              top: top ? (floats ? headHeight : 0) : headOutset,
+            },
             onPageScroll: floats ? floating.onPageScroll : null,
           }
         : null,
-    [edge, floating.onPageScroll, floats, footHeight, headHeight, local],
+    [floating.onPageScroll, floats, footHeight, headHeight, headOutset, local, top],
   );
   // On the narrowest phones Tabs waits in More so the capsule keeps room for both the site and its pill.
   const barWidth = width > 0 ? width : null;
@@ -808,7 +936,8 @@ export function BrowserPage(props: {
         label: "New tab",
         onPress: openTab,
       },
-      ...(fitted
+      // A page on this phone always fills its place: there is nothing to fit.
+      ...(fitted || local
         ? []
         : [
             {
@@ -870,7 +999,7 @@ export function BrowserPage(props: {
     [
       {
         destructive: true,
-        disabled: !props.connected || session.state !== "ready" || !tab,
+        disabled: !props.connected || session?.state !== "ready" || !tab,
         icon: "xmark.circle",
         id: "close",
         label: "Close tab",
@@ -967,7 +1096,7 @@ export function BrowserPage(props: {
   const pageDialog =
     dialog === null ? null : (
       <PageDialog
-        channelReady={channelReady}
+        channelReady={localReady || channelReady}
         dialog={dialog}
         onAnswer={(accept) =>
           send({
@@ -989,9 +1118,19 @@ export function BrowserPage(props: {
         style={styles.page}
         testID="browser-page"
       >
-        {top && !floats ? (addressOpen ? editor : bar) : null}
-        <View style={[styles.native, { marginBottom: -bleed }]} testID="local-page">
+        {top && !floats ? (
+          // Standing over the page, as Safari's does on iPad and beside a Thread: clear of the
+          // status bar, the notch and the rounded corners.
+          <View
+            style={{ paddingLeft: sides.left, paddingRight: sides.right, paddingTop: headOutset }}
+            testID="page-head"
+          >
+            {addressOpen ? editor : bar}
+          </View>
+        ) : null}
+        <View style={styles.native} testID="local-page">
           <PageChromeProvider value={chrome}>{props.nativeContent}</PageChromeProvider>
+          {offline.cover ? <OfflineCover onRetry={() => hostClient.connection.retry()} /> : null}
           {addressOpen ? (
             <Pressable
               accessibilityLabel="Keep this page"
@@ -1011,7 +1150,8 @@ export function BrowserPage(props: {
               floating={addressOpen ? null : floating}
               label={label}
               onHeight={onHeadHeight}
-              outset={0}
+              outset={headOutset}
+              sides={sides}
             />
           ) : null}
           <PageEdge
@@ -1021,16 +1161,30 @@ export function BrowserPage(props: {
             label={label}
             lead={
               <>
+                {offline.pill ? <OfflinePill /> : null}
+                {problem !== null ? (
+                  <Animated.View entering={appear} exiting={exit} style={styles.localNotice}>
+                    <Notice
+                      action={{ label: "OK", onPress: () => setProblem(null) }}
+                      detail={problem}
+                      title="That didn’t reach the page"
+                      tone="neutral"
+                    />
+                  </Animated.View>
+                ) : null}
                 <FloatingPlaceBanner hostClient={hostClient} tabId={tabId} />
                 <PlaceVoiceDock />
               </>
             }
             onHeight={onFootHeight}
-            outset={bleed}
+            outset={footOutset}
+            sides={sides}
           />
         </View>
       </View>
     );
+  // A streamed page is drawn from its Host session; without one there is nothing to draw yet.
+  if (session === null) return null;
   return (
     <View
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
@@ -1193,8 +1347,8 @@ export function BrowserPage(props: {
                     <ChromeSignInAction
                       connected={props.connected}
                       hostClient={hostClient}
-                      key={`${session.id}:${signInSite}`}
-                      sessionId={session.id}
+                      key={`${sessionId}:${signInSite}`}
+                      sessionId={sessionId}
                       tabId={tabId}
                       site={signInSite}
                       url={tab.url}
@@ -1577,6 +1731,7 @@ const styles = StyleSheet.create({
     width: touchTarget + space[4],
   },
   arrival: { ...StyleSheet.absoluteFill },
+  localNotice: { paddingBottom: space[8], paddingHorizontal: space[12] },
   native: { flex: 1, minHeight: 0 },
   page: { flex: 1, minHeight: 0 },
   // Zoom grows the picture from its top-leading corner, where its offset is measured from.

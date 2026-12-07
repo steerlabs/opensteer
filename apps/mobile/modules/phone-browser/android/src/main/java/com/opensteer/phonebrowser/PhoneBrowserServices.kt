@@ -37,6 +37,9 @@ internal class PhoneBrowserServices(
   override fun requireViewer(epoch: Int, channelId: String, sessionId: String, control: Boolean) = admitted(epoch) {
     it.viewer(epoch, channelId, sessionId, control); Unit
   }
+  override fun <Result> withViewer(epoch: Int, channelId: String, sessionId: String, control: Boolean, operation: () -> Result): Result = admitted(epoch) {
+    it.withViewer(epoch, channelId, sessionId, control, operation)
+  }
   override fun requireAttachment(epoch: Int, attachmentId: String, sessionId: String, tabId: String) = admitted(epoch) {
     it.requireAttachment(epoch, attachmentId, sessionId); Unit
   }

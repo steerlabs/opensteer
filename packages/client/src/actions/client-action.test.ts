@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { createClientAction, createClientActionFamily } from "./client-action.js";
 import { controlledClientSession } from "../test-support/client-connection.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
+import { HostClientRequestError } from "../host/client.js";
 
 it("decides not-sent synchronously and keeps lost acknowledgement uncertain after recovery", async () => {
   const session = controlledClientSession();
@@ -47,6 +48,37 @@ it("keeps an entity's outcome in its family until authoritative reconciliation",
   family.dispose();
 });
 
+it.each([
+  [
+    "invalid-response",
+    new HostClientRequestError({
+      code: "internal",
+      status: 502,
+      reason: "invalid-response",
+      message: "The response could not be read.",
+      retryable: false,
+    }),
+  ],
+  ["response-too-large", new HostTransportError("response-too-large")],
+] as const)("reconciles an action whose acknowledgement is %s", async (_reason, error) => {
+  const session = controlledClientSession();
+  const action = createClientAction(session, {
+    key: "tab:open",
+    label: "open this tab",
+    execute: async () => {
+      throw error;
+    },
+    reconcile: async () => ({ kind: "confirmed", value: "tab" }),
+  });
+  expect(await action.run(undefined)).toMatchObject({
+    kind: "unconfirmed",
+    issue: { code: "unconfirmed" },
+  });
+  await action.reconcile();
+  expect(action.getSnapshot().outcome).toEqual({ kind: "confirmed", value: "tab" });
+  action.dispose();
+});
+
 it.each(["scope revoked", "connection lost"] as const)(
   "does not begin a mutation when %s before dispatch",
   async (change) => {
@@ -65,8 +97,99 @@ it.each(["scope revoked", "connection lost"] as const)(
         change === "scope revoked" ? { scope: null } : { phase: "recovering", network: "offline" },
       ),
     );
-    expect((await pending).kind).toBe("not-sent");
+    if (change === "scope revoked")
+      expect(await pending).toEqual({ kind: "not-sent", issue: null });
+    else expect((await pending).kind).toBe("not-sent");
     expect(dispatched).toBe(false);
     action.dispose();
   },
 );
+
+it("leaves the outcome unconfirmed when dispatch has begun before cancellation", async () => {
+  const session = controlledClientSession();
+  const started = Promise.withResolvers<void>();
+  const action = createClientAction(session, {
+    key: "close",
+    label: "close",
+    execute: async (_, signal) => {
+      const request = new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+      started.resolve();
+      return request;
+    },
+  });
+  const pending = action.run(undefined);
+  await started.promise;
+  session.change({ scope: null });
+  expect(await pending).toEqual({ kind: "unconfirmed", issue: null });
+  action.dispose();
+});
+
+it("treats definite runner_offline as rejected/action-failed and explicit outcome-unknown 409 as unconfirmed", async () => {
+  const session = controlledClientSession();
+  const offlineAction = createClientAction(session, {
+    key: "tab:open:offline",
+    label: "open this tab",
+    execute: async () => {
+      throw Object.assign(new Error("Offline"), {
+        code: "runner_offline",
+        status: 503,
+        retryable: true,
+      });
+    },
+  });
+  const offlineOutcome = await offlineAction.run(undefined);
+  expect(offlineOutcome.kind).toBe("rejected");
+  expect(offlineOutcome.kind === "confirmed" ? null : offlineOutcome.issue?.code).toBe(
+    "action-failed",
+  );
+  offlineAction.dispose();
+
+  const unknownAction = createClientAction(session, {
+    key: "tab:open:unknown",
+    label: "open this tab",
+    execute: async () => {
+      throw Object.assign(new Error("Unknown"), {
+        code: "outcome-unknown",
+        reason: "outcome-unknown",
+        status: 409,
+        retryable: false,
+      });
+    },
+  });
+  const unknownOutcome = await unknownAction.run(undefined);
+  expect(unknownOutcome.kind).toBe("unconfirmed");
+  expect(unknownOutcome.kind === "confirmed" ? null : unknownOutcome.issue?.code).toBe(
+    "unconfirmed",
+  );
+  unknownAction.dispose();
+
+  // Generic service failures (503 unavailable, 429 timeout) stay fail-closed unconfirmed.
+  for (const error of [
+    Object.assign(new Error("Service unavailable"), {
+      code: "unavailable",
+      reason: "unavailable",
+      status: 503,
+      retryable: true,
+    }),
+    Object.assign(new Error("Request timed out"), {
+      code: "timeout",
+      reason: "timeout",
+      status: 429,
+      retryable: true,
+    }),
+  ]) {
+    const genericServiceAction = createClientAction(session, {
+      key: `tab:open:${error.code}`,
+      label: "open this tab",
+      execute: async () => {
+        throw error;
+      },
+    });
+    const outcome = await genericServiceAction.run(undefined);
+    expect(outcome.kind).toBe("unconfirmed");
+    expect(outcome.kind === "confirmed" ? null : outcome.issue?.code).toBe("unconfirmed");
+    genericServiceAction.dispose();
+  }
+});

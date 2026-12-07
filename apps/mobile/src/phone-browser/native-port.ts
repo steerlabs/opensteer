@@ -20,6 +20,13 @@ import type {
 import type { RunnerAuxiliaryFrameFence } from "@opensteer/protocol/runner-auxiliary";
 import type { ReplayLedgerState } from "@opensteer/browser-core/attach-ticket-policy";
 
+export type PhoneLifecyclePhase = "active" | "interrupted" | "background";
+
+export interface PhoneLifecycleState {
+  readonly phase: PhoneLifecyclePhase;
+  readonly seq: number;
+}
+
 export interface Epoch {
   readonly epoch: number;
 }
@@ -48,6 +55,7 @@ export interface NativeTabMetadata {
   readonly height: number;
 }
 export interface NativeQualification {
+  readonly epoch?: number;
   readonly platform: "ios" | "android";
   readonly runtimeId: string;
   readonly storageInstanceId: string;
@@ -90,12 +98,15 @@ export type PhoneBrowserNativeEvent =
   | {
       readonly type: "connection";
       readonly state: "offline";
+      readonly epoch?: number;
       readonly reason: string;
-      readonly fence: RunnerAuxiliaryFrameFence;
+      readonly parked?: boolean;
+      readonly fence?: RunnerAuxiliaryFrameFence;
     }
   | {
       readonly type: "connection";
       readonly state: "online";
+      readonly epoch?: number;
       readonly fence: RunnerAuxiliaryFrameFence;
       readonly leaseDeadline: number;
     }
@@ -164,7 +175,16 @@ export type PhoneBrowserNativeEvent =
       readonly params: Readonly<Record<string, unknown>>;
     })
   | (Epoch & { readonly type: "memoryPressure"; readonly level: "warning" | "critical" })
-  | (Epoch & { readonly type: "rendererGone"; readonly tabs: readonly NativeTabRef[] });
+  | (Epoch & {
+      readonly type: "rendererGone";
+      readonly tabs: readonly NativeTabRef[];
+      readonly reloading?: boolean;
+    })
+  | {
+      readonly type: "lifecycle";
+      readonly phase: PhoneLifecyclePhase;
+      readonly seq: number;
+    };
 
 export class PhoneBrowserError extends Error {
   readonly code: BrowserActionErrorCode;
@@ -185,6 +205,8 @@ export interface PhoneBrowserNativePort {
   ): Promise<NativeQualification>;
   /** Stops remote work and dialogs/agent choosers; a person's picker survives for its original page. */
   fence(reason: string): number;
+  currentEpoch?(): number;
+  currentLifecycle?(): PhoneLifecycleState | null;
   setForeground(input: Epoch & { active: boolean }): Promise<void>;
   onEvent(listener: (event: PhoneBrowserNativeEvent) => Promise<void>): () => void;
   verifyAttach(input: Epoch & { attachHandle: string }): Promise<VerifiedAttach>;
@@ -221,6 +243,7 @@ export interface PhoneBrowserNativePort {
       storeHandle: string | null;
       state: "live" | "retained";
       restoreFrom?: { readonly sessionId: string; readonly generation: number };
+      readonly adoptLive?: boolean;
       viewport: { width: number; height: number };
       url?: string;
       navigationId?: string;
@@ -243,6 +266,7 @@ export interface PhoneBrowserNativePort {
   navigate(
     input: NativeDocumentRef & {
       kind: "go" | "back" | "forward" | "reload" | "stop";
+      readonly channelId?: string;
       url?: string;
       ignoreCache?: boolean;
       navigationId?: string;
@@ -251,6 +275,7 @@ export interface PhoneBrowserNativePort {
   respondDialog(
     input: NativeDocumentRef & {
       dialogId: string;
+      readonly channelId?: string;
       accept: boolean;
       promptText?: string;
     },
@@ -321,6 +346,8 @@ export interface PhoneBrowserNativePort {
       surfaceId: string;
       maxWidth: number;
       quality: number;
+      readonly expectedGeneration?: number;
+      readonly expectedDocumentId?: string;
     },
   ): Promise<{ base64: string; width: number; height: number } | null>;
   /** Checks native attachment authority; releasing the last permit disables debugging. */

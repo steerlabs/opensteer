@@ -21,11 +21,22 @@ final class BrowserWebView: WKWebView {
   override func layoutSubviews() { super.layoutSubviews(); geometryChanged?() }
 }
 
+private final class KeyboardObserverBag: @unchecked Sendable {
+  private var tokens: [NSObjectProtocol] = []
+  func add(_ token: NSObjectProtocol) { tokens.append(token) }
+  deinit {
+    for token in tokens { NotificationCenter.default.removeObserver(token) }
+  }
+}
+
 final class PhoneBrowserHostView: ExpoView {
   let onReady = EventDispatcher()
   let onPageScroll = EventDispatcher()
   private var announced = false
   private var laidOut = CGSize.zero
+  private var keyboardVisible = false
+  private var keyboardFrameInScreen = CGRect.zero
+  private let keyboardObserverBag = KeyboardObserverBag()
   /// The page's own controls float over these edges: the page lays out clear of them and keeps its size.
   var barInsets: UIEdgeInsets? { didSet { if barInsets != oldValue { present() } } }
   /// Pull to refresh, and edge swipes through the page's history.
@@ -43,8 +54,12 @@ final class PhoneBrowserHostView: ExpoView {
   var hostId = "" {
     didSet {
       if #available(iOS 17, *) {
-        if !oldValue.isEmpty { PhoneBrowserPool.shared.hosts.removeObject(forKey: oldValue as NSString) }
-        PhoneBrowserPool.shared.hosts.setObject(self, forKey: hostId as NSString)
+        if !oldValue.isEmpty, PhoneBrowserPool.shared.hosts.object(forKey: oldValue as NSString) === self {
+          PhoneBrowserPool.shared.hosts.removeObject(forKey: oldValue as NSString)
+        }
+        if !hostId.isEmpty {
+          PhoneBrowserPool.shared.hosts.setObject(self, forKey: hostId as NSString)
+        }
       }
     }
   }
@@ -52,9 +67,44 @@ final class PhoneBrowserHostView: ExpoView {
   /// into its own container for a back swipe; that is not the page leaving.
   var tabId: String? { didSet { attach() } }
 
+  func isPresenting(_ view: WKWebView) -> Bool {
+    page === view && view.superview === self
+  }
+
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     clipsToBounds = true
+    keyboardObserverBag.add(
+      NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] notification in
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .zero
+          self.keyboardFrameInScreen = endFrame
+          self.keyboardVisible = endFrame.height > 0
+        }
+      }
+    )
+    keyboardObserverBag.add(
+      NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          self.keyboardVisible = false
+          self.keyboardFrameInScreen = .zero
+          self.setNeedsLayout()
+        }
+      }
+    )
+  }
+
+  private func isKeyboardOverlapping(previousHeight: CGFloat) -> Bool {
+    guard keyboardVisible, !keyboardFrameInScreen.isEmpty, let window else { return false }
+    let keyboardInWindow = window.convert(keyboardFrameInScreen, from: nil)
+    guard keyboardInWindow.height > 0, keyboardInWindow.minY < window.bounds.maxY else { return false }
+    let hostInWindow = convert(bounds, to: window)
+    let spanHeight = max(hostInWindow.height, previousHeight)
+    let hostSpan = CGRect(x: hostInWindow.minX, y: hostInWindow.minY, width: hostInWindow.width, height: spanHeight)
+    let overlap = hostSpan.intersection(keyboardInWindow)
+    return !overlap.isNull && overlap.height > 0
   }
 
   override func willMove(toWindow newWindow: UIWindow?) {
@@ -66,6 +116,8 @@ final class PhoneBrowserHostView: ExpoView {
         do {
           try pool.parkView(tab)
         } catch {
+          tab.mountedInteractive = false
+          tab.mountedHostId = nil
           pool.cancelDialog(tab)
           pool.cancelChooser(tab)
           view.removeFromSuperview()
@@ -79,11 +131,19 @@ final class PhoneBrowserHostView: ExpoView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // The page follows its place turning or growing, not the keyboard lifting the place for a moment.
+    // Ordinary layout changes (including Split View, Slide Over, or paired Thread pane height reductions)
+    // resize the page; only skip a same-width height reduction while the keyboard overlaps the host.
     let before = laidOut
+    let keyboardOverlapping = isKeyboardOverlapping(previousHeight: before.height)
     laidOut = bounds.size
-    if let web = page, web.superview === self, before != .zero, before != bounds.size,
-      bounds.width != before.width || bounds.height > before.height {
+    if let web = page, web.superview === self,
+      HostLayoutResizePolicy.shouldResizeWebView(
+        previousWidth: before.width,
+        previousHeight: before.height,
+        nextWidth: bounds.width,
+        nextHeight: bounds.height,
+        keyboardOverlapping: keyboardOverlapping
+      ) {
       web.frame = bounds
     }
     if !announced, window != nil, bounds.width > 0, bounds.height > 0 {

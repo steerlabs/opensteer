@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import IphoneApps
 import UIKit
 import WebKit
 
@@ -12,6 +13,7 @@ public struct PhoneBrowserEventRoute {
   func allocation(permit: String, binding: [String: Any]?, sessionId: String?, epoch: Int) throws
   func action(channelId: String, attachmentId: String, actorToken: String, sessionId: String, requestId: String, request: [String: Any], epoch: Int) throws
   func viewer(channelId: String, sessionId: String, epoch: Int, control: Bool) throws
+  func performViewer<Result>(channelId: String, sessionId: String, epoch: Int, control: Bool, _ body: () throws -> Result) throws -> Result
   func routes(sessionId: String, tabId: String, actorToken: String?) -> [PhoneBrowserEventRoute]
 }
 
@@ -59,6 +61,7 @@ struct BrowserWireInput: Record, BrowserReference {
 @MainActor extension PhoneBrowserPool {
   func checked(_ input: any BrowserReference, document: String? = nil, geometry: Int? = nil,
     live: Bool = true) throws -> PhoneBrowserTab {
+    flushPendingFence()
     try gate.check(input.epoch)
     let tab = try tab(input.tabId, live: live)
     guard tab.sessionId == input.sessionId, tab.generation == input.generation else { throw BrowserRefusal.targetClosed }
@@ -81,6 +84,9 @@ struct BrowserWireInput: Record, BrowserReference {
   }
 
   func portEvents(_ name: String, _ body: [String: Any]) -> [[String: Any]] {
+    if name == "lifecycle" {
+      return [["type": "lifecycle", "phase": body["phase"] ?? "background", "seq": body["seq"] ?? 1]]
+    }
     if name == "closed" { return [body.merging(["type": "closed"]) { _, next in next }] }
     if name == "agentEvent", let attachment = body["attachmentId"] as? String, let payload = body["event"] as? [String: Any] {
       return [["type": name, "epoch": gate.current, "attachmentId": attachment, "event": payload]]
@@ -88,7 +94,11 @@ struct BrowserWireInput: Record, BrowserReference {
     if name == "memoryPressure" { return [["type": name, "epoch": gate.current, "level": body["level"] ?? "critical"]] }
     if name == "rendererGone" {
       let affected = (body["tabIds"] as? [String] ?? []).compactMap { tabs[$0] }.map(reference)
-      return [["type": name, "epoch": gate.current, "tabs": affected]]
+      var event: [String: Any] = ["type": name, "epoch": gate.current, "tabs": affected]
+      if let reloading = body["reloading"] as? Bool, reloading {
+        event["reloading"] = true
+      }
+      return [event]
     }
     guard let id = body["tabId"] as? String, let tab = tabs[id] else { return [] }
     var event = reference(tab)
@@ -139,8 +149,15 @@ struct BrowserWireInput: Record, BrowserReference {
   }
 
   func qualification(_ input: BrowserInitializeInput) async throws -> [String: Any] {
-    guard UIApplication.shared.applicationState == .active else { throw BrowserRefusal.notActionable }
-    setForeground(true)
+    try PhoneBrowserServices.shared.install()
+    try? gate.adopt(IphoneBrowserTransport.shared.connection.currentEpoch)
+    flushPendingFence()
+    guard UIApplication.shared.applicationState == .active || IphoneLifecycleMonitor.shared.current.phase == .active else {
+      throw BrowserRefusal.notActionable
+    }
+    foreground = true
+    lifecyclePhase = .active
+    capture.refresh()
     _ = try await initialize(input)
     let result = await qualify(epoch: input.epoch)
     try gate.check(input.epoch)
@@ -149,6 +166,7 @@ struct BrowserWireInput: Record, BrowserReference {
   }
 
   func portCreate(_ input: BrowserCreateInput) async throws -> [String: Any] {
+    flushPendingFence()
     try gate.check(input.epoch)
     guard let admission else { throw BrowserRefusal.forbidden }
     guard ["live", "retained"].contains(input.state) else { throw BrowserRefusal.invalidArgument }
@@ -157,9 +175,35 @@ struct BrowserWireInput: Record, BrowserReference {
     if let restore = input.restoreFrom {
       let retained = try gate.perform(input.epoch) {
         let retained = try tab(input.tabId, live: false)
-        guard foreground, retained.allocationEpoch < input.epoch, state.tabs[retained.id] != .live,
-          retained.sessionId == restore.sessionId, retained.generation == restore.generation,
-          (input.storeHandle == nil ? stores.held[retained.storeHandle]?.binding == nil : retained.storeHandle == input.storeHandle) else { throw BrowserRefusal.forbidden }
+        guard foreground, let residency = state.tabs[retained.id] else { throw BrowserRefusal.forbidden }
+        let isGuest = stores.held[retained.storeHandle]?.binding == nil
+        try TabAdoptionPolicy.validate(
+          epoch: input.epoch,
+          allocationEpoch: retained.allocationEpoch,
+          residency: residency,
+          adoptLive: input.adoptLive,
+          currentSessionId: retained.sessionId,
+          currentGeneration: retained.generation,
+          restoreSessionId: restore.sessionId,
+          restoreGeneration: restore.generation,
+          tabStoreHandle: retained.storeHandle,
+          requestedStoreHandle: input.storeHandle,
+          isGuestTab: isGuest
+        )
+        if residency == .live {
+          preserveScroll(retained)
+          retained.captureGate.advance()
+          retained.mountedInteractive = false
+          retained.mountedHostId = nil
+          cancelAgent(retained)
+          cancelDialog(retained)
+          cancelChooser(retained)
+          cancelComposition(retained)
+          if let host = retained.webView?.superview as? PhoneBrowserHostView { host.tabId = nil }
+          retained.webView?.removeFromSuperview()
+          let evicted = try state.suspend(retained.id)
+          for id in evicted { releaseView(id) }
+        }
         if input.storeHandle == nil { try stores.adoptGuest(retained.storeHandle, from: restore.sessionId, to: input.sessionId) }
         retained.sessionId = input.sessionId
         retained.allocationEpoch = input.epoch
