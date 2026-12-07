@@ -283,6 +283,31 @@ it("withdraws intent but throws when the Runner cannot confirm Stop", async (tes
   ]);
 });
 
+it("keeps a replacement Start stopped when the earlier generation could not be stopped", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  f.loseStop();
+  await expect(
+    f.part.start({
+      owner: f.home.userId,
+      pluginId: server.pluginId,
+      command: {
+        type: "plugins.server.start",
+        pluginId: server.pluginId,
+        idempotencyKey: "restart-unknown",
+      },
+    }),
+  ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+    launchPending: false,
+  });
+  expect(await f.store.attempts({ pluginId: server.pluginId })).toMatchObject([
+    { generation: server.generation },
+  ]);
+  expect(f.dispatches.filter(({ type }) => type === "host.app.start")).toHaveLength(1);
+});
+
 it("leaves the connection's server attempt unsettled when Disconnect loses Runner contact", async (test) => {
   const f = await fixture(test);
   const connections = new AgentConnectionStore(f.database);

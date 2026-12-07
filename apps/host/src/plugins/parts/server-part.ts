@@ -487,6 +487,13 @@ export class ServerPart {
     );
   }
 
+  availability(runnerId: RunnerId, tx = this.#options.store.database): Promise<void> {
+    return requireRunnerDeviceAccess(tx, runnerId, "apps", this.online(runnerId), {
+      ...this.#options.runnerActivity?.(runnerId),
+      agents: true,
+    });
+  }
+
   observed(pluginId: string, generation: number): ServerObservation | undefined {
     const matched = this.#actual.get(pluginId);
     return matched?.generation === generation ? matched.state : undefined;
@@ -837,12 +844,13 @@ export class ServerPart {
       const tools = await this.#launch(server, attempt, input?.signal);
       await store.finishStart(server.pluginId, server.generation, { tools });
     } catch (error) {
-      if (!submitted) await this.#confirmAttempt(attempt);
-      else if (!(error instanceof OperationOutcomeUnknown)) await this.#haltGeneration(server);
       if (error instanceof OperationOutcomeUnknown) {
         await store.fenceAttempt(attempt);
+        if (!submitted) await this.#confirmAttempt(attempt);
         throw error;
       }
+      if (submitted) await this.#haltGeneration(server);
+      else await this.#confirmAttempt(attempt);
       const failure = asFailure(error);
       await store.finishStart(server.pluginId, server.generation, { error: failure.message });
       throw confirmedCommandFailure(failure);
@@ -1286,10 +1294,7 @@ export class ServerPart {
       current.retired
     )
       throw notFound();
-    await requireRunnerDeviceAccess(tx, server.runnerId, "apps", this.online(server.runnerId), {
-      ...this.#options.runnerActivity?.(server.runnerId),
-      agents: true,
-    });
+    await this.availability(server.runnerId, tx);
   }
 
   async #validateHandoff(attempt: ServerAttempt) {
