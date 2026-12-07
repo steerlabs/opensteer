@@ -39,7 +39,11 @@ import { cancelPending } from "./request-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import { runReply } from "./run-reply.js";
-import { outstandingDelegation, runHoldsCompletion } from "./work-predicates.js";
+import {
+  outstandingDelegation,
+  reachableDelegation,
+  runHoldsCompletion,
+} from "./work-predicates.js";
 const assignmentResultPreviewMaxBytes = 8 * 1_024;
 const truncatedReplyNote = "\n\n[Reply truncated. The full reply is in the task.]";
 interface AssignmentSummaryOptions {
@@ -621,28 +625,25 @@ async function requireCancelScope(
   }
 }
 
-/**
- * The worker Threads of an open Assignment and of every open Assignment below
- * it: the Threads cancelling it changes. Read before admission, so commands for
- * those Threads are ordered against the cancellation.
- */
+function cancellableAssignmentTree(assignmentId: AssignmentId) {
+  return sql<{ id: AssignmentId; childThreadId: ThreadId }>`
+    with recursive tree as (
+      select id, child_thread_id from delegations where id = ${assignmentId} and status = 'open'
+      union
+      select child.id, child.child_thread_id from delegations child
+        join tree on child.parent_assignment_id = tree.id
+        where ${reachableDelegation("child")}
+    ) select id, child_thread_id as "childThreadId" from tree
+  `;
+}
+
+/** The worker Threads affected by cancellation, read before command admission. */
 export async function assignmentTreeThreadIds(
   database: Kysely<DatabaseSchema>,
   assignmentId: AssignmentId,
 ): Promise<readonly ThreadId[]> {
-  const result = await sql<{
-    childThreadId: ThreadId;
-  }>`
-    with recursive tree as (
-      select id, child_thread_id from public.delegations
-        where id = ${assignmentId} and status = 'open'
-      union all
-      select child.id, child.child_thread_id from public.delegations as child
-        join tree on child.parent_assignment_id = tree.id
-        where child.status = 'open'
-    ) select distinct child_thread_id as "childThreadId" from tree order by 1
-  `.execute(database);
-  return result.rows.map(({ childThreadId }) => childThreadId);
+  const { rows } = await cancellableAssignmentTree(assignmentId).execute(database);
+  return [...new Set(rows.map(({ childThreadId }) => childThreadId))].sort();
 }
 export async function cancelAssignmentInTransaction(
   transaction: Transaction<DatabaseSchema>,
@@ -694,13 +695,26 @@ export async function cancelAssignmentInTransaction(
     };
   }
   const now = new Date();
+  const { rows: tree } = await cancellableAssignmentTree(input.assignmentId).execute(transaction);
+  if (!tree.length)
+    throw new OpensteerError({ code: "conflict", message: "Delegation is already finished" });
+  const ids = tree.map(({ id }) => id);
+  await transaction
+    .selectFrom("delegations")
+    .select("id")
+    .where("id", "in", ids)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
   const [target] = await cancelAssignmentRowsInTransaction(transaction, [input.assignmentId], now);
   if (!target)
     throw new OpensteerError({ code: "conflict", message: "Delegation is already finished" });
+  // Fence the tree now, then drain in batches even if a result Run ends in the meantime.
   await transaction
     .updateTable("delegations")
     .set({ cancellationRootId: target.id })
-    .where("id", "=", target.id)
+    .where("id", "in", ids)
+    .where((eb) => eb.or([eb("id", "=", target.id), eb("cancellationRootId", "is", null)]))
     .execute();
   await publishAssignmentSummaries(transaction, target, true);
   await transaction
@@ -751,30 +765,9 @@ export async function drainAssignmentCancellation(
         .executeTakeFirst();
       if (!assignment?.cancellationRootId) return null;
       const now = new Date();
-      const children = await tx
-        .selectFrom("delegations")
-        .select("id")
-        .where("parentAssignmentId", "=", assignment.id)
-        .where(sql<boolean>`status = 'open'`)
-        .orderBy("id")
-        .limit(16)
-        .execute();
-      if (children.length) {
-        const rows = await cancelAssignmentRowsInTransaction(
-          tx,
-          children.map(({ id }) => id),
-          now,
-        );
-        await tx
-          .updateTable("delegations")
-          .set({ cancellationRootId: assignment.cancellationRootId })
-          .where(
-            "id",
-            "in",
-            rows.map(({ id }) => id),
-          )
-          .execute();
-        for (const child of rows) await publishAssignmentSummaries(tx, child, true);
+      if (assignment.status === "open") {
+        const [cancelled] = await cancelAssignmentRowsInTransaction(tx, [assignment.id], now);
+        if (cancelled) await publishAssignmentSummaries(tx, cancelled, true);
         return {};
       }
 

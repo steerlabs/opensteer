@@ -1,3 +1,4 @@
+import { runLiveAssignment } from "@opensteer/database";
 import { sql } from "kysely";
 import {
   agentGrantAccess,
@@ -2471,7 +2472,7 @@ export class ProductToolHandlers {
         .selectFrom("delegations")
         .select("parentThreadId")
         .where("childThreadId", "=", current)
-        .where("status", "=", "open")
+        .where(runLiveAssignment())
         .executeTakeFirst();
       current = assigned?.parentThreadId ?? null;
     }

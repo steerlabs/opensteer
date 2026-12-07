@@ -60,6 +60,7 @@ import { connectionState } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
+import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 
 /**
  * Who an effect is for. A binding names an execution the Home issued (`run:`, `trigger:`,
@@ -77,6 +78,8 @@ export type AuthoritySubject =
        * needs. Without it, the connection acting directly.
        */
       readonly delegated?: true;
+      /** Sender facts the Home recorded for an ingress command. */
+      readonly chat?: BridgeSenderContext;
     }
   | { readonly kind: "binding"; readonly bindingId: string };
 
@@ -1785,6 +1788,13 @@ export async function admitCommand(
         .where("id", "=", connectionId)
         .forShare()
         .executeTakeFirst();
+    if (input.subject.kind === "connection" && input.subject.chat)
+      await assertBridgeChatSender(
+        transaction,
+        input.ownerUserId,
+        input.subject.agentConnectionId,
+        input.subject.chat,
+      );
     const execution =
       reused ??
       (await admitExecutionWith(

@@ -17,7 +17,7 @@ const edge = (parentThreadId: ThreadId, childThreadId: ThreadId) => ({
 });
 
 describe("collectDelegationTree", () => {
-  it("binds the root and follows outstanding task edges in one cycle-safe query", async () => {
+  it("binds the root and follows outstanding edges and live result Runs in one cycle-safe query", async () => {
     const root = createId("thread");
     const queries: { sql: string; parameters: readonly unknown[] }[] = [];
     const database = new Kysely<DatabaseSchema>({
@@ -37,7 +37,7 @@ describe("collectDelegationTree", () => {
     expect(queries).toEqual([
       {
         sql: expect.stringMatching(
-          /with recursive tree.*d.parent_thread_id = \$1.*result_status = 'pending'.*union\s+select.*d.parent_thread_id = parent.child_thread_id.*result_status = 'pending'/s,
+          /with recursive tree.*d.parent_thread_id = \$1.*result_status = 'pending'.*result_run.id = d.result_run_id.*union\s+select.*d.parent_thread_id = parent.child_thread_id.*result_status = 'pending'.*result_run.id = d.result_run_id/s,
         ),
         parameters: [root],
       },

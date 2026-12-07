@@ -152,7 +152,19 @@ export function agentCommandAdmission(
   return async (caller, command, holder) =>
     admitCommand(database, {
       ownerUserId: caller.userId,
-      subject: await admittedSubject(database, caller, taskId),
+      // Tree Stop readmits this subject inside the transaction that stops the task.
+      subject:
+        command.type === "thread.stop" && caller.kind === "connection" && caller.chat
+          ? {
+              kind: "connection",
+              agentConnectionId: caller.connectionId,
+              chat: {
+                conversationId: caller.chat.conversationId,
+                externalUserId: caller.chat.sender.externalUserId,
+                revision: caller.chat.revision,
+              },
+            }
+          : await admittedSubject(database, caller, taskId),
       command,
       ...(holder?.execution ? { execution: holder.execution } : {}),
     });

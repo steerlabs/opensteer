@@ -59,6 +59,8 @@ import {
   applyAgentHomeInstructions,
 } from "./agent-home-instructions-migration.js";
 import { TASK_WORK_SQL, taskWorkMigrationName } from "./task-work-migration.js";
+import { reachableDelegation } from "./work-predicates.js";
+export const assignmentCancellationMigrationName = "0152_assignment_cancellation_scope";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
@@ -1352,6 +1354,26 @@ export function migrationProvider(options?: {
               [taskWorkMigrationName]: {
                 async up(database) {
                   await sql.raw(TASK_WORK_SQL).execute(database);
+                },
+              },
+              [assignmentCancellationMigrationName]: {
+                async up(database) {
+                  await sql`
+                    alter table delegations drop constraint delegations_check;
+                    create index delegations_parent_assignment on delegations(parent_assignment_id)
+                      where parent_assignment_id is not null;
+                    with recursive tree(id, root) as (
+                      select id, cancellation_root_id from delegations
+                        where cancellation_root_id is not null
+                      union
+                      select child.id, tree.root from delegations child
+                        join tree on child.parent_assignment_id = tree.id
+                        where ${reachableDelegation("child")}
+                    )
+                    update delegations d set cancellation_root_id = pending.root
+                      from (select distinct on (id) id, root from tree order by id, root) pending
+                      where d.id = pending.id and d.cancellation_root_id is null;
+                  `.execute(database);
                 },
               },
             }

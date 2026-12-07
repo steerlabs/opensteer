@@ -197,6 +197,8 @@ import {
   lockThreadCaller,
   type ThreadCallerAuthority,
 } from "./thread-caller.js";
+import { runLiveAssignment } from "./work-predicates.js";
+
 function canManageQueuedInput(
   row: {
     readonly requestedBy: UserId;
@@ -532,14 +534,29 @@ async function conversationalReply(
   return conversation !== undefined;
 }
 
+function liveThreadAssignment(
+  transaction: Transaction<DatabaseSchema>,
+  threadId: ThreadId,
+  lock = false,
+) {
+  return transaction
+    .selectFrom("delegations")
+    .select(["id", "status", "resultRunId"])
+    .where("childThreadId", "=", threadId)
+    .where(runLiveAssignment())
+    .$if(lock, (query) => query.forNoKeyUpdate("delegations"))
+    .executeTakeFirst();
+}
+
 function exchangeInputs(
   transaction: Transaction<DatabaseSchema>,
   run: Pick<
     RunRow,
-    "assignmentId" | "connectionId" | "replyTarget" | "requestedBy" | "voiceSessionId"
+    "id" | "assignmentId" | "connectionId" | "replyTarget" | "requestedBy" | "voiceSessionId"
   >,
   threadId: ThreadId,
   state: "claimed" | "pending",
+  backgroundAssignment = false,
 ) {
   const addressed = transaction
     .selectFrom("threadInputs")
@@ -561,9 +578,28 @@ function exchangeInputs(
       sql<boolean>`thread_inputs.reply_target is not distinct from ${run.replyTarget === null ? null : JSON.stringify(run.replyTarget)}::jsonb`,
     )
     .where(sql<boolean>`thread_inputs.assignment_id is not distinct from ${run.assignmentId}`)
-    .where(sql<string>`thread_inputs.authority_source->>'kind'`, "in", [
-      ...personAuthoritySourceKinds,
-    ]);
+    .where((eb) =>
+      eb.or([
+        eb(sql<string>`thread_inputs.authority_source->>'kind'`, "in", [
+          ...personAuthoritySourceKinds,
+        ]),
+        ...(backgroundAssignment
+          ? [
+              eb.and([
+                eb(sql<string>`thread_inputs.authority_source->>'kind'`, "=", "platform"),
+                eb.or([
+                  eb(sql<string>`thread_inputs.authority_source->>'sourceRunId'`, "=", run.id),
+                  eb(
+                    sql<string>`thread_inputs.authority_source->>'cause'`,
+                    "=",
+                    "assignment-result",
+                  ),
+                ]),
+              ]),
+            ]
+          : []),
+      ]),
+    );
 }
 
 /** The exchange's waiting messages a Run can take: those not already the seed of a Run. */
@@ -571,11 +607,12 @@ function conversationFollowUps(
   transaction: Transaction<DatabaseSchema>,
   run: Pick<
     RunRow,
-    "assignmentId" | "connectionId" | "replyTarget" | "requestedBy" | "voiceSessionId"
+    "id" | "assignmentId" | "connectionId" | "replyTarget" | "requestedBy" | "voiceSessionId"
   >,
   threadId: ThreadId,
+  backgroundAssignment = false,
 ) {
-  return exchangeInputs(transaction, run, threadId, "pending").where(
+  return exchangeInputs(transaction, run, threadId, "pending", backgroundAssignment).where(
     ({ not, exists, selectFrom }) =>
       not(
         exists(
@@ -604,6 +641,7 @@ async function claimFollowUps(
     readonly handOff?: (row: Selectable<ThreadInputTable>) => Promise<CommandRow["id"]>;
     readonly holds?: (content: readonly ContentPart[]) => boolean;
     readonly limit: number;
+    readonly backgroundAssignment?: boolean;
   },
 ): Promise<{
   readonly claimed: number;
@@ -623,7 +661,12 @@ async function claimFollowUps(
     .orderBy("queueRank", "asc")
     .limit(1)
     .executeTakeFirst();
-  const waiting = await conversationFollowUps(transaction, run, thread.id)
+  const waiting = await conversationFollowUps(
+    transaction,
+    run,
+    thread.id,
+    input.backgroundAssignment,
+  )
     .$if(barrier !== undefined, (query) =>
       query.where("threadInputs.queueRank", "<", barrier!.queueRank),
     )
@@ -681,11 +724,15 @@ async function claimFollowUps(
   for (const messageId of ids) {
     const row = lockedById.get(messageId);
     if (!row) continue;
-    if (!eligible || !(await chatSenderMaySpeak(transaction, row))) {
+    const staleQuestion =
+      input.backgroundAssignment &&
+      row.authoritySource.cause === taskQuestionCause &&
+      !(await taskQuestionNoticeIsPending(transaction, messageId));
+    if (staleQuestion || !eligible || !(await chatSenderMaySpeak(transaction, row))) {
       const cancelled = await transaction
         .updateTable("threadInputs")
         .set({
-          cancelReason: "authority-revoked",
+          cancelReason: staleQuestion ? "withdrawn" : "authority-revoked",
           state: "cancelled",
           updatedAt: new Date(),
         })
@@ -738,6 +785,9 @@ function hasImage(content: readonly ContentPart[]): boolean {
  * them. Nothing here retries: a refusal returns a message to the inbox, and
  * the next of those moments, or the next Run, hands it over again.
  *
+ * The result Run of an early-settled Assignment also takes its own continuations
+ * in the background. Native steering keeps its background work in the same attempt.
+ *
  * The caller holds the Run, the Thread (`lockThreadRow`
  * fences channel authority first) and the Thread's projection parents, in the
  * order of ./lock-order.ts.
@@ -745,6 +795,7 @@ function hasImage(content: readonly ContentPart[]): boolean {
 export async function deliverConversationInputsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
+  onlyBackgroundAssignment = false,
 ): Promise<{
   readonly revokedGrants: readonly RevokedRunGrant[];
 }> {
@@ -762,7 +813,6 @@ export async function deliverConversationInputsInTransaction(
     .where("id", "=", run.threadId)
     .executeTakeFirstOrThrow();
   if (
-    !(await conversationalReply(transaction, thread, run.replyTarget)) ||
     run.status !== "running" ||
     thread.inputQueuePaused ||
     thread.status === "archived" ||
@@ -771,17 +821,30 @@ export async function deliverConversationInputsInTransaction(
     !isDeepStrictEqual(run.modelSelection, thread.modelSelection)
   )
     return none;
+  const assignment =
+    run.phase === "background" && run.assignmentId
+      ? await liveThreadAssignment(transaction, thread.id)
+      : undefined;
+  const backgroundAssignment =
+    assignment?.id === run.assignmentId && assignment?.resultRunId === run.id;
+  if (
+    !backgroundAssignment &&
+    (onlyBackgroundAssignment || !(await conversationalReply(transaction, thread, run.replyTarget)))
+  )
+    return none;
   const route = await steerRoute(transaction, run.id);
-  if (route === null) return none;
+  if (route === null || (backgroundAssignment && route !== "native")) return none;
   // Only a Runner whose drivers answer, in the same Run, a message accepted
   // while it replies is handed one. A Run an older Runner still holds from
   // before a Host upgrade answers it next, and that Run's dispatch asks for
   // the update.
   const holder = await runHolder(transaction, run.id);
-  if (!holder?.capabilities.includes("steer-answer-v1")) return none;
+  if (!holder || (!backgroundAssignment && !holder.capabilities.includes("steer-answer-v1")))
+    return none;
   if (!(await threadExecutionIsAvailableToUser(transaction, thread.id, run.requestedBy)))
     return none;
   const claimed = await claimFollowUps(transaction, run, thread, {
+    backgroundAssignment,
     handOff: async (row) => {
       const payload =
         route === "native"
@@ -2835,19 +2898,16 @@ export async function enqueueThreadInputInTransaction(
     const started = await startMemoryPassInTransaction(transaction, thread, request.memoryPass);
     thread = started.worker;
   }
+  // The unlocked read widens the projection lock to the result Run's rows; the locked read decides.
+  const observedAssignment = await liveThreadAssignment(transaction, thread.id);
   await lockThreadProjectionParents(transaction, {
     threadIds: [thread.id],
     runIds: prelockedActiveRunId ? [prelockedActiveRunId] : [],
     causalChainIds: facts.causalChainId ? [facts.causalChainId] : [],
+    assignmentIds: observedAssignment ? [observedAssignment.id] : [],
   });
-  const activeAssignment = await transaction
-    .selectFrom("delegations")
-    .select("id")
-    .where("childThreadId", "=", thread.id)
-    .where("status", "=", "open")
-    .forNoKeyUpdate()
-    .executeTakeFirst();
-  if (request.requireUnassigned && activeAssignment)
+  const activeAssignment = await liveThreadAssignment(transaction, thread.id, true);
+  if (request.requireUnassigned && activeAssignment?.status === "open")
     throw new OpensteerError({
       code: "conflict",
       message: "Task already has an open delegation",
@@ -2917,7 +2977,7 @@ export async function enqueueThreadInputInTransaction(
       message: "Continuation belongs to an older delegation",
     });
   }
-  // Input into a Thread with open work joins that work; otherwise it is unbound.
+  // Bind input to the work the Thread is serving, including a result Run still taking turns.
   const assignmentId: AssignmentId | null = activeAssignment?.id ?? null;
   if (request.quotedMessageId && request.source.kind !== "human")
     throw new OpensteerError({
@@ -2974,6 +3034,7 @@ export async function enqueueThreadInputInTransaction(
     !thread.inputQueuePaused &&
     executionValid &&
     activeRun !== undefined &&
+    activeRun.assignmentId === assignmentId &&
     activeRun.id === prelockedActiveRunId &&
     activeRun.requestedBy === request.requestedBy &&
     // Never steered into an execution that works under different authority.
@@ -3921,11 +3982,17 @@ export async function ensureQueuedRun(
         .select("status")
         .where("id", "=", candidate.assignmentId)
         .executeTakeFirst();
-      if (
-        assignment &&
-        (assignment.status !== "open" ||
-          (await assignmentWasCancelled(transaction, candidate.assignmentId)))
-      ) {
+      const cancelledLineage = await assignmentWasCancelled(transaction, candidate.assignmentId);
+      if (assignment?.status === "completed" && !cancelledLineage && isPersonsMessage(candidate)) {
+        // A person's queued follow-up can still start a turn after the result Run ends.
+        const unbound = await transaction
+          .updateTable("threadInputs")
+          .set({ assignmentId: null, updatedAt: new Date() })
+          .where("messageId", "=", candidate.messageId)
+          .returningAll()
+          .executeTakeFirstOrThrow();
+        candidate = { ...unbound, messageKind: candidate.messageKind };
+      } else if (assignment && (assignment.status !== "open" || cancelledLineage)) {
         const cancelled = await transaction
           .updateTable("threadInputs")
           .set({
@@ -4330,6 +4397,7 @@ async function assignmentReturnGroup(
 async function lockAssignmentReturn(
   transaction: Transaction<DatabaseSchema>,
   assignmentId: AssignmentId,
+  forDelivery = false,
 ) {
   const observed = await transaction
     .selectFrom("delegations")
@@ -4342,6 +4410,18 @@ async function lockAssignmentReturn(
     .executeTakeFirst();
   if (!observed) return null;
   const group = await assignmentReturnGroup(transaction, observed);
+  const observedParent = forDelivery
+    ? await liveThreadAssignment(transaction, observed.parentThreadId)
+    : undefined;
+  const resultRunId = observedParent?.resultRunId;
+  // Waking the result Run writes its input state under the Run lock, before Threads.
+  if (resultRunId)
+    await transaction
+      .selectFrom("runs")
+      .select("id")
+      .where("id", "=", resultRunId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
   const threadIds = [
     ...new Set([observed.parentThreadId, ...group.map(({ childThreadId }) => childThreadId)]),
   ];
@@ -4355,10 +4435,19 @@ async function lockAssignmentReturn(
   const lockedGroup = await assignmentReturnGroup(transaction, observed);
   if (lockedGroup.some(({ id }) => !group.some((member) => member.id === id)))
     throw new TransactionScopeChanged();
-  await lockThreadProjectionParents(transaction, {
+  const parentAssignment = forDelivery
+    ? await liveThreadAssignment(transaction, observed.parentThreadId)
+    : undefined;
+  if (parentAssignment?.id !== observedParent?.id || parentAssignment?.resultRunId !== resultRunId)
+    throw new TransactionScopeChanged();
+  const lockProjection = resultRunId ? lockRunProjectionRows : lockThreadProjectionParents;
+  await lockProjection(transaction, {
     threadIds,
-    runIds: group.map(({ childRunId }) => childRunId),
-    assignmentIds: group.map(({ id }) => id),
+    runIds: [...group.map(({ childRunId }) => childRunId), ...(resultRunId ? [resultRunId] : [])],
+    assignmentIds: [
+      ...group.map(({ id }) => id),
+      ...(parentAssignment ? [parentAssignment.id] : []),
+    ],
   });
   const assignment = await transaction
     .selectFrom("delegations")
@@ -4370,6 +4459,7 @@ async function lockAssignmentReturn(
     assignment,
     observed,
     group: lockedGroup,
+    parentAssignment,
   };
 }
 async function waitingAssignmentReturn(
@@ -4562,9 +4652,9 @@ async function deliverAssignmentReturnTransaction(
   transaction: Transaction<DatabaseSchema>,
   assignmentId: AssignmentId,
 ): Promise<void | { readonly heldUntil: number }> {
-  const locked = await lockAssignmentReturn(transaction, assignmentId);
+  const locked = await lockAssignmentReturn(transaction, assignmentId, true);
   if (!locked) return;
-  const { assignment } = locked;
+  const { assignment, parentAssignment } = locked;
   if (assignment.status === "open" || assignment.resultStatus !== "pending") return;
   // An empty result has nothing to return and wakes nobody. A parent task still
   // receives it below: it needs the completion to continue and settle.
@@ -4589,7 +4679,7 @@ async function deliverAssignmentReturnTransaction(
     markDelegationTaskWorkChanged(transaction, settled);
     return publishAssignmentSummaries(transaction, settled);
   }
-  const [worker, parent, requester, parentOpenAssignment] = await Promise.all([
+  const [worker, parent, requester] = await Promise.all([
     transaction
       .selectFrom("threads")
       .select(["id", "title"])
@@ -4605,18 +4695,12 @@ async function deliverAssignmentReturnTransaction(
       .select(["causalChainId", "requestedBy"])
       .where("id", "=", assignment.childRunId)
       .executeTakeFirstOrThrow(),
-    transaction
-      .selectFrom("delegations")
-      .select("id")
-      .where("childThreadId", "=", assignment.parentThreadId)
-      .where("status", "=", "open")
-      .executeTakeFirst(),
   ]);
   // The work that asked for this result has ended; only its own Thread still
   // cares, and that Thread was told when its work was stopped.
   const parentAssignmentEnded =
     assignment.parentAssignmentId !== null &&
-    parentOpenAssignment?.id !== assignment.parentAssignmentId;
+    parentAssignment?.id !== assignment.parentAssignmentId;
   const executionValid =
     !parentAssignmentEnded &&
     parent.status !== "archived" &&
@@ -4686,7 +4770,7 @@ async function deliverAssignmentReturnTransaction(
       !waiting ||
       waiting.policy !== policy ||
       waiting.requestedBy !== requester.requestedBy ||
-      waiting.assignmentId !== (parentOpenAssignment?.id ?? null) ||
+      waiting.assignmentId !== (parentAssignment?.id ?? null) ||
       !isDeepStrictEqual(waiting.replyTarget, assignment.replyTarget)
     )
       continue;
@@ -4707,6 +4791,8 @@ async function deliverAssignmentReturnTransaction(
       .executeTakeFirstOrThrow();
     markDelegationTaskWorkChanged(transaction, updated);
     await rewriteAssignmentReturn(transaction, waiting, members, true);
+    if (policy === "queue" && parentAssignment?.resultRunId)
+      await deliverConversationInputsInTransaction(transaction, parentAssignment.resultRunId, true);
     await publishAssignmentSummaries(transaction, updated);
     return;
   }
@@ -4746,8 +4832,8 @@ async function deliverAssignmentReturnTransaction(
     .values({
       ...(returnConnectionId ? { connectionId: returnConnectionId } : {}),
       actorPrincipalId: systemPrincipalId,
-      // The parent's open work receives the result, as any input into its Thread would.
-      assignmentId: parentOpenAssignment?.id ?? null,
+      // The parent's work receives the result, as any input into its Thread would.
+      assignmentId: parentAssignment?.id ?? null,
       authoritySource: jsonValue({
         ...source,
         sourceRunId: assignment.resultRunId ?? assignment.childRunId,
@@ -4796,7 +4882,11 @@ async function deliverAssignmentReturnTransaction(
     .executeTakeFirstOrThrow();
   markDelegationTaskWorkChanged(transaction, updated);
   await refreshInputQueue(transaction, parent.id, messageRow.id);
-  if (policy === "queue") await ensureQueuedRun(transaction, parent);
+  if (policy === "queue") {
+    if (parentAssignment?.resultRunId)
+      await deliverConversationInputsInTransaction(transaction, parentAssignment.resultRunId, true);
+    else await ensureQueuedRun(transaction, parent);
+  }
   await publishAssignmentSummaries(transaction, updated);
 }
 async function assignmentResultReader(

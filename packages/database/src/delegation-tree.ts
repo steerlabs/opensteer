@@ -1,7 +1,7 @@
 import type { AssignmentId, ThreadId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
-import { outstandingDelegation } from "./work-predicates.js";
+import { reachableDelegation } from "./work-predicates.js";
 
 export interface DelegationEdge {
   readonly id: AssignmentId;
@@ -12,18 +12,18 @@ export interface DelegationEdge {
 export async function collectDelegationTree(
   database: Kysely<DatabaseSchema>,
   root: ThreadId,
-  kind: "outstanding" | "open-assignments" = "outstanding",
+  kind: "stop" | "open-assignments" = "stop",
 ): Promise<readonly DelegationEdge[]> {
   // Done follows open assignment lineage from work the root serves or handed out.
   // Stop follows the live task graph, including follow-ups after assignment settlement.
   const seed =
     kind === "open-assignments"
       ? sql`d.status = 'open' and (d.child_thread_id = ${root} or d.parent_thread_id = ${root})`
-      : sql`d.parent_thread_id = ${root} and ${outstandingDelegation("d")}`;
+      : sql`d.parent_thread_id = ${root} and ${reachableDelegation("d")}`;
   const next =
     kind === "open-assignments"
       ? sql`d.parent_assignment_id = parent.id and d.status = 'open'`
-      : sql`d.parent_thread_id = parent.child_thread_id and ${outstandingDelegation("d")}`;
+      : sql`d.parent_thread_id = parent.child_thread_id and ${reachableDelegation("d")}`;
   return (
     await sql<DelegationEdge>`
       with recursive tree as (

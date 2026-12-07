@@ -352,9 +352,11 @@ describeStore("Task work", (it) => {
         taskWindowQuery(tx, { viewerId: f.userId, window: "active", limit: 50 }),
         countTaskWindowQuery(tx, f.userId, "active"),
       ]) {
-        const plan = await sql`explain (format json) ${query}`.execute(tx);
-        expect(JSON.stringify(plan.rows)).toContain("delegations_outstanding_parent");
-        expect(JSON.stringify(plan.rows)).toContain("threads_current_active");
+        const plan = await sql<{ "QUERY PLAN": string }>`explain (costs off) ${query}`.execute(tx);
+        const scans = plan.rows.map((row) => row["QUERY PLAN"]).join("\n");
+        expect(scans).toContain("delegations_outstanding_parent");
+        expect(scans).toContain("threads_current_active");
+        expect(scans).not.toMatch(/\bSeq Scan on (?:delegations|threads)\b/u);
       }
     });
     const page = await readPersonalTaskPage(database, { viewerId: f.userId, window: "active" });

@@ -1,3 +1,4 @@
+import { runLiveAssignment } from "./work-predicates.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -961,6 +962,21 @@ async function projectRunPhase(
     })
     .where("id", "=", event.runId)
     .execute();
+  const wakingAssignment =
+    run.assignmentId && background && phaseChanged
+      ? await transaction
+          .selectFrom("delegations")
+          .select("id")
+          .where("id", "=", run.assignmentId)
+          .where("resultRunId", "=", event.runId)
+          .where(runLiveAssignment())
+          .executeTakeFirst()
+      : undefined;
+  if (wakingAssignment)
+    await lockRunProjectionRows(transaction, {
+      runIds: [event.runId],
+      threadIds: [run.threadId],
+    });
   if (run.assignmentId && background && !holdsCompletion && (phaseChanged || completionChanged)) {
     await settleAssignmentAfterRun(transaction, {
       assignmentId: run.assignmentId,
@@ -979,6 +995,8 @@ async function projectRunPhase(
       threadId: run.threadId,
     });
   }
+  if (wakingAssignment)
+    await deliverConversationInputsInTransaction(transaction, event.runId, true);
   if (completionChanged) mutation.ownWorkChanged(run.threadId);
   if (phaseChanged || completionChanged) {
     await projectThreadState(transaction, run.threadId, new Date(event.emittedAt));

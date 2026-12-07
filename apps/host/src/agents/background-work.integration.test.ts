@@ -439,9 +439,20 @@ integration("Background work", () => {
       timeout: 120_000,
     },
     async () => {
-      const { active, runId, threadId } = await start();
+      const { active, runId, threadId } = await start(["--thread-read-delay-ms=750"]);
       const run = await runRow(active, runId);
       expect(run.backgroundDeadlineAt).not.toBeNull();
+      // Codex reads the child's model asynchronously. Its node update can reach the Home
+      // after the root enters background and renew the deadline before the sweep sees it.
+      await waitFor(async () => {
+        const child = await active.host.store.database
+          .selectFrom("executionNodes")
+          .select("model")
+          .where("runId", "=", runId)
+          .where("kind", "=", "subagent")
+          .executeTakeFirst();
+        return child?.model === "gpt-6-luna";
+      }, "the background child's model");
       // Pull the inactivity deadline into the past to simulate >4h of silence.
       await setBackgroundDeadline(active.host, [runId], new Date(Date.now() - 1_000));
       await settled(active, runId);

@@ -1474,6 +1474,66 @@ integration("personal task delegation lifecycle", () => {
       resultRunId: third.runId,
     });
   });
+  it("delivers a durable Host Request response to the woken result Run", async () => {
+    const fixture = await createFixture();
+    const task = await delegate(fixture.token, { message: "Check file access", title: "Files" });
+    const worker = await activateRun(fixture, (await readToolRecords(store, task)).run!.id);
+    const phase = (phase: "background" | "turn") =>
+      commit(worker, (scope) => ({
+        ...scope,
+        type: "run.phase",
+        data: { phase, ...(phase === "background" ? { holdsCompletion: false } : {}) },
+      }));
+    await reply(worker, "The first turn is done.");
+    await phase("background");
+    await drainReturns();
+    expect(await assignmentRow(task.delegationId)).toMatchObject({
+      status: "completed",
+      resultStatus: "delivered",
+      resultRunId: worker.runId,
+    });
+
+    await phase("turn");
+    const { request } = await openDurableRequest(fixture, worker);
+    await declineRequest(fixture, request.id);
+    await phase("background");
+    await drainContinuations();
+    await expect(
+      database
+        .selectFrom("requestContinuations")
+        .select("status")
+        .where("requestId", "=", request.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "queued" });
+    const input = await database
+      .selectFrom("threadInputs")
+      .select(["runId", "messageId", "steerCommandId"])
+      .where("threadId", "=", worker.threadId)
+      .where(sql<string>`authority_source->>'referenceId'`, "=", request.id)
+      .executeTakeFirstOrThrow();
+    expect(input.runId).toBe(worker.runId);
+    const claim = await store.claimCommand(
+      input.steerCommandId!,
+      "request-continuation-dispatcher",
+    );
+    expect(claim?.command.status).toBe("dispatched");
+    expect(claim?.terminalFailure).toBeUndefined();
+    const dispatched = await store.loadSteerDispatchInput(input.steerCommandId!);
+    expect(messageText(dispatched.message.content)).toContain(request.id);
+    expect(messageText(dispatched.message.content)).toContain("declined");
+    await commit(worker, (scope) => ({
+      ...scope,
+      type: "message.injected",
+      data: { messageId: input.messageId },
+    }));
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", input.messageId)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "delivered" });
+  });
   it("waits for its own children's results and never takes a child's reply as its own", async () => {
     const fixture = await createFixture();
     const parent = await delegate(fixture.token, {

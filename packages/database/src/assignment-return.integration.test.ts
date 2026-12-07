@@ -2,7 +2,13 @@ import { cancelAssignmentInTransaction } from "./assignment-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { lockPersonalSyncState } from "./personal-transaction.js";
-import { createId, type AssignmentId } from "@opensteer/core";
+import {
+  createId,
+  type AssignmentId,
+  type MessageId,
+  type RunId,
+  type ThreadId,
+} from "@opensteer/core";
 import type { PendingAgentEventV2 } from "@opensteer/protocol";
 
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -193,6 +199,131 @@ async function deliveryFixture(storeFixture: StoreFixture, suffix: string) {
     race,
   };
 }
+async function wokenWorker(
+  s: Awaited<ReturnType<typeof deliveryFixture>>,
+  root?: {
+    readonly run: { readonly id: RunId };
+    readonly thread: { readonly id: ThreadId };
+  },
+) {
+  const task = await s.delegate(
+    "Background worker",
+    root && {
+      kind: "run",
+      parentRunId: root.run.id,
+      parentThreadId: root.thread.id,
+    },
+  );
+  const origin = { kind: "run", parentRunId: task.run.id, parentThreadId: task.thread.id } as const;
+  const nodeId = createId("executionNode");
+  await task.emit({
+    ordinal: 1,
+    type: "node.started",
+    data: {
+      nodeId,
+      kind: "task",
+      title: "Background command",
+      model: null,
+      nativeRef: "first-command",
+      originCallId: null,
+      parentNodeId: null,
+      prompt: null,
+      sessionRef: null,
+    },
+  });
+  await task.reply(2, "The initial answer.");
+  await task.emit({
+    ordinal: 3,
+    type: "run.phase",
+    data: { phase: "background", holdsCompletion: false },
+  });
+  await expect(s.store.drainAssignmentReturn(task.assignment.id)).resolves.toBe("settled");
+  const assignment = () =>
+    s.database
+      .selectFrom("delegations")
+      .selectAll()
+      .where("id", "=", task.assignment.id)
+      .executeTakeFirstOrThrow();
+  expect(await assignment()).toMatchObject({
+    status: "completed",
+    resultRunId: task.run.id,
+    resultStatus: "delivered",
+  });
+  await task.emit({
+    ordinal: 4,
+    type: "node.completed",
+    data: { nodeId, status: "completed", result: "Command ended", usage: null },
+  });
+  await task.emit({ ordinal: 5, type: "run.phase", data: { phase: "turn" } });
+  let ordinal = 6;
+  const emitNext = (event: Omit<Parameters<typeof task.emit>[0], "ordinal">) =>
+    task.emit({ ...event, ordinal: ordinal++ });
+  return {
+    ...task,
+    assignmentRow: assignment,
+    origin,
+    emitNext,
+    background: () =>
+      emitNext({
+        type: "run.phase",
+        data: { phase: "background", holdsCompletion: false },
+      }),
+    ask: () =>
+      s.store.requests.create({
+        callId: "choose-format",
+        kind: "person.question",
+        mode: "durable",
+        originatingRunId: task.run.id,
+        originatingThreadId: task.thread.id,
+        requestedBy: s.f.userId,
+        requiredActor: "requester",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title: "Choose a format",
+          fields: [
+            {
+              id: "format",
+              prompt: "Which format?",
+              custom: true,
+              multiSelect: false,
+              secret: false,
+            },
+          ],
+        },
+      }),
+    receive: async (messageId: MessageId, text: string) => {
+      const input = await s.database
+        .selectFrom("threadInputs")
+        .selectAll()
+        .where("messageId", "=", messageId)
+        .executeTakeFirstOrThrow();
+      expect(input).toMatchObject({
+        assignmentId: task.assignment.id,
+        runId: task.run.id,
+        state: "claimed",
+        steerCommandId: expect.any(String),
+      });
+      const commandId = input.steerCommandId!;
+      const claim = await s.store.claimCommand(commandId, "background-input-dispatch");
+      expect(claim?.command.status).toBe("dispatched");
+      expect(claim?.terminalFailure).toBeUndefined();
+      const dispatched = await s.store.loadSteerDispatchInput(commandId);
+      expect(dispatched.runId).toBe(task.run.id);
+      expect(JSON.stringify(dispatched.message.content)).toContain(text);
+      await emitNext({ type: "message.injected", data: { messageId } });
+      await emitNext({ type: "run.phase", data: { phase: "turn" } });
+      await expect(
+        s.database
+          .selectFrom("threadInputs")
+          .select("state")
+          .where("messageId", "=", messageId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ state: "delivered" });
+    },
+  };
+}
+
 describeStore("Assignment result delivery", (it) => {
   for (const awaited of [false, true]) {
     it(`delivers a background assignment while its command lives (awaited: ${awaited})`, async ({
@@ -446,6 +577,227 @@ describeStore("Assignment result delivery", (it) => {
       }
     });
   }
+  it("delivers an answered durable Request and the person's message to the early-settled Run", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "return-background-inputs");
+    const worker = await wokenWorker(s);
+    const { request } = await worker.ask();
+    const answer = { kind: "form" as const, answers: { format: ["CSV"] } };
+    await s.store.requests.answerPersonQuestion({
+      requestId: request.id,
+      resolvedBy: s.f.userId,
+      response: answer,
+      expectedRevision: (await s.store.requests.revision(request.id))!,
+    });
+    await worker.background();
+    const [pending] = await s.store.requests.listPendingContinuations();
+    expect(pending?.request).toMatchObject({
+      id: request.id,
+      status: "fulfilled",
+      response: answer,
+    });
+    const response = pending?.request.response;
+    if (response?.kind !== "form") throw new Error("The continuation has no form answer");
+    const continuation = await s.store.enqueueThreadInput({
+      requestedBy: s.f.userId,
+      threadId: worker.thread.id,
+      idempotencyKey: `request-continuation:${request.id}`,
+      policy: "queue",
+      source: {
+        kind: "platform",
+        cause: "request-resolved",
+        referenceId: request.id,
+        sourceRunId: worker.run.id,
+      },
+      content: [
+        {
+          type: "text",
+          text: `Format: ${response.answers.format?.[0]}`,
+        },
+      ],
+    });
+    expect(continuation.disposition).toBe("steering");
+    await s.store.requests.recordContinuationAttempt({
+      requestId: request.id,
+      reason: null,
+      status: "queued",
+    });
+    await worker.receive(continuation.message.id, "Format: CSV");
+
+    await worker.background();
+    const liveRequestId = createId("request");
+    await worker.emitNext({
+      type: "request.opened",
+      data: {
+        request: liveRequest({
+          harnessInstanceId: worker.run.harnessInstanceId,
+          id: liveRequestId,
+          presentation: {
+            kind: "choice",
+            options: [{ hint: "confirm", id: "yes", label: "Yes" }],
+            title: "Confirm sorting",
+          },
+          requestedBy: s.f.userId,
+          runId: worker.run.id,
+          threadId: worker.thread.id,
+        }),
+      },
+    });
+    const message = await s.store.enqueueThreadInput({
+      requestedBy: s.f.userId,
+      threadId: worker.thread.id,
+      idempotencyKey: "background-human-follow-up",
+      policy: "queue",
+      source: { kind: "human" },
+      content: [{ type: "text", text: "Sort it by date" }],
+    });
+    expect(message.disposition).toBe("pending");
+    await worker.emitNext({
+      type: "request.cancelled",
+      data: { requestId: liveRequestId, reason: "source-closed" },
+    });
+    await worker.receive(message.message.id, "Sort it by date");
+  });
+
+  it("delivers a child's question notice and result to the early-settled assigner", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "return-background-child");
+    const worker = await wokenWorker(s);
+    const child = await s.delegate("Follow-up task", worker.origin);
+    expect(child.assignment).toMatchObject({ parentThreadId: worker.thread.id, status: "open" });
+    const requestId = createId("request");
+    await child.emit({
+      ordinal: 1,
+      type: "request.opened",
+      data: {
+        request: liveRequest({
+          harnessInstanceId: child.run.harnessInstanceId,
+          id: requestId,
+          presentation: {
+            kind: "choice",
+            options: [{ hint: "confirm", id: "yes", label: "Yes" }],
+            title: "Approve the follow-up",
+          },
+          requestedBy: s.f.userId,
+          runId: child.run.id,
+          threadId: child.thread.id,
+        }),
+      },
+    });
+    await deliverTaskQuestionNotice(s.database, requestId, () => false);
+    const notice = await s.database
+      .selectFrom("taskQuestionNotices")
+      .select("messageId")
+      .where("requestId", "=", requestId)
+      .executeTakeFirstOrThrow();
+    await worker.background();
+    if (!notice.messageId) throw new Error("The question notice has no message");
+    await worker.receive(notice.messageId, "Approve the follow-up");
+
+    const { command } = await s.store.enqueueRunnerControl({
+      type: "request.respond",
+      idempotencyKey: "answer-child-follow-up",
+      requestId,
+      expectedRevision: (await s.store.requests.revision(requestId))!,
+      requestedBy: s.f.userId,
+      response: { kind: "choice", optionId: "yes" },
+      sealedResponse: sealedTestRequestResponse(),
+      runId: child.run.id,
+      threadId: child.thread.id,
+    });
+    await s.store.claimCommand(command.id, "child-answer-dispatcher");
+    await s.store.succeedCommand(command.id);
+    await child.reply(2, "The child found the answer.");
+    await child.emit({ ordinal: 3, type: "run.completed", data: { status: "completed" } });
+    await worker.background();
+    await expect(s.store.drainAssignmentReturn(child.assignment.id)).resolves.toBe("settled");
+    const returned = await s.database
+      .selectFrom("delegations")
+      .select(["resultMessageId", "resultStatus"])
+      .where("id", "=", child.assignment.id)
+      .executeTakeFirstOrThrow();
+    expect(returned.resultStatus).toBe("delivered");
+    await worker.receive(returned.resultMessageId!, "The child found the answer.");
+    expect(await worker.assignmentRow()).toMatchObject({
+      status: "completed",
+      resultText: "The initial answer.",
+    });
+  });
+
+  it("drains Requests, grants and child Runs when cancellation crosses an early-settled edge", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "return-background-cancel");
+    const ancestor = await s.delegate("Ancestor");
+    const worker = await wokenWorker(s, ancestor);
+    const child = await s.delegate("Follow-up task", worker.origin);
+    const { request } = await worker.ask();
+    expect(await s.store.assignmentTreeThreadIds(ancestor.assignment.id)).toEqual(
+      [ancestor.thread.id, worker.thread.id, child.thread.id].sort(),
+    );
+    const cancelled = await s.store.cancelAssignment({
+      actorRunId: s.f.run.id,
+      assignmentId: ancestor.assignment.id,
+      idempotencyKey: "cancel-ancestor",
+      requestedBy: s.f.userId,
+    });
+    expect(cancelled.interruptCommands.map(({ runId }) => runId).sort()).toEqual(
+      [ancestor.run.id, worker.run.id, child.run.id].sort(),
+    );
+    expect(cancelled.revokedGrants.map(({ runId }) => runId)).toContain(worker.run.id);
+    expect(await s.store.requests.get(request.id)).toMatchObject({
+      status: "cancelled",
+      cancellationReason: "source-closed",
+    });
+    expect(
+      (
+        await s.database
+          .selectFrom("delegations")
+          .select("status")
+          .where("id", "=", child.assignment.id)
+          .executeTakeFirstOrThrow()
+      ).status,
+    ).toBe("cancelled");
+    expect(await worker.assignmentRow()).toMatchObject({
+      status: "completed",
+      cancellationRootId: null,
+      resultText: "The initial answer.",
+    });
+  });
+
+  it("stops the live Run below its parent's early-settled delegation", async ({ storeFixture }) => {
+    const s = await deliveryFixture(storeFixture, "return-background-stop");
+    const worker = await wokenWorker(s);
+    const input = {
+      type: "thread.stop",
+      idempotencyKey: "stop-background-parent",
+      threadId: s.f.thread.id,
+      requestedBy: s.f.userId,
+      subject: { kind: "person" },
+      authoritySource: { kind: "user-session", userId: s.f.userId },
+    } as const;
+    const scope = await s.store.taskStopScope(input);
+    const stopped = await s.store.stopTask(input, new Set(scope.threadIds));
+    const interrupt = stopped?.interruptCommands.find(({ runId }) => runId === worker.run.id);
+    expect(interrupt).toMatchObject({ status: "pending", type: "run.interrupt" });
+    const claim = await s.store.claimCommand(interrupt!.id, "stop-background-worker");
+    expect(claim?.command.status).toBe("dispatched");
+    expect(claim?.terminalFailure).toBeUndefined();
+    await worker.emit({ ordinal: 6, type: "run.interrupted", data: { status: "interrupted" } });
+    await expect(
+      s.database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", worker.run.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "interrupted" });
+    expect(await worker.assignmentRow()).toMatchObject({
+      status: "completed",
+      resultText: "The initial answer.",
+    });
+  });
   for (const kind of ["trigger", "watch"] as const) {
     it(`groups ${kind} siblings by their occurrence or observation`, async ({ storeFixture }) => {
       const s = await deliveryFixture(storeFixture, `return-${kind}-groups`);

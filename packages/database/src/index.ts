@@ -58,6 +58,7 @@ export * from "./thread-caller.js";
 
 export { readTaskWork, readAgentTaskWork } from "./task-work.js";
 export { readThreadWaitSnapshot } from "./thread-wait.js";
+export { runLiveAssignment } from "./work-predicates.js";
 export { delegationDepth } from "./thread-lineage.js";
 export {
   readAssignmentResult,
