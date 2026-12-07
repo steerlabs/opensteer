@@ -26,6 +26,7 @@ import {
   RunnerConnectionIdSchema,
   type PluginCommand,
 } from "@opensteer/protocol";
+import { sql } from "kysely";
 import { expect, it, vi, type TestContext } from "vitest";
 import { pluginPartsTestMigrationProvider } from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
@@ -266,6 +267,96 @@ async function fixture(test: TestContext) {
     },
   };
 }
+
+/**
+ * The real publisher over a server part. `install` stands for the engine's build and commit, and
+ * `removed` for the cloud's answer that a plugin's copy is gone.
+ */
+function publisherOver(
+  f: Awaited<ReturnType<typeof fixture>>,
+  server: ServerPart,
+  stands: {
+    readonly install?: PluginPublisherOptions["sandbox"]["install"];
+    readonly removed?: PluginPublisherOptions["hosting"]["removed"];
+    readonly errors?: unknown[];
+  } = {},
+) {
+  return new PluginPublisher({
+    database: f.database,
+    plugins: f.plugins,
+    pages: {
+      prepare: async () => {
+        throw new Error("This publish has no static pages");
+      },
+      collectGarbage: async () => {},
+    },
+    sandbox: {
+      source: async () => ({ files: [], page: false }),
+      install:
+        stands.install ??
+        (async () => {
+          throw new Error("This fixture has no engine");
+        }),
+      activate: async () => {},
+      remove: async () => {},
+    },
+    server,
+    hosting: { endVisits: () => {}, removed: stands.removed ?? (async () => {}) },
+    agentHome: async () => f.home.agentHome,
+    deviceRunner: async () => f.home.runnerId,
+    revoked: () => {},
+    changed: () => {},
+    onError: (error) => {
+      if (!stands.errors) throw error;
+      stands.errors.push(error);
+    },
+  });
+}
+
+/** A plugin whose versions hold these servers, placed stopped on the Home's computer at the last. */
+async function versioned(f: Awaited<ReturnType<typeof fixture>>, servers: readonly object[]) {
+  const pluginId = `app_${randomUUID()}`;
+  await f.database.transaction().execute(async (tx) => {
+    await sql`insert into plugins
+      (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+      values (${pluginId}, ${f.home.userId}, 'Versioned', '{"origin":"files"}',
+        ${servers.length}, ${servers.length}, now(), now())`.execute(tx);
+    for (const [index, server] of servers.entries())
+      await sql`insert into plugin_versions (plugin_id, version, server, created_at)
+        values (${pluginId}, ${index + 1}, ${JSON.stringify(server)}::jsonb, now())`.execute(tx);
+    await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
+      values (${pluginId}, ${f.home.runnerId}, ${servers.length}, ${servers.length}, 'stopped')`.execute(
+      tx,
+    );
+  });
+  return pluginId;
+}
+const launchWithData = {
+  kind: "launch",
+  dataKey: "launch-data",
+  launch: { type: "stdio", command: "node", args: [], env: {} },
+};
+const attached = {
+  kind: "attach",
+  launch: { type: "streamable-http", url: "http://127.0.0.1:1234", headers: {} },
+};
+const removal = (pluginId: string, idempotencyKey: string) =>
+  ({ type: "plugins.remove", pluginId, idempotencyKey }) as const;
+const queuedData = (f: Awaited<ReturnType<typeof fixture>>) =>
+  f.database.selectFrom("runnerPluginDataRemovals").select(["runnerId", "pluginId"]).execute();
+const pluginRows = (f: Awaited<ReturnType<typeof fixture>>, pluginId: string) =>
+  f.database.selectFrom("plugins").select("deleting").where("id", "=", pluginId).execute();
+
+it("queues the data of every launch version a removed plugin had, whatever its last version runs", async (test) => {
+  const f = await fixture(test);
+  const pluginId = await versioned(f, [launchWithData, attached]);
+  await publisherOver(f, f.part).remove(
+    { owner: f.home.userId },
+    removal(pluginId, "remove-attached"),
+  );
+  expect(await pluginRows(f, pluginId)).toEqual([]);
+  expect(await queuedData(f)).toEqual([{ runnerId: f.home.runnerId, pluginId: "launch-data" }]);
+});
 
 it("halts its failed staging generation and resumes the active version at a new generation", async (test) => {
   const f = await fixture(test);
@@ -604,33 +695,8 @@ it("settles a publish the Home died in after its server staged: nothing is swept
       },
     },
   };
-  /** The real publisher over a server part; `install` stands for the engine's build and commit. */
   const publisher = (server: ServerPart, install: PluginPublisherOptions["sandbox"]["install"]) =>
-    new PluginPublisher({
-      database: f.database,
-      plugins: f.plugins,
-      pages: {
-        prepare: async () => {
-          throw new Error("This publish has no static pages");
-        },
-        collectGarbage: async () => {},
-      },
-      sandbox: {
-        source: async () => ({ files: [], page: false }),
-        install,
-        activate: async () => {},
-        remove: async () => {},
-      },
-      server,
-      hosting: { endVisits: () => {}, removed: async () => {} },
-      agentHome: async () => f.home.agentHome,
-      deviceRunner: async () => f.home.runnerId,
-      revoked: () => {},
-      changed: () => {},
-      onError: (error) => {
-        throw error;
-      },
-    });
+    publisherOver(f, server, { install });
   const named = () =>
     f.database
       .selectFrom("plugins")

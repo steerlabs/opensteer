@@ -388,7 +388,8 @@ export class ServerPart {
       };
       if (server?.descriptor.kind === "launch")
         remember(server.runnerId, server.descriptor.dataKey ?? server.pluginId);
-      for (const version of await this.#plugins.versions(input.owner, input.pluginId))
+      // Every version's data, read once the plugin is hidden: a removal runs on a deleting one.
+      for (const version of await this.#plugins.versions(input.owner, input.pluginId, true))
         if (version.server?.kind === "launch")
           remember(row.computerId, version.server.dataKey ?? input.pluginId);
       await withPersonalTransaction(this.#options.store.database, async (tx) => {
