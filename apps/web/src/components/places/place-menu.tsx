@@ -25,10 +25,19 @@ export function PlaceMenuPlaces({
   readonly places: DesktopPlaces;
   readonly severalOnly?: boolean;
 }) {
-  const computers = places.snapshot.deployments.filter((row) => row.kind === "personal");
+  const computers = switchablePlaces(places);
   // Nothing to switch between: nothing is mounted, read or listened for.
   if (severalOnly && computers.length <= 1) return null;
   return <PlaceMenuBody computers={computers} onClose={onClose} places={places} />;
+}
+
+function switchablePlaces(places: DesktopPlaces) {
+  return places.snapshot.deployments.filter((row) => row.kind === "personal");
+}
+
+/** Whether there is more than one Opensteer to switch between: when the switcher shows at all. */
+export function hasSeveralPlaces(places: DesktopPlaces): boolean {
+  return switchablePlaces(places).length > 1;
 }
 
 function PlaceMenuBody({

@@ -2,10 +2,10 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { shellPerson } from "../../account/shell-person.js";
 import { accountPortalHref } from "../../portal/account-portal.js";
-import { useDesktopPlaces, type DesktopPlaces } from "../../desktop/places-context.js";
+import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { useShell } from "../app-shell.js";
 import { devicesRoute } from "../devices/device-routes.js";
-import { PlaceMenuPlaces } from "../places/place-menu.js";
+import { hasSeveralPlaces, PlaceMenuPlaces } from "../places/place-menu.js";
 import { PlaceSignInCard, SignOutDialog } from "../places/place-account.js";
 import { SettingsPage } from "../settings/settings-shell.js";
 import { SettingsGroup, SettingsRow } from "../settings/primitives.js";
@@ -92,7 +92,7 @@ export function AccountPage() {
         </SettingsGroup>
       ) : null}
 
-      {places && severalOpensteers(places) ? (
+      {places && hasSeveralPlaces(places) ? (
         // Only while there is more than one to switch between, in the full window's panel.
         <div className="place-panel account-switcher">
           <PlaceMenuPlaces onClose={noop} places={places} severalOnly />
@@ -142,9 +142,4 @@ export function AccountPage() {
       ) : null}
     </SettingsPage>
   );
-}
-
-/** Whether this account or Mac still has more than one Opensteer to switch between. */
-function severalOpensteers(places: DesktopPlaces): boolean {
-  return places.snapshot.deployments.filter((row) => row.kind === "personal").length > 1;
 }
