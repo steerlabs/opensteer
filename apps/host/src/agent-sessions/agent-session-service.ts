@@ -347,10 +347,41 @@ function endingOfAbort(error: OpensteerError): AgentOperationEnding | null {
 
 /**
  * What the agent reads for an operation whose outcome is unknown, by its recorded cause: the live
- * answer and every replay of it.
+ * answer and every replay of it. Where the executor said in the Home's own words what was lost
+ * (which call of a batch, which device), those words stand in for the general sentence.
  */
-export function unknownOperationNext(ending: AgentOperationEnding | null | undefined): string {
-  return agentOperationEndingSentence(ending ?? "contact-lost");
+export function unknownOperationNext(
+  ending: AgentOperationEnding | null | undefined,
+  words?: string,
+): string {
+  return words
+    ? `${words} ${agentOperationEndingWords["contact-lost"].next}`
+    : agentOperationEndingSentence(ending ?? "contact-lost");
+}
+
+const unknownWordsMaxLength = 500;
+
+/**
+ * The executor's own words for an unknown outcome the Home knows no cause of, bounded for the
+ * operation's row. Every thrower composes them from the Home's sentences: never a server's or a
+ * tool's output.
+ */
+function unknownOutcomeWords(
+  error: unknown,
+  ending: AgentOperationEnding | null,
+): string | undefined {
+  if (ending !== null || !(error instanceof OperationOutcomeUnknown)) return undefined;
+  return error.message.trim().slice(0, unknownWordsMaxLength) || undefined;
+}
+
+/** Those words as the operation's row keeps them, for every replay of its answer. */
+export function storedUnknownWords(
+  row: Pick<AgentOperationRow, "state" | "ending" | "resultSummary">,
+): string | undefined {
+  const words = row.resultSummary?.unknown;
+  return row.state === "unknown" && row.ending === null && typeof words === "string"
+    ? words
+    : undefined;
 }
 
 const sessionEnding: Readonly<Record<AgentSessionEndReason, AgentOperationEnding | null>> = {
@@ -938,7 +969,7 @@ export class AgentSessionService {
           return {
             status: "unknown",
             ...base,
-            next: unknownOperationNext(row.ending),
+            next: unknownOperationNext(row.ending, storedUnknownWords(row)),
             ...(scriptError ? { scriptError } : {}),
           };
         }
@@ -1362,7 +1393,10 @@ export class AgentSessionService {
                 ? failedScriptNext(current.resultSummary, scriptError)
                 : "It failed. Check the current state.",
             }
-          : { status: "unknown" as const, next: unknownOperationNext(current.ending) }),
+          : {
+              status: "unknown" as const,
+              next: unknownOperationNext(current.ending, storedUnknownWords(current)),
+            }),
         ...(scriptError ? { scriptError } : {}),
       };
     };
@@ -1536,11 +1570,14 @@ export class AgentSessionService {
           ended || error instanceof OperationOutcomeUnknown || signal.aborted || outstanding > 0
             ? "unknown"
             : "failed";
+        // An unknown operation's summary holds only the words for what was lost; it is never a
+        // result, and nothing reads it as one.
+        const words = ended ? undefined : unknownOutcomeWords(error, ending);
         const settled = await settleAgentOperation(
           this.#store.database,
           row.id,
           outcome,
-          null,
+          words ? { unknown: words } : null,
           ending,
         );
         if (!settled) return recorded();
@@ -1556,7 +1593,7 @@ export class AgentSessionService {
             { ...base, status: "unknown", ...(ending ? { ending } : {}) },
           );
         if (outcome === "unknown")
-          return { status: "unknown", ...base, next: unknownOperationNext(ending) };
+          return { status: "unknown", ...base, next: unknownOperationNext(ending, words) };
         throw new AgentOperationFailure(error, { ...base, status: "failed" });
       }
       let summary: Readonly<Record<string, unknown>> | null = null;

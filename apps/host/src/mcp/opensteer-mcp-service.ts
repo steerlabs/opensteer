@@ -70,6 +70,7 @@ import {
   operationArgumentDigest,
   failedScriptNext,
   storedScriptError,
+  storedUnknownWords,
   unknownOperationNext,
   withAgentOperationReceipt,
 } from "../agent-sessions/agent-session-service.js";
@@ -1185,7 +1186,7 @@ export class OpensteerMcpService {
                   ...(grant.kind === "browser-profile" ? { profileId: grant.profileId } : {}),
                   next:
                     status === "unknown"
-                      ? unknownOperationNext(row.ending)
+                      ? unknownOperationNext(row.ending, storedUnknownWords(row))
                       : failedScriptNext(row.resultSummary, error),
                 },
                 error,
@@ -1240,7 +1241,7 @@ export class OpensteerMcpService {
                       ? "It failed. Check the current state."
                       : name === "computer_use" && row.effect === "read" && !row.ending
                         ? "Opensteer lost the result of this read, which could not send input to the device."
-                        : unknownOperationNext(row.ending),
+                        : unknownOperationNext(row.ending, storedUnknownWords(row)),
                 }),
           };
           if (tool.output === ComputerUseOutputSchema)

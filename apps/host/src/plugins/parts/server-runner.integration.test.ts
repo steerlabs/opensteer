@@ -357,7 +357,11 @@ it("publishes and disconnects all server variants and preserves data until remov
     operationKey: "unconfirmed-server-write",
   };
   const outcome = await agent.call("plugin_call", lostWrite);
-  expect(outcome.structuredContent).toMatchObject({ status: "unknown" });
+  // The agent reads which call got no answer, in the Home's words.
+  expect(outcome.structuredContent).toMatchObject({
+    status: "unknown",
+    next: `No answer came back from ${lostWrite.calls.path}, so it may have taken effect. Check the current state before doing anything else; never repeat it blindly.`,
+  });
   const { operationId } = z.object({ operationId: z.string() }).parse(outcome.structuredContent);
   expect(
     await db
@@ -553,7 +557,10 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
     operationKey: "lost-in-a-batch",
   };
   const outcome = await agent.call("plugin_call", batch);
-  expect(outcome.structuredContent).toMatchObject({ status: "unknown" });
+  expect(outcome.structuredContent).toMatchObject({
+    status: "unknown",
+    next: `No answer came back from call 2 of 2 (${batch.calls[1]!.path}), so it may have taken effect. Check the current state before doing anything else; never repeat it blindly.`,
+  });
   expect(JSON.stringify(outcome.structuredContent)).not.toContain("from the real Runner");
   const { operationId } = z.object({ operationId: z.string() }).parse(outcome.structuredContent);
   expect(
