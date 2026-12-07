@@ -271,9 +271,9 @@ describe("one page for every kind of device", () => {
     });
   });
 
-  it("shows a Mac-driven phone its screen control and its two ways out, and nothing a computer has", async () => {
+  it("shows a Mac-driven phone its Agents section, screen control and two ways out, and nothing a computer has", async () => {
     await open(workIphone, async () => {
-      expect(keys()).toEqual(["name", "screen", "remove"]);
+      expect(keys()).toEqual(["name", "agent", "screen", "remove"]);
       expect(blocks()).toEqual([]);
       expect(
         state.page!.sections.find(({ key }) => key === "remove")!.rows.map(({ key }) => key),
@@ -320,7 +320,7 @@ describe("one page for every kind of device", () => {
   });
 });
 
-it("shows the requested Apps value while saving and the Home's answer afterward", async () => {
+it("shows the requested Let agents use value while saving and the Home's answer afterward", async () => {
   await open(macBook, async (host) => {
     const saved = Promise.withResolvers<void>();
     const update = host.updateMachineAccess.bind(host);
@@ -329,8 +329,8 @@ it("shows the requested Apps value while saving and the Home's answer afterward"
       return update(input);
     });
     const apps = () => {
-      const found = row("apps");
-      if (found?.kind !== "toggle") throw new Error("Missing Apps switch");
+      const found = row("use");
+      if (found?.kind !== "toggle") throw new Error("Missing Let agents use switch");
       return found;
     };
     try {

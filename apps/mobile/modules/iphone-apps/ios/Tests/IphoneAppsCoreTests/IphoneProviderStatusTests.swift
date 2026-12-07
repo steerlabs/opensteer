@@ -40,5 +40,14 @@ final class IphoneProviderStatusTests: XCTestCase {
     XCTAssertTrue(operations[0]["remedy"] is NSNull)
     let photos = try XCTUnwrap(apps.first { $0["definitionId"] as? String == "iphone-photos" })
     XCTAssertEqual((photos["operations"] as? [[String: Any]])?.count, 2)
+    XCTAssertEqual((photos["operations"] as? [[String: Any]])?.first?["access"] as? String, "limited")
+    XCTAssertNil(operations[0]["access"])
+  }
+  func testNativeStatusSaysWhenIosSharesLessThanAllOfAnApp() {
+    XCTAssertEqual(InvokeRules.partialAccess(.limited, app: "iphone-photos"), "limited")
+    XCTAssertEqual(InvokeRules.partialAccess(.limited, app: "apple-contacts"), "limited")
+    XCTAssertEqual(InvokeRules.partialAccess(.writeOnly, app: "apple-calendar"), "write-only")
+    XCTAssertNil(InvokeRules.partialAccess(.granted, app: "iphone-photos"))
+    XCTAssertNil(InvokeRules.partialAccess(.limited, app: "iphone-location"))
   }
 }

@@ -79,7 +79,7 @@ function askedBySubagent(source: typeof client) {
   return { device, nodeId: node.nodeId, threadId: thread.id };
 }
 
-it("keeps the macOS grant after Turn it on resolves a subagent's last Request and its pane drops the dock", async () => {
+it("keeps the macOS grant after Allow resolves a subagent's last Request and its pane drops the dock", async () => {
   let asked: ReturnType<typeof askedBySubagent> | null = null;
   await mount(
     (source) => {
@@ -96,7 +96,7 @@ it("keeps the macOS grant after Turn it on resolves a subagent's last Request an
     );
   await vi.waitFor(
     () => {
-      if (!button(pane(), "Turn it on"))
+      if (!button(pane(), "Allow"))
         throw new Error(
           `The subagent never docked its Request: ${pane()?.textContent?.slice(-400)}`,
         );
@@ -104,26 +104,26 @@ it("keeps the macOS grant after Turn it on resolves a subagent's last Request an
     { timeout: 3_000 },
   );
 
-  await act(async () => button(pane(), "Turn it on")!.click());
+  await act(async () => button(pane(), "Allow")!.click());
   await vi.waitFor(
     () => {
       const pending = Object.values(client.getSnapshot().requests)
         .flat()
         .some((entry) => entry.id === device.id);
       if (pending) throw new Error("The Request was never resolved");
-      if (!pane()?.textContent?.includes("Apps is on for"))
+      if (!pane()?.textContent?.includes("Screen & apps is on for"))
         throw new Error("The macOS follow-up left with the subagent's dock");
     },
     { timeout: 2_000 },
   );
-  expect(button(pane(), "Turn it on")).toBeUndefined();
+  expect(button(pane(), "Allow")).toBeUndefined();
   expect(pane()?.textContent).toContain("macOS still has to allow it here.");
 
   // The conversation it was asked in still has it, and it turns green when macOS allows it.
   await act(async () => goTo!(`/tasks/${threadId}`));
   await settle();
   expect(pane()).toBeNull();
-  expect(document.body.textContent).toContain("Apps is on for");
+  expect(document.body.textContent).toContain("Screen & apps is on for");
   accessibility = "granted";
   await act(async () => window.dispatchEvent(new Event("focus")));
   await vi.waitFor(
@@ -134,5 +134,5 @@ it("keeps the macOS grant after Turn it on resolves a subagent's last Request an
     { timeout: 2_000 },
   );
   await act(async () => button(document.body, "Done")!.click());
-  expect(document.body.textContent).not.toContain("Apps is on for");
+  expect(document.body.textContent).not.toContain("Screen & apps is on for");
 });

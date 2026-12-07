@@ -1,5 +1,5 @@
 import {
-  deviceAccessRows,
+  deviceCapabilitiesView,
   menuBarHomes,
   menuBarStatus,
   menuBarWords,
@@ -215,12 +215,9 @@ export class DesktopMenuBarService {
     const read = this.#read;
     const machine = read?.deploymentId === input.deploymentId ? read.machine : null;
     const access = machine?.access;
-    const row = machine
-      ? deviceAccessRows(machine, read?.devicesAvailable === true).find(
-          (candidate) => candidate.capability === input.capability,
-        )
-      : undefined;
-    if (!machine || !access || row?.kind !== "switch" || row.on === null) {
+    // The one switch the menu bar offers: "Let agents use this Mac", never on the main computer.
+    const use = machine ? deviceCapabilitiesView(machine).use : null;
+    if (!machine || !access || input.capability !== "use" || use === null) {
       await this.#refreshAfter();
       throw new Error(menuBarWords("menubar.switch.unavailable"));
     }

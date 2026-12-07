@@ -44,7 +44,14 @@ export const MachineAppStatusSchema = z.object({
   // Host responses are forward tolerant at every reachable object. A newer
   // Host may add operation facts without making an older app reject the
   // entire machines list.
-  operations: z.array(z.object(ComputerAppOperationStatusSchema.shape)).max(64),
+  operations: z
+    .array(
+      z.object({
+        ...ComputerAppOperationStatusSchema.shape,
+        access: ComputerAppOperationStatusSchema.shape.access.catch(undefined),
+      }),
+    )
+    .max(64),
 });
 export type MachineAppStatus = z.infer<typeof MachineAppStatusSchema>;
 

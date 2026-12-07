@@ -361,20 +361,25 @@ describe("a Device's row", () => {
   const row = (target: MachineSummary) =>
     deviceScreenRow(target, { thisDevice: false, devicesAvailable: true, now });
 
-  it("is online, then what is switched on, and says nothing of switches it can't read", () => {
-    const policy = (browser: boolean, reach: "owner" | "nobody") =>
+  it("is online, then what agents can use there, from what the Home reported", () => {
+    const policy = (browser: boolean, reach: "owner" | "nobody", use = true) =>
       ({
         activeSessions: [],
         ownerReachAvailable: true,
         revision: 1,
-        policy: { apps: false, browser, reach, commands: true, forwarding: true, shares: [] },
+        policy: { use, apps: false, browser, reach, commands: true, forwarding: true, shares: [] },
       }) as unknown as MachineSummary["access"];
     expect(row(machine("MacBook Air", { access: policy(true, "owner") }))).toMatchObject({
-      detail: "Online · Browser · Files and commands",
+      detail: "Online · Agents can use Browser, Files, Run commands",
       tone: "online",
     });
-    expect(row(machine("MacBook Air", { access: policy(false, "nobody") })).detail).toBe("Online");
-    expect(row(machine("MacBook Air", { access: null })).detail).toBe("Online");
+    expect(row(machine("MacBook Air", { access: policy(true, "owner", false) })).detail).toBe(
+      "Online · Agents can't use this computer",
+    );
+    // Without a list from the Home it says only that it is online.
+    expect(
+      row({ ...machine("MacBook Air", { access: null }), capabilities: undefined }).detail,
+    ).toBe("Online");
   });
 
   it("is asleep, with when it was seen", () => {

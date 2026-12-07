@@ -1,4 +1,4 @@
-import type { MachineSummary } from "@opensteer/protocol";
+import { deviceAccess, type MachineSummary } from "@opensteer/protocol";
 import { computerGlyph, type ComputerGlyph } from "../computers/computers.js";
 import { deviceWords } from "../computers/devices-copy.js";
 import {
@@ -346,8 +346,9 @@ function configuredForTasks(
   machine: MachineSummary | undefined,
 ): boolean {
   if (environment.kind === "main") return true;
-  if (machine?.capabilities?.agents !== undefined) return machine.capabilities.agents.enabled;
-  if (machine?.access?.policy.agents === false) return false;
+  const tasks = machine?.capabilities?.find((entry) => entry.id === "agents");
+  if (tasks) return tasks.allowed && tasks.reason?.kind !== "access-off";
+  if (machine?.access && !deviceAccess(machine.access.policy).agents) return false;
   return environment.can.executeTasks || !environment.connected;
 }
 
@@ -410,9 +411,11 @@ function computerDetail(
     return mark("Offline");
   }
   if (!environment.can.executeTasks) {
+    const tasks = machine?.capabilities?.find((entry) => entry.id === "agents");
     if (
-      machine?.capabilities?.agents?.enabled === false ||
-      machine?.access?.policy.agents === false
+      tasks?.allowed === false ||
+      tasks?.reason?.kind === "access-off" ||
+      (machine?.access && !deviceAccess(machine.access.policy).agents)
     ) {
       return mark("Tasks turned off");
     }
@@ -420,12 +423,12 @@ function computerDetail(
       machine?.status === "needs-update" ||
       machine?.status === "updating" ||
       machine?.status === "update-pending" ||
-      machine?.capabilities?.agents?.reason?.kind === "driver-update-required"
+      tasks?.reason?.kind === "driver-update-required"
     ) {
-      return mark(machine.detail ?? deviceWords("devices.status.needsUpdate", { device: name }));
+      return mark(machine?.detail ?? deviceWords("devices.status.needsUpdate", { device: name }));
     }
-    if (machine?.capabilities?.agents?.reason) {
-      return mark(deviceReasonLabel(machine.capabilities.agents.reason));
+    if (tasks?.reason) {
+      return mark(deviceReasonLabel(tasks.reason));
     }
     return mark("Unavailable");
   }

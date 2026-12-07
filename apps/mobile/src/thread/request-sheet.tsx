@@ -55,7 +55,12 @@ import {
   type RequestPayload,
   type TabId,
 } from "@opensteer/core";
-import type { CardChoice, MachineSummary, PasswordSignInCard } from "@opensteer/protocol";
+import {
+  isDevicePolicyCapability,
+  type CardChoice,
+  type MachineSummary,
+  type PasswordSignInCard,
+} from "@opensteer/protocol";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -958,6 +963,7 @@ function RequestBody(props: {
               );
             }}
             onTurnOnSwitch={(deviceId, capability) => {
+              if (!isDevicePolicyCapability(capability)) return;
               void responder.attempt(`switch:${capability}`, { shareWithAi: false }, async () => {
                 await turnOnDeviceAccess(props.hostClient, deviceId, capability);
                 responder.admitted();
@@ -1697,7 +1703,7 @@ function ComputerAppAccessBody(props: {
   );
 }
 
-/** Needs you: one switch on one device, turned on here or left off; the Host's words say which. */
+/** Needs you: one capability on one device, allowed here or not now; the Host's words say which. */
 function DeviceAccessBody(props: {
   readonly canRespond: boolean;
   readonly failure: ActionLineValue | null;
@@ -1721,7 +1727,7 @@ function DeviceAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "device-access-allow"}
           disabled={locked}
-          label="Turn it on"
+          label="Allow"
           onPress={props.onTurnOn}
           tone="primary"
         />

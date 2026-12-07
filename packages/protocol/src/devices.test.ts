@@ -10,13 +10,6 @@ import { hostApi } from "./host-api.js";
 import { DeviceMachineSummarySchema, MachineSummarySchema } from "./machines.js";
 
 const ready = { state: "ready", reason: null };
-const unsupported = {
-  supported: false,
-  enabled: false,
-  configurable: false,
-  state: "unsupported",
-  reason: { kind: "unsupported" },
-};
 const phone = {
   definitionId: "iphone-screen",
   driver: {
@@ -83,17 +76,16 @@ describe("Device projection and commands", () => {
       allowedModules: [],
       selfRunnerId: null,
       drivers: [phone.driver],
-      capabilities: {
-        browser: unsupported,
-        files: unsupported,
-        apps: {
-          supported: true,
-          enabled: false,
-          configurable: true,
-          state: "disabled",
-          reason: { kind: "access-off" },
+      capabilities: [
+        {
+          id: "apps",
+          name: "Screen",
+          allowed: false,
+          revocable: false,
+          state: "disabled" as const,
+          reason: { kind: "access-off" as const },
         },
-      },
+      ],
       phoneDisplay: phone,
     };
     expect(DeviceMachineSummarySchema.parse(device)).toEqual(device);

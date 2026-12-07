@@ -42,13 +42,6 @@ export function mockIphoneScreenDevice(
   const availability: DeviceAvailability = kind
     ? { state: kind === "access-off" ? "disabled" : "unavailable", reason: { kind } }
     : ready;
-  const unsupported = {
-    state: "unsupported",
-    reason: { kind: "unsupported" },
-    supported: false,
-    configurable: false,
-    enabled: false,
-  };
   const driver = {
     role: "screen",
     runnerId: mockIphoneScreenDriverId,
@@ -63,12 +56,16 @@ export function mockIphoneScreenDevice(
     selfRunnerId: null,
     device: { form: "phone", platform: "ios" },
     drivers: [driver],
-    capabilities: {
-      browser: unsupported,
-      files: unsupported,
-      apps: { ...availability, supported: true, configurable: true, enabled: state !== "apps-off" },
-      agents: unsupported,
-    },
+    capabilities: [
+      {
+        ...availability,
+        id: "apps",
+        name: "Screen",
+        allowed: state !== "apps-off",
+        revocable: state !== "apps-off",
+        level: state === "read-only" ? "read" : "read-write",
+      },
+    ],
     phoneDisplay: {
       definitionId: "iphone-screen",
       driver,

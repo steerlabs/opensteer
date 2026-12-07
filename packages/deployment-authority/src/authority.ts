@@ -65,6 +65,8 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  * 68 removes the Chrome tab sharing grant and its associated wire fields.
  *
  * 69 removes one-time pairing codes (`personal.remoteAccess.pairing.create`).
+ * 69 gives every device one "Let agents use" switch and lists its capabilities in order, each
+ * named by an open id; a device access ask names any of them. No app speaking 68 was released.
  */
 export const hostApiVersion = 69;
 export const minimumHostApiVersion = 69;

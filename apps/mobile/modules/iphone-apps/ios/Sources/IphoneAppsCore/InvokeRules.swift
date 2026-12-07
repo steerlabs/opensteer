@@ -40,6 +40,15 @@ public enum InvokeRules {
     if !permissionStatus(permission, app: definitionId).ready { return .permissionRequired }
     return nil
   }
+  /// How much of an app iOS shares when it is less than all of it: "limited" (only the photos or
+  /// contacts chosen) or "write-only" (Calendar can add events without reading them); nil otherwise.
+  public static func partialAccess(_ permission: IphonePermission, app: String) -> String? {
+    switch (permission, app) {
+    case (.limited, "iphone-photos"), (.limited, "apple-contacts"): return "limited"
+    case (.writeOnly, "apple-calendar"): return "write-only"
+    default: return nil
+    }
+  }
   public static func permissionStatus(_ permission: IphonePermission, app: String) -> IphonePermissionStatus {
     let noun: String
     let remedy: String?

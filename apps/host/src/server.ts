@@ -1587,6 +1587,22 @@ export async function createHostServer(
               screenGeneration &&
             dependencies.computerApps.attached(device.id),
           phoneAccess: connection?.computer?.access ?? null,
+          approvals: connections.flatMap((entry) =>
+            entry.computer?.deviceId === device.id &&
+            entry.status !== "revoked" &&
+            !entry.computer.blockedAt &&
+            entry.definitionId !== "macos-app" &&
+            !isPhoneDisplayDefinitionId(entry.definitionId)
+              ? [
+                  {
+                    approvalId: entry.id,
+                    definitionId: entry.definitionId,
+                    displayName: entry.displayName,
+                    access: entry.computer.access,
+                  },
+                ]
+              : [],
+          ),
         };
       }),
     );

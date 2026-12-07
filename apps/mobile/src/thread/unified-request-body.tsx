@@ -8,18 +8,13 @@ import {
   type Request,
   type RequestSettlement,
 } from "@opensteer/core";
+import { deviceCapabilityName } from "@opensteer/client/computers";
 import { deviceAccess, type MachineSummary } from "@opensteer/protocol";
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { color, radius, space } from "../theme.js";
 import { AppText, Notice, StatusDot } from "../ui/primitives.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
-
-const switchLabels: Readonly<Record<DeviceCapabilitySwitch, string>> = {
-  browser: "Browser",
-  apps: "Apps",
-  files: "Files and commands",
-};
 
 function evaluationStateForMachine(machine: MachineSummary): DeviceNeedEvaluationState {
   const policy = machine.access?.policy;
@@ -40,7 +35,7 @@ function needLabel(need: DeviceNeed): string {
     case "awake":
       return `Waiting for ${need.deviceName}`;
     case "switch":
-      return `Turn on ${switchLabels[need.capability]}`;
+      return `Turn on ${deviceCapabilityName(need.capability)}`;
     case "app-approval":
       return `Allow ${need.appName}`;
     case "os-permission":
@@ -185,7 +180,7 @@ export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
           <AnswerPill
             busy={pendingId === `switch:${unmetSwitch.capability}`}
             disabled={!canRespond || pendingId !== null}
-            label={`Turn on ${switchLabels[unmetSwitch.capability]}`}
+            label={`Turn on ${deviceCapabilityName(unmetSwitch.capability)}`}
             onPress={() => props.onTurnOnSwitch?.(deviceId, unmetSwitch.capability)}
             tone="primary"
           />

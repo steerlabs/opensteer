@@ -853,7 +853,7 @@ describe("RequestSheetContent external requests", () => {
     }));
     await render(surface(request), dispatch, { machines: [laptop] });
     expect(text()).toContain("Let your agent use Apps on MacBook Pro (2)?");
-    await click("Turn it on");
+    await click("Allow");
     expect(dispatch).toHaveBeenCalledWith({
       expectedRevision: 7,
       idempotencyKey: expect.any(String),
@@ -898,7 +898,7 @@ describe("RequestSheetContent external requests", () => {
       machine.access!.policy.shares = [{ path: "/current", mode: "read" }];
     });
     await render(surface(request), dispatch, { machines: [machine], refresh });
-    await click("Turn it on");
+    await click("Allow");
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(dispatch).toHaveBeenNthCalledWith(
       2,
@@ -909,13 +909,13 @@ describe("RequestSheetContent external requests", () => {
     );
     expect(refresh).toHaveBeenCalled();
     expect(text()).toContain("Couldn't confirm your answer was sent.");
-    expect(button("Turn it on").disabled).toBe(false);
+    expect(button("Allow").disabled).toBe(false);
     succeeds = true;
-    await click("Turn it on");
+    await click("Allow");
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ expectedRevision: machine.access!.revision }),
     );
-    expect(text()).not.toContain("Turn it on");
+    expect(text()).not.toContain("Not now");
   });
 
   it("restores Files without enabling commands or forwarding", async () => {
@@ -940,7 +940,7 @@ describe("RequestSheetContent external requests", () => {
       revision: 8,
     }));
     await render(surface(files), dispatch, { machines: [laptop] });
-    await click("Turn it on");
+    await click("Allow");
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         policy: {

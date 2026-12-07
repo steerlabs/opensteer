@@ -1019,16 +1019,18 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person to turn on access to one of their computers: browser, apps or files when a refusal or computer_list shows that switch off, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. Never ask for an offline computer, and never ask again after Not now in this task. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
+    "description": "Ask the person to allow one capability a computer or phone reports (browser, apps, files or commands) when a refusal or computer_list shows it is not allowed yet, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. The person answers Allow or Not now. Never ask for an offline device or one agents can't use, and never ask again after Not now in this task. For an app (Calendar, Photos, …) use app_access_request. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "access": {
+          "description": "The capability id the device reports, or full_disk_access.",
           "enum": [
             "browser",
             "apps",
             "files",
+            "commands",
             "full_disk_access",
           ],
           "type": "string",

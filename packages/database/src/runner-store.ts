@@ -60,6 +60,7 @@ import {
   type RunnerModules,
   advertisedRunnerModules,
   machineAccessPolicyDefault,
+  newDeviceAccessPolicy,
   runnerDescriptorProfileRefusal,
   runnerEnvironmentIds,
 } from "@opensteer/protocol";
@@ -347,7 +348,7 @@ async function activateRunnerConnection(
   await upsertSelfDeviceInTransaction(
     transaction,
     descriptor.runnerId,
-    machineAccessPolicyDefault,
+    newDeviceAccessPolicy,
     descriptor.deviceFacts
       ? {
           ...descriptor.deviceFacts,
@@ -872,7 +873,7 @@ export async function listRunners(
     const device = devices.find((device) => device.runnerId === row.id);
     return {
       ...row,
-      accessPolicy: device?.accessPolicy ?? machineAccessPolicyDefault,
+      accessPolicy: device?.accessPolicy ?? newDeviceAccessPolicy,
       accessPolicyRevision: device?.accessPolicyRevision ?? 1,
       facts: DeviceFactsSchema.safeParse(device?.facts).data ?? emptyDeviceFacts,
       factsReportedAt: device?.factsReportedAt ?? null,
@@ -2276,16 +2277,18 @@ export async function enrollRunnerConnection(
       enrollment.initialAccess
         ? {
             ...machineAccessPolicyDefault,
+            // A new Mac or phone starts with "Let agents use" off unless its setup said otherwise.
+            use: enrollment.initialAccess.use ?? false,
             browser: enrollment.initialAccess.browser,
             apps: enrollment.initialAccess.apps,
             ...(enrollment.initialAccess.agents === undefined
               ? {}
               : { agents: enrollment.initialAccess.agents }),
             reach: enrollment.initialAccess.files ? "owner" : "nobody",
-            commands: true,
+            commands: enrollment.initialAccess.commands ?? enrollment.initialAccess.files,
             forwarding: true,
           }
-        : machineAccessPolicyDefault,
+        : newDeviceAccessPolicy,
     );
     await bindRunnerEnvironments(transaction, input.descriptor, enrollment.name);
     const connection = await activateRunnerConnection(transaction, input.descriptor);

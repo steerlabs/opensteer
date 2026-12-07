@@ -8,8 +8,12 @@ description: External Slack/iMessage channel setup, external OAuth provider cons
 ## Computers
 
 - Remote computers require Remote access enabled (Settings → Account).
-- Change what a connected computer offers via the switches on its Devices page rather than removing
-  and re-adding it: removal signs it out and deletes its identity and SSH host key.
+- Change what a connected computer offers on its Devices page rather than removing and re-adding
+  it: removal signs it out and deletes its identity and SSH host key. Each device has one switch,
+  "Let agents use this Mac/phone" (the stored policy's `use`, off for a new device unless its
+  setup turned it on); under it, the Allowed list revokes one capability at a time, and agents ask
+  (`computer_access_request`, answered Allow / Not now) for anything not yet allowed. The main
+  computer has no switch: agents always use it.
 - Approving a Mac app from another device does not grant macOS TCC permissions; those require local
   action on that Mac (see `mac-gui`).
 

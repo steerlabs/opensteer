@@ -2,93 +2,36 @@ export { cancelDeviceSetup } from "@opensteer/client/computers";
 import { deviceAccess, type DeviceInitialAccess, type MachineSummary } from "@opensteer/protocol";
 import {
   computerStatus,
-  deviceAccessRows,
+  deviceCapabilityLabels,
+  deviceCapabilityName,
   deviceWords,
   hostsDeployment,
   deviceStoppedLabel,
   isDeviceAsleep,
-  type DeviceAccessRow,
   type DeviceCapability,
 } from "@opensteer/client/computers";
-import {
-  isAgentPhone,
-  isIphone,
-  phoneScreenMac,
-  phoneScreenStatus,
-} from "@opensteer/client/integrations";
+import { phoneScreenStatus } from "@opensteer/client/integrations";
 
 export type { DeviceCapability };
 
-export const capabilityLabel: Readonly<Record<DeviceCapability, string>> = {
-  browser: deviceWords("devices.switch.browser"),
-  apps: deviceWords("devices.switch.apps"),
-  files: deviceWords("devices.switch.files"),
-  agents: deviceWords("devices.switch.agents"),
-};
+export const capabilityLabel = deviceCapabilityLabels;
+export { deviceCapabilityName as capabilityName };
 
 /** The setup screen's words, about the Mac the person is sitting at. */
 export const capabilityDetailHere: Readonly<Record<DeviceCapability, string>> = {
   browser: "Open and use tabs on this Mac",
   apps: deviceWords("devices.switch.appsDetail"),
   files: deviceWords("devices.switch.filesDetail"),
+  commands: deviceWords("devices.switch.commandsDetail"),
   agents: deviceWords("devices.switch.agentsDetail"),
 };
 
-const capabilityDetail: Readonly<Record<DeviceCapability, string>> = {
-  browser: deviceWords("devices.switch.browserDetail"),
-  apps: deviceWords("devices.switch.appsDetail"),
-  files: deviceWords("devices.switch.filesDetail"),
-  agents: deviceWords("devices.switch.agentsDetail"),
-};
-
-const homeFixedDetail = "Always on. Opensteer lives on this computer.";
-const olderHostDetail = "Always on. Update Opensteer on your main computer to switch it off.";
-
-export type DeviceSwitch =
-  | Extract<DeviceAccessRow, { kind: "fixed" }>
-  | {
-      readonly capability: DeviceCapability;
-      readonly kind: "switch";
-      readonly on: boolean;
-      readonly needsMacos: boolean;
-    };
-
-export function deviceSwitches(
-  machine: MachineSummary,
-  devicesAvailable: boolean,
-): readonly DeviceSwitch[] {
-  return deviceAccessRows(machine, devicesAvailable).flatMap((row): DeviceSwitch[] => {
-    if (row.kind === "fixed") return [row];
-    if (row.on === null) return [];
-    const { capability, on } = row;
-    return [{ capability, kind: "switch", needsMacos: on && needsMacos(machine, capability), on }];
-  });
-}
-
-function needsMacos(machine: MachineSummary, capability: DeviceCapability): boolean {
+/** An allowed capability that still waits for macOS's own permission on that Mac. */
+export function waitingForMacos(machine: MachineSummary, id: string): boolean {
   if (machine.device?.platform !== "macos") return false;
-  if (capability === "apps") return machine.computerUse?.state === "permission-required";
-  if (capability === "files") return machine.fullDiskAccess === false;
+  if (id === "apps") return machine.computerUse?.state === "permission-required";
+  if (id === "files") return machine.fullDiskAccess === false;
   return false;
-}
-
-function appsDetail(machine: MachineSummary): string {
-  if (isAgentPhone(machine)) return "See and control the phone";
-  if (phoneScreenMac(machine)) return "See and control its screen";
-  if (isIphone(machine)) return "Shares data from the Opensteer app: Calendar, Contacts and more";
-  if (machine.device?.platform === "macos") return capabilityDetail.apps;
-  return "Apps and tools it hosts";
-}
-
-export function deviceSwitchDetail(
-  item: DeviceSwitch,
-  machine: MachineSummary,
-  thisDevice: boolean,
-): string {
-  if (item.kind === "fixed") return item.reason === "home" ? homeFixedDetail : olderHostDetail;
-  if (item.needsMacos) return "On · needs macOS permission";
-  if (thisDevice) return capabilityDetailHere[item.capability];
-  return item.capability === "apps" ? appsDetail(machine) : capabilityDetail[item.capability];
 }
 
 /**
@@ -104,24 +47,6 @@ export function appliedSetupAccess(input: {
   const policy = input.machine?.access?.policy;
   if (policy) return deviceAccess(policy);
   return input.devicesAvailable ? input.chosen : null;
-}
-
-/** A one-line summary for a Devices row: what the agent can use there. */
-export function deviceUsesLine(machine: MachineSummary, devicesAvailable: boolean): string | null {
-  if (pendingEnrollmentId(machine)) return null;
-  const items = deviceSwitches(machine, devicesAvailable).filter(
-    (item) => item.kind === "fixed" || item.on,
-  );
-  if (items.length === 0) return machine.access ? "Your agent can’t use it" : null;
-  const screen = phoneScreenMac(machine);
-  if (screen) return `Screen control through ${screen.name}`;
-  return items
-    .map((item) =>
-      item.kind === "switch" && item.needsMacos
-        ? `${capabilityLabel[item.capability]} waiting for macOS`
-        : capabilityLabel[item.capability],
-    )
-    .join(" · ");
 }
 
 /** "Online", "Offline · last seen Tuesday", or the main computer's role, in one line. */

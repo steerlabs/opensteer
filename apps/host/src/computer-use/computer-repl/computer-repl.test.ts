@@ -304,7 +304,7 @@ describe("computer REPL worker boundary", () => {
       connectedAgent: true,
     });
     expect(output(agent)).toContain(
-      "Apps access is off on Studio Mac. The person can turn it on in Opensteer.",
+      "Screen & apps access is off on Studio Mac. The person can turn it on in Opensteer.",
     );
     expect(output(agent)).not.toContain("computer_access_request");
   });

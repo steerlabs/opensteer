@@ -8,7 +8,7 @@ import { ActionNote } from "./action-rows.js";
 import { useShell } from "./app-shell.js";
 import { useHereId } from "./computers/here.js";
 import { Icon } from "./icon.js";
-import { capabilityLabel, type DeviceCapability } from "./devices/device-access.js";
+import { capabilityName } from "./devices/device-access.js";
 import {
   MacosPermissionRows,
   missingMacosGrant,
@@ -25,10 +25,10 @@ import {
 export { turnOnDeviceAccess } from "@opensteer/client/computers";
 
 export function deviceAccessRequestTitle(payload: {
-  readonly access: DeviceCapability;
+  readonly access: string;
   readonly machineName: string;
 }): string {
-  return `Let your agent use ${capabilityLabel[payload.access]} on ${payload.machineName}?`;
+  return `Let your agent use ${capabilityName(payload.access)} on ${payload.machineName}?`;
 }
 
 /**
@@ -69,7 +69,7 @@ function DeviceGrantFollowUpCard({
   const { desktopBridge } = useShell();
   const { grants, reload } = useMacosGrants(desktopBridge);
   if (!desktopBridge) return null;
-  const label = capabilityLabel[followUp.access];
+  const label = capabilityName(followUp.access);
   const missing = grants === null || missingMacosGrant(grants, followUp.access);
   return (
     <div className="input-surface input-surface--action request-card">
@@ -105,8 +105,8 @@ function DeviceGrantFollowUpCard({
 }
 
 /**
- * An agent asking for a capability that is off on one device. "Turn it on"
- * flips the switch; where this window is that Mac, any macOS grant it still
+ * An agent asking for a capability that is off on one device. "Allow"
+ * turns it on; where this window is that Mac, any macOS grant it still
  * needs follows where it was pressed, after the Request itself has resolved. "Not now"
  * sticks for this task.
  */
@@ -188,7 +188,7 @@ export function ThreadDeviceAccessAction({
   return (
     <>
       <ActionNote>
-        Turning it on may still need an app, browser profile or macOS permission.
+        Allowing it may still need an app, browser profile or macOS permission.
       </ActionNote>
       <div className="action-buttons">
         <button
@@ -205,7 +205,7 @@ export function ThreadDeviceAccessAction({
           onClick={() => void turnOn()}
           type="button"
         >
-          {pending === "on" ? "Turning on…" : "Turn it on"}
+          {pending === "on" ? "Allowing…" : "Allow"}
         </button>
       </div>
       {error ? <ActionNote alert>{error}</ActionNote> : null}

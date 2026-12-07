@@ -29,6 +29,8 @@ import {
 } from "@opensteer/core";
 import {
   deviceAccess,
+  deviceAllowed,
+  isDevicePolicyCapability,
   type MachineAccessPolicy,
   type RunnerShellModule,
   type MachineAccessShare,
@@ -364,7 +366,7 @@ export async function updateDeviceAccessPolicy(
     if (
       stored.kind === "home" &&
       stored.ownerKind === "deployment" &&
-      !deviceAccess(input.policy).browser
+      !deviceAllowed(input.policy).browser
     )
       throw new OpensteerError({
         code: "bad_request",
@@ -373,17 +375,24 @@ export async function updateDeviceAccessPolicy(
     if (
       stored.kind === "home" &&
       stored.ownerKind === "deployment" &&
-      !deviceAccess(input.policy).agents
+      !deviceAllowed(input.policy).agents
     )
       throw new OpensteerError({
         code: "bad_request",
         message: "Tasks can always run on your Home.",
       });
-    const previous = deviceAccess(stored.accessPolicy);
+    // The main computer has no "Let agents use" switch: it is always in use.
+    if (stored.kind === "home" && input.policy.use === false)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Agents always use the main computer.",
+      });
+    const previous = deviceAllowed(stored.accessPolicy);
     const keepAwakeWhilePluggedIn =
       input.policy.keepAwakeWhilePluggedIn ?? stored.accessPolicy.keepAwakeWhilePluggedIn;
     const policy = {
       ...input.policy,
+      use: stored.kind === "home" ? true : (input.policy.use ?? previous.use),
       browser: input.policy.browser ?? previous.browser,
       apps: input.policy.apps ?? previous.apps,
       agents: input.policy.agents ?? previous.agents,
@@ -400,6 +409,7 @@ export async function updateDeviceAccessPolicy(
       if (
         request?.payload.kind !== "device.access" ||
         request.payload.machineId !== input.deviceId ||
+        !isDevicePolicyCapability(request.payload.access) ||
         !deviceAccess(policy)[request.payload.access]
       )
         throw new OpensteerError({
@@ -417,7 +427,7 @@ export async function updateDeviceAccessPolicy(
       .executeTakeFirst();
     if (
       !self &&
-      (deviceAccess(policy).browser ||
+      (deviceAllowed(policy).browser ||
         policy.reach !== "nobody" ||
         policy.commands ||
         policy.forwarding ||
@@ -428,6 +438,7 @@ export async function updateDeviceAccessPolicy(
         message: "This device supports Apps access only",
       });
     const {
+      use: _oldUse,
       browser: _oldBrowser,
       apps: _oldApps,
       agents: _oldAgents,
@@ -435,17 +446,21 @@ export async function updateDeviceAccessPolicy(
       ...oldShell
     } = stored.accessPolicy;
     const {
+      use: _use,
       browser: _browser,
       apps: _apps,
       agents: _agents,
       keepAwakeWhilePluggedIn: _keepAwake,
       ...newShell
     } = policy;
+    const before = deviceAccess(stored.accessPolicy);
+    const after = deviceAccess(policy);
     const changed = {
-      shell: !isDeepStrictEqual(oldShell, newShell),
-      browser: previous.browser !== deviceAccess(policy).browser,
-      apps: previous.apps !== deviceAccess(policy).apps,
-      agents: previous.agents !== deviceAccess(policy).agents,
+      // Effective access: the master switch moves every capability with it.
+      shell: !isDeepStrictEqual(oldShell, newShell) || before.files !== after.files,
+      browser: before.browser !== after.browser,
+      apps: before.apps !== after.apps,
+      agents: before.agents !== after.agents,
     };
     const updated = await transaction
       .updateTable("devices")

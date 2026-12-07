@@ -48,7 +48,7 @@ function makeMachine(
     access: {
       activeSessions: [],
       ownerReachAvailable: true,
-      policy: machineAccessPolicyDefault,
+      policy: { ...machineAccessPolicyDefault, use: true },
       revision: 1,
     },
     allowedModules: ["agents", "browser", "integrations", "shell"],
@@ -110,141 +110,157 @@ describe("executionComputers", () => {
         access: {
           activeSessions: [],
           ownerReachAvailable: true,
-          policy: { ...machineAccessPolicyDefault, agents: false },
+          policy: { ...machineAccessPolicyDefault, use: true, agents: false },
           revision: 1,
         },
-        capabilities: {
-          agents: {
-            configurable: true,
-            enabled: false,
+        capabilities: [
+          {
+            id: "agents",
+            name: "Run tasks",
+            allowed: false,
+            revocable: false,
             reason: { kind: "access-off" },
             state: "disabled",
-            supported: true,
           },
-          apps: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "apps",
+            name: "Screen & apps",
+            allowed: true,
+            revocable: true,
             reason: null,
             state: "ready",
-            supported: true,
           },
-          browser: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "browser",
+            name: "Browser",
+            allowed: true,
+            revocable: true,
             reason: null,
             state: "ready",
-            supported: true,
           },
-          files: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "files",
+            name: "Files",
+            allowed: true,
+            revocable: true,
             reason: null,
             state: "ready",
-            supported: true,
           },
-        },
+        ],
         device: { form: "desktop", platform: "macos" },
       }),
       makeMachine("rnr_offline", "Office Mac", {
-        capabilities: {
-          agents: {
-            configurable: true,
-            enabled: true,
+        capabilities: [
+          {
+            id: "agents",
+            name: "Run tasks",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-offline" },
             state: "unavailable",
-            supported: true,
           },
-          apps: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "apps",
+            name: "Screen & apps",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-offline" },
             state: "unavailable",
-            supported: true,
           },
-          browser: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "browser",
+            name: "Browser",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-offline" },
             state: "unavailable",
-            supported: true,
           },
-          files: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "files",
+            name: "Files",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-offline" },
             state: "unavailable",
-            supported: true,
           },
-        },
+        ],
         device: { form: "desktop", platform: "macos" },
         status: "offline",
       }),
       makeMachine("rnr_asleep", "Travel Mac", {
         asleepSince: "2026-10-01T09:50:00.000Z",
-        capabilities: {
-          agents: {
-            configurable: true,
-            enabled: true,
+        capabilities: [
+          {
+            id: "agents",
+            name: "Run tasks",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-asleep" },
             state: "unavailable",
-            supported: true,
           },
-          apps: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "apps",
+            name: "Screen & apps",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-asleep" },
             state: "unavailable",
-            supported: true,
           },
-          browser: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "browser",
+            name: "Browser",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-asleep" },
             state: "unavailable",
-            supported: true,
           },
-          files: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "files",
+            name: "Files",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-asleep" },
             state: "unavailable",
-            supported: true,
           },
-        },
+        ],
         device: { form: "laptop", platform: "macos" },
         status: "offline",
       }),
       makeMachine("rnr_update", "Mac mini", {
-        capabilities: {
-          agents: {
-            configurable: false,
-            enabled: true,
+        capabilities: [
+          {
+            id: "agents",
+            name: "Run tasks",
+            allowed: true,
+            revocable: false,
             reason: { kind: "driver-update-required" },
             state: "unavailable",
-            supported: true,
           },
-          apps: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "apps",
+            name: "Screen & apps",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-update-required" },
             state: "unavailable",
-            supported: true,
           },
-          browser: {
-            configurable: false,
-            enabled: true,
+          {
+            id: "browser",
+            name: "Browser",
+            allowed: true,
+            revocable: false,
             reason: { kind: "driver-update-required" },
             state: "unavailable",
-            supported: true,
           },
-          files: {
-            configurable: false,
-            enabled: true,
+          {
+            id: "files",
+            name: "Files",
+            allowed: true,
+            revocable: false,
             reason: { kind: "driver-update-required" },
             state: "unavailable",
-            supported: true,
           },
-        },
+        ],
         device: { form: "compact", platform: "macos" },
         kind: "home",
         ownership: "deployment",
@@ -364,69 +380,77 @@ describe("executionComputers", () => {
     const machines = [
       makeMachine("rnr_home", "Mac mini", { kind: "home" }),
       makeMachine("rnr_laptop", "Laptop", {
-        capabilities: {
-          agents: {
-            configurable: true,
-            enabled: true,
+        capabilities: [
+          {
+            id: "agents",
+            name: "Run tasks",
+            allowed: true,
+            revocable: true,
             reason: { kind: "driver-offline" },
             state: "unavailable",
-            supported: true,
           },
-          apps: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "apps",
+            name: "Screen & apps",
+            allowed: true,
+            revocable: true,
             reason: null,
             state: "ready",
-            supported: true,
           },
-          browser: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "browser",
+            name: "Browser",
+            allowed: true,
+            revocable: true,
             reason: null,
             state: "ready",
-            supported: true,
           },
-          files: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "files",
+            name: "Files",
+            allowed: true,
+            revocable: true,
             reason: null,
             state: "ready",
-            supported: true,
           },
-        },
+        ],
         status: "offline",
       }),
       makeMachine("rnr_off", "Studio iMac", {
-        capabilities: {
-          agents: {
-            configurable: true,
-            enabled: false,
+        capabilities: [
+          {
+            id: "agents",
+            name: "Run tasks",
+            allowed: false,
+            revocable: false,
             reason: { kind: "access-off" },
             state: "disabled",
-            supported: true,
           },
-          apps: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "apps",
+            name: "Screen & apps",
+            allowed: true,
+            revocable: true,
             reason: null,
             state: "ready",
-            supported: true,
           },
-          browser: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "browser",
+            name: "Browser",
+            allowed: true,
+            revocable: true,
             reason: null,
             state: "ready",
-            supported: true,
           },
-          files: {
-            configurable: true,
-            enabled: true,
+          {
+            id: "files",
+            name: "Files",
+            allowed: true,
+            revocable: true,
             reason: null,
             state: "ready",
-            supported: true,
           },
-        },
+        ],
       }),
     ];
 

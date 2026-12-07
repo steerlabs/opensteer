@@ -3,13 +3,7 @@ import { withDeviceSwitch as withSwitch } from "@opensteer/client/computers";
 import { mockDeviceMachine } from "@opensteer/client/mock";
 import type { MachineAccessPolicy, MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
-import {
-  deviceReachChoices,
-  deviceRemoval,
-  deviceSwitches,
-  deviceSwitchesFooter,
-  homeFixed,
-} from "./device-page-model.js";
+import { deviceReachChoices, deviceRemoval, deviceAgents } from "./device-page-model.js";
 
 const policy: MachineAccessPolicy = {
   apps: false,
@@ -36,77 +30,77 @@ const machine = (overrides: Partial<MachineSummary>) =>
     ...overrides,
   } as MachineSummary);
 
-describe("a device page's switches", () => {
-  it("offers only what the enrollment's ceiling lends, with Home's fixed rows", () => {
-    const phone = deviceSwitches(machine({ allowedModules: ["browser", "integrations"] }), {
-      devicesAvailable: true,
-      noun: "iPhone",
+describe("a device page's Agents section", () => {
+  it("shows one switch, what is allowed with Revoke, and what agents ask for first", () => {
+    const laptop = deviceAgents(
+      machine({
+        access: {
+          activeSessions: [],
+          ownerReachAvailable: true,
+          policy: { ...policy, use: true },
+          revision: 3,
+        },
+      }),
+    );
+    expect(laptop.use).toEqual({
+      title: "Let agents use this computer",
+      detail: "Agents can use Browser",
+      value: true,
     });
-    expect(phone.rows.map(({ key, value, detail }) => [key, value, detail])).toEqual([
-      ["browser", true, "Open and use tabs on this iPhone"],
-      ["apps", false, "See and control apps"],
+    expect(laptop.allowed.map(({ name, revoke }) => [name, revoke])).toEqual([
+      ["Browser", { kind: "policy", capability: "browser" }],
     ]);
-    const home = deviceSwitches(
+    expect(laptop.footer).toBe(
+      "Not yet: Screen & apps, Files, Run commands (agents ask first) Connected agents also need you to choose this device’s profile or app for them.",
+    );
+  });
+
+  it("gives the main computer no switch and protects its Files and Run commands", () => {
+    const home = deviceAgents(
       machine({
         allowedModules: ["agents", "browser", "integrations", "shell"],
         kind: "home",
+        ownership: "deployment",
         revocable: false,
       }),
-      { devicesAvailable: true },
     );
-    expect(home.rows.map(({ key, fixed, disabled }) => [key, fixed, disabled])).toEqual([
-      ["browser", true, true],
-      ["apps", false, false],
-      ["files", true, true],
-      ["agents", true, true],
-    ]);
-    expect(home.rows[0]?.detail).toBe(homeFixed);
-    expect(home.footer).toBe("This is your main computer, so it can’t be removed.");
-
-    const laptop = deviceSwitches(
-      machine({
-        allowedModules: ["agents", "browser", "integrations", "shell"],
-        modules: {
-          agents: { checkedAt: null, detail: null, readiness: "ready" },
-          browser: { checkedAt: null, detail: null, readiness: "ready" },
-          integrations: { checkedAt: null, detail: null, readiness: "ready" },
-          shell: { checkedAt: null, detail: null, readiness: "ready" },
-        },
-        kind: "computer",
-      }),
-      { devicesAvailable: true },
-    );
-    expect(laptop.rows.find(({ key }) => key === "agents")).toEqual({
-      detail: "Start and run tasks here",
-      disabled: false,
-      fixed: false,
-      key: "agents",
-      title: "Run tasks",
-      value: true,
+    expect(home.use).toBeNull();
+    expect(home.allowed.find(({ id }) => id === "files")).toMatchObject({
+      revoke: null,
+      protected: true,
     });
+    expect(home.footer).toContain(
+      "Files and Run commands on the main computer are only for agents with full access.",
+    );
+    expect(home.footer).toContain("This is your main computer, so it can’t be removed.");
   });
 
-  it("uses the same main-computer footer for Cloud Computer and self-hosted main computers", () => {
+  it("uses the same main-computer words for Cloud Computer and self-hosted main computers", () => {
     const home = machine({
       kind: "home",
       ownership: "deployment",
       allowedModules: ["agents", "browser", "shell"],
     });
     for (const homeKind of ["cloud", "server"] as const) {
-      const view = deviceSwitches(home, { devicesAvailable: true, homeKind });
-      expect(view.footer).toBe("This is your main computer, so it can’t be removed.");
+      const view = deviceAgents(home, { homeKind });
+      expect(view.footer).toContain("This is your main computer, so it can’t be removed.");
       expect(view.footer).not.toContain("Mac");
     }
   });
 
-  it("lets an older Host change only files", () => {
-    const view = deviceSwitches(machine({}), { devicesAvailable: false });
-    expect(view.rows.map(({ key, disabled }) => [key, disabled])).toEqual([
-      ["browser", true],
-      ["apps", true],
-      ["files", false],
-    ]);
-    expect(view.footer).toBe("Update Opensteer on your Mac to change Browser and Apps.");
+  it("says agents can't use a device whose switch is off, keeping what was allowed", () => {
+    const off = deviceAgents(
+      machine({
+        access: {
+          activeSessions: [],
+          ownerReachAvailable: true,
+          policy: { ...policy, use: false },
+          revision: 3,
+        },
+      }),
+    );
+    expect(off.use).toMatchObject({ value: false, detail: "Agents can't use this computer" });
+    expect(off.allowed.map(({ id }) => id)).toEqual(["browser"]);
   });
 
   it("changes one switch and keeps everything else, so files off and on restores its folders", () => {
@@ -123,35 +117,12 @@ describe("a device page's switches", () => {
       reach: "owner",
     });
     expect(withSwitch(on, "files", false)).toEqual({ ...on, reach: "nobody" });
-    expect(withSwitch({ ...on, reach: "deployment" }, "files", true).reach).toBe("owner");
+    // Already on for every agent in this Opensteer: turning it on again never narrows it.
+    expect(withSwitch({ ...on, reach: "deployment" }, "files", true).reach).toBe("deployment");
   });
 });
 
 describe("under a device's switches", () => {
-  it("says connected agents also need a profile or app chosen, and why switches can't change", () => {
-    const switches = deviceSwitches(machine({}), { devicesAvailable: true });
-    expect(deviceSwitchesFooter(switches)).toBe(
-      "Connected agents also need you to choose this device’s profile or app for them.",
-    );
-    const older = deviceSwitches(machine({}), { devicesAvailable: false });
-    expect(deviceSwitchesFooter(older)).toBe(
-      "Update Opensteer on your Mac to change Browser and Apps. Connected agents also need you to choose this device’s profile or app for them.",
-    );
-    const home = deviceSwitches(
-      machine({
-        kind: "home",
-        ownership: "deployment",
-        allowedModules: ["agents", "browser", "shell"],
-      }),
-      { devicesAvailable: true },
-    );
-    // A Home Mac's Apps switch is real, so the footer belongs under it too.
-    expect(home.rows.some(({ fixed }) => !fixed)).toBe(true);
-    expect(deviceSwitchesFooter(home)).toBe(
-      "This is your main computer, so it can’t be removed. Connected agents also need you to choose this device’s profile or app for them.",
-    );
-  });
-
   it("offers exactly the Reach values the Host reads, with my agents only where it can", () => {
     expect(deviceReachChoices({ ownerReachAvailable: true }).map(({ value }) => value)).toEqual([
       "nobody",

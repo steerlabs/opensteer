@@ -1,7 +1,10 @@
 import type { Request } from "@opensteer/core";
 import {
   deviceAccess,
+  isDevicePolicyCapability,
+  withDeviceCapability,
   type DeviceInitialAccess,
+  type DevicePolicyCapability,
   type MachineAccessPolicy,
 } from "@opensteer/protocol";
 import {
@@ -9,9 +12,15 @@ import {
   type HostClient,
   type MachineAccessUpdateOutcome,
 } from "../host/client.js";
+import type { DeviceRevoke } from "./devices.js";
 
-export type DeviceSwitchName = "browser" | "apps" | "files" | "agents";
+/** A policy capability, or "use": the device's "Let agents use" switch. */
+export type DeviceSwitchName = DevicePolicyCapability | "use";
 
+/**
+ * The change that sets exactly one switch: only the shell fields and that one switch, so the Home
+ * keeps every other switch as it stands.
+ */
 export function withDeviceSwitch(
   policy: MachineAccessPolicy,
   name: DeviceSwitchName,
@@ -23,7 +32,7 @@ export function withDeviceSwitch(
     forwarding: policy.forwarding,
     shares: policy.shares,
   };
-  if (name === "files") return { ...base, reach: on ? "owner" : "nobody" };
+  if (name === "files" || name === "commands") return withDeviceCapability(base, name, on);
   return { ...base, [name]: on };
 }
 
@@ -44,6 +53,8 @@ export async function answerDeviceAccessRequest(
     return;
   }
   const { expectedRevision } = requestDecision(request);
+  if (!isDevicePolicyCapability(request.payload.access))
+    throw new Error("This device does not offer that access switch.");
   return turnOnDeviceAccess(client, request.payload.machineId, request.payload.access, {
     requestId: request.id,
     revision: expectedRevision,
@@ -59,9 +70,11 @@ export async function turnOnDeviceAccess(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const machine = client.getSnapshot().machines.find((entry) => entry.id === machineId);
     if (!machine?.access) throw new Error("This device can’t be changed from here right now.");
-    const fact = machine.capabilities?.[access];
-    if (fact && (!fact.supported || !fact.configurable))
-      throw new Error("This device does not offer that access switch.");
+    if (access !== "use" && machine.capabilities) {
+      const fact = machine.capabilities.find((entry) => entry.id === access);
+      if (!fact || (fact.allowed && !fact.revocable))
+        throw new Error("This device does not offer that access switch.");
+    }
     const result = await client.updateMachineAccess({
       deviceId: machineId,
       expectedRevision: machine.access.revision,
@@ -81,6 +94,9 @@ export async function applyDeviceAccess(
   wanted: DeviceInitialAccess,
 ): Promise<DeviceInitialAccess> {
   await client.refresh({ resources: ["machine"] });
+  // Choosing what agents may use during setup lets agents use the device.
+  const wantedUse =
+    wanted.use ?? (wanted.browser || wanted.apps || wanted.files || wanted.agents === true);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const access = client
       .getSnapshot()
@@ -89,6 +105,7 @@ export async function applyDeviceAccess(
     const current = deviceAccess(access.policy);
     const wantedAgents = wanted.agents ?? current.agents;
     if (
+      current.use === wantedUse &&
       current.browser === wanted.browser &&
       current.apps === wanted.apps &&
       current.files === wanted.files &&
@@ -100,6 +117,7 @@ export async function applyDeviceAccess(
       expectedRevision: access.revision,
       policy: {
         ...withDeviceSwitch(access.policy, "files", wanted.files),
+        use: wantedUse,
         browser: wanted.browser,
         apps: wanted.apps,
         ...(wanted.agents === undefined ? {} : { agents: wanted.agents }),
@@ -112,4 +130,55 @@ export async function applyDeviceAccess(
     await client.refresh({ resources: ["machine"] });
   }
   throw new Error("This device’s access changed on another device. Try again.");
+}
+
+/** Turns "Let agents use this device" on or off. */
+export async function setDeviceUse(
+  client: Pick<HostClient, "getSnapshot" | "refresh" | "updateMachineAccess">,
+  machineId: string,
+  on: boolean,
+): Promise<MachineAccessUpdateOutcome> {
+  return await setDeviceSwitch(client, machineId, "use", on);
+}
+
+async function setDeviceSwitch(
+  client: Pick<HostClient, "getSnapshot" | "refresh" | "updateMachineAccess">,
+  machineId: string,
+  name: DeviceSwitchName,
+  on: boolean,
+): Promise<MachineAccessUpdateOutcome> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const machine = client.getSnapshot().machines.find((entry) => entry.id === machineId);
+    if (!machine?.access) throw new Error("This device can’t be changed from here right now.");
+    const result = await client.updateMachineAccess({
+      deviceId: machineId,
+      expectedRevision: machine.access.revision,
+      policy: withDeviceSwitch(machine.access.policy, name, on),
+    });
+    if (result.outcome === "updated") return result;
+    await client.refresh({ resources: ["machine"] });
+  }
+  throw new Error("It changed on another device. Look again and try once more.");
+}
+
+/**
+ * Revoke on the Allowed list: a policy capability's switch goes off; an app's approval is
+ * disconnected.
+ */
+export async function revokeDeviceCapability(
+  client: Pick<HostClient, "dispatch" | "getSnapshot" | "refresh" | "updateMachineAccess">,
+  machineId: string,
+  revoke: DeviceRevoke,
+): Promise<void> {
+  if (revoke.kind === "policy") {
+    await setDeviceSwitch(client, machineId, revoke.capability, false);
+    return;
+  }
+  const result = await client.dispatch({
+    type: "integration.disconnect",
+    connectionId: revoke.approvalId,
+    idempotencyKey: globalThis.crypto.randomUUID(),
+  });
+  if (result.type !== "integration.disconnect")
+    throw new Error("Opensteer couldn’t revoke that. Try again.");
 }

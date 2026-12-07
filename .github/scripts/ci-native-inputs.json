@@ -353,6 +353,7 @@
     "apps/host/src/devices/computer-use-tool-result.ts",
     "apps/host/src/devices/device-administration.ts",
     "apps/host/src/devices/device-ask-reconciler.ts",
+    "apps/host/src/devices/device-capabilities.ts",
     "apps/host/src/devices/device-computer-gateway.ts",
     "apps/host/src/devices/device-routes.ts",
     "apps/host/src/devices/device-service.ts",

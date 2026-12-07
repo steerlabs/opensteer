@@ -193,9 +193,17 @@ export function machineAccessDraftIssues(policy: MachineAccessPolicy): readonly 
   return issues;
 }
 
-/** The policy a save sends: the folders as typed, with unfinished rows gone. */
+/**
+ * The policy a save sends: who may reach the device and the folders as typed, with unfinished rows
+ * gone. The device's switches are left out, so the Home keeps them as they stand.
+ */
 export function machineAccessPolicyToSave(policy: MachineAccessPolicy): MachineAccessPolicy {
-  return { ...policy, shares: policy.shares.filter((share) => share.path.trim() !== "") };
+  return {
+    reach: policy.reach,
+    commands: policy.commands,
+    forwarding: policy.forwarding,
+    shares: policy.shares.filter((share) => share.path.trim() !== ""),
+  };
 }
 
 /**

@@ -809,7 +809,7 @@ it("projects a detached screen Device without borrowing its Mac's modules or rea
           form: "phone",
           ownerKind: "user",
           removedAt: null,
-          accessPolicy: { ...machineAccessPolicyDefault, apps: true, browser: false },
+          accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true, browser: false },
         },
         selfRunnerId: null,
         drivers: [
@@ -827,7 +827,7 @@ it("projects a detached screen Device without borrowing its Mac's modules or rea
     selfRunnerId: null,
     allowedModules: [],
     modules: {},
-    capabilities: { browser: { supported: false }, files: { supported: false } },
+    capabilities: [{ id: "apps", name: "Screen" }],
     phoneDisplay: {
       definitionId: "iphone-screen",
       control: { state: "unavailable", reason: { kind: "not-connected" } },
@@ -914,6 +914,7 @@ it.each([false, true])(
             removedAt: null,
             accessPolicy: {
               ...machineAccessPolicyDefault,
+              use: true,
               apps: true,
               browser: true,
               reach: "owner",
@@ -942,7 +943,7 @@ it.each([false, true])(
             name: "Work iPhone",
             ownerKind: "user",
             removedAt: null,
-            accessPolicy: { ...machineAccessPolicyDefault, apps: true, browser: false },
+            accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true, browser: false },
           },
           drivers: [
             {
@@ -964,9 +965,15 @@ it.each([false, true])(
     const mac = DeviceMachineSummarySchema.parse(projected[0]);
     expect(mac.status).toBe("offline");
     expect(mac.asleepSince).toBe(asleepAt.toISOString());
-    expect(mac.capabilities.browser.reason).toEqual({ kind: "driver-asleep" });
-    expect(mac.capabilities.apps.reason).toEqual({ kind: "driver-asleep" });
-    expect(mac.capabilities.files.reason).toEqual({ kind: "driver-asleep" });
+    expect(mac.capabilities?.find(({ id }) => id === "browser")?.reason).toEqual({
+      kind: "driver-asleep",
+    });
+    expect(mac.capabilities?.find(({ id }) => id === "apps")?.reason).toEqual({
+      kind: "driver-asleep",
+    });
+    expect(mac.capabilities?.find(({ id }) => id === "files")?.reason).toEqual({
+      kind: "driver-asleep",
+    });
 
     const phone = DeviceMachineSummarySchema.parse(projected[1]);
     expect(phone.asleepSince).toBeUndefined();
@@ -1036,7 +1043,7 @@ it.each([
             name: phone.name,
             ownerKind: "user",
             removedAt: null,
-            accessPolicy: { ...machineAccessPolicyDefault, apps: true },
+            accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true },
           },
           selfRunnerId: id,
           drivers: [
@@ -1052,7 +1059,7 @@ it.each([
     const view = { state: viewState, reason: viewReason ? { kind: viewReason } : null };
     expect(DeviceMachineSummarySchema.parse(machine)).toMatchObject({
       computerUse: { state },
-      capabilities: { apps: control },
+      capabilities: [{ id: "apps", ...control }],
       phoneDisplay: { control, view, input: view },
     });
   },
@@ -1099,6 +1106,7 @@ it("projects a Mac whose person stopped agents on it as stopped, and the iPhone 
           removedAt: null,
           accessPolicy: {
             ...machineAccessPolicyDefault,
+            use: true,
             apps: true,
             browser: true,
             reach: "owner",
@@ -1127,7 +1135,7 @@ it("projects a Mac whose person stopped agents on it as stopped, and the iPhone 
           name: "Work iPhone",
           ownerKind: "user",
           removedAt: null,
-          accessPolicy: { ...machineAccessPolicyDefault, apps: true, browser: false },
+          accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true, browser: false },
         },
         drivers: [
           {
@@ -1150,10 +1158,18 @@ it("projects a Mac whose person stopped agents on it as stopped, and the iPhone 
   expect(mac).toMatchObject({
     status: "online",
     agentsStoppedSince: stoppedAt.toISOString(),
-    capabilities: {
-      browser: { state: "unavailable", reason: { kind: "driver-stopped" } },
-      files: { state: "unavailable", reason: { kind: "driver-stopped" } },
-    },
+    capabilities: expect.arrayContaining([
+      expect.objectContaining({
+        id: "browser",
+        state: "unavailable",
+        reason: { kind: "driver-stopped" },
+      }),
+      expect.objectContaining({
+        id: "files",
+        state: "unavailable",
+        reason: { kind: "driver-stopped" },
+      }),
+    ]),
   });
   const phone = projected.find((machine) => machine.id === phoneId);
   expect(phone?.phoneDisplay?.control).toEqual({
@@ -1193,7 +1209,7 @@ it("keeps iPhone Live View openable on demand after a failed link probe while pr
           name: "Work iPhone",
           ownerKind: "user",
           removedAt: null,
-          accessPolicy: { ...machineAccessPolicyDefault, apps: true, browser: false },
+          accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true, browser: false },
         },
         drivers: [
           {
@@ -1270,7 +1286,7 @@ it("keeps iPhone Live View openable on demand after a failed link probe while pr
           name: "Work iPhone",
           ownerKind: "user",
           removedAt: null,
-          accessPolicy: { ...machineAccessPolicyDefault, apps: true, browser: false },
+          accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true, browser: false },
         },
         drivers: [
           {

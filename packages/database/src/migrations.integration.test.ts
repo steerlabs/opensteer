@@ -1,3 +1,4 @@
+import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { personTaskReader } from "./task-reader.js";
 import { requestFromRow } from "./request-persistence.js";
 import { DeviceIdSchema } from "@opensteer/core";
@@ -1105,6 +1106,8 @@ describe("fresh personal/team lineage", () => {
     await migrateToLatest(database);
     expect(await policy()).toEqual({
       ...original,
+      // The main computer is always in use (0155).
+      use: true,
       browser: true,
       apps: true,
       reach: "owner",
@@ -2742,5 +2745,47 @@ it("drops personal_remote_pairing_codes while preserving sessions created earlie
     authSessionId: sessionId,
     routeKind: "private",
     routeOrigin: "https://mac.tailnet.example",
+  });
+});
+
+it("gives every device its use switch, on where anything was on, and keeps what was allowed (0155)", async () => {
+  await migrateToLatest(database, migrationsBefore(deviceUseSwitchMigrationName));
+  await seedPersonalFixture(database, "/tmp/opensteer-device-use-switch");
+  const { id: deploymentId } = await database
+    .selectFrom("deployments")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  const nothingOn = { browser: false, apps: false, agents: false, reach: "nobody" };
+  const shell = { commands: true, forwarding: true, shares: [] };
+  const seed = async (id: string, kind: string, policy: Record<string, unknown>) =>
+    await sql`insert into devices(id, deployment_id, owner_kind, name, kind, access_policy, access_policy_revision)
+      values (${id}, ${deploymentId}, 'deployment', ${id}, ${kind}, ${JSON.stringify(policy)}::jsonb, 1)`.execute(
+      database,
+    );
+  const off = { ...nothingOn, ...shell };
+  await seed("dev_off", "computer", off);
+  await seed("dev_files", "computer", { ...off, reach: "owner" });
+  await seed("dev_legacy", "computer", { reach: "nobody", ...shell });
+  await seed("dev_main", "home", off);
+
+  await migrateToLatest(database);
+
+  const policies = Object.fromEntries(
+    (
+      await database
+        .selectFrom("devices")
+        .select(["id", "accessPolicy"])
+        .where("id", "in", ["dev_off", "dev_files", "dev_legacy", "dev_main"] as never[])
+        .execute()
+    ).map(({ id, accessPolicy }) => [id, accessPolicy]),
+  );
+  expect(policies).toEqual({
+    dev_off: { ...off, use: false },
+    // What was on stays allowed, and the device stays in use.
+    dev_files: { ...off, reach: "owner", use: true },
+    // An omitted switch read as on, so this device was in use.
+    dev_legacy: { reach: "nobody", ...shell, use: true },
+    // The main computer is always in use.
+    dev_main: { ...off, use: true },
   });
 });
