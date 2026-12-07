@@ -48,6 +48,7 @@ import type {
   PersonalLocalBrowserHandle,
   PersonalLocalRuntimePort,
 } from "./personal-local-runtime.js";
+import { PersonalDatabaseUpgradeError } from "./personal-postgres-upgrade.js";
 import type {
   PersonalChildProcess,
   PersonalProcessPort,
@@ -1010,15 +1011,100 @@ describe("PersonalDeploymentSupervisor", () => {
     await full.supervisor.stop();
   });
 
-  it("blocks PostgreSQL-major changes until an explicit data migration exists", async () => {
+  it("blocks unsupported PostgreSQL-major changes until an explicit data migration exists", async () => {
     const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
-    const incompatible = verifiedRelease({ postgresMajor: 18, postgresVersion: "18.1.0" });
+    const incompatible = verifiedRelease({ postgresMajor: 19, postgresVersion: "19.0.0" });
     const fixture = supervisorFixture(configured, undefined, incompatible);
 
     await expect(fixture.supervisor.resumeIfConfigured()).rejects.toThrow(/major migration/u);
     expect(fixture.supervisor.status).toMatchObject({ state: "update-required" });
     expect(fixture.processes.specs).toHaveLength(0);
     expect(fixture.files.manifest?.release).toEqual(configured.release);
+  });
+
+  it("blocks PostgreSQL 17 -> 18 when the runtime lacks a legacy PostgreSQL 17 binary", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const withoutLegacy = verifiedRelease({
+      legacyPostgres: null,
+      postgresMajor: 18,
+      postgresVersion: "18.7.0",
+    });
+    const fixture = supervisorFixture(configured, undefined, withoutLegacy);
+
+    await expect(fixture.supervisor.resumeIfConfigured()).rejects.toThrow(
+      /does not include a PostgreSQL 17 binary/u,
+    );
+    expect(fixture.supervisor.status).toMatchObject({ state: "update-required" });
+    expect(fixture.processes.specs).toHaveLength(0);
+    expect(fixture.files.manifest?.release).toEqual(configured.release);
+  });
+
+  it("automatically upgrades a PostgreSQL 17 deployment to 18 and commits the release before starting Host", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const pg18 = verifiedRelease({
+      legacyPostgres: {
+        major: 17,
+        postgres: "/release/postgres-legacy-17/bin/postgres",
+        version: "17.11.0",
+      },
+      postgresMajor: 18,
+      postgresVersion: "18.7.0",
+    });
+    const upgradePostgres = vi.fn(async () => ({
+      databases: ["postgres"],
+      snapshotName: "20261207T120000Z-1.2.3",
+    }));
+    const fixture = supervisorFixture(configured, undefined, pg18, undefined, { upgradePostgres });
+
+    await expect(fixture.supervisor.resumeIfConfigured()).resolves.toMatchObject({
+      state: "ready",
+    });
+    expect(upgradePostgres).toHaveBeenCalledOnce();
+    expect(fixture.files.snapshotDatabase).not.toHaveBeenCalled();
+    expect(fixture.files.manifest?.release).toEqual(pg18.identity);
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({
+        event: "personal-postgres-major-upgrade",
+        fromMajor: 17,
+        snapshot: "20261207T120000Z-1.2.3",
+        toMajor: 18,
+      }),
+    );
+    await fixture.supervisor.stop();
+  });
+
+  it("leaves the manifest on PostgreSQL 17 without starting Host if the 17 -> 18 upgrade fails, and retries cleanly", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const pg18 = verifiedRelease({
+      legacyPostgres: {
+        major: 17,
+        postgres: "/release/postgres-legacy-17/bin/postgres",
+        version: "17.11.0",
+      },
+      postgresMajor: 18,
+      postgresVersion: "18.7.0",
+    });
+    const upgradePostgres = vi
+      .fn()
+      .mockRejectedValueOnce(new PersonalDatabaseUpgradeError("pg_restore failed"))
+      .mockResolvedValueOnce({
+        databases: ["postgres"],
+        snapshotName: "20261207T120000Z-1.2.3",
+      });
+    const fixture = supervisorFixture(configured, undefined, pg18, undefined, { upgradePostgres });
+
+    await expect(fixture.supervisor.resumeIfConfigured()).rejects.toThrow(/pg_restore failed/u);
+    expect(fixture.supervisor.status).toMatchObject({
+      canStart: true,
+      issue: { code: "database-initialization-failed", component: "postgresql" },
+      state: "repair-required",
+    });
+    expect(fixture.files.manifest?.release).toEqual(configured.release);
+    expect(specsOf(fixture, "host")).toHaveLength(0);
+
+    await expect(fixture.supervisor.start()).resolves.toMatchObject({ state: "ready" });
+    expect(fixture.files.manifest?.release).toEqual(pg18.identity);
+    await fixture.supervisor.stop();
   });
 
   it("refuses to roll a committed Personal runtime backward", async () => {
@@ -2029,6 +2115,9 @@ function supervisorFixture(
     readonly onContainedBoot?: (mode: string) => void;
     readonly onUncontainedBoot?: (mode: string) => void;
     readonly stopProofPollMs?: number;
+    readonly upgradePostgres?: NonNullable<
+      ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["upgradePostgres"]
+    >;
     readonly checkPluginAgentWorkStopped?: NonNullable<
       PersonalHostControlPort["checkPluginAgentWorkStopped"]
     >;
@@ -2152,6 +2241,7 @@ function supervisorFixture(
     restartBackoffMs: restarts.restartBackoffMs ?? 1,
     shutdownTimeoutMs: 500,
     startupTimeoutMs: 500,
+    ...(restarts.upgradePostgres ? { upgradePostgres: restarts.upgradePostgres } : {}),
     ...(userEnvironment ? { userEnvironment } : {}),
   });
   return {
@@ -2445,8 +2535,11 @@ function verifiedRelease(
       VerifiedPersonalRuntimeRelease["identity"],
       "hostVersion" | "postgresMajor" | "postgresVersion" | "runnerVersion"
     >
-  > = {},
+  > & {
+    readonly legacyPostgres?: VerifiedPersonalRuntimeRelease["legacyPostgres"];
+  } = {},
 ): VerifiedPersonalRuntimeRelease {
+  const { legacyPostgres = null, ...identityOverrides } = overrides;
   const entrypoints = {
     browserHarness: "/release/browser-harness",
     channelRuntime: "/release/channel-runtime",
@@ -2454,8 +2547,11 @@ function verifiedRelease(
     initdb: "/release/initdb",
     nativeFsHelper: "/release/native-fs",
     node: "/release/node",
+    pgDump: "/release/pg-dump",
     pgIsReady: "/release/pg-isready",
+    pgRestore: "/release/pg-restore",
     postgres: "/release/postgres",
+    psql: "/release/psql",
     runner: "/release/runner",
   };
   const identity = {
@@ -2466,9 +2562,10 @@ function verifiedRelease(
     postgresMajor: 17,
     postgresVersion: "17.4.0",
     runnerVersion: "2.3.4",
-    ...overrides,
+    ...identityOverrides,
   };
-  identity.manifestSha256 = JSON.stringify(overrides) === "{}" ? "a".repeat(64) : "b".repeat(64);
+  identity.manifestSha256 =
+    JSON.stringify(identityOverrides) === "{}" ? "a".repeat(64) : "b".repeat(64);
   return {
     assets: {
       agentSkills: "/release/agent-skills",
@@ -2486,6 +2583,7 @@ function verifiedRelease(
       pi: "/release/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
     },
     identity,
+    legacyPostgres,
     manifest: {
       architecture: "arm64",
       assets: {
@@ -2503,8 +2601,11 @@ function verifiedRelease(
         initdb: "initdb",
         nativeFsHelper: "native-fs",
         node: "node",
+        pgDump: "pg-dump",
         pgIsReady: "pg-isready",
+        pgRestore: "pg-restore",
         postgres: "postgres",
+        psql: "psql",
         runner: "runner",
       },
       files: [
@@ -2515,11 +2616,15 @@ function verifiedRelease(
               ? "browser-harness"
               : name === "channelRuntime"
                 ? "channel-runtime"
-                : name === "pgIsReady"
-                  ? "pg-isready"
-                  : name === "nativeFsHelper"
-                    ? "native-fs"
-                    : name,
+                : name === "pgDump"
+                  ? "pg-dump"
+                  : name === "pgIsReady"
+                    ? "pg-isready"
+                    : name === "pgRestore"
+                      ? "pg-restore"
+                      : name === "nativeFsHelper"
+                        ? "native-fs"
+                        : name,
           sha256: "a".repeat(64),
         })),
         { mode: "executable" as const, path: "codex/bin/codex", sha256: "a".repeat(64) },
@@ -2552,8 +2657,8 @@ function verifiedRelease(
       postgresMajor: 17,
       postgresVersion: "17.4.0",
       runnerVersion: "2.3.4",
-      schemaVersion: 7,
-      ...overrides,
+      schemaVersion: 8,
+      ...identityOverrides,
     },
   };
 }
