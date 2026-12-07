@@ -210,19 +210,23 @@ describe("Settings → Passwords on the Mac that keeps them", () => {
   });
 });
 
-describe("Settings → Passwords anywhere else", () => {
-  it("names the Mac that keeps them, from a browser or another computer's app", async () => {
+describe("Settings → Passwords on a device Mac and anywhere else", () => {
+  it("draws this Mac's own Passwords on a Mac that is a device, not the main computer", async () => {
+    const fake = fakeBridge(available("not-set-up"));
+    const device = await mount({ bridge: fake.bridge, onThisComputer: false });
+    expect(fake.bridge.passwordsStatus).toHaveBeenCalled();
+    expect(text(device)).toContain("Passwords are kept only on this Mac and aren’t backed up.");
+    expect(buttons(device)).toEqual(["Set up Passwords"]);
+    expect(text(device)).not.toContain("Each Mac keeps its own");
+  });
+
+  it("says each Mac keeps its own from a browser, naming no single Mac", async () => {
     const tab = await mount({});
     expect(text(tab)).toContain(
-      "Passwords are kept in the Opensteer app on Mac mini. Set them up and manage them there.",
+      "Each Mac keeps its own saved logins and cards in its Opensteer app",
     );
+    expect(text(tab)).not.toContain("Mac mini");
     expect(buttons(tab)).toEqual([]);
-
-    const fake = fakeBridge(available("ready"));
-    const remote = await mount({ bridge: fake.bridge, onThisComputer: false });
-    expect(text(remote)).toContain("Passwords are kept in the Opensteer app on Mac mini.");
-    expect(fake.bridge.passwordsStatus).not.toHaveBeenCalled();
-    expect(fake.listeners.size).toBe(0);
   });
 });
 

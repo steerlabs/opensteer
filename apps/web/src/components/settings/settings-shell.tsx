@@ -274,7 +274,7 @@ export function SettingsSectionRoute({
       content = (
         <>
           <SectionHeader title={settingsItem(section, view.kind).label} />
-          <PasswordsSection view={view} />
+          <PasswordsSection />
         </>
       );
       break;
@@ -290,7 +290,7 @@ export function SettingsSectionRoute({
           <SectionHeader title="Sign-ins" />
           <ChromeSection />
           <BrowserProfilesSection />
-          <PasswordsSection view={view} />
+          <PasswordsSection />
         </>
       );
       break;
