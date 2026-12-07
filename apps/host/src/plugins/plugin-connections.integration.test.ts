@@ -239,7 +239,7 @@ describeStore("plugin connections", (test) => {
       });
       if (pageSource !== "pages") {
         await database
-          .updateTable("pluginRegistryVersions")
+          .updateTable("pluginVersions")
           .set({
             pageSource,
             ...(pageSource === "sandbox"
@@ -324,7 +324,7 @@ describeStore("plugin connections", (test) => {
           subject: person,
         });
         await tx
-          .updateTable("pluginRegistryPlugins")
+          .updateTable("plugins")
           .set({ activeVersion: first.version })
           .where("id", "=", first.appId)
           .executeTakeFirstOrThrow();

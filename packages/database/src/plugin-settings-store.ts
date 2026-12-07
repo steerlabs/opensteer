@@ -97,7 +97,7 @@ export class PluginSettingsStore {
         .where("ownerUserId", "=", owner)
         .execute(),
       packagePlugins(this.database)
-        .innerJoin("pluginRegistryVersions as version", (join) =>
+        .innerJoin("pluginVersions as version", (join) =>
           join
             .onRef("version.pluginId", "=", "plugin.id")
             .onRef("version.version", "=", "plugin.activeVersion"),
@@ -256,7 +256,7 @@ export class PluginSettingsStore {
   ) {
     await requirePersonalOwner(this.database, owner);
     const packages = await packagePlugins(this.database)
-      .innerJoin("pluginRegistryVersions as version", (join) =>
+      .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion"),

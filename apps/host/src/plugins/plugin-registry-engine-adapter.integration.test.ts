@@ -14,6 +14,7 @@ import {
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { historicalPluginReaders } from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { emptyPublicSchema } from "@opensteer/database/test-support/released-home";
 import { makePluginEngineStorage } from "@opensteer/plugin-engine-sdk";
@@ -45,9 +46,9 @@ const stage4 = {
   },
 };
 
-const versions = (pluginId: string) =>
-  database
-    .selectFrom("pluginRegistryVersions")
+const versions = (pluginId: string, schema: "historical" | "current" = "historical") =>
+  (schema === "historical" ? historicalPluginReaders(database) : database)
+    .selectFrom("pluginVersions")
     .selectAll()
     .where("pluginId", "=", pluginId)
     .orderBy("version")
@@ -60,7 +61,7 @@ beforeEach(async (context) => {
   const session = new URL(url);
   session.searchParams.set("options", "-c search_path=plugin_engine,public");
   engine = createDatabase<unknown>({ connectionString: session.toString() });
-  registry = new PluginRegistryStore(database);
+  registry = new PluginRegistryStore(historicalPluginReaders(database));
   context.onTestFinished(async () => {
     try {
       await engine.destroy();
@@ -181,8 +182,8 @@ it("installs on an engine created after the Home migration and frees a renamed p
     engine,
   );
   expect(
-    await database
-      .selectFrom("pluginRegistryVersions")
+    await historicalPluginReaders(database)
+      .selectFrom("pluginVersions")
       .select(["pluginId", "publishKey"])
       .where("publishKey", "is not", null)
       .execute(),
@@ -270,5 +271,5 @@ it("migrates engine tables that predate the product tables, then installs the re
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginFinalCutoverMigrationName, direction: "Up", status: "Success" },
   ]);
-  expect(await versions(id)).toMatchObject([{ version: 1, publishKey: "install-key" }]);
+  expect(await versions(id, "current")).toMatchObject([{ version: 1, publishKey: "install-key" }]);
 });

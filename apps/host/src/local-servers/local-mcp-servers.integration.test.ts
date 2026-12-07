@@ -1437,7 +1437,7 @@ integration("MCP servers on a computer", () => {
     });
     expect(
       await db
-        .selectFrom("pluginRegistryPlugins")
+        .selectFrom("plugins")
         .select("id")
         .where("name", "=", "offline-launch-fixture")
         .execute(),
@@ -1994,7 +1994,7 @@ integration("MCP servers on a computer", () => {
       // Registered again exactly so: nothing changes and nothing is asked.
       const before = await serverRow(host);
       const versions = await host.store.database
-        .selectFrom("pluginRegistryVersions")
+        .selectFrom("pluginVersions")
         .select(["pluginId", "version"])
         .orderBy("pluginId")
         .orderBy("version")
@@ -2003,7 +2003,7 @@ integration("MCP servers on a computer", () => {
       expect(await serverRow(host)).toEqual(before);
       expect(
         await host.store.database
-          .selectFrom("pluginRegistryVersions")
+          .selectFrom("pluginVersions")
           .select(["pluginId", "version"])
           .orderBy("pluginId")
           .orderBy("version")

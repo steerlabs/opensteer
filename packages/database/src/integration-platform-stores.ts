@@ -1230,7 +1230,7 @@ async function uninstallRunnerIntegration(
       .onConflict((conflict) => conflict.columns(["runnerId", "pluginId"]).doNothing())
       .execute();
   await tx
-    .updateTable("pluginRegistryPlugins")
+    .updateTable("plugins")
     .set(({ ref }) => ({
       source: sql`${ref("source")} - 'installation'`,
     }))
@@ -1276,7 +1276,7 @@ async function uninstallRunnerIntegration(
 
 function runnerInstallationQuery(database: Kysely<DatabaseSchema>) {
   return database
-    .selectFrom("pluginRegistryPlugins as plugin")
+    .selectFrom("plugins as plugin")
     .select(sql<unknown>`plugin.source->'installation'`.as("installation"))
     .where(sql<boolean>`plugin.source ? 'installation'`)
     .where("plugin.deleting", "=", false);
@@ -1333,7 +1333,7 @@ async function installRunnerIntegration(
       (index === 0 ? primary?.id : undefined) ??
       packagePluginId(id, "server");
     const plugin = await tx
-      .selectFrom("pluginRegistryPlugins")
+      .selectFrom("plugins")
       .selectAll()
       .where("id", "=", pluginId)
       .forNoKeyUpdate()
@@ -1370,7 +1370,7 @@ async function installRunnerIntegration(
     } as const;
     if (plugin) {
       await tx
-        .updateTable("pluginRegistryPlugins")
+        .updateTable("plugins")
         .set({
           name: installation.title,
           description: installation.description,
@@ -1383,7 +1383,7 @@ async function installRunnerIntegration(
         .execute();
     } else {
       await tx
-        .insertInto("pluginRegistryPlugins")
+        .insertInto("plugins")
         .values({
           id: pluginId,
           ownerId: owner,
@@ -1405,20 +1405,20 @@ async function installRunnerIntegration(
     }
     if (reuse) {
       await tx
-        .updateTable("pluginRegistryVersions")
+        .updateTable("pluginVersions")
         .set({ server: jsonValue(server) })
         .where("pluginId", "=", pluginId)
         .where("version", "=", version)
         .execute();
     } else {
       const retained = await tx
-        .selectFrom("pluginRegistryVersions")
+        .selectFrom("pluginVersions")
         .selectAll()
         .where("pluginId", "=", primary?.id ?? pluginId)
         .where("version", "=", primary?.activeVersion ?? existing?.version ?? 0)
         .executeTakeFirst();
       await tx
-        .insertInto("pluginRegistryVersions")
+        .insertInto("pluginVersions")
         .values({
           pluginId,
           version,
@@ -1506,7 +1506,7 @@ async function installRunnerIntegration(
   }
   if (!input.servers.length && primary)
     await tx
-      .updateTable("pluginRegistryPlugins")
+      .updateTable("plugins")
       .set({ source: jsonValue({ ...primary.source, installation }) })
       .where("id", "=", primary.id)
       .execute();

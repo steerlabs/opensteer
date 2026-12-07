@@ -90,7 +90,7 @@ export async function recordHostedAttempt(
         ? await admitPluginServerCommand(tx, actor.ownerId, actor.subject, actor.command)
         : null;
     const plugin = await tx
-      .selectFrom("pluginRegistryPlugins")
+      .selectFrom("plugins")
       .select(["id", "deleting"])
       .where("id", "=", input.pluginId)
       .where("ownerId", "=", actor.ownerId)

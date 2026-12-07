@@ -33,7 +33,7 @@ export async function recordPluginServerHandoff(
       ? (
           await tx
             .selectFrom("pluginServers as placement")
-            .innerJoin("pluginRegistryVersions as version", (join) =>
+            .innerJoin("pluginVersions as version", (join) =>
               join
                 .onRef("version.pluginId", "=", "placement.pluginId")
                 .onRef("version.version", "=", "placement.version"),

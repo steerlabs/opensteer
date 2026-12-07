@@ -272,7 +272,7 @@ it("ends entries one by one or all at once, preserves cloud links across local r
     expect((await store.access(p.userId, [other])).map((row) => row.id)).toEqual([kept.accessId]);
 
     await database
-      .updateTable("pluginRegistryPlugins")
+      .updateTable("plugins")
       .set({ deleting: true })
       .where("id", "=", appId as never)
       .execute();

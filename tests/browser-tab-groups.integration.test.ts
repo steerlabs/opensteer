@@ -29,7 +29,7 @@ integration("mixed workspace layout", () => {
     };
     await f.database.transaction().execute(async (tx) => {
       await tx
-        .insertInto("pluginRegistryPlugins")
+        .insertInto("plugins")
         .values({
           id: app.appId,
           ownerId: f.ownerId,
@@ -49,7 +49,7 @@ integration("mixed workspace layout", () => {
         })
         .execute();
       await tx
-        .insertInto("pluginRegistryVersions")
+        .insertInto("pluginVersions")
         .values({
           pluginId: app.appId,
           version: app.version,

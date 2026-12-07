@@ -57,7 +57,7 @@ export async function engineDemand(databaseUrl: string): Promise<EngineDemand> {
 }
 
 /** The Host registry, read beside each engine table check in the same round trip. */
-const registryPresent = "to_regclass('public.plugin_registry_plugins') IS NOT NULL AS registry";
+const registryPresent = "to_regclass('public.plugins') IS NOT NULL AS registry";
 
 const inventoryTables = {
   apps: "plugin_engine.plugin_engine_apps",
@@ -79,7 +79,7 @@ export function engineInventoryEmpty(
     if (relation.rows[0]?.present === false) return true;
     if (kind === "apps" && owner === pluginOwnerId && relation.rows[0]?.registry) {
       const { rows } = await client.query<{ empty: boolean }>(
-        `select not exists (select 1 from public.plugin_registry_plugins plugin
+        `select not exists (select 1 from public.plugins plugin
           where plugin.source->>'kind' in ('engine', 'catalog', 'files', 'mcp', 'graphql', 'openapi')
             and not plugin.deleting) as empty`,
       );
@@ -124,8 +124,8 @@ export async function engineActiveVersions(
       schema.registry && owner === pluginOwnerId
         ? await client.query<{ id: string; active_deployment: string | null }>(
             `select plugin.id, version.sandbox->>'deploymentId' as active_deployment
-             from public.plugin_registry_plugins plugin
-             join public.plugin_registry_versions version
+             from public.plugins plugin
+             join public.plugin_versions version
                on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
              where version.sandbox is not null and not plugin.deleting`,
           )
@@ -331,12 +331,12 @@ export const unknownEnginePageDeclarations = (
 ) =>
   Effect.gen(function* () {
     const [schema] = yield* sql<{ present: boolean }>`
-      select to_regclass('public.plugin_registry_versions') is not null as present`;
+      select to_regclass('public.plugin_versions') is not null as present`;
     if (!schema?.present) return [];
     return yield* sql<{ id: string; deployment: string }>`
       select version.plugin_id as id, version.sandbox->>'deploymentId' as deployment
-      from public.plugin_registry_versions version
-      join public.plugin_registry_plugins plugin
+      from public.plugin_versions version
+      join public.plugins plugin
         on (plugin.id, plugin.active_version) = (version.plugin_id, version.version)
       where version.sandbox->'hasPage' = 'null'::jsonb
         and (${plugin ?? null}::text is null or version.plugin_id = ${plugin ?? null})
@@ -349,7 +349,7 @@ export const recordEnginePageDeclaration = (
   deployment: string,
   hasPage: boolean,
 ) => sql`
-  update public.plugin_registry_versions version
+  update public.plugin_versions version
     set sandbox = jsonb_set(version.sandbox, '{hasPage}', to_jsonb(${hasPage}::boolean)),
       page_source = (case when ${hasPage}::boolean then 'sandbox' else null end)
   where version.plugin_id = ${plugin} and version.sandbox is not null

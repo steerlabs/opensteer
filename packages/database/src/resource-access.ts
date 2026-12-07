@@ -165,9 +165,9 @@ export function grantCoverage(
     ), server_parts as (
       select plugin.id, coalesce(version.server->>'backendServerId', plugin.id) as transport_id,
         case when bool_or(reached.writes) then 'read-write' else 'read' end as access
-      from reached_servers reached join plugin_registry_plugins plugin on plugin.id = reached.plugin_id
+      from reached_servers reached join plugins plugin on plugin.id = reached.plugin_id
       join plugin_servers placement on placement.plugin_id = plugin.id and placement.version = plugin.active_version
-      join plugin_registry_versions version on (version.plugin_id, version.version) = (plugin.id, placement.version)
+      join plugin_versions version on (version.plugin_id, version.version) = (plugin.id, placement.version)
       where plugin.owner_id = ${ownerUserId} and not plugin.deleting and not plugin.source ? 'serverPreparation'
         and (version.server->>'kind' in ('stdio', 'attach') or version.server->'spec'->>'mcpPath' is not null)
       group by plugin.id, transport_id
@@ -2435,7 +2435,7 @@ async function commandReach(
   const ownTask = execution.threadId;
   if (command.type === "plugins.connection.set") {
     const plugin = await database
-      .selectFrom("pluginRegistryPlugins")
+      .selectFrom("plugins")
       .select(["id", "originConnectionId"])
       .where("id", "=", command.pluginId)
       .where("ownerId", "=", owner)
@@ -2473,22 +2473,18 @@ async function commandReach(
       return outOfReach;
     const plugins = command.pluginId
       ? await database
-          .selectFrom("pluginRegistryPlugins")
-          .leftJoin("pluginServers as placement", "placement.pluginId", "pluginRegistryPlugins.id")
-          .select([
-            "pluginRegistryPlugins.id",
-            "pluginRegistryPlugins.originConnectionId",
-            "placement.computerId",
-          ])
-          .where("pluginRegistryPlugins.id", "=", command.pluginId)
-          .where("pluginRegistryPlugins.ownerId", "=", owner)
-          .where("pluginRegistryPlugins.deleting", "=", false)
-          .where(sql<boolean>`not plugin_registry_plugins.source ? 'serverPreparation'`)
+          .selectFrom("plugins")
+          .leftJoin("pluginServers as placement", "placement.pluginId", "plugins.id")
+          .select(["plugins.id", "plugins.originConnectionId", "placement.computerId"])
+          .where("plugins.id", "=", command.pluginId)
+          .where("plugins.ownerId", "=", owner)
+          .where("plugins.deleting", "=", false)
+          .where(sql<boolean>`not plugins.source ? 'serverPreparation'`)
           .execute()
       : command.parts.sandbox || !part || part.kind === "start"
         ? []
         : await database
-            .selectFrom("pluginRegistryPlugins as plugin")
+            .selectFrom("plugins as plugin")
             .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
             .select(["plugin.id", "plugin.originConnectionId", "placement.computerId"])
             .where(
@@ -2537,7 +2533,7 @@ async function commandReach(
     // only decides whether the `lineage` face asks. Cancelling narrows, as stopping a server does:
     // its own lineage still in its grant may, or a grant that writes the plugin.
     const plugin = await database
-      .selectFrom("pluginRegistryPlugins as plugin")
+      .selectFrom("plugins as plugin")
       .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
       .select([
         "plugin.id",
@@ -2585,7 +2581,7 @@ async function commandReach(
       const server = firstPin
         ? (
             await database
-              .selectFrom("pluginRegistryVersions")
+              .selectFrom("pluginVersions")
               .select("server")
               .where("pluginId", "=", plugin.id)
               .where("version", "=", version)
@@ -2604,7 +2600,7 @@ async function commandReach(
   }
   if (command.type === "plugins.schedule.configure") {
     const plugin = await database
-      .selectFrom("pluginRegistryPlugins as plugin")
+      .selectFrom("plugins as plugin")
       .leftJoin("pluginScheduleAuthority as schedule", (join) =>
         join
           .onRef("schedule.pluginId", "=", "plugin.id")
@@ -2640,9 +2636,9 @@ async function commandReach(
   ) {
     const pluginId = command.pluginId;
     const placement = await database
-      .selectFrom("pluginRegistryPlugins as plugin")
+      .selectFrom("plugins as plugin")
       .innerJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
+      .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "placement.version"),

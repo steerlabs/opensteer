@@ -104,7 +104,7 @@ async function writeEngineIdentity(
       ? origin
       : undefined;
   const current = await tx
-    .selectFrom("pluginRegistryPlugins")
+    .selectFrom("plugins")
     .selectAll()
     .where("id", "=", app.id)
     .forNoKeyUpdate()
@@ -113,7 +113,7 @@ async function writeEngineIdentity(
     if (current.ownerId !== userId || current.deleting)
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     await tx
-      .updateTable("pluginRegistryPlugins")
+      .updateTable("plugins")
       .set({
         name: app.name,
         namespace,
@@ -126,7 +126,7 @@ async function writeEngineIdentity(
     return current;
   }
   return tx
-    .insertInto("pluginRegistryPlugins")
+    .insertInto("plugins")
     .values({
       id: app.id,
       ownerId: userId,
@@ -828,7 +828,7 @@ export function engineAccounts(options: {
                 publication?.originConnectionId,
               );
               const saved = await tx
-                .selectFrom("pluginRegistryVersions")
+                .selectFrom("pluginVersions")
                 .select(["version", "server", "pageSource"])
                 .where("pluginId", "=", app.id)
                 .where(
@@ -840,8 +840,8 @@ export function engineAccounts(options: {
                 const server = publication?.server;
                 const preparation = server
                   ? await tx
-                      .selectFrom("pluginRegistryVersions as version")
-                      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+                      .selectFrom("pluginVersions as version")
+                      .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
                       .innerJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
                       .select([
                         "version.server",
@@ -864,7 +864,7 @@ export function engineAccounts(options: {
                 let approvedLaunchDigest = preparation?.approvedLaunchDigest ?? null;
                 if (backing && backing.kind !== "http" && plugin.activeVersion !== null) {
                   const previous = await tx
-                    .selectFrom("pluginRegistryVersions")
+                    .selectFrom("pluginVersions")
                     .select("server")
                     .where("pluginId", "=", app.id)
                     .where("version", "=", plugin.activeVersion)
@@ -887,7 +887,7 @@ export function engineAccounts(options: {
                   }
                 }
                 await tx
-                  .insertInto("pluginRegistryVersions")
+                  .insertInto("pluginVersions")
                   .values({
                     pluginId: app.id,
                     version: numeric,
@@ -971,7 +971,7 @@ export function engineAccounts(options: {
                       .execute();
                   }
                   await tx
-                    .updateTable("pluginRegistryPlugins")
+                    .updateTable("plugins")
                     .set({
                       source: query`source || ${JSON.stringify(
                         backing &&
@@ -988,14 +988,11 @@ export function engineAccounts(options: {
                     })
                     .where("id", "=", app.id)
                     .execute();
-                  await tx
-                    .deleteFrom("pluginRegistryPlugins")
-                    .where("id", "=", server.componentId)
-                    .execute();
+                  await tx.deleteFrom("plugins").where("id", "=", server.componentId).execute();
                 }
               }
               await tx
-                .updateTable("pluginRegistryPlugins")
+                .updateTable("plugins")
                 .set({
                   activeVersion: numeric,
                   latestVersion: Math.max(plugin.latestVersion, numeric),
@@ -1042,11 +1039,7 @@ export function engineAccounts(options: {
       }),
     appRemoving: (app) =>
       hostRegistryWrite((tx, userId) =>
-        tx
-          .deleteFrom("pluginRegistryPlugins")
-          .where("id", "=", app)
-          .where("ownerId", "=", userId)
-          .execute(),
+        tx.deleteFrom("plugins").where("id", "=", app).where("ownerId", "=", userId).execute(),
       ),
     appAccountConnected: (input) =>
       Effect.gen(function* () {

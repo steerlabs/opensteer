@@ -255,7 +255,7 @@ export class PluginAuthority {
       },
       async grants(settings: Readonly<Record<string, "all" | "read-only" | "off">>) {
         const installed = await store.database
-          .selectFrom("pluginRegistryPlugins")
+          .selectFrom("plugins")
           .select("id")
           .where("ownerId", "=", caller.userId)
           .execute();

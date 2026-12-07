@@ -1913,7 +1913,7 @@ interface ComputerAppSetupRequestTable {
   expiresAt: Timestamp;
 }
 
-export interface PluginRegistryPluginTable {
+export interface PluginTable {
   id: string;
   ownerId: UserId;
   name: string;
@@ -1939,7 +1939,7 @@ export interface PluginStaticPages {
   readonly sizeBytes: number;
 }
 
-export interface PluginRegistryVersionTable {
+export interface PluginVersionTable {
   pluginId: string;
   version: number;
   sandbox: JsonColumn<{
@@ -2308,8 +2308,8 @@ export interface DatabaseSchema {
   agentConnections: AgentConnectionTable;
   agentConnectionTokens: AgentConnectionTokenTable;
   agentDirectoryCache: AgentDirectoryCacheTable;
-  pluginRegistryPlugins: PluginRegistryPluginTable;
-  pluginRegistryVersions: PluginRegistryVersionTable;
+  plugins: PluginTable;
+  pluginVersions: PluginVersionTable;
   pluginServers: Omit<AppServerTable, "appId" | "port"> & {
     pluginId: string;
     version: Generated<number | null>;

@@ -214,7 +214,7 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
       server: { port: reservation.port },
     });
     expect(
-      (await database.selectFrom("pluginRegistryVersions").select("createdByRun").execute()).map(
+      (await database.selectFrom("pluginVersions").select("createdByRun").execute()).map(
         (row) => row.createdByRun,
       ),
     ).toEqual([null, null, null]);

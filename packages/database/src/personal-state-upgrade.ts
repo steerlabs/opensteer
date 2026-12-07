@@ -110,7 +110,7 @@ async function countCanonical(tx: Tx) {
       + (select count(*) from execution_nodes)
       + (select count(*) from delegations)
       + (select count(*) from delegations where result_status <> 'pending')
-      + (select count(*) from plugin_registry_plugins where source->>'kind' = 'app'
+      + (select count(*) from plugins where source->>'kind' = 'app'
         and thread_id is not null and latest_version > 0 and not deleting)
       as count
   `.execute(tx);
@@ -562,7 +562,7 @@ function canonicalSource(kind: Exclude<CanonicalKind, "message" | "request">, ke
     case "app":
       return sql`select id as source_id,thread_id,run_id,created_at,null::text as status,
         null::text as attempt_id,null::text as node_id,left(name,192) as title,true as visible,null::text as preview
-        from plugin_registry_plugins where id > ${key} and source->>'kind' = 'app'
+        from plugins where id > ${key} and source->>'kind' = 'app'
           and thread_id is not null and latest_version > 0 and not deleting order by id limit ${batchSize}`;
   }
 }
@@ -841,7 +841,7 @@ async function verifyConversion(tx: Tx, source: Source, cursor: UpgradeCursor) {
         or exists(select 1 from delegations d where not exists(select 1 from transcript_items where id='assignment:'||d.id limit 1) limit 1)
         or exists(select 1 from delegations d where result_status<>'pending'
           and not exists(select 1 from transcript_items where id='delegation:'||d.id limit 1) limit 1)
-        or exists(select 1 from plugin_registry_plugins a where source->>'kind' = 'app'
+        or exists(select 1 from plugins a where source->>'kind' = 'app'
           and thread_id is not null and latest_version>0 and not deleting
           and not exists(select 1 from transcript_items where id='app:'||a.id limit 1) limit 1)
         or exists(select 1 from transcript_items i join messages m on m.id=i.message_id

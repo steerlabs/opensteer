@@ -419,7 +419,7 @@ integration("local servers as plugin tools", () => {
     // What migration 0036 leaves when one person had two plugins of one name: the later is
     // renamed, while its package manifest still says the old name.
     await host.store.database
-      .updateTable("pluginRegistryPlugins")
+      .updateTable("plugins")
       .set({
         name: "twin-000000bb",
         source: sql`jsonb_set(source, '{packageName}', '"twin-000000bb"'::jsonb)`,
@@ -503,7 +503,7 @@ integration("local servers as plugin tools", () => {
     await rename(join(packages, digest), join(packages, earlier));
     const launch = { ...installed.launch, packageDigest: earlier };
     await database
-      .updateTable("pluginRegistryVersions")
+      .updateTable("pluginVersions")
       .set({
         packageDigest: earlier,
         packageFormat: null,
@@ -513,7 +513,7 @@ integration("local servers as plugin tools", () => {
       .where("version", "=", installed.version)
       .execute();
     await database
-      .updateTable("pluginRegistryPlugins")
+      .updateTable("plugins")
       .set({
         source: sql`jsonb_set(source, '{installation,provenance,snapshotDigest}', to_jsonb(${earlier}::text))`,
       })
@@ -536,7 +536,7 @@ integration("local servers as plugin tools", () => {
     );
     expect(
       await database
-        .selectFrom("pluginRegistryVersions")
+        .selectFrom("pluginVersions")
         .select(["packageDigest as digest", "packageFormat"])
         .execute(),
     ).toEqual(
@@ -545,9 +545,7 @@ integration("local servers as plugin tools", () => {
         { digest, packageFormat: pluginPackageFormat },
       ]),
     );
-    expect(
-      await database.selectFrom("pluginRegistryVersions").select("version").execute(),
-    ).toHaveLength(2);
+    expect(await database.selectFrom("pluginVersions").select("version").execute()).toHaveLength(2);
     expect(await registrations.list()).toMatchObject({
       servers: [{ name: "tv", state: "approved" }],
     });
@@ -622,11 +620,9 @@ integration("local servers as plugin tools", () => {
         device: { name: "Living room TV", kind: "tv" },
       }),
     ).toEqual(added);
+    expect(await host.store.database.selectFrom("plugins").select("id").execute()).toHaveLength(1);
     expect(
-      await host.store.database.selectFrom("pluginRegistryPlugins").select("id").execute(),
-    ).toHaveLength(1);
-    expect(
-      await host.store.database.selectFrom("pluginRegistryVersions").select("version").execute(),
+      await host.store.database.selectFrom("pluginVersions").select("version").execute(),
     ).toHaveLength(1);
     expect(
       await host.runtime.localServers.options.store.listComputerAppSetupRequests(host.ownerId),

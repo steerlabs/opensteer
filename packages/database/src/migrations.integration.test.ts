@@ -438,9 +438,7 @@ describe("fresh personal/team lineage", () => {
         .execute(),
     ).rejects.toThrow(/plugins_owner_name/u);
     await migrateToLatest(database);
-    expect(
-      await database.selectFrom("pluginRegistryPlugins").select("name").orderBy("name").execute(),
-    ).toEqual(
+    expect(await database.selectFrom("plugins").select("name").orderBy("name").execute()).toEqual(
       [
         "office-light",
         "office-light-000000bb",
@@ -465,7 +463,7 @@ describe("fresh personal/team lineage", () => {
     await migrateToLatest(database);
     expect(
       await database
-        .selectFrom("pluginRegistryVersions")
+        .selectFrom("pluginVersions")
         .select(["version", "packageDigest", "packageFormat"])
         .execute(),
     ).toEqual([{ version: 1, packageDigest: "a".repeat(64), packageFormat: null }]);
@@ -1079,12 +1077,29 @@ describe("fresh personal/team lineage", () => {
   it("applies both kinds' tables once and survives restart", async () => {
     await migrateToLatest(database);
     const before = await catalog();
+    expect(
+      (
+        await sql`select relname from pg_class
+          where relnamespace = 'public'::regnamespace and starts_with(relname, 'plugin_registry_')
+          union all select conname from pg_constraint
+          where connamespace = 'public'::regnamespace and starts_with(conname, 'plugin_registry_')
+          union all select tgname from pg_trigger
+          where starts_with(tgname, 'plugin_registry_') or tgname = 'registry_recheck_runner_placement'
+          union all select proname from pg_proc where pronamespace = 'public'::regnamespace
+            and proname = 'registry_recheck_runner_placement'`.execute(database)
+      ).rows,
+    ).toEqual([]);
     expect(before.map((row) => row.name)).toEqual(
       expect.arrayContaining([
         "personal_settings",
         "threads",
         "client_sync_state",
         "transcript_items",
+        "plugins",
+        "plugin_versions",
+        "plugins_pkey",
+        "plugin_versions_pkey",
+        "plugin_versions_sandbox_deployment",
         "team_messages",
         "team_agent_requests",
         "personal_team_requests",
@@ -1114,7 +1129,7 @@ describe("fresh personal/team lineage", () => {
     ).toEqual(Object.keys(await migrationProvider().getMigrations()).map((name) => ({ name })));
   });
   it.each([
-    ["plugin_registry_versions", "pages", "jsonb", "NO"],
+    ["plugin_versions", "pages", "jsonb", "NO"],
     ["computer_app_setup_requests", "app", "jsonb", "NO"],
     ["computer_app_setup_requests", "server", "jsonb", "NO"],
     ["integration_connections", "computer_app", "jsonb", "NO"],
@@ -1482,7 +1497,7 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
       threadId: string | null;
       runId: string | null;
     }>`select plugin.id, plugin.owner_id, coalesce(placement.computer_id, plugin.source->>'computerId') as computer_id,
-      plugin.name, plugin.thread_id, plugin.run_id from plugin_registry_plugins plugin
+      plugin.name, plugin.thread_id, plugin.run_id from plugins plugin
       left join plugin_servers placement on placement.plugin_id = plugin.id order by plugin.id`.execute(
       database,
     )
@@ -1513,19 +1528,17 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
     expect(row.desiredState).toBe("running");
   }
   await sql`delete from runs where id=${publisher.runId}`.execute(database);
-  expect((await sql`select run_id from plugin_registry_plugins`.execute(database)).rows).toEqual(
+  expect((await sql`select run_id from plugins`.execute(database)).rows).toEqual(
     Array.from({ length: 3 }, () => ({ runId: null })),
   );
   await sql`update causal_chains set root_message_id=null where id=${publisher.causalChainId}`.execute(
     database,
   );
   await sql`delete from threads where id=${publisher.threadId}`.execute(database);
-  expect((await sql`select thread_id from plugin_registry_plugins`.execute(database)).rows).toEqual(
+  expect((await sql`select thread_id from plugins`.execute(database)).rows).toEqual(
     Array.from({ length: 3 }, () => ({ threadId: null })),
   );
-  expect((await sql`select * from plugin_registry_versions`.execute(database)).rows).toHaveLength(
-    3,
-  );
+  expect((await sql`select * from plugin_versions`.execute(database)).rows).toHaveLength(3);
   await migrateToLatest(database);
   expect(
     (
@@ -1602,7 +1615,7 @@ it("keeps a server's recorded home when the publishing computer can no longer be
     (await sql`select plugin_id as id,computer_id from plugin_servers`.execute(database)).rows,
   ).toEqual([{ id: server, computerId: publisher.runnerId }]);
   expect(
-    (await sql`select plugin_id as app_id from plugin_registry_versions`.execute(database)).rows,
+    (await sql`select plugin_id as app_id from plugin_versions`.execute(database)).rows,
   ).toEqual([{ appId: server }]);
 });
 

@@ -46,7 +46,7 @@ export function packagePluginId(packageId: string, domain: "package" | "server" 
 /** Package provenance is retained for existing Runner data keys and manifest discovery. */
 export function packagePlugins(database: Kysely<DatabaseSchema>, packageId?: string) {
   return database
-    .selectFrom("pluginRegistryPlugins as plugin")
+    .selectFrom("plugins as plugin")
     .where(sql<boolean>`plugin.source ? 'packageId'`)
     .where(sql<boolean>`plugin.source->>'kind' is distinct from 'engine'`)
     .where("plugin.deleting", "=", false)
@@ -76,7 +76,7 @@ export class PluginStore {
 
   async recordSetupThread(pluginId: string, setupThreadId: ThreadId | null) {
     await this.database
-      .updateTable("pluginRegistryPlugins")
+      .updateTable("plugins")
       .set({ threadId: setupThreadId })
       .where(sql<boolean>`source->>'packageId' = ${pluginId}`)
       .execute();
@@ -92,7 +92,7 @@ export class PluginStore {
     const ids = plugins.map((row) => row.id);
     const [versions, servers] = await Promise.all([
       this.database
-        .selectFrom("pluginRegistryVersions")
+        .selectFrom("pluginVersions")
         .selectAll()
         .where("pluginId", "in", ids)
         .where("packageDigest", "is not", null)
@@ -151,7 +151,7 @@ export class PluginStore {
     await requirePersonalOwner(this.database, ownerUserId);
     const [rows, settings] = await Promise.all([
       packagePlugins(this.database)
-        .innerJoin("pluginRegistryVersions as version", (join) =>
+        .innerJoin("pluginVersions as version", (join) =>
           join
             .onRef("version.pluginId", "=", "plugin.id")
             .onRef("version.version", "=", "plugin.activeVersion"),
@@ -228,7 +228,7 @@ export class PluginStore {
       const pluginId = packagePluginId(input.id);
       const now = new Date();
       await tx
-        .insertInto("pluginRegistryPlugins")
+        .insertInto("plugins")
         .values({
           id: pluginId,
           ownerId: input.actorUserId,
@@ -257,7 +257,7 @@ export class PluginStore {
             ownerId: ref("excluded.ownerId"),
             name: ref("excluded.name"),
             description: ref("excluded.description"),
-            source: sql`plugin_registry_plugins.source || excluded.source`,
+            source: sql`plugins.source || excluded.source`,
             threadId: ref("excluded.threadId"),
             originConnectionId: ref("excluded.originConnectionId"),
             latestVersion: 1,
@@ -315,7 +315,7 @@ export class PluginStore {
           plugin.activeVersion === null
             ? undefined
             : await tx
-                .selectFrom("pluginRegistryVersions")
+                .selectFrom("pluginVersions")
                 .selectAll()
                 .where("pluginId", "=", plugin.id)
                 .where("version", "=", plugin.activeVersion)
@@ -323,7 +323,7 @@ export class PluginStore {
         const version = plugin.latestVersion + 1;
         await insertPackageVersion(tx, plugin.id, version, input, active?.server ?? null, now);
         await tx
-          .updateTable("pluginRegistryPlugins")
+          .updateTable("plugins")
           .set({
             latestVersion: version,
             activeVersion: version,
@@ -366,7 +366,7 @@ export class PluginStore {
           })
         : undefined;
       const plugins = await packagePlugins(tx, input.pluginId)
-        .innerJoin("pluginRegistryVersions as version", (join) =>
+        .innerJoin("pluginVersions as version", (join) =>
           join
             .onRef("version.pluginId", "=", "plugin.id")
             .onRef("version.version", "=", "plugin.activeVersion"),
@@ -414,7 +414,7 @@ export class PluginStore {
           now,
         );
         await tx
-          .updateTable("pluginRegistryPlugins")
+          .updateTable("plugins")
           .set({
             activeVersion: version,
             latestVersion: version,
@@ -513,7 +513,7 @@ export class PluginStore {
       .where(({ not, exists, selectFrom }) =>
         not(
           exists(
-            selectFrom("pluginRegistryPlugins as plugin")
+            selectFrom("plugins as plugin")
               .select("plugin.id")
               .where(sql<boolean>`plugin.source->>'packageId' = removal.plugin_id`),
           ),
@@ -535,7 +535,7 @@ export class PluginStore {
     await commitPersonalMutation(this.database, async (tx) =>
       administrationCommand(tx, administration, async () => {
         const rows = await tx
-          .selectFrom("pluginRegistryPlugins")
+          .selectFrom("plugins")
           .select("id")
           .where(sql<boolean>`source->>'packageId' = ${pluginId}`)
           .where(sql<boolean>`source->>'kind' is distinct from 'engine'`)
@@ -545,7 +545,7 @@ export class PluginStore {
           .execute();
         if (!rows.length) return;
         await tx
-          .deleteFrom("pluginRegistryPlugins")
+          .deleteFrom("plugins")
           .where(
             "id",
             "in",
@@ -567,11 +567,11 @@ async function insertPackageVersion(
     manifest: Readonly<Record<string, unknown>>;
     pages?: PluginStaticPages | undefined;
   },
-  server: import("kysely").Selectable<DatabaseSchema["pluginRegistryVersions"]>["server"],
+  server: import("kysely").Selectable<DatabaseSchema["pluginVersions"]>["server"],
   createdAt: Date,
 ) {
   await tx
-    .insertInto("pluginRegistryVersions")
+    .insertInto("pluginVersions")
     .values({
       pluginId,
       version,

@@ -599,7 +599,7 @@ test("publishes a sandbox and static pages as one version and restores its selec
   expect(await registry.staticPage(personal.userId, first.pluginId)).toEqual(pages);
   expect(
     await database
-      .selectFrom("pluginRegistryVersions")
+      .selectFrom("pluginVersions")
       .selectAll()
       .where("pluginId", "=", first.pluginId)
       .where("version", "=", first.version)

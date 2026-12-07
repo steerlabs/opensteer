@@ -388,7 +388,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
          */
         async owns(pluginId: string) {
           await database
-            .updateTable("pluginRegistryPlugins")
+            .updateTable("plugins")
             .set({ originConnectionId: connection.id })
             .where("id", "=", pluginId)
             .execute();
@@ -811,7 +811,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       // its activation generation, which carries its connection binding, stay as they were.
       const activation = () =>
         h.database
-          .selectFrom("pluginRegistryPlugins")
+          .selectFrom("plugins")
           .select(["activeVersion", "activationGeneration"])
           .where("id", "=", pluginId)
           .executeTakeFirstOrThrow();
@@ -848,7 +848,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       await h.apps.rollback(h.ownerId, pluginId, 2);
       await expect(
         h.database
-          .deleteFrom("pluginRegistryVersions")
+          .deleteFrom("pluginVersions")
           .where("pluginId", "=", pluginId)
           .where("version", "=", 1)
           .execute(),

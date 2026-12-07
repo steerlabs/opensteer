@@ -228,7 +228,7 @@ describeStore("plugin devices", (test) => {
         run.thread.id,
       );
       const personRegistry = await f.database
-        .selectFrom("pluginRegistryPlugins")
+        .selectFrom("plugins")
         .select(["id", "source"])
         .where(({ eb }) => eb("source", "@>", { packageId: personId }))
         .executeTakeFirstOrThrow();
@@ -238,12 +238,12 @@ describeStore("plugin devices", (test) => {
         )?.setupThreadId,
       ).toBe(run.thread.id);
       const registryRow = await f.database
-        .selectFrom("pluginRegistryPlugins")
+        .selectFrom("plugins")
         .select(["id", "source"])
         .where(({ eb }) => eb("source", "@>", { packageId: pluginId }))
         .executeTakeFirstOrThrow();
       await f.database
-        .updateTable("pluginRegistryPlugins")
+        .updateTable("plugins")
         .set({
           source: {
             ...registryRow.source,
@@ -264,7 +264,7 @@ describeStore("plugin devices", (test) => {
 
       // The legacy registry migration could give devices with the same package distinct plugin IDs.
       await f.database
-        .updateTable("pluginRegistryPlugins")
+        .updateTable("plugins")
         .set({ source: { ...personRegistry.source, packageId: pluginId } })
         .where("id", "=", personRegistry.id)
         .execute();

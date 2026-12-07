@@ -104,8 +104,8 @@ export function appCertificateNames(
 ): () => Promise<ReadonlySet<string>> {
   return async () => {
     const versions = await database
-      .selectFrom("pluginRegistryPlugins as plugin")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
+      .selectFrom("plugins as plugin")
+      .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion"),

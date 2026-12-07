@@ -104,8 +104,8 @@ async function registrySnapshot() {
         order by ${sql.raw(order)}`.execute(database)
     ).rows;
   return {
-    plugins: await rows("plugin_registry_plugins", "id"),
-    versions: await rows("plugin_registry_versions", "plugin_id, version"),
+    plugins: await rows("plugins", "id"),
+    versions: await rows("plugin_versions", "plugin_id, version"),
     servers: await rows("plugin_servers", "plugin_id"),
     access: await rows("plugin_access", "id"),
     kv: await rows("plugin_kv", "plugin_id, key"),
@@ -159,7 +159,7 @@ it("stores publications with pruning, rollback, access, KV, hosted state and del
   // The oldest versions lost their payloads and stay as pruned replay receipts.
   expect(
     await database
-      .selectFrom("pluginRegistryVersions")
+      .selectFrom("pluginVersions")
       .select(["version", "prunedAt", "pages"])
       .where("pluginId", "=", appId)
       .where("prunedAt", "is not", null)
@@ -353,7 +353,7 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
   const accessId = randomUUID();
   await database.transaction().execute(async (tx) => {
     await tx
-      .insertInto("pluginRegistryPlugins")
+      .insertInto("plugins")
       .values({
         id: appId,
         ownerId: p.userId,
@@ -373,7 +373,7 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
       })
       .execute();
     await tx
-      .insertInto("pluginRegistryVersions")
+      .insertInto("pluginVersions")
       .values({
         pluginId: appId,
         version: 1,
@@ -444,7 +444,7 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
 it("keeps a pruned receipt and an inactive pointer until an app version is published", async () => {
   const appId = AppIdSchema.parse(`app_${randomUUID()}`);
   await database
-    .insertInto("pluginRegistryPlugins")
+    .insertInto("plugins")
     .values({
       id: appId,
       ownerId: p.userId,
@@ -465,7 +465,7 @@ it("keeps a pruned receipt and an inactive pointer until an app version is publi
     .execute();
   expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: null });
   await database
-    .insertInto("pluginRegistryVersions")
+    .insertInto("pluginVersions")
     .values({
       pluginId: appId,
       version: 1,
@@ -487,7 +487,7 @@ it("keeps a pruned receipt and an inactive pointer until an app version is publi
   expect(await registry.get(p.userId, appId)).toMatchObject({ latestVersion: 2, activeVersion: 2 });
   expect(
     await database
-      .selectFrom("pluginRegistryVersions")
+      .selectFrom("pluginVersions")
       .select(["version", "prunedAt"])
       .where("pluginId", "=", appId)
       .orderBy("version")
@@ -508,7 +508,7 @@ it("keeps canonical rows unchanged on an idempotent publication", async () => {
   expect(await registrySnapshot()).toEqual(before);
 
   await database
-    .updateTable("pluginRegistryPlugins")
+    .updateTable("plugins")
     .set({ updatedAt: new Date("2026-12-01T00:00:00Z") })
     .where("id", "=", appId)
     .execute();
@@ -548,7 +548,7 @@ it("stores local package register and update through PluginStore", async () => {
   const canonical = async () =>
     (
       await database
-        .selectFrom("pluginRegistryPlugins")
+        .selectFrom("plugins")
         .select("id")
         .where(sql<boolean>`source->>'packageId' = ${id}`)
         .executeTakeFirstOrThrow()
@@ -556,7 +556,7 @@ it("stores local package register and update through PluginStore", async () => {
   const pluginId = await canonical();
   const versions = () =>
     database
-      .selectFrom("pluginRegistryVersions")
+      .selectFrom("pluginVersions")
       .selectAll()
       .where("pluginId", "=", pluginId)
       .orderBy("version", "desc")

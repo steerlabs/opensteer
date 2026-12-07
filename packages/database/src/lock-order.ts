@@ -133,8 +133,8 @@ export const databaseLockOrder = [
   "advisory:browser-site-grants",
   "advisory:integration-catalog-definition",
   // Plugin updates reconcile their MCP installation while holding the package row.
-  "plugins",
-  "plugin_versions",
+  "legacy:plugins",
+  "legacy:plugin_versions",
   "advisory:integration-installation",
   // Enrollment and Runner ownership precede integration and execution authority.
   "runner_enrollments",
@@ -198,8 +198,11 @@ export const databaseLockOrder = [
   "attachments",
   "apps",
   "app_versions",
+  // Historical and current catalogue tables share the same place in the order.
   "plugin_registry_plugins",
   "plugin_registry_versions",
+  "plugins",
+  "plugin_versions",
   "ui_builds",
   "app_servers",
   "plugin_servers",

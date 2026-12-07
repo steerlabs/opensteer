@@ -663,44 +663,6 @@ drop function registry_link_app_move(), registry_link_component_move(text, integ
 drop function install_engine_plugin_registry_adapter(), mirror_registry_engine(),
   registry_engine_app(text), registry_engine_install(text, text, jsonb);
 
-create or replace function registry_recheck_runner_placement() returns trigger language plpgsql as $$
-declare
-  runner_key text;
-  device_key text;
-  plugin_key text;
-begin
-  if tg_table_name = 'runners' then
-    runner_key := new.id;
-  elsif tg_table_name = 'devices' then
-    device_key := new.id;
-  else
-    if old.role <> 'self' then return null; end if;
-    runner_key := old.runner_id;
-  end if;
-
-  for plugin_key in
-    select placement.plugin_id from plugin_servers placement
-    join plugin_registry_plugins plugin on plugin.id = placement.plugin_id
-    where not placement.retired
-      and (placement.computer_id = runner_key or (device_key is not null and exists (
-        select 1 from device_drivers driver where driver.runner_id = placement.computer_id
-          and driver.device_id = device_key and driver.role = 'self')))
-      and not exists (
-        select 1 from runners runner join device_drivers driver on driver.runner_id = runner.id
-        join devices device on device.id = driver.device_id
-        where runner.id = placement.computer_id and runner.revoked_at is null and driver.role = 'self'
-          and driver.detached_at is null and device.removed_at is null
-          and (device.owner_kind = 'deployment' or device.owner_user_id = plugin.owner_id)
-      )
-    order by placement.plugin_id for no key update of placement
-  loop
-    update plugin_servers set desired_state = 'stopped', retired = true,
-      runtime_requested = false, runtime_failed = false, runtime_start_key = null,
-      runtime_owner_attempt_id = null where plugin_id = plugin_key;
-  end loop;
-  return null;
-end $$;
-
 -- Retain package provenance and the original Runner data key.
 update plugin_registry_plugins plugin
   set source = plugin.source || jsonb_build_object('packageId', package.id, 'packageName', package.name)
@@ -792,7 +754,7 @@ join plugin_registry_versions version on (version.server_component_id, version.s
   = (definition.plugin_id, definition.version);
 
 set constraints all immediate;
-create unique index plugin_registry_sandbox_deployment
+create unique index plugin_versions_sandbox_deployment
   on plugin_registry_versions ((sandbox->>'deploymentId')) where sandbox is not null;
 
 drop view plugin_active_server_links, plugin_registry_active_packages;
@@ -815,4 +777,78 @@ alter table integration_servers drop column approved_launch_digest, drop column 
 alter table computer_app_setup_requests drop constraint computer_app_setup_requests_kind_check,
   add constraint computer_app_setup_requests_kind_check check (kind in ('app', 'policy'));
 drop table app_kv, app_access, app_servers, app_versions, apps, integration_server_secrets, plugin_versions, plugins;
+
+alter table plugin_registry_plugins rename to plugins;
+alter table plugin_registry_versions rename to plugin_versions;
+
+alter index plugin_registry_inventory rename to plugins_inventory;
+alter index plugin_registry_origin rename to plugins_origin;
+alter index plugin_registry_thread rename to plugins_thread;
+alter index plugin_registry_run rename to plugins_run;
+alter index plugin_registry_versions_run rename to plugin_versions_run;
+
+-- Table renames preserve constraint OIDs and foreign keys. Rename the constraints
+-- and their backing indexes so the final catalogue uses the same table names.
+do $$
+declare
+  item record;
+begin
+  for item in
+    select conrelid::regclass as relation, conname,
+      case when conrelid = 'plugins'::regclass
+        then regexp_replace(conname, '^plugin_registry_plugins_', 'plugins_')
+        else regexp_replace(conname, '^plugin_registry_versions_', 'plugin_versions_')
+      end as new_name
+    from pg_constraint
+    where (conrelid = 'plugins'::regclass and starts_with(conname, 'plugin_registry_plugins_'))
+       or (conrelid = 'plugin_versions'::regclass and starts_with(conname, 'plugin_registry_versions_'))
+    order by conrelid, conname
+  loop
+    execute format('alter table %s rename constraint %I to %I',
+      item.relation, item.conname, item.new_name);
+  end loop;
+end $$;
+
+alter function registry_recheck_runner_placement() rename to plugin_recheck_runner_placement;
+alter trigger registry_recheck_runner_placement on runners rename to plugin_recheck_runner_placement;
+alter trigger registry_recheck_runner_placement on devices rename to plugin_recheck_runner_placement;
+alter trigger registry_recheck_runner_placement on device_drivers rename to plugin_recheck_runner_placement;
+
+create or replace function plugin_recheck_runner_placement() returns trigger language plpgsql set search_path = public, pg_catalog as $$
+declare
+  runner_key text;
+  device_key text;
+  plugin_key text;
+begin
+  if tg_table_name = 'runners' then
+    runner_key := new.id;
+  elsif tg_table_name = 'devices' then
+    device_key := new.id;
+  else
+    if old.role <> 'self' then return null; end if;
+    runner_key := old.runner_id;
+  end if;
+
+  for plugin_key in
+    select placement.plugin_id from plugin_servers placement
+    join plugins plugin on plugin.id = placement.plugin_id
+    where not placement.retired
+      and (placement.computer_id = runner_key or (device_key is not null and exists (
+        select 1 from device_drivers driver where driver.runner_id = placement.computer_id
+          and driver.device_id = device_key and driver.role = 'self')))
+      and not exists (
+        select 1 from runners runner join device_drivers driver on driver.runner_id = runner.id
+        join devices device on device.id = driver.device_id
+        where runner.id = placement.computer_id and runner.revoked_at is null and driver.role = 'self'
+          and driver.detached_at is null and device.removed_at is null
+          and (device.owner_kind = 'deployment' or device.owner_user_id = plugin.owner_id)
+      )
+    order by placement.plugin_id for no key update of placement
+  loop
+    update plugin_servers set desired_state = 'stopped', retired = true,
+      runtime_requested = false, runtime_failed = false, runtime_start_key = null,
+      runtime_owner_attempt_id = null where plugin_id = plugin_key;
+  end loop;
+  return null;
+end $$;
 `;

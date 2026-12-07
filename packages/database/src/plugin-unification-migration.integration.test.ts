@@ -1,4 +1,7 @@
-import { historicalPluginSchema } from "./migration-replay.test-support.js";
+import {
+  historicalPluginReaders,
+  historicalPluginSchema,
+} from "./migration-replay.test-support.js";
 import { randomUUID } from "node:crypto";
 import { AgentGrantSchema, AppIdSchema, createId, type AppBundleManifest } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
@@ -75,9 +78,10 @@ function migrateStage4() {
   });
 }
 
-function registryVersions(pluginId: string) {
-  return database
-    .selectFrom("pluginRegistryVersions")
+function registryVersions(pluginId: string, schema: "historical" | "current" = "historical") {
+  const reader = schema === "historical" ? historicalPluginReaders(database) : database;
+  return reader
+    .selectFrom("pluginVersions")
     .selectAll()
     .where("pluginId", "=", pluginId)
     .orderBy("version", "desc")
@@ -532,8 +536,12 @@ it("preserves app, engine and runner estates and their backend identities across
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
-  const registry = new PluginRegistryStore(database);
-  const all = database.selectFrom("pluginRegistryPlugins").selectAll().orderBy("id");
+  const reader = historicalPluginReaders(database);
+  const registry = new PluginRegistryStore(reader);
+  const all = historicalPluginSchema(database)
+    .selectFrom("pluginRegistryPlugins")
+    .selectAll()
+    .orderBy("id");
   const inventory = await all.execute();
   expect(inventory).toHaveLength(9);
   expect(inventory.every((plugin) => plugin.ownerId === home.userId)).toBe(true);
@@ -562,7 +570,7 @@ it("preserves app, engine and runner estates and their backend identities across
   expect(await registryVersions(server)).toMatchObject([
     { pageSource: "server", server: { kind: "http", source: "in-place", spec } },
   ]);
-  expect(await new AppStore(database).get(home.userId, html)).toMatchObject({
+  expect(await new AppStore(reader).get(home.userId, html)).toMatchObject({
     version: { version: 1, sha256: sha },
   });
   expect(await database.selectFrom("pluginKv").selectAll().execute()).toMatchObject([
@@ -868,7 +876,7 @@ it("preserves app, engine and runner estates and their backend identities across
     .set({ name: "Renamed" })
     .where("id", "=", html)
     .execute();
-  expect(await new AppStore(database).get(home.userId, html)).toMatchObject({ name: "Renamed" });
+  expect(await new AppStore(reader).get(home.userId, html)).toMatchObject({ name: "Renamed" });
   expect(await registry.get(home.userId, html)).toMatchObject({ name: "Renamed" });
 
   // A discovery publishes its tool rows and generation in the same legacy transaction.
@@ -879,7 +887,7 @@ it("preserves app, engine and runner estates and their backend identities across
       .where("id", "=", approved.id)
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
-    await tx
+    await historicalPluginSchema(tx)
       .selectFrom("pluginRegistryPlugins")
       .select("id")
       .where("id", "=", approvedPlugin)
@@ -1024,7 +1032,7 @@ it("preserves direct servers through cutover, stop, rename and device removal", 
   ).toEqual([]);
   await local.requestState(home.userId, server.id, true);
   await database
-    .updateTable("pluginRegistryPlugins")
+    .updateTable("plugins")
     .set({ name: "Renamed" })
     .where("id", "=", pluginId)
     .execute();
@@ -1100,7 +1108,7 @@ it("moves a retained server and retires several placements in registry key order
   await local.place(home.userId, first.id, base, runnerId, { running: true });
   expect(await registry.get(home.userId, firstId)).toMatchObject({ activeVersion: base + 1 });
   expect(await local.get(first.id)).toMatchObject({ runnerId, running: true });
-  const [moved] = await registryVersions(firstId);
+  const [moved] = await registryVersions(firstId, "current");
   expect(moved?.server).toMatchObject({ computerId: runnerId, launch: first.launch });
   expect(await registry.staticPage(home.userId, firstId)).toEqual(pages);
   const connectionId = `mcn_${randomUUID()}`;
@@ -1210,7 +1218,9 @@ it("boots with a published app whose active version is absent, projected without
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
-  expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
+  expect(
+    await new PluginRegistryStore(historicalPluginReaders(database)).get(home.userId, id),
+  ).toMatchObject({
     id,
     latestVersion: 1,
     activeVersion: null,
@@ -1281,7 +1291,9 @@ it("migrates only approved active app pages to person-owned Supervised connectio
       })),
     ),
   );
-  expect(await new AgentConnectionStore(database).list(home.userId)).toEqual(
+  expect(
+    await new AgentConnectionStore(historicalPluginReaders(database)).list(home.userId),
+  ).toEqual(
     expect.arrayContaining(
       [read, readWrite].map((pluginId) =>
         expect.objectContaining({
@@ -1311,12 +1323,19 @@ it("boots with an active engine version owned by a different principal, projecte
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
-  expect(await new PluginRegistryStore(database).get(home.userId, id)).toMatchObject({
+  expect(
+    await new PluginRegistryStore(historicalPluginReaders(database)).get(home.userId, id),
+  ).toMatchObject({
     id,
     latestVersion: 0,
     activeVersion: null,
   });
-  expect(await database.selectFrom("pluginRegistryVersions").selectAll().execute()).toEqual([]);
+  expect(
+    await historicalPluginSchema(database)
+      .selectFrom("pluginRegistryVersions")
+      .selectAll()
+      .execute(),
+  ).toEqual([]);
   expect(
     (
       await sql`select id, active_deployment from plugin_engine.plugin_engine_apps`.execute(
@@ -1399,9 +1418,9 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
   const {
     rows: [tables],
   } = await sql<{ legacy: string | null; canonical: string }>`
-    select to_regclass('public.apps')::text as legacy, to_regclass('public.plugin_registry_plugins')::text as canonical
+    select to_regclass('public.apps')::text as legacy, to_regclass('public.plugins')::text as canonical
   `.execute(database);
-  expect(tables).toEqual({ legacy: null, canonical: "plugin_registry_plugins" });
+  expect(tables).toEqual({ legacy: null, canonical: "plugins" });
   expect((await migrateToLatest(database)).results).toEqual([]);
 });
 

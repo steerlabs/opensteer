@@ -181,6 +181,14 @@ it("keeps post-0025 migrations compatible with a running previous Host unless ma
   });
   try {
     for (const [name, migration] of Object.entries(await migrationProvider().getMigrations())) {
+      if (name === pluginFinalCutoverMigrationName) {
+        statements.length = 0;
+        await migration.up(db);
+        expect(statements.join("\n")).toMatch(
+          /drop table [^;]+, plugin_versions, plugins;\s*alter table plugin_registry_plugins rename to plugins;\s*alter table plugin_registry_versions rename to plugin_versions;/iu,
+        );
+        continue;
+      }
       if (
         // Tabs/apps have an explicitly approved breaking storage migration.
         name === tabsAndAppsMigrationName ||

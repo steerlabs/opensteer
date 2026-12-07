@@ -688,7 +688,7 @@ async function publishPage(
   const now = new Date();
   await database.transaction().execute(async (tx) => {
     await tx
-      .insertInto("pluginRegistryPlugins")
+      .insertInto("plugins")
       .values({
         id: appId as never,
         ownerId: owner.ownerId,
@@ -708,7 +708,7 @@ async function publishPage(
       })
       .execute();
     await tx
-      .insertInto("pluginRegistryVersions")
+      .insertInto("pluginVersions")
       .values({
         pluginId: appId,
         version: 1,

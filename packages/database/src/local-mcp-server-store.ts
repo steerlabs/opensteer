@@ -344,7 +344,7 @@ export class LocalMcpServerStore {
         if (!plugin) throw changedServer();
         selectedVersion = plugin.latestVersion + 1;
         await tx
-          .insertInto("pluginRegistryVersions")
+          .insertInto("pluginVersions")
           .values({
             pluginId: placementId,
             version: selectedVersion,
@@ -363,13 +363,13 @@ export class LocalMcpServerStore {
           })
           .execute();
         await tx
-          .updateTable("pluginRegistryPlugins")
+          .updateTable("plugins")
           .set({ latestVersion: selectedVersion })
           .where("id", "=", placementId)
           .execute();
       }
       await tx
-        .updateTable("pluginRegistryPlugins")
+        .updateTable("plugins")
         .set({ activeVersion: selectedVersion })
         .where("id", "=", placementId)
         .execute();
@@ -402,8 +402,8 @@ export class LocalMcpServerStore {
     db = this.#database,
   ) {
     const retained = await db
-      .selectFrom("pluginRegistryPlugins as plugin")
-      .innerJoin("pluginRegistryVersions as version", "version.pluginId", "plugin.id")
+      .selectFrom("plugins as plugin")
+      .innerJoin("pluginVersions as version", "version.pluginId", "plugin.id")
       .selectAll("version")
       .where(sql<boolean>`version.server->>'backendServerId' = ${serverId}`)
       .where("plugin.ownerId", "=", owner)
@@ -435,7 +435,7 @@ export class LocalMcpServerStore {
       const pluginId = await new PluginRegistryStore(tx).localServerId(serverId);
       if (pluginId)
         await tx
-          .selectFrom("pluginRegistryPlugins")
+          .selectFrom("plugins")
           .select("id")
           .where("id", "=", pluginId)
           // FOR UPDATE: This deletion also cascades to the plugin's versions.
@@ -457,7 +457,7 @@ export class LocalMcpServerStore {
         });
       await tx.deleteFrom("pluginServers").where("pluginId", "=", placementId).execute();
       await tx
-        .deleteFrom("pluginRegistryPlugins")
+        .deleteFrom("plugins")
         .where("id", "=", placementId)
         .where(sql<boolean>`source->>'kind' is distinct from 'engine'`)
         .execute();
@@ -701,8 +701,8 @@ type ServerRow = Awaited<ReturnType<typeof serverRows>>[number];
 export function placedRunnerPlugins(database: Kysely<DatabaseSchema>) {
   return database
     .selectFrom("pluginServers as placement")
-    .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
-    .innerJoin("pluginRegistryVersions as version", (join) =>
+    .innerJoin("plugins as plugin", "plugin.id", "placement.pluginId")
+    .innerJoin("pluginVersions as version", (join) =>
       join
         .onRef("version.pluginId", "=", "placement.pluginId")
         .onRef("version.version", "=", "placement.version"),
@@ -819,7 +819,7 @@ async function lockComputer(
 async function lockServer(transaction: Transaction<DatabaseSchema>, serverId: IntegrationServerId) {
   const placement = await transaction
     .selectFrom("pluginServers as placement")
-    .innerJoin("pluginRegistryVersions as version", (join) =>
+    .innerJoin("pluginVersions as version", (join) =>
       join
         .onRef("version.pluginId", "=", "placement.pluginId")
         .onRef("version.version", "=", "placement.version"),
@@ -833,7 +833,7 @@ async function lockServer(transaction: Transaction<DatabaseSchema>, serverId: In
 
 async function lockPlugin(transaction: Transaction<DatabaseSchema>, pluginId: string) {
   await transaction
-    .selectFrom("pluginRegistryPlugins")
+    .selectFrom("plugins")
     .select("id")
     .where("id", "=", pluginId)
     .forNoKeyUpdate()

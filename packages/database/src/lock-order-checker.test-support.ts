@@ -361,6 +361,7 @@ function traceEdge(edge: LockOrderEdge): boolean {
 type State = {
   database: string;
   tableNamespace: string;
+  legacyPluginTables: boolean;
   statementId: number;
   statementEdges: Set<string>;
   statementViolations: Set<string>;
@@ -434,6 +435,8 @@ function acquire(
   const held = state.held.get(identity);
   if (state.privateRows.has(identity) || (held && modeStrength[held.mode] >= modeStrength[mode]))
     return;
+  if (state.legacyPluginTables && (resource === "plugins" || resource === "plugin_versions"))
+    resource = "legacy:" + resource;
   if (!resource.startsWith("advisory:")) resource = state.tableNamespace + resource;
   const current: Held = {
     resource,
@@ -637,7 +640,8 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
         orderedDeferredTables.add("plugin_server_tools");
       }
       if (
-        procedure === "registry_recheck_runner_placement" &&
+        (procedure === "registry_recheck_runner_placement" ||
+          procedure === "plugin_recheck_runner_placement") &&
         /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set desired_state = 'stopped', retired = true(?:,\s*runtime_requested = false, runtime_failed = false, runtime_start_key = null,\s*runtime_owner_attempt_id = null)? where plugin_id = plugin_key;/u.test(
           byName.get(procedure) ?? "",
         )
@@ -694,6 +698,7 @@ function sessionState(client: Client): State {
   return {
     database: JSON.stringify([client.host, client.port, client.database]),
     tableNamespace: "",
+    legacyPluginTables: false,
     statementId: ++statementSequence,
     statementEdges: new Set(),
     statementViolations: new Set(),
@@ -929,12 +934,16 @@ async function checked(
     const catalog = (
       await raw(
         client,
-        `select to_regclass('public.cloud_deployment_operations') is not null as control_plane, md5(c.catalog) as fingerprint from (${functionCatalog}) c`,
+        `select to_regclass('public.cloud_deployment_operations') is not null as control_plane, exists (
+          select 1 from pg_attribute where attrelid = to_regclass('public.plugins')
+            and attname = 'installed_by' and not attisdropped
+        ) as legacy_plugin_tables, md5(c.catalog) as fingerprint from (${functionCatalog}) c`,
       )
     ).rows[0]!;
     states.set(client, {
       ...sessionState(client),
       tableNamespace: catalog.control_plane ? "control-plane:" : "",
+      legacyPluginTables: Boolean(catalog.legacy_plugin_tables),
       ...(await functionLocks(client, String(catalog.fingerprint))),
     });
     return result;
@@ -983,10 +992,10 @@ async function checked(
   const retiringPlacements =
     flushingDeferred &&
     ["runners", "devices", "device_drivers"].some((table) => state.mutatedTables.has(table)) &&
+    !(state.legacyPluginTables && state.mutatedTables.has("plugins")) &&
     ![
       "integration_servers",
       "integration_installations",
-      "plugins",
       "apps",
       "app_servers",
       "app_versions",

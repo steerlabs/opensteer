@@ -27,7 +27,7 @@ export class PluginRegistryStore {
 
   placements(owner: UserId) {
     return this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
+      .selectFrom("plugins as plugin")
       .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
       .innerJoin("personalSettings as home", "home.ownerId", "plugin.ownerId")
       .select([
@@ -47,8 +47,8 @@ export class PluginRegistryStore {
 
   async localServerId(serverId: string): Promise<string | undefined> {
     const row = await this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
+      .selectFrom("plugins as plugin")
+      .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion"),
@@ -71,8 +71,8 @@ export class PluginRegistryStore {
 
   private backends(owner: UserId, part = false) {
     return this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
+      .selectFrom("plugins as plugin")
+      .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion"),
@@ -113,7 +113,7 @@ export class PluginRegistryStore {
     const pluginId = kind === "app" ? backendId : packagePluginId(backendId);
     const now = new Date();
     const created = await this.database
-      .insertInto("pluginRegistryPlugins")
+      .insertInto("plugins")
       .values({
         id: pluginId,
         ownerId: owner,
@@ -143,7 +143,7 @@ export class PluginRegistryStore {
 
   pendingServerComponents() {
     return this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
+      .selectFrom("plugins as plugin")
       .select("plugin.id as pluginId")
       .select([
         sql<UserId>`plugin.owner_id`.as("ownerId"),
@@ -166,7 +166,7 @@ export class PluginRegistryStore {
     >,
   ) {
     await this.database
-      .deleteFrom("pluginRegistryPlugins")
+      .deleteFrom("plugins")
       .where("id", "=", component.pluginId)
       .where(sql<boolean>`source->'serverPreparation'->>'key' = ${component.pendingKey}`)
       .execute();
@@ -188,8 +188,8 @@ export class PluginRegistryStore {
 
   async componentProviders(owner: UserId, plugin?: string) {
     return this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
+      .selectFrom("plugins as plugin")
+      .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion"),
@@ -246,7 +246,7 @@ export class PluginRegistryStore {
   async serverToolNames(owner: UserId, pluginId: string) {
     const rows = await this.database
       .selectFrom("pluginServerTools as tool")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "tool.pluginId")
+      .innerJoin("plugins as plugin", "plugin.id", "tool.pluginId")
       .select("tool.name")
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
@@ -259,7 +259,7 @@ export class PluginRegistryStore {
 
   packageServer(owner: UserId, packageId: string) {
     return this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
+      .selectFrom("plugins as plugin")
       .select(["plugin.id", "plugin.activeVersion"])
       .where(
         sql<boolean>`plugin.source->>'packageId' = ${packageId}
@@ -273,8 +273,8 @@ export class PluginRegistryStore {
 
   async engineVersion(owner: UserId, pluginId: string, version: number) {
     const row = await this.database
-      .selectFrom("pluginRegistryVersions as version")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+      .selectFrom("pluginVersions as version")
+      .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
       .select("version.sandbox")
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
@@ -287,8 +287,8 @@ export class PluginRegistryStore {
 
   async enginePublishedVersion(owner: UserId, pluginId: string, deployment: string) {
     return this.database
-      .selectFrom("pluginRegistryVersions as version")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+      .selectFrom("pluginVersions as version")
+      .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
       .select("version.version")
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
@@ -300,8 +300,8 @@ export class PluginRegistryStore {
 
   async sandboxPublication(owner: UserId, key: string) {
     const receipt = await this.database
-      .selectFrom("pluginRegistryVersions as version")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+      .selectFrom("pluginVersions as version")
+      .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
       .select(["version.pluginId", "version.version", "version.sandbox"])
       .where("plugin.ownerId", "=", owner)
       .where("version.publishKey", "=", key)
@@ -319,7 +319,7 @@ export class PluginRegistryStore {
   async recordInterruptedSandboxPublication(owner: UserId, pluginId: string, key: string) {
     await this.database.transaction().execute(async (tx) => {
       const plugin = await tx
-        .selectFrom("pluginRegistryPlugins")
+        .selectFrom("plugins")
         .select("latestVersion")
         .where("id", "=", pluginId)
         .where("ownerId", "=", owner)
@@ -327,7 +327,7 @@ export class PluginRegistryStore {
         .executeTakeFirst();
       if (!plugin) return;
       const receipt = await tx
-        .selectFrom("pluginRegistryVersions")
+        .selectFrom("pluginVersions")
         .select("version")
         .where("pluginId", "=", pluginId)
         .where("publishKey", "=", key)
@@ -336,12 +336,12 @@ export class PluginRegistryStore {
       const version = plugin.latestVersion + 1;
       const now = new Date();
       await tx
-        .updateTable("pluginRegistryPlugins")
+        .updateTable("plugins")
         .set({ latestVersion: version })
         .where("id", "=", pluginId)
         .execute();
       await tx
-        .insertInto("pluginRegistryVersions")
+        .insertInto("pluginVersions")
         .values({
           pluginId,
           version,
@@ -373,7 +373,7 @@ export class PluginRegistryStore {
 
   get(owner: UserId, id: string) {
     return this.database
-      .selectFrom("pluginRegistryPlugins")
+      .selectFrom("plugins")
       .selectAll()
       .where("ownerId", "=", owner)
       .where("id", "=", id)
@@ -388,14 +388,14 @@ export class PluginRegistryStore {
    */
   async pageActivation(owner: UserId, pluginId: string) {
     const row = await this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
+      .selectFrom("plugins as plugin")
       .select(["plugin.activeVersion as version", "plugin.activationGeneration as generation"])
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
       .where("plugin.deleting", "=", false)
       .where(({ exists, selectFrom }) =>
         exists(
-          selectFrom("pluginRegistryVersions as version")
+          selectFrom("pluginVersions as version")
             .select("version.version")
             .whereRef("version.pluginId", "=", "plugin.id")
             .whereRef("version.version", "=", "plugin.activeVersion")
@@ -423,8 +423,8 @@ export class PluginRegistryStore {
 
   activeVersion(owner: UserId, id: string) {
     return this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
+      .selectFrom("plugins as plugin")
+      .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion"),
@@ -454,8 +454,8 @@ export class PluginRegistryStore {
 
   async enginePage(owner: UserId, id: string, deployment: string): Promise<boolean | undefined> {
     const row = await this.database
-      .selectFrom("pluginRegistryVersions as version")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+      .selectFrom("pluginVersions as version")
+      .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
       .select(
         sql<boolean | null>`case when version.page_source in ('pages', 'server') then true
         else (version.sandbox->>'hasPage')::boolean end`.as("hasPage"),
@@ -471,8 +471,8 @@ export class PluginRegistryStore {
 
   async staticPage(owner: UserId, id: string, pinnedVersion?: number, includeApp = false) {
     const row = await this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
-      .innerJoin("pluginRegistryVersions as version", (join) =>
+      .selectFrom("plugins as plugin")
+      .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion"),
@@ -503,8 +503,8 @@ export class PluginRegistryStore {
    */
   inventory(owner: UserId, pluginId?: string) {
     return this.database
-      .selectFrom("pluginRegistryPlugins as plugin")
-      .leftJoin("pluginRegistryVersions as version", (join) =>
+      .selectFrom("plugins as plugin")
+      .leftJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
           .onRef("version.version", "=", "plugin.activeVersion")
@@ -533,8 +533,8 @@ export class PluginRegistryStore {
   /** One plugin's kept versions, newest first, whatever parts each holds. */
   versions(owner: UserId, pluginId: string) {
     return this.database
-      .selectFrom("pluginRegistryVersions as version")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+      .selectFrom("pluginVersions as version")
+      .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
       .select([
         "version.version",
         "version.createdAt",

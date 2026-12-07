@@ -556,7 +556,7 @@ async function setUpParity() {
       const now = new Date();
       await host.store.database.transaction().execute(async (tx) => {
         await tx
-          .insertInto("pluginRegistryPlugins")
+          .insertInto("plugins")
           .values({
             id,
             source: { kind: "app", computerId: appsComputer.runnerId },
@@ -576,7 +576,7 @@ async function setUpParity() {
           })
           .execute();
         await tx
-          .insertInto("pluginRegistryVersions")
+          .insertInto("pluginVersions")
           .values({
             pluginId: id,
             version: 1,

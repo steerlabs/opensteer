@@ -48,7 +48,7 @@ export function configurePluginSchedule(
         ? await admitExecution(tx, { ownerUserId: ownerId, subject })
         : first;
       const plugin = await tx
-        .selectFrom("pluginRegistryPlugins as plugin")
+        .selectFrom("plugins as plugin")
         .leftJoin("pluginAgentSettings as settings", (join) =>
           join
             .onRef("settings.pluginId", "=", "plugin.id")
@@ -158,8 +158,8 @@ export function admitPluginSchedule(
         return "decline";
       const mode = minThreadAccessMode(execution.mode, authority.modeCeiling);
       const plugin = await tx
-        .selectFrom("pluginRegistryPlugins as plugin")
-        .innerJoin("pluginRegistryVersions as version", (join) =>
+        .selectFrom("plugins as plugin")
+        .innerJoin("pluginVersions as version", (join) =>
           join
             .onRef("version.pluginId", "=", "plugin.id")
             .onRef("version.version", "=", "plugin.activeVersion"),
@@ -355,7 +355,7 @@ export async function scheduleRequestsDecided(
       as candidate(id text, "pluginId" text, schedule text)
     left join plugin_executions execution on execution.id = 'schedule:' || candidate.id
     left join requests request on request.id = execution.request_id
-    left join plugin_registry_plugins plugin on plugin.id = candidate."pluginId"
+    left join plugins plugin on plugin.id = candidate."pluginId"
     left join plugin_schedule_authority authority
       on authority.plugin_id = plugin.id and authority.schedule_name = candidate.schedule
     where request.status is distinct from 'pending'

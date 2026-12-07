@@ -1,4 +1,12 @@
-import { sql, type Generated, type Kysely } from "kysely";
+import {
+  IdentifierNode,
+  OperationNodeTransformer,
+  RawNode,
+  sql,
+  type Generated,
+  type Kysely,
+  type QueryId,
+} from "kysely";
 import type { ThreadId, UserId } from "@opensteer/core";
 import {
   migrateToLatest,
@@ -17,7 +25,9 @@ import type {
   Timestamp,
 } from "./schema.js";
 
-interface HistoricalPluginSchema extends DatabaseSchema {
+interface HistoricalPluginSchema extends Omit<DatabaseSchema, "plugins" | "pluginVersions"> {
+  pluginRegistryPlugins: DatabaseSchema["plugins"];
+  pluginRegistryVersions: DatabaseSchema["pluginVersions"];
   apps: AppTable;
   appKv: AppKvTable;
   appVersions: AppVersionTable;
@@ -80,6 +90,37 @@ export function historicalPluginSchema(
   database: Kysely<DatabaseSchema>,
 ): Kysely<HistoricalPluginSchema> {
   return database as unknown as Kysely<HistoricalPluginSchema>;
+}
+
+class HistoricalPluginNames extends OperationNodeTransformer {
+  protected override transformIdentifier(node: IdentifierNode): IdentifierNode {
+    if (node.name === "plugins") return IdentifierNode.create("plugin_registry_plugins");
+    if (node.name === "plugin_versions") return IdentifierNode.create("plugin_registry_versions");
+    return node;
+  }
+
+  protected override transformRaw(node: RawNode, queryId?: QueryId): RawNode {
+    const transformed = super.transformRaw(node, queryId);
+    return RawNode.create(
+      transformed.sqlFragments.map((fragment) =>
+        fragment.replace(/\b(plugins|plugin_versions)\b/gu, (name) =>
+          name === "plugins" ? "plugin_registry_plugins" : "plugin_registry_versions",
+        ),
+      ),
+      transformed.parameters,
+    );
+  }
+}
+
+/** Exercise current store reads on a Stage 1–4 fixture with the original physical names. */
+export function historicalPluginReaders(database: Kysely<DatabaseSchema>) {
+  const transformer = new HistoricalPluginNames();
+  return database.withPlugin({
+    transformQuery: ({ node, queryId }) => transformer.transformNode(node, queryId),
+    async transformResult({ result }) {
+      return result;
+    },
+  });
 }
 
 export async function initializePluginHistory(

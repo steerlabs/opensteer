@@ -64,12 +64,12 @@ it("queues plugin cleanup atomically, gates old Runners, acknowledges and replay
     if (!server) throw new Error("Plugin server was not installed on the capable Runner");
     // A second server on an older computer must leave a durable cleanup obligation.
     const backing = await connection
-      .selectFrom("pluginRegistryPlugins")
+      .selectFrom("plugins")
       .selectAll()
       .where("name", "=", "removal-fixture")
       .executeTakeFirstOrThrow();
     const active = await connection
-      .selectFrom("pluginRegistryVersions")
+      .selectFrom("pluginVersions")
       .selectAll()
       .where("pluginId", "=", backing.id)
       .where("version", "=", backing.activeVersion!)
@@ -80,11 +80,11 @@ it("queues plugin cleanup atomically, gates old Runners, acknowledges and replay
     const sibling = `app_${globalThis.crypto.randomUUID()}`;
     await connection.transaction().execute(async (tx) => {
       await tx
-        .insertInto("pluginRegistryPlugins")
+        .insertInto("plugins")
         .values({ ...backing, id: sibling, name: "old-device", namespace: null, creationKey: null })
         .execute();
       await tx
-        .insertInto("pluginRegistryVersions")
+        .insertInto("pluginVersions")
         .values({
           ...active,
           pluginId: sibling,

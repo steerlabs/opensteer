@@ -196,14 +196,14 @@ describeStore("published app HTML", (it) => {
       await writeFile(join(directory, "apps", htmlDigest), "retained HTML");
       await writeFile(join(directory, "apps", "blobs", bundleDigest), "retained bundle");
       await writeFile(join(directory, "apps", "blobs", orphan), "unreferenced");
-      await sql`insert into plugin_registry_plugins (id, owner_id, name, source, latest_version, created_at, updated_at)
+      await sql`insert into plugins (id, owner_id, name, source, latest_version, created_at, updated_at)
         values (${plugin}, ${fixture.userId}, 'MCP pages', '{"kind":"package"}', 2, now(), now())`.execute(
         f.database,
       );
       const bundle = JSON.stringify({
         "index.html": { sha256: bundleDigest, sizeBytes: 15, contentType: "text/html" },
       });
-      await sql`insert into plugin_registry_versions (plugin_id, version, created_at, pages, server, page_source)
+      await sql`insert into plugin_versions (plugin_id, version, created_at, pages, server, page_source)
         values (${plugin}, 1, now(), jsonb_build_object('sha256', ${htmlDigest}::text, 'sizeBytes', 13), '{"kind":"attach"}', 'pages'),
         (${plugin}, 2, now(), jsonb_build_object('bundle', ${bundle}::jsonb, 'sizeBytes', 15), '{"kind":"attach"}', 'pages')`.execute(
         f.database,
@@ -265,7 +265,7 @@ describeStore("published app HTML", (it) => {
       const { pluginId, version } = result;
       expect(
         await f.database
-          .selectFrom("pluginRegistryVersions")
+          .selectFrom("pluginVersions")
           .selectAll()
           .where("pluginId", "=", pluginId)
           .where("version", "=", version)
@@ -1138,19 +1138,19 @@ describeStore("published app HTML", (it) => {
       // The registry's active sandbox deployment is the authority for an engine page.
       expect(await ask(nameOf(plugin))).toBe(404);
       await database.transaction().execute(async (tx) => {
-        await sql`insert into plugin_registry_plugins
+        await sql`insert into plugins
           (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
           values (${plugin}, ${viewer}, 'Engine page', '{"kind":"engine"}', 2, 2, now(), now())`.execute(
           tx,
         );
-        await sql`insert into plugin_registry_versions (plugin_id, version, sandbox, created_at)
+        await sql`insert into plugin_versions (plugin_id, version, sandbox, created_at)
           values (${plugin}, 1, '{"deploymentId":"v1","hasPage":null}', now()),
             (${plugin}, 2, '{"deploymentId":"v2","hasPage":null}', now())`.execute(tx);
       });
       expect(await ask(nameOf(plugin))).toBe(204);
       for (const version of [1, null]) {
         await database
-          .updateTable("pluginRegistryPlugins")
+          .updateTable("plugins")
           .set({ activeVersion: version })
           .where("id", "=", plugin)
           .execute();
@@ -1158,7 +1158,7 @@ describeStore("published app HTML", (it) => {
       }
       // An app being deleted, then deleted: no, and the gateway refuses it whatever it holds.
       await appDatabase(database)
-        .updateTable("pluginRegistryPlugins")
+        .updateTable("plugins")
         .set({ deleting: true })
         .where("id", "=", published.appId)
         .execute();
@@ -1167,7 +1167,7 @@ describeStore("published app HTML", (it) => {
         (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
       ).toBe(403);
       await appDatabase(database)
-        .updateTable("pluginRegistryPlugins")
+        .updateTable("plugins")
         .set({ deleting: false })
         .where("id", "=", published.appId)
         .execute();
@@ -1329,7 +1329,7 @@ describeStore("published app HTML", (it) => {
       reason: "asks-person",
     });
     expect(await appCards(database, f.run.id)).toEqual([]);
-    expect(await database.selectFrom("pluginRegistryPlugins").selectAll().execute()).toEqual([]);
+    expect(await database.selectFrom("plugins").selectAll().execute()).toEqual([]);
   });
 
   it("fences app reads, publication, stop and delete by current Run authority inside the personal transaction", async ({
@@ -1538,7 +1538,7 @@ describeStore("published app HTML", (it) => {
         reason: "app_start_failed",
         message: expect.stringContaining("failure tail"),
       });
-      expect(await database.selectFrom("pluginRegistryPlugins").selectAll().execute()).toEqual([]);
+      expect(await database.selectFrom("plugins").selectAll().execute()).toEqual([]);
       expect(await appCards(database, f.run.id)).toEqual([]);
 
       const published = await service.publish(toolScope(f), "notes", {
@@ -1926,7 +1926,7 @@ describeStore("app lifecycle admission", (it) => {
           ).toMatchObject({ status: "done" });
         } else {
           const plugin = await database
-            .selectFrom("pluginRegistryPlugins")
+            .selectFrom("plugins")
             .select("id")
             .where("originConnectionId", "=", connection.id)
             .executeTakeFirstOrThrow();
@@ -2184,10 +2184,10 @@ describeStore("app lifecycle admission", (it) => {
     const ids = Array.from({ length: 500 }, () => `app_${crypto.randomUUID()}` as AppId).sort();
     const server = { folder: f.agentHome, command: "node app.js" };
     await database.transaction().execute(async (tx) => {
-      await sql`insert into plugin_registry_plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+      await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
         select id, ${f.userId}, 'Stored', '{"kind":"app"}', 1, 1, now(), now()
         from unnest(${ids}::text[]) as id`.execute(tx);
-      await sql`insert into plugin_registry_versions (plugin_id, version, server, created_by_run, publish_key, created_at)
+      await sql`insert into plugin_versions (plugin_id, version, server, created_by_run, publish_key, created_at)
         select id, 1, jsonb_build_object('kind','http','source','in-place','page',true,'spec', ${JSON.stringify(server)}::jsonb),
           ${f.run.id}, id, now() from unnest(${ids}::text[]) as id`.execute(tx);
       await sql`insert into plugin_servers (plugin_id, version, computer_id, port, desired_state)
@@ -2310,9 +2310,7 @@ describeStore("app lifecycle admission", (it) => {
             start: "pending",
           }),
         ).rejects.toThrow();
-        appId = (
-          await database.selectFrom("pluginRegistryPlugins").select("id").executeTakeFirstOrThrow()
-        ).id;
+        appId = (await database.selectFrom("plugins").select("id").executeTakeFirstOrThrow()).id;
       } else {
         appId = (
           await service.publish(toolScope(f), "published", {
