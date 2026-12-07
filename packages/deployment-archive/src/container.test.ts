@@ -2,6 +2,7 @@ import {
   link,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rm,
@@ -9,6 +10,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
@@ -17,7 +19,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
 import { Header, list } from "tar";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ArchiveFormatError,
   SealedArchiveError,
@@ -248,6 +250,44 @@ describe("the plaintext container", () => {
       expect(gunzipSync(archive).includes(Buffer.from("PRIVATE"))).toBe(false);
     } finally {
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("writes every byte and syncs every file before it returns", async () => {
+    const archive = await sourceArchive();
+    const probe = await open(join(root, "dump"), "r");
+    const prototype = Object.getPrototypeOf(probe) as FileHandle;
+    await probe.close();
+    const write = prototype.write;
+    // A write may take fewer bytes than it was given.
+    const short = vi.spyOn(prototype, "write").mockImplementation(function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      const [bytes, offset = 0, length] = args as [Buffer, number?, number?];
+      const available = (length ?? bytes.byteLength - offset) as number;
+      return (write as (...values: unknown[]) => Promise<unknown>).call(
+        this,
+        bytes,
+        offset,
+        Math.max(1, Math.floor(available / 2)),
+      ) as never;
+    });
+    const sync = vi.spyOn(prototype, "sync");
+    try {
+      const out = join(root, "out");
+      await unpackPlain(Readable.from([archive]), out);
+      expect(
+        (await readFile(join(out, "agent-home", "big.bin"))).equals(
+          Buffer.alloc(5 * 1024 * 1024, 7),
+        ),
+      ).toBe(true);
+      expect(await readFile(join(out, "database.dump"), "utf8")).toBe("PGDMP-fake");
+      // Each restored file, then each directory holding one.
+      expect(sync.mock.calls.length).toBeGreaterThanOrEqual(5 + 6);
+    } finally {
+      short.mockRestore();
+      sync.mockRestore();
     }
   });
 

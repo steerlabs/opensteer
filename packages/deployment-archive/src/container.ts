@@ -1,11 +1,11 @@
 import { constants as fsConstants, existsSync, type Stats } from "node:fs";
 import { lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import { Header, Pax } from "tar";
-import { noFollowFlag, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
+import { noFollowFlag, setPrivateHandleMode, syncDirectory } from "@opensteer/shared/privateFiles";
 import {
   ArchiveManifestSchema,
   archiveCredentialKeyEntry,
@@ -568,6 +568,10 @@ async function unpackEntries(
   }
   if (!manifest || stage !== "end" || !credentialKey)
     throw new ArchiveFormatError("The archive ended before its credential key");
+  // Every file was synced as it was written; each directory holds its entries durably too.
+  for (const directory of created) await syncDirectory(directory);
+  await syncDirectory(dirname(staging!.databaseDumpPath));
+  for (const tree of Object.values(staging!.trees)) await syncDirectory(dirname(tree));
   // Nothing may follow the end marker, not even a further gzip member.
   if ((await reader.readOrEnd(1)) !== null)
     throw new ArchiveFormatError("The archive continues past its end marker");
@@ -635,8 +639,9 @@ async function writeExclusive(
     0o600,
   );
   try {
-    for await (const chunk of body) await handle.write(chunk);
+    for await (const chunk of body) await writeAll(handle, chunk);
     await setPrivateHandleMode(handle, mode & 0o777);
+    await handle.sync();
   } finally {
     await handle.close();
   }

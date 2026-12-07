@@ -33,7 +33,11 @@ import {
   type DeploymentAdoptionReport,
 } from "@opensteer/database";
 import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
-import { noFollowFlag, setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
+import {
+  noFollowFlag,
+  setPrivateDirectoryMode,
+  syncDirectory,
+} from "@opensteer/shared/privateFiles";
 import type { Kysely } from "kysely";
 import { loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
@@ -338,6 +342,7 @@ export async function adoptDeployment(
         if (error.code !== "ENOENT") throw error;
       });
       await rename(stagingDirectory(target, manifest.archiveId), target);
+      await syncDirectory(dirname(target));
     }
     await writeCredentialKey(keyPath, credentialKey);
     await rm(work, { recursive: true, force: true });
@@ -386,7 +391,9 @@ async function writeCredentialKey(keyPath: string, key: Buffer): Promise<void> {
   );
   try {
     await handle.writeFile(`${key.toString("base64url")}\n`);
+    await handle.sync();
   } finally {
     await handle.close();
   }
+  await syncDirectory(dirname(keyPath));
 }
