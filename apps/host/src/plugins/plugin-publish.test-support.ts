@@ -70,8 +70,9 @@ export async function publishSandbox(
 
 /**
  * A plugin whose only part is a server placed on `runnerId`, written as a publish commits it:
- * reserved, its generation staged on the computer, then its first version made active. For tests
- * that need the record and not a running program. Its tools list under `app_server_<pluginId>`.
+ * reserved, its generation staged on the computer, then its version made active. `pluginId` makes
+ * it that plugin's next version instead. For tests that need the record and not a running program.
+ * Its tools list under `app_server_<pluginId>`.
  */
 export async function seedServerPlugin(
   database: OpensteerStore["database"],
@@ -80,6 +81,9 @@ export async function seedServerPlugin(
     readonly runnerId: RunnerId;
     readonly name: string;
     readonly descriptor?: PluginServerDescriptor;
+    readonly pluginId?: string;
+    /** `"server"` when the server serves the plugin's page. */
+    readonly pageSource?: "server" | null;
     readonly threadId?: ThreadId | null;
     readonly runId?: RunId | null;
   },
@@ -88,13 +92,14 @@ export async function seedServerPlugin(
   const key = { callerKey: "fixture", publishKey: randomUUID() };
   const reserved = await plugins.reserve({
     ownerId: input.ownerId,
+    ...(input.pluginId ? { pluginId: input.pluginId } : {}),
     name: input.name,
     ...key,
     source: { origin: "files" },
     threadId: input.threadId ?? null,
     runId: input.runId ?? null,
   });
-  if (reserved.kind !== "reserved") throw new Error("Expected a new plugin");
+  if (reserved.kind !== "reserved") throw new Error("Expected a new version");
   const descriptor: PluginServerDescriptor = input.descriptor ?? {
     kind: "launch",
     launch: { type: "stdio", command: "node", args: [], env: {}, cwd: "/tmp" },
@@ -115,7 +120,7 @@ export async function seedServerPlugin(
       name: input.name,
       threadId: input.threadId ?? null,
       runId: input.runId ?? null,
-      pageSource: null,
+      pageSource: input.pageSource ?? null,
       server: descriptor,
       stagedServer: { computerId: staged.computerId, generation: staged.generation, tools: [] },
     }),

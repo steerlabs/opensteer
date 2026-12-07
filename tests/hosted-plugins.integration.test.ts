@@ -19,8 +19,8 @@ import {
 } from "../packages/core/src/index.js";
 import {
   AgentConnectionStore,
-  AppStore,
-  PluginRegistryStore,
+  PluginHostingStore,
+  PluginStore,
   type DatabaseSchema,
 } from "../packages/database/src/index.js";
 import {
@@ -38,9 +38,18 @@ import { sql, type Kysely } from "kysely";
 import { afterAll, beforeAll, expect, vi } from "vitest";
 import type { AdministrationService } from "../apps/host/src/administration/administration-service.js";
 import { OperationOutcomeUnknown } from "../apps/host/src/agent-sessions/agent-session-service.js";
-import { AppService } from "../apps/host/src/apps/app-service.js";
-import { AppTunnelHub, type AppRunners } from "../apps/host/src/apps/app-tunnel-hub.js";
-import { HostedAppsClient } from "../apps/host/src/apps/hosted-apps-client.js";
+import { HostedAppsClient } from "../apps/host/src/plugins/hosted-apps-client.js";
+import { PagesPart } from "../apps/host/src/plugins/parts/pages-part.js";
+import { collectAppSources } from "../apps/host/src/plugins/parts/server-source.js";
+import { PluginHosting } from "../apps/host/src/plugins/plugin-hosting.js";
+import {
+  PagePlugins,
+  seedServerPlugin,
+} from "../apps/host/src/plugins/plugin-publish.test-support.js";
+import {
+  PluginPublisher,
+  type PluginPublisherOptions,
+} from "../apps/host/src/plugins/plugin-publisher.js";
 import { agentCommandDoor, agentCommandRegistry } from "../apps/host/src/commands/agent-door.js";
 import { dispatchCommand } from "../apps/host/src/commands/dispatch.js";
 import {
@@ -66,8 +75,8 @@ import { MemoryObjectStorage } from "../apps/hosted-apps/src/storage/object-stor
 import { HostedAppsWorker } from "../apps/hosted-apps/src/worker/worker.js";
 
 /**
- * Stage 4 end to end: the Host's real hosted client, AppService, plugin command door and
- * Disconnect stopper, against the real `apps/hosted-apps` service in process. Each publish is one
+ * Stage 4 end to end: the Host's real hosted client, plugin hosting, publisher, plugin command door
+ * and Disconnect stopper, against the real `apps/hosted-apps` service in process. Each publish is one
  * durable attempt, named by its operation ID, that ends only on the service's word about it.
  */
 
@@ -80,16 +89,6 @@ const keys = generateKeyPairSync("ed25519", {
 });
 const edgeKey = randomBytes(32).toString("base64url");
 const envKey = randomBytes(32).toString("base64url");
-
-const offline: AppRunners = {
-  appConnection: () => undefined,
-  requestApp: async () => {
-    throw new Error("No Runner is connected");
-  },
-  syncApps: async () => {
-    throw new Error("No Runner is connected");
-  },
-};
 
 let cloudDatabase: ReturnType<typeof createHostedAppsDatabase>;
 let closeCloudDatabase: () => Promise<void>;
@@ -320,35 +319,55 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       fetch: fetchShim,
     });
 
-    // The Home: its app store and service, the plugin owner API and the agent command door.
-    const apps = new AppStore(database);
+    // The Home: its plugin registry, hosting, publisher, owner API and the agent command door.
+    const pluginStore = new PluginStore(database);
+    const hostingStore = new PluginHostingStore(database);
+    const pagePlugins = new PagePlugins(database);
     const tree: Record<string, string> = {};
     const files = folderFiles(tree);
-    const makeService = () =>
-      new AppService({
+    type Files = ConstructorParameters<typeof PagesPart>[0]["files"];
+    const pagesPart = new PagesPart({ dataDirectory, files: files as unknown as Files });
+    const makeHosting = () =>
+      new PluginHosting({
         dataDirectory,
-        apps,
-        files,
+        plugins: pluginStore,
+        hosting: hostingStore,
+        pages: pagesPart,
+        collectSources: ({ agentHome, folder }) =>
+          collectAppSources({ files: files as unknown as Files, agentHome, folder }),
         agentHome: async () => agentHome,
-        tokens: { reauthorize: async (scope) => scope },
-        tunnels: new AppTunnelHub(offline),
-        tabs: { removeTabs: async () => [] },
         changed: () => undefined,
         hostedApps,
       });
-    let service = makeService();
+    let hosting = makeHosting();
+    // No Runner answers in this Home: the publisher's server steps are never reached by a page
+    // plugin's removal, which is all it removes here.
+    const publisher = () =>
+      new PluginPublisher({
+        database,
+        plugins: pluginStore,
+        pages: pagesPart,
+        sandbox: {} as PluginPublisherOptions["sandbox"],
+        server: {
+          remove: async () => {},
+          deliverDataRemovals: async () => {},
+        } as unknown as PluginPublisherOptions["server"],
+        hosting,
+        agentHome: async () => agentHome,
+        deviceRunner: async () => f.runnerId,
+        revoked: () => {},
+        changed: () => {},
+        onError: (error) => {
+          throw error;
+        },
+      });
     const plugins = () =>
       new PluginOwnerApi({
-        registry: new PluginRegistryStore(database),
-        ...({
-          published: {
-            registry: new PluginRegistryStore(database),
-            apps: service,
-            deviceRunner: async () => f.runnerId,
-          },
-          changed: () => {},
-        } as unknown as Omit<PluginOwnerApiOptions, "registry">),
-      });
+        plugins: pluginStore,
+        hosting,
+        publisher: publisher(),
+        changed: () => {},
+      } as unknown as PluginOwnerApiOptions);
     const connections = new AgentConnectionStore(database);
     const agent = async (grant: AgentGrant = { scope: "everything" }) => {
       const connection = await connections.create({
@@ -424,7 +443,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
             stopper: {
               stop: (attempt) =>
                 attempt.kind === "plugin-server"
-                  ? stopPluginServerAttempt(database, attempt.id, service, {
+                  ? stopPluginServerAttempt(database, attempt.id, hosting, {
                       stopConnectionServer: async () => "ended",
                     })
                   : Promise.resolve(undefined),
@@ -439,53 +458,54 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       return passes - 1;
     };
 
-    const scope = {
-      threadId: f.thread.id,
-      runId: f.run.id,
-      userId: ownerId,
-      environmentId: f.environmentId,
-    };
-    /** A server plugin that runs in place from an Agent home folder. */
+    const start = (folder: string, computerId = agentHome.computerId, snapshotDigest?: string) =>
+      ({
+        kind: "start",
+        spec: {
+          folder: { computerId: agentHome.computerId, path: `${agentHome.path}/${folder}` },
+          command: "python3 server.py",
+          ...(snapshotDigest ? { snapshotDigest } : {}),
+        },
+        computerId,
+      }) as const;
+    /**
+     * A version of a server plugin that runs in place from an Agent home folder and serves the
+     * plugin's page, committed as a publish commits it.
+     */
+    const serverCommit = async (
+      name: string,
+      folder: string,
+      pluginId?: string,
+      placement = start(folder),
+    ) =>
+      (await seedServerPlugin(database, {
+        ownerId,
+        runnerId: placement.computerId,
+        name,
+        ...(pluginId ? { pluginId } : {}),
+        descriptor: { kind: placement.kind, spec: placement.spec },
+        pageSource: "server",
+        threadId: f.thread.id,
+        runId: f.run.id,
+      })) as AppId;
     const serverPlugin = async (name: string, source: Record<string, string>) => {
       const folder = name.toLowerCase().replaceAll(" ", "-");
       for (const [path, content] of Object.entries(source)) tree[`${folder}/${path}`] = content;
-      const reservation = await apps.reserve({
-        scope: { threadId: f.thread.id, runId: f.run.id, userId: ownerId },
-        creationKey: `hosted-plugin:${randomUUID()}`,
-        name,
-        computerId: agentHome.computerId,
-      });
-      await apps.commit({
-        scope,
-        appId: reservation.appId,
-        name,
-        publishKey: `pub:${randomUUID()}`,
-        server: {
-          folder: { computerId: agentHome.computerId, path: `${agentHome.path}/${folder}` },
-          command: "python3 server.py",
-        },
-        serverGeneration: reservation.generation,
-      });
-      return { pluginId: reservation.appId, folder };
+      return { pluginId: await serverCommit(name, folder), folder };
     };
     /** The server plugin's next version, published in place from its folder as it is now. */
     const serverVersion = async (pluginId: AppId, folder: string) => {
-      const server = await apps.prepareServer({
-        scope,
-        appId: pluginId,
-        computerId: agentHome.computerId,
-      });
-      await apps.commit({
-        scope,
-        appId: pluginId,
-        name: folder,
-        publishKey: `pub:${randomUUID()}`,
-        server: {
-          folder: { computerId: agentHome.computerId, path: `${agentHome.path}/${folder}` },
-          command: "python3 server.py",
-        },
-        serverGeneration: server.generation,
-      });
+      await serverCommit(folder, folder, pluginId);
+    };
+    /** The move, as placement commits it: a new version that runs a snapshot on `computerId`. */
+    const moveServer = async (
+      pluginId: AppId,
+      name: string,
+      folder: string,
+      computerId: typeof agentHome.computerId,
+      snapshotDigest: string,
+    ) => {
+      await serverCommit(name, folder, pluginId, start(folder, computerId, snapshotDigest));
     };
     /** A static page plugin: each call publishes its next version. */
     const pageVersion = async (name: string, html: string, pluginId?: AppId) => {
@@ -493,14 +513,24 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       await mkdir(join(dataDirectory, "apps"), { recursive: true });
       await writeFile(join(dataDirectory, "apps", sha256), bytes);
-      const committed = await apps.commit({
-        scope,
+      const committed = await pagePlugins.commit({
+        scope: { threadId: f.thread.id, runId: f.run.id, userId: ownerId },
         ...(pluginId ? { appId: pluginId } : {}),
         name,
         publishKey: `page:${randomUUID()}`,
         html: { sha256, sizeBytes: bytes.byteLength },
       });
       return committed.appId as AppId;
+    };
+    /** What the person's own detail of the plugin shows: its cloud copy and who it is shared with. */
+    const read = async (pluginId: string) => {
+      const record = await pluginStore.get(ownerId, pluginId);
+      if (!record?.version) throw new Error("Missing the plugin");
+      return hosting.detail(ownerId, {
+        id: record.id,
+        hosted: record.hosted,
+        pageSource: record.version.pageSource,
+      });
     };
     const attempts = (pluginId: string) =>
       database
@@ -527,7 +557,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       );
     /** Opens a share link anonymously, as a visitor with no account would. */
     const visit = async (pluginId: AppId, path = "/") => {
-      await service.grantAccess(
+      await hosting.grantAccess(
         { kind: "person", ownerId },
         {
           type: "plugins.share.grant",
@@ -536,7 +566,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
           kind: "link",
         },
       );
-      const entries = (await service.read(ownerId, pluginId)).access.entries;
+      const entries = (await read(pluginId)).share!.entries;
       const link = new URL(entries.at(-1)!.link!);
       const redeem = await edgeRequest(edgePort, `${link.pathname}${link.search}`, {
         host: link.host,
@@ -588,10 +618,19 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       database,
       ownerId,
       tree,
-      apps,
+      plugins: pluginStore,
+      hostingStore,
+      pages: pagePlugins,
       dataDirectory,
       agentHome,
-      scope,
+      read,
+      /** The person removes the plugin with every part. */
+      remove: (pluginId: string) =>
+        publisher().remove(
+          { owner: ownerId },
+          { type: "plugins.remove", idempotencyKey: randomUUID(), pluginId },
+        ),
+      moveServer,
       filesSwitch: files_,
       secondComputer,
       signOut() {
@@ -600,15 +639,15 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       signIn() {
         signedIn = true;
       },
-      get service() {
-        return service;
+      get hosting() {
+        return hosting;
       },
       /** A Host that stopped: its jobs end where they are and a new one starts from the rows. */
       async restart() {
-        await service.closeHostedOperations();
-        service = makeService();
-        await service.resumeHostedOperations();
-        return service;
+        await hosting.close();
+        hosting = makeHosting();
+        await hosting.resume();
+        return hosting;
       },
       agent,
       serverPlugin,
@@ -628,7 +667,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         hook = next;
       },
       async close() {
-        await service.closeHostedOperations();
+        await hosting.close();
         await worker.close();
         await server.close();
         await eventBus.close();
@@ -710,12 +749,12 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const person = { kind: "person", ownerId: h.ownerId } as const;
       const uploads = () => h.traffic.filter((line) => line === "PUT upload").length;
       const uploadsBefore = uploads();
-      const first = await h.service.deployHosted(person, {
+      const first = await h.hosting.deploy(person, {
         type: "plugins.hosted.deploy",
         idempotencyKey: key,
         pluginId,
       });
-      const again = await h.service.deployHosted(person, {
+      const again = await h.hosting.deploy(person, {
         type: "plugins.hosted.deploy",
         idempotencyKey: key,
         pluginId,
@@ -759,7 +798,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
           .execute();
         expect(JSON.stringify(rows), table).not.toContain("tok-secret-value-1");
       }
-      expect((await h.service.read(h.ownerId, pluginId)).hosted?.envKeys).toEqual(["API_TOKEN"]);
+      expect((await h.read(pluginId)).hosted?.envKeys).toEqual(["API_TOKEN"]);
 
       // Anonymous visitors reach the live server through a share link.
       const open = await h.visit(pluginId);
@@ -785,8 +824,8 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       expect((await page()).body).toContain("Version two");
 
       // A local rollback changes the Home's active version, never what links serve.
-      await h.apps.rollback(h.ownerId, pluginId, 1);
-      expect((await h.service.read(h.ownerId, pluginId)).hosted?.live?.sourceVersion).toBe(2);
+      await h.pages.rollback(h.ownerId, pluginId, 1);
+      expect((await h.read(pluginId)).hosted?.live?.sourceVersion).toBe(2);
       expect((await page()).body).toContain("Version two");
 
       // A hosted rollback names the exact version and ships its pinned bytes, on the same link.
@@ -840,10 +879,10 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         }),
       ).toMatchObject({ status: "done", output: { version: 1 } });
       expect((await page()).body).toContain("Version one");
-      expect((await h.service.read(h.ownerId, pluginId)).hosted?.live?.sourceVersion).toBe(1);
+      expect((await h.read(pluginId)).hosted?.live?.sourceVersion).toBe(1);
 
       // A version links serve stays: hosted state names it by a key of the plugin's own.
-      await h.apps.rollback(h.ownerId, pluginId, 2);
+      await h.pages.rollback(h.ownerId, pluginId, 2);
       await expect(
         h.database
           .deleteFrom("pluginVersions")
@@ -877,7 +916,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         "server.py": "print('board')\n",
       });
       const person = { kind: "person", ownerId: h.ownerId } as const;
-      const live = await h.service.deployHosted(person, {
+      const live = await h.hosting.deploy(person, {
         type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
         pluginId,
@@ -945,7 +984,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const { pluginId } = await h.serverPlugin("Ledger", { "server.py": "print('ledger')\n" });
       const person = { kind: "person", ownerId: h.ownerId } as const;
       const deploy = () =>
-        h.service.deployHosted(person, {
+        h.hosting.deploy(person, {
           type: "plugins.hosted.deploy",
           idempotencyKey: randomUUID(),
           pluginId,
@@ -970,7 +1009,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const initial = await crashDuringUpload();
       expect((await h.settledAttempt(initial)).outcome).toBe("cancelled");
       await vi.waitFor(async () =>
-        expect((await h.service.read(h.ownerId, pluginId)).hosted).toMatchObject({
+        expect((await h.read(pluginId)).hosted).toMatchObject({
           live: null,
           operation: null,
           failure: { stage: "uploading", message: "Interrupted before it finished. Try again." },
@@ -1031,7 +1070,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       upload.release();
       h.setHook(undefined);
       expect((await h.settledAttempt(inFlight)).outcome).toBe("cancelled");
-      expect((await h.service.read(h.ownerId, pluginId)).hosted).toBeUndefined();
+      expect((await h.read(pluginId)).hosted).toBeNull();
       expect(await h.cloud(pluginId)).toBeNull();
 
       // Publish again, then delete the plugin while the cloud does not answer its removal.
@@ -1045,15 +1084,13 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       h.setHook(({ method }) => {
         if (method === "DELETE") throw new TypeError("fetch failed");
       });
-      await expect(
-        h.service.delete({ kind: "person", ownerId: h.ownerId }, pluginId),
-      ).rejects.toMatchObject({ reason: "outcome_unknown" });
+      await expect(h.remove(pluginId)).rejects.toMatchObject({ reason: "outcome_unknown" });
       expect(await h.cloud(pluginId)).not.toBeNull();
       expect(
         await h.database.selectFrom("pluginHostedCleanupQueue").select("pluginId").execute(),
       ).toEqual([{ pluginId }]);
       h.setHook(undefined);
-      await h.service.drainPendingHostedCleanups();
+      await h.hosting.drainCleanups();
       expect(await h.cloud(pluginId)).toBeNull();
       expect(await h.database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toEqual(
         [],
@@ -1080,7 +1117,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const pluginId = await h.pageVersion("Replay", "<!doctype html><h1>one</h1>");
       await h.pageVersion("Replay", "<!doctype html><h1>two</h1>", pluginId);
       const deploy = (idempotencyKey: string, version?: number) =>
-        h.service.deployHosted(person, {
+        h.hosting.deploy(person, {
           type: "plugins.hosted.deploy",
           idempotencyKey,
           pluginId,
@@ -1169,7 +1206,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       h.setHook(undefined);
       expect(await pending).toBe("unknown");
       await disconnected;
-      expect((await h.service.read(h.ownerId, pluginId)).hosted?.operation ?? null).toBeNull();
+      expect((await h.read(pluginId)).hosted?.operation ?? null).toBeNull();
       h.signIn();
       // A Host that starts again never resumes or re-sends it.
       await h.restart();
@@ -1207,7 +1244,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         upload.arrive();
         await upload.opened;
       });
-      const inFlight = await h.service.deployHosted(person, {
+      const inFlight = await h.hosting.deploy(person, {
         type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
         pluginId,
@@ -1306,7 +1343,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       expect(h.traffic.filter((line) => line === "PUT upload" || line.endsWith("/deploy"))).toEqual(
         [],
       );
-      expect((await h.service.read(h.ownerId, pluginId)).hosted?.operation ?? null).toBeNull();
+      expect((await h.read(pluginId)).hosted?.operation ?? null).toBeNull();
       expect((await h.cloud(pluginId))?.live ?? null).toBeNull();
 
       // Signed out: the Home can neither cancel nor follow the publish. Disconnect ends it with
@@ -1331,7 +1368,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         outcome: null,
         contactLostAt: expect.any(Date),
       });
-      expect((await h.service.read(h.ownerId, pluginId)).hosted?.operation ?? null).toBeNull();
+      expect((await h.read(pluginId)).hosted?.operation ?? null).toBeNull();
       upload.release();
       h.setHook(undefined);
       h.signIn();
@@ -1351,7 +1388,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const person = { kind: "person", ownerId: h.ownerId } as const;
       // Pages: a server's stop needs its computer, which this Home's Runners never answer.
       const pluginId = await h.pageVersion("Gone", "<!doctype html><h1>gone</h1>");
-      const live = await h.service.deployHosted(person, {
+      const live = await h.hosting.deploy(person, {
         type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
         pluginId,
@@ -1360,7 +1397,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const sources = (id: string) =>
         h.database.selectFrom("pluginHostedSources").select("version").where("pluginId", "=", id);
       expect(await sources(pluginId).execute()).toEqual([{ version: 1 }]);
-      await h.service.delete(person, pluginId);
+      await h.remove(pluginId);
       expect(await h.cloud(pluginId)).toBeNull();
       expect(await sources(pluginId).execute()).toEqual([]);
       expect(await h.database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toEqual(
@@ -1377,8 +1414,8 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         register.arrive();
         await register.opened;
       });
-      const pending = h.service
-        .deployHosted(person, {
+      const pending = h.hosting
+        .deploy(person, {
           type: "plugins.hosted.deploy",
           idempotencyKey: randomUUID(),
           pluginId: racing,
@@ -1391,10 +1428,10 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       // The worst order: the delete removes the cloud record, then register() lands and makes a
       // new one, and only then does the delete clear what it owed. The record register() made is
       // still owed a removal.
-      const complete = h.apps.completePendingHostedCleanup.bind(h.apps);
+      const complete = h.hostingStore.completePendingHostedCleanup.bind(h.hostingStore);
       let landed = false;
       const clearing = vi
-        .spyOn(h.apps, "completePendingHostedCleanup")
+        .spyOn(h.hostingStore, "completePendingHostedCleanup")
         .mockImplementation(async (appId, mark) => {
           if (appId === racing && !landed) {
             landed = true;
@@ -1407,7 +1444,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         });
       // The delete hides the plugin at once and owes the cloud a removal; its final removal waits
       // for the publish, which holds the plugin while register() is out.
-      await expect(h.service.delete(person, racing)).resolves.toBeUndefined();
+      await expect(h.remove(racing)).resolves.toBeUndefined();
       expect(clearing).toHaveBeenCalledWith(racing, expect.any(Date));
       clearing.mockRestore();
       // The removal it still owed was kept, and the delete's last drain removed that record.
@@ -1448,7 +1485,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       ).toBe("not_found");
       // The switch is the computer's: the person's own publish cannot read it either.
       await expect(
-        h.service.deployHosted(person, {
+        h.hosting.deploy(person, {
           type: "plugins.hosted.deploy",
           idempotencyKey: randomUUID(),
           pluginId,
@@ -1494,7 +1531,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
     try {
       const person = { kind: "person", ownerId: h.ownerId } as const;
       const { pluginId } = await h.serverPlugin("Mover", { "server.py": "print('mover')\n" });
-      const first = await h.service.deployHosted(person, {
+      const first = await h.hosting.deploy(person, {
         type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
         pluginId,
@@ -1516,32 +1553,17 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         .set({ desiredState: "stopped" })
         .where("pluginId", "=", pluginId)
         .execute();
-      const app = await h.apps.get(h.ownerId, pluginId);
-      const { generation } = await h.database
-        .selectFrom("pluginServers")
-        .select("generation")
-        .where("pluginId", "=", pluginId)
-        .executeTakeFirstOrThrow();
-      await h.apps.commit({
-        scope: h.scope,
-        appId: pluginId,
-        name: "Mover",
-        publishKey: `move:${randomUUID()}`,
-        expectedVersion: app.latestVersion + 1,
-        server: { ...app.version.server!, snapshotDigest: pinned.snapshotDigest },
-        serverGeneration: Number(generation),
-        moveToComputer: target,
-      });
+      await h.moveServer(pluginId, "Mover", "mover", target, pinned.snapshotDigest!);
       expect((await open("/moved")).body).toBe("upstream:/moved");
       expect((await h.cloud(pluginId))?.live).toMatchObject({
         sourceVersion: 1,
         operationId: first.operationId,
       });
-      expect((await h.service.read(h.ownerId, pluginId)).hosted?.live?.sourceVersion).toBe(1);
+      expect((await h.read(pluginId)).hosted?.live?.sourceVersion).toBe(1);
 
       // The moved version ships its snapshot: Agent home is not read for it.
       await h.filesSwitch(false);
-      const moved = await h.service.deployHosted(person, {
+      const moved = await h.hosting.deploy(person, {
         type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
         pluginId,
@@ -1565,7 +1587,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
     try {
       const person = { kind: "person", ownerId: h.ownerId } as const;
       const { pluginId } = await h.serverPlugin("Vanished", { "server.py": "print('gone')\n" });
-      const first = await h.service.deployHosted(person, {
+      const first = await h.hosting.deploy(person, {
         type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
         pluginId,
@@ -1589,7 +1611,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         upload.arrive();
         await upload.opened;
       });
-      const second = await h.service.deployHosted(person, {
+      const second = await h.hosting.deploy(person, {
         type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
         pluginId,
@@ -1599,9 +1621,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       upload.release();
       h.setHook(undefined);
       expect((await h.settledAttempt(second.operationId)).outcome).toBe("cancelled");
-      await vi.waitFor(async () =>
-        expect((await h.service.read(h.ownerId, pluginId)).hosted ?? null).toBeNull(),
-      );
+      await vi.waitFor(async () => expect((await h.read(pluginId)).hosted ?? null).toBeNull());
       expect(await links()).toEqual([expect.objectContaining({ revokedAt: expect.any(Date) })]);
       expect(
         await h.database
@@ -1625,7 +1645,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         "server.py": "print('one')\n",
       });
       const deploy = (version?: number) =>
-        h.service.deployHosted(person, {
+        h.hosting.deploy(person, {
           type: "plugins.hosted.deploy",
           idempotencyKey: randomUUID(),
           pluginId,
@@ -1634,7 +1654,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const first = await deploy();
       expect((await h.settledAttempt(first.operationId)).outcome).toBe("live");
       // What the cloud said while the first publish was building, read before it settled.
-      const building = (await h.apps.get(h.ownerId, pluginId)).hosted!;
+      const building = (await h.plugins.get(h.ownerId, pluginId))!.hosted!;
       const inFlight = {
         ...building,
         live: null,
@@ -1651,12 +1671,14 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       await h.serverVersion(pluginId, folder);
       const second = await deploy(2);
       expect((await h.settledAttempt(second.operationId)).outcome).toBe("live");
-      const settled = (await h.apps.get(h.ownerId, pluginId)).hosted!;
+      const settled = (await h.plugins.get(h.ownerId, pluginId))!.hosted!;
       expect(settled.live?.sourceVersion).toBe(2);
 
       // The late snapshot names an attempt that ended: it writes nothing, and live stays 2.
-      expect(await h.apps.updateHostedDeployment(h.ownerId, pluginId, inFlight)).toBe("stale");
-      expect((await h.apps.get(h.ownerId, pluginId)).hosted).toEqual(settled);
+      expect(await h.hostingStore.updateHostedDeployment(h.ownerId, pluginId, inFlight)).toBe(
+        "stale",
+      );
+      expect((await h.plugins.get(h.ownerId, pluginId))!.hosted).toEqual(settled);
 
       // A third publish is in flight; a snapshot naming no publish never clears it.
       const upload = gate();
@@ -1667,26 +1689,26 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       });
       const third = await deploy(1);
       await upload.reached;
-      const open = (await h.apps.get(h.ownerId, pluginId)).hosted!.operation;
+      const open = (await h.plugins.get(h.ownerId, pluginId))!.hosted!.operation;
       expect(open).toMatchObject({ operationId: third.operationId, sourceVersion: 1 });
-      await h.apps.updateHostedDeployment(h.ownerId, pluginId, {
+      await h.hostingStore.updateHostedDeployment(h.ownerId, pluginId, {
         ...settled,
         operation: null,
         updatedAt: new Date(),
       });
-      expect((await h.apps.get(h.ownerId, pluginId)).hosted!.operation).toEqual(open);
+      expect((await h.plugins.get(h.ownerId, pluginId))!.hosted!.operation).toEqual(open);
       // Nor does one naming another publish replace it.
       expect(
-        await h.apps.updateHostedDeployment(h.ownerId, pluginId, {
+        await h.hostingStore.updateHostedDeployment(h.ownerId, pluginId, {
           ...settled,
           operation: { ...inFlight.operation, operationId: randomUUID() },
         }),
       ).not.toBe("stale");
-      expect((await h.apps.get(h.ownerId, pluginId)).hosted!.operation).toEqual(open);
+      expect((await h.plugins.get(h.ownerId, pluginId))!.hosted!.operation).toEqual(open);
       upload.release();
       h.setHook(undefined);
       expect((await h.settledAttempt(third.operationId)).outcome).toBe("live");
-      expect((await h.apps.get(h.ownerId, pluginId)).hosted!.live?.sourceVersion).toBe(1);
+      expect((await h.plugins.get(h.ownerId, pluginId))!.hosted!.live?.sourceVersion).toBe(1);
     } finally {
       await h.close();
     }
