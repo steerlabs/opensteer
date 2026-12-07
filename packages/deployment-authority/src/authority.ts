@@ -69,9 +69,13 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  * 75 lists every plugin in one catalogue (pages, servers, shares, numbered versions) under one
  *    set of grants, adds plugin tabs and transcript cards, and drops the folder form of
  *    plugins.install.
+ * 76 makes a plugin one set of parts (sandbox, pages, a start, launch or attach server) published
+ *    as one version, sets plugin access to Off or All, answers a schedule's ask as a Request
+ *    (plugins.schedule.answer is gone), gives plugin code Home calls as its own connection and a
+ *    data change notice, and records who started each workflow run.
  */
-export const hostApiVersion = 75;
-export const minimumHostApiVersion = 75;
+export const hostApiVersion = 76;
+export const minimumHostApiVersion = 76;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still
