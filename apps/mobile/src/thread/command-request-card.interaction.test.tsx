@@ -315,7 +315,7 @@ describe("a command an agent proposed, on the phone", () => {
     ["general-settings", "General settings", "SettingsGeneral"],
     ["messaging", "Messaging", "SettingsMessaging"],
     ["plugin", "Plugins", "SettingsPlugins"],
-    ["remote-access", "Remote access", "SettingsAccount"],
+    ["remote-access", "Opensteer account", "SettingsAccount"],
   ])("opens the %s screen as the Home's own page, %s, pushed", async (screen, label, route) => {
     const host = new MockHostClient();
     const secret = {

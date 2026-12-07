@@ -682,7 +682,7 @@ export async function createHostRuntime(
       if (!execution)
         throw new OpensteerError({
           code: "folder_unavailable",
-          message: "The personal owner and Home computer are still starting",
+          message: "Opensteer is still starting",
         });
       return execution;
     };

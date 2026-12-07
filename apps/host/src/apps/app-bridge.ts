@@ -618,7 +618,7 @@ export class AppBridgeService {
     if (!this.#connections)
       throw new OpensteerError({
         code: "internal",
-        message: "Connected agents are not available on this Home.",
+        message: "Connected agents aren’t available in this Opensteer.",
       });
     return this.#connections;
   }

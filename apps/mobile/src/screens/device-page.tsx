@@ -1068,7 +1068,7 @@ interface DeviceChange {
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 
-/** Where Remote access is set: the Account page, by the name the app uses for it. */
-const remoteAccessLabel = deviceWords("home.remoteAccess");
+/** The Account page, where this Opensteer's sign-in lives, by the name the app uses for it. */
+const remoteAccessLabel = deviceWords("home.account");
 
 const styles = StyleSheet.create({ apps: { gap: space[20], width: "100%" } });

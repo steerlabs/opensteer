@@ -303,7 +303,7 @@ function AccountSettingsContent(props: {
         confirm: (question, proceed) =>
           Alert.alert(question, undefined, [
             { style: "cancel", text: "Cancel" },
-            { style: "destructive", text: "Unlink", onPress: proceed },
+            { style: "destructive", text: "Remove", onPress: proceed },
           ]),
       }),
     );

@@ -370,7 +370,7 @@ export async function updateDeviceAccessPolicy(
     )
       throw new OpensteerError({
         code: "bad_request",
-        message: "Home's browser is always available to your agent.",
+        message: "Your main computer’s browser is always available to your agents.",
       });
     if (
       stored.kind === "home" &&
@@ -379,7 +379,7 @@ export async function updateDeviceAccessPolicy(
     )
       throw new OpensteerError({
         code: "bad_request",
-        message: "Tasks can always run on your Home.",
+        message: "Tasks can always run on your main computer.",
       });
     // The main computer has no "Let agents use" switch: it is always in use.
     if (stored.kind === "home" && input.policy.use === false)
