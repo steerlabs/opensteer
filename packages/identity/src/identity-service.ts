@@ -931,7 +931,7 @@ export class IdentityService {
 
   /**
    * Trusted-proof boundary used only after the Personal Host atomically
-   * consumes a pairing code or Account session grant. Session lifetime,
+   * consumes an Account session grant. Session lifetime,
    * cookie signing, owner lookup, and the route-generation fence remain owned
    * by Identity rather than being recreated by a Host route handler.
    */

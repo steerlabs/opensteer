@@ -2,12 +2,10 @@ import { buildMobileTabDeepLink, parseMobileTabDeepLink } from "./deep-links.js"
 import { TabIdSchema } from "./ids.js";
 import { describe, expect, it } from "vitest";
 import {
-  buildMobilePairingDeepLink,
   buildMobileNeedsYouDeepLink,
   parseMobileNeedsYouDeepLink,
   buildMobileThreadDeepLink,
   parseMobileOpenDeepLink,
-  parseMobilePairingDeepLink,
   parseMobileSetupCode,
   parseMobileThreadDeepLink,
 } from "./deep-links.js";
@@ -90,34 +88,6 @@ describe("mobile computer links", () => {
   ])("rejects %s", (url) => expect(parseMobileOpenDeepLink(url)).toBeNull());
 });
 
-describe("mobile pairing links", () => {
-  const code = `osp_${"a".repeat(43)}`;
-  const origin = "https://mac.tail2f9.ts.net";
-
-  it("round-trips an address and a one-time code", () => {
-    const link = buildMobilePairingDeepLink({ code, origin: `${origin}/` });
-
-    expect(parseMobilePairingDeepLink(link)).toEqual({ code, origin });
-    expect(parseMobileSetupCode(link, null)).toEqual({ code, kind: "pair", origin });
-  });
-
-  it.each([
-    ["plain HTTP", { code, origin: "http://mac.tail2f9.ts.net" }],
-    ["a path", { code, origin: `${origin}/app` }],
-    ["a malformed code", { code: "osp_short", origin }],
-  ])("refuses to build one with %s", (_label, link) => {
-    expect(() => buildMobilePairingDeepLink(link)).toThrow(TypeError);
-  });
-
-  it.each([
-    `com.opensteer.mobile:/pair?o=${encodeURIComponent(origin)}`,
-    `com.opensteer.mobile:/pair?o=${encodeURIComponent(origin)}&c=${code}#x`,
-    `com.opensteer.mobile:/pair?o=${encodeURIComponent(origin)}&c=${code}&d=extra`,
-    `com.opensteer.mobile:/pair?o=${encodeURIComponent("http://mac.local")}&c=${code}`,
-    `com.opensteer.mobile://host/pair?o=${encodeURIComponent(origin)}&c=${code}`,
-  ])("rejects %s", (url) => expect(parseMobilePairingDeepLink(url)).toBeNull());
-});
-
 describe("codes scanned from a computer", () => {
   const portal = "https://opensteer.example";
 
@@ -133,6 +103,7 @@ describe("codes scanned from a computer", () => {
     `https://opensteer.example/open?d=${deploymentId}`,
     `https://opensteer.example/elsewhere#d=${deploymentId}`,
     "https://opensteer.example/open#d=invalid",
+    `com.opensteer.mobile:/pair?o=${encodeURIComponent("https://mac.tail2f9.ts.net")}&c=osp_${"a".repeat(43)}`,
     "a grocery list",
   ])("is not an Opensteer code: %s", (value) => {
     expect(parseMobileSetupCode(value, portal)).toBeNull();

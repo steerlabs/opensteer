@@ -149,8 +149,8 @@ describe("the door a row that needs a credential opens", () => {
       signedOut,
     );
 
-    expect(row.signIn).toBe("pairing-code");
-    expect(deploymentSignInLabel("pairing-code")).toBe("Sign in with Opensteer");
+    expect(row.signIn).toBe("account-sign-in");
+    expect(deploymentSignInLabel("account-sign-in")).toBe("Sign in with Opensteer");
     expect(deploymentStatusDetail(row)).toBe("Sign in with your Opensteer account to reconnect.");
   });
 
@@ -188,12 +188,6 @@ describe("the door a row that needs a credential opens", () => {
     });
     expect(deploymentStatusDetail(accountRequired)).toMatch(/Opensteer account again/u);
 
-    expect(
-      describeDeploymentRow(connection, {
-        ...signedOut,
-        sessionFailure: "pairing-required",
-      }),
-    ).toMatchObject({ signIn: "pairing-code", status: "needs-sign-in" });
     expect(
       describeDeploymentRow(connection, { ...signedOut, sessionFailure: "unavailable" }),
     ).toMatchObject({ signIn: null, status: "offline" });

@@ -567,10 +567,7 @@ export class DeploymentAccessService {
     await this.#catalogMutation(
       {
         kind: "direct-connect",
-        target:
-          input.kind === "personal-pairing"
-            ? `pairing ${input.origin} ${input.pairingCode}`
-            : `address ${input.origin}`,
+        target: `address ${input.origin}`,
       },
       () => this.#ports.direct.connect(input),
     );

@@ -1065,14 +1065,6 @@ export async function createHostServer(
           ),
         );
     });
-    app.post("/v1/personal-remote-access/pairing-codes", async (request, reply) => {
-      // The person's command, through the door (AD10).
-      const output = (await personCommand(request, reply, {
-        type: "personal.remoteAccess.pairing.create",
-        idempotencyKey: randomUUID(),
-      })) as Extract<HostApiCommandOutput, { type: "personal.remoteAccess.pairing.create" }>;
-      return reply.header("cache-control", "no-store").send(output.pairing);
-    });
     app.put("/v1/personal-remote-access/connect-projection", async (request, reply) => {
       const caller = await dependencies.authenticator.authenticateSessionContext(request.headers, {
         mutation: true,
@@ -2852,15 +2844,6 @@ export async function createHostServer(
         context.afterResponse?.(() => administration.release(operation.id));
         return { type: command.type, operation };
       }
-      case "personal.remoteAccess.pairing.create": {
-        const service = dependencies.personalRemoteAccess?.service;
-        if (!service)
-          throw new OpensteerError({
-            code: "not_found",
-            message: "Personal remote access is unavailable",
-          });
-        return { type: command.type, pairing: await service.issuePairingCode({ session }) };
-      }
       case "personal.accountLink.unlink": {
         const service = dependencies.personalAccountLink?.service;
         if (!service)
@@ -3556,9 +3539,7 @@ export async function advertisedBootstrapMethods(
     ...availableSessionExchangeArms({
       personalRemoteAccess: dependencies.personalRemoteAccess?.service,
     }).keys(),
-  ].map((kind): HostBootstrapMethod =>
-    kind === "account-connect-grant" ? "connect-grant" : "pairing-code",
-  );
+  ].map((): HostBootstrapMethod => "connect-grant");
   return [
     ...sessionMethods,
     ...(identity.localPasswordEnabled ? (["password"] as const) : []),

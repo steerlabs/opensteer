@@ -12,7 +12,6 @@ import {
   minimumHostApiVersion,
   verifyHostDiscoveryEnvelope,
 } from "@opensteer/deployment-authority";
-import { sessionExchangePath } from "@opensteer/protocol";
 import { testRpcData } from "../server/test-host-api-request.js";
 import {
   configurePersonalRemoteAccess,
@@ -176,41 +175,16 @@ integration("Personal configuration conformance", () => {
     }
   });
 
-  it("admits the pairing-code arm only on the current route and consumes the proof once", async () => {
+  it("does not serve the retired pairing-code route or accept pairing-code exchange", async () => {
     const routeOrigin = "https://personal.conformance.test";
     await configurePersonalRemoteAccess(host, { schemaVersion: 1, mode: "private", routeOrigin });
-    const route = (
-      await host.runtime.app.inject({ url: "/.well-known/opensteer/personal-access-route" })
-    ).json();
     const minted = await host.runtime.app.inject({
       url: "/v1/personal-remote-access/pairing-codes",
       method: "POST",
       headers: host.ownerHeaders,
       payload: {},
     });
-    expect(minted.statusCode).toBe(200);
-    const request = {
-      method: "POST" as const,
-      url: sessionExchangePath,
-      headers: {
-        [hostApiVersionHeader]: String(hostApiVersion),
-        host: new URL(routeOrigin).host,
-        "x-forwarded-proto": "https",
-      },
-      payload: {
-        schemaVersion: 2,
-        credentialDelivery: "cookie",
-        credential: {
-          kind: "personal-pairing-code",
-          code: minted.json().code,
-          expectedRoute: route.document,
-        },
-      },
-    };
-    const paired = await host.runtime.app.inject(request);
-    expect(paired.statusCode, paired.body).toBe(200);
-    expect(paired.cookies.length).toBeGreaterThan(0);
-    expect((await host.runtime.app.inject(request)).statusCode).toBe(403);
+    expect(minted.statusCode).toBe(404);
   });
 });
 

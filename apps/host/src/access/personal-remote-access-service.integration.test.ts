@@ -467,9 +467,6 @@ describe("PersonalRemoteAccessService", () => {
     await expect(
       service.configure({ session }, { mode: "off", routeOrigin: null, schemaVersion: 1 }),
     ).rejects.toMatchObject({ code: "forbidden" });
-    await expect(service.issuePairingCode({ session })).rejects.toMatchObject({
-      code: "forbidden",
-    });
     expect(fixture.updated).not.toHaveBeenCalled();
   });
 

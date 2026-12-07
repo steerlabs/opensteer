@@ -24,7 +24,7 @@ import {
   usePlaceCloudComputers,
 } from "../settings/sections/cloud-computer.js";
 
-export type ConnectKind = "pairing" | "address";
+export type ConnectKind = "address";
 
 /**
  * Which question started this Mac's Opensteer: "Which computer should run Opensteer? › This
@@ -64,12 +64,12 @@ function EntryRow({
   );
 }
 
-/** A Home at its own address, under the keyless welcome's two rows. */
+/** A Home at its own address, under the keyless welcome. */
 function SecondaryPaths({ onConnect }: { readonly onConnect: (kind: ConnectKind) => void }) {
   return (
     <p className="desktop-entry__links">
       <button className="link-btn" onClick={() => onConnect("address")} type="button">
-        Add a Home by address
+        {desktopFirstScreenWords.addByAddress}
       </button>
     </p>
   );
@@ -271,12 +271,6 @@ export function DesktopWelcome({
         <ErrorNotice message={actionError ?? error} />
         <div className="desktop-entry__rows">
           {startHere("other", "Your agent lives and works here. No account needed.")}
-          <EntryRow
-            detail="It’s already running on another computer. Use its pairing code."
-            icon="devices"
-            onClick={() => onConnect("pairing")}
-            title={desktopFirstScreenWords.connectExisting}
-          />
         </div>
         <SecondaryPaths onConnect={onConnect} />
       </OnboardingCard>
@@ -624,27 +618,24 @@ export function DesktopChooser({
 export function DesktopConnect({
   busy,
   error,
-  kind,
   onBack,
   onConnect,
 }: {
   readonly busy: boolean;
   readonly error: string | null;
-  readonly kind: ConnectKind;
+  readonly kind?: ConnectKind;
   readonly onBack: () => void;
   readonly onConnect: (input: DesktopConnectPrivateDeploymentInput) => void;
 }) {
   const [origin, setOrigin] = useState("");
-  const [code, setCode] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    const parsed = DesktopConnectPrivateDeploymentInputSchema.safeParse(
-      kind === "pairing"
-        ? { kind: "personal-pairing", origin: origin.trim(), pairingCode: code.trim() }
-        : { kind: "address", origin: origin.trim() },
-    );
+    const parsed = DesktopConnectPrivateDeploymentInputSchema.safeParse({
+      kind: "address",
+      origin: origin.trim(),
+    });
     if (!parsed.success) {
       // A validator's issue is never drawn as it is: the form says what to enter.
       setFormError("Enter a valid Opensteer address.");
@@ -656,17 +647,13 @@ export function DesktopConnect({
   return (
     <OnboardingCard
       bare
-      description={
-        kind === "pairing"
-          ? "On the Mac your Opensteer runs on, create a pairing code in Settings › Devices › Add a device › Advanced."
-          : "The address of an Opensteer you run on your own server."
-      }
+      description="The address of an Opensteer you run on your own server."
       live
-      title={kind === "pairing" ? "Use a pairing code" : "Add a Home by address"}
+      title="Add a Home by address"
     >
       <form className="desktop-entry__form" onSubmit={submit}>
         <label className="field" htmlFor="desktop-connect-origin">
-          <span className="field__label">{kind === "pairing" ? "Address" : "Home address"}</span>
+          <span className="field__label">Home address</span>
           <input
             autoCapitalize="none"
             autoComplete="url"
@@ -676,34 +663,13 @@ export function DesktopConnect({
             id="desktop-connect-origin"
             inputMode="url"
             onChange={(event) => setOrigin(event.target.value)}
-            placeholder={
-              kind === "pairing" ? "https://mac-mini.example.ts.net" : "https://home.example.com"
-            }
+            placeholder="https://home.example.com"
             required
             spellCheck={false}
             type="url"
             value={origin}
           />
         </label>
-        {kind === "pairing" ? (
-          <label className="field" htmlFor="desktop-connect-code">
-            <span className="field__label">Pairing code</span>
-            <input
-              autoCapitalize="none"
-              autoComplete="off"
-              className="text-input"
-              disabled={busy}
-              id="desktop-connect-code"
-              onChange={(event) => setCode(event.target.value)}
-              placeholder="osp_…"
-              required
-              spellCheck={false}
-              type="text"
-              value={code}
-            />
-            <span className="field__hint">It works once, and expires shortly.</span>
-          </label>
-        ) : null}
         <ErrorNotice message={formError ?? error} />
         <button className="btn btn--primary" disabled={busy} type="submit">
           {busy ? "Verifying…" : "Connect"}

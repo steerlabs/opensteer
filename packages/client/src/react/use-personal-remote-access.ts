@@ -5,7 +5,6 @@ const empty = {
   status: null,
   error: null,
   actionError: null,
-  pairing: null,
   working: false,
 } as const;
 const detachedSubscribe = () => () => {};
@@ -23,5 +22,5 @@ export function usePersonalRemoteAccess(client: HostClient | null) {
     resource?.getSnapshot ?? detachedSnapshot,
     resource?.getSnapshot ?? detachedSnapshot,
   );
-  return { ...state, request: resource?.request, pair: resource?.pair };
+  return { ...state, request: resource?.request };
 }

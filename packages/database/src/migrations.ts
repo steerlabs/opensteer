@@ -5,6 +5,11 @@ import {
   removeChromeTabsMigrationName,
 } from "./remove-chrome-tabs-migration.js";
 import {
+  applyRemovePersonalPairingCodes,
+  removePersonalPairingCodesMigrationName,
+} from "./remove-personal-pairing-codes-migration.js";
+export { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
+import {
   APP_HOSTED_DEPLOYMENTS_SQL,
   appHostedDeploymentsMigrationName,
 } from "./app-hosted-migration.js";
@@ -1385,6 +1390,7 @@ export function migrationProvider(options?: {
                 },
               },
               [removeChromeTabsMigrationName]: { up: applyRemoveChromeTabs },
+              [removePersonalPairingCodesMigrationName]: { up: applyRemovePersonalPairingCodes },
             }
           : {}),
       };

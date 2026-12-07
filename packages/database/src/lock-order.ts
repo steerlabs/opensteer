@@ -266,7 +266,6 @@ export const databaseLockOrder = [
   "auth_accounts",
   // Triggers write a projection after the users, auth_accounts or team_members row it mirrors.
   "account_directory_projections",
-  "personal_remote_pairing_codes",
   "personal_remote_session_grant_uses",
   // Only paths already holding the Run write its nodes, attempts and grants, last.
   "execution_nodes",

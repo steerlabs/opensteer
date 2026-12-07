@@ -1,9 +1,7 @@
 import {
   DesktopConfigurePersonalRemoteAccessInputSchema,
-  DesktopPersonalPairingCodeSchema,
   DesktopPersonalRemoteAccessStatusSchema,
   type DesktopConfigurePersonalRemoteAccessInput,
-  type DesktopPersonalPairingCode,
   type DesktopPersonalRemoteAccessStatus,
   type PersonalRemoteAccessStatus,
 } from "@opensteer/protocol";
@@ -43,11 +41,7 @@ export class DesktopPersonalRemoteAccessService {
   readonly #connectUnavailableDetail: string | null;
   readonly #host: Pick<
     DesktopPersonalHostRemoteAdapter,
-    | "configureConnect"
-    | "configureConnectPrivate"
-    | "disableConnect"
-    | "issuePairingCode"
-    | "status"
+    "configureConnect" | "configureConnectPrivate" | "disableConnect" | "status"
   >;
   readonly #listeners = new Set<Listener>();
   readonly #log: ((event: string, error: unknown) => void) | undefined;
@@ -65,11 +59,7 @@ export class DesktopPersonalRemoteAccessService {
     readonly connectUnavailableDetail?: string | null;
     readonly host: Pick<
       DesktopPersonalHostRemoteAdapter,
-      | "configureConnect"
-      | "configureConnectPrivate"
-      | "disableConnect"
-      | "issuePairingCode"
-      | "status"
+      "configureConnect" | "configureConnectPrivate" | "disableConnect" | "status"
     >;
     readonly log?: (event: string, error: unknown) => void;
     readonly mutations?: DesktopPersonalAccountMutationCoordinator;
@@ -224,24 +214,6 @@ export class DesktopPersonalRemoteAccessService {
         );
     }, tailscaleHandoffMilliseconds + 1_000);
     this.#handoffCheck.unref?.();
-  }
-
-  issuePairingCode(): Promise<DesktopPersonalPairingCode> {
-    return this.#serialize(async () => {
-      await this.#requireRuntime();
-      const status = await this.#host.status();
-      if (status.mode !== "private" || !status.route) {
-        throw new Error("Enable Private network access before creating a pairing code.");
-      }
-      const code = await this.#host.issuePairingCode();
-      if (code.generation !== status.generation) {
-        throw new Error("The Private network route changed while creating its pairing code.");
-      }
-      return DesktopPersonalPairingCodeSchema.parse({
-        ...code,
-        routeOrigin: status.route.document.route.origin,
-      });
-    });
   }
 
   rotate(operationId: ConnectOperationId): Promise<DesktopPersonalRemoteAccessStatus> {

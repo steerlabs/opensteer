@@ -423,23 +423,11 @@ export function AddPhoneDialog({
         };
       case "issue":
       case "failed": {
-        const remoteAccessOff = phase.kind === "issue" && phase.issue.code === "remote-access-off";
         return {
           actions: (
-            <>
-              {remoteAccessOff ? (
-                <Link className="btn btn--primary" onClick={closeSetup} to="/settings/account">
-                  Open Account settings
-                </Link>
-              ) : null}
-              <button
-                className={remoteAccessOff ? "btn" : "btn btn--primary"}
-                onClick={retry}
-                type="button"
-              >
-                Try again
-              </button>
-            </>
+            <button className="btn btn--primary" onClick={retry} type="button">
+              Try again
+            </button>
           ),
           detail:
             phase.kind === "issue"
@@ -548,10 +536,7 @@ function readyStage({
             → USB debugging.
           </p>
         </details>
-        <p>
-          The phone reaches {homeName} through your Opensteer account.{" "}
-          <Link to="/settings/account">Account settings</Link>
-        </p>
+        <p>The phone reaches {homeName} through your Opensteer account.</p>
       </div>
     ),
     detail:
@@ -702,7 +687,7 @@ function issueText(
     case "paired-elsewhere":
       return `This phone already works for another Opensteer${issue.detail ? ` (${issue.detail})` : ""}. It joins this one only once it’s removed there.`;
     case "remote-access-off":
-      return `The phone can’t reach ${names.homeName} from other networks yet. Check Account settings, then try again.`;
+      return `The phone can’t reach ${names.homeName} right now. Make sure ${names.homeName} is awake and online, then try again.`;
     case "host-unreachable":
       return `The phone can’t reach ${names.deploymentName}.${detail} Check that it’s on Wi-Fi or mobile data.`;
     case "host-mismatch":

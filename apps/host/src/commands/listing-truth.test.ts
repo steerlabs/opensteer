@@ -183,6 +183,8 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     // its lineage and the rule asks, before any handler is reached.
     // Installing an AI engine asks by rule (53 to 54): it runs the vendor's installer on the
     // work location's Runner.
+    // Removing pairing codes (`personal.remoteAccess.pairing.create`) dropped one ask-by-rule
+    // command (55 to 54).
     const waiting = types.filter((type) =>
       commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
         "no agent handler yet",

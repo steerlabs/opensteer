@@ -229,23 +229,23 @@ describe("HostSession", () => {
       { signal: expect.any(AbortSignal) },
     );
 
-    // A Private route carries a proof only the operator holds, so an unattended
-    // exchange reports that rather than inventing one.
+    // An existing Private route still probes its session cookie so already-signed-in
+    // sessions keep working, and asks to sign in with the Opensteer account if unauthenticated.
     const privateConnection = remotePersonalConnection("private", 4);
     const privateFixture = hostSessionFixture(privateConnection);
-    privateFixture.exchange.probe.mockResolvedValue("unauthenticated");
-    privateFixture.exchange.establish.mockImplementation(async (_connection, options) => {
-      if (options?.pairingCode === undefined) {
-        throw new HostSessionExchangeError("pairing-required", "Enter a new pairing code.");
-      }
-      return establishedCookieSession();
-    });
+    privateFixture.exchange.probe.mockResolvedValueOnce("authenticated");
+    await expect(
+      privateFixture.sessions.establish(privateConnection.authority.document.deploymentId),
+    ).resolves.toMatchObject({ outcome: "ready" });
+
+    privateFixture.exchange.probe.mockResolvedValueOnce("unauthenticated");
     await expect(
       privateFixture.sessions.establish(privateConnection.authority.document.deploymentId),
     ).resolves.toMatchObject({ outcome: "needs-sign-in" });
+    expect(privateFixture.exchange.establish).not.toHaveBeenCalled();
     await expect(
       privateFixture.sessions.recoverUnauthorized(privateFixture.attachment),
-    ).resolves.toBe("pairing-required");
+    ).resolves.toBe("unsupported");
   });
 
   it("reports Host admission the same way for every exchanged attachment", async () => {
@@ -424,7 +424,7 @@ function hostSessionFixture(
     establish: vi.fn<
       (
         _resolved: ResolvedConnection,
-        _options?: { readonly pairingCode?: string; readonly signal?: AbortSignal },
+        _options?: { readonly signal?: AbortSignal },
       ) => Promise<SessionExchangeResponse>
     >(async () => establishedCookieSession()),
     probe: vi.fn<

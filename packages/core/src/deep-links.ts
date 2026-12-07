@@ -21,8 +21,7 @@ export const mobileDeepLinkScheme = "com.opensteer.mobile";
 /**
  * Everything a notification tap may say. Identifiers only: a link names a
  * Thread inside a Deployment the phone already has a catalog entry for, and
- * never a Host URL, a credential, or a decision. (The pairing link below is
- * the one exception, and it is never applied without the person.) The Request id is a
+ * never a Host URL, a credential, or a decision. The Request id is a
  * destination, not an authority — the app still reads current state and
  * authenticates before it shows anything.
  */
@@ -98,71 +97,21 @@ export function parseMobileThreadDeepLink(value: string): MobileThreadDeepLink |
 }
 
 /**
- * A computer offering itself over a private network: its HTTPS address and a
- * one-time pairing code that expires in minutes. Unlike every other link this
- * one carries a credential, so the phone never pairs from it on its own: it
- * fills in the address and code and the person confirms the computer.
- */
-export interface MobilePairingDeepLink {
-  readonly code: string;
-  readonly origin: string;
-}
-
-const pairingCodePattern = /^osp_[A-Za-z0-9_-]{43}$/u;
-
-export function buildMobilePairingDeepLink(link: MobilePairingDeepLink): string {
-  const origin = pairingOrigin(link.origin);
-  if (!origin || !pairingCodePattern.test(link.code)) {
-    throw new TypeError("A pairing link needs an HTTPS origin and a pairing code");
-  }
-  const query = new URLSearchParams({ o: origin, c: link.code });
-  return `${mobileDeepLinkScheme}:/pair?${query.toString()}`;
-}
-
-export function parseMobilePairingDeepLink(value: string): MobilePairingDeepLink | null {
-  if (!value.startsWith(`${mobileDeepLinkScheme}:/pair?`) || value.includes("#")) return null;
-  try {
-    const url = new URL(value);
-    if (url.host || url.username || url.password || url.pathname !== "/pair") return null;
-    const keys = [...url.searchParams.keys()].sort();
-    if (keys.length !== 2 || keys[0] !== "c" || keys[1] !== "o") return null;
-    const code = url.searchParams.get("c") ?? "";
-    const origin = pairingOrigin(url.searchParams.get("o") ?? "");
-    return origin && pairingCodePattern.test(code) ? { code, origin } : null;
-  } catch {
-    return null;
-  }
-}
-
-/** An HTTPS origin and nothing else: no path, query, fragment or user. */
-function pairingOrigin(value: string): string | null {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password) return null;
-    if ((url.pathname !== "/" && url.pathname !== "") || url.search || url.hash) return null;
-    return url.origin;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * What a code shown by Opensteer on a computer says, read from a camera. The
- * Connect code is the portal's `/open` page with the computer in its fragment;
- * the private-network code is the pairing link above. Anything else is not an
- * Opensteer code, and only the portal this build trusts can name a computer.
+ * Connect code is the portal's `/open` page with the computer in its fragment.
+ * Anything else is not an Opensteer code, and only the portal this build trusts
+ * can name a computer.
  */
-export type MobileSetupCode =
-  | { readonly kind: "open"; readonly deploymentId: DeploymentId }
-  | ({ readonly kind: "pair" } & MobilePairingDeepLink);
+export interface MobileSetupCode {
+  readonly kind: "open";
+  readonly deploymentId: DeploymentId;
+}
 
 export function parseMobileSetupCode(
   value: string,
   portalOrigin: string | null,
 ): MobileSetupCode | null {
   const text = value.trim();
-  const pairing = parseMobilePairingDeepLink(text);
-  if (pairing) return { kind: "pair", ...pairing };
   const opened = parseMobileOpenDeepLink(text);
   if (opened) return { kind: "open", ...opened };
   if (!portalOrigin) return null;

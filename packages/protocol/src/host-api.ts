@@ -106,7 +106,6 @@ import {
   PersonalRemoteAdministrationOperationSchema,
   PersonalRemoteAdministrationStatusSchema,
   PersonalAccountLinkStatusSchema,
-  IssuePersonalPairingCodeResponseSchema,
   ApprovePersonalHostAccountLinkRequestSchema,
   ApprovePersonalHostAccountLinkResponseSchema,
   ConsumePersonalHostAccountLinkRequestSchema,
@@ -902,10 +901,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
-    type: z.literal("personal.remoteAccess.pairing.create"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
     challenge: ApprovePersonalHostAccountLinkRequestSchema,
     type: z.literal("personal.accountLink.approve"),
   }),
@@ -1516,10 +1511,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("personal.remoteAccess.request"),
     operation: PersonalRemoteAdministrationOperationSchema,
-  }),
-  z.object({
-    type: z.literal("personal.remoteAccess.pairing.create"),
-    pairing: z.object(IssuePersonalPairingCodeResponseSchema.shape),
   }),
   z.object({
     type: z.literal("personal.accountLink.approve"),

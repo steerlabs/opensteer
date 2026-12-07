@@ -523,14 +523,12 @@ export function desktopPreviewBridge(
       const parsed = DesktopConnectPrivateDeploymentInputSchema.parse(input);
       const connected = deployment({
         id: privateDeploymentId,
-        kind: parsed.kind === "personal-pairing" ? "personal" : "self-hosted",
+        kind: "self-hosted",
         name: new URL(parsed.origin).host,
         onThisComputer: false,
         origin: parsed.origin,
       });
-      if (parsed.kind === "personal-pairing") signedInDeployments.add(connected.id);
       upsertAndSelect(connected);
-      if (parsed.kind === "personal-pairing") selectHost(connected, "signed-in");
       emitAccess();
     },
 

@@ -184,7 +184,7 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
     onPress: open,
   };
   const trailing =
-    row.signIn === "pairing-code" ? (
+    row.signIn === "account-sign-in" ? (
       <Pressable
         accessibilityLabel={`${deploymentRecoveryLabel(row)} for ${row.name}`}
         accessibilityRole="button"

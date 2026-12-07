@@ -1,6 +1,5 @@
 import { resolveRefreshedApplicationLink, routeComputerLink } from "./links.js";
 import {
-  buildMobilePairingDeepLink,
   buildMobileThreadDeepLink,
   buildMobileNeedsYouDeepLink,
   DeploymentIdSchema,
@@ -125,10 +124,10 @@ describe("computer URL boundary", () => {
 });
 
 describe("removed pairing links", () => {
-  const pairing = { code: `osp_${"A1_-".repeat(10)}abc`, origin: "https://mac.tailnet.ts.net" };
+  const pairingUrl = `com.opensteer.mobile:/pair?o=${encodeURIComponent("https://mac.tailnet.ts.net")}&c=osp_${"A1_-".repeat(10)}abc`;
 
-  it("ignores pairing links now that manual pairing doors are removed", () => {
-    expect(resolveApplicationLink(buildMobilePairingDeepLink(pairing), [])).toEqual({
+  it("ignores pairing links now that pairing codes are removed", () => {
+    expect(resolveApplicationLink(pairingUrl, [])).toEqual({
       kind: "ignore",
     });
   });

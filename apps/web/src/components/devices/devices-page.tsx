@@ -33,6 +33,7 @@ import { useThreadPath } from "../start-task.js";
 import { useToast } from "../toast.js";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
 import { AddDeviceDialog } from "./add-device-dialog.js";
+import { AddLinuxComputerDialog } from "./add-linux-computer-dialog.js";
 import { useHomeKind, useMainComputerBackupAt } from "./home-facts.js";
 import { deviceRoute, otherDeviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
@@ -54,6 +55,7 @@ export function DevicesSection() {
   const toast = useToast();
   const hereId = useHereId();
   const [adding, setAdding] = useState(false);
+  const [addingLinuxComputer, setAddingLinuxComputer] = useState(false);
   const [signingOut, setSigningOut] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** The device whose sign-out did not happen: its confirmation says so, not the page behind it. */
@@ -164,8 +166,27 @@ export function DevicesSection() {
                   <DeviceListRow key={row.machine.id} row={row} />
                 ))}
               </ul>
+              <p className="settings-footnote">
+                <button
+                  className="link-btn"
+                  onClick={() => setAddingLinuxComputer(true)}
+                  type="button"
+                >
+                  Add a Linux computer for agents
+                </button>
+              </p>
             </section>
-          ) : null}
+          ) : (
+            <p className="settings-footnote">
+              <button
+                className="link-btn"
+                onClick={() => setAddingLinuxComputer(true)}
+                type="button"
+              >
+                Add a Linux computer for agents
+              </button>
+            </p>
+          )}
           {view.phones.length > 0 ? (
             <section aria-labelledby="devices-phones-title" className="settings-group">
               <h2 className="settings-group__title" id="devices-phones-title">
@@ -225,6 +246,9 @@ export function DevicesSection() {
       />
       {otherDevices.length > 0 ? <OtherDevices devices={otherDevices} /> : null}
       {adding ? <AddDeviceDialog homeName={homeName} onClose={() => setAdding(false)} /> : null}
+      {addingLinuxComputer ? (
+        <AddLinuxComputerDialog onClose={() => setAddingLinuxComputer(false)} />
+      ) : null}
     </>
   );
 }

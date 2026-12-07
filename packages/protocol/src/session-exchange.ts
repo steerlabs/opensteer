@@ -1,6 +1,5 @@
 import {
   AccountHostSessionGrantSchema,
-  PersonalHostAccessRouteDocumentSchema,
   PersonalHostAccessRouteEnvelopeSchema,
   type AccountHostSessionClientSurface,
 } from "@opensteer/control-plane-protocol";
@@ -11,7 +10,6 @@ import {
   type PersonalRemoteSessionDelivery,
 } from "@opensteer/core";
 import { z } from "zod";
-import { PersonalPairingCodeSchema } from "./personal-remote-access.js";
 
 /**
  * The one route that turns an externally rooted proof into this Deployment's
@@ -35,35 +33,16 @@ export const AccountConnectGrantCredentialSchema = z.strictObject({
 });
 
 /**
- * A Host-issued, high-entropy, one-use pairing code. No Account is involved:
- * the operator carried the code off the Personal computer themselves, and the
- * expected route document fences it to the exact Private route generation it
- * was issued under.
- */
-export const PersonalPairingCodeCredentialSchema = z.strictObject({
-  code: PersonalPairingCodeSchema,
-  expectedRoute: PersonalHostAccessRouteDocumentSchema,
-  kind: z.literal("personal-pairing-code"),
-});
-export type PersonalPairingCodeCredential = z.infer<typeof PersonalPairingCodeCredentialSchema>;
-
-/**
- * One session, N trust roots. Every arm ends in the same Host session; they
- * differ only in what the Host must verify before issuing it. Modelling that
- * as a union rather than optional fields keeps "exactly one credential"
- * unrepresentable otherwise, and lets a Deployment that cannot honour an arm
- * say so structurally.
+ * One session, externally rooted proof. Every arm ends in the same Host
+ * session; modelling that as a union lets a Deployment that cannot honour an
+ * arm say so structurally.
  */
 export const SessionExchangeCredentialSchema = z.discriminatedUnion("kind", [
   AccountConnectGrantCredentialSchema,
-  PersonalPairingCodeCredentialSchema,
 ]);
 export type SessionExchangeCredential = z.infer<typeof SessionExchangeCredentialSchema>;
 
-export const SessionExchangeCredentialKindSchema = z.enum([
-  "account-connect-grant",
-  "personal-pairing-code",
-]);
+export const SessionExchangeCredentialKindSchema = z.enum(["account-connect-grant"]);
 export type SessionExchangeCredentialKind = z.infer<typeof SessionExchangeCredentialKindSchema>;
 
 /**

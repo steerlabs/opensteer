@@ -39,9 +39,9 @@ function recoveryHarness() {
 }
 
 describe("deployment recovery", () => {
-  it("renews via Opensteer account for a legacy pairing-required entry without offering a pairing code door", async () => {
+  it("renews via Opensteer account for a legacy private-route entry without offering a pairing code door", async () => {
     const harness = recoveryHarness();
-    const deployment = row({ sessionFailure: "pairing-required", signIn: "pairing-code" });
+    const deployment = row({ signIn: "account-sign-in" });
 
     await runDeploymentRecovery(harness.client, deployment);
 

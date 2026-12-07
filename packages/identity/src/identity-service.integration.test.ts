@@ -65,7 +65,6 @@ integration("IdentityService", () => {
       truncate table
         personal_remote_session_grant_uses,
         personal_remote_sessions,
-        personal_remote_pairing_codes,
         personal_remote_account_link,
         account_directory_projections,
         account_directory_provider,

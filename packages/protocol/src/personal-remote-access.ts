@@ -127,22 +127,6 @@ export const PersonalRemoteAccessStatusSchema = z
   .superRefine(refinePersonalRemoteAccessStatus);
 export type PersonalRemoteAccessStatus = z.infer<typeof PersonalRemoteAccessStatusSchema>;
 
-export const PersonalPairingCodeSchema = z
-  .string()
-  .regex(/^osp_[A-Za-z0-9_-]{43}$/u)
-  .brand<"PersonalPairingCode">();
-export type PersonalPairingCode = z.infer<typeof PersonalPairingCodeSchema>;
-
-export const IssuePersonalPairingCodeResponseSchema = z.strictObject({
-  code: PersonalPairingCodeSchema,
-  expiresAt: IsoDateTimeSchema,
-  generation: PersonalAccessRouteGenerationSchema,
-  schemaVersion: z.literal(1),
-});
-export type IssuePersonalPairingCodeResponse = z.infer<
-  typeof IssuePersonalPairingCodeResponseSchema
->;
-
 export const DesktopPersonalRemoteAccessPhaseSchema = z.enum([
   "unavailable",
   "off",
@@ -188,11 +172,6 @@ export const DesktopConfigurePersonalRemoteAccessInputSchema = z
 export type DesktopConfigurePersonalRemoteAccessInput = z.infer<
   typeof DesktopConfigurePersonalRemoteAccessInputSchema
 >;
-
-export const DesktopPersonalPairingCodeSchema = IssuePersonalPairingCodeResponseSchema.extend({
-  routeOrigin: PersonalAccessRouteOriginSchema,
-});
-export type DesktopPersonalPairingCode = z.infer<typeof DesktopPersonalPairingCodeSchema>;
 
 export const ApprovePersonalHostAccountLinkRequestSchema =
   IssuePersonalHostAccountLinkChallengeResponseSchema;

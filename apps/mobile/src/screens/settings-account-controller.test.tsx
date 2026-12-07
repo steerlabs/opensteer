@@ -31,7 +31,6 @@ vi.mock("@opensteer/client/react", async (original) => ({
   ...(await original<typeof import("@opensteer/client/react")>()),
   usePersonalRemoteAccess: () => ({
     status: state.remote,
-    pairing: null,
     error: null,
     working: false,
     request: state.request,

@@ -447,10 +447,6 @@ class StatefulRemoteHost {
     return this.#route!;
   }
 
-  async issuePairingCode(): Promise<never> {
-    return undefined as never;
-  }
-
   commitConnect(): void {
     this.#commitConnect("https://home.connect.test");
   }

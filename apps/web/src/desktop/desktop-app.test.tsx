@@ -419,13 +419,12 @@ describe("the front door", () => {
     await app.close();
   });
 
-  it("keeps the welcome it always had in a build with no account to sign in to", async () => {
+  it("keeps the keyless welcome without pairing codes in a build with no account to sign in to", async () => {
     const app = await door({ account: { available: false, status: "signed-out" } });
     expect(app.container.textContent).toContain("Your AI agent, working on your computer.");
     expect(app.button("Start Opensteer on this")).toBeTruthy();
-    expect(app.container.textContent).toContain(
-      "It’s already running on another computer. Use its pairing code.",
-    );
+    expect(app.button("Add a Home by address")).toBeTruthy();
+    expect(app.container.textContent).not.toContain("pairing code");
     expect(app.container.textContent).not.toContain("Use without an account");
     await app.close();
   });

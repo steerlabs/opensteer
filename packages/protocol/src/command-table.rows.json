@@ -1839,30 +1839,6 @@
       }
     },
     {
-      "type": "personal.remoteAccess.pairing.create",
-      "family": "home",
-      "governs": "a pairing code for another client",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-other + secret",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "—",
-      "note": "code never returned to an agent",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:2426: Remote access pairing",
-        "ongoing": false
-      }
-    },
-    {
       "type": "personal.accountLink.approve",
       "family": "home",
       "governs": "the Home's link to the Opensteer account",

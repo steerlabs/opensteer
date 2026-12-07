@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { IssuePersonalPairingCodeResponse } from "@opensteer/protocol";
 import type { HostClient } from "../host/client.js";
 import { requestPersonalRemoteAccess } from "../host/personal-remote-access.js";
 import {
@@ -23,7 +22,6 @@ export interface RemoteAccessController {
   readonly setPrivateNetwork: (origin: string) => void;
   /** Stops the steps not yet sent, as closing the view does. */
   readonly stop: () => void;
-  readonly pairing: IssuePersonalPairingCodeResponse | null;
 }
 
 /**
@@ -45,12 +43,11 @@ export function useRemoteAccess(input: {
     () => ({
       computerName,
       link,
-      pairingError: remote.actionError,
       signedIn,
       status: remote.status,
       statusUnreadable: remote.status === null && remote.error !== null,
     }),
-    [computerName, link, remote.actionError, remote.error, remote.status, signedIn],
+    [computerName, link, remote.error, remote.status, signedIn],
   );
   const hostClientRef = useRef(hostClient);
   hostClientRef.current = hostClient;
@@ -71,22 +68,17 @@ export function useRemoteAccess(input: {
   useEffect(() => () => runner.stop(), [runner]);
   const run = useSyncExternalStore(runner.subscribe, runner.getSnapshot, runner.getSnapshot);
   const view = useMemo(() => remoteAccessView(facts, run), [facts, run]);
-  const pair = remote.pair;
   const act = useCallback(
     (action: RemoteAccessActionId) => {
-      if (action === "add-device") {
-        void pair?.();
-        return;
-      }
       const choice = remoteAccessActionGoal(action, facts, run);
       if (choice) runner.start(choice.goal, choice.privateOrigin);
     },
-    [facts, pair, run, runner],
+    [facts, run, runner],
   );
   const setPrivateNetwork = useCallback(
     (origin: string) => runner.start("use-private", origin),
     [runner],
   );
   const stop = useCallback(() => runner.stop(), [runner]);
-  return { act, pairing: remote.pairing, stop, setPrivateNetwork, view };
+  return { act, stop, setPrivateNetwork, view };
 }

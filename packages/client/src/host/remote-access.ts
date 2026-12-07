@@ -30,8 +30,6 @@ export interface RemoteAccessFacts {
   /** Whether this device is signed in to the Opensteer account; null where linking signs in itself. */
   readonly signedIn: boolean | null;
   readonly computerName: string | null;
-  /** The last Add a device that failed, in a sentence; read errors stay in `statusUnreadable`. */
-  readonly pairingError?: string | null;
 }
 
 /**
@@ -94,7 +92,6 @@ export type RemoteAccessState =
   | "on-private"
   | "turn-on-failed"
   | "change-failed"
-  | "add-device-failed"
   | "link-activating"
   | "link-needs-repair"
   | "linked-elsewhere";
@@ -108,8 +105,7 @@ export type RemoteAccessActionId =
   | "repair-link"
   | "remove-link"
   | "reset-key"
-  | "use-account"
-  | "add-device";
+  | "use-account";
 
 export interface RemoteAccessAction {
   readonly id: RemoteAccessActionId;
@@ -574,7 +570,6 @@ export function remoteAccessView(
       },
     );
   if (access.mode === "private") {
-    const addDevice = action("add-device", "Add a device");
     const advanced = [
       ...(status.accountIssuer === null
         ? []
@@ -588,24 +583,12 @@ export function remoteAccessView(
           ]),
       ...(linkedHere ? [removeLink] : []),
     ];
-    if (facts.pairingError)
-      return settled(
-        "add-device-failed",
-        "attention",
-        "Couldn’t add a device",
-        facts.pairingError,
-        {
-          primary: { ...addDevice, label: "Try again" },
-          secondary: [turnOff],
-          advanced,
-        },
-      );
     return settled(
       "on-private",
       "on",
       "On",
       `Devices on your private network can open ${name} at this address.`,
-      { primary: addDevice, secondary: [turnOff], advanced },
+      { primary: turnOff, advanced },
     );
   }
   if (link === "linked-elsewhere")
@@ -685,8 +668,6 @@ export function remoteAccessActionGoal(
             : null,
       };
     }
-    case "add-device":
-      return null;
   }
 }
 

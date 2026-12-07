@@ -1069,7 +1069,6 @@ const doorRoutes = new Map<string, DoorRoute>([
   ["POST /v1/personal-remote-access/account-link/resume", { kind: "door" }],
   ["POST /v1/personal-remote-access/account-unlink/remove-link", { kind: "door" }],
   ["POST /v1/personal-remote-access/account-unlink/revoke-sessions", { kind: "door" }],
-  ["POST /v1/personal-remote-access/pairing-codes", { kind: "door" }],
   ["PUT /v1/personal-remote-access", { kind: "executor", of: "personal.remoteAccess.request" }],
   [
     "DELETE /v1/personal-remote-access/connect-resource",
@@ -1337,10 +1336,6 @@ const doorRoutes = new Map<string, DoorRoute>([
   [
     "POST /v1/auth/account-adoption/proofs/:proofId/consume",
     { kind: "not a Home command", why: "signing in: consuming that proof" },
-  ],
-  [
-    "POST /v1/auth/session-exchange",
-    { kind: "not a Home command", why: "signing in: exchanging a credential for a session" },
   ],
   [
     "POST /v1/rpc/auth.native.complete",

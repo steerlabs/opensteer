@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import { AddDeviceDialog } from "./add-device-dialog.js";
+import { AddLinuxComputerDialog } from "./add-linux-computer-dialog.js";
 
 let shell: unknown;
 vi.mock("../app-shell.js", () => ({ useOptionalShell: () => shell, useShell: () => shell }));
@@ -27,7 +28,7 @@ async function click(label: string) {
 }
 
 it.each(["https://home.connect.example", "https://home.private.example", null])(
-  "uses the approved route %s before minting a Server command",
+  "uses the approved route %s before minting a Linux computer command",
   async (route) => {
     vi.stubEnv("OPENSTEER_RUNNER_SOURCE_REVISION", "a".repeat(40));
     vi.stubEnv("OPENSTEER_RUNNER_ARTIFACT_BASE_URL", "https://releases.example");
@@ -70,9 +71,8 @@ it.each(["https://home.connect.example", "https://home.private.example", null])(
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
+      root!.render(<AddLinuxComputerDialog onClose={() => undefined} />);
     });
-    await click("A Linux computer for agents");
     await click("Create connection command");
     expect(target).toHaveBeenCalledOnce();
     if (route) {
@@ -91,38 +91,7 @@ it.each(["https://home.connect.example", "https://home.private.example", null])(
   },
 );
 
-it.each([
-  ["cloud-computer", "sign in with your Opensteer account", "password"],
-  ["server", "sign in with your password", "Opensteer account"],
-] as const)("tells a %s Home how to sign in on another device", async (homeKind, says, never) => {
-  client = new MockHostClient({ latencyMs: 0 });
-  await client.load();
-  const snapshot = client.getSnapshot();
-  shell = {
-    hostClient: client,
-    snapshot: {
-      ...snapshot,
-      identityConfig: {
-        ...snapshot.identityConfig,
-        exposure: "networked",
-        homeKind,
-        publicOrigin: "https://home.example",
-      },
-    },
-  };
-  const container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-  await act(async () => {
-    root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
-  });
-  await click("Connect another way");
-  const text = (container.textContent ?? "").replace(/\s+/gu, " ");
-  expect(text).toContain(says);
-  expect(text).not.toContain(never);
-});
-
-it("offers Mac and Phone first, nests screen/agent phone options inside Phone, and puts Linux computer and pairing code under Advanced", async () => {
+it("offers only Mac and Phone at top level, with no Advanced section, and nests phone options inside Phone", async () => {
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   shell = { hostClient: client, snapshot: client.getSnapshot() };
@@ -138,16 +107,13 @@ it("offers Mac and Phone first, nests screen/agent phone options inside Phone, a
     ),
   ].map((element) => element.textContent);
   expect(topLevel).toEqual(["Mac", "Phone"]);
+  expect(container.querySelector("details.add-device__advanced")).toBeNull();
+  expect(container.textContent).not.toContain("Advanced");
+  expect(container.textContent).not.toContain("Connect another way");
+  expect(container.textContent).not.toContain("A Linux computer for agents");
   expect(container.textContent).not.toContain("Chrome");
   expect(container.textContent).not.toContain("Agent Phone");
   expect(container.textContent).not.toContain("Linux server");
-
-  const advanced = container.querySelector("details.add-device__advanced");
-  const advancedTitles = [...(advanced?.querySelectorAll(".option-row__title") ?? [])].map(
-    (element) => element.textContent,
-  );
-  expect(advancedTitles).toEqual(["A Linux computer for agents", "Connect another way"]);
-  expect(advanced?.hasAttribute("open")).toBe(false);
 
   await click("Phone");
   expect(container.textContent).toContain(
@@ -179,13 +145,19 @@ it("offers Mac and Phone first, nests screen/agent phone options inside Phone, a
   ).toEqual(["Mac", "Phone"]);
 });
 
-async function openAddMac(portalOrigin: string | null) {
+async function openAddMac(
+  portalOrigin: string | null,
+  overrides: { readonly exposure?: "loopback" | "networked"; readonly publicOrigin?: string } = {},
+) {
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   const snapshot = client.getSnapshot();
   shell = {
     hostClient: client,
-    snapshot: { ...snapshot, identityConfig: { ...snapshot.identityConfig, portalOrigin } },
+    snapshot: {
+      ...snapshot,
+      identityConfig: { ...snapshot.identityConfig, portalOrigin, ...overrides },
+    },
   };
   const container = document.createElement("div");
   document.body.append(container);
@@ -212,6 +184,7 @@ it("gives the way to the Mac app from the Opensteer account, opening in a new ta
     `Open ${name} there and choose Connect. You choose what your agent can use on the Mac.`,
   ]);
   expect(container.textContent).not.toContain("sets itself up");
+  expect(container.textContent).not.toContain("Check Account settings");
   const get = [...container.querySelectorAll("a")].find(
     (element) => element.textContent?.trim() === "Get Opensteer for Mac",
   );
@@ -224,16 +197,24 @@ it("gives the way to the Mac app from the Opensteer account, opening in a new ta
   expect(container.textContent).toContain("Copied");
 });
 
-it("points a Home with no Opensteer account to its pairing code, with no dead link", async () => {
-  const container = await openAddMac(null);
+it("gives a networked Home with no Account portal its plain address without offering a pairing code", async () => {
+  const container = await openAddMac(null, {
+    exposure: "networked",
+    publicOrigin: "https://home.example",
+  });
   expect(container.querySelector('a[href$="/mac"]')).toBeNull();
-  expect(container.textContent).not.toContain("Copy link");
-  expect(container.textContent).not.toContain("same Opensteer account");
-  await click("Connect another way");
-  expect(container.querySelector("h2, [id]")?.textContent ?? container.textContent).toContain(
-    "Connect another way",
-  );
-  expect(container.textContent).toContain("Create a one-time code");
+  expect(container.textContent).toContain("Open https://home.example on that Mac and sign in.");
+  expect(container.textContent).not.toContain("Connect another way");
+  expect(container.textContent).not.toContain("one-time code");
+  expect(container.textContent).not.toContain("pairing");
+});
+
+it("explains in one sentence that a loopback Home without an Account portal requires an Opensteer account", async () => {
+  const container = await openAddMac(null, { exposure: "loopback" });
+  expect(container.querySelector('a[href$="/mac"]')).toBeNull();
+  expect(container.textContent).toContain("Adding another Mac requires an Opensteer account.");
+  expect(container.textContent).not.toContain("Connect another way");
+  expect(container.textContent).not.toContain("one-time code");
 });
 
 it("defaults Temporary off, sends ephemeral: true when checked, and retires the old token when toggled after minting", async () => {
@@ -265,9 +246,8 @@ it("defaults Temporary off, sends ephemeral: true when checked, and retires the 
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
+    root!.render(<AddLinuxComputerDialog onClose={() => undefined} />);
   });
-  await click("A Linux computer for agents");
 
   const checkbox = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
   expect(checkbox()).not.toBeNull();
@@ -346,9 +326,8 @@ it("sends ephemeral: true when Temporary is checked before creating a command", 
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
+    root!.render(<AddLinuxComputerDialog onClose={() => undefined} />);
   });
-  await click("A Linux computer for agents");
   const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
   await act(async () => {
     checkbox.click();
