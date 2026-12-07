@@ -499,6 +499,14 @@ export type PluginEngine = Omit<
       },
     ) => ReturnType<FlatPluginEngine["apps"]["copy"]>;
     /**
+     * Host-only: `deploy` a new app under an app ID the host reserved, so the host's own record of
+     * the app exists before its first version does. Fails like `deploy`; an app that already has
+     * the ID fails with `StorageError`, so callers name an existing app with `app` instead.
+     */
+    readonly deployAs: (
+      input: Parameters<FlatPluginEngine["apps"]["deploy"]>[0] & { readonly id: AppId },
+    ) => ReturnType<FlatPluginEngine["apps"]["deploy"]>;
+    /**
      * Host-only: compile source files as `deploy` would and return the requirements they declare,
      * writing nothing: no app, version or source is saved, and the build is neither retained nor
      * cached. For checks that must not create anything. Fails
@@ -559,6 +567,6 @@ export type PromisePluginEngine = Promisify<
     | "apps"
   > & {
     readonly tools: Omit<PluginEngine["tools"], "approval" | "searchable" | "search">;
-    readonly apps: Omit<PluginEngine["apps"], "copyAs" | "build">;
+    readonly apps: Omit<PluginEngine["apps"], "copyAs" | "deployAs" | "build">;
   }
 >;

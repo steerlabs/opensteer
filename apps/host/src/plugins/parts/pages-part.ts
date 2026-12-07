@@ -24,7 +24,7 @@ import {
   appRequestPath,
   type AppHttpResponse,
   type AppOriginMode,
-} from "../plugin-tunnel.js";
+} from "../../apps/app-proxy.js";
 
 /** The pages part of a plugin version: one HTML file, or a folder of static files. */
 export type StoredPages = {

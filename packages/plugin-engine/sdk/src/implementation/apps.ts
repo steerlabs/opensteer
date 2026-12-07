@@ -815,6 +815,8 @@ export const makeApps = (
   return {
     ...authoring,
     deploy: (input: DeployInput) => deploy(input),
+    deployAs: (input: Parameters<PluginEngine["apps"]["deployAs"]>[0]) =>
+      deploy(input, null, undefined, input.id),
     build: (input: Parameters<PluginEngine["apps"]["build"]>[0]) =>
       buildSource(input.owner, input.name, input.files, {
         unanswered: () => new BuildUnanswered({ owner: input.owner, name: input.name }),

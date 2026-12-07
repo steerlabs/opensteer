@@ -64,7 +64,13 @@ export const PublishSandbox = Context.Reference<SandboxPublication | undefined>(
   "opensteer/SandboxPublication",
   { defaultValue: () => undefined },
 );
-export const ActivateSandbox = Context.Reference<boolean>("opensteer/SandboxActivation", {
+/** An activation the Host asked for, with the version it expects to replace. */
+export const ActivateSandbox = Context.Reference<{ readonly expectedVersion: number } | undefined>(
+  "opensteer/SandboxActivation",
+  { defaultValue: () => undefined },
+);
+/** Whether the source being deployed has its own page (`ui/index.html`). */
+export const SandboxPage = Context.Reference<boolean>("opensteer/SandboxPage", {
   defaultValue: () => false,
 });
 const RemovingAccount = Context.Reference<string[] | undefined>("opensteer/RemovingAccount", {
@@ -87,64 +93,26 @@ const canonical = (value: unknown): string =>
       : field,
   );
 
-/** Keep backend identities stable while writing the Home catalogue in the engine transaction. */
-async function writeEngineIdentity(
-  tx: Transaction<DatabaseSchema>,
-  userId: UserId,
-  app: App,
-  origin?: string,
-  originConnectionId?: string,
-) {
-  const namespace = /^(local|plugin)-/u.test(app.slug)
-    ? `plugin-${app.slug.slice(0, 45)}-${createHash("sha256").update(app.slug).digest("hex").slice(0, 8)}`
-    : app.slug;
-  const now = new Date();
-  const kind =
-    origin && ["catalog", "files", "mcp", "graphql", "openapi"].includes(origin)
-      ? origin
-      : undefined;
-  const current = await tx
-    .selectFrom("plugins")
-    .selectAll()
+/** The registry's namespace for an engine app's slug. */
+const engineNamespace = (slug: string) =>
+  /^(local|plugin)-/u.test(slug)
+    ? `plugin-${slug.slice(0, 45)}-${createHash("sha256").update(slug).digest("hex").slice(0, 8)}`
+    : slug;
+
+/**
+ * Writes an engine app's name into the plugin row the Host reserved for it. The engine never
+ * makes that row: an app with no reserved plugin is refused, so every plugin counts once.
+ */
+async function writeEngineIdentity(tx: Transaction<DatabaseSchema>, userId: UserId, app: App) {
+  const updated = await tx
+    .updateTable("plugins")
+    .set({ name: app.name, namespace: engineNamespace(app.slug), updatedAt: new Date() })
     .where("id", "=", app.id)
-    .forNoKeyUpdate()
+    .where("ownerId", "=", userId)
+    .where("deleting", "=", false)
     .executeTakeFirst();
-  if (current) {
-    if (current.ownerId !== userId || current.deleting)
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    await tx
-      .updateTable("plugins")
-      .set({
-        name: app.name,
-        namespace,
-        updatedAt: now,
-        ...(kind ? { source: query`${JSON.stringify({ ...current.source, kind })}::jsonb` } : {}),
-        ...(current.activeVersion === null && originConnectionId ? { originConnectionId } : {}),
-      })
-      .where("id", "=", app.id)
-      .execute();
-    return current;
-  }
-  return tx
-    .insertInto("plugins")
-    .values({
-      id: app.id,
-      ownerId: userId,
-      name: app.name,
-      namespace,
-      description: null,
-      source: query`${JSON.stringify({ kind: kind ?? "engine" })}::jsonb`,
-      originConnectionId: originConnectionId ?? null,
-      threadId: null,
-      runId: null,
-      creationKey: null,
-      activeVersion: null,
-      activeVersionBase: null,
-      createdAt: app.createdAt,
-      updatedAt: now,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  if (updated.numUpdatedRows !== 1n)
+    throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
 }
 
 export function engineAccounts(options: {
@@ -751,8 +719,8 @@ export function engineAccounts(options: {
     validateDeployment: (tools, owner, name) =>
       Effect.gen(function* () {
         const publication = yield* PublishSandbox;
-        if (!publication?.server?.toolNames.length) return;
-        const names = new Set(publication.server.toolNames);
+        if (!publication?.serverTools?.length) return;
+        const names = new Set(publication.serverTools);
         const overlap = (yield* tools).find((tool) => names.has(tool));
         if (overlap !== undefined) {
           const message = `Sandbox and server both declare the tool ${JSON.stringify(overlap)}.`;
@@ -761,264 +729,65 @@ export function engineAccounts(options: {
           );
         }
       }),
-    // The saved origin, not a later request's input, labels a recovered install. The plugin's
-    // author becomes the active version's: an install's is who wrote its source, and an activated
-    // version keeps the author it was installed with.
+    // The Home's commit of the version, in the engine's own transaction: a version the registry
+    // already holds is an activation, and any other is the publish the Host reserved and
+    // prepared. Whoever installs it is its author, recorded with the version.
     appDeployed: (app, version) =>
       Effect.gen(function* () {
         const publication = yield* PublishSandbox;
-        const recordDeployment = Effect.gen(function* () {
-          const creation = yield* Creation;
-          yield* rememberCreation("plugin", {
-            status: "installed",
-            plugin: app,
-            version,
-            origin: creation?.origin,
-          });
-          const author = yield* InstallAuthor;
-          yield* storage(sql`insert into public.plugin_agent_settings
-            (owner_user_id, plugin_id, access, author, version_authors)
-          select personal.owner_id, ${app.id}, 'all', chosen.author,
-            jsonb_build_object(${version.id}::text, chosen.author)
-          from public.personal_settings personal
-          cross join lateral (select coalesce(${author ?? null}::text, (
-            select settings.version_authors ->> ${version.id}::text
-            from public.plugin_agent_settings settings
-            where settings.owner_user_id = personal.owner_id and settings.plugin_id = ${app.id}
-          ), 'agent') as author) chosen
-          where personal.singleton_key = 'personal'
-          on conflict (owner_user_id, plugin_id) do update set author = excluded.author,
-            version_authors = plugin_agent_settings.version_authors || excluded.version_authors`);
-        });
         const creation = yield* Creation;
-        const activation = yield* ActivateSandbox;
-        const declared = publication?.binding;
+        yield* rememberCreation("plugin", {
+          status: "installed",
+          plugin: app,
+          version,
+          origin: creation?.origin,
+        });
         const [personal] = yield* storage(sql<{ owner_id: string }>`
           select owner_id from public.personal_settings where singleton_key = 'personal'`);
-        if (!declared && !personal) return yield* recordDeployment;
-        if (!personal || (declared && declared.userId !== personal.owner_id))
-          return yield* Effect.fail(new StorageError());
+        // An engine with no Home beside it keeps only its own catalogue.
+        if (!personal) return publication ? yield* Effect.fail(new StorageError()) : undefined;
         const userId = UserIdSchema.parse(personal.owner_id);
-        const savedSubject = declared?.subject;
-        const subject: AuthoritySubject =
-          savedSubject?.kind === "connection"
-            ? {
-                kind: "connection",
-                agentConnectionId: savedSubject.agentConnectionId,
-                ...(savedSubject.delegated ? { delegated: true } : {}),
-              }
-            : (savedSubject ?? { kind: "person" });
-        const run = Effect.runPromiseWith(yield* Effect.context<never>());
+        const author = yield* InstallAuthor;
+        const activation = yield* ActivateSandbox;
+        const sandboxPage = yield* SandboxPage;
         yield* engineHomeTransaction(sql, (database) =>
           commitPersonalMutation(
             database,
             async (tx) => {
-              const bind = await new AgentConnectionStore(tx).preparePluginBindingCommit(tx, {
-                userId,
-                pluginId: app.id,
-                originConnectionId: declared?.originConnectionId ?? null,
-                subject,
-                connection: declared?.connection,
+              const plugins = new PluginStore(tx);
+              const recorded = await plugins.versionForDeployment(tx, app.id, version.id);
+              if (recorded !== null) {
+                if (!activation) throw new StorageError();
+                await plugins.activateVersion(tx, {
+                  ownerId: userId,
+                  pluginId: app.id,
+                  version: recorded,
+                  expectedVersion: activation.expectedVersion,
+                });
+                return;
+              }
+              const commit = publication?.commit;
+              if (!commit || commit.ownerId !== userId || commit.pluginId !== app.id)
+                throw new StorageError();
+              await plugins.commitVersion(tx, {
+                ...commit,
+                name: app.name,
+                namespace: engineNamespace(app.slug),
+                ...(author ? { author } : {}),
+                sandbox: {
+                  deploymentId: version.id,
+                  buildId: version.build,
+                  sourceCommit: version.sourceCommit,
+                  sourceRef: `deployments/${version.id}/source.json`,
+                  hasPage: sandboxPage,
+                },
+                pageSource:
+                  commit.pageSource !== undefined
+                    ? commit.pageSource
+                    : sandboxPage
+                      ? "sandbox"
+                      : null,
               });
-              const plugin = await writeEngineIdentity(
-                tx,
-                userId,
-                app,
-                creation?.origin,
-                publication?.originConnectionId,
-              );
-              const saved = await tx
-                .selectFrom("pluginVersions")
-                .select(["version", "server", "pageSource"])
-                .where("pluginId", "=", app.id)
-                .where(
-                  query<boolean>`sandbox is not null and sandbox->>'deploymentId' = ${version.id}`,
-                )
-                .executeTakeFirst();
-              const numeric = saved?.version ?? plugin.latestVersion + 1;
-              if (!saved) {
-                const server = publication?.server;
-                const preparation = server
-                  ? await tx
-                      .selectFrom("pluginVersions as version")
-                      .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
-                      .innerJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
-                      .select([
-                        "version.server",
-                        "plugin.source",
-                        "placement.generation",
-                        "placement.approvedLaunchDigest",
-                      ])
-                      .where("plugin.id", "=", server.componentId)
-                      .where("plugin.ownerId", "=", userId)
-                      .where("version.version", "=", server.version)
-                      .where("version.prunedAt", "is", null)
-                      .where("placement.desiredState", "=", "stopped")
-                      .where(
-                        query<boolean>`plugin.source->'serverPreparation'->>'key' = ${server.pendingKey}`,
-                      )
-                      .executeTakeFirst()
-                  : undefined;
-                if (server && !preparation?.server) throw new StorageError();
-                let backing = preparation?.server;
-                let approvedLaunchDigest = preparation?.approvedLaunchDigest ?? null;
-                if (backing && backing.kind !== "http" && plugin.activeVersion !== null) {
-                  const previous = await tx
-                    .selectFrom("pluginVersions")
-                    .select("server")
-                    .where("pluginId", "=", app.id)
-                    .where("version", "=", plugin.activeVersion)
-                    .executeTakeFirst();
-                  if (previous?.server && previous.server.kind !== "http") {
-                    const launch = LocalMcpLaunchSchema.parse(backing.launch);
-                    const retained =
-                      launch.type === "stdio" && previous.server.dataKey
-                        ? { ...launch, pluginId: previous.server.dataKey }
-                        : launch;
-                    if (approvedLaunchDigest === localMcpLaunchDigest(launch))
-                      approvedLaunchDigest = localMcpLaunchDigest(retained);
-                    backing = {
-                      ...backing,
-                      launch: retained,
-                      backendServerId: previous.server.backendServerId,
-                      installationId: previous.server.installationId,
-                      dataKey: previous.server.dataKey,
-                    };
-                  }
-                }
-                await tx
-                  .insertInto("pluginVersions")
-                  .values({
-                    pluginId: app.id,
-                    version: numeric,
-                    sandbox: query`${JSON.stringify({
-                      deploymentId: version.id,
-                      buildId: version.build,
-                      sourceCommit: version.sourceCommit,
-                      sourceRef: `deployments/${version.id}/source.json`,
-                      hasPage: publication?.sandboxPage ?? null,
-                    })}::jsonb`,
-                    pages: publication?.pages
-                      ? query`${JSON.stringify(publication.pages)}::jsonb`
-                      : null,
-                    server: backing ? query`${JSON.stringify(backing)}::jsonb` : null,
-                    pageSource: publication?.pageSource ?? null,
-                    packageDigest: null,
-                    packageFormat: null,
-                    packageManifest: null,
-                    createdByRun: null,
-                    publishCallerKey: creation?.key
-                      ? query`jsonb_build_array('engine', ${owner}::text)::text`
-                      : null,
-                    publishKey: creation?.key ?? null,
-                    createdAt: version.createdAt,
-                    prunedAt: null,
-                  })
-                  .execute();
-                if (server && preparation) {
-                  const prior = await tx
-                    .selectFrom("pluginServers")
-                    .select(["generation", "desiredState"])
-                    .where("pluginId", "=", app.id)
-                    .forNoKeyUpdate()
-                    .executeTakeFirst();
-                  if (prior?.desiredState === "running") throw new StorageError();
-                  const generation =
-                    Math.max(Number(prior?.generation ?? 0), Number(preparation.generation)) + 1;
-                  if (prior)
-                    await tx.deleteFrom("pluginServers").where("pluginId", "=", app.id).execute();
-                  await tx
-                    .updateTable("pluginServers")
-                    .set({
-                      pluginId: app.id,
-                      version: numeric,
-                      generation,
-                      approvedLaunchDigest,
-                    })
-                    .where("pluginId", "=", server.componentId)
-                    .execute();
-                  await query`insert into plugin_server_secrets (plugin_id, computer_id, sealed_record_id, encrypted_payload, updated_at)
-                    select ${app.id}, computer_id, sealed_record_id, encrypted_payload, updated_at
-                    from plugin_server_secrets where plugin_id = ${server.componentId}
-                    on conflict (plugin_id, computer_id, sealed_record_id) do update set
-                      encrypted_payload = excluded.encrypted_payload,
-                      updated_at = excluded.updated_at`.execute(tx);
-                  const tools = await tx
-                    .selectFrom("pluginServerTools")
-                    .select(["id", "generation"])
-                    .where("pluginId", "=", server.componentId)
-                    .where("version", "=", server.version)
-                    .where("status", "=", "active")
-                    .orderBy("id")
-                    .forNoKeyUpdate()
-                    .execute();
-                  if (tools.length) {
-                    await tx
-                      .updateTable("pluginServerTools")
-                      .set({ pluginId: app.id, version: numeric, generation })
-                      .where(
-                        "id",
-                        "in",
-                        tools.map(({ id }) => id),
-                      )
-                      .execute();
-                    await tx
-                      .updateTable("pluginServerToolDefinitions")
-                      .set({ pluginId: app.id, version: numeric, generation })
-                      .where("pluginId", "=", server.componentId)
-                      .where("version", "=", server.version)
-                      .where("generation", "=", tools[0]!.generation)
-                      .execute();
-                  }
-                  await tx
-                    .updateTable("plugins")
-                    .set({
-                      source: query`source || ${JSON.stringify(
-                        backing &&
-                          backing.kind !== "http" &&
-                          isRecord(preparation.source.installation)
-                          ? {
-                              installation: {
-                                ...preparation.source.installation,
-                                id: backing.installationId,
-                              },
-                            }
-                          : {},
-                      )}::jsonb`,
-                    })
-                    .where("id", "=", app.id)
-                    .execute();
-                  await tx.deleteFrom("plugins").where("id", "=", server.componentId).execute();
-                }
-              }
-              await tx
-                .updateTable("plugins")
-                .set({
-                  activeVersion: numeric,
-                  latestVersion: Math.max(plugin.latestVersion, numeric),
-                })
-                .where("id", "=", app.id)
-                .execute();
-              if (numeric !== plugin.activeVersion && (activation || !publication?.server)) {
-                const backing = saved?.server;
-                await tx
-                  .updateTable("pluginServers")
-                  .set(({ eb }) => ({
-                    version: backing ? numeric : null,
-                    ...(backing && backing.kind !== "http" && backing.computerId
-                      ? { computerId: backing.computerId, port: null }
-                      : {}),
-                    desiredState: "stopped",
-                    launchPending: false,
-                    launchDigest: null,
-                    generation: eb("generation", "+", 1),
-                  }))
-                  .where("pluginId", "=", app.id)
-                  .where("desiredState", "=", "stopped")
-                  .execute();
-              }
-              await run(recordDeployment);
-              await bind?.(app.id, numeric);
             },
             undefined,
             "non-retrying",

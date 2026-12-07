@@ -1,12 +1,7 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
-import {
-  AgentGrantSchema,
-  AppBundleManifestSchema,
-  BlockedSchema,
-  PluginAccountConsentSchema,
-  ThreadAccessModeSchema,
-  UserIdSchema,
-} from "@opensteer/core";
+import { BlockedSchema, PluginAccountConsentSchema } from "@opensteer/core";
+import type { PluginCommitInput, PluginPageSource } from "@opensteer/database";
+import { isRecord } from "@opensteer/shared/isRecord";
 import {
   OAuthBrokerDrivePickerSchema,
   OAuthBrokerPickedFileIdsSchema,
@@ -266,46 +261,21 @@ const unavailableApp = z.object({
   blocked: BlockedSchema.optional(),
 });
 
+/**
+ * The Home's half of an install: `PluginStore.commitVersion`'s input, prepared by the Host after
+ * it reserved the plugin, less what only the build knows. The engine fills in the sandbox part
+ * and, when the Host left it open, whether the sandbox's own page is the page. It crosses to
+ * the engine process as JSON, so it carries no admission callback: the engine asks the Host to
+ * authorize before the commit, as for every install.
+ */
+export type SandboxCommit = Omit<
+  PluginCommitInput,
+  "sandbox" | "pageSource" | "admit" | "identity"
+> & { readonly pageSource?: PluginPageSource };
 export const SandboxPublicationSchema = z.strictObject({
-  sandboxPage: z.boolean(),
-  pageSource: z.enum(["sandbox", "pages", "server"]).nullable(),
-  pages: z
-    .strictObject({
-      sha256: z
-        .string()
-        .regex(/^[0-9a-f]{64}$/u)
-        .optional(),
-      bundle: AppBundleManifestSchema.optional(),
-      sizeBytes: z.number().int().positive(),
-    })
-    .optional(),
-  originConnectionId: z.string().optional(),
-  binding: z
-    .strictObject({
-      userId: UserIdSchema,
-      originConnectionId: id.nullable(),
-      subject: z.discriminatedUnion("kind", [
-        z.strictObject({ kind: z.literal("person") }),
-        z.strictObject({
-          kind: z.literal("connection"),
-          agentConnectionId: id,
-          delegated: z.literal(true).optional(),
-        }),
-        z.strictObject({ kind: z.literal("binding"), bindingId: id }),
-      ]),
-      connection: z
-        .strictObject({ grant: AgentGrantSchema, accessMode: ThreadAccessModeSchema })
-        .nullish(),
-    })
-    .optional(),
-  server: z
-    .strictObject({
-      componentId: id,
-      version: z.number().int().positive(),
-      pendingKey: z.string(),
-      toolNames: z.array(z.string()),
-    })
-    .optional(),
+  commit: z.custom<SandboxCommit>(isRecord),
+  /** Tool names of the staged server part, which the sandbox may not declare as well. */
+  serverTools: z.array(z.string()).optional(),
 });
 export type SandboxPublication = z.infer<typeof SandboxPublicationSchema>;
 
@@ -372,17 +342,22 @@ export const operations = {
       z.strictObject({
         kind: z.literal("files"),
         files,
-        plugin: id.optional(),
         name: id.optional(),
         key: id.optional(),
-        publication: SandboxPublicationSchema.optional(),
+        publication: SandboxPublicationSchema,
       }),
-      z.strictObject({ kind: z.literal("catalog"), id, key: id.optional() }),
+      z.strictObject({
+        kind: z.literal("catalog"),
+        id,
+        key: id.optional(),
+        publication: SandboxPublicationSchema,
+      }),
       z.strictObject({
         kind: z.enum(["mcp", "openapi", "graphql"]),
         url: z.string().url(),
         name: id,
         key: id.optional(),
+        publication: SandboxPublicationSchema,
       }),
     ]),
     output: z.discriminatedUnion("status", [
