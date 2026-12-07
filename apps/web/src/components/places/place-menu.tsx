@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { DeploymentIdSchema } from "@opensteer/core";
-import { homesListTitle } from "@opensteer/client/computers";
 import { type DesktopPlaces } from "../../desktop/places-context.js";
 import { useComputerFacts } from "../../desktop/use-computer-facts.js";
 import { placeRows, thisComputerLabel } from "../../desktop/places.js";
@@ -10,6 +9,12 @@ import { ErrorNotice } from "../onboarding-card.js";
 import { PlaceList } from "./place-list.js";
 import { PlaceSignInCard } from "./place-account.js";
 import { usePlaceCloudComputers } from "../settings/sections/cloud-computer.js";
+
+/**
+ * What the list of computers this account (or this Mac) can still open is called here. Each row
+ * is one computer running Opensteer, so the heading names computers, never "Opensteers".
+ */
+export const switcherTitle = "Computers you can open";
 
 /**
  * Places in the switch dialog, checked while open. Choosing or adding one closes it. With
@@ -83,7 +88,7 @@ function PlaceMenuBody({
     <div className="picker__section place-menu__places">
       {/* A failed refresh says so on this line, so it never moves the menu open above it. */}
       <div className="picker__heading place-menu__heading">
-        <span aria-hidden>{homesListTitle}</span>
+        <span aria-hidden>{switcherTitle}</span>
         {signedIn && snapshot.directoryFailure ? (
           <span
             className="place-menu__note"
@@ -104,7 +109,7 @@ function PlaceMenuBody({
       <PlaceList
         busy={pending}
         explainCurrent
-        label={homesListTitle}
+        label={switcherTitle}
         onCheck={() => void bridge.checkDeployments().catch(() => undefined)}
         onOpen={(row) => {
           if (row.current) {

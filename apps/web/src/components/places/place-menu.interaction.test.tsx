@@ -220,17 +220,19 @@ it("is a switcher in the sidebar only when there is more than one Opensteer to s
   document.body.replaceChildren();
 
   await mount({}, false, { severalOnly: true, second: true });
-  expect(document.querySelector(".place-menu__heading")?.textContent).toContain("Your Opensteers");
+  expect(document.querySelector(".place-menu__heading")?.textContent).toContain(
+    "Computers you can open",
+  );
   expect(document.querySelectorAll(".place-row")).toHaveLength(2);
 });
 
-it("asks which Opensteer to open over the same list the sidebar calls Your Opensteers", async () => {
+it("asks which Opensteer to open over the same list the sidebar calls Computers you can open", async () => {
   // Signing in on a Mac whose account holds two Homes: the screen asks a question, and what it
   // asks about is the one list of a person's Opensteers, named as the sidebar names it.
   await mount({}, false, { chooser: true, second: true });
   expect(document.querySelector("h1")?.textContent).toBe("Choose an Opensteer");
   const list = document.querySelector("ul.place-list");
-  expect(list?.getAttribute("aria-label")).toBe("Your Opensteers");
+  expect(list?.getAttribute("aria-label")).toBe("Computers you can open");
   const chooserRows = [...document.querySelectorAll("ul.place-list .place-row__name")].map(
     (name) => name.textContent,
   );
@@ -239,9 +241,11 @@ it("asks which Opensteer to open over the same list the sidebar calls Your Opens
   document.body.replaceChildren();
 
   await mount({}, false, { severalOnly: true, second: true });
-  expect(document.querySelector(".place-menu__heading")?.textContent).toContain("Your Opensteers");
+  expect(document.querySelector(".place-menu__heading")?.textContent).toContain(
+    "Computers you can open",
+  );
   const menuList = document.querySelector("ul.place-list");
-  expect(menuList?.getAttribute("aria-label")).toBe("Your Opensteers");
+  expect(menuList?.getAttribute("aria-label")).toBe("Computers you can open");
   expect(
     [...menuList!.querySelectorAll(".place-row__name")].map((name) => name.textContent),
   ).toEqual(chooserRows);

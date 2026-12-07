@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
+import { mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
+import { rememberSignedOutHere } from "../../account/signed-out-here.js";
 import { shellPerson } from "../../account/shell-person.js";
 import { accountPortalHref } from "../../portal/account-portal.js";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
@@ -8,7 +10,9 @@ import { devicesRoute } from "../devices/device-routes.js";
 import { hasSeveralPlaces, PlaceMenuPlaces } from "../places/place-menu.js";
 import { PlaceSignInCard, SignOutDialog } from "../places/place-account.js";
 import { SettingsPage } from "../settings/settings-shell.js";
-import { SettingsGroup, SettingsRow } from "../settings/primitives.js";
+import { deploymentMutationsBlockedReason } from "../deployment-operation.js";
+import { SettingsGroup, SettingsRow, SettingsSignOut } from "../settings/primitives.js";
+import { useSettingsRead } from "../settings/use-settings-read.js";
 import { act, failureWords } from "../use-action.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { PersonAvatar } from "./person-avatar.js";
@@ -42,6 +46,7 @@ export function AccountPage() {
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
+  const blockedReason = deploymentMutationsBlockedReason(access);
   const portalHref = bridge
     ? null
     : accountPortalHref({ desktop: false, identityConfig: snapshot.identityConfig });
@@ -100,27 +105,6 @@ export function AccountPage() {
       ) : null}
 
       <SettingsGroup heading={null} headingId="account-more">
-        {person && bridge && account?.status === "signed-in" ? (
-          <SettingsRow
-            action={
-              <button className="btn" onClick={() => setSigningOut(true)} type="button">
-                Sign out…
-              </button>
-            }
-            title="Sign out on this computer"
-          />
-        ) : null}
-        {person && !bridge ? (
-          <SettingsRow
-            action={
-              <Link className="btn" to={devicesRoute}>
-                Devices
-              </Link>
-            }
-            detail="Every device signed in to your Opensteer is listed in Devices, where you can sign it out."
-            title="Sign out this browser"
-          />
-        ) : null}
         <SettingsRow
           action={
             <Link className="btn" to="/settings/account">
@@ -130,6 +114,23 @@ export function AccountPage() {
           detail="Your name and Cloud Computer"
           title="Account settings"
         />
+        {person && bridge && account?.status === "signed-in" ? (
+          <SettingsRow
+            action={
+              <button
+                className="btn"
+                disabled={blockedReason !== null}
+                onClick={() => setSigningOut(true)}
+                title={blockedReason ?? undefined}
+                type="button"
+              >
+                Sign out…
+              </button>
+            }
+            title="Sign out on this computer"
+          />
+        ) : null}
+        {person && !bridge ? <BrowserSignOutRow /> : null}
       </SettingsGroup>
 
       {signingOut && bridge ? (
@@ -141,5 +142,70 @@ export function AccountPage() {
         />
       ) : null}
     </SettingsPage>
+  );
+}
+
+/**
+ * Signing this browser out, on the web: the same sign-out, with the same confirmation, as this
+ * browser's row in Devices › Also signed in. Until the session list says which session is this
+ * browser's, the row points to Devices, where every signed-in device can be signed out.
+ */
+function BrowserSignOutRow() {
+  const { hostClient } = useShell();
+  const sessions = useSettingsRead(
+    () => hostClient.rpc["sessions.list"]({}).then(unwrapRpcResult),
+    "account-sessions",
+  );
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = sessions.data?.sessions.find((session) => session.current) ?? null;
+  if (!current)
+    return (
+      <SettingsRow
+        action={
+          <Link className="btn" to={devicesRoute}>
+            Devices
+          </Link>
+        }
+        detail="Sign out this browser, or any other device, in Devices."
+        title="Sign out"
+      />
+    );
+  const signOut = () => {
+    if (pending) return;
+    setPending(true);
+    setError(null);
+    void act(
+      hostClient,
+      { label: "sign out this device", done: "signed out", happened: "this device was signed out" },
+      () =>
+        hostClient.dispatch({
+          idempotencyKey: mutationIdempotencyKey(`session:${current.id}`),
+          sessionId: current.id,
+          type: "session.revoke",
+        }),
+    )
+      .then(() => {
+        rememberSignedOutHere();
+        window.location.assign("/");
+      })
+      .catch((reason: unknown) => setError(failureWords(reason)))
+      .finally(() => setPending(false));
+  };
+  return (
+    <SettingsRow
+      action={
+        <SettingsSignOut
+          error={error}
+          label="Sign out this browser"
+          onConfirm={signOut}
+          pending={pending}
+          variant="button"
+          warning="This browser window loses access. Your agent, files and tasks stay on this Opensteer."
+        />
+      }
+      detail="Other devices stay signed in."
+      title="Sign out this browser"
+    />
   );
 }
