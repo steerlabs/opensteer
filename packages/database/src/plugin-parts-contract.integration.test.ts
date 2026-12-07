@@ -15,6 +15,7 @@ import {
   pluginPartsContractMigrationName,
   pluginWorkflowAuthorityMigrationName,
   uiBuildConnectionsMigrationName,
+  pluginServerAdmissionMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
@@ -232,6 +233,84 @@ async function oldEstate() {
   return { estate, staging, vault };
 }
 
+it("upgrades shipped 0157 before recording native and approved server starts", async () => {
+  await migrateToLatest(database, {
+    async getMigrations() {
+      const migrations = await migrationProvider().getMigrations();
+      return Object.fromEntries(
+        Object.entries(migrations).filter(([name]) => name <= uiBuildConnectionsMigrationName),
+      );
+    },
+  });
+  const connectionId = `agc_${randomUUID()}`;
+  await new AgentConnectionStore(database).createToken({
+    userId: home.userId,
+    connectionId,
+    tokenHash: randomBytes(32).toString("hex"),
+    label: "Fixture",
+    accessMode: "approval-required",
+    grant: { scope: "everything" },
+  });
+  const native = {
+    backend: "mcp",
+    generation: 1,
+    runnerId: home.runnerId,
+    runnerBootId: "fixture-boot",
+    runnerConnectionId: "fixture-stream",
+    threadId: home.threadId,
+    connectionId: null,
+    admittedGrantRevision: null,
+  } as const;
+  await database
+    .insertInto("pluginServerAttempts")
+    .values([
+      { ...native, id: "legacy-native", resourceId: appId(), admittedAccessMode: null },
+      { ...native, id: "person", resourceId: appId(), threadId: null, admittedAccessMode: null },
+    ])
+    .execute();
+
+  const upgrade = await migrateToLatest(database);
+  await database
+    .insertInto("pluginServerAttempts")
+    .values([
+      { ...native, id: "native", resourceId: appId(), admittedAccessMode: "auto" },
+      {
+        ...native,
+        id: "approved",
+        resourceId: appId(),
+        connectionId,
+        admittedGrantRevision: 1,
+        admittedAccessMode: "approval-required",
+      },
+    ])
+    .execute();
+  expect(upgrade.results).toEqual([
+    { migrationName: pluginServerAdmissionMigrationName, direction: "Up", status: "Success" },
+  ]);
+  expect(
+    await database
+      .selectFrom("pluginServerAttempts")
+      .select(["id", "threadId", "connectionId", "admittedAccessMode"])
+      .orderBy("id")
+      .execute(),
+  ).toEqual([
+    {
+      id: "approved",
+      threadId: home.threadId,
+      connectionId,
+      admittedAccessMode: "approval-required",
+    },
+    {
+      id: "legacy-native",
+      threadId: home.threadId,
+      connectionId: null,
+      admittedAccessMode: "full-access",
+    },
+    { id: "native", threadId: home.threadId, connectionId: null, admittedAccessMode: "auto" },
+    { id: "person", threadId: null, connectionId: null, admittedAccessMode: null },
+  ]);
+});
+
 it("moves a Stage 5 estate forward, boots again, and decrypts every retained server secret", async () => {
   const { estate, staging, vault } = await oldEstate();
   // What 0153 left of a skills-only package: its installation, with no server. A built-in
@@ -251,6 +330,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginWorkflowAuthorityMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiBuildConnectionsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginServerAdmissionMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(

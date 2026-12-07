@@ -625,18 +625,14 @@ export class ServerPart {
     }
   }
 
-  async stopConnectionServer(
-    attempt: ServerAttempt & { readonly terminalEvidenceAt?: Date | null },
-  ): Promise<"ended" | undefined> {
+  async stopConnectionServer(attempt: ServerAttempt): Promise<"ended" | undefined> {
     const { store } = this.#options;
     if (attempt.backend !== "http-mcp") await store.fenceAttempt(attempt, "stop");
     let ended = false;
     try {
-      if (!attempt.terminalEvidenceAt) {
-        if (attempt.backend === "http") await this.#stopHttp(attempt, undefined, true);
-        else if (!(await this.mcp.stopAttempt(attempt))) throw unknown(stoppedMessage);
-        await this.#confirmAttempt(attempt);
-      }
+      if (attempt.backend === "http") await this.#stopHttp(attempt, undefined, true);
+      else if (!(await this.mcp.stopAttempt(attempt))) throw unknown(stoppedMessage);
+      await this.#confirmAttempt(attempt);
       ended = true;
     } catch {
       await store.recordContactLost(attempt.id);
@@ -858,11 +854,10 @@ export class ServerPart {
     let next: PluginPlacement;
     let execution: Execution | undefined;
     let starterUnavailable = false;
-    let narrowedStarter: ReturnType<typeof asAttempt>[number] | undefined;
     try {
       if (input) execution = await this.#admit(store.database, input, before.runnerId);
       const fence =
-        !input || connected || execution?.agentConnection
+        !input || connected || (execution && execution.actor !== "person")
           ? await this.#fence(before.runnerId, before.descriptor.kind, input?.signal)
           : undefined;
       next = await store.setDesiredState({
@@ -880,7 +875,7 @@ export class ServerPart {
             before.pluginId,
             before.generation,
           );
-          if (!previous?.connectionId) {
+          if (!previous?.admittedAccessMode) {
             if (
               (await admitServerPlacement(tx, person(before.owner), before.runnerId)).answer !==
               "now"
@@ -893,41 +888,43 @@ export class ServerPart {
           await this.availability(before.runnerId, tx);
           if (this.#options.runnerActivity?.(before.runnerId)?.asleep) throw offline();
           try {
+            const subject: AuthoritySubject = previous.connectionId
+              ? {
+                  kind: "connection",
+                  agentConnectionId: previous.connectionId,
+                  ...(previous.threadId ? { threadId: previous.threadId } : {}),
+                }
+              : { kind: "binding", bindingId: `thread:${previous.threadId}` };
             const admission = await admitCommand(tx, {
               ownerUserId: before.owner,
-              subject: {
-                kind: "connection",
-                agentConnectionId: previous.connectionId,
-                ...(previous.threadId ? { threadId: previous.threadId } : {}),
-              },
+              subject,
               command: {
                 type: "plugins.server.start",
                 pluginId: before.pluginId,
                 idempotencyKey: "reconcile",
               },
             });
-            if (!admission.execution) throw notFound();
-            // The existing start established approval. Live admission checks reach and holds
-            // the connection row through the new attempt.
+            if (
+              !admission.execution ||
+              (!previous.connectionId && admission.execution.actor !== "native")
+            )
+              throw notFound();
             if (
               (await admitServerPlacement(tx, admission.execution, before.runnerId)).answer ===
                 "not_found" ||
               admission.answer === "not_found"
             )
               throw notFound();
-            if (
-              previous.threadId &&
-              previous.admittedAccessMode &&
-              !threadAccessModeAtMost(previous.admittedAccessMode, admission.execution.mode)
-            ) {
-              // The task change may have committed just before the Home went down.
-              [narrowedStarter] = asAttempt(previous);
-              throw notFound();
-            }
+            // Both a mode that originally admitted the start and an approval last while
+            // the starter keeps that mode. No transport attempt is needed to withdraw intent.
+            if (!threadAccessModeAtMost(previous.admittedAccessMode, admission.execution.mode))
+              return "stopped";
             execution = admission.execution;
+            return;
           } catch (error) {
             starterUnavailable =
               error instanceof OpensteerError &&
+              error.reason !== "plugin-off" &&
               (error.code === "not_found" || error.code === "forbidden");
             throw error;
           }
@@ -947,10 +944,6 @@ export class ServerPart {
           : {}),
       });
     } catch (error) {
-      if (narrowedStarter) {
-        await this.stopConnectionServer(narrowedStarter);
-        return;
-      }
       if (
         starterUnavailable &&
         (await store.setLastError(
@@ -990,7 +983,12 @@ export class ServerPart {
       }
       if (submitted) await this.#haltGeneration(server);
       else await this.#confirmAttempt(attempt);
-      if (!input && execution?.agentConnection && error instanceof DeviceAccessRefusal) {
+      if (
+        !input &&
+        execution &&
+        execution.actor !== "person" &&
+        error instanceof DeviceAccessRefusal
+      ) {
         await store.finishStart(server.pluginId, server.generation, {});
         return;
       }
@@ -1544,7 +1542,7 @@ function sameFence(left: PluginServerFence, right: PluginServerFence) {
 
 function asAttempt(
   row: PluginServerAttempt,
-): readonly (ServerAttempt & Pick<PluginServerAttempt, "connectionId" | "terminalEvidenceAt">)[] {
+): readonly (ServerAttempt & { readonly connectionId: string | null })[] {
   if (row.backend === "hosted" || !row.runnerId || !row.runnerBootId || !row.runnerConnectionId)
     return [];
   return [

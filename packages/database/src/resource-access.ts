@@ -1206,7 +1206,9 @@ async function admitExecutionWith(
       ...execution,
       actor: "native",
       agentConnection: null,
-      mode: facts.runMode ?? facts.taskMode,
+      mode: subject.bindingId.startsWith("thread:")
+        ? minThreadAccessMode(facts.taskMode, facts.runMode)
+        : (facts.runMode ?? facts.taskMode),
     };
   }
   // A session acts directly and needs no Tasks switch; delegated work needs it.
@@ -2170,6 +2172,7 @@ export async function admitCommand(
   if (pluginOff)
     throw new OpensteerError({
       code: "forbidden",
+      reason: "plugin-off",
       message: "This plugin is Off for agents.",
       next: "The person can change this plugin’s access in Plugins. Continue with the tools you can use.",
     });

@@ -96,7 +96,8 @@ export interface PluginServerTransition {
   readonly expectedGeneration: number;
   readonly desiredState: PluginPlacement["desiredState"];
   readonly sourceDigest?: string | null;
-  readonly admit?: PluginAdmission;
+  /** Reconcile may withdraw a running intent under the same authority and placement fence. */
+  readonly admit?: (tx: Transaction<DatabaseSchema>) => Promise<"stopped" | void>;
   readonly handoff?: (tx: Transaction<DatabaseSchema>, placement: PluginPlacement) => Promise<void>;
 }
 
@@ -167,11 +168,7 @@ function placedServers(database: Kysely<DatabaseSchema>) {
     .select("version.server as descriptor");
 }
 
-function exactAttempt(
-  db: Kysely<DatabaseSchema>,
-  handoff: PluginServerHandoff,
-  includeEnded = false,
-) {
+function exactAttempt(db: Kysely<DatabaseSchema>, handoff: PluginServerHandoff) {
   return db
     .selectFrom("pluginServerAttempts")
     .where("resourceId", "=", handoff.resourceId)
@@ -180,7 +177,7 @@ function exactAttempt(
     .where("runnerId", "=", handoff.runnerId)
     .where("runnerBootId", "=", handoff.runnerBootId)
     .where("runnerConnectionId", "=", handoff.runnerConnectionId)
-    .$if(!includeEnded, (query) => query.where("terminalEvidenceAt", "is", null));
+    .where("terminalEvidenceAt", "is", null);
 }
 
 function sameTransport(attempt: PluginServerAttempt, handoff: PluginServerHandoff) {
@@ -380,15 +377,15 @@ export class PluginServerStore {
 
   async setDesiredState(input: PluginServerTransition): Promise<PluginPlacement> {
     return commitPersonalMutation(this.database, async (tx) => {
-      await input.admit?.(tx);
+      const desiredState = (await input.admit?.(tx)) ?? input.desiredState;
       await lockPlugin(tx, input.ownerId, input.pluginId, {
-        deleting: input.desiredState === "stopped",
+        deleting: desiredState === "stopped",
       });
       const placement = await lockedPlacement(tx, input.pluginId);
       if (
         !placement ||
         placement.version === null ||
-        (placement.retired && input.desiredState === "running")
+        (placement.retired && desiredState === "running")
       )
         throw pluginMissing();
       if (Number(placement.generation) !== input.expectedGeneration || placement.staged)
@@ -398,10 +395,10 @@ export class PluginServerStore {
       const next = {
         generation,
         generationFloor: generation,
-        desiredState: input.desiredState,
+        desiredState,
         lastError: null,
-        launchPending: input.desiredState === "running" && Boolean(input.handoff),
-        launchDigest: input.sourceDigest ?? null,
+        launchPending: desiredState === "running" && Boolean(input.handoff),
+        launchDigest: desiredState === "running" ? (input.sourceDigest ?? null) : null,
       };
       await tx
         .updateTable("pluginServers")
@@ -410,7 +407,7 @@ export class PluginServerStore {
         .execute();
       await carryPluginServerCatalogue(tx, placement, { version: placement.version, generation });
       const result = pluginPlacement({ ...placement, ...next });
-      await input.handoff?.(tx, result);
+      if (desiredState === "running") await input.handoff?.(tx, result);
       return result;
     });
   }
@@ -573,9 +570,7 @@ export class PluginServerStore {
   async fenceAttempt(handoff: PluginServerHandoff, intent: "preserve" | "stop"): Promise<boolean> {
     return commitPersonalMutation(this.database, async (tx) => {
       const row = await lockedPlacement(tx, handoff.resourceId);
-      const attempt = await exactAttempt(tx, handoff, intent === "stop")
-        .select("id")
-        .executeTakeFirst();
+      const attempt = await exactAttempt(tx, handoff).select("id").executeTakeFirst();
       if (!row || !attempt) return false;
       if (intent === "preserve") await new PluginServerStore(tx).recordContactLost(attempt.id);
       if (
@@ -730,7 +725,7 @@ export class PluginServerStore {
   async startAuthority(pluginId: string, generation: number) {
     return this.database
       .selectFrom("pluginServerAttempts")
-      .selectAll()
+      .select(["connectionId", "threadId", "admittedAccessMode"])
       .where("resourceId", "=", pluginId)
       .where("generation", "=", generation)
       .where("backend", "in", ["http", "mcp"])
@@ -743,21 +738,13 @@ export class PluginServerStore {
     );
     if (!above.length) return [];
     return this.database
-      .selectFrom("pluginServerAttempts as attempt")
-      .innerJoin("pluginServers as placement", "placement.pluginId", "attempt.resourceId")
-      .selectAll("attempt")
-      .where("attempt.threadId", "=", threadId)
-      .where("attempt.connectionId", "is not", null)
-      .where("attempt.admittedAccessMode", "in", above)
-      .where("attempt.backend", "in", ["http", "mcp"])
-      .where((eb) =>
-        eb.or([
-          eb("attempt.terminalEvidenceAt", "is", null),
-          eb("attempt.generation", "=", eb.ref("placement.generation")),
-          sql<boolean>`attempt.generation = (placement.staged->>'generation')::bigint`,
-        ]),
-      )
-      .orderBy("attempt.id")
+      .selectFrom("pluginServerAttempts")
+      .selectAll()
+      .where("threadId", "=", threadId)
+      .where("admittedAccessMode", "in", above)
+      .where("backend", "in", ["http", "mcp"])
+      .where("terminalEvidenceAt", "is", null)
+      .orderBy("id")
       .execute();
   }
 
@@ -769,6 +756,7 @@ export class PluginServerStore {
     attemptId = randomUUID(),
   ): Promise<string> {
     const connection = execution?.agentConnection;
+    const actor = execution?.actor === "person" ? undefined : execution;
     await tx
       .insertInto("pluginServerAttempts")
       .values({
@@ -776,8 +764,8 @@ export class PluginServerStore {
         id: attemptId,
         connectionId: connection?.agentConnectionId ?? null,
         admittedGrantRevision: connection?.grantRevision ?? null,
-        admittedAccessMode: connection ? execution!.mode : null,
-        threadId: execution?.threadId ?? null,
+        admittedAccessMode: actor?.mode ?? null,
+        threadId: actor?.threadId ?? null,
         createdAt: new Date(),
       })
       .execute();
