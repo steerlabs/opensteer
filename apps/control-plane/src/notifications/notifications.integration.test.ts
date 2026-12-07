@@ -1044,6 +1044,58 @@ integration("control-plane notification boundary", () => {
       ),
     ).resolves.toEqual({ deliveries: 0 });
   });
+
+  it("never claims a pending delivery whose device does not belong to the deployment owner", async () => {
+    await registerPhone({ accountId: ownerId });
+    await registerPhone({ accountId: memberId });
+    const devices = await database
+      .selectFrom("notificationDevices")
+      .select(["id", "accountId"])
+      .execute();
+    const ownerDevice = devices.find((device) => device.accountId === ownerId)!;
+    const memberDevice = devices.find((device) => device.accountId === memberId)!;
+    const ownerNotification = createId("notification");
+    const memberNotification = createId("notification");
+    const expiresAt = new Date(now.getTime() + 120_000);
+    await database
+      .insertInto("notificationDeliveries")
+      .values([
+        {
+          attempts: 0,
+          createdAt: now,
+          deploymentId,
+          deviceId: ownerDevice.id,
+          expiresAt,
+          kind: "request-opened",
+          messageId: null,
+          nextAttemptAt: now,
+          notificationId: ownerNotification,
+          preview: null,
+          requestId: createId("request"),
+          status: "pending",
+          threadId: createId("thread"),
+        },
+        {
+          attempts: 0,
+          createdAt: now,
+          deploymentId,
+          deviceId: memberDevice.id,
+          expiresAt,
+          kind: "request-opened",
+          messageId: null,
+          nextAttemptAt: now,
+          notificationId: memberNotification,
+          preview: null,
+          requestId: createId("request"),
+          status: "pending",
+          threadId: createId("thread"),
+        },
+      ])
+      .execute();
+
+    const claimed = await notifications.claimDueDeliveries({ limit: 10, now });
+    expect(claimed.map((delivery) => delivery.notificationId)).toEqual([ownerNotification]);
+  });
 });
 
 integration("control-plane reply notification migration", () => {

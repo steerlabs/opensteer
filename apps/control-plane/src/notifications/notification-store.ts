@@ -427,6 +427,7 @@ export class ControlPlaneNotificationStore {
           "notificationDevices.id",
           "notificationDeliveries.deviceId",
         )
+        .innerJoin("deployments", "deployments.id", "notificationDeliveries.deploymentId")
         .select([
           "notificationDeliveries.preview as preview",
           "notificationDevices.installationId as installationId",
@@ -449,6 +450,7 @@ export class ControlPlaneNotificationStore {
         .where("notificationDeliveries.expiresAt", ">", now)
         .where("notificationDeliveries.nextAttemptAt", "<=", now)
         .where("notificationDevices.disabledAt", "is", null)
+        .whereRef("notificationDevices.accountId", "=", "deployments.ownerAccountId")
         // A delivery of a kind this release no longer sends (a team's) is left pending, unread.
         .where("notificationDeliveries.kind", "in", AccountNotificationKindSchema.options)
         .where((expression) =>
