@@ -173,7 +173,11 @@ import {
 } from "./supervisor/personal-host-control.js";
 import { PrivateDeploymentConnectionService } from "@opensteer/client/connections";
 import { DesktopPersonalAccountLinkStore } from "./account/personal-account-link-store.js";
-import { FileMainComputerMarks, resumesAtLaunch } from "./connections/main-computer.js";
+import {
+  FileMainComputerMarks,
+  resumesAtLaunch,
+  type StoredMainComputerMarks,
+} from "./connections/main-computer.js";
 import { DesktopPersonalAccountLinkCoordinator } from "./account/personal-account-link.js";
 import { DesktopPersonalAccountService } from "./account/personal-account-service.js";
 import { DesktopPersonalAccountMutationCoordinator } from "./account/personal-account-mutation.js";
@@ -1838,11 +1842,13 @@ async function runDesktop(
   });
   // Sign out on the main computer leaves this Mac's Opensteer stopped until its account signs
   // in again (the reconciler starts it then), and one replaced by the account's Opensteer on
-  // another computer never starts again. Everything else starts as it always did.
+  // another computer never starts again. Marks that can't be read leave it stopped too: an
+  // account signing in starts it, and its Host then says whose it is. Everything else (no
+  // marks file at all, as on a Mac from before marks) starts as it always did.
   void (async () => {
     const [manifest, marks] = await Promise.all([
       personalFiles.load().catch(() => null),
-      mainComputerMarks.read().catch(() => null),
+      mainComputerMarks.read().catch((): StoredMainComputerMarks => "unreadable"),
     ]);
     if (!resumesAtLaunch(manifest?.deploymentId ?? null, marks)) return;
     await personal.resumeIfConfigured();

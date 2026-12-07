@@ -33,6 +33,7 @@ import {
   type MainComputerFacts,
   type MainComputerMarks,
   type MainComputerMarksStore,
+  type StoredMainComputerMarks,
 } from "./main-computer.js";
 
 export type { CatalogProjection, DeploymentAccessCatalogDeployment } from "./access-projection.js";
@@ -207,6 +208,14 @@ export class DeploymentAccessService {
   #directoryFailure: DeploymentAccessFailure | null = null;
   /** When the Account's list was last read successfully, or null if never. */
   #directoryReadAt: number | null = null;
+  /**
+   * The account whose list was read successfully, and the catalog read that projects it: the
+   * list is known only once that read (or a newer one) applied without failing. A list read
+   * whose projection failed, or one read for another account, is not a known list.
+   */
+  #accountList: { readonly who: AccountIdentity; readonly catalogRead: number } | null = null;
+  /** The required directory read on its way, which another required read joins. */
+  #requiredDirectoryRead: Promise<boolean> | null = null;
   /** When the last read of it finished, success or not: what the check floor counts from. */
   #directoryTriedAt: number | null = null;
   #disposed = false;
@@ -251,7 +260,7 @@ export class DeploymentAccessService {
   #signInStarted = false;
   /** This Mac's own Opensteer, from its record on disk; null when it has none. */
   #local: { readonly deploymentId: string; readonly name: string | null } | null = null;
-  #marks: MainComputerMarks | null = null;
+  #marks: StoredMainComputerMarks = null;
   /** The account, and this Mac's Opensteer, a link was refused for: never asked again. */
   #refusedFor: string | null = null;
   #mainComputer: MainComputerReconciler | null = null;
@@ -279,16 +288,24 @@ export class DeploymentAccessService {
           },
           log: (event, error) => main.log?.(event, error),
           reach: () => main.reach(),
-          recordOwner: async (owner) => {
+          readAccountList: async () => {
+            const read = this.#requiredDirectoryRead ?? this.#refreshDirectory("required", "retry");
+            await read;
+            if (!this.#mainComputerFacts().accountKnown)
+              throw new Error("The account's list of Opensteers could not be read.");
+          },
+          recordOwner: async (owner, current) => {
             const local = this.#local;
-            if (!local) return;
+            if (!local || !current()) return;
             await this.#writeMarks({
               ...this.#currentMarks(local.deploymentId),
               owner: { email: owner.email, issuer: owner.issuer, subject: owner.subject },
             });
           },
-          refused: async () => {
-            this.#refusedFor = this.#refusalKey();
+          refused: async (scope) => {
+            // Recorded for the account and Opensteer the link was tried for, never for whoever
+            // is signed in when the answer arrives.
+            this.#refusedFor = refusalKeyOf(scope.account, scope.deploymentId);
             this.#publish();
             await this.#refreshDirectory("required", "manual");
           },
@@ -302,7 +319,9 @@ export class DeploymentAccessService {
       ports.account.subscribe((state) => {
         const previous = this.#account;
         this.#account = accountState(state);
-        if (this.#account.status !== "signed-in") this.#forgetAccountList();
+        // A list read for the account before says nothing about this one.
+        if (this.#account.status !== "signed-in" || !sameSignedInAccount(previous, this.#account))
+          this.#forgetAccountList();
         this.#publish();
         // Only a newly signed-in Account changes the list. A refreshed token or
         // a re-verification of the same Account says nothing new about it.
@@ -397,6 +416,11 @@ export class DeploymentAccessService {
       this.#loadMainComputer(),
     ]);
     this.#account = accountState(account);
+    // A Sign out that didn't finish before this launch is finished first, before any pass of
+    // the reconciler could start what it stopped.
+    const interrupted = this.#signOutInterrupted()
+      ? await this.#mainComputer?.suspend()
+      : undefined;
     if (initialCatalogRead > this.#catalogAppliedRead) {
       this.#catalogAppliedRead = initialCatalogRead;
       this.#catalog = catalogResult.catalog;
@@ -413,6 +437,7 @@ export class DeploymentAccessService {
       }
       this.#publish();
     });
+    if (interrupted) await this.#finishInterruptedSignOut(interrupted);
     void this.#mainComputer?.nudge();
     if (this.#account.status === "signed-in") await this.#refreshDirectory("required", "startup");
     if (this.#selectedDeployment()?.source === "account") {
@@ -752,44 +777,132 @@ export class DeploymentAccessService {
    * stop the way a quit stops them, nothing is deleted, and it is marked as waiting for this
    * account, so signing back in as it starts it again with no setup. Anywhere else, signing out
    * is only signing out (and leaving the Opensteers this Mac joined, below the account port).
+   *
+   * The reconciler is suspended for the whole of it, from before the mark is written until the
+   * signed-out state is installed (or a failure is rolled back), so it never sees "parked by
+   * the account still signed in" mid-way and starts what Sign out is stopping.
    */
   async signOut(): Promise<void> {
     this.#assertActive();
     if (this.#account.status !== "signed-in") throw operationUnavailable("signOut");
-    await this.#accountOperation({ kind: "sign-out-of-app" }, async () => {
-      await this.#parkIfMainComputer();
-      return this.#ports.account.signOut();
+    await this.#exclusive({ kind: "sign-out-of-app" }, async (operationId) => {
+      const release = (await this.#mainComputer?.suspend()) ?? (() => undefined);
+      try {
+        await this.#accountOperationTurn(operationId, () => this.#signOutParking());
+      } finally {
+        release();
+      }
     });
   }
 
   /**
-   * "Add this Mac to Opensteer". This Mac's own Opensteer without an account, if it has one,
-   * stops and is never shown or started again; its files stay where they are. Then the
-   * account's Opensteer opens, when its computer answers.
+   * Parks this Mac's Opensteer if it is the main computer, then signs the account out. Its
+   * marks carry `signingOut` from before it stops until the sign-out has finished: a crash in
+   * between comes back stopped, and the next launch finishes the sign-out. A sign-out that
+   * fails leaves the account signed in, and then Opensteer runs again: the `signingOut` flag
+   * is dropped and the parked mark is left for the reconciler, which (once released) sees the
+   * account that parked it still signed in and starts it, as any sign-in by its account does.
+   */
+  async #signOutParking(): Promise<DesktopAccountAuthState> {
+    const parked = await this.#parkIfMainComputer();
+    let state: DesktopAccountAuthState;
+    try {
+      state = await this.#ports.account.signOut();
+    } catch (error) {
+      if (parked) await this.#settleSignOutMark(parked);
+      throw error;
+    }
+    if (parked) await this.#settleSignOutMark(parked);
+    return state;
+  }
+
+  /** The sign-out is over, one way or the other: drop `signingOut` from the parked mark. */
+  async #settleSignOutMark(deploymentId: string): Promise<void> {
+    const marks = this.#currentMarks(deploymentId);
+    if (!marks.parked?.signingOut) return;
+    await this.#writeMarks({
+      ...marks,
+      parked: { issuer: marks.parked.issuer, subject: marks.parked.subject },
+    }).catch((error: unknown) =>
+      // Left set, the next launch finishes the sign-out the person asked for.
+      this.#ports.mainComputer?.log?.("desktop.main-computer.sign-out-mark-failed", error),
+    );
+  }
+
+  /**
+   * A launch after a Sign out that didn't finish (the app quit or crashed between stopping this
+   * Mac's Opensteer and the account's sign-out): finish it, as the person asked. Opensteer is
+   * already stopped (launch doesn't start a parked one); if the account is still signed in as
+   * the one that parked it, it is signed out now, with the reconciler suspended throughout.
+   */
+  async #finishInterruptedSignOut(release: () => void): Promise<void> {
+    const local = this.#local;
+    try {
+      if (!local) return;
+      const parked = this.#currentMarks(local.deploymentId).parked;
+      if (!parked?.signingOut) return;
+      const who = accountIdentity(this.#account);
+      if (who && sameIdentity(who, parked)) {
+        await this.#exclusive({ kind: "sign-out-of-app" }, (operationId) =>
+          this.#accountOperationTurn(operationId, () => this.#ports.account.signOut()),
+        ).catch((error: unknown) =>
+          this.#ports.mainComputer?.log?.("desktop.main-computer.sign-out-resume-failed", error),
+        );
+      }
+      await this.#settleSignOutMark(local.deploymentId);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * "Add this Mac to Opensteer". The target must be one of the signed-in account's own
+   * Opensteers on another computer, from its known list (one listed but asleep or unreachable
+   * counts); anything else is refused with nothing changed. This Mac's own Opensteer without an
+   * account, if it has one, is retired (stopped, never shown or started again, its files kept)
+   * only once the target is validated and either opened, or known but not openable now because
+   * its computer is asleep or away. Opening it failing for any other reason retires nothing.
    */
   async addThisMac(deploymentId: string): Promise<{ readonly opened: boolean }> {
     this.#assertActive();
-    if (this.#account.status !== "signed-in" || !this.#ports.mainComputer)
+    if (this.#account.status !== "signed-in" || !this.#mainComputer)
       throw operationUnavailable("addThisMac");
-    const standing = mainComputerStanding(this.#mainComputerFacts());
+    // Nothing links this Mac's Opensteer between the check below and its retirement.
+    const release = await this.#mainComputer.suspend();
+    try {
+      return await this.#addThisMac(deploymentId);
+    } finally {
+      release();
+    }
+  }
+
+  async #addThisMac(deploymentId: string): Promise<{ readonly opened: boolean }> {
+    const port = this.#ports.mainComputer;
+    if (this.#account.status !== "signed-in" || !port) throw operationUnavailable("addThisMac");
+    const facts = this.#mainComputerFacts();
+    const standing = mainComputerStanding(facts);
     if (standing.here !== "none" && standing.here !== "unlinked")
       throw operationUnavailable("addThisMac");
-    const local = this.#local;
-    if (standing.here === "unlinked" && local) {
+    if (
+      !facts.accountKnown ||
+      !facts.ownedElsewhere.some((owned) => owned.deploymentId === deploymentId)
+    )
+      throw new DeploymentAccessRefusal(homeGoneSentence(this.#nameOf(deploymentId)));
+    const local = standing.here === "unlinked" ? this.#local : null;
+    const deployment = this.#catalog.deployments.find(({ id }) => id === deploymentId);
+    const openable =
+      deployment !== undefined &&
+      this.#shown(deployment) &&
+      deploymentStatusSelectable(this.#statusInfo(deployment, this.#personalSetup()).status);
+    // Opened first: a failure here throws with this Mac's own Opensteer untouched.
+    if (openable) await this.#select(deploymentId);
+    if (local) {
+      // Marked before it stops, so a crash partway still never starts it again.
       await this.#writeMarks({ ...this.#currentMarks(local.deploymentId), retired: true });
-      await this.#ports.mainComputer.park();
+      await port.park();
       this.#publish();
     }
-    const deployment = this.#catalog.deployments.find(({ id }) => id === deploymentId);
-    if (
-      !deployment ||
-      !this.#shown(deployment) ||
-      !deploymentStatusSelectable(this.#statusInfo(deployment, this.#personalSetup()).status)
-    ) {
-      return { opened: false };
-    }
-    await this.#select(deploymentId);
-    return { opened: true };
+    return { opened: openable };
   }
 
   async unlinkPersonal(): Promise<void> {
@@ -956,9 +1069,11 @@ export class DeploymentAccessService {
       // The fence is read before anything is written: a superseded operation
       // must not be able to install its result on the way out.
       if (operationId !== this.#operationId) return;
+      const previous = this.#account;
       this.#account = accountState(state);
       this.#endOperation();
-      if (this.#account.status !== "signed-in") this.#forgetAccountList();
+      if (this.#account.status !== "signed-in" || !sameSignedInAccount(previous, this.#account))
+        this.#forgetAccountList();
       this.#publish();
     } catch (error) {
       this.#failOperation(operationId);
@@ -1062,7 +1177,22 @@ export class DeploymentAccessService {
    * account still signed in, succeeded, and its catalog is the one now applied: no newer read
    * is on its way.
    */
-  async #refreshDirectory(
+  #refreshDirectory(
+    mode: "ambient" | "required",
+    trigger: Parameters<DirectoryPort["syncAccountDeployments"]>[1],
+  ): Promise<boolean> {
+    const read = this.#readDirectory(mode, trigger);
+    if (mode === "required") {
+      this.#requiredDirectoryRead = read;
+      const settled = () => {
+        if (this.#requiredDirectoryRead === read) this.#requiredDirectoryRead = null;
+      };
+      read.then(settled, settled);
+    }
+    return read;
+  }
+
+  async #readDirectory(
     mode: "ambient" | "required",
     trigger: Parameters<DirectoryPort["syncAccountDeployments"]>[1],
   ): Promise<boolean> {
@@ -1079,20 +1209,33 @@ export class DeploymentAccessService {
       if (!stillFor()) return false;
       this.#unavailable = outcome.unavailable;
       // An ambient outcome may have joined a failed sync or skipped the read.
-      if (mode === "required" || outcome.changed) {
+      const read = mode === "required" || outcome.changed;
+      if (read) {
         this.#directoryFailure = null;
         this.#directoryReadAt = readAt;
         this.#directoryTriedAt = this.#now();
       }
-      if (outcome.changed) await this.#reloadCatalog(false);
-      else this.#publish();
+      let catalogRead = this.#catalogRead;
+      if (outcome.changed) {
+        const reload = this.#reloadCatalog(false);
+        // The read that projects this list; any newer one started after it, so projects it too.
+        catalogRead = this.#catalogRead;
+        await reload;
+      }
+      // Known only for the account it was read for, and only through a projection that applies
+      // without failing (`#mainComputerFacts` checks that part, as later reads can fail too).
+      if (read && who && stillFor()) this.#accountList = { catalogRead, who };
+      this.#publish();
       return (
         stillFor() &&
         this.#directoryFailure === null &&
+        this.#catalogFailure === null &&
         this.#catalogAppliedRead === this.#catalogRead
       );
     } catch (error) {
       if (!stillFor()) return false;
+      // A failed read leaves the list unknown, whatever an earlier one said.
+      this.#accountList = null;
       this.#directoryTriedAt = this.#now();
       const failure = classifyPortFailure("directory", error);
       this.#directoryFailure = {
@@ -1159,7 +1302,12 @@ export class DeploymentAccessService {
     if (this.#disposed || this.#catalog.selectedDeploymentId !== null) return;
     const now = accountIdentity(this.#account);
     if (now === null || !sameIdentity(now, who)) return;
-    if (this.#directoryFailure !== null || this.#catalogAppliedRead !== this.#catalogRead) return;
+    if (
+      this.#directoryFailure !== null ||
+      this.#catalogFailure !== null ||
+      this.#catalogAppliedRead !== this.#catalogRead
+    )
+      return;
     if (this.#unavailable.length > 0) return;
     const shown = this.#catalog.deployments.filter(this.#shown);
     const only = shown.length === 1 ? shown[0] : undefined;
@@ -1505,6 +1653,7 @@ export class DeploymentAccessService {
   }
 
   #forgetAccountList(): void {
+    this.#accountList = null;
     this.#unavailable = [];
     this.#directoryReadAt = null;
     this.#directoryTriedAt = null;
@@ -1561,22 +1710,37 @@ export class DeploymentAccessService {
     if (!port) return;
     const [local, marks] = await Promise.all([
       port.localHome().catch(() => null),
-      port.marks.read().catch(() => null),
+      // A store that fails to say is not a store that says "no marks".
+      port.marks.read().catch((): StoredMainComputerMarks => "unreadable"),
     ]);
     if (local && this.#local === null) this.#local = local;
     this.#marks = marks;
   }
 
+  /** Whether the marks say a Sign out began and never finished. */
+  #signOutInterrupted(): boolean {
+    const local = this.#local;
+    return local !== null && this.#currentMarks(local.deploymentId).parked?.signingOut === true;
+  }
+
   /** This Mac's own Opensteer when it was replaced by the account's elsewhere, or null. */
   #retiredId(): string | null {
     const local = this.#local;
-    return local && this.#marks?.deploymentId === local.deploymentId && this.#marks.retired
+    const marks = this.#marks;
+    return local &&
+      marks !== "unreadable" &&
+      marks?.deploymentId === local.deploymentId &&
+      marks.retired
       ? local.deploymentId
       : null;
   }
 
+  /** This Mac's Opensteer's marks; fresh ones when they describe another or can't be read. */
   #currentMarks(deploymentId: string): MainComputerMarks {
-    return this.#marks?.deploymentId === deploymentId ? this.#marks : emptyMarks(deploymentId);
+    const marks = this.#marks;
+    return marks !== "unreadable" && marks?.deploymentId === deploymentId
+      ? marks
+      : emptyMarks(deploymentId);
   }
 
   async #writeMarks(marks: MainComputerMarks): Promise<void> {
@@ -1590,9 +1754,7 @@ export class DeploymentAccessService {
   #refusalKey(): string | null {
     const who = accountIdentity(this.#account);
     const local = this.#local;
-    return who && local
-      ? `${originOf(who.issuer)}\u0000${who.subject}\u0000${local.deploymentId}`
-      : null;
+    return who && local ? refusalKeyOf(who, local.deploymentId) : null;
   }
 
   #mainComputerFacts(): MainComputerFacts {
@@ -1623,7 +1785,7 @@ export class DeploymentAccessService {
     const refusalKey = this.#refusalKey();
     return {
       account: who ? { email: this.#account.email ?? null, ...who } : null,
-      accountKnown: who !== null && this.#directoryReadAt !== null,
+      accountKnown: this.#accountListKnown(who),
       link: this.#personalLink,
       local,
       localReady:
@@ -1637,22 +1799,55 @@ export class DeploymentAccessService {
     };
   }
 
-  async #parkIfMainComputer(): Promise<void> {
+  /**
+   * Whether the account's list is known for `who`: read for that account, and projected into
+   * the catalog by a read that applied and hasn't failed since. Anything else is unknown.
+   */
+  #accountListKnown(who: AccountIdentity | null): boolean {
+    const list = this.#accountList;
+    return (
+      who !== null &&
+      list !== null &&
+      sameIdentity(list.who, who) &&
+      this.#catalogAppliedRead >= list.catalogRead &&
+      this.#catalogFailure === null
+    );
+  }
+
+  /**
+   * Stops this Mac's Opensteer for Sign out when it is the account's main computer; answers
+   * its id when it marked it parked, or null when there was nothing to park. Only ever called
+   * with the reconciler suspended.
+   */
+  async #parkIfMainComputer(): Promise<string | null> {
     const port = this.#ports.mainComputer;
     const local = this.#local;
     const who = accountIdentity(this.#account);
-    if (!port || !local || !who) return;
-    if (mainComputerStanding(this.#mainComputerFacts()).here !== "main") return;
+    if (!port || !local || !who) return null;
+    if (mainComputerStanding(this.#mainComputerFacts()).here !== "main") return null;
     // Marked before it stops, so a quit or crash partway still comes back stopped, waiting
-    // for this account, never running as nobody's.
+    // for this account, never running as nobody's; and marked as signing out, so the launch
+    // after such a crash finishes the sign-out instead of starting it again.
     await this.#writeMarks({
       ...this.#currentMarks(local.deploymentId),
-      parked: { issuer: who.issuer, subject: who.subject },
+      parked: { issuer: who.issuer, signingOut: true, subject: who.subject },
     });
-    await port.park();
+    try {
+      await port.park();
+    } catch (error) {
+      // Not stopped, or not all the way: the sign-out stops here, and the account stays signed
+      // in, so Opensteer runs again (the reconciler resumes it for the account that parked it).
+      await this.#settleSignOutMark(local.deploymentId);
+      throw error;
+    }
+    return local.deploymentId;
   }
 
-  /** The account that Sign out stopped this Mac's Opensteer for signed in again: start it. */
+  /**
+   * The account that Sign out stopped this Mac's Opensteer for signed in again: start it. Also
+   * what an account signing in does for one whose marks can't be read: fresh, valid marks are
+   * written (not parked, not retired), and its Host, once it answers, says whose it is.
+   */
   async #resumeParked(): Promise<void> {
     const local = this.#local;
     if (!local) return;
@@ -1717,6 +1912,11 @@ function accountIdentity(account: DeploymentAccessSnapshot["account"]): AccountI
   return account.status === "signed-in" && account.issuer && account.subject
     ? { issuer: account.issuer, subject: account.subject }
     : null;
+}
+
+/** The account and this Mac's Opensteer a refusal was answered for. */
+function refusalKeyOf(who: AccountIdentity, deploymentId: string): string {
+  return `${originOf(who.issuer)}\u0000${who.subject}\u0000${deploymentId}`;
 }
 
 function sameIdentity(left: AccountIdentity, right: AccountIdentity): boolean {
