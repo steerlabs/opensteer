@@ -31,7 +31,7 @@ it("reads a corrupt file as no phone yet, and the next phone rewrites it", async
   await writeFile(file(), "{not json");
   const { runtimes } = clocked();
   expect(await runtimes.read()).toEqual({});
-  runtimes.saw("ios", "ios-a");
+  void runtimes.saw("ios", "ios-a");
   expect(await runtimes.read()).toEqual({ ios: [{ runtimeVersion: "ios-a", seenAt: at(0) }] });
   expect(JSON.parse(await readFile(file(), "utf8"))).toEqual(await runtimes.read());
 });
@@ -49,22 +49,22 @@ it("reads a file it could not read again next time", async () => {
 
 it("remembers only what reached the file", async () => {
   const { runtimes, advance } = clocked();
-  runtimes.saw("ios", "ios-a");
+  void runtimes.saw("ios", "ios-a");
   await runtimes.read();
   await chmod(directory, 0o500);
   advance(minute);
-  runtimes.saw("android", "android-a");
+  void runtimes.saw("android", "android-a");
   expect(await runtimes.read()).toEqual({ ios: [{ runtimeVersion: "ios-a", seenAt: at(0) }] });
   expect(console.warn).toHaveBeenCalledOnce();
 });
 
 it("keeps every phone's runtime, most recently seen first, writing a known one at most daily", async () => {
   const { runtimes, advance } = clocked();
-  runtimes.saw("ios", "ios-a");
+  void runtimes.saw("ios", "ios-a");
   advance(minute);
-  runtimes.saw("ios", "ios-b");
+  void runtimes.saw("ios", "ios-b");
   advance(minute);
-  runtimes.saw("android", "android-a");
+  void runtimes.saw("android", "android-a");
   const both = {
     ios: [
       { runtimeVersion: "ios-b", seenAt: at(minute) },
@@ -77,13 +77,13 @@ it("keeps every phone's runtime, most recently seen first, writing a known one a
 
   // The phone seen last checks in again within the day: nothing to write.
   advance(minute);
-  runtimes.saw("ios", "ios-b");
+  void runtimes.saw("ios", "ios-b");
   expect(await runtimes.read()).toEqual(both);
   expect(await readFile(file(), "utf8")).toBe(written);
 
   // The other phone checks in within the day: it is the one seen last now.
   advance(minute);
-  runtimes.saw("ios", "ios-a");
+  void runtimes.saw("ios", "ios-a");
   const reordered = [
     { runtimeVersion: "ios-a", seenAt: at(4 * minute) },
     { runtimeVersion: "ios-b", seenAt: at(minute) },
@@ -93,7 +93,7 @@ it("keeps every phone's runtime, most recently seen first, writing a known one a
 
   // A day later the first is written again.
   advance(24 * 60 * minute);
-  runtimes.saw("ios", "ios-a");
+  void runtimes.saw("ios", "ios-a");
   expect((await runtimes.read()).ios).toEqual([
     { runtimeVersion: "ios-a", seenAt: at(24 * 60 * minute + 4 * minute) },
     { runtimeVersion: "ios-b", seenAt: at(minute) },
@@ -103,7 +103,7 @@ it("keeps every phone's runtime, most recently seen first, writing a known one a
 it("forgets the least recently seen runtime past eight on a platform", async () => {
   const { runtimes, advance } = clocked();
   for (let n = 0; n < 9; n += 1) {
-    runtimes.saw("android", `android-${n}`);
+    void runtimes.saw("android", `android-${n}`);
     advance(minute);
   }
   const android = (await runtimes.read()).android ?? [];
