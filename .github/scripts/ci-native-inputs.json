@@ -439,6 +439,7 @@
     "apps/host/src/plugins/plugin-approval-device.ts",
     "apps/host/src/plugins/plugin-authority.ts",
     "apps/host/src/plugins/plugin-executions.ts",
+    "apps/host/src/plugins/plugin-home-calls.ts",
     "apps/host/src/plugins/plugin-home-tools.ts",
     "apps/host/src/plugins/plugin-icons.ts",
     "apps/host/src/plugins/plugin-oauth-routes.ts",
