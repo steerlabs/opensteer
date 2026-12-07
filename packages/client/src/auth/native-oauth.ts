@@ -200,6 +200,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
   readonly #scheduleExpiry: (callback: () => void, delayMilliseconds: number) => () => void;
   readonly #store: ProtectedAuthStore;
   #accountDetail: string | null = null;
+  #accountCredentialRetained = false;
   /** The last account sign-in's failure to save what the account answered, as it was thrown. */
   #accountStorageFailure: ClientOperationError | null = null;
   #accountFlowGeneration = 0;
@@ -1130,6 +1131,14 @@ export class NativeOAuthManager implements HostCredentialProvider {
       throw new Error("Sign in to this Account before connecting this Mac.");
   }
 
+  /**
+   * Whether the last {@link signOutAccount} left the Account credential saved, so the next
+   * launch would restore the Account it signed out.
+   */
+  get accountCredentialRetained(): boolean {
+    return this.#accountCredentialRetained;
+  }
+
   async signOutAccount(): Promise<DesktopAccountAuthState> {
     this.#assertStorageReady();
     this.#removePending((flow) => flow.kind === "account");
@@ -1146,8 +1155,10 @@ export class NativeOAuthManager implements HostCredentialProvider {
     this.#accountDetail = null;
     await this.#emitAccount();
     let detail: string | null = null;
+    this.#accountCredentialRetained = true;
     try {
       await this.#clearPersistedAccount();
+      this.#accountCredentialRetained = false;
     } catch (error) {
       detail = publicError(error, "Signed out locally; the saved credential could not be removed.");
     }

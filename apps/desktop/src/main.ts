@@ -1497,6 +1497,7 @@ async function runDesktop(
       beginSignIn: () => nativeAuth.beginAccountSignIn(),
       currentState: () => nativeAuth.state(),
       signOut: () => nativeAuth.signOutAccount(),
+      credentialRetained: () => nativeAuth.accountCredentialRetained,
       subscribe: (listener) => nativeAuth.subscribe(listener),
     },
     catalog: {

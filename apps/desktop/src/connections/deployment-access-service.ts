@@ -54,6 +54,11 @@ interface AccountPort {
   beginSignIn(): Promise<DesktopAccountAuthState>;
   currentState(): Promise<DesktopAccountAuthState>;
   signOut(): Promise<DesktopAccountAuthState>;
+  /**
+   * Whether the last sign-out left the account's saved credential on disk, so a relaunch
+   * would restore the account it signed out.
+   */
+  credentialRetained?(): boolean;
   subscribe(listener: (state: DesktopAccountAuthState) => void): () => void;
 }
 
@@ -346,6 +351,19 @@ export class DeploymentAccessService {
         // when the account's state next says.
         if (this.#interruptedSignOut && this.#initialized)
           void this.#finishInterruptedSignOut(started);
+        // A Sign out whose saved credential stayed on disk is released only by the person
+        // signing in here again.
+        else if (
+          started &&
+          this.#account.status === "signed-in" &&
+          this.#initialized &&
+          this.#signOutInterrupted()
+        ) {
+          const local = this.#local!;
+          void this.#settleSignOutMark(local.deploymentId).then(() =>
+            this.#mainComputer?.nudge(),
+          );
+        }
         if (this.#account.status === "signed-in" && !sameSignedInAccount(previous, this.#account)) {
           const who = accountIdentity(this.#account);
           // The place left waiting for this sign-in reopens with it; any other
@@ -787,7 +805,11 @@ export class DeploymentAccessService {
       if (parked) await this.#settleSignOutMark(parked);
       throw error;
     }
-    if (parked) await this.#settleSignOutMark(parked);
+    // Until the saved credential is gone, a relaunch would restore the account and read as it
+    // signing in again: the mark stays, so that launch finishes this sign-out instead, and only
+    // a sign-in the person makes here releases it.
+    if (parked && !this.#ports.account.credentialRetained?.())
+      await this.#settleSignOutMark(parked);
     return state;
   }
 
@@ -836,11 +858,17 @@ export class DeploymentAccessService {
       if (!local || !parked?.signingOut) return;
       const who = accountIdentity(this.#account);
       if (who && sameIdentity(who, parked) && !signedInHere) {
-        await this.#exclusive({ kind: "sign-out-of-app" }, (operationId) =>
+        const signedOut = await this.#exclusive({ kind: "sign-out-of-app" }, (operationId) =>
           this.#accountOperationTurn(operationId, () => this.#ports.account.signOut()),
-        ).catch((error: unknown) =>
-          this.#ports.mainComputer?.log?.("desktop.main-computer.sign-out-resume-failed", error),
+        ).then(
+          () => true,
+          (error: unknown) => {
+            this.#ports.mainComputer?.log?.("desktop.main-computer.sign-out-resume-failed", error);
+            return false;
+          },
         );
+        // Still on disk: the next launch tries again.
+        if (signedOut && this.#ports.account.credentialRetained?.()) return;
       }
       await this.#settleSignOutMark(local.deploymentId);
     } finally {

@@ -193,6 +193,22 @@ describe("NativeOAuthManager", () => {
     fixture.manager.dispose();
   });
 
+  it("says when a sign-out left the Account credential saved", async () => {
+    const fixture = await managerFixture();
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    const clear = vi
+      .spyOn(fixture.store, "clearAccount")
+      .mockRejectedValueOnce(new Error("storage unavailable"));
+    await fixture.manager.signOutAccount();
+    expect(fixture.manager.accountCredentialRetained).toBe(true);
+    clear.mockRestore();
+    await fixture.signInAccount();
+    await fixture.manager.signOutAccount();
+    expect(fixture.manager.accountCredentialRetained).toBe(false);
+    fixture.manager.dispose();
+  });
+
   it("hydrates the saved Account without retiring its browser credential", async () => {
     const fixture = await managerFixture();
     await fixture.manager.initialize();

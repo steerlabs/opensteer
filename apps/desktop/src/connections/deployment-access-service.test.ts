@@ -3399,6 +3399,32 @@ describe("the main computer", () => {
       mac.service.dispose();
     });
 
+    it("whose saved credential stays on disk keeps the sign-out pending until a new sign-in here", async () => {
+      const mac = mainComputer();
+      await mac.start();
+      Object.assign(mac.fixture.ports.account, { credentialRetained: () => true });
+      mac.fixture.signOut.mockImplementation(async () => {
+        mac.fixture.emitAccount(signedOutState());
+        return signedOutState();
+      });
+      await mac.service.signOut();
+      await settle();
+      await mac.service.mainComputerSettled();
+      // A relaunch that restores the saved account finishes the sign-out instead of resuming.
+      expect(mac.marks()?.parked).toEqual({ ...ada, signingOut: true });
+      expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
+      // Only the person signing in here again releases it.
+      await mac.service.signIn();
+      mac.fixture.emitAccount(signedInAccount(ada));
+      await settle();
+      await mac.service.mainComputerSettled();
+      await settle();
+      await mac.service.mainComputerSettled();
+      expect(mac.fixture.ports.personal.start).toHaveBeenCalledTimes(1);
+      expect(mac.marks()?.parked).toBeNull();
+      mac.service.dispose();
+    });
+
     it("that fails at the account leaves it signed in, and Opensteer running again", async () => {
       const mac = mainComputer();
       await mac.start();
