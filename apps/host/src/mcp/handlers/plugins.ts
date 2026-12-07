@@ -220,6 +220,7 @@ export class PluginToolHandlers {
       };
       const detail = installed.find(({ plugin }) => plugin.id === id);
       if (!detail) {
+        if (row.sandbox) return { ...base, details: "load on use" as const };
         const blocked = provider?.blocked;
         return {
           ...base,

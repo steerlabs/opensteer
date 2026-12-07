@@ -481,15 +481,15 @@ export function discoverHandler(
           ...result.local,
         ].map((plugin): DiscoverItem => {
           const pluginId = localToolPath(plugin.slug);
-          const { blocked } = plugin;
+          const readiness = "status" in plugin ? plugin : undefined;
           return {
             id: pluginId,
             kind: "plugin",
             name: plugin.name,
             access: plugin.access === "all" ? "read-write" : "read-only",
-            reachable: plugin.status === "active",
+            ...(readiness ? { reachable: readiness.status === "active" } : {}),
             // What keeps it, as a call to it says it.
-            ...(blocked ? { blocked } : {}),
+            ...(readiness?.blocked ? { blocked: readiness.blocked } : {}),
             untrusted: true,
             use: itemUse("discover", "id", pluginId),
           };

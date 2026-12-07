@@ -127,13 +127,31 @@ export const plugin_resume = defineAgentTool({
   output: directExecutionOutput,
 });
 const versionNumber = z.number().int().positive();
+const installedPlugin = z.object({
+  id,
+  name: z.string(),
+  slug: z.string().nullable(),
+  version: versionNumber.nullable(),
+  hasPage: z.boolean(),
+  server: z
+    .object({
+      computerId: z.string().nullable(),
+      state: z.string(),
+      localUrl: z.string().optional(),
+    })
+    .nullable(),
+  versions: z.array(z.object({ version: versionNumber, active: z.boolean() })),
+  versionCount: z.number().int().nonnegative(),
+  access: z.enum(["all", "read-only"]),
+  toolCount: z.number().int().nonnegative().optional(),
+});
 export const opensteer_plugin_list = defineAgentTool({
   name: "opensteer_plugin_list",
   title: "List plugins",
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions and linked accounts. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. A server shows its computer and state, and a page server its localUrl to call from that computer.",
+    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. A server shows its computer and state, and a page server its localUrl to call from that computer.",
   input: z.strictObject({
     pluginId: id.optional(),
     hasPage: z.boolean().optional(),
@@ -154,33 +172,19 @@ export const opensteer_plugin_list = defineAgentTool({
       }),
     ),
     plugins: z.array(
-      z.object({
-        id,
-        name: z.string(),
-        slug: z.string().nullable(),
-        version: versionNumber.nullable(),
-        hasPage: z.boolean(),
-        server: z
-          .object({
-            computerId: z.string().nullable(),
-            state: z.string(),
-            localUrl: z.string().optional(),
-          })
-          .nullable(),
-        versions: z.array(z.object({ version: versionNumber, active: z.boolean() })),
-        versionCount: z.number().int().nonnegative(),
-        requirements: z.record(
-          z.string(),
-          z.object({ scope: z.enum(["app", "user"]), provider: z.string() }),
-        ),
-        access: z.enum(["all", "read-only"]),
-        links: z.array(
-          z.object({ requirement: z.string(), scope: z.string(), account: z.string() }),
-        ),
-        toolCount: z.number().int().nonnegative().optional(),
-        status: z.string(),
-        blocked: BlockedSchema.optional(),
-      }),
+      installedPlugin
+        .extend({
+          requirements: z.record(
+            z.string(),
+            z.object({ scope: z.enum(["app", "user"]), provider: z.string() }),
+          ),
+          links: z.array(
+            z.object({ requirement: z.string(), scope: z.string(), account: z.string() }),
+          ),
+          status: z.string(),
+          blocked: BlockedSchema.optional(),
+        })
+        .or(installedPlugin.extend({ details: z.literal("load on use") })),
     ),
     cursor: z.string().nullable(),
     pluginsUnavailable: z.literal(true).optional(),

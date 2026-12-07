@@ -541,7 +541,7 @@ test("reads a 25-plugin page in constant statements and lists installed sandboxe
         { caller, operationKey: randomUUID() },
       );
       expect(listed).toMatchObject({
-        plugins: [expect.objectContaining({ id: plugin, versionCount: 1 })],
+        plugins: [expect.objectContaining({ id: plugin, versionCount: 1, details: "load on use" })],
       });
       expect(idleService.state()).toEqual(idle);
     } finally {
@@ -3020,6 +3020,27 @@ test("an empty many account slot is usable and changed consent needs owner revie
     next: expect.stringContaining("review the changed account link in Plugins"),
   };
   expect(await toolList()).toMatchObject({ status: "unavailable", blocked: guidance });
+  const stoppedService = createPluginService(join(directory, "stopped-readiness"));
+  const stoppedMcp = createPluginMcp(stoppedService);
+  try {
+    const stopped = stoppedService.state();
+    expect(stopped.status).toBe("stopped");
+    const listed = await stoppedMcp.callTool(
+      "token",
+      "opensteer_plugin_list",
+      { pluginId: id },
+      { caller, operationKey: randomUUID() },
+    );
+    const [sandbox] = z.object({ plugins: z.array(z.looseObject({})) }).parse(listed).plugins;
+    expect.soft(sandbox).toMatchObject({ id, details: "load on use" });
+    for (const field of ["status", "requirements", "links", "blocked"]) {
+      expect.soft(sandbox).not.toHaveProperty(field);
+    }
+    expect(stoppedService.state()).toEqual(stopped);
+  } finally {
+    await stoppedMcp.close();
+    await stoppedService.close();
+  }
   expect(await call(caller, "plugin_search", { namespace: slug })).toMatchObject({
     unavailableApps: expect.arrayContaining([
       expect.objectContaining({ app: id, blocked: guidance }),
