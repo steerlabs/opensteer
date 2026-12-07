@@ -168,7 +168,7 @@ async function fixture(test: TestContext) {
   ): Extract<PluginCommand, { type: "plugins.publish" }> => ({
     type: "plugins.publish",
     idempotencyKey: key,
-    pluginId: draft.pluginId,
+    ...(key === "first" ? {} : { pluginId: draft.pluginId }),
     name: "Server fixture",
     parts: {
       server: {

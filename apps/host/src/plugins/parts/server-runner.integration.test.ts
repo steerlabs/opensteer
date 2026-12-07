@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
-import { hostApiVersion } from "@opensteer/protocol";
+import { hostApiVersion } from "@opensteer/deployment-authority";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { expect, it, vi } from "vitest";
