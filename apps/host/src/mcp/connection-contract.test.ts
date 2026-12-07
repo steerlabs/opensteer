@@ -381,30 +381,12 @@ describe("the connection's actual MCP listing", () => {
     },
   );
 
-  it.each([
-    ["a managed Cloud Home", false],
-    ["a self-hosted Linux Home with no Passwords broker", () => false],
-  ] as const)(
-    "omits both Passwords tools and their instructions on %s",
-    async (_home, available) => {
-      const { tools, instructions } = await measureMcpContext("connection", {
-        grant: full,
-        connectionPasswords: available,
-      });
-      expect(tools.map(({ name }) => name)).not.toContain("saved_login_request");
-      expect(tools.map(({ name }) => name)).not.toContain("card_request");
-      expect(instructions).not.toMatch(/saved_login_request|card_request|Opensteer fills/u);
-      expect(
-        unavailableMentions(
-          JSON.stringify(tools) + instructions,
-          new Set(tools.map(({ name }) => name)),
-        ),
-      ).toEqual([]);
-      expect(tools.find(({ name }) => name === "browser_connect")?.description).toContain(
-        "context.newCDPSession(page) works",
-      );
-    },
-  );
+  it("offers both Passwords tools on every Home: saved logins and cards belong to each Mac", async () => {
+    const { tools, instructions } = await measureMcpContext("connection", { grant: full });
+    expect(tools.map(({ name }) => name)).toContain("saved_login_request");
+    expect(tools.map(({ name }) => name)).toContain("card_request");
+    expect(instructions).not.toMatch(/Home computer|main computer|Home Mac/u);
+  });
 
   it("answers every refusal outside the grant as not_found, same words, no reason and no advice", () => {
     // Written out, so taking a refusal off the list fails here.

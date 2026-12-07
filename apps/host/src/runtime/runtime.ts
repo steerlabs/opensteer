@@ -4222,14 +4222,6 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
     });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
-      connectionPasswords: () => {
-        const hosting = initializedPersonal?.options.hostingComputerId;
-        return (
-          !config.managedHome &&
-          hosting !== undefined &&
-          computerApps.passwordSignInSupported(hosting)
-        );
-      },
       savedLogins,
       pluginExecutions,
       requestHold,

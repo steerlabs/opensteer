@@ -9,7 +9,9 @@ export function savedLoginAgentResult(result: SavedLoginResult, request: Request
       ? requestPendingGuidance
       : result.status === "ready"
         ? "Use loginRef to sign in and continue the task."
-        : "No saved login was released. Continue without it and report the reason.";
+        : result.status === "unavailable" && result.reason === "no-passwords-in-this-browser"
+          ? noPasswordsHere("login")
+          : "No saved login was released. Continue without it and report the reason.";
   return {
     ...(request
       ? requestResult(request, next, "replayed" in result && result.replayed === true)
@@ -33,7 +35,9 @@ export function cardAgentResult(result: UseCardResult, request: Request | null) 
         ? "Use cardRef to fill the approved card."
         : result.status === "needs-approval"
           ? "No card was released. Ask the parent task to request the person's approval."
-          : "No card was released. Continue without it and report the reason.";
+          : result.status === "unavailable" && result.reason === "no-passwords-in-this-browser"
+            ? noPasswordsHere("card")
+            : "No card was released. Continue without it and report the reason.";
   return {
     ...(request
       ? requestResult(request, next)
@@ -49,6 +53,11 @@ export function cardAgentResult(result: UseCardResult, request: Request | null) 
       : {}),
     ...(result.status === "unavailable" ? { reason: result.reason } : {}),
   };
+}
+
+/** Names no other computer: which ones the agent may use is its grant's to say. */
+function noPasswordsHere(credential: "login" | "card"): string {
+  return `No saved ${credential} was released: saved passwords and cards belong to each Mac, and this browser is not on a Mac that has them. Continue without it and report the reason.`;
 }
 
 export function chromeCookiesAgentResult(result: ChromeCookiesResult, request: Request | null) {
