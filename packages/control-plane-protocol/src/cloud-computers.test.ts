@@ -72,6 +72,12 @@ describe("Cloud Computer provisioner wire contract", () => {
     expect(CloudComputerDesiredSchema.parse(computer)).toEqual(computer);
   });
 
+  it("round trips waitingToAdopt on desired state", () => {
+    const { bootstrapToken: _, ...tokenless } = desired;
+    const waiting = { ...tokenless, bootCompleted: false, waitingToAdopt: true };
+    expect(CloudComputerDesiredSchema.parse(waiting)).toEqual(waiting);
+  });
+
   it.each([
     { generation: 0 },
     { hostname: "home.example.com/surprise" },
