@@ -100,7 +100,7 @@ export function computerUseHoldingOf(
  * Removing an app or a phone takes its approval back, so any session holding
  * it ends now rather than running on authority nobody has any more.
  */
-export async function endComputerUseSessions(
+async function endComputerUseSessions(
   computerUse: Pick<DeviceComputerUseGateway, "closeForConnection"> | null,
   definitions: readonly IntegrationDefinition[],
   removed: readonly RemovedDeviceComputerApp[],

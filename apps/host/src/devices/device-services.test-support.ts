@@ -20,8 +20,6 @@ export interface DeviceServicesTestHarness {
   readonly computerAccess: DeviceService["computerAccess"];
   readonly listCallableTools: DeviceService["listCallableTools"];
   readonly installCatalogDefinition: DeviceService["installDefinition"];
-  /** Takes an installation away as the store does, and ends the sessions holding its apps. */
-  uninstallIntegration(input: Parameters<IntegrationPlatformStore["uninstall"]>[0]): Promise<void>;
   readonly access: AccessRequests;
   readonly devices: DeviceService;
   readonly store: IntegrationPlatformStore;
@@ -57,8 +55,6 @@ export function createDeviceServices(
     computerAccess: (input, run, tools) => devices.computerAccess(input, run, tools),
     listCallableTools: (input) => devices.listCallableTools(input),
     installCatalogDefinition: (input) => devices.installDefinition(input),
-    uninstallIntegration: async (input) =>
-      devices.endSessionsForRemovedApps((await options.store.uninstall(input)).removedApps),
     callTool: (callable, args, caller, signal) => devices.callTool(callable, args, caller, signal),
     close: () => devices.close(),
   };

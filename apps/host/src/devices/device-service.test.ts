@@ -440,7 +440,7 @@ describe("DeviceService computer invocation", () => {
     await expect(call).resolves.toMatchObject({ structuredContent: { accepted: true } });
   });
 
-  it.each(["revoke", "downgrade", "narrow", "disconnect", "uninstall"] as const)(
+  it.each(["revoke", "downgrade", "narrow", "disconnect"] as const)(
     "does not send a resolved write when %s wins before admission",
     async (mutation) => {
       const callable = computerCallable("write");
@@ -554,17 +554,6 @@ describe("DeviceService computer invocation", () => {
             sessionReset: null,
           };
         }),
-        uninstall: vi.fn(async () => {
-          connected = false;
-          authority = [];
-          return {
-            cancelledRequestIds: [],
-            installation: callable.installation,
-            removedConnectionIds: [connection.id],
-            removedApps: [],
-            removedServerIds: [callable.server.id],
-          };
-        }),
       };
       const service = platform({
         computerApps: {
@@ -614,17 +603,11 @@ describe("DeviceService computer invocation", () => {
           requestId: "narrow-race",
           runnerId,
         });
-      } else if (mutation === "disconnect") {
+      } else {
         await service.devices.computerAppApprovals.disconnectComputerConnection({
           connectionId: callable.grant.connectionId!,
           ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
           requestId: "disconnect-race",
-        });
-      } else {
-        await service.uninstallIntegration({
-          actorUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-          installationId: callable.installation.id,
-          requestId: "uninstall-race",
         });
       }
       releaseLookup();

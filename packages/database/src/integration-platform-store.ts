@@ -60,7 +60,6 @@ export class IntegrationPlatformStore {
   /** Access Requests for device data apps, which `requests` creates and settles. */
   readonly integrationRequests: IntegrationRequestStore;
   readonly install: IntegrationInstallStore["install"];
-  readonly uninstall: IntegrationInstallStore["uninstall"];
   readonly listInstallations: IntegrationInstallStore["listInstallations"];
   readonly installationsForPlugin: IntegrationInstallStore["installationsForPlugin"];
   readonly listComputerDeviceIdsForInstallation: IntegrationInstallStore["listComputerDeviceIdsForInstallation"];
@@ -190,7 +189,6 @@ export class IntegrationPlatformStore {
       this.requests,
     );
     this.install = this.installations.install.bind(this.installations);
-    this.uninstall = this.installations.uninstall.bind(this.installations);
     this.listInstallations = this.installations.listInstallations.bind(this.installations);
     this.installationsForPlugin = this.installations.installationsForPlugin.bind(
       this.installations,

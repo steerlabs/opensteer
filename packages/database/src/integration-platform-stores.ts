@@ -1,6 +1,5 @@
 import { isRecord } from "@opensteer/shared/isRecord";
 import { createHash } from "node:crypto";
-import { lockRequestThreads } from "./request-persistence.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { liveConnection } from "./connection-liveness.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
@@ -363,24 +362,8 @@ export interface InstallIntegrationMutation {
   readonly installation: IntegrationInstallation;
 }
 
-export interface UninstallIntegrationInput {
-  readonly administration?: AdministrationCommandIdentity | undefined;
-  readonly actorUserId: UserId;
-  readonly installationId: IntegrationInstallationId;
-  readonly requestId: string;
-}
-
-export interface UninstallIntegrationMutation {
-  readonly cancelledRequestIds: readonly RequestId[];
-  readonly installation: IntegrationInstallation;
-  readonly removedConnectionIds: readonly IntegrationConnectionId[];
-  readonly removedApps: readonly RemovedComputerApp[];
-  readonly removedServerIds: readonly IntegrationServerId[];
-}
-
 export type RevokeComputerConnectionSelector =
   | { readonly connectionId: IntegrationConnectionId; readonly ownerUserId: UserId }
-  | { readonly installationId: IntegrationInstallationId }
   | { readonly deviceId: DeviceId }
   | { readonly runnerId: RunnerId };
 
@@ -406,7 +389,6 @@ export type { ComputerAppAccessSettlement } from "./computer-app-approvals.js";
 export async function revokeComputerConnectionsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   selector: RevokeComputerConnectionSelector,
-  requestThreadIds: readonly import("@opensteer/core").ThreadId[] = [],
 ): Promise<RevokeComputerConnectionsMutation> {
   let query = transaction
     .selectFrom("integrationConnections")
@@ -433,10 +415,8 @@ export async function revokeComputerConnectionsInTransaction(
       .where("integrationConnections.ownerUserId", "=", selector.ownerUserId);
   } else if ("deviceId" in selector) {
     query = query.where(computerConnectionDeviceId, "=", selector.deviceId);
-  } else if ("runnerId" in selector) {
-    query = query.where("integrationConnections.runnerId", "=", selector.runnerId);
   } else {
-    query = query.where("integrationServers.installationId", "=", selector.installationId);
+    query = query.where("integrationConnections.runnerId", "=", selector.runnerId);
   }
   const discoveredConnections = await query.execute();
   const discoveredIds = discoveredConnections.map(({ id }) => id);
@@ -448,46 +428,20 @@ export async function revokeComputerConnectionsInTransaction(
         eb.or([eb("id", "in", discoveredIds), eb("sourceConnectionId", "in", discoveredIds)]),
       )
       .orderBy("id", "asc")
-      .$call((fence) =>
-        "installationId" in selector
-          ? // FOR UPDATE: uninstall deletes the computer and dependent channel rows.
-            fence.forUpdate()
-          : fence.forNoKeyUpdate(),
-      )
+      .forNoKeyUpdate()
       .execute();
   const connections = await query
     .orderBy("integrationConnections.id", "asc")
-    .$call((query) =>
-      "installationId" in selector
-        ? // FOR UPDATE: Uninstall deletes the installation's computer connections.
-          query.forUpdate("integrationConnections")
-        : query.forNoKeyUpdate("integrationConnections"),
-    )
+    .forNoKeyUpdate("integrationConnections")
     .execute();
   // Removing an app takes its approval back, and no more than its own: only
-  // the whole-computer and whole-installation selectors are wider than one
-  // `(deviceId, definitionId, appKey)`.
+  // the whole-computer selectors are wider than one `(deviceId, definitionId, appKey)`.
   const revokedSetupRequestIds = await (async (): Promise<readonly string[]> => {
     if ("deviceId" in selector || "runnerId" in selector) {
       return deleteComputerAppSetupRequestsInTransaction(transaction, {
         deviceId:
           "deviceId" in selector ? selector.deviceId : DeviceIdSchema.parse(selector.runnerId),
       });
-    }
-    if ("installationId" in selector) {
-      const installation = await transaction
-        .selectFrom("integrationInstallations")
-        .select("manifest")
-        .where("id", "=", selector.installationId)
-        .executeTakeFirst();
-      const definition = IntegrationDefinitionSummarySchema.safeParse(
-        installation?.manifest.definition,
-      );
-      return definition.success
-        ? deleteComputerAppSetupRequestsInTransaction(transaction, {
-            definitionId: definition.data.id,
-          })
-        : [];
     }
     const connection = connections.find(({ id }) => id === selector.connectionId);
     if (!connection?.deviceId) return [];
@@ -508,14 +462,7 @@ export async function revokeComputerConnectionsInTransaction(
       .where("connectionId", "in", connectionIds)
       .where("revokedAt", "is", null)
       .orderBy("id", "asc")
-      // Uninstall deletes these grants after it has locked the tools below, so
-      // the strongest lock it will need on them is taken here, before the tools'.
-      .$call((fence) =>
-        "installationId" in selector
-          ? // FOR UPDATE: uninstall deletes these grants.
-            fence.forUpdate()
-          : fence.forNoKeyUpdate(),
-      )
+      .forNoKeyUpdate()
       .execute();
     await transaction
       .updateTable("integrationGrants")
@@ -569,7 +516,6 @@ export async function revokeComputerConnectionsInTransaction(
     transaction,
     dependentChannels.map(({ id }) => id),
   );
-  await lockRequestThreads(transaction, requestThreadIds);
   const requestIds = new Set<RequestId>();
   for (const connection of connections) {
     const pending = await transaction
@@ -582,8 +528,7 @@ export async function revokeComputerConnectionsInTransaction(
       .where("integrationRequestDetails.installationId", "=", connection.installationId)
       // Removing one computer invalidates only Requests that chose that exact
       // connection. An unpinned Request remains actionable through another
-      // computer, or after the owner enables the app again. Installation
-      // removal separately cancels every remaining Request below.
+      // computer, or after the owner enables the app again.
       .where("integrationRequestDetails.requestedConnectionId", "=", connection.id)
       .where((expression) =>
         expression.or([
@@ -634,230 +579,6 @@ export async function revokeComputerConnectionsInTransaction(
     connectionIds,
     removedApps,
   };
-}
-
-/**
- * Disabled rows retain their unique name, so uninstall deletes them to permit reinstalling.
- * Resolved Request details detach to preserve their history; pending Requests are cancelled.
- */
-export async function uninstallIntegrationInTransaction(
-  transaction: Transaction<DatabaseSchema>,
-  input: UninstallIntegrationInput,
-): Promise<UninstallIntegrationMutation> {
-  const existing = await transaction
-    .selectFrom("integrationInstallations")
-    .selectAll()
-    .where("id", "=", input.installationId)
-    .executeTakeFirst();
-  if (!existing)
-    throw new OpensteerError({ code: "not_found", message: "Integration installation not found" });
-  // The shared prefix in ./lock-order.ts serializes competing operations on
-  // this installation identity before either materializes its resources.
-  await lockIntegrationInstallationIdentityInTransaction(transaction, {
-    name: existing.name,
-    provenance: existing.provenance,
-    sourceKind: existing.sourceKind,
-  });
-  const row = await transaction
-    .selectFrom("integrationInstallations")
-    .selectAll()
-    .where("id", "=", input.installationId)
-    // FOR UPDATE: Uninstall deletes this integration installation.
-    .forUpdate()
-    .executeTakeFirst();
-  if (!row) {
-    throw new OpensteerError({ code: "not_found", message: "Integration installation not found" });
-  }
-  const installation = installationFromRow(row);
-  const now = new Date();
-  const removedServers = await transaction
-    .selectFrom("integrationServers")
-    .select("id")
-    .where("installationId", "=", installation.id)
-    .orderBy("id", "asc")
-    // FOR UPDATE: Uninstall deletes these integration servers.
-    .forUpdate()
-    .execute();
-  const serverIds = removedServers.map(({ id }) => id);
-  const requestThreads = await transaction
-    .selectFrom("requests")
-    .innerJoin("integrationRequestDetails", "integrationRequestDetails.requestId", "requests.id")
-    .select("requests.originatingThreadId")
-    .distinct()
-    .where("requests.kind", "=", "integration.access")
-    .where("requests.status", "=", "pending")
-    .where("integrationRequestDetails.installationId", "=", installation.id)
-    .execute();
-  const requestThreadIds = requestThreads.map(({ originatingThreadId }) => originatingThreadId);
-  const uninstallIds = await uninstallConnectionIds(transaction, serverIds);
-  const revokedComputerConnections = await revokeComputerConnectionsInTransaction(
-    transaction,
-    {
-      installationId: installation.id,
-    },
-    requestThreadIds,
-  );
-  // A server a computer runs goes with its plugin, and so does the approval
-  // it waits on there.
-  if (serverIds.length > 0) {
-    await transaction
-      .deleteFrom("computerAppSetupRequests")
-      .where("kind", "=", "server")
-      .where("definitionId", "in", serverIds)
-      .execute();
-  }
-  const pendingAccessRequests = await transaction
-    .selectFrom("requests")
-    .innerJoin("integrationRequestDetails", "integrationRequestDetails.requestId", "requests.id")
-    .select("requests.id")
-    .where("requests.kind", "=", "integration.access")
-    .where("requests.status", "=", "pending")
-    .where("integrationRequestDetails.installationId", "=", installation.id)
-    .execute();
-  await lockRequestThreads(transaction, requestThreadIds);
-  const remainingCancelledRequestIds = pendingAccessRequests.map(({ id }) => id);
-  await cancelPending(transaction, {
-    reason: "resource-deleted",
-    requestIds: remainingCancelledRequestIds,
-    resolvedAt: now,
-  });
-  const cancelledRequestIds = [
-    ...new Set([
-      ...revokedComputerConnections.cancelledRequestIds,
-      ...remainingCancelledRequestIds,
-    ]),
-  ];
-  const removedConnectionIds = [
-    ...new Set([...revokedComputerConnections.connectionIds, ...uninstallIds]),
-  ];
-  await transaction
-    .selectFrom("integrationRequestDetails")
-    .select("requestId")
-    .where("installationId", "=", installation.id)
-    .orderBy("requestId", "asc")
-    .forNoKeyUpdate()
-    .execute();
-  await transaction
-    .updateTable("integrationRequestDetails")
-    .set({ installationId: null })
-    .where("installationId", "=", installation.id)
-    .execute();
-  if (serverIds.length > 0) {
-    await transaction
-      .updateTable("integrationRequestDetails")
-      .set({ requestedServerId: null })
-      .where("requestedServerId", "in", serverIds)
-      .execute();
-  }
-  await transaction
-    .deleteFrom("integrationGrants")
-    .where((expression) =>
-      expression.or([
-        expression("installationId", "=", installation.id),
-        ...(removedConnectionIds.length > 0
-          ? [expression("connectionId", "in", [...removedConnectionIds])]
-          : []),
-      ]),
-    )
-    .execute();
-  if (serverIds.length > 0) {
-    await transaction
-      .selectFrom("integrationTools")
-      .select("id")
-      .where("serverId", "in", serverIds)
-      .orderBy("id", "asc")
-      // FOR UPDATE: uninstall deletes every tool of these servers.
-      .forUpdate()
-      .execute();
-    await transaction.deleteFrom("integrationTools").where("serverId", "in", serverIds).execute();
-    await transaction
-      .selectFrom("integrationToolDefinitions")
-      .select("serverId")
-      .where("serverId", "in", serverIds)
-      .orderBy(sql`ctid`)
-      // FOR UPDATE: uninstall deletes these definition documents before their parents.
-      .forUpdate()
-      .execute();
-    await transaction
-      .deleteFrom("integrationToolDefinitions")
-      .where("serverId", "in", serverIds)
-      .execute();
-  }
-  // Connections go before their server: an MCP account names the server it was
-  // authorized against, and that reference is RESTRICT.
-  if (removedConnectionIds.length > 0) {
-    const credentialIds = (
-      await transaction
-        .selectFrom("integrationConnections")
-        .select("credentialId")
-        .where("id", "in", [...removedConnectionIds])
-        .execute()
-    ).flatMap(({ credentialId }) => (credentialId === null ? [] : [credentialId]));
-    await transaction
-      .deleteFrom("integrationConnections")
-      .where("id", "in", [...removedConnectionIds])
-      .execute();
-    if (credentialIds.length > 0) {
-      await transaction.deleteFrom("credentials").where("id", "in", credentialIds).execute();
-    }
-  }
-  await transaction
-    .deleteFrom("integrationServers")
-    .where("installationId", "=", installation.id)
-    .execute();
-  await transaction
-    .deleteFrom("integrationInstallations")
-    .where("id", "=", installation.id)
-    // RETURNING is what makes the revision predicate a fence: a delete result
-    // alone always exists, so a concurrent revision bump would pass silently.
-    .where("revision", "=", installation.revision)
-    .returning("id")
-    .executeTakeFirstOrThrow();
-  await transaction
-    .insertInto("securityAudit")
-    .values({
-      action: "integration.installation.removed",
-      actorSessionId: null,
-      actorUserId: input.actorUserId,
-      id: createId("securityAudit"),
-      metadata: jsonValue({
-        cancelledRequests: cancelledRequestIds.length,
-        name: installation.name,
-        removedConnections: removedConnectionIds.length,
-        sourceKind: installation.sourceKind,
-      }),
-      requestId: input.requestId,
-      targetId: installation.id,
-      targetType: "integration-installation",
-    })
-    .executeTakeFirstOrThrow();
-  return {
-    cancelledRequestIds,
-    installation,
-    removedConnectionIds,
-    removedApps: revokedComputerConnections.removedApps,
-    removedServerIds: serverIds,
-  };
-}
-
-async function uninstallConnectionIds(
-  transaction: Transaction<DatabaseSchema>,
-  serverIds: readonly IntegrationServerId[],
-): Promise<readonly IntegrationConnectionId[]> {
-  if (!serverIds.length) return [];
-  return (
-    (
-      await transaction
-        .selectFrom("integrationConnections")
-        .select("id")
-        .where("connectionKind", "=", "computer")
-        .where("integrationServerId", "in", [...serverIds])
-        .orderBy("id", "asc")
-        // FOR UPDATE: Uninstall deletes these servers' computer connections.
-        .forUpdate()
-        .execute()
-    ).map(({ id }) => id)
-  );
 }
 
 export async function lockIntegrationCatalogDefinitionInTransaction(
@@ -1138,14 +859,6 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
           await requestSettlementActor(transaction, input.actorUserId, input.settlementSessionId);
         return mutation;
       }),
-    );
-  }
-
-  async uninstall(input: UninstallIntegrationInput): Promise<UninstallIntegrationMutation> {
-    return commitPersonalMutation(this.database, (transaction) =>
-      administrationCommand(transaction, input.administration, () =>
-        uninstallIntegrationInTransaction(transaction, input),
-      ),
     );
   }
 

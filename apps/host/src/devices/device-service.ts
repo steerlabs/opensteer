@@ -137,7 +137,6 @@ import type { TabServicePort } from "../tabs/ports.js";
 import {
   ComputerAppApprovalService,
   computerUseHoldingOf,
-  endComputerUseSessions,
 } from "./computer-app-approval-service.js";
 import {
   computerObservationContent,
@@ -2376,11 +2375,6 @@ export class DeviceService {
       ownerUserId,
     });
     return computer ? this.#deviceApps.withAdmission(computer.deviceId, task) : task();
-  }
-
-  /** Ends the sessions holding apps or phones an uninstall took back. */
-  endSessionsForRemovedApps(removed: Parameters<typeof endComputerUseSessions>[2]): Promise<void> {
-    return endComputerUseSessions(this.#computerUse, this.#definitions, removed);
   }
 
   /**
