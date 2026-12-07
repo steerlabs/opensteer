@@ -13,6 +13,7 @@ import {
   PluginAgentStore,
   PluginServerStore,
   PluginStore,
+  pluginListLimit,
   withPersonalTransaction,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
@@ -26,6 +27,7 @@ import {
   RunnerConnectionIdSchema,
   type PluginCommand,
 } from "@opensteer/protocol";
+import { sql } from "kysely";
 import { expect, it, vi, type TestContext } from "vitest";
 import { pluginPartsTestMigrationProvider } from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
@@ -556,6 +558,89 @@ it("settles the owner's unconfirmed server write as unknown and replays its rece
   });
   await expect(executions.callOwner(owner, input)).resolves.toEqual(receipt);
   expect(write).toHaveBeenCalledOnce();
+});
+
+it("finds and calls a server's tools by its exact provider ID behind more plugins than a listing holds", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const { pluginId } = await f.first(undefined, [
+    {
+      id: createIntegrationId("tool"),
+      connectionId: null,
+      name: "read",
+      title: "Read",
+      description: "",
+      annotations: { readOnlyHint: true },
+      status: "active",
+      inputSchema: { type: "object" },
+      outputSchema: null,
+    },
+  ]);
+  // An upgraded Home: more plugins than one listing holds, all sorting before this server.
+  await sql`
+    with original as (select * from plugins where id = ${pluginId}),
+    copies as (
+      select n, 'app_' || gen_random_uuid() as id from generate_series(1, ${pluginListLimit}) n
+    ),
+    inserted as (
+      insert into plugins
+      select (jsonb_populate_record(null::plugins, to_jsonb(original) || jsonb_build_object(
+        'id', copies.id, 'name', 'Earlier ' || lpad(n::text, 3, '0'),
+        'namespace', 'earlier-' || n, 'creation_key', null, 'active_version', null))).*
+      from original, copies
+      returning id
+    )
+    insert into plugin_versions
+    select (jsonb_populate_record(null::plugin_versions, to_jsonb(first) || jsonb_build_object(
+      'plugin_id', inserted.id,
+      'publish_caller_key', null, 'publish_key', null))).*
+    from plugin_versions first, inserted
+    where first.plugin_id = ${pluginId} and first.version = 1
+  `.execute(f.database);
+  await sql`update plugins set active_version = 1 where name like 'Earlier %'`.execute(f.database);
+  const listed = await f.plugins.inventoryPage(owner, { limit: pluginListLimit });
+  expect(listed.items.map(({ id }) => id)).not.toContain(pluginId);
+
+  const run = { kind: "run", userId: owner, key: "lookup-run" };
+  const providers = new HostProviders({
+    store: new IntegrationPlatformStore(f.database),
+    devices: {
+      withAvailability: async (entries) => [...entries],
+      callTool: async () => {
+        throw new Error("This is a server tool");
+      },
+      localDeviceAccessBlocked: async () => undefined,
+      localDiscoveryFacts: () => ({
+        connectionFor: async () => null,
+        localServers: async () => [],
+      }),
+    },
+    servers: f.part,
+    serverStore: f.store,
+    plugins: f.plugins,
+    authority: {
+      caller: () => run,
+      session: () => undefined,
+      authorize: async () => ({ allowed: true }),
+    } as unknown as PluginAuthority,
+  });
+  const reply = { content: [{ type: "text" as const, text: "found" }] };
+  const read = vi.spyOn(f.part.mcp, "call").mockImplementation(async (call) => {
+    expect(call).toMatchObject({ name: "read", effect: "read" });
+    return reply;
+  });
+  test.onTestFinished(() => read.mockRestore());
+  const context = { caller: run.key, mode: "automatic" } as const;
+  const provider = `app_server_${pluginId}`;
+  expect(await providers.name(context, provider)).toBe("Server fixture");
+  await expect(
+    providers.call(
+      { ...context, execution: "lookup", plugin: provider, tool: "read", input: {} },
+      AbortSignal.timeout(5_000),
+      async () => ({ action: "decline" }),
+    ),
+  ).resolves.toEqual({ kind: "value", value: "found" });
+  expect(read).toHaveBeenCalledOnce();
 });
 
 it("preserves terminal stop evidence when the Runner confirms that removing data failed", async (test) => {

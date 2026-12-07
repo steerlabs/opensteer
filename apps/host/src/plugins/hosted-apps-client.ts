@@ -169,6 +169,10 @@ export class HostedAppsClient implements HostedAppsClientPort {
       hostedAppByAppIdPath(appId),
       { name, kind },
       GetHostedAppResponseSchema,
+      managementRequestTimeoutMs,
+      undefined,
+      // The service refuses a registration before its commit; any other failure may follow it.
+      { refusalBeforeEffect: true },
     );
     return parsed.hostedApp;
   }
@@ -414,6 +418,7 @@ export class HostedAppsClient implements HostedAppsClientPort {
     schema: { parse(input: unknown): T },
     timeoutMs = managementRequestTimeoutMs,
     signal?: AbortSignal,
+    options?: { readonly refusalBeforeEffect?: boolean },
   ): Promise<T> {
     const timeout = AbortSignal.timeout(timeoutMs);
     const response = await this.#fetch(new URL(path, baseUrl), {
@@ -429,7 +434,12 @@ export class HostedAppsClient implements HostedAppsClientPort {
     if (response.status === 401) {
       this.#sessionCache = null;
     }
-    return parseJsonResponse(response, schema);
+    const refused = response.status >= 400 && response.status < 500;
+    return parseJsonResponse(response, schema).catch((error: unknown) => {
+      throw refused && options?.refusalBeforeEffect && error instanceof Error
+        ? raisedBeforeEffect(error)
+        : error;
+    });
   }
 }
 

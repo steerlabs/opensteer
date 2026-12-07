@@ -271,7 +271,12 @@ export class HostProviders {
 
   async #serverProviders(caller: AgentCaller, id?: string) {
     const { serverStore, plugins, servers } = this.#options;
-    const { items } = await plugins.inventoryPage(caller.userId, { limit: pluginListLimit });
+    // One provider is read by its ID, never found in a listing, which is capped.
+    const serverProviderId = id?.startsWith("app_server_") ? id.slice("app_server_".length) : id;
+    const { items } = await plugins.inventoryPage(caller.userId, {
+      limit: pluginListLimit,
+      ...(serverProviderId !== undefined ? { serverProviderId } : {}),
+    });
     const entries = items.filter(
       (item) =>
         item.server &&

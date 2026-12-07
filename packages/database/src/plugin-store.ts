@@ -147,6 +147,8 @@ export interface PluginInventoryInput {
   readonly cursor?: PluginInventoryCursor;
   readonly limit: number;
   readonly pluginIds?: readonly string[];
+  /** The plugin whose active server part this provider ID names: its transport ID or plugin ID. */
+  readonly serverProviderId?: string;
 }
 
 export interface PluginInventoryPage {
@@ -930,6 +932,11 @@ export class PluginStore {
       );
     if (input.pluginIds)
       query = query.where(sql<boolean>`plugin.id = any(${input.pluginIds}::text[])`);
+    if (input.serverProviderId !== undefined)
+      query = query.where(
+        sql<boolean>`version.server is not null
+          and coalesce(version.server->>'transportId', version.plugin_id) = ${input.serverProviderId}`,
+      );
     const rows = await query
       .orderBy(sql`lower(plugin.name)`)
       .orderBy("plugin.id")
