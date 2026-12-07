@@ -76,7 +76,6 @@ import {
   handleReauthorize,
   handleCheckDeployments,
   handleRefreshDirectory,
-  handleRemoveFromAccount,
   handleRetry,
   handleSelect,
   handleSignIn,
@@ -523,7 +522,6 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.reauthorize, handleReauthorize(context));
   register(desktopBridgeChannels.checkDeployments, handleCheckDeployments(context));
   register(desktopBridgeChannels.refreshDirectory, handleRefreshDirectory(context));
-  register(desktopBridgeChannels.removeFromAccount, handleRemoveFromAccount(context));
   register(desktopBridgeChannels.retry, handleRetry(context));
   register(desktopBridgeChannels.requestFullDiskAccess, handleRequestFullDiskAccess(context));
   register(desktopBridgeChannels.select, handleSelect(context));

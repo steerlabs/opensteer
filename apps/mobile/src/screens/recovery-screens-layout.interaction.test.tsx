@@ -167,8 +167,9 @@ describe("the screens a person meets when something is wrong, at the largest tex
       <DeploymentGate deploymentId={state.deploymentId as never} paddingTop={narrowest.header} />,
     );
     expect(frames.broken(textElement(container, "Studio Mac mini"))).toEqual([]);
-    for (const label of ["Try again", "Switch computer"])
-      expect(reachable(frames, control(container, label), narrowest.window), label).toBe(true);
+    expect(reachable(frames, control(container, "Try again"), narrowest.window)).toBe(true);
+    // One Account has one Opensteer: the gate never offers to switch to another.
+    expect(container.textContent).not.toContain("Switch computer");
   });
 
   for (const phone of [narrowest, islandPhone])

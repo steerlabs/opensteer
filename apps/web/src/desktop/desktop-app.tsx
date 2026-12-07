@@ -642,14 +642,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         }
       />
     );
-    // A way out of a computer that can't be reached: the others, where sign-out also is, or,
-    // with no other, signing out here. The window's own Account page is behind this screen.
+    // A way out of a computer that can't be reached: signing out here. The window's own
+    // Account page is behind this screen.
     const wayOut =
-      snapshot.deployments.length > 1
-        ? { label: "Other computers", onPress: () => selected && setChooserFor(selected.id) }
-        : snapshot.account.status === "signed-in"
-          ? { label: "Sign out…", onPress: () => setSigningOut(true) }
-          : null;
+      snapshot.account.status === "signed-in"
+        ? { label: "Sign out…", onPress: () => setSigningOut(true) }
+        : null;
     const signOutDialog = signingOut ? (
       <SignOutDialog
         bridge={bridge}

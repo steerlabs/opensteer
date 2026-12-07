@@ -574,11 +574,6 @@ export function DesktopChooser({
                 run(() => bridge.retry());
               }
             }}
-            onRemove={(row) =>
-              run(() =>
-                bridge.removeFromAccount({ deploymentId: DeploymentIdSchema.parse(row.id) }),
-              )
-            }
             rows={rows}
           />
         ) : null}

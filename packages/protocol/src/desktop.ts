@@ -916,14 +916,9 @@ export type DesktopDeploymentUnavailableReason = z.infer<
  * A Deployment the Account directory listed but the Desktop could not turn into
  * a usable route, carried far enough to be shown. The name travels with the
  * reason because the surface that renders it has nothing else to call the place:
- * an unavailable Deployment never entered the local catalog. The Account
- * relation travels too because the only move a person has on an unreachable
- * listing depends on it: a member can drop the listing, while an owner removes
- * the Deployment from the computer that runs it. It is named for the Account
- * deliberately — `access` on the summary beside it is live routing.
+ * an unavailable Deployment never entered the local catalog.
  */
 export const DeploymentAccessUnavailableSchema = z.strictObject({
-  accountAccess: z.enum(["owner", "member"]),
   deploymentId: DeploymentIdSchema,
   name: z.string().trim().min(1).max(120),
   reason: DesktopDeploymentUnavailableReasonSchema,
@@ -1017,13 +1012,6 @@ export const DesktopSelectDeploymentInputSchema = z.strictObject({
 });
 export type DesktopSelectDeploymentInput = z.infer<typeof DesktopSelectDeploymentInputSchema>;
 
-export const DesktopRemoveAccountDeploymentInputSchema = z.strictObject({
-  deploymentId: DeploymentIdSchema,
-});
-export type DesktopRemoveAccountDeploymentInput = z.infer<
-  typeof DesktopRemoveAccountDeploymentInputSchema
->;
-
 export const DesktopAddDirectRouteInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
   origin: DesktopAccessOriginSchema,
@@ -1114,12 +1102,6 @@ export const DeploymentConnectionActionSchema = z.enum(["select", "retry", "canc
 export type DeploymentConnectionAction = z.infer<typeof DeploymentConnectionActionSchema>;
 
 export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.extend({
-  /**
-   * This Account's relation to the Deployment, or null for a row the Account
-   * did not list. Distinct from `access` above, which is how this computer
-   * reaches the place right now.
-   */
-  accountAccess: z.enum(["owner", "member"]).nullable(),
   availableActions: z.array(DeploymentConnectionActionSchema).max(3),
   /** Capabilities verified for this attachment; absent/null is still unknown. */
   capabilities: z.array(HostCapabilitySchema).max(32).nullable().optional(),
@@ -2287,7 +2269,6 @@ export interface OpensteerDesktopBridge {
    */
   checkDeployments(): Promise<void>;
   refreshDirectory(): Promise<void>;
-  removeFromAccount(input: DesktopRemoveAccountDeploymentInput): Promise<void>;
   /** Discards an unusable Account-link journal so a needs-repair Personal Host
    * can be linked or unlinked again. Refused unless repair is actually needed. */
   retry(): Promise<void>;

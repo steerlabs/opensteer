@@ -92,7 +92,6 @@ export interface DesktopBridgeOptions {
     | "linkPersonal"
     | "reauthorize"
     | "refreshDirectory"
-    | "removeFromAccount"
     | "retry"
     | "select"
     | "signIn"

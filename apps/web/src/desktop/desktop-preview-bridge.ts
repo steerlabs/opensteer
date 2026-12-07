@@ -324,7 +324,6 @@ export function desktopPreviewBridge(
                 : "idle";
         return {
           ...candidate,
-          accountAccess: accountDeploymentIds.has(candidate.id) ? "owner" : null,
           availableActions: selected
             ? status === "connecting"
               ? (["cancel"] as const)
@@ -1011,17 +1010,6 @@ export function desktopPreviewBridge(
       if (accountAuth.account.status !== "signed-in") {
         throw new Error("Sign in to Opensteer before refreshing your list.");
       }
-      emitSelection();
-    },
-
-    removeFromAccount: async ({ deploymentId }) => {
-      selection = DesktopDeploymentSelectionSchema.parse({
-        ...selection,
-        deployments: selection.deployments.filter(({ id }) => id !== deploymentId),
-        revision: selection.revision + 1,
-        selectedDeploymentId:
-          selection.selectedDeploymentId === deploymentId ? null : selection.selectedDeploymentId,
-      });
       emitSelection();
     },
 

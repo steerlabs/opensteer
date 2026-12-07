@@ -48,7 +48,6 @@ import {
   retiredHarnessConfigKeys,
   retiredHarnessConfigMigrationName,
 } from "./retired-harness-config-migration.js";
-import { AccountDirectoryStore } from "./account-directory-store.js";
 import { resolvePersonalReferences } from "./reference-store.js";
 import {
   claimConnectionCleanup,
@@ -996,43 +995,17 @@ describe("fresh personal/team lineage", () => {
       ).toEqual([{ messageId: input.message.id, freshContext: false }]);
     }
   });
-  it("projects Account ownership changes and fences an acknowledgement from before revocation", async () => {
+  it("keeps no Account directory: no projection queue, provider row or trigger feeding them", async () => {
     await migrateToLatest(database);
-    const { userId } = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
-    const directory = new AccountDirectoryStore(database);
-    await directory.configureProvider({
-      issuer: "https://accounts.invalid",
-      providerId: "oidc:account",
-    });
-    const accountId = "account-owner";
-    const id = createId("authAccount");
-    await database
-      .insertInto("authAccounts")
-      .values({ id, userId, providerId: "oidc:account", accountId })
-      .execute();
-    const [pending] = await directory.claimPending();
-    expect(pending).toMatchObject({ userId, present: true, generation: 1 });
-    if (!pending) throw new Error("Owner directory projection was not queued");
-    await directory.refreshUser(userId);
-    await database
-      .updateTable("users")
-      .set({ disabledAt: new Date() })
-      .where("id", "=", userId)
-      .execute();
-    await expect(directory.complete(pending)).resolves.toBe(false);
-    const [removed] = await directory.claimPending();
-    expect(removed).toMatchObject({ userId, present: false, generation: 2 });
-    await database
-      .updateTable("users")
-      .set({ disabledAt: null })
-      .where("id", "=", userId)
-      .execute();
-    const [restored] = await directory.claimPending();
-    expect(restored).toMatchObject({ userId, present: true, generation: 3 });
-    await database.deleteFrom("authAccounts").where("id", "=", id).execute();
-    expect(await directory.claimPending()).toEqual([
-      expect.objectContaining({ userId, present: false, generation: 4 }),
-    ]);
+    const left = await sql<{ name: string }>`
+      select table_name as name from information_schema.tables
+        where table_schema = 'public' and table_name like 'account_directory%'
+      union all
+      select tgname::text from pg_trigger where tgname like '%account_directory%'
+      union all
+      select proname::text from pg_proc where proname like '%account_directory%'
+    `.execute(database);
+    expect(left.rows).toEqual([]);
   });
   it("preserves personal operation journals and production upsert identities", async () => {
     await migrateToLatest(database);

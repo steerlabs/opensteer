@@ -101,7 +101,6 @@ export const databaseLockOrder = [
   "advisory:auth-admission-capacity",
   "advisory:opensteer:official-native-client",
   "advisory:opensteer:official-portal-client",
-  "advisory:opensteer:account-directory-provider",
   "advisory:opensteer-deployment-identity",
   // Ingress claims its event and lane before reserving command idempotency.
   "channel_ingress_events",
@@ -262,10 +261,7 @@ export const databaseLockOrder = [
   "personal_desktop_update",
   "notification_preview_keys",
   "host_account_adoption_proofs",
-  "account_directory_provider",
   "auth_accounts",
-  // Triggers write a projection after the users, auth_accounts or team_members row it mirrors.
-  "account_directory_projections",
   "personal_remote_session_grant_uses",
   // Only paths already holding the Run write its nodes, attempts and grants, last.
   "execution_nodes",
@@ -294,7 +290,6 @@ export const databaseLockOrder = [
   "control-plane:auth_rate_limits",
   "control-plane:auth_verifications",
   "control-plane:deployment_adoption_operations",
-  "control-plane:deployment_directory_visibility",
   "control-plane:hosted_oauth_broker_attempts",
   "control-plane:hosted_oauth_broker_refreshes",
   "control-plane:portal_sessions",
@@ -309,13 +304,12 @@ export const databaseLockOrder = [
   "control-plane:oauth_access_tokens",
   // Personal-link reservations precede Deployment unlink and Connect teardown.
   "control-plane:personal_host_account_link_challenges",
-  // Deployment authority precedes Connect resources, credentials and directory projections.
+  // Deployment authority precedes Connect resources and credentials.
   "control-plane:deployments",
   "control-plane:deployment_connect_resources",
   "control-plane:deployment_connect_operations",
   "control-plane:deployment_credentials",
   "control-plane:deployment_connect",
-  "control-plane:deployment_directory_entries",
   // OAuth client identity precedes cloud operation projection and token cleanup.
   "control-plane:oauth_clients",
   "control-plane:cloud_computer_checkouts",
@@ -406,7 +400,6 @@ export function advisoryLockResource(key: string, seed: number): string {
     "auth-admission-capacity",
     "opensteer:official-native-client",
     "opensteer:official-portal-client",
-    "opensteer:account-directory-provider",
     "opensteer-deployment-identity",
     "personal-remote-access",
     "team-storage",

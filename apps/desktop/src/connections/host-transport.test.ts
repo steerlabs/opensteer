@@ -1247,7 +1247,6 @@ describe("DesktopHostTransport", () => {
     // natively, so its session is an Authorization header and there is no cookie to send.
     const cloud = DeploymentConnectionSchema.parse({
       ...deployment("Cloud Computer", "https://cc.home-trial.opensteer.test"),
-      accountAccess: "owner",
       source: {
         issuer: "https://accounts.opensteer.test",
         kind: "account",

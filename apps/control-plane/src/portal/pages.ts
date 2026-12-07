@@ -206,7 +206,7 @@ export function deleteAccountBody(input: {
   readonly email: string;
   /** True when the last attempt failed after it may have turned remote access off. */
   readonly failed: boolean;
-  readonly servers: readonly { readonly name: string; readonly otherMembers: number }[];
+  readonly servers: readonly string[];
   /** The person has their own Cloud Computer, which is deleted with the Account. */
   readonly cloudComputer?: boolean;
 }): string {
@@ -220,13 +220,7 @@ export function deleteAccountBody(input: {
     ? `<p class="lead">These computers lose remote access and leave your account. Opensteer keeps running on them, with their files and conversations. Apps connected through Opensteer’s sign-in will need reconnecting.</p>${list(input.computers)}`
     : "";
   const servers = input.servers.length
-    ? `<p class="lead">These servers stop accepting Opensteer account sign-in, for you and anyone else who uses them.</p>${list(
-        input.servers.map(({ name, otherMembers }) =>
-          otherMembers === 0
-            ? name
-            : `${name} (${otherMembers} other ${otherMembers === 1 ? "person" : "people"})`,
-        ),
-      )}`
+    ? `<p class="lead">These servers stop accepting Opensteer account sign-in.</p>${list(input.servers)}`
     : "";
   const failed = input.failed
     ? `<p class="lead" role="alert">Your account wasn’t deleted. Remote access may already be off on these computers. Try again, or turn it back on from each computer.</p>`
@@ -361,13 +355,6 @@ export function placeRow(input: {
   readonly kind: "personal" | "cloud" | "server" | "unknown";
   readonly kindLabel: string;
   readonly name: string;
-  readonly remove: {
-    readonly action: string;
-    /** What the confirmation says, when the row's one menu action isn't "remove from your list". */
-    readonly confirm?: { readonly detail: string; readonly label: string; readonly title: string };
-    /** What to do instead, offered in the confirmation. */
-    readonly instead?: { readonly href: string; readonly label: string };
-  } | null;
   readonly status: PlaceStatus | null;
 }): string {
   const name = escapeHtml(input.name);
@@ -391,24 +378,10 @@ export function placeRow(input: {
     .filter(Boolean)
     .map((part) => escapeHtml(part!))
     .join(", ")}</span>`;
-  const sheetId = `remove-${input.id.replace(/[^\w-]/gu, "")}`;
-  const confirm = input.remove?.confirm ?? {
-    detail: "It leaves your list. Your access doesn’t change.",
-    label: "Remove",
-    title: `Remove ${input.name}?`,
-  };
-  const remove = input.remove
-    ? `<span class="place__menu needs-popover"><button class="icon-btn" type="button" popovertarget="${sheetId}" aria-label="${input.remove.confirm ? `${escapeHtml(input.remove.confirm.label)} ${name}` : `Remove ${name} from your list`}">${icon("more")}</button></span>
-      <div class="sheet" id="${sheetId}" popover role="dialog" aria-labelledby="${sheetId}-title">
-        <h2 class="title" id="${sheetId}-title">${escapeHtml(confirm.title)}</h2>
-        <p class="lead">${escapeHtml(confirm.detail)}</p>${input.remove.instead ? `<p class="lead"><a href="${escapeHtml(input.remove.instead.href)}">${escapeHtml(input.remove.instead.label)}</a></p>` : ""}
-        <form class="actions" method="post" action="${escapeHtml(input.remove.action)}"><button class="btn" type="button" popovertarget="${sheetId}" popovertargetaction="hide">Cancel</button><button class="btn btn--danger" type="submit">${escapeHtml(confirm.label)}</button></form>
-      </div>`
-    : "";
   return `<li class="place ${open ? "place--open" : "place--still"}"${input.anchor ? ` id="${escapeHtml(input.anchor)}"` : ""}>
     <span class="device">${placeMarks[input.kind].icon === null ? "" : icon(placeMarks[input.kind].icon!)}${dot}</span>
     <span class="place__body">${control}${kindLine}${note}${spoken}</span>
-    ${remove}${open ? `<span class="place__go" aria-hidden="true">${icon("chevron")}</span>` : ""}
+    ${open ? `<span class="place__go" aria-hidden="true">${icon("chevron")}</span>` : ""}
   </li>`;
 }
 

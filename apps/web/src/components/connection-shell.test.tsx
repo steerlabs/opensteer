@@ -105,7 +105,7 @@ it("respects presenter retry authority on the gate and details while keeping sec
     trying: true,
   };
   try {
-    // Slow in-flight local connect: honest connecting copy, no Try again, Other computers stays visible.
+    // Slow in-flight local connect: honest connecting copy, no Try again, Sign out… stays visible.
     const slowConnection = makeConnection({
       ...base,
       issue: { code: "connection", reason: "reconnecting", route: "same-computer" },
@@ -116,18 +116,16 @@ it("respects presenter retry authority on the gate and details while keeping sec
           <ConnectionGateView
             connection={slowConnection}
             scope="app"
-            secondary={{ label: "Other computers", onPress: () => undefined }}
+            secondary={{ label: "Sign out…", onPress: () => undefined }}
           />
         </ConnectionGateScope>,
       ),
     );
     expect(node.textContent).toContain("Connecting to Mac mini…");
     expect(node.textContent).toContain("taking longer than usual");
-    expect([...node.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
-      "Other computers",
-    ]);
+    expect([...node.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign out…"]);
 
-    // Offline gate: no Try again, Other computers stays visible.
+    // Offline gate: no Try again, Sign out… stays visible.
     const offlineConnection = makeConnection({
       ...base,
       phase: "recovering",
@@ -141,15 +139,13 @@ it("respects presenter retry authority on the gate and details while keeping sec
           <ConnectionGateView
             connection={offlineConnection}
             scope="app"
-            secondary={{ label: "Other computers", onPress: () => undefined }}
+            secondary={{ label: "Sign out…", onPress: () => undefined }}
           />
         </ConnectionGateScope>,
       ),
     );
     expect(node.textContent).toContain("You're offline");
-    expect([...node.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
-      "Other computers",
-    ]);
+    expect([...node.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign out…"]);
 
     // Offline pill details popover also omits Try now.
     act(() =>
@@ -168,7 +164,7 @@ it("respects presenter retry authority on the gate and details while keeping sec
     expect(popover?.textContent).toContain("offline");
     expect(popover?.textContent).not.toContain("Try now");
 
-    // Observed same-computer unreachable offers Try again (busy while trying) alongside Other computers.
+    // Observed same-computer unreachable offers Try again (busy while trying) alongside Sign out….
     const localUnreachable = makeConnection({
       ...base,
       phase: "recovering",
@@ -181,7 +177,7 @@ it("respects presenter retry authority on the gate and details while keeping sec
           <ConnectionGateView
             connection={localUnreachable}
             scope="app"
-            secondary={{ label: "Other computers", onPress: () => undefined }}
+            secondary={{ label: "Sign out…", onPress: () => undefined }}
           />
         </ConnectionGateScope>,
       ),
@@ -189,7 +185,7 @@ it("respects presenter retry authority on the gate and details while keeping sec
     expect(node.textContent).toContain("Opensteer isn't responding");
     expect(node.textContent).not.toContain("internet");
     const buttons = [...node.querySelectorAll("button")];
-    expect(buttons.map((b) => b.textContent)).toEqual(["Try again", "Other computers"]);
+    expect(buttons.map((b) => b.textContent)).toEqual(["Try again", "Sign out…"]);
     expect(buttons[0]?.getAttribute("aria-busy")).toBe("true");
   } finally {
     act(() => root.unmount());

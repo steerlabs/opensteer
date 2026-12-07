@@ -2363,8 +2363,8 @@ export class CloudComputerStore {
   }
 
   /**
-   * Records the Home's signed receipt and lists the Home in its owner's
-   * directory, in one transaction. Idempotent: a receipt already recorded is
+   * Records the Home's signed receipt and lists the Home for its owner, in one
+   * transaction. Idempotent: a receipt already recorded is
    * left as it is.
    */
   async recordClaim(
@@ -2478,17 +2478,6 @@ export class CloudComputerStore {
             observedAt: null,
             origin: null,
             state: "disabled",
-            updatedAt: now,
-          })
-          .executeTakeFirstOrThrow();
-        await tx
-          .insertInto("deploymentDirectoryEntries")
-          .values({
-            accountId: job.accountId,
-            deploymentId,
-            generation: 1,
-            observedAt: now,
-            present: true,
             updatedAt: now,
           })
           .executeTakeFirstOrThrow();

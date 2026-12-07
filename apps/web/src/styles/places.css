@@ -23,6 +23,10 @@
   flex: 1;
 }
 
+.place-row {
+  flex: 1;
+}
+
 .place-row__more {
   display: grid;
   place-items: center;

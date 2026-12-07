@@ -38,7 +38,6 @@ export async function ensureConfiguredDeployment(options: {
     /^127\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}$/u.test(hostname);
   await options.catalog.upsert(
     deploymentConnectionFromVerifiedEndpoints({
-      accountAccess: null,
       endpoints: [verified],
       kind: "personal",
       name: local ? options.personalDeploymentName : options.hostUrl.host,

@@ -43,7 +43,6 @@ it("requires the supervisor's matching Personal selection rather than an empty o
   ).toBe(false);
   const now = new Date().toISOString();
   const connection = DeploymentConnectionSchema.parse({
-    accountAccess: null,
     bootstrapMethods: [],
     kind: "personal",
     name: "Release launch check",

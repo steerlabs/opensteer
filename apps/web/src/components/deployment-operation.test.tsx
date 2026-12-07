@@ -94,7 +94,6 @@ function snapshot(input: {
       ? [
           {
             access: "native",
-            accountAccess: null,
             activeOrigin: "https://test.example.com",
             availableActions: input.actions ?? [],
             canonicalOrigin: "https://test.example.com",

@@ -610,13 +610,8 @@ function replyBody(content: readonly ContentPart[]): string | null {
 /**
  * Host users are notified through their Opensteer Account, so a user with no
  * Account identity is dropped without comment: there is no phone to reach.
- *
- * The two Deployment shapes carry that identity in different places, and both
- * are read. A server Host holds one Account OIDC account per user, against the
- * same single provider row the Account directory publishes to — an
- * operator-owned OIDC provider's subjects never leave this Host. A Personal
- * Host has no such provider at all: its owner links an Account once, and the
- * link row is the only place that subject exists.
+ * The owner links an Account once, and the link row is the only place that
+ * subject exists.
  */
 export async function accountSubjectsForUsers(
   transaction: Transaction<DatabaseSchema>,
@@ -624,25 +619,8 @@ export async function accountSubjectsForUsers(
   issuer?: string,
 ): Promise<readonly string[]> {
   if (userIds.length === 0) return [];
-  const rows = await transaction
-    .selectFrom("authAccounts")
-    .innerJoin(
-      "accountDirectoryProvider",
-      "accountDirectoryProvider.providerId",
-      "authAccounts.providerId",
-    )
-    .select("authAccounts.accountId as accountId")
-    .where("accountDirectoryProvider.singletonKey", "=", "opensteer-account")
-    .where("authAccounts.userId", "in", [...userIds])
-    .$if(issuer !== undefined, (query) =>
-      query.where("accountDirectoryProvider.issuer", "=", issuer!),
-    )
-    .where("authAccounts.password", "is", null)
-    .execute();
-  const subjects = new Set(rows.map((row) => row.accountId));
   const linked = await personalLinkSubjectForOwner(transaction, userIds, issuer);
-  if (linked) subjects.add(linked);
-  return [...subjects];
+  return linked ? [linked] : [];
 }
 
 async function personalLinkSubjectForOwner(

@@ -910,7 +910,6 @@ async function main(): Promise<void> {
     devices: { joinedDeploymentIds: async () => new Set(), subscribe: () => () => undefined },
     direct: { addRoute: unavailable, connect: unavailable },
     directory: {
-      removeFromAccount: unavailable,
       syncAccountDeployments: async () => ({ changed: false, owned: [], unavailable: [] }),
     },
     hostSession: {

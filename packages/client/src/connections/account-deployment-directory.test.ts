@@ -1,7 +1,6 @@
 import {
   AccountDeploymentDirectoryEntrySchema,
   ControlPlaneAccountIdSchema,
-  maximumAccountDirectoryEntries,
   type AccountDeploymentDirectoryEntry,
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/control-plane-protocol";
@@ -115,7 +114,6 @@ describe("AccountDeploymentDirectoryService", () => {
     expect(reconcileAccountDeployments).toHaveBeenCalledWith({
       connections: [
         {
-          accountAccess: "owner",
           authority: signDiscovery(discovery),
           bootstrapMethods: ["password"],
           capabilities: [],
@@ -177,8 +175,8 @@ describe("AccountDeploymentDirectoryService", () => {
       authorityEnvelope: signDiscovery(discovery),
     });
     const signed = signDiscovery(discovery);
-    // As a release that served team servers listed one; enough of them to pass the list limit.
-    const retired = Array.from({ length: maximumAccountDirectoryEntries }, () => {
+    // As a release that served team servers listed them; more than the list may hold.
+    const retired = Array.from({ length: 3 }, () => {
       const id = createId("deployment");
       return {
         ...entry,
@@ -361,45 +359,63 @@ describe("AccountDeploymentDirectoryService", () => {
       "disabled",
     );
     const cloud = directoryDeployment();
-    const reconcileAccountDeployments = vi.fn();
     // The projection is the owner computer's local metadata maintenance, and
-    // it owns its own failures; this service only decides which entries reach
-    // it and must reconcile every other listing regardless.
-    const personalProjection = vi.fn(async () => undefined);
-    const fetch = vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url === `${accountSource.issuer}/v1/account/deployments?understands=canonical-personal`) {
-        return json({ deployments: [personal, cloud] }, url);
-      }
-      expect(url).toBe(`${canonicalOrigin}/.well-known/opensteer`);
-      return json(testHostDescriptor(signDiscovery(discovery), ["password"]), url);
-    });
+    // it owns its own failures; this service only decides which entries reach it.
+    for (const [listed, id, projected] of [
+      [personal, personalDeploymentId, true],
+      [cloud, deploymentId, false],
+    ] as const) {
+      const reconcileAccountDeployments = vi.fn();
+      const personalProjection = vi.fn(async () => undefined);
+      const fetch = vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (
+          url === `${accountSource.issuer}/v1/account/deployments?understands=canonical-personal`
+        ) {
+          return json({ deployments: [listed] }, url);
+        }
+        expect(url).toBe(`${canonicalOrigin}/.well-known/opensteer`);
+        return json(testHostDescriptor(signDiscovery(discovery), ["password"]), url);
+      });
+      const service = new AccountDeploymentDirectoryService({
+        accountOrigin: accountSource.issuer,
+        authorization: accountAuthorization(),
+        catalog: { reconcileAccountDeployments },
+        fetch,
+        personalProjection,
+      });
+
+      await expect(service.sync()).resolves.toEqual({
+        ownedDeploymentIds: [id],
+        syncedDeploymentIds: [id],
+        unavailable: [],
+      });
+      if (projected)
+        expect(personalProjection).toHaveBeenCalledExactlyOnceWith(
+          listed,
+          accountSource,
+          expect.any(AbortSignal),
+        );
+      else expect(personalProjection).not.toHaveBeenCalled();
+      expect(reconcileAccountDeployments).toHaveBeenCalledWith({
+        connections: [expect.objectContaining({ kind: "personal" as const })],
+        directoryDeployments: [listed],
+        source: accountSource,
+      });
+    }
+  });
+
+  it("refuses a listing of more than one Opensteer for one Account", async () => {
+    const fetch = vi.fn(async (input: string | URL | Request) =>
+      json({ deployments: [directoryDeployment(), directoryDeployment()] }, String(input)),
+    );
     const service = new AccountDeploymentDirectoryService({
       accountOrigin: accountSource.issuer,
       authorization: accountAuthorization(),
-      catalog: { reconcileAccountDeployments },
+      catalog: { reconcileAccountDeployments: vi.fn() },
       fetch,
-      personalProjection,
     });
-
-    await expect(service.sync()).resolves.toEqual({
-      ownedDeploymentIds: [personalDeploymentId, deploymentId],
-      syncedDeploymentIds: [personalDeploymentId, deploymentId],
-      unavailable: [],
-    });
-    expect(personalProjection).toHaveBeenCalledExactlyOnceWith(
-      personal,
-      accountSource,
-      expect.any(AbortSignal),
-    );
-    expect(reconcileAccountDeployments).toHaveBeenCalledWith({
-      connections: [
-        expect.objectContaining({ kind: "personal" as const, name: "Studio Mac" }),
-        expect.objectContaining({ kind: "personal", name: "Home" }),
-      ],
-      directoryDeployments: [personal, cloud],
-      source: accountSource,
-    });
+    await expect(service.sync()).rejects.toThrow();
   });
 
   it("atomically replaces a rotated Personal route instead of retaining stale direct access", async () => {
@@ -468,9 +484,7 @@ describe("AccountDeploymentDirectoryService", () => {
     await expect(service.sync()).resolves.toEqual({
       ownedDeploymentIds: [deploymentId],
       syncedDeploymentIds: [],
-      unavailable: [
-        { accountAccess: "owner", deploymentId, name: "Home", reason: "identity-mismatch" },
-      ],
+      unavailable: [{ deploymentId, name: "Home", reason: "identity-mismatch" }],
     });
     expect(reconcileAccountDeployments).toHaveBeenCalledWith({
       connections: [],
@@ -505,42 +519,6 @@ describe("AccountDeploymentDirectoryService", () => {
     await expect(
       service({ authority: compatible.authority, bootstrapMethods: ["password"] }).sync(),
     ).resolves.toMatchObject({ unavailable: [{ deploymentId, reason: "host-too-old" }] });
-  });
-
-  it("carries the Account's access on an entry it could not verify", async () => {
-    // Access decides the one move left on an unreachable listing, so it has to
-    // survive verification failure — the entry never reaches the catalog.
-    const reconcileAccountDeployments = vi.fn();
-    const fetch = vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
-      return url.includes("/v1/account/deployments")
-        ? json(
-            {
-              deployments: [
-                directoryDeployment({
-                  access: "member",
-                  hostKeyFingerprint: `sha256:${"b".repeat(43)}`,
-                }),
-              ],
-            },
-            url,
-          )
-        : json(testHostDescriptor(signDiscovery(discovery), ["password"]), url);
-    });
-    const service = new AccountDeploymentDirectoryService({
-      accountOrigin: "https://accounts.opensteer.test",
-      authorization: accountAuthorization(),
-      catalog: { reconcileAccountDeployments },
-      fetch,
-    });
-
-    await expect(service.sync()).resolves.toEqual({
-      ownedDeploymentIds: [],
-      syncedDeploymentIds: [],
-      unavailable: [
-        { accountAccess: "member", deploymentId, name: "Home", reason: "identity-mismatch" },
-      ],
-    });
   });
 
   it("requires Account authorization, bounds responses, and serializes concurrent sync", async () => {
@@ -588,12 +566,9 @@ describe("AccountDeploymentDirectoryService", () => {
   });
 });
 
-function directoryDeployment(
-  overrides: { access?: "member" | "owner"; hostKeyFingerprint?: string } = {},
-) {
+function directoryDeployment(overrides: { hostKeyFingerprint?: string } = {}) {
   const authority = discovery;
   return AccountDeploymentDirectoryEntrySchema.parse({
-    access: overrides.access ?? "owner",
     authorityEnvelope: signDiscovery(authority),
     authority: {
       canonicalOrigin: authority.canonicalOrigin,
@@ -617,7 +592,6 @@ function personalDirectoryDeployment(
 ): AccountDeploymentDirectoryEntry {
   const reachable = state === "offline" || state === "ready";
   return AccountDeploymentDirectoryEntrySchema.parse({
-    access: "owner",
     accountLink: {
       generation: "a".repeat(43),
       issuer: accountSource.issuer,

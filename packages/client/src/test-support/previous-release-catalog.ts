@@ -6,7 +6,6 @@ export const previousReleaseDeploymentCatalog = {
   selectedDeploymentId: "dep_11111111-1111-4111-8111-111111111111",
   deployments: [
     {
-      accountAccess: null,
       authority: {
         document: {
           canonicalOrigin: "http://127.0.0.1:4310",

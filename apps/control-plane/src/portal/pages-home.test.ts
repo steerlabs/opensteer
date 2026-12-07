@@ -114,7 +114,6 @@ describe("a row on Your Opensteers", () => {
         kind,
         kindLabel,
         name: "Studio",
-        remove: null,
         status: null,
       });
     expect(row("personal", "Mac")).toContain('<span class="place__note">Mac</span>');

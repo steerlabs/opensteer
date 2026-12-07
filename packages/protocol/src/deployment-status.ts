@@ -232,8 +232,6 @@ export function deploymentStatusFromPersonalConnect(
 }
 
 interface AccountDirectoryDeploymentStatus {
-  /** Whether this Account still grants the person access to the Deployment. */
-  readonly present: boolean;
   /** Whether this client can validate the published signed connection material. */
   readonly compatible: boolean;
   readonly reachability: "canonical" | "routed";
@@ -243,7 +241,7 @@ interface AccountDirectoryDeploymentStatus {
 
 /**
  * The status an Account directory may honestly derive from its stored facts.
- * Membership proves authorization, not that a network Host answered. A routed
+ * Being listed proves ownership, not that a network Host answered. A routed
  * Personal Deployment has the additional bounded liveness lease needed to say
  * "Ready". A canonical Deployment has no health observation in this directory,
  * so it has no status to project. Null means no observation, not a default
@@ -253,12 +251,6 @@ export function deploymentStatusFromAccountDirectory(
   deployment: AccountDirectoryDeploymentStatus,
   now: Date = new Date(),
 ): DeploymentStatusInfo | null {
-  if (!deployment.present) {
-    return {
-      reason: "You no longer have access to this Opensteer.",
-      status: "offline",
-    };
-  }
   if (!deployment.compatible) {
     return {
       reason: "Update Opensteer to reach this Opensteer at its published address.",

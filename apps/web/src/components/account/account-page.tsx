@@ -7,7 +7,6 @@ import { accountPortalHref } from "../../portal/account-portal.js";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { useShell } from "../app-shell.js";
 import { devicesRoute } from "../devices/device-routes.js";
-import { hasSeveralPlaces, PlaceMenuPlaces } from "../places/place-menu.js";
 import { PlaceSignInCard, SignOutDialog } from "../places/place-account.js";
 import { SettingsPage } from "../settings/settings-shell.js";
 import { deploymentMutationsBlockedReason } from "../deployment-operation.js";
@@ -16,8 +15,6 @@ import { useSettingsRead } from "../settings/use-settings-read.js";
 import { act, failureWords } from "../use-action.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { PersonAvatar } from "./person-avatar.js";
-
-const noop = () => {};
 
 /**
  * Who is signed in, and the Account's own controls: signing out, and, while this account or Mac
@@ -95,13 +92,6 @@ export function AccountPage() {
             title="Opensteer account"
           />
         </SettingsGroup>
-      ) : null}
-
-      {places && hasSeveralPlaces(places) ? (
-        // Only while there is more than one to switch between, in the full window's panel.
-        <div className="place-panel account-switcher">
-          <PlaceMenuPlaces onClose={noop} places={places} severalOnly />
-        </div>
       ) : null}
 
       <SettingsGroup heading={null} headingId="account-more">

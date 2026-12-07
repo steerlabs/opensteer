@@ -941,7 +941,6 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
 
       await this.#catalog.upsertAndSelect(
         deploymentConnectionFromVerifiedEndpoints({
-          accountAccess: null,
           endpoints: [verifiedHost],
           kind: "personal",
           name: manifest.name,

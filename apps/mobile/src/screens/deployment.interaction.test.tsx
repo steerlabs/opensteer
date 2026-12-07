@@ -200,7 +200,7 @@ function press(label: string): void {
 }
 
 describe("Account screen", () => {
-  it("shows person identity, Devices, Settings, and Sign out, and hides the chooser when only one exists", async () => {
+  it("shows person identity, Devices, Settings, and Sign out", async () => {
     await openAccount();
     expect(state.title).toBe("Account");
     expect(sections().map(({ key }) => key)).toEqual(["person", "navigation", "sign-out"]);
@@ -220,16 +220,10 @@ describe("Account screen", () => {
     expect(state.pushed).toEqual([{ name: "Settings", params: { deploymentId: "dep_1" } }]);
   });
 
-  it("shows the chooser row only when more than one entry exists", async () => {
+  it("offers no list of other Opensteers, even while this phone still holds another entry", async () => {
     state.rows = [primaryRow, secondRow];
     await openAccount();
-    expect(rowsOf("navigation").map(({ label }) => label)).toEqual([
-      "Devices",
-      "Settings",
-      "Choose where to open Opensteer",
-    ]);
-    press("Choose where to open Opensteer");
-    expect(state.pushed).toEqual([{ name: "Deployments", params: undefined }]);
+    expect(rowsOf("navigation").map(({ label }) => label)).toEqual(["Devices", "Settings"]);
   });
 
   it("confirms phone device removal and signs out even when the main computer is unreachable", async () => {

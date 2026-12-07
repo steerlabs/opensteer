@@ -287,16 +287,14 @@ export type CloudComputerReadState =
  * Account's own Cloud Computer views.
  */
 export function accountOpensteerElsewhere(
-  listed: readonly { readonly id: string; readonly accountAccess: "owner" | "member" | null }[],
+  listed: readonly { readonly id: string; readonly source: string }[],
   views: { readonly computers: readonly CloudComputerView[] } | null,
 ): boolean {
   const cloudHomes = new Set<string>();
   for (const view of views?.computers ?? [])
     if (view.deploymentId) cloudHomes.add(view.deploymentId);
   return listed.some(
-    (deployment) =>
-      (deployment.accountAccess === "owner" || deployment.accountAccess === "member") &&
-      !cloudHomes.has(deployment.id),
+    (deployment) => deployment.source === "account" && !cloudHomes.has(deployment.id),
   );
 }
 

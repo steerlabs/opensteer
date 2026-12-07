@@ -12,8 +12,7 @@ import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 /**
  * The single Opensteer-slot authority: one Account has one Opensteer. Every
  * path that can give an Account another one — Personal link reservation,
- * self-hosted adoption, shared directory membership, and Cloud Computer
- * checkout — takes {@link lockAccountDeploymentCapacity} and then counts
+ * self-hosted adoption, and Cloud Computer checkout — takes {@link lockAccountDeploymentCapacity} and then counts
  * {@link accountOpensteerSlots}.
  *
  * Advisory and row fences follow the single declared order in
@@ -37,7 +36,7 @@ export async function lockAccountDeploymentCapacity(
 export interface AccountOpensteerExclusions {
   /** The Personal link attempt being completed or activated. */
   readonly excludingPersonalChallengeId?: PersonalHostAccountLinkChallengeId;
-  /** The Deployment being admitted: its own row, entry, reservation and Cloud Computer. */
+  /** The Deployment being admitted: its own row, reservation and Cloud Computer. */
   readonly excludingDeploymentId?: DeploymentId | string;
   /** The Account's own Cloud Computer, and every checkout that renews it. */
   readonly excludingCloudComputerId?: CloudComputerId;
@@ -48,8 +47,7 @@ export interface AccountOpensteerExclusions {
 
 /**
  * How many Opensteers the Account holds, each counted once. A slot is a
- * Deployment it owns; a present directory entry on a Deployment it does not
- * own; a live Personal link reservation; or a Cloud Computer that has no
+ * Deployment it owns (`deployments.ownerAccountId`); a live Personal link reservation; or a Cloud Computer that has no
  * Deployment row of this Account yet — one being bought (an open checkout,
  * paid or not) or one not canceled, not being deleted and not tombstoned.
  * A Cloud Computer whose Deployment row exists is that Deployment; a checkout
@@ -73,15 +71,6 @@ export async function accountOpensteerSlots(
     .select((expression) => expression.fn.countAll().as("count"))
     .where("ownerAccountId", "=", accountId);
   if (deploymentId) owned = owned.where("id", "!=", deploymentId);
-  let member = transaction
-    .selectFrom("deploymentDirectoryEntries")
-    .innerJoin("deployments", "deployments.id", "deploymentDirectoryEntries.deploymentId")
-    .select((expression) => expression.fn.countAll().as("count"))
-    .where("deploymentDirectoryEntries.accountId", "=", accountId)
-    .where("deploymentDirectoryEntries.present", "=", true)
-    .where("deployments.ownerAccountId", "!=", accountId);
-  if (deploymentId)
-    member = member.where("deploymentDirectoryEntries.deploymentId", "!=", deploymentId);
   let reservations = transaction
     .selectFrom("personalHostAccountLinkChallenges")
     .select((expression) => expression.fn.countAll().as("count"))
@@ -154,7 +143,6 @@ export async function accountOpensteerSlots(
   const counts = await transaction
     .selectNoFrom([
       owned.as("owned"),
-      member.as("member"),
       reservations.as("reservations"),
       computers.as("computers"),
       purchases.as("purchases"),

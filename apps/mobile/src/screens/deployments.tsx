@@ -388,41 +388,37 @@ function useOtherComputersAttention(
 }
 
 /**
- * The root / chooser screen's bar. At the stack's root, before Opensteer is open, it carries
- * Settings (AI sharing & Contact support); pushed from Account it has the native Back. There is
- * no manual Add button.
+ * The root screen's bar, before Opensteer is open: Settings (AI sharing & Contact support).
+ * There is no manual Add button.
  */
 export function deploymentsOptions({
   navigation,
 }: {
   readonly navigation: {
-    readonly canGoBack: () => boolean;
     readonly navigate: (name: "Settings") => void;
   };
 }): NativeStackNavigationOptions {
   return {
-    ...(navigation.canGoBack()
-      ? {}
-      : headerActions({
-          left: {
-            icon: "gearshape",
-            label: "Settings",
-            onPress: () => navigation.navigate("Settings"),
-          },
-        })),
+    ...headerActions({
+      left: {
+        icon: "gearshape",
+        label: "Settings",
+        onPress: () => navigation.navigate("Settings"),
+      },
+    }),
     headerLargeTitle: true,
     title: deploymentsTitle,
   };
 }
 
 /**
- * The root door before Opensteer is open, and the legacy chooser when this phone has more than
- * one openable entry:
+ * The root door before Opensteer is open, and a list when this phone still holds more than one
+ * openable entry from before one Account had one Opensteer:
  * - Signed out: Welcome to Opensteer with one Sign in button.
  * - Signed in, 1 openable entry (or directory loading): short "Opening…" state, then tasks.
  * - Signed in, 0 entries: "Opensteer isn't set up yet. It needs a Mac or a Cloud Computer."
  * - Signed in, unreachable directory / computer: unreachable state, never offering to add/create.
- * - More than one openable entry (or pushed from Account): plain chooser named by computer.
+ * - More than one openable entry: plain list named by computer.
  */
 export function DeploymentsScreen(): ReactNode {
   const client = useMobileClient();
@@ -432,7 +428,6 @@ export function DeploymentsScreen(): ReactNode {
   const enrolledIn = useIphoneAppsState(useIphoneApps()).snapshot.enrollment?.deploymentId ?? null;
   const attention = useOtherComputersAttention(rows, selection.deploymentId);
   const cloudIds = useCloudComputerIds();
-  const pushed = navigation.canGoBack();
   const listInsets = useListContentInsets(space[32]);
   const column = useReadingColumn();
   const [refreshing, setRefreshing] = useState(false);
@@ -476,10 +471,6 @@ export function DeploymentsScreen(): ReactNode {
       }
       pendingOpen.current?.cancel();
       pendingOpen.current = null;
-      if (pushed && selection.deploymentId === row.deploymentId && row.signIn === null) {
-        navigation.goBack();
-        return;
-      }
       setFailure(null);
       // Move only after the durable local selection publishes. That happens
       // before route verification, so an offline computer still opens promptly;
@@ -519,7 +510,7 @@ export function DeploymentsScreen(): ReactNode {
           attempt.cancel();
         });
     },
-    [client, navigation, pushed, selection.deploymentId],
+    [client],
   );
 
   const openFromRow = useCallback(
@@ -678,46 +669,36 @@ export function DeploymentsScreen(): ReactNode {
     );
   }, []);
 
-  const visibleRows =
-    pushed && selection.deploymentId !== null
-      ? [
-          ...rows.filter((row) => row.deploymentId === selection.deploymentId),
-          ...rows.filter((row) => row.deploymentId !== selection.deploymentId),
-        ]
-      : rows;
-
   const identity = account.account.identity;
   const presentation = deploymentsPresentation({
     rows,
     hasAccountIdentity: identity !== null,
     directoryStatus: directory.status,
     unavailableCount: directory.unavailable.length,
-    pushed,
   });
   const singleton = eligibleSingletonDeployment(rows);
-  const fullScreen = presentation !== "list" && !pushed;
+  const fullScreen = presentation !== "list";
 
   // Singleton auto-open: when there is exactly one openable entry and nothing is selected yet,
   // open it directly instead of showing a one-row list.
   useEffect(() => {
-    if (pushed || presentation !== "opening" || singleton === null) {
+    if (presentation !== "opening" || singleton === null) {
       autoOpenedId.current = null;
       return;
     }
     if (selection.deploymentId !== null || autoOpenedId.current === singleton.deploymentId) return;
     autoOpenedId.current = singleton.deploymentId;
     open(singleton);
-  }, [open, presentation, pushed, selection.deploymentId, singleton]);
+  }, [open, presentation, selection.deploymentId, singleton]);
 
   // Welcome, Opening, empty, and unreachable states title themselves; a bar title above them
   // would say it twice.
   useLayoutEffect(() => {
-    if (pushed) return;
     navigation.setOptions({
       headerLargeTitle: !fullScreen,
       title: fullScreen ? "" : deploymentsTitle,
     });
-  }, [fullScreen, navigation, pushed]);
+  }, [fullScreen, navigation]);
 
   if (presentation === "welcome") {
     return (
@@ -809,7 +790,7 @@ export function DeploymentsScreen(): ReactNode {
       >
         {failure === null ? null : <ActionLine line={failure} onDismiss={() => setFailure(null)} />}
         <RowGroup>
-          {visibleRows.map((row) => (
+          {rows.map((row) => (
             <DeploymentListRow
               attention={attention.get(row.deploymentId)}
               current={selection.deploymentId === row.deploymentId}

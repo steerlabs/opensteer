@@ -1442,14 +1442,11 @@ async function runDesktop(
   const detachAccountDirectoryRefresh = accountDirectoryRefresh.attach(async () => {
     const sync = await accountDirectory.sync();
     lastDirectoryOwned = sync.ownedDeploymentIds;
-    lastDirectoryUnavailable = sync.unavailable.map(
-      ({ accountAccess, deploymentId, name, reason }) => ({
-        accountAccess,
-        deploymentId,
-        name,
-        reason,
-      }),
-    );
+    lastDirectoryUnavailable = sync.unavailable.map(({ deploymentId, name, reason }) => ({
+      deploymentId,
+      name,
+      reason,
+    }));
     await nativeAuth.reconcileCatalog();
     return hostTransport.selection();
   });
@@ -1498,8 +1495,6 @@ async function runDesktop(
       },
     },
     directory: {
-      removeFromAccount: (deploymentId) =>
-        accountDirectory.removeFromAccount(DeploymentIdSchema.parse(deploymentId)),
       syncAccountDeployments: async (mode, trigger) => {
         if (mode === "required") {
           await accountDirectoryRefresh.refreshNow(

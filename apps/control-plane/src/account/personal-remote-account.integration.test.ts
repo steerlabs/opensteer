@@ -121,38 +121,6 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       challengeId: link.challengeId,
       linkGeneration: link.linkGeneration,
     });
-  /** Moves a live link to another Account, as a release before the one-Opensteer cap stored it. */
-  const transferLink = async (
-    link: Awaited<ReturnType<typeof linkedPersonalHost>>,
-    owner: ControlPlaneAccountId,
-  ) => {
-    const deploymentId = link.host.authority.deploymentId;
-    // In the declared lock order: the link, then its Deployment, then its listing.
-    await database.transaction().execute(async (transaction) => {
-      await transaction
-        .updateTable("personalHostAccountLinkChallenges")
-        .set({ ownerAccountId: owner })
-        .where("challengeId", "=", link.challengeId)
-        .execute();
-      const row = await transaction
-        .selectFrom("deployments")
-        .select("accountLink")
-        .where("id", "=", deploymentId)
-        .executeTakeFirstOrThrow();
-      await transaction
-        .updateTable("deployments")
-        .set({ ownerAccountId: owner, accountLink: { ...row.accountLink!, subject: owner } })
-        .where("id", "=", deploymentId)
-        .execute();
-      await transaction
-        .updateTable("deploymentDirectoryEntries")
-        .set({ accountId: owner })
-        .where("deploymentId", "=", deploymentId)
-        .execute();
-    });
-    return link;
-  };
-
   beforeAll(async () => {
     await migrateControlPlaneToLatest(database);
   });
@@ -288,7 +256,7 @@ integration("Personal remote Account PostgreSQL boundary", () => {
         await app.close();
       }
       await expect(directory.listDeployments(ownerA)).resolves.toMatchObject([
-        { access: "owner", id: host.authority.deploymentId, lifecycle: "active" },
+        { id: host.authority.deploymentId, lifecycle: "active" },
       ]);
       await expect(service.completeLink(ownerA, request)).rejects.toMatchObject({
         code: "conflict",
@@ -470,30 +438,6 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     ]);
   });
 
-  it("serializes a Personal reservation against a shared directory membership", async () => {
-    await fillOwnedQuota(database, ownerA, accountOpensteerCapacity - 1);
-    const sharedHost = await linkedPersonalHost(service, ownerB);
-    const directory = new ControlPlaneStore(database, issuer, {
-      portalOrigin: new URL("https://connect.personal.test.invalid"),
-    });
-    const authority = await directory.authenticateHostCredential(
-      `Bearer ${sharedHost.hostCredential}`,
-    );
-    const results = await Promise.allSettled([
-      issueChallenge(service, ownerA, hostAuthority()),
-      directory.projectDirectoryEntry(authority, ownerA, {
-        generation: 1,
-        hostInstanceId: sharedHost.host.authority.hostInstanceId,
-        observedAt: new Date().toISOString(),
-        present: true,
-      }),
-    ]);
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect(results.filter((result) => result.status === "rejected")).toMatchObject([
-      { reason: { code: "conflict", reason: "account-deployment-quota-exceeded" } },
-    ]);
-  });
-
   it("activates a reservation at the quota because the reservation already holds the slot", async () => {
     const host = hostAuthority();
     const challenge = await issueChallenge(service, ownerA, host);
@@ -562,83 +506,6 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       reason: "account-deployment-quota-exceeded",
     });
     await expect(listedFor(ownerA)).resolves.toEqual([replacement.host.authority.deploymentId]);
-  });
-
-  it("keeps every Opensteer an Account held before the cap, but never links one it unlinked back", async () => {
-    const first = await linkedPersonalHost(service, ownerA);
-    // As a release before the cap left it: a second Mac linked to the same Account.
-    const second = await transferLink(await linkedPersonalHost(service, ownerB), ownerA);
-    const both = [first.host.authority.deploymentId, second.host.authority.deploymentId].sort();
-    await expect(listedFor(ownerA)).resolves.toEqual(both);
-    // Each one it still has keeps opening and replaying its own activation.
-    const directory = new ControlPlaneStore(database, issuer, {
-      portalOrigin: new URL("https://connect.personal.test.invalid"),
-    });
-    for (const link of [first, second]) {
-      await expect(
-        directory.deploymentForAccount(ownerA, link.host.authority.deploymentId),
-      ).resolves.toMatchObject({ id: link.host.authority.deploymentId });
-      await expect(
-        service.activateLink(`Bearer ${link.hostCredential}`, {
-          challengeId: link.challengeId,
-          linkGeneration: link.linkGeneration,
-        }),
-      ).resolves.toMatchObject({ activated: true });
-    }
-    // It cannot add a third.
-    await expect(issueChallenge(service, ownerA, hostAuthority())).rejects.toMatchObject({
-      reason: "account-deployment-quota-exceeded",
-    });
-
-    // Unlinking one is one-way while it still holds the other, whichever goes first.
-    await unlink(first);
-    await expect(issueChallenge(service, ownerA, first.host)).rejects.toMatchObject({
-      code: "conflict",
-      reason: "account-deployment-quota-exceeded",
-      message: "This account already has Opensteer.",
-    });
-    await expect(listedFor(ownerA)).resolves.toEqual([second.host.authority.deploymentId]);
-    await expect(
-      directory.deploymentForAccount(ownerA, second.host.authority.deploymentId),
-    ).resolves.toMatchObject({ id: second.host.authority.deploymentId });
-
-    // Once it holds none, it is an ordinary Account again: either Home links back.
-    await unlink(second);
-    const firstAgain = await linkedPersonalHost(service, ownerA, first.host);
-    await expect(listedFor(ownerA)).resolves.toEqual([firstAgain.host.authority.deploymentId]);
-    await expect(issueChallenge(service, ownerA, second.host)).rejects.toMatchObject({
-      reason: "account-deployment-quota-exceeded",
-    });
-  });
-
-  it("refuses re-linking an owned Home while the Account holds a membership elsewhere", async () => {
-    const mac = await linkedPersonalHost(service, ownerA);
-    const shared = await linkedPersonalHost(service, ownerB);
-    const directory = new ControlPlaneStore(database, issuer, {
-      portalOrigin: new URL("https://connect.personal.test.invalid"),
-    });
-    // As a release before the cap left it: a membership on another Account's Home as well.
-    await database
-      .insertInto("deploymentDirectoryEntries")
-      .values({
-        accountId: ownerA,
-        deploymentId: shared.host.authority.deploymentId,
-        generation: 1,
-        observedAt: new Date(),
-        present: true,
-        updatedAt: new Date(),
-      })
-      .execute();
-    await expect(listedFor(ownerA)).resolves.toEqual(
-      [mac.host.authority.deploymentId, shared.host.authority.deploymentId].sort(),
-    );
-    await unlink(mac);
-    await expect(issueChallenge(service, ownerA, mac.host)).rejects.toMatchObject({
-      reason: "account-deployment-quota-exceeded",
-    });
-    await expect(
-      directory.deploymentForAccount(ownerA, shared.host.authority.deploymentId),
-    ).resolves.toMatchObject({ id: shared.host.authority.deploymentId });
   });
 
   it("refuses Host adoption of an identity a live Personal reservation already holds", async () => {
@@ -756,7 +623,6 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     // Clients reach it at its own address, as they reach a team; there is no route.
     await expect(directory.listDeployments(ownerA)).resolves.toMatchObject([
       {
-        access: "owner",
         canonicalOrigin: home,
         id: host.authority.deploymentId,
         reachability: "canonical",
@@ -927,7 +793,7 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     };
     await service.activateLink(`Bearer ${openCompletion(second).hostCredential}`, secondActivation);
     await expect(directory.listDeployments(ownerB)).resolves.toMatchObject([
-      { access: "owner", id: host.authority.deploymentId, lifecycle: "active" },
+      { id: host.authority.deploymentId, lifecycle: "active" },
     ]);
   });
 

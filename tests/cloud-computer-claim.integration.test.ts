@@ -857,7 +857,6 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
     expect(ListAccountDeploymentsResponseSchema.parse(await listed.json()).deployments).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          access: "owner",
           authority: expect.objectContaining({
             canonicalOrigin: homeOrigin,
             deploymentId: identity.deploymentId,
@@ -1055,10 +1054,6 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
       .executeTakeFirstOrThrow();
     const origin = `https://${hostname}`;
     const listing = async (fingerprint: string, canonicalOrigin: string, token: string) => {
-      await database
-        .deleteFrom("deploymentDirectoryEntries")
-        .where("deploymentId", "=", third.identity.deploymentId as never)
-        .execute();
       await database
         .deleteFrom("deploymentCredentials")
         .where("deploymentId", "=", third.identity.deploymentId as never)

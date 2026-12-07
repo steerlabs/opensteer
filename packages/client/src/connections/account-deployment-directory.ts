@@ -11,8 +11,6 @@ import {
   ListAccountDeploymentsResponseSchema,
   accountDirectoryUnderstandsParameter,
   canonicalPersonalHomeUnderstanding,
-  maximumAccountDirectoryEntries,
-  RemoveAccountDeploymentResponseSchema,
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
   type AccountDeployment,
@@ -109,14 +107,12 @@ interface DirectoryVerificationFailure {
 }
 
 export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerificationFailure {
-  /** This Account's relation to the listing, which decides what it may do with it. */
-  readonly accountAccess: "owner" | "member";
   /** The directory's name for the place, since it never entered the local catalog. */
   readonly name: string;
 }
 
 export interface AccountDeploymentDirectorySync {
-  /** Every Deployment the Account lists as this Account's own, reachable or not. */
+  /** Every Deployment the Account lists (all are this Account's own), reachable or not. */
   readonly ownedDeploymentIds: readonly DeploymentId[];
   readonly syncedDeploymentIds: readonly DeploymentId[];
   readonly unavailable: readonly AccountDeploymentDirectoryUnavailable[];
@@ -245,17 +241,6 @@ export class AccountDeploymentDirectoryService {
     return UpdateAccountDeploymentNameResponseSchema.parse(response).deployment;
   }
 
-  async removeFromAccount(deploymentId: DeploymentId): Promise<void> {
-    const response = RemoveAccountDeploymentResponseSchema.parse(
-      await this.#accountJson(`/v1/account/deployments/${encodeURIComponent(deploymentId)}`, {
-        method: "DELETE",
-      }),
-    );
-    if (response.deploymentId !== deploymentId) {
-      throw new Error("Opensteer account removed a different deployment from the directory.");
-    }
-  }
-
   async issuePersonalHostSessionGrant(
     deploymentId: DeploymentId,
     input: IssuePersonalAccountHostSessionGrantRequest,
@@ -294,10 +279,6 @@ export class AccountDeploymentDirectoryService {
       credential.authorization,
       credential.signal,
     );
-    if (deployments.length > maximumAccountDirectoryEntries) {
-      throw new Error("This Account has more Hosts than this Desktop version can safely store.");
-    }
-
     const syncedDeploymentIds: DeploymentId[] = [];
     const unavailable: AccountDeploymentDirectoryUnavailable[] = [];
     const connections: ReturnType<typeof deploymentConnectionFromVerifiedEndpoints>[] = [];
@@ -316,11 +297,7 @@ export class AccountDeploymentDirectoryService {
           connections.push(result.connection);
           syncedDeploymentIds.push(result.deploymentId);
         } else {
-          unavailable.push({
-            ...result,
-            accountAccess: batch[index]!.access,
-            name: batch[index]!.name,
-          });
+          unavailable.push({ ...result, name: batch[index]!.name });
         }
       }
     }
@@ -331,7 +308,7 @@ export class AccountDeploymentDirectoryService {
       source,
     });
     return {
-      ownedDeploymentIds: deployments.flatMap(({ access, id }) => (access === "owner" ? [id] : [])),
+      ownedDeploymentIds: deployments.map(({ id }) => id),
       syncedDeploymentIds,
       unavailable,
     };
@@ -557,7 +534,6 @@ export class AccountDeploymentDirectoryService {
         if (!projected) {
           return {
             connection: DeploymentConnectionInputSchema.parse({
-              accountAccess: deployment.access,
               accountLivenessExpiresAt: null,
               authority: authorityEnvelope,
               bootstrapMethods: [],
@@ -591,7 +567,6 @@ export class AccountDeploymentDirectoryService {
         if (!deployment.lastSeenAt || Date.parse(deployment.lastSeenAt.expiresAt) <= Date.now()) {
           return {
             connection: DeploymentConnectionInputSchema.parse({
-              accountAccess: deployment.access,
               accountLivenessExpiresAt: deployment.lastSeenAt?.expiresAt ?? deployment.updatedAt,
               authority: authorityEnvelope,
               bootstrapMethods: [],
@@ -629,7 +604,6 @@ export class AccountDeploymentDirectoryService {
         }
         return {
           connection: deploymentConnectionFromVerifiedPersonalRoute({
-            accountAccess: deployment.access,
             accountLivenessExpiresAt: deployment.lastSeenAt?.expiresAt ?? null,
             name: deployment.name,
             source,
@@ -656,7 +630,6 @@ export class AccountDeploymentDirectoryService {
       }
       return {
         connection: deploymentConnectionFromVerifiedEndpoints({
-          accountAccess: deployment.access,
           endpoints: [verified],
           // A Home on its own server is listed at its canonical origin.
           kind: "personal",

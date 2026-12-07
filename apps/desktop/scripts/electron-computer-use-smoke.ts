@@ -165,7 +165,6 @@ async function run(): Promise<void> {
       linkPersonal: unused,
       reauthorize: unused,
       refreshDirectory: unused,
-      removeFromAccount: unused,
       retry: unused,
       select: unused,
       signIn: unused,

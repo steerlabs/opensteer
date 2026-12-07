@@ -1,5 +1,6 @@
-import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
+import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
+import { dropAccountDirectoryMigrationName } from "./drop-account-directory-migration.js";
 import { expect, it } from "vitest";
 import {
   browserSourceHealthMigrationName,
@@ -151,6 +152,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     assignmentCancellationMigrationName,
     removeChromeTabsMigrationName,
     removePersonalPairingCodesMigrationName,
+    dropAccountDirectoryMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

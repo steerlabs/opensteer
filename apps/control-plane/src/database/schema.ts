@@ -341,21 +341,6 @@ interface HostedOAuthBrokerRefreshTable {
   updatedAt: Timestamp;
 }
 
-export interface DeploymentDirectoryEntryTable {
-  deploymentId: DeploymentId;
-  accountId: ControlPlaneAccountId;
-  generation: BigInteger<ProjectionGeneration>;
-  present: boolean;
-  observedAt: Timestamp;
-  updatedAt: Timestamp;
-}
-
-export interface DeploymentDirectoryVisibilityTable {
-  deploymentId: DeploymentId;
-  accountId: ControlPlaneAccountId;
-  hiddenAt: Timestamp;
-}
-
 export interface DeploymentConnectTable {
   deploymentId: DeploymentId;
   state: ConnectState;
@@ -575,8 +560,6 @@ export interface ControlPlaneDatabaseSchema {
   deploymentCredentials: DeploymentCredentialTable;
   hostedOAuthBrokerAttempts: HostedOAuthBrokerAttemptTable;
   hostedOAuthBrokerRefreshes: HostedOAuthBrokerRefreshTable;
-  deploymentDirectoryEntries: DeploymentDirectoryEntryTable;
-  deploymentDirectoryVisibility: DeploymentDirectoryVisibilityTable;
   deploymentConnect: DeploymentConnectTable;
   personalHostAccountLinkChallenges: PersonalHostAccountLinkChallengeTable;
   deploymentConnectResources: DeploymentConnectResourceTable;

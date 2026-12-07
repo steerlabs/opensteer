@@ -624,34 +624,20 @@ export class ControlPlaneNotificationStore {
   }
 }
 
-/**
- * The Accounts this Deployment currently reaches: its owner, plus whoever its
- * Host has projected into the directory as present. A Host naming anybody else
- * is naming somebody it has no relationship with, and they are dropped.
- */
+/** The one Account this Deployment reaches: its owner. A Host naming anybody else is dropped. */
 async function reachableAccounts(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
   deploymentId: DeploymentId,
   requested: readonly ControlPlaneAccountId[],
 ): Promise<readonly ControlPlaneAccountId[]> {
-  const candidates = [...new Set(requested)];
-  if (candidates.length === 0) return [];
-  const owner = await transaction
+  const deployment = await transaction
     .selectFrom("deployments")
-    .select(["ownerAccountId", "authorityEnvelope"])
+    .select("ownerAccountId")
     .where("id", "=", deploymentId)
     .executeTakeFirst();
-  if (!owner) return [];
-  const members = await transaction
-    .selectFrom("deploymentDirectoryEntries")
-    .select("accountId")
-    .where("deploymentId", "=", deploymentId)
-    .where("present", "=", true)
-    .where("accountId", "in", candidates)
-    .execute();
-  const reachable = new Set(members.map((row) => row.accountId));
-  if (candidates.includes(owner.ownerAccountId)) reachable.add(owner.ownerAccountId);
-  return candidates.filter((accountId) => reachable.has(accountId));
+  return deployment && requested.includes(deployment.ownerAccountId)
+    ? [deployment.ownerAccountId]
+    : [];
 }
 
 function deviceFromRow(row: {

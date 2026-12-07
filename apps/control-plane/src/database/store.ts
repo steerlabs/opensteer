@@ -8,7 +8,6 @@ import {
   ConnectProjectionRequestSchema,
   connectLivenessLifetimeMilliseconds,
   ControlPlaneAccountIdSchema,
-  DirectoryProjectionResponseSchema,
   HostOidcClientSchema,
   ProjectionGenerationSchema,
   PersonalHostAccessRouteEnvelopeSchema,
@@ -26,8 +25,6 @@ import {
   type ConnectProjectionInput,
   type ControlPlaneAccountId,
   type DeploymentProvisioningResult,
-  type DirectoryProjectionRequest,
-  type DirectoryProjectionResponse,
   type HostOidcClient,
   type HostAccountAdoptionAuthority,
   type HostAccountAdoptionProofId,
@@ -101,8 +98,6 @@ export interface OwnedDeployment {
   readonly connectState: import("./schema.js").ConnectResourceState | null;
   readonly id: DeploymentId;
   readonly name: string;
-  /** Other Accounts this Deployment's directory shows it to. */
-  readonly otherMembers: number;
   readonly reachability: "canonical" | "routed";
 }
 
@@ -868,109 +863,24 @@ export class ControlPlaneStore {
   async listDeployments(
     accountId: ControlPlaneAccountId,
   ): Promise<readonly AccountDeploymentDirectoryEntry[]> {
-    return this.#database
-      .transaction()
-      .setIsolationLevel("repeatable read")
-      .execute(async (transaction) => {
-        const owned = await transaction
-          .selectFrom("deployments")
-          .innerJoin("deploymentConnect", "deploymentConnect.deploymentId", "deployments.id")
-          .leftJoin(
-            "deploymentConnectResources",
-            "deploymentConnectResources.deploymentId",
-            "deployments.id",
-          )
-          .select(deploymentSelection)
-          .where("deployments.ownerAccountId", "=", accountId)
-          .where(isPersonalHome)
-          .where(({ not, exists, selectFrom }) =>
-            not(
-              exists(
-                selectFrom("deploymentDirectoryVisibility")
-                  .select("deploymentDirectoryVisibility.deploymentId")
-                  .whereRef("deploymentDirectoryVisibility.deploymentId", "=", "deployments.id")
-                  .where("deploymentDirectoryVisibility.accountId", "=", accountId),
-              ),
-            ),
-          )
-          .where("deployments.authorityEnvelope", "is not", null)
-          .execute();
-        const member = await transaction
-          .selectFrom("deploymentDirectoryEntries")
-          .innerJoin("deployments", "deployments.id", "deploymentDirectoryEntries.deploymentId")
-          .innerJoin("deploymentConnect", "deploymentConnect.deploymentId", "deployments.id")
-          .leftJoin(
-            "deploymentConnectResources",
-            "deploymentConnectResources.deploymentId",
-            "deployments.id",
-          )
-          .select(deploymentSelection)
-          .where("deploymentDirectoryEntries.accountId", "=", accountId)
-          .where("deploymentDirectoryEntries.present", "=", true)
-          .where("deployments.ownerAccountId", "!=", accountId)
-          .where(isPersonalHome)
-          .where("deployments.authorityEnvelope", "is not", null)
-          .where(({ not, exists, selectFrom }) =>
-            not(
-              exists(
-                selectFrom("deploymentDirectoryVisibility")
-                  .select("deploymentDirectoryVisibility.deploymentId")
-                  .whereRef("deploymentDirectoryVisibility.deploymentId", "=", "deployments.id")
-                  .where("deploymentDirectoryVisibility.accountId", "=", accountId),
-              ),
-            ),
-          )
-          .execute();
-        return [
-          ...owned.map((row) => accountDeploymentDirectoryEntry(row, "owner")),
-          ...member.map((row) => accountDeploymentDirectoryEntry(row, "member")),
-        ].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-      });
+    const rows = await this.#database
+      .selectFrom("deployments")
+      .innerJoin("deploymentConnect", "deploymentConnect.deploymentId", "deployments.id")
+      .leftJoin(
+        "deploymentConnectResources",
+        "deploymentConnectResources.deploymentId",
+        "deployments.id",
+      )
+      .select(deploymentSelection)
+      .where("deployments.ownerAccountId", "=", accountId)
+      .where(isPersonalHome)
+      .where("deployments.authorityEnvelope", "is not", null)
+      .orderBy("deployments.updatedAt", "desc")
+      .execute();
+    return rows.map(accountDeploymentDirectoryEntry);
   }
 
-  /**
-   * Hides one shared directory row for this Account without changing Host or
-   * membership authority. Hiding is a member's preference only: an owner's
-   * row exists because the owner linked, adopted or created the Deployment,
-   * and it leaves the directory through that same operation, never through a
-   * marker that nothing else knows to clear.
-   */
-  async removeDeploymentFromDirectory(
-    accountId: ControlPlaneAccountId,
-    deploymentId: DeploymentId,
-  ): Promise<void> {
-    await this.#database.transaction().execute(async (transaction) => {
-      const access = await transaction
-        .selectFrom("deployments")
-        .leftJoin("deploymentDirectoryEntries", (join) =>
-          join
-            .onRef("deploymentDirectoryEntries.deploymentId", "=", "deployments.id")
-            .on("deploymentDirectoryEntries.accountId", "=", accountId),
-        )
-        .select([
-          "deployments.ownerAccountId as ownerAccountId",
-          "deploymentDirectoryEntries.present as memberPresent",
-        ])
-        .where("deployments.id", "=", deploymentId)
-        .executeTakeFirst();
-      if (access?.ownerAccountId === accountId) {
-        throw new ControlPlaneError(
-          "conflict",
-          "You own this deployment. Remove it from the computer that runs it.",
-        );
-      }
-      if (!access || access.memberPresent !== true) {
-        throw new ControlPlaneError("not_found", "Deployment was not found");
-      }
-      await transaction
-        .insertInto("deploymentDirectoryVisibility")
-        .values({ accountId, deploymentId, hiddenAt: new Date() })
-        .onConflict((conflict) => conflict.columns(["deploymentId", "accountId"]).doNothing())
-        .execute();
-    });
-  }
-
-  /** Reads one exact current-protocol Deployment after proving Account access. */
+  /** Reads the Account's own current-protocol Deployment. */
   async deploymentForAccount(
     accountId: ControlPlaneAccountId,
     deploymentId: DeploymentId,
@@ -981,42 +891,14 @@ export class ControlPlaneStore {
       .execute(async (transaction) => {
         const deployment = await transaction
           .selectFrom("deployments")
-          .leftJoin("deploymentDirectoryEntries", (join) =>
-            join
-              .onRef("deploymentDirectoryEntries.deploymentId", "=", "deployments.id")
-              .on("deploymentDirectoryEntries.accountId", "=", accountId),
-          )
-          .select([
-            "deployments.ownerAccountId as ownerAccountId",
-            "deployments.authorityEnvelope as authorityEnvelope",
-            "deploymentDirectoryEntries.present as memberPresent",
-          ])
+          .select("deployments.authorityEnvelope as authorityEnvelope")
           .where("deployments.id", "=", deploymentId)
+          .where("deployments.ownerAccountId", "=", accountId)
           .where(isPersonalHome)
           .executeTakeFirst();
         if (!deployment || deployment.authorityEnvelope === null) return null;
-        const access =
-          deployment.ownerAccountId === accountId
-            ? "owner"
-            : deployment.memberPresent === true
-              ? "member"
-              : null;
-        return access ? this.#deploymentForAccount(transaction, deploymentId, access) : null;
+        return this.#deploymentForAccount(transaction, deploymentId);
       });
-  }
-
-  async isDeploymentPresentForAccount(
-    accountId: ControlPlaneAccountId,
-    deploymentId: DeploymentId,
-  ): Promise<boolean> {
-    const entry = await this.#database
-      .selectFrom("deploymentDirectoryEntries")
-      .select("present")
-      .where("accountId", "=", ControlPlaneAccountIdSchema.parse(accountId))
-      .where("deploymentId", "=", DeploymentIdSchema.parse(deploymentId))
-      .where("present", "=", true)
-      .executeTakeFirst();
-    return Boolean(entry);
   }
 
   async rotateHostCredential(
@@ -1143,7 +1025,7 @@ export class ControlPlaneStore {
         })
         .where("id", "=", deployment.id)
         .executeTakeFirstOrThrow();
-      return this.#deploymentForAccount(transaction, deployment.id, "owner");
+      return this.#deploymentForAccount(transaction, deployment.id);
     });
   }
 
@@ -1205,105 +1087,6 @@ export class ControlPlaneStore {
     return PublishHostAuthorityResponseSchema.parse({
       deploymentId: authority.deploymentId,
       published: true,
-    });
-  }
-
-  async projectDirectoryEntry(
-    authority: HostAuthority,
-    accountId: ControlPlaneAccountId,
-    input: DirectoryProjectionRequest,
-  ): Promise<DirectoryProjectionResponse> {
-    assertFence(authority, input.hostInstanceId);
-    return this.#database.transaction().execute(async (transaction) => {
-      if (input.present) await lockAccountDeploymentCapacity(transaction, accountId);
-      await requireAccount(transaction, accountId);
-      await requireCurrentAuthority(transaction, authority);
-      const currentDeployment = await transaction
-        .selectFrom("deployments")
-        .select("authorityEnvelope")
-        .where("id", "=", authority.deploymentId)
-        .forNoKeyUpdate()
-        .executeTakeFirstOrThrow();
-      // Membership is only listable against a published identity, and the
-      // Host publishes that identity on start before its projections run.
-      if (currentDeployment.authorityEnvelope === null) {
-        throw new ControlPlaneError("conflict", "Host authority is not published");
-      }
-      await transaction
-        .updateTable("deployments")
-        .set({ directoryGeneration: input.generation, updatedAt: new Date() })
-        .where("id", "=", authority.deploymentId)
-        .where("directoryGeneration", "<=", String(input.generation))
-        .execute();
-      if (input.present) {
-        const current = await transaction
-          .selectFrom("deploymentDirectoryEntries")
-          .select("present")
-          .where("deploymentId", "=", authority.deploymentId)
-          .where("accountId", "=", accountId)
-          .forNoKeyUpdate()
-          .executeTakeFirst();
-        if (!current?.present) {
-          const deployment = await transaction
-            .selectFrom("deployments")
-            .select("ownerAccountId")
-            .where("id", "=", authority.deploymentId)
-            .executeTakeFirstOrThrow();
-          if (deployment.ownerAccountId !== accountId) {
-            await requireAccountDeploymentCapacity(transaction, accountId, {
-              excludingDeploymentId: authority.deploymentId,
-            });
-          }
-        }
-      }
-      const observedAt = new Date(input.observedAt);
-      const applied = await transaction
-        .insertInto("deploymentDirectoryEntries")
-        .values({
-          deploymentId: authority.deploymentId,
-          accountId,
-          generation: input.generation,
-          present: input.present,
-          observedAt,
-          updatedAt: new Date(),
-        })
-        .onConflict((conflict) =>
-          conflict
-            .columns(["deploymentId", "accountId"])
-            .doUpdateSet({
-              generation: input.generation,
-              present: input.present,
-              observedAt,
-              updatedAt: new Date(),
-            })
-            .where("deploymentDirectoryEntries.generation", "<", input.generation),
-        )
-        .returningAll()
-        .executeTakeFirst();
-      if (!applied) {
-        const current = await transaction
-          .selectFrom("deploymentDirectoryEntries")
-          .selectAll()
-          .where("deploymentId", "=", authority.deploymentId)
-          .where("accountId", "=", accountId)
-          .executeTakeFirstOrThrow();
-        const comparison = compareBigInt(BigInt(input.generation), BigInt(current.generation));
-        if (comparison < 0) throw staleProjection();
-        if (
-          current.present !== input.present ||
-          current.observedAt.toISOString() !== observedAt.toISOString()
-        ) {
-          throw new ControlPlaneError(
-            "conflict",
-            "Projection generation was reused with different content",
-          );
-        }
-      }
-      return DirectoryProjectionResponseSchema.parse({
-        accountId,
-        generation: input.generation,
-        present: input.present,
-      });
     });
   }
 
@@ -1523,19 +1306,12 @@ export class ControlPlaneStore {
         "deploymentConnectResources.deploymentId",
         "deployments.id",
       )
-      .select((expression) => [
+      .select([
         "deployments.activeHostInstanceId as activeHostInstanceId",
         "deployments.id as id",
         "deployments.name as name",
         "deployments.reachability as reachability",
         "deploymentConnectResources.state as connectState",
-        expression
-          .selectFrom("deploymentDirectoryEntries")
-          .select(({ fn }) => fn.countAll<string>().as("count"))
-          .whereRef("deploymentDirectoryEntries.deploymentId", "=", "deployments.id")
-          .where("deploymentDirectoryEntries.accountId", "!=", accountId)
-          .where("deploymentDirectoryEntries.present", "=", true)
-          .as("otherMembers"),
       ])
       .where("deployments.ownerAccountId", "=", accountId)
       .orderBy("deployments.name", "asc")
@@ -1545,7 +1321,6 @@ export class ControlPlaneStore {
       connectState: row.connectState,
       id: DeploymentIdSchema.parse(row.id),
       name: row.name,
-      otherMembers: Number(row.otherMembers ?? 0),
       reachability: row.reachability,
     }));
   }
@@ -1676,7 +1451,6 @@ export class ControlPlaneStore {
   async #deploymentForAccount(
     database: Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>,
     deploymentId: DeploymentId,
-    access: "owner" | "member",
   ): Promise<AccountDeployment> {
     const row = await database
       .selectFrom("deployments")
@@ -1689,7 +1463,7 @@ export class ControlPlaneStore {
       .select(deploymentSelection)
       .where("deployments.id", "=", deploymentId)
       .executeTakeFirstOrThrow();
-    return accountDeployment(row, access);
+    return accountDeployment(row);
   }
 }
 
@@ -1747,10 +1521,7 @@ interface DeploymentSelection {
   readonly connectResourceState: import("./schema.js").ConnectResourceState | null;
 }
 
-function accountDeployment(
-  row: DeploymentSelection,
-  access: "owner" | "member",
-): AccountDeployment {
+function accountDeployment(row: DeploymentSelection): AccountDeployment {
   if (row.authorityEnvelope === null) throw new Error("Host authority is not published");
   const authorityEnvelope = HostDiscoveryEnvelopeSchema.parse(row.authorityEnvelope);
   verifyHostDiscoveryEnvelope(authorityEnvelope);
@@ -1765,7 +1536,6 @@ function accountDeployment(
     id: row.id,
     name: row.name,
     lifecycle: "active",
-    access,
     ...(row.reachability === "routed"
       ? {
           accountLink: row.accountLink,
@@ -1789,13 +1559,11 @@ function accountDeployment(
 
 function accountDeploymentDirectoryEntry(
   row: DeploymentSelection,
-  access: "owner" | "member",
 ): AccountDeploymentDirectoryEntry {
   if (row.authorityEnvelope === null) throw new Error("Host authority is not published");
   const connectRoute = row.connectAccessRoute;
   const observedAt = row.connectObservedAt?.toISOString() ?? null;
   return AccountDeploymentDirectoryEntrySchema.parse({
-    access,
     authority: {
       canonicalOrigin: row.canonicalOrigin,
       deploymentId: row.id,

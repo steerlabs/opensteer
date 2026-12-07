@@ -69,6 +69,11 @@ import {
 } from "./agent-home-instructions-migration.js";
 import { TASK_WORK_SQL, taskWorkMigrationName } from "./task-work-migration.js";
 export const assignmentCancellationMigrationName = "0152_assignment_cancellation_scope";
+import {
+  applyDropAccountDirectory,
+  dropAccountDirectoryMigrationName,
+} from "./drop-account-directory-migration.js";
+export { dropAccountDirectoryMigrationName } from "./drop-account-directory-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
@@ -1391,6 +1396,7 @@ export function migrationProvider(options?: {
               },
               [removeChromeTabsMigrationName]: { up: applyRemoveChromeTabs },
               [removePersonalPairingCodesMigrationName]: { up: applyRemovePersonalPairingCodes },
+              [dropAccountDirectoryMigrationName]: { up: applyDropAccountDirectory },
             }
           : {}),
       };

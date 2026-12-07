@@ -57,13 +57,6 @@ describe("Settings on a phone", () => {
     expect(document.body.textContent).not.toContain("About");
   });
 
-  it("opens the list of Homes from the current deployment's row", async () => {
-    const onDeploymentAction = vi.fn();
-    await render({ onDeploymentAction });
-    await act(async () => rowTitled("Mac mini")?.click());
-    expect(onDeploymentAction).toHaveBeenCalledOnce();
-  });
-
   it("lists each sign-in page, says where Passwords are kept, and opens each", async () => {
     const signIns = { onBrowserProfiles: vi.fn(), onChrome: vi.fn() };
     const onPasswordsAction = vi.fn();
@@ -138,7 +131,6 @@ function rowTitled(title: string): HTMLButtonElement | null {
 async function render(overrides: Partial<SettingsFormProps>): Promise<void> {
   const props: SettingsFormProps = {
     deployment: {
-      action: { disabled: false, kind: "switch-deployment", label: "Switch" },
       mark: null,
       status: "Connected",
       title: "Mac mini",
@@ -151,7 +143,6 @@ async function render(overrides: Partial<SettingsFormProps>): Promise<void> {
       footer: "",
       preferences: null,
     },
-    onDeploymentAction: vi.fn(),
     onNotificationAction: vi.fn(),
     onPasswordsAction: vi.fn(),
     onPreferenceChange: vi.fn(),

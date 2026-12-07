@@ -59,8 +59,7 @@ export type DeploymentsPresentation =
 
 /**
  * Decides what the root screen shows:
- * - pushed from Account: the legacy chooser;
- * - more than one openable entry: the plain chooser;
+ * - more than one openable entry (held from before one Account had one Opensteer): a list;
  * - one openable entry: short "Opening…" state while opening directly;
  * - blocked legacy entries only: list so the person can see why they cannot open;
  * - zero entries, signed out: Welcome;
@@ -73,9 +72,7 @@ export function deploymentsPresentation(input: {
   readonly hasAccountIdentity: boolean;
   readonly directoryStatus: "error" | "idle" | "loading" | "ready";
   readonly unavailableCount: number;
-  readonly pushed?: boolean;
 }): DeploymentsPresentation {
-  if (input.pushed) return "list";
   const openableCount = input.rows.filter(deploymentCanOpen).length;
   if (openableCount > 1) return "list";
   if (openableCount === 1) return "opening";
