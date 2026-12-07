@@ -183,8 +183,10 @@ export interface DesktopBridgeOptions {
   readonly personalDataReset?: {
     oldData(): import("@opensteer/protocol/desktop").DesktopPersonalOldDataState | null;
     prepareErase?(): Promise<import("@opensteer/protocol/desktop").DesktopPersonalOldDataState>;
-    startFresh(): Promise<void>;
+    startFresh(): Promise<void | "cancelled">;
   };
+  /** Touch ID in main, for an action that needs the person present. */
+  readonly presencePrompt?: import("../app/presence-prompt.js").MacPresencePrompt;
   readonly hostTransport: Pick<
     DesktopHostTransport,
     | "cancelRequest"
@@ -244,6 +246,7 @@ export interface DesktopBridgeOptions {
     | "prepareDeviceSetup"
     | "accountSignOutPreview"
     | "bindDeviceSession"
+    | "presenceSigner"
     | "leaveDeployment"
     | "retryDeviceConnection"
   >;

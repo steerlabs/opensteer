@@ -12,6 +12,7 @@ import {
 import { forwardMedia } from "./app/media-protocol.js";
 import { forwardHostRoute } from "./app/host-route.js";
 import { PersonalDataReset } from "./supervisor/personal-data-reset.js";
+import { macPresencePrompt } from "./app/presence-prompt.js";
 import { desktopPersonalDataReset } from "./app/personal-data-reset.js";
 import { TabCaptureService } from "./browser/capture/tab-capture-service.js";
 import { configureDesktopBrowserUserAgent } from "./browser/electron-browser-launcher.js";
@@ -1766,6 +1767,8 @@ async function runDesktop(
     log: reportEvent,
   });
   let noteBadgeCount: (count: number, deploymentId?: string) => void = () => undefined;
+  /** Touch ID for an action that needs the person present (`presence-prompt.ts`). */
+  const presencePrompt = macPresencePrompt(systemPreferences);
   const unregisterBridge = registerDesktopBridge({
     updates: {
       state: () => updater.state(),
@@ -1806,7 +1809,9 @@ async function runDesktop(
         app.relaunch();
         shutdown.request("start-fresh");
       },
+      confirmErase: () => presencePrompt("erase another account’s Opensteer on this Mac"),
     }),
+    presencePrompt,
     integrationAuthorizations,
     mcpAuthorizationLinks,
     isWorkspaceContents: (sender) => sender === workspaceContents,

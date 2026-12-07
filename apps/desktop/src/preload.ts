@@ -109,6 +109,8 @@ import type {
   DesktopLocalExecutionStatus,
   DesktopLocalExecutionInput,
   DesktopDeviceSessionBinding,
+  DesktopPresenceProveInput,
+  DesktopPresenceProveResult,
   DesktopLoopbackAuthCallbackInput,
   DesktopLoopbackAuthCallbackResult,
   DesktopOpenExternalUrlInput,
@@ -411,7 +413,7 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       DesktopPersonalOldDataStateSchema.parse(
         await invoke(desktopBridgeChannels.personalPrepareErase),
       ),
-    startFresh: () => invoke<void>(desktopBridgeChannels.personalStartFresh),
+    startFresh: () => invoke<void | "cancelled">(desktopBridgeChannels.personalStartFresh),
   },
   addThisMac: async (input: DesktopAddThisMacInput) => {
     const answer = await invoke(
@@ -1152,6 +1154,8 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
   signOut: () => invokeAccess(desktopBridgeChannels.signOut),
   bindDeviceSession: (input: DesktopLocalExecutionInput) =>
     invoke<DesktopDeviceSessionBinding>(desktopBridgeChannels.bindDeviceSession, input),
+  provePresence: (input: DesktopPresenceProveInput) =>
+    invoke<DesktopPresenceProveResult>(desktopBridgeChannels.provePresence, input),
   retryDeviceConnection: (input: DesktopLocalExecutionInput) =>
     invoke<void>(desktopBridgeChannels.retryDeviceConnection, input),
   leaveDeployment: (input: DesktopLocalExecutionInput) =>

@@ -90,3 +90,77 @@ it("exposes the exact temp-directory reset plan and fences simultaneous bridge r
     await rm(root, { force: true, recursive: true });
   }
 });
+
+it("erases another account's Opensteer only after the person at this Mac confirms it", async () => {
+  const deploymentId = createId("deployment");
+  const plan = { deploymentId, entries: [] } as never;
+  let oldData: unknown = null;
+  const startFresh = vi.fn(async () => ({}) as never);
+  const steps: string[] = [];
+  const answers: ("confirmed" | "cancelled" | "unavailable")[] = [];
+  const confirmErase = vi.fn(async () => answers.shift() ?? "cancelled");
+  const personalDataReset = desktopPersonalDataReset({
+    personal: {
+      get oldData() {
+        return oldData as never;
+      },
+      planErase: async () => {
+        oldData = plan;
+        return plan;
+      },
+      startFresh,
+    },
+    quiesce: async () => {
+      steps.push("quiesce");
+    },
+    clearSession: async () => {
+      steps.push("clear-session");
+    },
+    restart: () => {
+      steps.push("restart");
+    },
+    confirmErase,
+  });
+  const mainFrame = { url: "app://opensteer/" };
+  const sender = { mainFrame };
+  const event = { sender, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent;
+  const context = {
+    options: {
+      bridgeToken: "fixture",
+      personalDataReset,
+      isWorkspaceContents: (candidate: unknown) => candidate === sender,
+    },
+  } as unknown as DesktopBridgeContext;
+  await personalDataReset.prepareErase();
+  // Cancelled: nothing is moved, and the window hears it was cancelled, not that it failed.
+  answers.push("cancelled");
+  expect(await handleStartFresh(context)(event, { bridgeToken: "fixture" })).toBe("cancelled");
+  expect(steps).toEqual([]);
+  expect(startFresh).not.toHaveBeenCalled();
+  answers.push("confirmed");
+  expect(await handleStartFresh(context)(event, { bridgeToken: "fixture" })).toBeUndefined();
+  expect(confirmErase).toHaveBeenCalledTimes(2);
+  expect(steps).toEqual(["quiesce", "clear-session", "restart"]);
+  expect(startFresh).toHaveBeenCalledExactlyOnceWith({ restart: false });
+});
+
+it("asks nothing before a repair the same owner already chose", async () => {
+  const confirmErase = vi.fn(async () => "cancelled" as const);
+  const startFresh = vi.fn(async () => ({}) as never);
+  const personalDataReset = desktopPersonalDataReset({
+    personal: {
+      oldData: { deploymentId: createId("deployment"), entries: [] } as never,
+      planErase: async () => {
+        throw new Error("not planned");
+      },
+      startFresh,
+    },
+    quiesce: async () => undefined,
+    clearSession: async () => undefined,
+    restart: () => undefined,
+    confirmErase,
+  });
+  await personalDataReset.startFresh();
+  expect(confirmErase).not.toHaveBeenCalled();
+  expect(startFresh).toHaveBeenCalledOnce();
+});

@@ -1,3 +1,4 @@
+import { handleProvePresence } from "./methods/presence.js";
 import { iphoneHandlers } from "./methods/iphone.js";
 import {
   handleOldPersonalData,
@@ -535,6 +536,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.setUpDevice, handleSetUpDevice(context));
   register(desktopBridgeChannels.leaveDeployment, handleLeaveDeployment(context));
   register(desktopBridgeChannels.bindDeviceSession, handleBindDeviceSession(context));
+  register(desktopBridgeChannels.provePresence, handleProvePresence(context));
   register(desktopBridgeChannels.unlinkPersonal, handleUnlinkPersonal(context));
 
   return () => {
