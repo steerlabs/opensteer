@@ -775,20 +775,24 @@ export class TabService implements TabServicePort {
           : {
               state: "unavailable",
               usedBy: [],
-              unavailableCode:
-                page?.state === "offline"
-                  ? "computer-offline"
-                  : page?.state === "stopped"
-                    ? "app-stopped"
-                    : "app-failed",
-              unavailableReason:
-                page?.state === "offline"
-                  ? "This computer is offline."
-                  : page?.state === "stopped"
-                    ? "This plugin's server is stopped."
-                    : page
-                      ? "This plugin's server failed to start."
-                      : "This plugin has no page now.",
+              unavailableCode: !page
+                ? "plugin-no-page"
+                : page.state === "off"
+                  ? "plugin-off"
+                  : page.state === "offline"
+                    ? "computer-offline"
+                    : page.state === "stopped"
+                      ? "plugin-stopped"
+                      : "plugin-failed",
+              unavailableReason: !page
+                ? "This plugin has no page now."
+                : page.state === "off"
+                  ? "This plugin is turned off."
+                  : page.state === "offline"
+                    ? "This computer is offline."
+                    : page.state === "stopped"
+                      ? "This plugin's server is stopped."
+                      : "This plugin's server failed to start.",
             };
     }
     // Each task once, with the latest time its work took the tab up.

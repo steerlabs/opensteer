@@ -266,13 +266,13 @@ it("keeps unrelated tabs listable while a plugin is deleting or missing", async 
   const listed = await f.service.list(actor, {});
   expect(listed.tabs).toMatchObject([
     { tabId: ordinary.id },
-    { tabId: app.id, state: "unavailable", unavailableCode: "app-failed" },
+    { tabId: app.id, state: "unavailable", unavailableCode: "plugin-no-page" },
   ]);
   ordinary.title = "Still available";
   f.service.changed(ownerId, [ordinary.id]);
   expect((await f.service.project(actor)).tabs).toMatchObject([
     { tabId: ordinary.id, title: "Still available" },
-    { tabId: app.id, state: "unavailable", unavailableCode: "app-failed" },
+    { tabId: app.id, state: "unavailable", unavailableCode: "plugin-no-page" },
   ]);
   f.service.dispose();
 });

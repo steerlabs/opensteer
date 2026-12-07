@@ -56,7 +56,9 @@ export function AppTab({
       {unavailable ? (
         <div className="place-state" role="status">
           <p className="place-state__title">{unavailable}</p>
-          <p className="place-state__detail">Start the server in plugin settings.</p>
+          {unavailableNext(place.tab.unavailableCode) ? (
+            <p className="place-state__detail">{unavailableNext(place.tab.unavailableCode)}</p>
+          ) : null}
         </div>
       ) : view && pluginId !== null ? (
         <AppFrame
@@ -77,6 +79,20 @@ export function AppTab({
       )}
     </section>
   );
+}
+
+/** What the person can do about a plugin page that cannot show: only where something helps. */
+function unavailableNext(code: PlaceItem["tab"]["unavailableCode"]): string | null {
+  switch (code) {
+    case "plugin-off":
+      return "Turn it on in Settings → Plugins.";
+    case "plugin-stopped":
+      return "Start the server in Settings → Plugins.";
+    case "plugin-failed":
+      return "Check the server in Settings → Plugins.";
+    default:
+      return null;
+  }
 }
 
 function AppTabBar({

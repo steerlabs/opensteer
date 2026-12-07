@@ -91,13 +91,13 @@ export interface TabServicePort {
   pluginsChanged(pluginIds: readonly string[]): void;
 }
 export interface PluginTabPort {
-  /** A plugin's page as its tab shows it; null when the plugin has no page now (or is Off). */
+  /** A plugin's page as its tab shows it, `off` while the person has it Off; null with no page. */
   page(
     ownerId: UserId,
     pluginId: string,
   ): Promise<{
     readonly name: string;
-    readonly state: "open" | "stopped" | "failed" | "offline";
+    readonly state: "open" | "off" | "stopped" | "failed" | "offline";
   } | null>;
 }
 export interface AppTabPort {

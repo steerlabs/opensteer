@@ -379,7 +379,6 @@ it("publishes and manages a server through its registry identity", async () => {
   const apps = {
     publish,
     preparePages: vi.fn(),
-    prepareRollback: vi.fn(),
     start: vi.fn(),
     stop: vi.fn(),
     delete: vi.fn(),
@@ -502,7 +501,6 @@ it("publishes an attached MCP server with static pages in the same registration"
     published: {
       apps: {
         preparePages,
-        prepareRollback: vi.fn(),
         publish: vi.fn(),
         start: vi.fn(),
         stop: vi.fn(),
@@ -608,6 +606,35 @@ describe("the person's plugin API", () => {
     ).rejects.toThrow("Owner only");
     expect(service.installed).not.toHaveBeenCalled();
     expect(service.remove).not.toHaveBeenCalled();
+  });
+
+  it("answers no workflow runs for a plugin without a sandbox, without asking the engine", async () => {
+    const { api, service, registry } = setup();
+    registry.inventory.mockResolvedValueOnce([
+      {
+        id: "p0",
+        name: "Static page",
+        namespace: null,
+        threadId: null,
+        updatedAt: new Date(Date.UTC(2026, 9, 1)),
+        version: 1,
+        pageSource: "pages",
+        sandbox: false,
+        server: null,
+        hasPage: true,
+      },
+    ] as never);
+    expect(
+      await api.reads()["plugins.workflow.runs"]({ pluginId: "p0" }, context(ownerId)),
+    ).toEqual({ ok: true, data: { runs: [], cursor: null } });
+    registry.inventory.mockResolvedValueOnce([]);
+    await expect(
+      api.reads()["plugins.workflow.runs"]({ pluginId: "gone" }, context(ownerId)),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(service.manage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "workflowRuns.list" }),
+      expect.anything(),
+    );
   });
 
   it("refuses a caller context a client tries to supply", async () => {
@@ -1267,7 +1294,6 @@ describe("one catalogue for every plugin", () => {
     const apps = {
       publish: vi.fn(),
       preparePages: vi.fn(),
-      prepareRollback: vi.fn(),
       start: vi.fn(),
       stop: vi.fn(),
       delete: vi.fn(),
