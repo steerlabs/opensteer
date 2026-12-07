@@ -24,14 +24,13 @@ import type { DatabaseSchema } from "./schema.js";
 export interface IphoneScreenActor {
   readonly userId: UserId;
   /**
-   * The person's signed-in session. Only a detach may have none: an agent the door admitted
-   * detaches as the owner, since it only ends what the screen driver could do.
+   * The person's signed-in session, or none for an agent the door admitted, acting as the owner:
+   * a detach, or an attach the person approved (the command rule asks for every agent's attach).
    */
   readonly sessionId: AuthSessionId | null;
   readonly idempotencyKey: string;
 }
 export interface AttachIphoneScreenInput extends IphoneScreenActor {
-  readonly sessionId: AuthSessionId;
   readonly driverRunnerId: RunnerId;
   readonly driverConnectionGeneration: number;
   /** Supplied by the Host only after the authenticated integrations welcome negotiated version 1. */
@@ -350,7 +349,7 @@ export async function attachIphoneScreen(
         return { deviceId, generation };
       },
     );
-    await requestSettlementActor(transaction, input.userId, input.sessionId);
+    await requestSettlementActor(transaction, input.userId, input.sessionId ?? undefined);
     return result;
   });
 }

@@ -73,8 +73,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `machine.revoke` | device ← `machineId` (deletes its profiles) | destroy | now | ask | now | nf | `admin-svc:532`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.access.session.stop` | a device shell session ← `sessionId` | narrow | now | ask | now | nf | `admin-svc:577`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.session.bind` | binds this client's session to its device ← signed `proof` | person-view | nf | nf | nf | nf | device-bound proof (`server.ts:2329`) |
-| `iphone.screen.attach` | an iPhone screen driver ← `machineId` | identity | ask | ask | ask | nf | needs the owner's signed-in session (`admin-svc:558-562`); ask until that is understood |
-| `iphone.screen.detach` | same | narrow | now | ask | now | nf | same refusal today; detach should not need the session |
+| `iphone.screen.attach` | an iPhone screen driver ← `machineId` | identity | ask | ask | ask | nf | the person's identity: every agent asks; approved, it pairs as the owner, as a detach does |
+| `iphone.screen.detach` | same | narrow | now | ask | now | nf | ends what the screen driver could do; needs no session |
 | `computer.view.close` | the person's live view | person-view | nf | nf | nf | nf |  |
 | `computer.view.renew` | same | person-view | nf | nf | nf | nf |  |
 | `runner.enrollment.createLocal` | a new device; returns a one-use token | widen-other + secret | ask | ask | ask | nf | token is never returned to an agent |

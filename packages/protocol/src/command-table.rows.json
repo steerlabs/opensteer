@@ -1233,7 +1233,7 @@
           }
         }
       ],
-      "note": "needs the owner's signed-in session (`admin-svc:558-562`); ask until that is understood",
+      "note": "the person's identity: every agent asks; approved, it pairs as the owner, as a detach does",
       "effect": {
         "where": "outside",
         "why": "administration-service.ts:559: the device's driver",
@@ -1256,7 +1256,7 @@
           }
         }
       ],
-      "note": "same refusal today; detach should not need the session",
+      "note": "ends what the screen driver could do; needs no session",
       "effect": {
         "where": "outside",
         "why": "administration-service.ts:559: the device's driver",
