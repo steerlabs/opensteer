@@ -129,6 +129,10 @@ it("groups bound sessions without losing legacy sessions or plugin equipment", (
   });
   // A session is never a device row: only machines are, and every session lands once.
   expect(view.devices.map((row) => row.label)).toEqual(["here", "home", "other"]);
+  expect(view.devices[1]?.status).toBe("Main computer");
+  expect(view.alsoSignedInCaption).toBe(
+    "Signed in to Opensteer in a browser. Agents can’t use these.",
+  );
   expect(view.devices[0]?.sessions.map((row) => row.id)).toEqual(["a", "b"]);
   expect(view.alsoSignedIn.map((row) => [row.session.id, row.status])).toEqual([
     ["web", "Signed in"],

@@ -73,7 +73,6 @@ import {
   type DeviceSwitchKey,
   type DeviceSwitchRow,
 } from "./device-page-model.js";
-import { deviceKindLabel } from "./devices-model.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { useOpenTask } from "./open-task.js";
 import { SettingsDeviceCapabilities } from "./settings-device-capabilities.js";
@@ -346,7 +345,6 @@ function DevicePage(props: {
     apps.data === null ? null : phoneUseView({ ...apps.data, hostConnected: canRespond, machine });
   const sessions = view?.sessions ?? (phone?.session ? [phone.session] : []);
   const removal = deviceRemoval(machine, { noun: thisPhoneNoun, profiles, thisDevice });
-  const kind = isHome(machine) ? null : deviceKindLabel(machine);
   const temporaryDetail = deviceTemporaryDetail(machine);
   const temporary = temporaryDetail ? deviceWords("devices.temporary.badge") : null;
   const state =
@@ -354,11 +352,11 @@ function DevicePage(props: {
     (thisDevice
       ? iphoneStatusLine(iphone.snapshot, opensteer, deviceLendsApps(machine), thisPhoneNoun).text
       : isHome(machine)
-        ? "Home · Opensteer lives here"
-        : [kind, temporary, phoneScreenStatus(machine)?.label ?? computerStatus(machine).label]
+        ? deviceWords("devices.section.main")
+        : [temporary, phoneScreenStatus(machine)?.label ?? computerStatus(machine).label]
             .filter(Boolean)
             .join(" · "));
-  const status = thisDevice ? `This ${thisPhoneNoun} · ${state}` : state;
+  const status = thisDevice ? `${deviceWords("devices.tag.thisDevice")} · ${state}` : state;
   const nameFooter = temporaryDetail ? `${status}\n${temporaryDetail}` : status;
   const notificationsOn = push.status === "registered" && wantsAlerts(push.preferences);
   const browser = deviceBrowser(machine, profiles);

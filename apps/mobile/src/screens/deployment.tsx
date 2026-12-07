@@ -160,7 +160,7 @@ export function deploymentSections(input: {
     },
     {
       key: "devices",
-      title: deviceWords("devices.section.devices"),
+      title: deviceWords("devices.title"),
       rows: [
         ...input.devices.flatMap((device): NativeSettingsRow[] => {
           const opens = device.opens;
@@ -245,7 +245,9 @@ function useDeviceRows(
       home,
       deploymentName,
       devicesAvailable,
-    }).flatMap((section) => section.rows);
+    })
+      .filter((section) => section.key === "computers" || section.key === "phones")
+      .flatMap((section) => section.rows);
   }, [deploymentId, deploymentName, devicesAvailable, home, iphone, iphoneAppsAvailable, machines]);
 }
 

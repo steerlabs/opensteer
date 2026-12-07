@@ -202,7 +202,7 @@ describe("one page for every kind of device", () => {
       ]);
       expect(state.page!.sections.find(({ key }) => key === "live")?.rows).toHaveLength(2);
       expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
-        "Home · Opensteer lives here",
+        "Main computer",
       );
       expect(blocks()).toEqual([
         "session",
@@ -296,7 +296,7 @@ describe("one page for every kind of device", () => {
       expect(keys()).toEqual(["name", "agent", "apps", "here", "remove"]);
       expect(blocks()).toEqual(["this-iphone-apps"]);
       expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
-        `This ${thisPhoneNoun} · Online · Agents can use its apps while Opensteer is open`,
+        "This device · Online · Agents can use its apps while Opensteer is open",
       );
       expect(row("remove")).toMatchObject({ label: `Sign out and remove this ${thisPhoneNoun}` });
       expectOnce();

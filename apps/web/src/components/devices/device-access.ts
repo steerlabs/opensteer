@@ -42,7 +42,7 @@ const capabilityDetail: Readonly<Record<DeviceCapability, string>> = {
 };
 
 const homeFixedDetail = "Always on. Opensteer lives on this computer.";
-const olderHostDetail = "Always on. Update Opensteer on your Home Mac to switch it off.";
+const olderHostDetail = "Always on. Update Opensteer on your main computer to switch it off.";
 
 export type DeviceSwitch =
   | Extract<DeviceAccessRow, { kind: "fixed" }>
@@ -124,9 +124,9 @@ export function deviceUsesLine(machine: MachineSummary, devicesAvailable: boolea
     .join(" · ");
 }
 
-/** "Online", "Offline · last seen Tuesday", or Home's role, in one line. */
+/** "Online", "Offline · last seen Tuesday", or the main computer's role, in one line. */
 export function deviceStatusLine(machine: MachineSummary, now = new Date()): string {
-  if (hostsDeployment(machine)) return "Home · Opensteer lives here";
+  if (hostsDeployment(machine)) return deviceWords("devices.section.main");
   const screen = phoneScreenStatus(machine);
   if (screen) return screen.label;
   const stopped = deviceStoppedLabel(machine, now);

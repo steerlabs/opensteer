@@ -153,7 +153,9 @@ export function devicesView(input: {
         capabilitySummary: machine.phoneDisplay ? "Screen control" : null,
         status:
           deviceStoppedLabel(machine) ??
-          (isHomeDevice(machine) ? "Home · Opensteer lives here" : computerStatus(machine).label),
+          (isHomeDevice(machine)
+            ? deviceWords("devices.section.main")
+            : computerStatus(machine).label),
         thisDevice: machine.id === input.hereId,
       })),
     alsoSignedIn: input.sessions
@@ -167,7 +169,7 @@ export function devicesView(input: {
             ? "Update to finish setup"
             : "Signed in",
       })),
-    alsoSignedInCaption: "These run nothing. Your agent can't use them.",
+    alsoSignedInCaption: deviceWords("devices.alsoSignedIn.caption"),
     otherDevices: input.otherDevices ?? [],
   };
 }

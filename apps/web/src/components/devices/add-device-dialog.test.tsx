@@ -72,7 +72,7 @@ it.each(["https://home.connect.example", "https://home.private.example", null])(
     await act(async () => {
       root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
     });
-    await click("Linux server");
+    await click("A Linux computer for agents");
     await click("Create connection command");
     expect(target).toHaveBeenCalledOnce();
     if (route) {
@@ -122,7 +122,7 @@ it.each([
   expect(text).not.toContain(never);
 });
 
-it("lists what can be added by the thing itself, with a pairing code under Advanced", async () => {
+it("offers Mac and Phone first, nests screen/agent phone options inside Phone, and puts Linux computer and pairing code under Advanced", async () => {
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   shell = { hostClient: client, snapshot: client.getSnapshot() };
@@ -130,31 +130,53 @@ it("lists what can be added by the thing itself, with a pairing code under Advan
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
+    root!.render(<AddDeviceDialog homeName="Studio Mac" onClose={() => undefined} />);
   });
-  const titles = [...container.querySelectorAll(".add-device__choices .option-row__title")].map(
+  const topLevel = [
+    ...container.querySelectorAll(
+      ".dialog__body > .add-device__choices > .option-row .option-row__title",
+    ),
+  ].map((element) => element.textContent);
+  expect(topLevel).toEqual(["Mac", "Phone"]);
+  expect(container.textContent).not.toContain("Chrome");
+  expect(container.textContent).not.toContain("Agent Phone");
+  expect(container.textContent).not.toContain("Linux server");
+
+  const advanced = container.querySelector("details.add-device__advanced");
+  const advancedTitles = [...(advanced?.querySelectorAll(".option-row__title") ?? [])].map(
     (element) => element.textContent,
   );
-  expect(titles).toEqual([
-    "A Mac",
-    "A phone",
-    "Chrome",
-    "iPhone screen control",
-    "Android Agent Phone",
-    "Linux server",
-    "Use a pairing code",
-  ]);
-  const advanced = container.querySelector("details.add-device__advanced");
-  expect(advanced?.textContent).toContain("Use a pairing code");
+  expect(advancedTitles).toEqual(["A Linux computer for agents", "Use a pairing code"]);
   expect(advanced?.hasAttribute("open")).toBe(false);
-  await click("A phone");
+
+  await click("Phone");
+  expect(container.textContent).toContain(
+    "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
+  );
+  const phoneAdvanced = container.querySelector("details.add-device__advanced");
+  const phoneAdvancedTitles = [
+    ...(phoneAdvanced?.querySelectorAll(".option-row__title") ?? []),
+  ].map((element) => element.textContent);
+  expect(phoneAdvancedTitles).toEqual([
+    "Let agents control an iPhone’s screen",
+    "A phone only agents use",
+  ]);
+  expect(phoneAdvanced?.textContent).not.toContain("Agent Phone");
+
+  // Back from iPhone screen control returns to Phone.
+  await click("Let agents control an iPhone’s screen");
+  await click("Back");
   expect(container.textContent).toContain(
     "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
   );
   await click("Back");
-  // Chrome opens the one panel the first run's "Connect your Chrome" opens too.
-  await click("Chrome");
-  expect(container.querySelector('[data-testid="add-chrome"]')).not.toBeNull();
+  expect(
+    [
+      ...container.querySelectorAll(
+        ".dialog__body > .add-device__choices > .option-row .option-row__title",
+      ),
+    ].map((element) => element.textContent),
+  ).toEqual(["Mac", "Phone"]);
 });
 
 async function openAddMac(portalOrigin: string | null) {
@@ -171,7 +193,7 @@ async function openAddMac(portalOrigin: string | null) {
   await act(async () => {
     root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
   });
-  await click("A Mac");
+  await click("Mac");
   return container;
 }
 
@@ -245,7 +267,7 @@ it("defaults Temporary off, sends ephemeral: true when checked, and retires the 
   await act(async () => {
     root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
   });
-  await click("Linux server");
+  await click("A Linux computer for agents");
 
   const checkbox = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
   expect(checkbox()).not.toBeNull();
@@ -326,7 +348,7 @@ it("sends ephemeral: true when Temporary is checked before creating a command", 
   await act(async () => {
     root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
   });
-  await click("Linux server");
+  await click("A Linux computer for agents");
   const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
   await act(async () => {
     checkbox.click();

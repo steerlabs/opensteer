@@ -95,11 +95,13 @@ export function DevicesSettingsController(): ReactNode {
   const waiting = useHostValue(host, selectWaitingThreads, "");
   const iphoneAppsAvailable = useHostValue(host, (value) => value.iphoneAppsAvailable, false);
   const devicesAvailable = useHostValue(host, selectDevicesAvailable, false);
-  const homeKind = usePhoneHome({
+  const home = usePhoneHome({
     exposure: useHostValue(host, selectHomeExposure, undefined),
     homeKind: useHostValue(host, selectHomeKind, undefined),
     deploymentId: useHostValue(host, selectHomeDeploymentId, null),
-  }).kind;
+  });
+  const homeKind = home.kind;
+  const lastBackupAt = home.computer?.lastBackupAt ?? null;
   const deploymentName = rows.find((row) => row.deploymentId === deploymentId)?.name ?? "";
 
   useLayoutEffect(() => {
@@ -133,8 +135,17 @@ export function DevicesSettingsController(): ReactNode {
         home: homeKind,
         deploymentName,
         devicesAvailable,
+        lastBackupAt,
       }),
-    [deploymentName, devicesAvailable, here, homeKind, sessions.data, snapshot?.machines],
+    [
+      deploymentName,
+      devicesAvailable,
+      here,
+      homeKind,
+      lastBackupAt,
+      sessions.data,
+      snapshot?.machines,
+    ],
   );
   const pluginRows = useMemo(
     () =>

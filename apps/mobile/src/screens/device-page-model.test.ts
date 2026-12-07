@@ -61,7 +61,7 @@ describe("a device page's switches", () => {
       ["agents", true, true],
     ]);
     expect(home.rows[0]?.detail).toBe(homeFixed);
-    expect(home.footer).toBe("Your Opensteer lives on this Mac, so it can’t be removed.");
+    expect(home.footer).toBe("This is your main computer, so it can’t be removed.");
 
     const laptop = deviceSwitches(
       machine({
@@ -86,18 +86,15 @@ describe("a device page's switches", () => {
     });
   });
 
-  it("never tells a Cloud Computer or a server that it is a Mac", () => {
+  it("uses the same main-computer footer for Cloud Computer and self-hosted main computers", () => {
     const home = machine({
       kind: "home",
       ownership: "deployment",
       allowedModules: ["agents", "browser", "shell"],
     });
-    for (const [homeKind, footer] of [
-      ["cloud", "Your Opensteer lives on this Cloud Computer, so it can’t be removed."],
-      ["server", "Your Opensteer lives on this server, so it can’t be removed."],
-    ] as const) {
+    for (const homeKind of ["cloud", "server"] as const) {
       const view = deviceSwitches(home, { devicesAvailable: true, homeKind });
-      expect(view.footer).toBe(footer);
+      expect(view.footer).toBe("This is your main computer, so it can’t be removed.");
       expect(view.footer).not.toContain("Mac");
     }
   });
@@ -151,7 +148,7 @@ describe("under a device's switches", () => {
     // A Home Mac's Apps switch is real, so the footer belongs under it too.
     expect(home.rows.some(({ fixed }) => !fixed)).toBe(true);
     expect(deviceSwitchesFooter(home)).toBe(
-      "Your Opensteer lives on this Mac, so it can’t be removed. Connected agents also need you to choose this device’s profile or app for them.",
+      "This is your main computer, so it can’t be removed. Connected agents also need you to choose this device’s profile or app for them.",
     );
   });
 
