@@ -8,7 +8,6 @@ import { OpensteerError } from "@opensteer/core";
 import {
   AgentConnectionConsentSchema,
   rpcSuccess,
-  type AgentConnection,
   type AgentConnectionConsent,
   type AgentConnectionRoute,
   type HostApiHandlers,
@@ -34,7 +33,7 @@ import {
   mcpResourcePath,
   mcpResourceMetadataPath,
   mcpServerMetadataPath,
-  presentIdentity,
+  withConnectionIdentity,
 } from "./connection-oauth.js";
 import { connectionCredentialPrefix } from "./connection-authenticator.js";
 
@@ -489,7 +488,7 @@ export function createConnectionRpcHandlers(
     "connections.list": async (input, context) => {
       const connections = (
         await oauth.store.list(requireOwner(context).user.id, { includeRevoked: true })
-      ).map(withIdentity);
+      ).map(withConnectionIdentity);
       return rpcSuccess(
         input.includeRevoked
           ? { connections, endedConnections: [] }
@@ -526,11 +525,6 @@ export function createConnectionRpcHandlers(
   };
 }
 /** A connection with how the Home words who asked, from what it recorded at consent. */
-function withIdentity(connection: AgentConnection): AgentConnection {
-  return connection.identityAtConsent
-    ? { ...connection, identity: presentIdentity(connection.identityAtConsent) }
-    : connection;
-}
 export type ConnectionCommand = Extract<
   HostApiCommand,
   {
@@ -640,7 +634,10 @@ export async function connectionCommand(
       const listed = (await oauth.store.list(session.user.id, { includeRevoked: true })).find(
         ({ id }) => id === connection.id,
       );
-      return { type: "connection.update" as const, connection: withIdentity(listed ?? connection) };
+      return {
+        type: "connection.update" as const,
+        connection: withConnectionIdentity(listed ?? connection),
+      };
     }
     case "connection.remove":
       await oauth.store.remove(session.user.id, command.connectionId);

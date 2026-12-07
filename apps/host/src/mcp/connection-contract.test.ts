@@ -171,7 +171,7 @@ describe("the connection's actual MCP listing", () => {
       undefined,
     ],
     ["tasks only", selected(true), [...common, ...tasks], undefined],
-    ["empty", selected(false), [], undefined],
+    ["empty", selected(false), ["opensteer_state"], undefined],
     // Covering resources: what each holds now on its device, and nothing else.
     [
       "a whole Mac with a profile homed there",
@@ -205,7 +205,7 @@ describe("the connection's actual MCP listing", () => {
       [...common, "computer_use"],
       undefined,
     ],
-    ["a whole removed device", held(selected(false, wholeMac), []), [], undefined],
+    ["a whole removed device", held(selected(false, wholeMac), []), ["opensteer_state"], undefined],
   ];
   it("lists no direct tool to an Everything connection whose consent predates direct work (B5)", async () => {
     const current = await measureMcpContext("connection", { grant: full });
@@ -228,8 +228,7 @@ describe("the connection's actual MCP listing", () => {
         grant,
         ...(accessMode ? { accessMode } : {}),
       });
-      const state = tools.find((tool) => tool.name === "opensteer_state");
-      if (!state) return;
+      const state = tools.find((tool) => tool.name === "opensteer_state")!;
       const areas = (state.inputSchema.properties?.area as { enum?: string[] } | undefined)?.enum;
       const selectedGrant = (grant as { scope: string }).scope === "selected";
       const apps = /"(?:computer-app|device|device-apps|guest-browser)"/u.test(
@@ -247,6 +246,10 @@ describe("the connection's actual MCP listing", () => {
       // Its words name only those, and the connections area as this connection's own.
       expect(state.description).not.toMatch(/\bchats?\b|another agent|other AI apps/u);
       expect(state.description).toContain("connections: this connection");
+      expect(state.inputSchema.properties).toMatchObject({
+        connectionId: { type: "string" },
+        before: { type: "string" },
+      });
       expect((state.description ?? "").includes("ui: Home source revision")).toBe(!selectedGrant);
     },
   );

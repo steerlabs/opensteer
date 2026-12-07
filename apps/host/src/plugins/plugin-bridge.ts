@@ -5,6 +5,7 @@ import {
   agentGrantAllowsTasks,
   AppKvKeySchema,
   OpensteerError,
+  OpensteerErrorCodeSchema,
   TabIdSchema,
   ThreadIdSchema,
   TriggerIdSchema,
@@ -15,19 +16,18 @@ import {
 import {
   PluginStore,
   TabStore,
-  connectionStandsAsAdmitted,
-  pluginHoldsConnectionDirectory,
+  connectionDirectoryScope,
   type OpensteerStore,
   type PluginHostingStore,
 } from "@opensteer/database";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import type { AppTheme } from "@opensteer/shared/appFrame";
 import { z } from "zod";
+import { agentCommandScope } from "../commands/dispatch.js";
 import { PluginHomeTools, type PluginHomeToolService } from "./plugin-home-tools.js";
 import type { PluginOwnerApi } from "./plugin-owner-api.js";
 import { callOwnPluginTool } from "./plugin-own-tools.js";
 import { tabReadAuthority } from "../tabs/tab-authority.js";
-import { pluginConnectionReads } from "./plugin-connection-reads.js";
 
 /** `plugin`: the page's own plugin said its data changed (`ctx.opensteer.changed()`). */
 export type AppBridgeEventKind =
@@ -90,6 +90,27 @@ const kvListParamsSchema = z.strictObject({
 const toolCallParamsSchema = z.strictObject({
   name: z.string().min(1).max(240),
   input: z.record(z.string(), z.unknown()),
+});
+
+const connectionActivityParamsSchema = z.strictObject({
+  connectionId: z.string().min(1).max(255),
+  before: z.string().max(255).optional(),
+});
+
+const connectionListResultSchema = z.object({
+  connections: z.array(
+    z
+      .object({
+        id: z.string(),
+        name: z.string(),
+        clientName: z.string(),
+        verified: z.boolean(),
+        state: z.string(),
+        connectedAt: z.string(),
+        lastOperationAt: z.string().nullable(),
+      })
+      .transform(({ clientName, ...summary }) => ({ ...summary, client: clientName })),
+  ),
 });
 
 function parseOrBadRequest<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
@@ -216,32 +237,33 @@ export class AppBridgeService {
       }
       case "connections.list":
       case "connections.activity": {
-        const caller = await this.#homeTools.caller(binding);
-        if (!caller || !pluginHoldsConnectionDirectory(caller.agentConnection)) throw unavailable();
-        const connections = pluginConnectionReads(this.#store.database);
-        const output = await (async () => {
-          if (envelope.method === "connections.list") {
-            parseOrBadRequest(z.strictObject({}), params);
-            return { connections: await connections.list(userId) };
-          }
-          const { connectionId, before } = parseOrBadRequest(
-            z.strictObject({
-              connectionId: z.string().min(1).max(255),
-              before: z.string().max(255).optional(),
-            }),
-            params,
-          );
-          return connections.activity(userId, connectionId, before);
-        })();
-        if (
-          !(await connectionStandsAsAdmitted(this.#store.database, {
-            agentConnection: caller.agentConnection ?? null,
-            ownerUserId: userId,
-            subject: { kind: "connection", agentConnectionId: caller.connectionId },
-          }))
-        )
-          throw unavailable();
-        return output;
+        const list = envelope.method === "connections.list";
+        const input = list
+          ? parseOrBadRequest(z.strictObject({}), params)
+          : parseOrBadRequest(connectionActivityParamsSchema, params);
+        const result = await this.#homeTools.call(
+          binding,
+          "opensteer_state",
+          {
+            area: "connections",
+            ...input,
+          },
+          {
+            operationKey,
+            ...(options?.signal ? { signal: options.signal } : {}),
+          },
+        );
+        const output = "structuredContent" in result ? result.structuredContent : undefined;
+        const error = z
+          .object({ code: OpensteerErrorCodeSchema, message: z.string() })
+          .safeParse(output?.error);
+        if (error.success) throw new OpensteerError(error.data);
+        if (!output || !("view" in output) || !output.view)
+          throw new OpensteerError({
+            code: "internal",
+            message: "Could not read the Agents directory.",
+          });
+        return list ? connectionListResultSchema.parse(output.view) : output.view;
       }
       case "home.tools.list": {
         parseOrBadRequest(z.strictObject({}), params);
@@ -386,12 +408,11 @@ export class AppBridgeService {
         ) {
           const active = await currentCaller();
           if (!active) return;
-          if (
-            checkConnection &&
-            subscribed("connections") &&
-            pluginHoldsConnectionDirectory(active.agentConnection)
-          )
-            kinds.add("connections");
+          if (checkConnection && subscribed("connections")) {
+            const holder = await agentCommandScope(this.#store.database)(active);
+            if (holder !== "gone" && connectionDirectoryScope(holder) === "all")
+              kinds.add("connections");
+          }
           if (active.grant.scope === "selected") {
             // Check only the identities that changed. No event runs the Home list tools.
             const database = this.#store.database;
