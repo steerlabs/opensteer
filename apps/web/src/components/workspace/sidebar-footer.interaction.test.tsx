@@ -209,11 +209,12 @@ it("desktop keeps the five places; the switcher and Sign out live on the Account
   await vi.waitFor(() => expect(lab.querySelector('[aria-label="3 need you"]')).not.toBeNull());
   await click(lab);
   expect(fixture.select).toHaveBeenCalledWith({ deploymentId: fixture.id });
+  // Signed in, one account has one Opensteer: the switcher opens them, and adds no address door.
   const add = [...document.querySelectorAll<HTMLButtonElement>(".account-switcher button")].find(
     (button) => button.textContent === "Add a computer or server",
   );
-  await click(add!);
-  expect(fixture.onAddPlace).toHaveBeenCalledOnce();
+  expect(add).toBeUndefined();
+  expect(fixture.onAddPlace).not.toHaveBeenCalled();
 });
 it("the Account page shows no switcher while there is only one Opensteer", async () => {
   desktop();

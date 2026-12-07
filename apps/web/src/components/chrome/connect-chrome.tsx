@@ -848,7 +848,7 @@ function ElsewhereRow({
               Open it in that Chrome within 15 minutes; it works once.
               {state.remote
                 ? ""
-                : " It only works on this computer. To connect Chrome on another computer, turn on Remote access in Settings › Account."}
+                : " It only works on this computer. To connect Chrome on another computer, sign in to Opensteer on this computer."}
             </p>
             {state.copied ? null : <LinkField link={state.link} />}
           </>

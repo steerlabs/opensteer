@@ -20,10 +20,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 // Preload the lazy app bundle outside per-test timeouts so fake-timer gate checks run immediately.
 import "../app.js";
-import {
-  forgetRemoteAccessOnStart,
-  remoteAccessWishHeld,
-} from "../components/first-run/remote-access-on-start.js";
+import { entryGate } from "../components/places/main-computer-entry.js";
 import {
   DesktopApp,
   chooserNotice,
@@ -86,7 +83,7 @@ it("keeps confirmation fenced while exposing its failure, retry, leave and the c
     expect(leaveDeployment).toHaveBeenCalledWith({ deploymentId: selected.id });
     await act(async () => retryGate.resolve());
     await click("Choose an Opensteer");
-    expect(container.textContent).toContain("Open your Opensteer");
+    expect(container.textContent).toContain("Open Opensteer");
     expect(container.textContent).not.toContain("Checking this Mac’s connection");
     expect(setUpDevice).not.toHaveBeenCalled();
   } finally {
@@ -228,7 +225,7 @@ it("carries setup from creating this computer straight into the app it opens", a
     await vi.waitFor(() => expect(container.textContent).toContain("Starting Opensteer on this "));
     expect(container.textContent).toContain("Workshop");
     expect(container.textContent).not.toContain("Welcome to Opensteer");
-    expect(container.textContent).not.toContain("Open your Opensteer");
+    expect(container.textContent).not.toContain("Open Opensteer");
   }
 
   // Ready, and the app is still attaching: setup's own frame stays up rather
@@ -256,103 +253,9 @@ it("carries setup from creating this computer straight into the app it opens", a
   container.remove();
 });
 
-it("wishes Remote access on only for On this Mac while signed in, and answers the card Not now for a Home without an account", async () => {
-  const personalId = createId("deployment");
-  const run = async (account: DeploymentAccessSnapshot["account"]) => {
-    localStorage.clear();
-    let access = snapshot({
-      account,
-      personalSetup: personalStatus({
-        canStart: true,
-        deploymentId: null,
-        name: "Studio Mac",
-        state: "stopped",
-        step: null,
-      }),
-    });
-    const listeners = new Set<(next: DeploymentAccessSnapshot) => void>();
-    const bridge = {
-      checkDeployments: vi.fn(async () => undefined),
-      cloudComputerRead: vi.fn(async () => ({
-        ok: false,
-        failure: { kind: "unavailable", message: "None in this test." },
-      })),
-      createPersonalDeployment: vi.fn(async () => undefined),
-      getDeploymentAccessSnapshot: async () => access,
-      onHostWebSocketEvent: () => () => undefined,
-      onDeploymentAccessSnapshotChanged: (listener: (next: DeploymentAccessSnapshot) => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      onNotificationActivated: () => () => undefined,
-      getLocalExecutionStatus: async () => {
-        throw new Error("No local execution in this test.");
-      },
-      onLocalExecutionStatusChanged: () => () => undefined,
-    } as unknown as OpensteerDesktopBridge;
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    await act(async () => root.render(<DesktopApp bridge={bridge} />));
-    const find = (label: string) =>
-      vi.waitFor(() => {
-        const found = [...container.querySelectorAll("button")].find((candidate) =>
-          candidate.textContent?.startsWith(label),
-        );
-        if (!found) throw new Error(`No ${label} in ${container.textContent ?? ""}`);
-        return found;
-      });
-    if (account.status !== "signed-in") {
-      const without = await find("Use without an account");
-      await act(async () => without.click());
-    }
-    const start = await find(account.status === "signed-in" ? "On this Mac" : "Start Opensteer on");
-    await act(async () => start.click());
-    access = snapshot({
-      account,
-      deployments: [{ ...accessDeployment("connecting"), ...personalSummary(personalId) }],
-      personalSetup: personalStatus({
-        deploymentId: personalId,
-        name: "Studio Mac",
-        step: "ready",
-      }),
-      revision: 5,
-      selectedDeploymentId: personalId,
-    });
-    await act(async () => {
-      for (const listener of listeners) listener(access);
-    });
-    const outcome = {
-      wish: remoteAccessWishHeld(),
-      card: localStorage.getItem(`opensteer.sign-in-invite.v1:${personalId}`),
-    };
-    await act(async () => root.unmount());
-    container.remove();
-    forgetRemoteAccessOnStart();
-    return outcome;
-  };
-  expect(
-    await run({
-      available: true,
-      issuer: "https://accounts.opensteer.test",
-      status: "signed-in",
-      subject: "acct_a",
-    } as never),
-  ).toEqual({ wish: true, card: null });
-  // Started without an account: no wish, and not asked to sign in on the next screen.
-  expect(await run({ available: true, status: "signed-out" } as never)).toEqual({
-    wish: false,
-    card: "not-now",
-  });
-});
-
-it("never wishes Remote access on for a separate Opensteer started from the list", async () => {
+it("starts this Mac's Opensteer from This Mac while signed in, and asks for nothing about reaching it", async () => {
   localStorage.clear();
-  const listed: DeploymentAccessDeployment = {
-    ...accessDeployment("idle"),
-    name: "Studio",
-    source: "account",
-  };
+  const personalId = createId("deployment");
   const account = {
     available: true,
     issuer: "https://accounts.opensteer.test",
@@ -361,52 +264,63 @@ it("never wishes Remote access on for a separate Opensteer started from the list
   } as never;
   let access = snapshot({
     account,
-    deployments: [listed],
-    personalSetup: personalStatus({ canStart: true, state: "stopped", step: null }),
+    personalSetup: personalStatus({
+      canStart: true,
+      deploymentId: null,
+      name: "Studio Mac",
+      state: "stopped",
+      step: null,
+    }),
   });
   const listeners = new Set<(next: DeploymentAccessSnapshot) => void>();
   const createPersonalDeployment = vi.fn(async () => undefined);
+  const linkPersonal = vi.fn(async () => undefined);
   const bridge = {
-    checkDeployments: async () => undefined,
+    checkDeployments: vi.fn(async () => undefined),
+    cloudComputerRead: vi.fn(async () => ({
+      ok: false,
+      failure: { kind: "unavailable", message: "None in this test." },
+    })),
     createPersonalDeployment,
     getDeploymentAccessSnapshot: async () => access,
+    linkPersonal,
     onHostWebSocketEvent: () => () => undefined,
     onDeploymentAccessSnapshotChanged: (listener: (next: DeploymentAccessSnapshot) => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     onNotificationActivated: () => () => undefined,
+    getLocalExecutionStatus: async () => {
+      throw new Error("No local execution in this test.");
+    },
     onLocalExecutionStatusChanged: () => () => undefined,
   } as unknown as OpensteerDesktopBridge;
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const button = (label: string) =>
-    [...container.querySelectorAll("button")].find((candidate) =>
-      candidate.textContent?.startsWith(label),
-    );
   await act(async () => root.render(<DesktopApp bridge={bridge} />));
-  await vi.waitFor(() => expect(container.textContent).toContain("Studio"));
-  await act(async () => button("Other ways in")!.click());
-  await act(async () => button("Start a separate Opensteer on this")!.click());
-  await act(async () =>
-    [...document.querySelectorAll("button")]
-      .find((candidate) => candidate.textContent === "Start separate Opensteer")!
-      .click(),
-  );
+  const start = await vi.waitFor(() => {
+    const found = [...container.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.startsWith("This Mac"),
+    );
+    if (!found) throw new Error(`No This Mac in ${container.textContent ?? ""}`);
+    return found;
+  });
+  await act(async () => start.click());
   expect(createPersonalDeployment).toHaveBeenCalledTimes(1);
-  const personalId = createId("deployment");
   access = snapshot({
     account,
-    deployments: [listed, { ...accessDeployment("connecting"), ...personalSummary(personalId) }],
-    personalSetup: personalStatus({ deploymentId: personalId, name: "Workshop", step: "ready" }),
+    deployments: [{ ...accessDeployment("connecting"), ...personalSummary(personalId) }],
+    personalSetup: personalStatus({ deploymentId: personalId, name: "Studio Mac", step: "ready" }),
     revision: 5,
     selectedDeploymentId: personalId,
   });
   await act(async () => {
     for (const listener of listeners) listener(access);
   });
-  expect(remoteAccessWishHeld()).toBe(false);
+  // Desktop main links it and keeps it reachable by itself; the screens ask for neither.
+  expect(linkPersonal).not.toHaveBeenCalled();
+  expect(container.textContent).not.toContain("Remote access");
   expect(localStorage.getItem(`opensteer.setup.remote-access.v1:${personalId}`)).toBeNull();
   await act(async () => root.unmount());
   container.remove();
@@ -480,77 +394,28 @@ describe("the front door", () => {
     return { bridge, button, buttons, close, container, emit };
   }
 
-  it("leads with the Opensteer account, with using it without an account a small link", async () => {
+  it("leads with signing in, the one way in, and no way around it", async () => {
     const app = await door({ account: { available: true, status: "signed-out" } });
     expect(app.container.textContent).toContain("Welcome to Opensteer");
     expect(app.container.textContent).toContain(
-      "Sign in with your Opensteer account. Your phone and connected agents can then reach your Opensteer from anywhere.",
+      "Sign in to start. Your browser opens so you can continue with Apple or Google.",
     );
     // One primary action, and it is signing in.
     const primary = app
       .buttons()
       .filter((candidate) => candidate.classList.contains("btn--primary"));
     expect(primary.map((candidate) => candidate.textContent)).toEqual(["Sign in"]);
-    expect(app.button("Use without an account").classList.contains("link-btn")).toBe(true);
-    expect(app.button("Other ways in").classList.contains("link-btn")).toBe(true);
-    expect(app.container.textContent).not.toContain("Start Opensteer on");
+    for (const gone of [
+      "Use without an account",
+      "Other ways in",
+      "Start a separate Opensteer",
+      "Start Opensteer on",
+      "pairing code",
+    ])
+      expect(app.container.textContent).not.toContain(gone);
     await act(async () => app.button("Sign in").click());
     expect(app.bridge.signIn).toHaveBeenCalledTimes(1);
-    await app.close();
-  });
-
-  it("starts a Home without an account exactly as before, with no account call on the way", async () => {
-    const app = await door({ account: { available: true, status: "signed-out" } });
-    await act(async () => app.button("Use without an account").click());
-    expect(app.container.textContent).toContain("Use Opensteer without an account");
-    expect(app.container.textContent).toContain(
-      "Your agent lives and works here. No account needed.",
-    );
-    await act(async () => app.button("Rename").click());
-    const field = app.container.querySelector<HTMLInputElement>("#desktop-entry-name")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        field,
-        "Workshop",
-      );
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => field.form!.requestSubmit());
-    await act(async () => app.button("Start Opensteer on this").click());
-    expect(app.bridge.createPersonalDeployment).toHaveBeenCalledExactlyOnceWith({
-      name: "Workshop",
-    });
-    const personalId = createId("deployment");
-    await app.emit(
-      snapshot({
-        account: { available: true, status: "signed-out" },
-        deployments: [{ ...accessDeployment("connecting"), ...personalSummary(personalId) }],
-        personalSetup: personalStatus({
-          deploymentId: personalId,
-          name: "Workshop",
-          step: "ready",
-        }),
-        revision: 5,
-        selectedDeploymentId: personalId,
-      }),
-    );
-    // Nothing on this path reaches the Opensteer account.
-    expect(app.bridge.signIn).not.toHaveBeenCalled();
-    expect(app.bridge.linkPersonal).not.toHaveBeenCalled();
-    expect(app.bridge.cloudComputerRead).not.toHaveBeenCalled();
-    expect(app.bridge.openExternalUrl).not.toHaveBeenCalled();
-    expect(remoteAccessWishHeld()).toBe(false);
-    await app.close();
-  });
-
-  it("keeps a pairing code and an address under Other ways in", async () => {
-    const app = await door({ account: { available: true, status: "signed-out" } });
-    await act(async () => app.button("Other ways in").click());
-    expect(app.container.textContent).toContain("From the Mac your Opensteer runs on.");
-    await act(async () => app.button("Use a pairing code").click());
-    expect(app.container.querySelector("#desktop-connect-code")).not.toBeNull();
-    await act(async () => app.button("Back").click());
-    expect(app.container.textContent).toContain("Welcome to Opensteer");
+    expect(app.bridge.createPersonalDeployment).not.toHaveBeenCalled();
     await app.close();
   });
 
@@ -578,16 +443,16 @@ describe("the front door", () => {
     await vi.waitFor(() =>
       expect(app.container.textContent).toContain("$20.00 a month. Always on."),
     );
-    expect(app.container.textContent).toContain("Where should your Opensteer live?");
+    expect(app.container.textContent).toContain("Which computer should run Opensteer?");
     expect(app.container.textContent).toContain("Signed in as ada@example.test");
-    expect(app.button("On this Mac").textContent).toContain("Free. Works while this Mac is awake.");
+    expect(app.button("This Mac").textContent).toContain("Free. Runs while this Mac is awake.");
     expect(app.container.textContent).toContain(
-      "Your phone and connected agents can reach it from anywhere. You can turn this off in Settings.",
+      "It keeps your tasks, automations, browser profiles and apps. Your phone and other devices open it from anywhere.",
     );
-    expect(app.button("On an Opensteer Cloud Computer").textContent).toContain(
+    expect(app.button("An Opensteer Cloud Computer").textContent).toContain(
       "$20.00 a month. Always on. This Mac can be one of its devices.",
     );
-    await act(async () => app.button("On an Opensteer Cloud Computer").click());
+    await act(async () => app.button("An Opensteer Cloud Computer").click());
     expect(app.bridge.openExternalUrl).toHaveBeenCalledWith({
       url: "https://app.opensteer.example/cloud-computer/checkout",
     });
@@ -624,15 +489,15 @@ describe("the front door", () => {
         status: "signed-in",
       },
     });
-    await vi.waitFor(() => expect(app.button("On an Opensteer Cloud Computer")).toBeTruthy());
-    await act(async () => app.button("On an Opensteer Cloud Computer").click());
+    await vi.waitFor(() => expect(app.button("An Opensteer Cloud Computer")).toBeTruthy());
+    await act(async () => app.button("An Opensteer Cloud Computer").click());
     await vi.waitFor(() =>
       expect(app.container.textContent).toContain("Finish checkout in your browser"),
     );
     await act(async () => app.button("Choose something else").click());
     expect(app.container.textContent).not.toContain("Finish checkout in your browser");
-    expect(app.button("On this Mac")).toBeTruthy();
-    expect(app.button("On an Opensteer Cloud Computer")).toBeTruthy();
+    expect(app.button("This Mac")).toBeTruthy();
+    expect(app.button("An Opensteer Cloud Computer")).toBeTruthy();
     const reads = app.bridge.cloudComputerRead.mock.calls.length;
     await act(async () => undefined);
     expect(app.bridge.cloudComputerRead.mock.calls.length).toBe(reads);
@@ -651,8 +516,8 @@ describe("the front door", () => {
         subject: "acct_a",
       } as never;
       const app = await door({ account: accountA });
-      await vi.waitFor(() => expect(app.button("On an Opensteer Cloud Computer")).toBeTruthy());
-      await act(async () => app.button("On an Opensteer Cloud Computer").click());
+      await vi.waitFor(() => expect(app.button("An Opensteer Cloud Computer")).toBeTruthy());
+      await act(async () => app.button("An Opensteer Cloud Computer").click());
       await vi.waitFor(() =>
         expect(app.container.textContent).toContain("Finish checkout in your browser"),
       );
@@ -684,9 +549,9 @@ describe("the front door", () => {
           revision: 8,
         }),
       );
-      await vi.waitFor(() => expect(app.button("On this Mac")).toBeTruthy());
+      await vi.waitFor(() => expect(app.button("This Mac")).toBeTruthy());
       expect(app.container.textContent).not.toContain("Finish checkout in your browser");
-      expect(app.button("On an Opensteer Cloud Computer")).toBeTruthy();
+      expect(app.button("An Opensteer Cloud Computer")).toBeTruthy();
       // Nothing keeps reading for A's checkout.
       const reads = app.bridge.cloudComputerRead.mock.calls.length;
       await act(async () => vi.advanceTimersByTimeAsync(60_000));
@@ -706,15 +571,15 @@ describe("the front door", () => {
       },
     });
     app.bridge.openExternalUrl.mockRejectedValueOnce(new Error("External links must use HTTPS"));
-    await vi.waitFor(() => expect(app.button("On an Opensteer Cloud Computer")).toBeTruthy());
-    await act(async () => app.button("On an Opensteer Cloud Computer").click());
+    await vi.waitFor(() => expect(app.button("An Opensteer Cloud Computer")).toBeTruthy());
+    await act(async () => app.button("An Opensteer Cloud Computer").click());
     await vi.waitFor(() =>
       expect(app.container.textContent).toContain(
         "Your browser couldn’t open the Opensteer website. Try again.",
       ),
     );
     expect(app.container.textContent).not.toContain("Finish checkout in your browser");
-    expect(app.button("On this Mac")).toBeTruthy();
+    expect(app.button("This Mac")).toBeTruthy();
     await app.close();
   });
 
@@ -728,11 +593,9 @@ describe("the front door", () => {
       cloud: "not-for-sale",
     });
     await vi.waitFor(() =>
-      expect(app.button("On an Opensteer Cloud Computer").textContent).toContain(
-        "Not available yet",
-      ),
+      expect(app.button("An Opensteer Cloud Computer").textContent).toContain("Not available yet"),
     );
-    expect(app.button("On an Opensteer Cloud Computer").disabled).toBe(true);
+    expect(app.button("An Opensteer Cloud Computer").disabled).toBe(true);
     expect(app.container.textContent).not.toContain("$20.00");
     await app.close();
   });
@@ -993,68 +856,59 @@ it.each([
       ],
     }),
   ],
-])(
-  "asks before starting a separate Opensteer when the person already has one %s",
-  async (_, rows) => {
-    const access = snapshot({
-      ...rows(),
-      personalSetup: personalStatus({ canStart: true, state: "stopped", step: null }),
+])("offers no separate Opensteer when the person already has one %s", async (_, rows) => {
+  const access = snapshot({
+    ...rows(),
+    personalSetup: personalStatus({ canStart: true, state: "stopped", step: null }),
+  });
+  const createPersonalDeployment = vi.fn(async () => undefined);
+  const bridge = {
+    checkDeployments: async () => undefined,
+    createPersonalDeployment,
+    getDeploymentAccessSnapshot: async () => access,
+    onHostWebSocketEvent: () => () => undefined,
+    onDeploymentAccessSnapshotChanged: () => () => undefined,
+    onNotificationActivated: () => () => undefined,
+    onLocalExecutionStatusChanged: () => () => undefined,
+  } as unknown as OpensteerDesktopBridge;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const button = (label: string) =>
+    [...document.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.startsWith(label),
+    );
+  try {
+    await act(async () => root.render(<DesktopApp bridge={bridge} />));
+    await vi.waitFor(() => expect(container.textContent).toContain("Studio"));
+    expect(button("Start Opensteer on")).toBeUndefined();
+    expect(button("Start a separate Opensteer")).toBeUndefined();
+
+    // One account has one Opensteer: no way to start another one here.
+    expect(button("Other ways in")).toBeUndefined();
+    expect(container.textContent).not.toContain("separate Opensteer");
+    expect(createPersonalDeployment).not.toHaveBeenCalled();
+
+    // A list that couldn't be read may hold one too: nothing offers Start until it's read.
+    await act(async () => root.unmount());
+    const failed = snapshot({
+      ...access,
+      directoryFailure: { code: "directory-unavailable", detail: "Offline.", retryable: true },
     });
-    const createPersonalDeployment = vi.fn(async () => undefined);
-    const bridge = {
-      checkDeployments: async () => undefined,
-      createPersonalDeployment,
-      getDeploymentAccessSnapshot: async () => access,
-      onHostWebSocketEvent: () => () => undefined,
-      onDeploymentAccessSnapshotChanged: () => () => undefined,
-      onNotificationActivated: () => () => undefined,
-      onLocalExecutionStatusChanged: () => () => undefined,
-    } as unknown as OpensteerDesktopBridge;
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    const button = (label: string) =>
-      [...document.querySelectorAll("button")].find((candidate) =>
-        candidate.textContent?.startsWith(label),
-      );
-    try {
-      await act(async () => root.render(<DesktopApp bridge={bridge} />));
-      await vi.waitFor(() => expect(container.textContent).toContain("Studio"));
-      expect(button("Start Opensteer on")).toBeUndefined();
-      expect(button("Start a separate Opensteer")).toBeUndefined();
-
-      // Starting another one here is one of the other ways in, not a choice beside the list.
-      await act(async () => button("Other ways in")!.click());
-      await act(async () => button("Start a separate Opensteer on this")!.click());
-      expect(document.body.textContent).toContain("Nothing from Studio comes with it.");
-      await act(async () => button("Cancel")!.click());
-      expect(createPersonalDeployment).not.toHaveBeenCalled();
-
-      await act(async () => button("Start a separate Opensteer on this")!.click());
-      await act(async () => button("Start separate Opensteer")!.click());
-      expect(createPersonalDeployment).toHaveBeenCalledExactlyOnceWith({});
-
-      // A list that couldn't be read may hold one too: nothing offers Start until it's read.
-      await act(async () => root.unmount());
-      const failed = snapshot({
-        ...access,
-        directoryFailure: { code: "directory-unavailable", detail: "Offline.", retryable: true },
-      });
-      const again = createRoot(container);
-      await act(async () =>
-        again.render(
-          <DesktopApp bridge={{ ...bridge, getDeploymentAccessSnapshot: async () => failed }} />,
-        ),
-      );
-      await vi.waitFor(() => expect(container.textContent).toContain("Studio"));
-      expect(button("Start")).toBeUndefined();
-      await act(async () => again.unmount());
-    } finally {
-      await act(async () => root.unmount());
-      container.remove();
-    }
-  },
-);
+    const again = createRoot(container);
+    await act(async () =>
+      again.render(
+        <DesktopApp bridge={{ ...bridge, getDeploymentAccessSnapshot: async () => failed }} />,
+      ),
+    );
+    await vi.waitFor(() => expect(container.textContent).toContain("Studio"));
+    expect(button("Start")).toBeUndefined();
+    await act(async () => again.unmount());
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
 
 it("asks a Mac that joined an Opensteer to sign in again, then reopens that one", async () => {
   const joined: DeploymentAccessDeployment = {
@@ -1324,3 +1178,374 @@ function accessDeployment(
         : { reason: null, status: "ready" },
   };
 }
+
+describe("the main computer's entry screens", () => {
+  const ada = {
+    available: true,
+    email: "ada@example.test",
+    issuer: "https://accounts.opensteer.test",
+    status: "signed-in",
+    subject: "acct_a",
+  } as const;
+  const bea = { ...ada, email: "bea@example.test", subject: "acct_b" } as const;
+  type Standing = NonNullable<DeploymentAccessSnapshot["mainComputer"]>;
+  const standing = (overrides: Partial<Standing> = {}) =>
+    ({
+      accountKnown: true,
+      elsewhere: null,
+      here: "none",
+      hereName: null,
+      online: true,
+      ownerEmail: null,
+      ...overrides,
+    }) as Standing;
+
+  async function app(first: DeploymentAccessSnapshot) {
+    localStorage.clear();
+    let access = first;
+    const listeners = new Set<(next: DeploymentAccessSnapshot) => void>();
+    const bridge = {
+      addThisMac: vi.fn(async () => ({ opened: false })),
+      cancel: vi.fn(async () => undefined),
+      checkDeployments: vi.fn(async () => undefined),
+      cloudComputerRead: vi.fn(async () => ({
+        ok: false,
+        failure: { kind: "unavailable", message: "None in this test." },
+      })),
+      createPersonalDeployment: vi.fn(async () => undefined),
+      getDeploymentAccessSnapshot: async () => access,
+      onHostWebSocketEvent: () => () => undefined,
+      onDeploymentAccessSnapshotChanged: (listener: (next: DeploymentAccessSnapshot) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      onNotificationActivated: () => () => undefined,
+      getLocalExecutionStatus: async () => {
+        throw new Error("No local execution in this test.");
+      },
+      onLocalExecutionStatusChanged: () => () => undefined,
+      personalDataReset: {
+        prepareErase: vi.fn(async () => ({
+          entries: [{ destination: "/data/opensteer-old-1", source: "/data/opensteer" }],
+        })),
+        startFresh: vi.fn(async () => undefined),
+      },
+      select: vi.fn(async () => undefined),
+      signIn: vi.fn(async () => undefined),
+      signOut: vi.fn(async () => undefined),
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(<DesktopApp bridge={bridge as unknown as OpensteerDesktopBridge} />),
+    );
+    for (let flush = 0; flush < 3; flush += 1) await act(async () => undefined);
+    const text = () => document.body.textContent ?? "";
+    const button = (label: string) => {
+      const found = [...document.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent === label,
+      );
+      if (!found) throw new Error(`No ${label} in ${text()}`);
+      return found;
+    };
+    const emit = async (next: DeploymentAccessSnapshot) => {
+      access = next;
+      await act(async () => {
+        for (const listener of listeners) listener(next);
+      });
+    };
+    const close = async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    };
+    return { bridge, button, close, container, emit, text };
+  }
+
+  const cloudRow = (status: "idle" | "offline" = "idle"): DeploymentAccessDeployment => ({
+    ...accessDeployment(status),
+    accountAccess: "owner",
+    name: "Cloud Computer",
+    source: "account",
+    statusInfo:
+      status === "offline"
+        ? { reason: "Cloud Computer is asleep.", status: "offline" }
+        : { reason: null, status: "ready" },
+  });
+
+  it("welcomes a new Mac with one way in, signing in, and says why when it didn't finish", async () => {
+    const signedOut = { available: true, status: "signed-out" } as const;
+    const mac = await app(snapshot({ account: signedOut, mainComputer: standing() }));
+    expect(mac.text()).toContain("Welcome to Opensteer");
+    expect(mac.text()).toContain(
+      "Sign in to start. Your browser opens so you can continue with Apple or Google.",
+    );
+    const primary = [...mac.container.querySelectorAll("button.btn--primary")];
+    expect(primary.map((button) => button.textContent)).toEqual(["Sign in"]);
+    expect(mac.container.querySelectorAll("button")).toHaveLength(1);
+    expect(mac.text()).not.toContain("without an account");
+    await act(async () => mac.button("Sign in").click());
+    expect(mac.bridge.signIn).toHaveBeenCalledTimes(1);
+
+    await mac.emit(
+      snapshot({
+        account: { available: true, status: "authorizing" },
+        mainComputer: standing(),
+        revision: 2,
+      }),
+    );
+    expect(mac.text()).toContain("Finish signing in in your browser");
+    await mac.emit(snapshot({ account: signedOut, mainComputer: standing(), revision: 3 }));
+    expect(mac.text()).toContain("Signing in didn’t finish. Try again.");
+
+    await mac.emit(
+      snapshot({
+        account: { available: true, status: "authorizing" },
+        mainComputer: standing(),
+        revision: 4,
+      }),
+    );
+    await act(async () => mac.button("Cancel").click());
+    expect(mac.bridge.cancel).toHaveBeenCalledTimes(1);
+    await mac.emit(snapshot({ account: signedOut, mainComputer: standing(), revision: 5 }));
+    expect(mac.text()).toContain("Signing in was cancelled.");
+    expect(mac.button("Sign in")).toBeTruthy();
+    await mac.close();
+  });
+
+  it("asks for the internet, calmly, when signing in can't reach it", async () => {
+    const mac = await app(
+      snapshot({
+        account: { available: true, status: "signed-out" },
+        mainComputer: standing({ online: false }),
+      }),
+    );
+    expect(mac.text()).toContain("Signing in needs the internet");
+    expect(mac.text()).toContain("Connect this Mac to the internet, then try again.");
+    await act(async () => mac.button("Try again").click());
+    expect(mac.bridge.checkDeployments).toHaveBeenCalled();
+    expect(mac.bridge.signIn).not.toHaveBeenCalled();
+    await mac.close();
+  });
+
+  it("asks a Mac with its own Opensteer from before accounts to sign in to keep using it, deleting nothing", async () => {
+    const mac = await app(
+      snapshot({
+        account: { available: true, status: "signed-out" },
+        mainComputer: standing({ here: "unlinked", hereName: "Studio Mac" }),
+      }),
+    );
+    expect(mac.text()).toContain("Sign in to keep using Opensteer");
+    expect(mac.text()).toContain(
+      "Opensteer now works with your account. Nothing on this Mac is deleted.",
+    );
+    await act(async () => mac.button("Sign in").click());
+    expect(mac.bridge.signIn).toHaveBeenCalledTimes(1);
+    await mac.close();
+  });
+
+  it("adds a Mac with nothing on it to the account's Opensteer, agents off unless switched on", async () => {
+    const cloud = cloudRow();
+    const mac = await app(
+      snapshot({
+        account: ada as never,
+        deployments: [cloud],
+        mainComputer: standing({ elsewhere: { deploymentId: cloud.id, name: "Cloud Computer" } }),
+      }),
+    );
+    expect(mac.text()).toContain("Add this Mac to Opensteer");
+    expect(mac.text()).toContain(
+      "Opensteer runs on Cloud Computer. This Mac becomes one of its devices.",
+    );
+    const toggle = mac.container.querySelector<HTMLInputElement>('input[role="switch"]')!;
+    expect(toggle.checked).toBe(false);
+    expect(mac.text()).toContain("Let agents use this Mac");
+    expect(mac.text()).not.toContain("separate");
+    expect(mac.text()).not.toContain("Start Opensteer");
+    await act(async () => toggle.click());
+    expect(toggle.checked).toBe(true);
+    await act(async () => mac.button("Add this Mac").click());
+    expect(mac.bridge.addThisMac).toHaveBeenCalledExactlyOnceWith({ deploymentId: cloud.id });
+    expect(JSON.parse(localStorage.getItem("opensteer.add-this-mac.v1")!)).toEqual({
+      agents: true,
+      deploymentId: cloud.id,
+      issuer: ada.issuer,
+      subject: ada.subject,
+    });
+    await mac.close();
+  });
+
+  it("tells a Mac with its own account-less Opensteer what happens to it before adding it", async () => {
+    const cloud = cloudRow();
+    const mac = await app(
+      snapshot({
+        account: ada as never,
+        deployments: [cloud],
+        mainComputer: standing({
+          elsewhere: { deploymentId: cloud.id, name: "Cloud Computer" },
+          here: "unlinked",
+          hereName: "Studio Mac",
+        }),
+      }),
+    );
+    expect(mac.text()).toContain(
+      "Your account already has Opensteer. It runs on Cloud Computer, and this Mac can be one of its devices.",
+    );
+    expect(mac.text()).toContain("The Opensteer that was on this Mac, Studio Mac");
+    expect(mac.text()).toContain(
+      "Its tasks and files stay on this Mac’s disk, but Opensteer won’t show them anymore. Nothing is deleted.",
+    );
+    expect(mac.button("Add this Mac to Opensteer").className).toContain("btn--primary");
+    await act(async () => mac.button("Use a different account").click());
+    expect(mac.bridge.signOut).toHaveBeenCalledTimes(1);
+    expect(mac.bridge.addThisMac).not.toHaveBeenCalled();
+    await mac.close();
+  });
+
+  it("keeps a Mac added while its main computer sleeps, and opens Opensteer once it answers", async () => {
+    const asleep = cloudRow("offline");
+    const first = snapshot({
+      account: ada as never,
+      deployments: [asleep],
+      mainComputer: standing({ elsewhere: { deploymentId: asleep.id, name: "Cloud Computer" } }),
+    });
+    const mac = await app(first);
+    await act(async () => mac.button("Add this Mac").click());
+    await mac.emit(snapshot({ ...first, revision: 3 }));
+    expect(mac.text()).toContain("This Mac is added to Opensteer");
+    expect(mac.text()).toContain("Cloud Computer isn’t reachable right now");
+    expect(mac.text()).toContain("Cloud Computer is asleep.");
+    expect(mac.text()).not.toContain("another");
+    expect(mac.bridge.select).not.toHaveBeenCalled();
+    await mac.emit(
+      snapshot({ ...first, deployments: [{ ...asleep, ...cloudRow() }], revision: 4 }),
+    );
+    await vi.waitFor(() =>
+      expect(mac.bridge.select).toHaveBeenCalledWith({ deploymentId: asleep.id }),
+    );
+    await mac.close();
+  });
+
+  it("offers erasing another account's Opensteer, or signing in as its owner, and says erasing has no backup", async () => {
+    const mac = await app(
+      snapshot({
+        account: bea as never,
+        mainComputer: standing({
+          here: "other-account",
+          hereName: "Studio Mac",
+          ownerEmail: "ada@example.test",
+        }),
+      }),
+    );
+    expect(mac.text()).toContain("This Mac has ada@example.test’s Opensteer");
+    expect(mac.text()).toContain("Erase it from this Mac to continue as bea@example.test?");
+    await act(async () => mac.button("Erase from this Mac…").click());
+    await vi.waitFor(() => expect(mac.bridge.personalDataReset.prepareErase).toHaveBeenCalled());
+    expect(mac.text()).toContain("Erase ada@example.test’s Opensteer from this Mac?");
+    expect(mac.text()).toContain("there’s no backup to restore them from.");
+    await act(async () => mac.button("Erase").click());
+    expect(mac.bridge.personalDataReset.startFresh).toHaveBeenCalledTimes(1);
+    await act(async () => mac.button("Cancel").click());
+    await act(async () => mac.button("Sign in as ada@example.test").click());
+    await vi.waitFor(() => expect(mac.bridge.signIn).toHaveBeenCalledTimes(1));
+    expect(mac.bridge.signOut.mock.invocationCallOrder[0]).toBeLessThan(
+      mac.bridge.signIn.mock.invocationCallOrder[0]!,
+    );
+    await mac.close();
+  });
+});
+
+describe("which entry screen stands in front", () => {
+  const signedIn = {
+    available: true,
+    issuer: "https://accounts.opensteer.test",
+    status: "signed-in",
+    subject: "acct_a",
+  } as never;
+  const main = (overrides: Record<string, unknown> = {}) =>
+    ({
+      accountKnown: true,
+      elsewhere: null,
+      here: "main",
+      hereName: "Studio Mac",
+      online: true,
+      ownerEmail: null,
+      ...overrides,
+    }) as never;
+
+  it("lets an expired sign-in on the main computer keep its window, and a sign-out show Welcome", () => {
+    const personalId = createId("deployment");
+    const selected = {
+      deployments: [{ ...accessDeployment("connected"), ...personalSummary(personalId) }],
+      selectedDeploymentId: personalId,
+    };
+    expect(
+      entryGate(
+        snapshot({
+          ...selected,
+          account: { available: true, detail: "Sign in again.", status: "error" },
+          mainComputer: main(),
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      entryGate(
+        snapshot({
+          account: { available: true, status: "signed-out" },
+          mainComputer: main({ here: "parked" }),
+        }),
+      ),
+    ).toEqual({ kind: "sign-in", offline: false, variant: "welcome" });
+  });
+
+  it("goes straight in for a set-up main computer and for a Mac already in an Opensteer", () => {
+    const personalId = createId("deployment");
+    expect(
+      entryGate(
+        snapshot({
+          account: signedIn,
+          deployments: [{ ...accessDeployment("connected"), ...personalSummary(personalId) }],
+          mainComputer: main(),
+          selectedDeploymentId: personalId,
+        }),
+      ),
+    ).toBeNull();
+    const joined = { ...accessDeployment("connected"), source: "account" as const };
+    expect(
+      entryGate(
+        snapshot({
+          account: signedIn,
+          deployments: [joined],
+          mainComputer: main({ here: "none", hereName: null }),
+          selectedDeploymentId: joined.id,
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("waits for the account's list before offering anything to a signed-in Mac with nothing on it", () => {
+    expect(
+      entryGate(
+        snapshot({
+          account: signedIn,
+          mainComputer: main({ accountKnown: false, here: "none", hereName: null }),
+        }),
+      ),
+    ).toEqual({ kind: "checking" });
+    // Read, and empty: the choice of computer, which the picker shows.
+    expect(
+      entryGate(
+        snapshot({ account: signedIn, mainComputer: main({ here: "none", hereName: null }) }),
+      ),
+    ).toBeNull();
+  });
+
+  it("shows nothing new in a build with no account, or before main reports the standing", () => {
+    expect(
+      entryGate(
+        snapshot({ account: { available: false, status: "signed-out" }, mainComputer: main() }),
+      ),
+    ).toBeNull();
+    expect(entryGate(snapshot({ account: { available: true, status: "signed-out" } }))).toBeNull();
+  });
+});

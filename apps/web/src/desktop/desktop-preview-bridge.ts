@@ -123,6 +123,12 @@ export function desktopPreviewBridge(
   // signed in; `&desktop-preview-membership=removed` starts them removed.
   const accountListing = previewAccountListing(query.get("desktop-preview-account"));
   const startRemoved = query.get("desktop-preview-membership") === "removed";
+  // `&desktop-preview-here=unlinked|other-account|parked` gives this Mac its own Opensteer in
+  // that standing; `&desktop-preview-offline=1` takes the network away; `&desktop-preview-asleep=1`
+  // leaves the account's Opensteer elsewhere asleep.
+  const previewHere = query.get("desktop-preview-here");
+  const previewOffline = query.get("desktop-preview-offline") === "1";
+  const previewAsleep = query.get("desktop-preview-asleep") === "1";
   const accountDeploymentIds = new Set<string>();
   const personalDeploymentId = createId("deployment");
   const privateDeploymentId = createId("deployment");
@@ -257,8 +263,33 @@ export function desktopPreviewBridge(
     for (const listener of localExecutionListeners) listener(status);
   }
 
+  const mainComputer = () => {
+    const signedIn = accountAuth.account.status === "signed-in";
+    const here =
+      previewHere === "unlinked" || previewHere === "other-account" || previewHere === "parked"
+        ? previewHere === "parked" && signedIn
+          ? "main"
+          : previewHere
+        : personal.deploymentId !== null
+          ? personalAccountLink.status === "linked"
+            ? "main"
+            : "unlinked"
+          : "none";
+    const first = signedIn
+      ? selection.deployments.find(({ id }) => accountDeploymentIds.has(id))
+      : undefined;
+    return {
+      accountKnown: signedIn,
+      elsewhere: here === "main" || !first ? null : { deploymentId: first.id, name: first.name },
+      here,
+      hereName: here === "none" ? null : "Tim’s MacBook Pro",
+      online: !previewOffline,
+      ownerEmail: here === "other-account" || here === "parked" ? "tim@example.com" : null,
+    };
+  };
   const accessSnapshot = () =>
     DeploymentAccessSnapshotSchema.parse({
+      mainComputer: mainComputer(),
       account: {
         available: accountAuth.account.available,
         ...(accountAuth.account.detail ? { detail: accountAuth.account.detail } : {}),
@@ -325,14 +356,19 @@ export function desktopPreviewBridge(
           ...(candidate.onThisComputer ? {} : { capabilities: ["devices-v1"] }),
           status,
           statusInfo:
-            candidate.onThisComputer && personal.state !== "ready"
-              ? personal.state === "starting"
-                ? ({ reason: null, status: "starting" } as const)
-                : ({
-                    reason: "This computer is not running Opensteer.",
-                    status: "offline",
-                  } as const)
-              : ({ reason: null, status: "ready" } as const),
+            previewAsleep && accountDeploymentIds.has(candidate.id)
+              ? ({
+                  reason: `${candidate.name} is asleep, or Opensteer isn’t open on it. Wake it up and open Opensteer, then check again.`,
+                  status: "offline",
+                } as const)
+              : candidate.onThisComputer && personal.state !== "ready"
+                ? personal.state === "starting"
+                  ? ({ reason: null, status: "starting" } as const)
+                  : ({
+                      reason: "This computer is not running Opensteer.",
+                      status: "offline",
+                    } as const)
+                : ({ reason: null, status: "ready" } as const),
         };
       }),
       personalAccountLink,
@@ -500,6 +536,19 @@ export function desktopPreviewBridge(
 
     getDeploymentAccessSnapshot: async () => accessSnapshot(),
     getLocalExecutionStatus: async (input) => localExecutionFor(input),
+
+    addThisMac: async (input: { readonly deploymentId: string }) => {
+      if (previewAsleep) return { opened: false };
+      selection = DesktopDeploymentSelectionSchema.parse({
+        ...selection,
+        revision: selection.revision + 1,
+        selectedDeploymentId: input.deploymentId,
+      });
+      const chosen = selection.deployments.find(({ id }) => id === input.deploymentId);
+      if (chosen) selectHost(chosen, "signed-in");
+      emitAccess();
+      return { opened: true };
+    },
 
     linkPersonal: async () => {
       if (personal.deploymentId === null)

@@ -126,8 +126,9 @@ function namesInWords(names: readonly string[]): string {
 }
 
 /**
- * Signing out of the Account leaves every Opensteer this Mac joined through
- * it, so it names each one, and what is deleted, before it does it.
+ * What signing out does, said before it is done. On the main computer it stops Opensteer on
+ * this Mac (nothing is deleted); on a Mac that is a device of an Opensteer elsewhere it removes
+ * this Mac from it and deletes the browser profiles kept here for it.
  */
 export function SignOutDialog({
   bridge = null,
@@ -146,7 +147,8 @@ export function SignOutDialog({
   const inventory = useAccountLeaves(bridge);
   const leaves = inventory.state === "ready" ? inventory.names : null;
   const email = snapshot?.account.email ?? null;
-  const hosts = snapshot?.personalSetup?.deploymentId != null;
+  const main = snapshot?.mainComputer;
+  const hosts = main ? main.here === "main" : false;
   return (
     <Dialog
       footer={
@@ -155,7 +157,9 @@ export function SignOutDialog({
             Cancel
           </button>
           <button
-            className={leaves && leaves.length > 0 ? "btn btn--danger" : "btn btn--primary"}
+            className={
+              hosts || (leaves && leaves.length > 0) ? "btn btn--danger" : "btn btn--primary"
+            }
             disabled={pending || inventory.state !== "ready"}
             onClick={() => {
               setPending(true);
@@ -190,14 +194,24 @@ export function SignOutDialog({
         <p role="status">Checking this Mac’s device memberships…</p>
       ) : inventory.state === "error" ? (
         <ErrorNotice message={inventory.message} />
-      ) : leaves && leaves.length > 0 ? (
-        <p>
-          This Mac is removed from {namesInWords(leaves)}. Browser profiles kept on this Mac for{" "}
-          {leaves.length === 1 ? "it" : "them"} are deleted.
-          {hosts ? " The Opensteer this Mac runs keeps running." : ""}
-        </p>
       ) : (
-        <p>Your other Opensteers will be hidden here until you sign in again. They keep running.</p>
+        <>
+          {hosts ? (
+            <p>
+              Opensteer stops on this Mac, so agents, automations and your other devices stop until
+              someone signs in again; nothing is deleted.
+            </p>
+          ) : null}
+          {leaves && leaves.length > 0 ? (
+            <p>
+              This Mac is removed from {namesInWords(leaves)}, and browser profiles kept on this Mac
+              for {leaves.length === 1 ? "it" : "them"} are deleted.
+            </p>
+          ) : null}
+          {!hosts && !(leaves && leaves.length > 0) ? (
+            <p>You’ll need to sign in again to use Opensteer on this Mac.</p>
+          ) : null}
+        </>
       )}
       <ErrorNotice message={error} />
     </Dialog>

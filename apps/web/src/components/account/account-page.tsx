@@ -17,8 +17,8 @@ const noop = () => {};
 
 /**
  * Who is signed in, and the Account's own controls: signing out, and, while this account or Mac
- * still has more than one Opensteer, switching between them. Name, remote access and the Cloud
- * Computer stay in Settings › Account.
+ * still has more than one Opensteer, switching between them. Name and the Cloud Computer stay
+ * in Settings › Account.
  */
 export function AccountPage() {
   const { deploymentAccess, desktopBridge, snapshot } = useShell();
@@ -127,7 +127,7 @@ export function AccountPage() {
               Open
             </Link>
           }
-          detail="Your name, remote access and Cloud Computer"
+          detail="Your name and Cloud Computer"
           title="Account settings"
         />
       </SettingsGroup>
