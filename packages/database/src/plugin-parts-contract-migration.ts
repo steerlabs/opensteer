@@ -211,6 +211,9 @@ create index plugins_inventory on plugins(owner_id, lower(name), id)
   where not deleting and active_version is not null;
 create index plugin_server_attempts_open_plugin on plugin_server_attempts (resource_id, generation)
   where terminal_evidence_at is null and backend <> 'hosted';
+-- A server part's provider ID names its transport, or its plugin when it has none.
+create index plugin_versions_server_provider
+  on plugin_versions (coalesce(server->>'transportId', plugin_id)) where server is not null;
 
 create trigger plugin_servers_authority_update
   after update of generation, desired_state, retired, computer_id, version on plugin_servers
