@@ -80,8 +80,9 @@ export function engineInventoryEmpty(
     if (kind === "apps" && owner === pluginOwnerId && relation.rows[0]?.registry) {
       const { rows } = await client.query<{ empty: boolean }>(
         `select not exists (select 1 from public.plugins plugin
-          where plugin.source->>'kind' in ('engine', 'catalog', 'files', 'mcp', 'graphql', 'openapi')
-            and not plugin.deleting) as empty`,
+          join public.plugin_versions version
+            on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+          where version.sandbox is not null and not plugin.deleting) as empty`,
       );
       return rows[0]?.empty === true;
     }
