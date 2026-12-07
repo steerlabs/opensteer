@@ -1,6 +1,7 @@
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
+import { deploymentTransferMigrationName } from "./deployment-transfer-migration.js";
 import { dropAccountDirectoryMigrationName } from "./drop-account-directory-migration.js";
 import { expect, it } from "vitest";
 import {
@@ -152,6 +153,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     taskWorkMigrationName,
     assignmentCancellationMigrationName,
     removeChromeTabsMigrationName,
+    deploymentTransferMigrationName,
     deviceUseSwitchMigrationName,
     removePersonalPairingCodesMigrationName,
     dropAccountDirectoryMigrationName,

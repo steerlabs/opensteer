@@ -4,7 +4,11 @@
  */
 export const hostProcessEntries = {
   main: "src/main.ts",
-  processes: { "plugin-engine": "src/plugins/plugin-engine.ts" },
+  processes: {
+    "plugin-engine": "src/plugins/plugin-engine.ts",
+    // Run by whatever supervises the Home, before its Host starts or beside a running one.
+    "deployment-transfer": "src/transfer/deployment-transfer-main.ts",
+  },
   workers: {
     "computer-repl-worker": "src/computer-use/computer-repl/computer-repl-worker.ts",
   },

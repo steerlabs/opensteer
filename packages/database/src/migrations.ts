@@ -80,6 +80,11 @@ import {
 export { dropAccountDirectoryMigrationName } from "./drop-account-directory-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
+import {
+  DEPLOYMENT_TRANSFER_SQL,
+  deploymentTransferMigrationName,
+} from "./deployment-transfer-migration.js";
+export { deploymentTransferMigrationName } from "./deployment-transfer-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
@@ -1399,6 +1404,11 @@ export function migrationProvider(options?: {
                 },
               },
               [removeChromeTabsMigrationName]: { up: applyRemoveChromeTabs },
+              [deploymentTransferMigrationName]: {
+                async up(database) {
+                  await sql.raw(DEPLOYMENT_TRANSFER_SQL).execute(database);
+                },
+              },
               [deviceUseSwitchMigrationName]: { up: applyDeviceUseSwitch },
               [removePersonalPairingCodesMigrationName]: { up: applyRemovePersonalPairingCodes },
               [dropAccountDirectoryMigrationName]: { up: applyDropAccountDirectory },

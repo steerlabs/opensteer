@@ -115,6 +115,7 @@ COPY packages/config/package.json ./packages/config/package.json
 COPY packages/control-plane-protocol/package.json ./packages/control-plane-protocol/package.json
 COPY packages/core/package.json ./packages/core/package.json
 COPY packages/database/package.json ./packages/database/package.json
+COPY packages/deployment-archive/package.json ./packages/deployment-archive/package.json
 COPY packages/deployment-authority/package.json ./packages/deployment-authority/package.json
 COPY packages/harness-acp/package.json ./packages/harness-acp/package.json
 COPY packages/harness-antigravity/package.json ./packages/harness-antigravity/package.json
@@ -279,6 +280,7 @@ COPY packages/config/package.json ./packages/config/package.json
 COPY packages/control-plane-protocol/package.json ./packages/control-plane-protocol/package.json
 COPY packages/core/package.json ./packages/core/package.json
 COPY packages/database/package.json ./packages/database/package.json
+COPY packages/deployment-archive/package.json ./packages/deployment-archive/package.json
 COPY packages/deployment-authority/package.json ./packages/deployment-authority/package.json
 COPY packages/harness-acp/package.json ./packages/harness-acp/package.json
 COPY packages/harness-antigravity/package.json ./packages/harness-antigravity/package.json

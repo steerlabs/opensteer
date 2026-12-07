@@ -173,6 +173,7 @@ export const databaseLockOrder = [
   "credential_vault_canaries",
   // Host deployment identity precedes identity-provider and User reconciliation.
   "deployments",
+  "deployment_predecessors",
   "host_oauth_access_tokens",
   "host_oauth_clients",
   "host_oauth_refresh_tokens",

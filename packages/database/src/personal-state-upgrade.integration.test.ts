@@ -1,6 +1,7 @@
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
+import { deploymentTransferMigrationName } from "./deployment-transfer-migration.js";
 import {
   assignmentCancellationMigrationName,
   dropAccountDirectoryMigrationName,
@@ -185,6 +186,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         taskWorkMigrationName,
         assignmentCancellationMigrationName,
         removeChromeTabsMigrationName,
+        deploymentTransferMigrationName,
         deviceUseSwitchMigrationName,
         removePersonalPairingCodesMigrationName,
         dropAccountDirectoryMigrationName,
