@@ -401,16 +401,20 @@ it("refuses an archive a newer Opensteer made, writing nothing", async () => {
       },
       database: { postgresMajor: 18, latestMigration: "9999_from_the_future" },
     };
-    const { stream } = packArchive({
-      manifest,
-      databaseDumpPath: dump,
-      trees: [],
-      credentialKey: Buffer.alloc(32, 1),
-      spoolDirectory: scratch,
-    });
-    const error = await adoptDeployment(destination.config, stream, { kind: "change" }).catch(
-      (caught: unknown) => caught,
+    const archivePath = join(scratch, "newer.osarchive");
+    await packArchive(
+      {
+        manifest,
+        databaseDumpPath: dump,
+        trees: [],
+        credentialKey: Buffer.alloc(32, 1),
+        spoolDirectory: scratch,
+      },
+      createWriteStream(archivePath, { flags: "wx" }),
     );
+    const error = await adoptDeployment(destination.config, createReadStream(archivePath), {
+      kind: "change",
+    }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(DeploymentArchiveNeedsUpdateError);
     expect((error as Error).message).toMatch(/^Update Opensteer on this computer\./u);
     expect(await databaseIsEmpty(target.database)).toBe(true);

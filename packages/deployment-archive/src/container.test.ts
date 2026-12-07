@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
 import { Header, list } from "tar";
@@ -82,18 +82,23 @@ async function sourceArchive(): Promise<Buffer> {
   await symlink("/etc/passwd", join(home, "link"));
   await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
   await mkdir(join(root, "spool"));
-  const { stream, report } = packArchive({
-    manifest,
-    databaseDumpPath: join(root, "dump"),
-    trees: [
-      { root: "host/plugins", directory: plugins },
-      { root: "host/attachments", directory: join(root, "source", "missing") },
-      { root: "agent-home", directory: home },
-    ],
-    credentialKey: Buffer.alloc(32, 9),
-    spoolDirectory: join(root, "spool"),
-  });
-  const archive = await buffer(stream);
+  const output = new PassThrough();
+  const archived = buffer(output);
+  const report = await packArchive(
+    {
+      manifest,
+      databaseDumpPath: join(root, "dump"),
+      trees: [
+        { root: "host/plugins", directory: plugins },
+        { root: "host/attachments", directory: join(root, "source", "missing") },
+        { root: "agent-home", directory: home },
+      ],
+      credentialKey: Buffer.alloc(32, 9),
+      spoolDirectory: join(root, "spool"),
+    },
+    output,
+  );
+  const archive = await archived;
   expect(report.skipped).toEqual(["agent-home/link"]);
   expect(await readdir(join(root, "spool"))).toEqual([]);
   return archive;
@@ -130,6 +135,28 @@ describe("the plaintext container", () => {
       "{}",
     );
     await expect(stat(join(home, "link"))).rejects.toThrow();
+  });
+
+  it("fails, without crashing, when an entry cannot be read", async () => {
+    const home = join(root, "unreadable");
+    await mkdir(home);
+    await writeFile(join(home, "secret"), "x", { mode: 0o000 });
+    await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+    await mkdir(join(root, "spool"));
+    const output = new Writable({ write: (_chunk, _encoding, callback) => callback() });
+    await expect(
+      packArchive(
+        {
+          manifest,
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: home }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        output,
+      ),
+    ).rejects.toThrow(/EACCES/u);
+    expect(output.destroyed).toBe(true);
   });
 
   it("never overwrites a file already in a target", async () => {

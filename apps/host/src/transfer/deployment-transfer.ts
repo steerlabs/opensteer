@@ -3,7 +3,6 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
 import type { Readable, Writable } from "node:stream";
 import { sql } from "kysely";
 import type { HostConfig } from "@opensteer/config";
@@ -178,14 +177,16 @@ export async function exportDeployment(
     const spool = join(work, "spool");
     await mkdir(spool, { mode: 0o700 });
     const directories = treeDirectories(config, agentHome);
-    const { stream, report } = packArchive({
-      manifest,
-      databaseDumpPath: dumpPath,
-      trees: archiveTreeRoots.map((root) => ({ root, directory: directories[root] })),
-      credentialKey,
-      spoolDirectory: spool,
-    });
-    await pipeline(stream, output);
+    const report = await packArchive(
+      {
+        manifest,
+        databaseDumpPath: dumpPath,
+        trees: archiveTreeRoots.map((root) => ({ root, directory: directories[root] })),
+        credentialKey,
+        spoolDirectory: spool,
+      },
+      output,
+    );
     return { manifest, report };
   } finally {
     await database.destroy();

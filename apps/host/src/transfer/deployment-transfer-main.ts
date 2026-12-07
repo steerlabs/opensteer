@@ -1,7 +1,12 @@
-import { createReadStream, createWriteStream } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream, constants as fsConstants } from "node:fs";
+import { link, lstat, open, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import type { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { parseHostConfig } from "@opensteer/config";
+import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
 import { RunnerIdSchema } from "@opensteer/core";
 import {
   DeploymentArchiveNeedsUpdateError,
@@ -17,6 +22,41 @@ const usage = `Usage, with the Host's own configuration in the environment:
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
 computer, into its empty database and folders. A summary goes to stderr as one JSON line.
 Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").`;
+
+/**
+ * Writes a file that appears at `path` only once it is complete and on disk: `write` fills a
+ * private temporary file beside it, which is synced and then linked into place. A failure leaves
+ * nothing at `path`, and an existing `path` is never replaced.
+ */
+export async function writeFileWhole<Result>(
+  path: string,
+  write: (output: Writable) => Promise<Result>,
+): Promise<Result> {
+  const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (existing) throw new Error(`${path} already exists`);
+  const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.partial`);
+  const output = createWriteStream(temporary, { flags: "wx", mode: 0o600 });
+  try {
+    const result = await write(output);
+    const handle = await open(temporary, fsConstants.O_RDONLY | noFollowFlag());
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    // A link, not a rename: it refuses a file that appeared at `path` meanwhile.
+    await link(temporary, path);
+    await rm(temporary);
+    await syncDirectory(dirname(path));
+    return result;
+  } finally {
+    output.destroy();
+    await rm(temporary, { force: true });
+  }
+}
 
 /** Exit status: 0 done, 1 failed, 2 usage, 3 update this computer's Opensteer first. */
 export async function deploymentTransferMain(
@@ -48,14 +88,15 @@ export async function deploymentTransferMain(
       process.stderr.write(`${usage}\n`);
       return 2;
     }
-    const output =
+    const write = (output: Writable) =>
+      exportDeployment(config, output, {
+        quiesced: values.quiesced,
+        ...(values["agent-home"] ? { agentHome: values["agent-home"] } : {}),
+      });
+    const result =
       values.output === "-"
-        ? process.stdout
-        : createWriteStream(values.output, { flags: "wx", mode: 0o600 });
-    const result = await exportDeployment(config, output, {
-      quiesced: values.quiesced,
-      ...(values["agent-home"] ? { agentHome: values["agent-home"] } : {}),
-    });
+        ? await write(process.stdout)
+        : await writeFileWhole(values.output, write);
     process.stderr.write(
       `${JSON.stringify({ archiveId: result.manifest.archiveId, ...result.report })}\n`,
     );

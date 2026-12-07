@@ -60,15 +60,16 @@ export interface ArchiveWriteReport {
 }
 
 /**
- * The plaintext container, gzip-compressed: `manifest.json`, `database.dump`, the trees under
- * their logical names, then `keys/credential-key`. Paths are logical, modes are kept, owners are
- * not. Each file is read at one moment, so a file that changes during a live export is the whole
- * of one version of it, never a mix.
+ * Writes the plaintext container, gzip-compressed, to `output`: `manifest.json`, `database.dump`,
+ * the trees under their logical names, then `keys/credential-key`. Paths are logical, modes are
+ * kept, owners are not. Each file is read at one moment, so a file that changes during a live
+ * export is the whole of one version of it, never a mix. Every stage is one pipeline: a failure
+ * reading any entry fails the returned promise and ends `output` with it.
  */
-export function packArchive(input: ArchiveWriteInput): {
-  readonly stream: Readable;
-  readonly report: ArchiveWriteReport;
-} {
+export async function packArchive(
+  input: ArchiveWriteInput,
+  output: NodeJS.WritableStream,
+): Promise<ArchiveWriteReport> {
   const manifest = ArchiveManifestSchema.parse(input.manifest);
   if (input.credentialKey.byteLength !== credentialKeyBytes)
     throw new ArchiveFormatError("The credential key must be 32 bytes");
@@ -94,7 +95,8 @@ export function packArchive(input: ArchiveWriteInput): {
     yield zeroBlock;
     yield zeroBlock;
   };
-  return { stream: Readable.from(entries()).pipe(createGzip()), report };
+  await pipeline(entries, createGzip(), output);
+  return report;
 }
 
 function header(input: {
