@@ -643,6 +643,88 @@ it("keeps the active placement during staging and fences a lost stage until exac
   expect(restored.version).toBe(1);
 });
 
+it("keeps approved tools and their definitions while a placement is stopped or fenced", async () => {
+  await migrateToLatest(database, withParts);
+  const { pluginId } = await publication("tools", "Available tools", {
+    server: start(),
+    pageSource: "server",
+  });
+  const ownerId = home.userId;
+  const servers = new PluginServerStore(database);
+  const placement = (await servers.get(ownerId, pluginId))!;
+  const definitions = { Query: { type: "string" } };
+  const tool = {
+    id: createIntegrationId("tool"),
+    name: "search",
+    title: "Search",
+    description: "Search saved documents",
+    annotations: { readOnlyHint: true },
+    connectionId: null,
+    status: "active" as const,
+    inputSchema: { type: "object", properties: { query: { $ref: "#/$defs/Query" } } },
+    outputSchema: null,
+  };
+  await commitPersonalMutation(database, (tx) =>
+    servers.replaceTools(tx, placement, pluginId, {
+      tools: [tool],
+      definitions,
+    }),
+  );
+  const [original] = await servers.tools(ownerId, pluginId);
+  expect(original).toMatchObject({
+    id: tool.id,
+    annotations: tool.annotations,
+    definitionNames: ["Query"],
+  });
+  const stopped = await servers.setDesiredState({
+    ownerId,
+    pluginId,
+    expectedGeneration: placement.generation,
+    desiredState: "stopped",
+  });
+  expect(await servers.tools(ownerId, pluginId)).toEqual([
+    { ...original, generation: stopped.generation },
+  ]);
+  expect(await servers.toolDefinitions(ownerId, pluginId, 1, stopped.generation)).toEqual(
+    definitions,
+  );
+  const stream = {
+    backend: "http" as const,
+    resourceId: pluginId,
+    runnerId: home.runnerId,
+    runnerBootId: "tool-boot",
+    runnerConnectionId: "tool-stream",
+  };
+  const started = await servers.setDesiredState({
+    ownerId,
+    pluginId,
+    expectedGeneration: stopped.generation,
+    desiredState: "running",
+    handoff: async (tx, current) => {
+      await servers.recordHandoff(tx, { ...stream, generation: current.generation });
+    },
+  });
+  expect(await servers.fenceAttempt({ ...stream, generation: started.generation })).toBe(true);
+  const fenced = (await servers.get(ownerId, pluginId))!;
+  expect(fenced.desiredState).toBe("stopped");
+  expect(await servers.tools(ownerId, pluginId)).toEqual([
+    { ...original, generation: fenced.generation },
+  ]);
+  expect(await servers.toolDefinitions(ownerId, pluginId, 1, fenced.generation)).toEqual(
+    definitions,
+  );
+  const discovered = await servers.setDesiredState({
+    ownerId,
+    pluginId,
+    expectedGeneration: fenced.generation,
+    desiredState: "running",
+  });
+  await expect(servers.finishStart(pluginId, discovered.generation, { tools: [] })).resolves.toBe(
+    true,
+  );
+  expect(await servers.tools(ownerId, pluginId)).toEqual([]);
+});
+
 it("rolls the deletion mark back with the outer engine transaction and lists pending deletions after commit", async () => {
   await migrateToLatest(database, withParts);
   const { pluginId } = await publication("remove-with-engine", "Removal", {

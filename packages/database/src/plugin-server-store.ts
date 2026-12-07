@@ -218,6 +218,52 @@ async function lockedPlacement(tx: Transaction<DatabaseSchema>, pluginId: string
     .executeTakeFirst();
 }
 
+/** A transport fence keeps the last discovery visible while the server waits for a start. */
+export async function carryPluginServerCatalogue(
+  tx: Transaction<DatabaseSchema>,
+  prior: Pick<PluginPlacement, "pluginId" | "version" | "generation">,
+  next: { readonly version: number; readonly generation: number },
+): Promise<void> {
+  if (prior.version === null) return;
+  const scope = {
+    pluginId: prior.pluginId,
+    version: prior.version,
+    generation: prior.generation,
+  };
+  const tools = await tx
+    .selectFrom("pluginServerTools")
+    .select("id")
+    .where((eb) => eb.and(scope))
+    .where("status", "=", "active")
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  if (!tools.length) return;
+  await tx
+    .updateTable("pluginServerTools")
+    .set(next)
+    .where(
+      "id",
+      "in",
+      tools.map(({ id }) => id),
+    )
+    .execute();
+  const catalogue = await tx
+    .selectFrom("pluginServerToolDefinitions")
+    .select(["definitions", "updatedAt"])
+    .where((eb) => eb.and(scope))
+    .executeTakeFirst();
+  if (!catalogue) return;
+  const values = { ...catalogue, definitions: jsonValue(catalogue.definitions) };
+  await tx
+    .insertInto("pluginServerToolDefinitions")
+    .values({ pluginId: prior.pluginId, ...next, ...values })
+    .onConflict((conflict) =>
+      conflict.columns(["pluginId", "version", "generation"]).doUpdateSet(values),
+    )
+    .execute();
+}
+
 export class PluginServerStore {
   readonly database: Kysely<DatabaseSchema>;
 
@@ -349,6 +395,7 @@ export class PluginServerStore {
         .set({ ...next, updatedAt: new Date() })
         .where("pluginId", "=", input.pluginId)
         .execute();
+      await carryPluginServerCatalogue(tx, placement, { version: placement.version, generation });
       const result = pluginPlacement({ ...placement, ...next });
       await input.handoff?.(tx, result);
       return result;
@@ -512,7 +559,10 @@ export class PluginServerStore {
         .where("generation", "=", handoff.generation)
         .where("computerId", "=", handoff.runnerId)
         .executeTakeFirst();
-      return changed.numUpdatedRows > 0n;
+      if (!changed.numUpdatedRows) return false;
+      if (row.version !== null)
+        await carryPluginServerCatalogue(tx, row, { version: row.version, generation });
+      return true;
     });
   }
 
