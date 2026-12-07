@@ -715,7 +715,7 @@ export class PluginServerStore {
   async startAuthority(pluginId: string, generation: number) {
     return this.database
       .selectFrom("pluginServerAttempts")
-      .select(["connectionId", "admittedGrantRevision", "admittedAccessMode", "threadId"])
+      .select(["connectionId", "threadId"])
       .where("resourceId", "=", pluginId)
       .where("generation", "=", generation)
       .where("backend", "in", ["http", "mcp"])

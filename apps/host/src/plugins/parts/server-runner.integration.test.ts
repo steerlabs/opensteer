@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { hostApiVersion } from "@opensteer/deployment-authority";
-import { PluginStore, pluginListLimit } from "@opensteer/database";
+import { beginAgentSession, PluginStore, pluginListLimit } from "@opensteer/database";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { sql } from "kysely";
@@ -15,6 +15,7 @@ import { ownChild } from "../../agents/owned-child.test-support.js";
 import { connectAgent } from "../../runtime/connected-agent.test-support.js";
 import { createHostRuntime } from "../../runtime/runtime.js";
 import { ServerMcp } from "./server-mcp.js";
+import { ServerPart } from "./server-part.js";
 import { pluginFixture, runnerHome, startRunner, stdio } from "./server-runner.test-support.js";
 
 it("reconciles launch, attach and start after a real Runner reconnects", async (test) => {
@@ -85,28 +86,165 @@ it("reconciles launch, attach and start after a real Runner reconnects", async (
   );
 }, 120_000);
 
-it("reconciles a running launch after a Host-only restart", async (test) => {
-  const { host, device, db } = await runnerHome(test);
-  const agent = await connectAgent(host, { scope: "everything" });
-  test.onTestFinished(() => agent.close());
+async function publishLaunchAs(
+  agent: Awaited<ReturnType<typeof connectAgent>>,
+  targetDeviceId: string,
+  taskId?: string,
+) {
   const published = await agent.call("opensteer_command", {
+    ...(taskId ? { taskId } : {}),
     command: {
       type: "plugins.publish",
-      name: "Host restart launch",
-      idempotencyKey: "host-restart-launch",
+      name: "Agent launch server",
+      idempotencyKey: randomUUID(),
       parts: {
         server: {
           kind: "launch",
           launch: { command: "node", args: ["-e", stdio] },
-          targetDeviceId: device.id,
+          targetDeviceId,
         },
       },
     },
   });
   expect(published.structuredContent).toMatchObject({ status: "done" });
-  const { pluginId } = z
-    .object({ pluginId: z.string() })
-    .parse(published.structuredContent?.result);
+  return z.object({ pluginId: z.string() }).parse(published.structuredContent?.result).pluginId;
+}
+
+it("reconciles an agent's launch with the widened grant after reconnect", async (test) => {
+  const { host, work, device, db } = await runnerHome(test);
+  const agent = await connectAgent(host, {
+    scope: "selected",
+    tasks: true,
+    resources: [{ kind: "device", deviceId: device.id }],
+  });
+  test.onTestFinished(() => agent.close());
+  const pluginId = await publishLaunchAs(agent, device.id);
+  const ping = () =>
+    host.api["plugins.call"]({ pluginId, tool: "ping", input: {}, idempotencyKey: randomUUID() });
+  expect(await ping()).toMatchObject({ ok: true });
+  await device.close();
+  await vi.waitFor(() =>
+    expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+  );
+  expect(
+    await host.api["commands.dispatch"]({
+      type: "connection.update",
+      connectionId: agent.id,
+      grant: { scope: "everything" },
+      expectedRevision: 1,
+      idempotencyKey: randomUUID(),
+    }),
+  ).toMatchObject({ ok: true, data: { connection: { grantRevision: 2 } } });
+  await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+  await vi.waitFor(
+    async () => {
+      const attempts = await db
+        .selectFrom("pluginServerAttempts")
+        .select(["connectionId", "admittedGrantRevision"])
+        .where("resourceId", "=", pluginId)
+        .where("terminalEvidenceAt", "is", null)
+        .execute();
+      expect(attempts).toEqual([{ connectionId: agent.id, admittedGrantRevision: 2 }]);
+      expect(await ping()).toMatchObject({ ok: true });
+    },
+    { timeout: 15_000 },
+  );
+}, 120_000);
+
+it("keeps a reconnect failure visible after the starter's task mode requires approval", async (test) => {
+  const { host, work, device, db } = await runnerHome(test);
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  const { session } = await beginAgentSession(db, {
+    userId: host.ownerId,
+    agentConnectionId: agent.id,
+  });
+  const pluginId = await publishLaunchAs(agent, device.id, session.threadId);
+  const attempt = await db
+    .selectFrom("pluginServerAttempts")
+    .select(["id", "threadId", "generation"])
+    .where("resourceId", "=", pluginId)
+    .executeTakeFirstOrThrow();
+  expect(attempt.threadId).toBe(session.threadId);
+
+  await device.close();
+  await vi.waitFor(() =>
+    expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+  );
+  const taskAccess = (accessMode: "approval-required" | "full-access") =>
+    host.api["commands.dispatch"]({
+      type: "thread.access.update",
+      threadId: session.threadId,
+      accessMode,
+      idempotencyKey: randomUUID(),
+    });
+  expect(await taskAccess("approval-required")).toMatchObject({ ok: true });
+  const reconnect = () => startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+  const reconnected = await reconnect();
+  const failure =
+    "The agent that started this server can no longer start it without asking. Start it again.";
+  const assertFailed = async () => {
+    expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
+      ok: true,
+      data: { server: { state: "failed", lastError: failure } },
+    });
+    expect(
+      await db
+        .selectFrom("pluginServers")
+        .select(["desiredState", "generation", "lastError"])
+        .where("pluginId", "=", pluginId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      desiredState: "running",
+      generation: attempt.generation,
+      lastError: failure,
+    });
+  };
+  await vi.waitFor(assertFailed, { timeout: 15_000 });
+
+  await reconnected.close();
+  await vi.waitFor(() =>
+    expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+  );
+  expect(await taskAccess("full-access")).toMatchObject({ ok: true });
+  const reconcile = vi.spyOn(ServerPart.prototype, "reconcile");
+  test.onTestFinished(() => {
+    reconcile.mockRestore();
+  });
+  await reconnect();
+  await vi.waitFor(
+    () => {
+      expect(reconcile.mock.settledResults).toContainEqual({ type: "fulfilled", value: true });
+    },
+    { timeout: 15_000 },
+  );
+  await assertFailed();
+  expect(
+    await db
+      .selectFrom("pluginServerAttempts")
+      .select("id")
+      .where("resourceId", "=", pluginId)
+      .execute(),
+  ).toEqual([{ id: attempt.id }]);
+
+  expect(
+    await host.api["commands.dispatch"]({
+      type: "plugins.server.start",
+      pluginId,
+      idempotencyKey: randomUUID(),
+    }),
+  ).toMatchObject({ ok: true });
+  expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
+    ok: true,
+    data: { server: { state: "running", lastError: null } },
+  });
+}, 120_000);
+
+it("reconciles a running launch after a Host-only restart", async (test) => {
+  const { host, device, db } = await runnerHome(test);
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  const pluginId = await publishLaunchAs(agent, device.id);
   const ping = () =>
     host.api["plugins.call"]({ pluginId, tool: "ping", input: {}, idempotencyKey: randomUUID() });
   expect(await ping()).toMatchObject({ ok: true });

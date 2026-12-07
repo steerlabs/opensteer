@@ -81,6 +81,8 @@ export type AuthoritySubject =
        * needs. Without it, the connection acting directly.
        */
       readonly delegated?: true;
+      /** A durable effect's recorded task, which still limits the connection on reconciliation. */
+      readonly threadId?: ThreadId;
     }
   | { readonly kind: "binding"; readonly bindingId: string };
 
@@ -414,6 +416,16 @@ export interface ExecutionAuthority {
 }
 
 const activeRunStatuses = ["queued", "starting", "running", "waiting"] as const;
+
+function activeThreadRuns(database: Kysely<DatabaseSchema>, threadId: ThreadId, ownerId: UserId) {
+  return database
+    .selectFrom("runs")
+    .select(["connectionId", "accessMode"])
+    .where("threadId", "=", threadId)
+    .where("requestedBy", "=", ownerId)
+    .where("status", "in", activeRunStatuses)
+    .orderBy("createdAt", "desc");
+}
 
 function forbidden(message: string): OpensteerError {
   return new OpensteerError({ code: "forbidden", message });
@@ -1026,14 +1038,7 @@ async function bindingFacts(
     if (!row) return null;
     // A task binding speaks for the task's own lineage; an active Run of another lineage on it
     // makes "the task's work" ambiguous, so it is refused rather than given the task's authority.
-    const runs = await database
-      .selectFrom("runs")
-      .select(["connectionId", "accessMode"])
-      .where("threadId", "=", threadId)
-      .where("requestedBy", "=", row.createdBy)
-      .where("status", "in", activeRunStatuses)
-      .orderBy("createdAt", "desc")
-      .execute();
+    const runs = await activeThreadRuns(database, threadId, row.createdBy).execute();
     return {
       threadId,
       runId: null,
@@ -1139,23 +1144,37 @@ async function admitExecutionWith(
     const connection = subject.delegated
       ? await liveDelegatingConnection(database, ownerUserId, subject.agentConnectionId, input)
       : await liveAgentConnection(database, ownerUserId, subject.agentConnectionId, input);
+    const threadId = subject.threadId ?? input.threadId;
+    if (input.threadId && threadId !== input.threadId)
+      throw forbidden("Task authority is no longer available");
     let taskMode: ThreadAccessMode | null = null;
-    if (input.threadId) {
-      const thread = await ownedThread(database, input.threadId, ownerUserId);
+    let runMode: ThreadAccessMode | null = null;
+    if (threadId) {
+      const thread = await ownedThread(database, threadId, ownerUserId);
       if (
-        connection.grant.scope === "selected" &&
+        (connection.grant.scope === "selected" ||
+          (subject.threadId && thread.originConnectionId !== null)) &&
         thread.originConnectionId !== connection.agentConnectionId
       )
         throw forbidden("Task is unavailable");
       taskMode = thread.accessMode;
+      if (subject.threadId) {
+        const run = await activeThreadRuns(database, threadId, ownerUserId)
+          .where("connectionId", "=", connection.agentConnectionId)
+          .executeTakeFirst();
+        runMode = run?.accessMode ?? null;
+      }
     }
     return {
       ...base,
-      threadId: input.threadId ?? null,
+      threadId: threadId ?? null,
       actor: "agent",
       agentConnection: connection,
       taskMode,
-      mode: connection.accessMode,
+      runMode,
+      mode: subject.threadId
+        ? minThreadAccessMode(connection.accessMode, taskMode, runMode)
+        : connection.accessMode,
     };
   }
   const facts = known === undefined ? await bindingFacts(database, subject.bindingId) : known;
