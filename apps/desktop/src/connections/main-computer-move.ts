@@ -175,7 +175,13 @@ export type MoveView =
 export type MoveNotice =
   | { readonly kind: "moved-away"; readonly computerName: string | null }
   | { readonly kind: "move-stopped" }
-  | { readonly kind: "restore-stopped" };
+  | { readonly kind: "restore-stopped" }
+  | { readonly kind: "restore-failed" }
+  | { readonly kind: "start-new-later"; readonly until: string }
+  | { readonly kind: "start-new-failed" };
+
+/** The person's two choices on the Restore screen, as one waiting for a sign-in keeps them. */
+export type MoveChoice = "restore" | "start-new";
 
 /** Why the Account turned a step down, read from its error. */
 export function classifyAccountFailure(
@@ -213,6 +219,8 @@ export interface MainComputerMoveOptions {
   readonly device: MoveDevicePort;
   /** The move finished: this Mac's own Opensteer is the account's. */
   readonly opened?: (deploymentId: string) => void;
+  /** Start new went through: the account's Opensteer is gone, and this Mac starts its own. */
+  readonly startedNew?: (deploymentId: string) => void;
   readonly log?: (event: string, error: unknown) => void;
   readonly now?: () => number;
   readonly setTimer?: (run: () => void, ms: number) => () => void;
@@ -240,6 +248,12 @@ export class MainComputerMove {
   #problem: MoveProblem | null = null;
   #waiting: { readonly deploymentId: string; readonly until: string } | null = null;
   #notice: MoveNotice | null = null;
+  /** A choice the Account wanted a recent sign-in for, kept for the account that made it. */
+  #afterSignIn: {
+    readonly choice: MoveChoice;
+    readonly deploymentId: string;
+    readonly account: MoveAccount;
+  } | null = null;
   #listed: ListedOpensteer | null = null;
   #running: Promise<void> | null = null;
   #again = false;
@@ -332,8 +346,24 @@ export class MainComputerMove {
     void this.nudge();
   }
 
-  /** A sign-in just finished: a step that wanted a recent one goes again now. */
+  /**
+   * The Account wanted a recent sign-in for `choice`, and one has begun: once the same account
+   * is signed in again, exactly that choice goes again by itself, and what came of it is said.
+   */
+  afterSignIn(choice: MoveChoice, deploymentId: string): void {
+    const account = this.#ports.account.identity();
+    this.#afterSignIn = account ? { choice, deploymentId, account } : null;
+  }
+
+  /** A sign-in just finished: a step or a choice that wanted a recent one goes again now. */
   signedIn(): void {
+    const waiting = this.#afterSignIn;
+    if (waiting) {
+      const account = this.#ports.account.identity();
+      this.#afterSignIn = null;
+      if (account?.issuer === waiting.account.issuer && account.subject === waiting.account.subject)
+        void this.#choose(waiting.choice, waiting.deploymentId);
+    }
     if (this.#problem !== "sign-in") return;
     this.#problem = null;
     this.#retry = 0;
@@ -384,6 +414,25 @@ export class MainComputerMove {
    */
   startNew(deploymentId: string): Promise<AccountDeploymentAbandonResponse> {
     return this.#ports.account.abandon(deploymentId);
+  }
+
+  async #choose(choice: MoveChoice, deploymentId: string): Promise<void> {
+    try {
+      if (choice === "restore") return await this.restore(deploymentId);
+      const answer = await this.startNew(deploymentId);
+      if (answer.status === "abandoned") return this.#ports.startedNew?.(deploymentId);
+      this.#say({ kind: "start-new-later", until: answer.leaseEndsAt });
+    } catch (error) {
+      this.#ports.log?.("desktop.main-computer-move.choice-failed", error);
+      // A sign-in that didn't finish says so on its own screen; anything else is said here.
+      if (classifyAccountFailure(error) === "sign-in") return;
+      this.#say({ kind: choice === "restore" ? "restore-failed" : "start-new-failed" });
+    }
+  }
+
+  #say(notice: MoveNotice): void {
+    this.#notice = notice;
+    this.#emit();
   }
 
   dispose(): void {

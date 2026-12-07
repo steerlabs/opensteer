@@ -1646,6 +1646,9 @@ async function runDesktop(
     opened: () => {
       void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
     },
+    startedNew: () => {
+      void accountDirectoryRefresh.refreshNow("renderer").catch(() => undefined);
+    },
     log: reportNonFatal,
   });
   shutdown.signal.addEventListener("abort", () => mainComputerMove.dispose(), { once: true });
@@ -1686,15 +1689,18 @@ async function runDesktop(
       });
     })().catch((error: unknown) => reportNonFatal("desktop.main-computer.retire-failed", error));
   };
-  /** A Restore asked for while the Account wanted a recent sign-in: it goes on after one. */
-  let restoreAfterSignIn: string | null = null;
-  const withRecentSignIn = async <T>(deploymentId: string, operation: () => Promise<T>) => {
+  /** A choice the Account wanted a recent sign-in for goes again, by itself, after one. */
+  const withRecentSignIn = async <T>(
+    choice: "restore" | "start-new",
+    deploymentId: string,
+    operation: () => Promise<T>,
+  ) => {
     try {
       return await operation();
     } catch (error) {
       if (classifyAccountFailure(error) !== "sign-in") throw error;
-      restoreAfterSignIn = deploymentId;
       await nativeAuth.beginAccountReauthorization();
+      mainComputerMove.afterSignIn(choice, deploymentId);
       return null;
     }
   };
@@ -1723,6 +1729,7 @@ async function runDesktop(
           ? {
               kind: notice.kind,
               computerName: notice.kind === "moved-away" ? notice.computerName : null,
+              until: notice.kind === "start-new-later" ? notice.until : null,
             }
           : null;
       },
@@ -1837,14 +1844,6 @@ async function runDesktop(
   nativeAuth.subscribe((state) => {
     if (state.account.status !== "signed-in") return;
     mainComputerMove.signedIn();
-    const pending = restoreAfterSignIn;
-    restoreAfterSignIn = null;
-    if (pending)
-      void mainComputerMove
-        .restore(pending)
-        .catch((error: unknown) =>
-          reportNonFatal("desktop.main-computer-move.restore-failed", error),
-        );
   });
   void mainComputerMove
     .resume()
@@ -2125,13 +2124,15 @@ async function runDesktop(
       restoreHere: async (deploymentId) => {
         if ((await presencePrompt("restore Opensteer on this Mac")) === "cancelled")
           return "cancelled";
-        await withRecentSignIn(deploymentId, () => mainComputerMove.restore(deploymentId));
+        await withRecentSignIn("restore", deploymentId, () =>
+          mainComputerMove.restore(deploymentId),
+        );
         return "started";
       },
       startNewHere: async (deploymentId) => {
         if ((await presencePrompt("start a new Opensteer on this Mac")) === "cancelled")
           return { outcome: "cancelled" };
-        const answer = await withRecentSignIn(deploymentId, () =>
+        const answer = await withRecentSignIn("start-new", deploymentId, () =>
           mainComputerMove.startNew(deploymentId),
         );
         if (answer?.status === "lease-active")

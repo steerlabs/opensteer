@@ -735,6 +735,14 @@ export function mainComputerNoticeWords(
       return "Opensteer didn’t move to this Mac. Nothing on this Mac changed.";
     case "restore-stopped":
       return "Opensteer wasn’t restored on this Mac. Nothing on this Mac changed.";
+    case "restore-failed":
+      return "Opensteer couldn’t restore here. Try again.";
+    case "start-new-later":
+      return notice.until
+        ? `You can start new on this Mac at ${timeOfDay(notice.until)}.`
+        : "You can start new on this Mac soon.";
+    case "start-new-failed":
+      return "Opensteer couldn’t start new on this Mac. Try again.";
   }
 }
 

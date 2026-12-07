@@ -1576,6 +1576,17 @@ describe("the main computer's entry screens", () => {
     expect(mac.text()).toContain(
       "Opensteer wasn’t restored on this Mac. Nothing on this Mac changed.",
     );
+    // Start new, asked before a sign-in it needed, came back after it: what came of it is said.
+    await mac.emit(
+      snapshot({
+        account: ada as never,
+        mainComputer: standing({
+          notice: { kind: "start-new-failed", computerName: null, until: null },
+        }),
+        revision: 11,
+      }),
+    );
+    expect(mac.text()).toContain("Opensteer couldn’t start new on this Mac. Try again.");
     await mac.close();
   });
 

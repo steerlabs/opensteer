@@ -1230,9 +1230,21 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
   /** Said once, after the fact, until the person dismisses it. */
   notice: z
     .strictObject({
-      kind: z.enum(["moved-away", "move-stopped", "restore-stopped"]),
+      kind: z.enum([
+        "moved-away",
+        "move-stopped",
+        "restore-stopped",
+        /** Restore, asked before a sign-in it needed, didn't go through after it. */
+        "restore-failed",
+        /** Start new, asked before a sign-in it needed: the old main computer's lease still runs. */
+        "start-new-later",
+        /** Start new, asked before a sign-in it needed, didn't go through after it. */
+        "start-new-failed",
+      ]),
       /** For `moved-away`: the computer Opensteer runs on now, when known. */
       computerName: z.string().trim().min(1).max(120).nullable(),
+      /** For `start-new-later`: when it can be asked again. */
+      until: z.iso.datetime({ offset: true }).nullable().optional(),
     })
     .nullable()
     .optional(),
