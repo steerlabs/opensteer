@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import { act, failureWords, readWords } from "../use-action.js";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -618,7 +619,7 @@ function SchedulesSection({
               }
               type="button"
             >
-              Decline
+              {agentAskAnswers.notNow}
             </button>
             <button
               className="btn btn--primary"
@@ -632,7 +633,7 @@ function SchedulesSection({
               }
               type="button"
             >
-              Approve
+              {agentAskAnswers.allow}
             </button>
           </div>
         </div>

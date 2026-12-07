@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { useComputerAppApproval as useOwnerComputerAppApproval } from "@opensteer/client/react";
@@ -73,10 +74,10 @@ function ApprovalDialog(props: {
             onClick={() => void props.answer("deny")}
             type="button"
           >
-            Don't allow
+            {agentAskAnswers.notNow}
           </button>
           <button className="btn btn--primary" disabled={props.busy} onClick={allow} type="button">
-            Allow
+            {agentAskAnswers.allow}
           </button>
         </>
       }

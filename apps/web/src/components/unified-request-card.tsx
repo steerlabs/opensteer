@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import {
   DeviceIdSchema,
   DevicePermissionKeySchema,
@@ -374,7 +375,9 @@ export function UnifiedRequestAction({
                   onClick={() => void turnOnSwitch(need.capability)}
                   type="button"
                 >
-                  {busyKey === `switch:${need.capability}` ? "Turning on…" : "Turn on"}
+                  {busyKey === `switch:${need.capability}`
+                    ? agentAskAnswers.allowing
+                    : agentAskAnswers.allow}
                 </button>
               ) : null}
               {!met && need.kind === "app-approval" ? (
@@ -385,7 +388,9 @@ export function UnifiedRequestAction({
                     onClick={() => void approveAppNeed(need)}
                     type="button"
                   >
-                    {busyKey === `app:${need.bundleId ?? need.appName}` ? "Allowing…" : "Allow"}
+                    {busyKey === `app:${need.bundleId ?? need.appName}`
+                      ? agentAskAnswers.allowing
+                      : agentAskAnswers.allow}
                   </button>
                   {need.offerAlwaysAllow ? (
                     <button
@@ -453,7 +458,7 @@ export function UnifiedRequestAction({
           onClick={() => void decline()}
           type="button"
         >
-          {busyKey === "decline" ? "Sending…" : "Not now"}
+          {busyKey === "decline" ? agentAskAnswers.notNowBusy : agentAskAnswers.notNow}
         </button>
       </div>
       {error ? <ActionNote alert>{error}</ActionNote> : null}

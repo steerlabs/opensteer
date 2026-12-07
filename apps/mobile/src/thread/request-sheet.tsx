@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import { useThreadTranscript } from "@opensteer/client/react";
 import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
 import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
@@ -135,7 +136,6 @@ import { isAddress } from "../ui/address-words.js";
 const requestSheetTitle = "Request";
 
 /** A native answer in English: the same word for a refusal on every kind of Request. */
-const declineLabel = "Don’t Allow";
 
 export type RequestSheetScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -1204,14 +1204,14 @@ function BrowserAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "browser-access-decline"}
           disabled={disabled}
-          label="Not now"
+          label={agentAskAnswers.notNow}
           onPress={() => props.onRespond(null, name, null)}
           tone="secondary"
         />
         <AnswerPill
           busy={props.pendingId === "browser-access-grant"}
           disabled={disabled || !browserAccessGrantable(selection, name, profiles)}
-          label={selection?.kind === "new" ? "Create and allow" : "Allow"}
+          label={selection?.kind === "new" ? "Create and allow" : agentAskAnswers.allow}
           onPress={() => props.onRespond(selection, name, home)}
           tone="primary"
         />
@@ -1345,7 +1345,7 @@ function BrowserSignInBody(props: {
         <AnswerPill
           busy={session.pendingId === "browser-sign-in-decline"}
           disabled={busy}
-          label={declineLabel}
+          label={agentAskAnswers.notNow}
           onPress={() =>
             void responder.respondSignIn({ decision: "decline" }, "browser-sign-in-decline")
           }
@@ -1363,7 +1363,7 @@ function BrowserSignInBody(props: {
           <AnswerPill
             busy={session.pendingId === "browser-sign-in-allow"}
             disabled={busy || selected === undefined}
-            label="Allow"
+            label={agentAskAnswers.allow}
             onPress={() => {
               if (selected !== undefined) allow(selected.sourceId);
             }}
@@ -1392,7 +1392,7 @@ function PasswordSignInBody(props: {
   readonly responder: RequestResponder;
 }): ReactNode {
   const { canRespond, hostClient, oneTime, requestId, responder } = props;
-  const declineText = oneTime ? "Don't allow" : declineLabel;
+  const declineText = agentAskAnswers.notNow;
   const { session } = responder;
   const [now, setNow] = useState(() => new Date());
   const [query, setQuery] = useState("");
@@ -1419,7 +1419,6 @@ function PasswordSignInBody(props: {
         canRespond={canRespond}
         chosenId={chosenId}
         now={now}
-        oneTime={oneTime}
         onChoose={setChosenId}
         cardLine={cardLine}
         payload={props.payload}
@@ -1544,7 +1543,7 @@ function PasswordSignInBody(props: {
             <AnswerPill
               busy={session.pendingId === "password-once"}
               disabled={disabled}
-              label={oneTime ? "Allow once" : "Only this time"}
+              label={oneTime ? agentAskAnswers.allow : "Only this time"}
               onPress={() => approve(chosen, false)}
               tone={oneTime ? "primary" : "secondary"}
             />
@@ -1552,7 +1551,7 @@ function PasswordSignInBody(props: {
               <AnswerPill
                 busy={session.pendingId === "password-allow"}
                 disabled={disabled}
-                label="Allow"
+                label={agentAskAnswers.allow}
                 onPress={() => approve(chosen, true)}
                 tone="primary"
               />
@@ -1566,7 +1565,6 @@ function PasswordSignInBody(props: {
 
 function CardUseBody(props: {
   readonly canRespond: boolean;
-  readonly oneTime: boolean;
   readonly chosenId: string | null;
   readonly now: Date;
   readonly onChoose: (id: string) => void;
@@ -1633,14 +1631,14 @@ function CardUseBody(props: {
       <AnswerRow>
         <AnswerPill
           disabled={locked}
-          label={props.oneTime ? "Don't allow" : declineLabel}
+          label={agentAskAnswers.notNow}
           onPress={() => void responder.respondPassword()}
           tone="secondary"
         />
         {chosen ? (
           <AnswerPill
             disabled={locked || expired}
-            label={props.oneTime ? "Allow once" : "Allow card use"}
+            label={agentAskAnswers.allow}
             onPress={() => void responder.respondPassword({ account: chosen, remember: false })}
             tone="primary"
           />
@@ -1687,14 +1685,14 @@ function ComputerAppAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "computer-app-decline"}
           disabled={locked}
-          label={declineLabel}
+          label={agentAskAnswers.notNow}
           onPress={props.onDecline}
           tone="secondary"
         />
         <AnswerPill
           busy={props.pendingId === "computer-app-allow"}
           disabled={locked}
-          label="Allow"
+          label={agentAskAnswers.allow}
           onPress={props.onAllow}
           tone="primary"
         />
@@ -1720,14 +1718,14 @@ function DeviceAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "device-access-decline"}
           disabled={locked}
-          label="Not now"
+          label={agentAskAnswers.notNow}
           onPress={props.onDecline}
           tone="secondary"
         />
         <AnswerPill
           busy={props.pendingId === "device-access-allow"}
           disabled={locked}
-          label="Allow"
+          label={agentAskAnswers.allow}
           onPress={props.onTurnOn}
           tone="primary"
         />

@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "@opensteer/client/host";
 import { ActivityIndicator, View } from "react-native";
 import { FailureText } from "../computers/block-actions.js";
 import {
@@ -222,11 +223,11 @@ export function RemoteIphoneAppsBlock(props: {
                       }
                     />
                     <SecondaryButton
-                      accessibilityLabel={`Decline ${row.definition.name}`}
+                      accessibilityLabel={`${agentAskAnswers.notNow}: ${row.definition.name}`}
                       busy={busy === `decline:${app}`}
                       compact
                       disabled={disabled}
-                      label="Decline"
+                      label={agentAskAnswers.notNow}
                       onPress={() => decline(row, request.id)}
                     />
                   </View>

@@ -280,7 +280,7 @@ describe("ComputerUseBlock", () => {
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "integration.computer.setup.request" }),
     );
-    await click(button(dialog(), "Don't allow"));
+    await click(button(dialog(), "Not now"));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "integration.computer.setup.respond", decision: "deny" }),
     );
@@ -624,14 +624,14 @@ describe("ComputerUseBlock", () => {
     );
     expect(button(container, "Cancel Preview")).toBeNull();
 
-    await click(button(container, "Decline Preview"));
+    await click(button(container, "Not now Preview"));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         requestId: setupRequestId,
         type: "integration.computer.setup.cancel",
       }),
     );
-    expect(button(container, "Decline Preview")?.textContent).toBe("Declining…");
+    expect(button(container, "Not now Preview")?.textContent).toBe("Declining…");
     await act(async () => answer.reject(new Error("Studio did not answer.")));
     expect(pendingRow?.querySelector('[role="alert"]')?.textContent).toBe(
       "Couldn't confirm this change.",

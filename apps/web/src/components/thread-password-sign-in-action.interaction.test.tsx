@@ -113,8 +113,8 @@ describe("Passwords approval through the Host", () => {
     expect(h.page.textContent).not.toContain("from now on");
     expect(
       [...h.page.querySelectorAll("button")].map((button) => button.textContent?.trim()),
-    ).toEqual(["Don't allow", "Allow once"]);
-    await act(async () => button(h.page, "Allow once").click());
+    ).toEqual(["Not now", "Allow"]);
+    await act(async () => button(h.page, "Allow").click());
     expect(h.dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         decision: expect.objectContaining({ kind: "approve", remember: false }),
@@ -154,7 +154,7 @@ describe("Passwords approval through the Host", () => {
   });
   it("declines through the same command even when the authority is gone", async () => {
     const h = await mount({ stage: "gone" });
-    await act(async () => button(h.page, "Don’t allow").click());
+    await act(async () => button(h.page, "Not now").click());
     expect(h.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ decision: { kind: "decline" } }),
     );

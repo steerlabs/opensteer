@@ -1,4 +1,4 @@
-import { requestDecision } from "@opensteer/client/host";
+import { agentAskAnswers, deviceUseQuestion, requestDecision } from "@opensteer/client/host";
 import { useContext, useState, type ReactNode } from "react";
 import type { Request } from "@opensteer/core";
 import { answerDeviceAccessRequest } from "@opensteer/client/computers";
@@ -28,7 +28,7 @@ export function deviceAccessRequestTitle(payload: {
   readonly access: string;
   readonly machineName: string;
 }): string {
-  return `Let your agent use ${capabilityName(payload.access)} on ${payload.machineName}?`;
+  return deviceUseQuestion(capabilityName(payload.access), payload.machineName);
 }
 
 /**
@@ -197,7 +197,7 @@ export function ThreadDeviceAccessAction({
           onClick={() => void decline()}
           type="button"
         >
-          Not now
+          {agentAskAnswers.notNow}
         </button>
         <button
           className="btn btn--primary"
@@ -205,7 +205,7 @@ export function ThreadDeviceAccessAction({
           onClick={() => void turnOn()}
           type="button"
         >
-          {pending === "on" ? "Allowing…" : "Allow"}
+          {pending === "on" ? agentAskAnswers.allowing : agentAskAnswers.allow}
         </button>
       </div>
       {error ? <ActionNote alert>{error}</ActionNote> : null}

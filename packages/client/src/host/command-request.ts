@@ -1,3 +1,4 @@
+import { agentAskAnswers } from "./agent-ask.js";
 import {
   commandAgentStatus,
   commandRequestAnswers,
@@ -81,32 +82,32 @@ export interface CommandRequestView {
 }
 
 export const commandRequestWords = {
-  approve: "Approve",
-  decline: "Decline",
+  approve: agentAskAnswers.allow,
+  decline: agentAskAnswers.notNow,
   doneMyself: "I did it myself",
-  pending: "Approve runs it as you, exactly as shown. Decline tells the agent no.",
+  pending: "Allow runs it as you, exactly as shown. Not now tells the agent no.",
   personOnly:
-    "It needs something only you type, so it is not approved here. Do it yourself on its own screen, then say so here, or decline.",
+    "It needs something only you type, so it is not allowed here. Do it yourself on its own screen, then say so here, or choose Not now.",
   noScreen:
-    "It needs something only you type, and no screen in Opensteer takes it here, so it can only be declined.",
-  running: "Approved. It is running now.",
-  done: "Approved and done.",
-  refused: "Approved, but the Home refused it, so nothing changed.",
+    "It needs something only you type, and no screen in Opensteer takes it here, so you can only say Not now.",
+  running: "Allowed. It is running now.",
+  done: "Allowed and done.",
+  refused: "Allowed, but Opensteer refused it, so nothing changed.",
   unknown:
-    "Approved, but the Home cannot tell whether it happened. It will not run it again; check it before it is done again.",
-  declined: "Declined. The agent was told no.",
+    "Allowed, but Opensteer cannot tell whether it happened. It will not run it again; check it before it is done again.",
+  declined: "Not now. The agent was told no.",
   "person-says-done":
     "You said you did it yourself. The agent was told what you said; nothing here shows that it happened.",
   "done-by-person":
     "You did it yourself in Opensteer. The agent was told, and its proposal did not run.",
   closed: "This ask closed before it was answered, so nothing changed.",
-  continuesTask: "Approving it continues the task, even after the agent's turn has ended.",
+  continuesTask: "Allowing it continues the task, even after the agent's turn has ended.",
   agentLooks: "The connected agent sees your answer the next time it looks.",
-  firingOwn: "Approving it does this now; nothing else follows from it.",
+  firingOwn: "Allowing it does this now; nothing else follows from it.",
   now: "Now",
   needs: "Needs",
-  more: "More below. Scroll to the end to approve.",
-  arming: "Approve is ready in a moment, so a click meant for something else cannot approve this.",
+  more: "More below. Scroll to the end to allow.",
+  arming: "Allow is ready in a moment, so a click meant for something else cannot allow this.",
 } as const;
 
 /**
@@ -115,9 +116,9 @@ export const commandRequestWords = {
  * the screen's usual feedback says.
  */
 const approvalRefusals: Readonly<Record<string, string>> = {
-  "request-changed": "This changed since you read it. Look at it again before approving.",
+  "request-changed": "This changed since you read it. Look at it again before allowing.",
   "command-changed":
-    "This proposal no longer reads as a command this Home runs, so it cannot be approved.",
+    "This proposal no longer reads as a command Opensteer runs, so it cannot be allowed.",
   "proposer-gone": "The agent that asked can no longer ask for this, so its Request closed.",
   "command-needs-person-screen":
     "This needs something only you type. Do it on its own screen in Opensteer.",
@@ -280,7 +281,7 @@ export function commandRequestView(
     gives: part.gives === null ? null : outsideProse(part.gives).replace(/\n/gu, " "),
     agentWords: part.agentReason
       ? {
-          label: `${capital(who(part.proposer))} says (its own words, not checked by the Home)`,
+          label: `${capital(who(part.proposer))} says (its own words, not checked by Opensteer)`,
           text: outsideProse(part.agentReason),
         }
       : null,
