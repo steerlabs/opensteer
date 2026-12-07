@@ -4584,6 +4584,10 @@ export async function createHostRuntime(
         requestResponseVault: integrationVault,
         runToolTokens,
         agentTools,
+        pluginData: {
+          observe: (pluginId, listener) =>
+            pluginChangeNotices?.observeData(pluginId, listener) ?? (() => undefined),
+        },
         toolActivity,
         secretDigestKey: commandSecretDigestKey,
         authenticator,

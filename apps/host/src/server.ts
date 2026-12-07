@@ -495,6 +495,8 @@ export interface HostServerDependencies {
   readonly requestResponseVault: RequestResponseVault;
   readonly runToolTokens: import("./agents/run-tool-tokens.js").RunToolTokenService;
   readonly agentTools: OpensteerMcpService;
+  /** A plugin's own data notices, for its page's event stream. */
+  readonly pluginData?: { observe(pluginId: string, listener: () => void): () => void };
   readonly authenticator: HostAuthenticator;
   readonly deviceAccess: DeviceAccessService;
   readonly machineFullDiskAccess: MachineFullDiskAccessService;
@@ -661,6 +663,7 @@ export async function createHostServer(
     agentTools: dependencies.agentTools,
     realtime: dependencies.realtime,
     ownerTools: dependencies.plugins,
+    ...(dependencies.pluginData ? { pluginData: dependencies.pluginData } : {}),
   });
   const appGateway = new PluginPageGateway({
     pages: dependencies.pluginPages,

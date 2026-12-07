@@ -8,7 +8,7 @@ export const pluginEngineSkillDigests: Readonly<Record<string, string>> = {
     "27e2a255bc46c723152296606f2e8d2138ea1ee69e65044c605eacb96c72e6dc",
   "app-authoring/starter.md": "adc61390e948b19676a5a3603c2a68a6b4f445e26df44a1874547d9f7f31c6af",
   "app-authoring/storage.md": "afc37037dd7b118bf8639db811318ac032e1533cd5afe8baa29e2edebae0df0d",
-  "app-authoring/tools.md": "93b4d8439d854c80b844af0a0cd4039101dfffcfb211e0b8e021447a338b09d0",
+  "app-authoring/tools.md": "6c5e52b4554f5c1a2a9069a6322a11ee58fa66d8c60d4968a540124cbacde8e9",
   "app-authoring/ui.md": "6733f2ca2cb14ea7eb4b72ec944ff16db660c93ab068cef9f0477916ac56cfa2",
   "app-authoring/upgrades/0.0.1-beta.38.md":
     "3eb7f9e3105d3c50eeabbc3d3d826048763da98c54400454399ed26c0cd45cfd",
