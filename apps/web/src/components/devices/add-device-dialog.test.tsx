@@ -116,7 +116,7 @@ it.each([
   await act(async () => {
     root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
   });
-  await click("Use a pairing code");
+  await click("Connect another way");
   const text = (container.textContent ?? "").replace(/\s+/gu, " ");
   expect(text).toContain(says);
   expect(text).not.toContain(never);
@@ -146,7 +146,7 @@ it("offers Mac and Phone first, nests screen/agent phone options inside Phone, a
   const advancedTitles = [...(advanced?.querySelectorAll(".option-row__title") ?? [])].map(
     (element) => element.textContent,
   );
-  expect(advancedTitles).toEqual(["A Linux computer for agents", "Use a pairing code"]);
+  expect(advancedTitles).toEqual(["A Linux computer for agents", "Connect another way"]);
   expect(advanced?.hasAttribute("open")).toBe(false);
 
   await click("Phone");
@@ -229,11 +229,11 @@ it("points a Home with no Opensteer account to its pairing code, with no dead li
   expect(container.querySelector('a[href$="/mac"]')).toBeNull();
   expect(container.textContent).not.toContain("Copy link");
   expect(container.textContent).not.toContain("same Opensteer account");
-  await click("Use a pairing code");
+  await click("Connect another way");
   expect(container.querySelector("h2, [id]")?.textContent ?? container.textContent).toContain(
-    "Use a pairing code",
+    "Connect another way",
   );
-  expect(container.textContent).toContain("Create a pairing code");
+  expect(container.textContent).toContain("Create a one-time code");
 });
 
 it("defaults Temporary off, sends ephemeral: true when checked, and retires the old token when toggled after minting", async () => {

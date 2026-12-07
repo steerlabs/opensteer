@@ -207,6 +207,38 @@ a.devices-row:focus-visible {
   gap: var(--space-12);
 }
 
+/* Advanced, in a dialog: the same quiet label settings pages use, with the app's chevron in place
+   of the text glyph, turned a quarter when open. */
+.add-device__advanced > .add-device__advanced-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: var(--control-height);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  list-style: none;
+  cursor: pointer;
+}
+
+.add-device__advanced > .add-device__advanced-summary::before {
+  content: none;
+}
+
+.add-device__advanced > .add-device__advanced-summary:hover {
+  color: var(--text-soft);
+}
+
+.add-device__advanced-chevron {
+  width: 14px;
+  height: 14px;
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.add-device__advanced[open] .add-device__advanced-chevron {
+  transform: rotate(90deg);
+}
+
 .add-device__advanced > .add-device__choices {
   margin-top: var(--space-8);
 }

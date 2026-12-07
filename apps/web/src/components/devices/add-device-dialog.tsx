@@ -44,7 +44,7 @@ const choices: readonly {
     id: "phone",
     icon: "phone",
     title: "Phone",
-    detail: "Get the Opensteer app and sign in, or scan this code.",
+    detail: "Install the Opensteer app and sign in with the same account.",
   },
 ];
 
@@ -54,7 +54,7 @@ const choiceTitles: Readonly<Record<Choice, string>> = {
   "iphone-screen": "Let agents control an iPhone’s screen",
   "agent-phone": "Add a phone only agents use",
   server: "Add a Linux computer",
-  pairing: "Use a pairing code",
+  pairing: "Connect another way",
 };
 
 export function AddDeviceDialog({
@@ -149,7 +149,7 @@ export function AddDeviceDialog({
             />
           ))}
           <details className="settings-advanced add-device__advanced">
-            <summary>Advanced</summary>
+            <AdvancedSummary />
             <div className="add-device__choices">
               <OptionRow
                 as="button"
@@ -166,7 +166,7 @@ export function AddDeviceDialog({
               />
               <OptionRow
                 as="button"
-                detail="For a device that won’t sign in."
+                detail="For a device that won’t sign in with your Opensteer account."
                 framed
                 leading={
                   <span className="option-row__glyph option-row__glyph--outline">
@@ -174,7 +174,7 @@ export function AddDeviceDialog({
                   </span>
                 }
                 onClick={() => setChoice("pairing")}
-                title="Use a pairing code"
+                title="Connect another way"
                 trailing={<Icon name="chevron-right" />}
               />
             </div>
@@ -182,6 +182,16 @@ export function AddDeviceDialog({
         </div>
       )}
     </Dialog>
+  );
+}
+
+/** The Advanced disclosure, drawn with the app's own chevron so it lines up with its label. */
+function AdvancedSummary() {
+  return (
+    <summary className="add-device__advanced-summary">
+      <Icon className="add-device__advanced-chevron" name="chevron-right" />
+      Advanced
+    </summary>
   );
 }
 
@@ -206,7 +216,8 @@ function useRemoteAccessOff(): boolean {
 function RemoteAccessOffNotice({ homeName }: { readonly homeName: string }) {
   return useRemoteAccessOff() ? (
     <p className="notice" role="status">
-      Turn on Remote access on {homeName} first, so the new device can reach it.
+      {homeName} can’t be reached from other devices yet, so the new device can’t connect. Check
+      Account settings, then try again.
     </p>
   ) : null;
 }
@@ -240,12 +251,12 @@ function AddMac({
       <div className="add-device__panel">
         <ol className="add-device__steps">
           <li>Install Opensteer on the Mac.</li>
-          <li>Connect it to {homeName} with a pairing code.</li>
+          <li>Connect it to {homeName} with a one-time code.</li>
         </ol>
         <RemoteAccessOffNotice homeName={homeName} />
         <div className="add-device__pairing">
           <button className="btn btn--small" onClick={onPairing} type="button">
-            Use a pairing code
+            Connect another way
           </button>
         </div>
       </div>
@@ -325,7 +336,7 @@ function AddPhone({
         </div>
       ) : null}
       <details className="settings-advanced add-device__advanced">
-        <summary>Advanced</summary>
+        <AdvancedSummary />
         <div className="add-device__choices">
           <OptionRow
             as="button"
@@ -390,7 +401,8 @@ function PairingCode({ homeName }: { readonly homeName: string }) {
     <div className="add-device__panel">
       {off ? (
         <p className="notice" role="status">
-          Turn on Remote access on {homeName} first, so the new device can reach it.
+          {homeName} can’t be reached from other devices yet, so the new device can’t connect. Check
+          Account settings, then try again.
         </p>
       ) : null}
       <div className="add-device__pairing">
@@ -410,7 +422,7 @@ function PairingCode({ homeName }: { readonly homeName: string }) {
             onClick={() => void remote.pair?.()}
             type="button"
           >
-            Create a pairing code
+            Create a one-time code
           </button>
         )}
         <SettingsError message={remote.actionError ?? null} />
