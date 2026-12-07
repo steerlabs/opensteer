@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.egress-pending.yaml managed-egress.sh compose.apparmor.yaml compose.ipv6.yaml compose.browser-pool.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py unseal-adopt.mjs install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.egress-pending.yaml managed-egress.sh compose.apparmor.yaml compose.ipv6.yaml compose.browser-pool.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -956,6 +956,27 @@ local_discovery() {
   '
 }
 
+# host_healthz: reads GET /healthz from the running Host over loopback without starting Node.
+host_healthz() {
+  local probe='exec 3<>/dev/tcp/127.0.0.1/4310 && printf "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1:4310\r\nConnection: close\r\n\r\n" >&3 && cat <&3'
+  local container='' raw status
+  container=$(host_container 2>/dev/null) || container=''
+  if [[ -n $container ]]; then
+    raw=$(docker exec "$container" bash -c "$probe") || return 1
+  else
+    raw=$(compose exec -T host bash -c "$probe") || return 1
+  fi
+  status=$(head -n 1 <<< "$raw" | tr -d '\r')
+  [[ $status == "HTTP/1.0 200 "* || $status == "HTTP/1.1 200 "* ]] || return 1
+  awk 'BEGIN{body=0} body{print} /^\r?$/{body=1}' <<< "$raw"
+}
+
+host_is_superseded() {
+  local health
+  health=$(host_healthz 2>/dev/null) || return 1
+  jq -e '.ok == true and .superseded == true' <<< "$health" >/dev/null 2>&1
+}
+
 claimed_state() {
   local config
   config=$(compose exec -T host node -e '
@@ -1035,8 +1056,8 @@ compose_down_home() {
 # Everything an install, its operations and its interrupted ones leave in the Home directory.
 remove_home_files() {
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
-  rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,pool-network,Caddyfile}.??????
-  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,egress.pending,host.pid,managed,ipv6.enabled,browser-pool,pool-network,pool-network-asked,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
+  rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,pool-network,Caddyfile,adopt-run}.??????
+  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,egress.pending,host.pid,managed,superseded,ipv6.enabled,browser-pool,pool-network,pool-network-asked,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
 }
 
 # Whether this Home was installed with --local-images.
@@ -1285,10 +1306,13 @@ check_units() {
     OPENSTEER_HOME_UNITS_CHECK="$units" "$release_dir/install-scheduler.sh" "$home_dir" "$unit" || return
   grep -qxF "ExecStart=$command start" "$units/$unit.service" && grep -qxF "ExecStop=$command stop" "$units/$unit.service" &&
     grep -qxF "ExecStart=$command scheduled-update" "$units/$unit-update.service" &&
-    grep -qxF "ExecStart=$command scheduled-backup" "$units/$unit-backup.service" &&
     grep -qxF "ExecStart=$command maintain" "$units/$unit-maintain.service" &&
-    grep -qxE 'OnCalendar=.+' "$units/$unit-update.timer" && grep -qxE 'OnCalendar=.+' "$units/$unit-backup.timer" &&
+    grep -qxE 'OnCalendar=.+' "$units/$unit-update.timer" &&
     grep -qxE 'OnUnitInactiveSec=.+' "$units/$unit-maintain.timer" || return
+  if [[ ! -f "$home_dir/managed" ]]; then
+    grep -qxF "ExecStart=$command scheduled-backup" "$units/$unit-backup.service" &&
+      grep -qxE 'OnCalendar=.+' "$units/$unit-backup.timer" || return
+  fi
   # Each schedule as systemd itself reads it, where it is there to ask.
   if command -v systemd-analyze >/dev/null; then
     while IFS='=' read -r key value; do

@@ -89,8 +89,12 @@ case "${1:-}" in
     source "$release_dir/images.env"
     printf 'Version %s\n' "$OPENSTEER_HOME_VERSION"
     compose ps --all
-    state=$(claimed_state) || fail "The Home's claim state is unavailable."
-    if [[ $state == complete ]]; then echo 'Claimed'; else echo 'Unclaimed'; fi
+    if [[ -f "$home_dir/superseded" ]]; then
+      echo 'Superseded (moved to another computer)'
+    else
+      state=$(claimed_state) || fail "The Home's claim state is unavailable."
+      if [[ $state == complete ]]; then echo 'Claimed'; else echo 'Unclaimed'; fi
+    fi
     ;;
   setup-link)
     [[ $# == 1 ]] || fail "Usage: opensteer-home setup-link"
@@ -108,21 +112,48 @@ case "${1:-}" in
     ;;
   start)
     lock_release
+    if [[ -f "$home_dir/superseded" ]]; then
+      if [[ -n $(pod_snapshot 2>/dev/null) ]]; then compose down; fi
+      echo 'This Home moved to another computer; leaving it stopped.'
+      exit 0
+    fi
     recover_home
     start_pod
+    if host_is_superseded; then
+      durable_marker "$home_dir/superseded"
+      compose down
+      echo 'This Home moved to another computer; leaving it stopped.'
+      exit 0
+    fi
     refresh_units || echo "This Home's units could not be refreshed; the next start tries again." >&2
     ;;
   maintain)
     lock_release
+    if [[ -f "$home_dir/superseded" ]]; then
+      if [[ -n $(pod_snapshot 2>/dev/null) ]]; then compose down; fi
+      exit 0
+    fi
     recover_home
     snapshot=$(pod_snapshot) || snapshot=''
     pid=$(snapshot_host_pid "$snapshot") || pid=''
+    if [[ -n $pid ]] && host_is_superseded; then
+      durable_marker "$home_dir/superseded"
+      compose down
+      echo 'This Home moved to another computer; stopping it.'
+      exit 0
+    fi
     if ! { [[ -n $pid && -f "$home_dir/host.pid" && $pid == "$(cat "$home_dir/host.pid")" ]] &&
       { check_firewall "$pid" || { apply_firewall "$pid" && check_firewall "$pid"; }; } &&
       pod_healthy "$snapshot"; }; then
       compose down
       start_pod
       snapshot=$(pod_snapshot) || snapshot=''
+      if host_is_superseded; then
+        durable_marker "$home_dir/superseded"
+        compose down
+        echo 'This Home moved to another computer; stopping it.'
+        exit 0
+      fi
     fi
     # A Cloud Computer follows the pool network its account gives now (checked as at boot).
     if refresh_pool_network && pid=$(host_pid); then
@@ -145,6 +176,10 @@ case "${1:-}" in
     if [[ $1 == update && ${2:-} == --retry ]]; then retry_failed=true; set -- update "${@:3}"; fi
     if [[ -f "$home_dir/managed" && $# != 1 ]]; then fail 'Managed Homes update only from the Account feed.'; fi
     lock_release
+    if [[ -f "$home_dir/superseded" ]]; then
+      echo 'This Home moved to another computer; skipping update.'
+      exit 0
+    fi
     recover_home
     rm -f -- "$home_dir/update.recorded"
     update_status=0
