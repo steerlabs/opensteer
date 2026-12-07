@@ -832,7 +832,6 @@ export async function createHostServer(
   registerStandardCdpRoute(
     app,
     dependencies.browser,
-    dependencies.browserSources.liveTabs,
     liveWork
       ? {
           note: (bindingId, tabId) => liveWork.note(bindingId, tabId),
@@ -3068,7 +3067,6 @@ export async function createHostServer(
     ...(dependencies.connections
       ? createConnectionRpcHandlers(
           dependencies.connections,
-          (ownerId) => dependencies.browserSources.chromeTabGrantCatalog(ownerId),
           dependencies.commandRequests
             ? (input) =>
                 commandActivity(dependencies.store.database, dependencies.commandRequests!, input)

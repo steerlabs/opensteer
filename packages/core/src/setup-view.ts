@@ -256,7 +256,7 @@ export function computeSetupView(input: SetupViewInput): SetupView {
     recommendedRows.push({
       id: "rec-chrome",
       title: "Connect Chrome",
-      detail: "Share tabs and sign-ins from the Chrome you already use",
+      detail: "Use sign-ins from the Chrome you already use",
       status: "available",
       statusLabel: "Connect",
       target: "chrome",

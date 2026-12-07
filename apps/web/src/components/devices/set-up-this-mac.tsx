@@ -161,7 +161,7 @@ function ChooseStep({ device }: { readonly device: ThisDevice }) {
           onChange={setNotifications}
         />
         <SetupRow
-          detail="Install the Chrome extension to share tabs and sign-ins from Chrome."
+          detail="Install the Chrome extension to use your Chrome sign-ins in Opensteer."
           title="Connect your Chrome"
           trailing={
             <button

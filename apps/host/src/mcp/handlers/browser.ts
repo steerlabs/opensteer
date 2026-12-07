@@ -21,7 +21,6 @@ import {
 } from "../../agent-sessions/agent-session-service.js";
 import type { BrowserScriptService } from "../../browser-use/browser-script-service.js";
 import { BrowserCdpConnectionEnded, type BrowserService } from "../../browser/browser-service.js";
-import type { ChromeSharedTabs } from "../../browser/chrome-shared-tabs.js";
 import type { CdpAuthority } from "../../browser/standard-cdp-tickets.js";
 import type { BrowserBindingTabActor, TabServicePort } from "../../tabs/ports.js";
 import type { TabService } from "../../tabs/tab-service.js";
@@ -125,7 +124,6 @@ interface BrowserToolProfile {
 
 export interface BrowserToolPorts {
   readonly sessions: AgentSessionService | undefined;
-  readonly sharedChromeTabs?: Pick<ChromeSharedTabs, "issueStandardCdpTicket" | "shareGeneration">;
   readonly tabs: Pick<TabServicePort, "list" | "open" | "connectionTab"> &
     Pick<TabService, "bindBrowserScript">;
   readonly scripts: Pick<BrowserScriptService, "runBrowserScript">;
@@ -140,15 +138,13 @@ export interface BrowserToolPorts {
   readonly origin: URL;
 }
 
-type BrowserTarget = { readonly operation: AgentOperationTarget } & (
-  | {
-      readonly profileId: BrowserProfileId;
-      readonly tabId: TabId | null;
-      readonly generation: number | null;
-      readonly runnerId: RunnerId;
-    }
-  | { readonly profileId: null; readonly tabId: TabId; readonly generation: string }
-);
+type BrowserTarget = {
+  readonly operation: AgentOperationTarget;
+  readonly profileId: BrowserProfileId;
+  readonly tabId: TabId | null;
+  readonly generation: number | null;
+  readonly runnerId: RunnerId;
+};
 
 function sessionActor(context: DirectOperationContext): BrowserBindingTabActor {
   return {
@@ -262,18 +258,18 @@ export class BrowserToolHandlers {
           browserEffect(() =>
             this.#ports.scripts.runBrowserScript({
               authority: { agentBindingId: context.bindingId, ownerId: context.ownerUserId },
-              contextKey: target.profileId ?? `chrome:${target.tabId}`,
-              ...(target.profileId === null ? { sharedChromeTabId: target.tabId } : {}),
+              contextKey: target.profileId,
               code,
               signal: context.signal,
               recheck: context.recheck,
               ...(context.browserSend ? { browserSend: context.browserSend } : {}),
             }),
           );
-        const result =
-          target.profileId === null
-            ? await runScript()
-            : await this.#ports.confinement.run(context.bindingId, target.profileId, runScript);
+        const result = await this.#ports.confinement.run(
+          context.bindingId,
+          target.profileId,
+          runScript,
+        );
         if (context.signal.aborted && context.signal.reason instanceof OpensteerError)
           throw interrupted(context);
         return result;
@@ -307,10 +303,7 @@ export class BrowserToolHandlers {
         pooled?.generation ?? (target.generation === null ? null : String(target.generation)),
       ...(pooled ? { pooledBrowser: pooled } : {}),
       effect: "write",
-      calls:
-        target.profileId === null
-          ? `Control of the Chrome tab you shared${where} for up to ${intervalWords}, through CDP. The agent can navigate anywhere in the tab, use sites this Chrome is signed in to, and read that tab’s own cookies, not the rest of Chrome’s. Stop sharing in Chrome or stop this task to end access.`
-          : `Control of the agent's own pages in the browser profile "${target.operation.name}"${where} for up to ${intervalWords}, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends when the time runs out, when you stop this task, or when you disconnect the agent.`,
+      calls: `Control of the agent's own pages in the browser profile "${target.operation.name}"${where} for up to ${intervalWords}, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends when the time runs out, when you stop this task, or when you disconnect the agent.`,
       execute: async (context) => {
         await context.recheck();
         await this.#checkTab(connection, target);
@@ -341,20 +334,15 @@ export class BrowserToolHandlers {
 
   async #checkTab(caller: ConnectionCaller, target: BrowserTarget) {
     if (!target.tabId) return;
-    const generation =
-      target.operation.grant.kind === "chrome-tabs"
-        ? this.#ports.sharedChromeTabs?.shareGeneration(
-            target.tabId,
-            target.operation.grant.sourceId,
-          )
-        : (await this.#ports.tabs.connectionTab({ kind: "connection", caller }, target.tabId))
-            .generation;
+    const { generation } = await this.#ports.tabs.connectionTab(
+      { kind: "connection", caller },
+      target.tabId,
+    );
     if (generation !== target.generation) throw tabNotFound();
   }
 
   async #pooledTarget(caller: ConnectionCaller, target: BrowserTarget) {
     const { profileId } = target;
-    if (profileId === null) return;
     const pool = this.#ports.pooledBrowser?.(target.runnerId);
     if (!pool) return;
     const actor = { kind: "connection", caller } as const;
@@ -420,7 +408,7 @@ export class BrowserToolHandlers {
       (
         await this.#ports.tabs.open(
           context.browserSend ? { ...actor, browserSend: context.browserSend } : actor,
-          { kind: "page", profileId: target.profileId!, url: "about:blank" },
+          { kind: "page", profileId: target.profileId, url: "about:blank" },
           `operation:${context.operationId}`,
         )
       ).tab.tabId;
@@ -433,55 +421,43 @@ export class BrowserToolHandlers {
     let issued: { readonly path: string; readonly mode: StandardCdpMode };
     let reopened = false;
     try {
-      if (target.profileId === null) {
-        if (!this.#ports.sharedChromeTabs) throw tabNotFound();
-        issued = await this.#ports.sharedChromeTabs.issueStandardCdpTicket({
-          authority,
-          tabId,
-          expectedAccess: { accessMode: context.mode, grantRevision: context.grantRevision },
-        });
-      } else {
-        if (target.tabId) {
-          const tab = await this.#ports.tabs.connectionTab(actor, tabId);
-          if (tab.openedBy === "person" || tab.openedBy?.taskId !== actor.threadId)
-            throw tabNotFound();
-        }
-        const page = await this.#ports.tabs.bindBrowserScript(actor, tabId, {
-          savedProfileOnly: true,
-          ...(target.generation !== null ? { expectedGeneration: target.generation } : {}),
-        });
-        reopened = page.reopened === true;
-        await context.recheck();
-        issued = await this.#ports.issueTicket({
-          authority,
-          browserSessionId: page.sessionId,
-          seedTabId: page.tabId,
-          mode: "whole-context",
-          operationWitness: {
-            grantRevision: context.grantRevision,
-            mode: context.mode,
-            targetGeneration: target.generation,
-          },
-          ...(recheckPooledTarget
-            ? {
-                recheckPooledTarget: async () => {
-                  await context.recheck();
-                  await recheckPooledTarget();
-                  context.signal.throwIfAborted();
-                },
-              }
-            : {}),
-        });
+      if (target.tabId) {
+        const tab = await this.#ports.tabs.connectionTab(actor, tabId);
+        if (tab.openedBy === "person" || tab.openedBy?.taskId !== actor.threadId)
+          throw tabNotFound();
       }
+      const page = await this.#ports.tabs.bindBrowserScript(actor, tabId, {
+        savedProfileOnly: true,
+        ...(target.generation !== null ? { expectedGeneration: target.generation } : {}),
+      });
+      reopened = page.reopened === true;
+      await context.recheck();
+      issued = await this.#ports.issueTicket({
+        authority,
+        browserSessionId: page.sessionId,
+        seedTabId: page.tabId,
+        mode: "whole-context",
+        operationWitness: {
+          grantRevision: context.grantRevision,
+          mode: context.mode,
+          targetGeneration: target.generation,
+        },
+        ...(recheckPooledTarget
+          ? {
+              recheckPooledTarget: async () => {
+                await context.recheck();
+                await recheckPooledTarget();
+                context.signal.throwIfAborted();
+              },
+            }
+          : {}),
+      });
     } catch (error) {
       // A refused attachment, including a browser with no root that keeps a raw client inside
       // this profile: never a narrower connection in its place. Its message is written for agents.
       if (error instanceof BrowserCdpConnectionEnded) throw refused("conflict", error.message);
       throw error;
     }
-    // A shared Chrome tab is the one tab its client can work in: it is where this work is now. A
-    // profile's client works in its whole context, so its frames name no tab.
-    if (target.profileId === null) this.#ports.sessions?.liveWork.note(context.bindingId, tabId);
     const origin = new URL(this.#ports.origin);
     origin.protocol = origin.protocol === "https:" ? "wss:" : "ws:";
     return {
@@ -521,25 +497,6 @@ export class BrowserToolHandlers {
       const visible = await this.#ports.tabs.list({ kind: "connection", caller }, {});
       const tab = visible.tabs.find((entry) => entry.tabId === tabId);
       if (!tab) throw tabNotFound();
-      if (tab.sharedByPerson) {
-        if (!this.#ports.sharedChromeTabs || place.profileId !== undefined) throw tabNotFound();
-        const generation = this.#ports.sharedChromeTabs.shareGeneration(
-          tabId,
-          tab.sharedByPerson.sourceId,
-        );
-        if (!generation) throw tabNotFound();
-        return {
-          profileId: null,
-          tabId,
-          generation,
-          operation: {
-            grant: { kind: "chrome-tabs", sourceId: tab.sharedByPerson.sourceId },
-            name: `Chrome tab on ${tab.sharedByPerson.computerName}`,
-            untrustedTitle: tab.title,
-            device: { id: tab.computer.computerId, name: tab.sharedByPerson.computerName },
-          },
-        };
-      }
       const row = await this.#ports.tabs.connectionTab({ kind: "connection", caller }, tabId);
       generation = row.generation;
       const owned = row.kind === "page" ? row.profileId : undefined;

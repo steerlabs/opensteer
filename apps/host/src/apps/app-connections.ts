@@ -33,7 +33,7 @@ export interface AppConnectionOperation {
   readonly tool: string;
   readonly effect: "read" | "write";
   readonly target: {
-    /** The grant kind it acted on (`browser-profile`, `chrome-tabs`, `computer-app`, ...). */
+    /** The grant kind it acted on (`browser-profile`, `computer-app`, ...). */
     readonly kind: string;
     readonly name: string;
     /** The device it ran on, by name; null when none. */

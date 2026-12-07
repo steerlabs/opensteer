@@ -162,7 +162,6 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       tasks: true,
       resources: [
         { kind: "browser-profile", profileId: profile.id },
-        ...sampleIds("chrome").map((sourceId) => ({ kind: "chrome-tabs" as const, sourceId })),
         ...sampleIds("plugin").map((pluginId) => ({
           kind: "plugin" as const,
           target: { kind: "installed" as const, pluginId },

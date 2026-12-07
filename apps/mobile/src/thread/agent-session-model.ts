@@ -102,7 +102,6 @@ export function placeSessionLine(
   snapshot: AgentWorkSource,
   input: {
     readonly tabId: string | null;
-    readonly sharedFromChrome?: boolean;
     /** The place's occupants, acting first. */
     readonly occupants: readonly { readonly threadId: string; readonly title: string }[];
   },
@@ -122,7 +121,6 @@ export function placeSessionLine(
     const said = tabAgentLine({
       occupant,
       slot,
-      sharedFromChrome: input.sharedFromChrome === true,
     });
     if (said === null) continue;
     const agent = sessionAgent(slot.connection);

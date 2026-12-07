@@ -140,9 +140,8 @@ export class ConnectionExtensionIsolation {
   /**
    * Whether a command runs script, touches execution worlds/breakpoints, or names a context/object/
    * script/call-frame ID and must wait for Runtime inventory first (S9). Non-script/non-ID commands
-   * such as `Page.handleJavaScriptDialog` always pass through immediately. On shared-tab backends
-   * without eager attach-time inventory (`includeScriptMethods = false`), only ID-bearing commands
-   * trigger lazy inventory.
+   * such as `Page.handleJavaScriptDialog` always pass through immediately. With `includeScriptMethods = false`,
+   * only ID-bearing commands trigger inventory.
    */
   needsRuntimeInventory(
     method: string,

@@ -6,7 +6,6 @@ const item = z.object({
   id: z.string(),
   kind: z.enum([
     "browser-profile",
-    "chrome-tabs",
     "app",
     "phone",
     "plugin",

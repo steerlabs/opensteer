@@ -275,9 +275,7 @@ function createPluginMcp() {
   });
   const lookups = handlers.handlers();
   const discover = discoverHandler(lookups, {
-    store,
     tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
-    browserSources: { grantableChromeTabs: async () => [] },
   });
   return new OpensteerMcpService({
     callers: { authenticate: async () => current },

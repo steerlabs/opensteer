@@ -15,10 +15,10 @@ function version(source, name, { optional = false } = {}) {
 
 /**
  * The personal minimum may not exclude the latest published Stable desktop: its
- * Macs must keep working as apps update. Three cutovers were decided outright and
+ * Macs must keep working as apps update. The following cutovers were decided outright and
  * are the only exceptions: scoped personal sync (65), removing the team server
  * (66), whose wire left every team declaration at once, and running tasks on
- * every computer (67), released before any app spoke 66.
+ * every computer (67), and removing Chrome tab sharing (68).
  */
 export function checkStableApi(root = process.cwd()) {
   const git = (...args) =>
@@ -54,12 +54,14 @@ export function checkStableApi(root = process.cwd()) {
   const teamRemovalCutover = personal?.minimum === 66 && version(current, "hostApiVersion") === 66;
   const everyComputerCutover =
     personal?.minimum === 67 && version(current, "hostApiVersion") === 67;
+  const removeChromeTabs = personal?.minimum === 68 && version(current, "hostApiVersion") === 68;
   if (
     personal &&
     personal.minimum > personal.published &&
     !scopedPersonalCutover &&
     !teamRemovalCutover &&
-    !everyComputerCutover
+    !everyComputerCutover &&
+    !removeChromeTabs
   )
     throw new Error(
       `minimumHostApiVersion ${personal.minimum} excludes ${tag} (hostApiVersion ${personal.published}). Keep Stable Macs reachable.`,

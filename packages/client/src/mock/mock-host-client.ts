@@ -1955,8 +1955,6 @@ export interface MockHostClientOptions {
    * its starting page shows and when it arrived; `arriveSignIn` adds one later.
    */
   pendingSignIns?: readonly MockPendingSignIn[];
-  /** Which paired Chromes can share tabs with a connected agent, as `browser.sources.get` says. */
-  chromeTabs?: import("../host/connected-agent-options.js").ChromeTabGrantCatalog;
   /** More apps approved for agents, listed after the computers' own (`integration.computer.apps.approved`). */
   approvedComputerApps?: readonly import("@opensteer/protocol").ApprovedComputerApp[];
   /** Whether the connection reads report grants support. Defaults to true. */
@@ -2351,8 +2349,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     },
     "browser.password-sign-in.get": async ({ requestId }) =>
       rpcSuccess(client.passwordSignInCard(requestId)),
-    "browser.sources.get": async () =>
-      rpcSuccess({ ...client.chrome.state(), ...client.chromeTabs }),
+    "browser.sources.get": async () => rpcSuccess(client.chrome.state()),
     "browser.sources.inspect": async (input) => {
       try {
         return rpcSuccess(client.chrome.inspect(input.url));
@@ -6831,7 +6828,6 @@ class MockHostState {
   /** The tokens each account was added or last replaced with, as its provider checks them. */
   readonly #channelTokens = new Map<string, Readonly<Record<string, string>>>();
   private pendingConnectionConsent: import("@opensteer/protocol").AgentConnectionConsent | null;
-  readonly chromeTabs: import("../host/connected-agent-options.js").ChromeTabGrantCatalog;
   readonly approvedComputerApps: readonly import("@opensteer/protocol").ApprovedComputerApp[];
   private connectionDecision: { requestId: string; fingerprint: string } | null = null;
   /** Every waiting sign-in by request id: its code, arrival and wrong tries, as the Home keeps. */
@@ -8260,7 +8256,6 @@ class MockHostState {
       this.#channelTokens.set(connectionId, tokens);
     // The Home cleans a client's name where it registers; the preview's consent is that answer.
     this.pendingConnectionConsent = mockConsent(options.connectionConsent);
-    this.chromeTabs = options.chromeTabs ?? {};
     this.approvedComputerApps = options.approvedComputerApps ?? [];
     this.#consentChange = mockConsent(options.connectionConsentChange);
     for (const p of options.agentPlugins ?? []) {
@@ -8975,7 +8970,6 @@ class MockHostState {
             }
           : connection,
       );
-    this.tabCatalog.markSharedFromChrome(TabIdSchema.parse("mock-tab-0-0"));
     const at = this.now().toISOString();
     // When the task's work took each tab up (two-tabs: the earlier tab a minute before).
     const taken: Readonly<Record<string, string>> =

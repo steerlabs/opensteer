@@ -348,28 +348,15 @@ describe("one connected agent on the phone", () => {
   });
 
   it.each([390, 1440])(
-    "saves a paired Chrome on an active connection after verification is withdrawn at %d px",
+    "shows an active connection after verification is withdrawn at %d px",
     async (width) => {
       vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
-      const sourceId = createId("browserSource");
       const connections = mockConnectedAgents("seeded").connections;
       const connection = connections.find(({ label }) => label === "ChatGPT")!;
       const client = new MockHostClient({
         latencyMs: 0,
         connections: [{ ...connection, verificationWithdrawnAt: "2026-11-20T11:00:00.000Z" }],
       });
-      const read = vi.fn(async () => ({
-        ok: true,
-        data: {
-          extensionDirectory: null,
-          sources: [],
-          sites: [],
-          chromeTabs: [{ paired: true, sourceId, computerName: "Work Mac" }],
-          chromeTabsRepairNames: ["Home Mac"],
-        },
-      }));
-      Object.defineProperty(client.rpc, "browser.sources.get", { value: read, configurable: true });
-      const dispatch = vi.spyOn(client, "dispatch");
       await open(connection.id, client);
       expect(row("withdrawn", "withdrawn").label).toMatch(/^No longer verified since /u);
       // Its name is the title; the who rows add only where its access goes.
@@ -383,23 +370,6 @@ describe("one connected agent on the phone", () => {
       ]);
       expect(section("withdrawn")?.footer?.text).toBe("Check its last action or disconnect it.");
       expect(readAsDrawn(row("withdrawn", "disconnect").label)).toBe("Disconnect “ChatGPT”");
-      const option = row("chrome", sourceId);
-      expect(option.label).toBe("Tabs you share from Chrome on Work Mac");
-      expect(section("chrome")?.footer?.text).toBe(
-        "To share tabs from Chrome on Home Mac, pair it again.",
-      );
-      if (option.kind !== "toggle") throw new Error("Expected a Chrome toggle");
-      await act(async () => option.onChange(true));
-      expect(dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: "connection.update",
-          grant: {
-            scope: "selected",
-            tasks: false,
-            resources: [{ kind: "chrome-tabs", sourceId }],
-          },
-        }),
-      );
     },
   );
 
@@ -833,7 +803,6 @@ describe("a chat on the phone", () => {
     const labels = (state.page?.sections ?? []).flatMap((s) => s.rows.map((r) => r.label));
     expect(labels).not.toContain(agentWords("consent.scope.everything.label"));
     expect(state.page?.sections.map(({ key }) => key)).toContain("accounts");
-    expect(section("chrome")).toBeUndefined();
     // A device holds only its data for it: no whole device, no profiles, no apps.
     await press(row("devices", macMini));
     expect(state.sheet?.sections.map(({ key }) => key)).toEqual(["data"]);
@@ -1069,12 +1038,11 @@ describe("a chat on the phone", () => {
     expect(state.alerts).toEqual([]);
   });
 
-  it("offers no Chrome pairing note and no Plugins where the chat's shape does not", async () => {
+  it("offers no Plugins where the chat's shape does not", async () => {
     const scene = mockConnectedAgents("chats");
     const client = new MockHostClient({
       latencyMs: 0,
       ...scene,
-      chromeTabs: { chromeTabs: [], chromeTabsNeedPairing: true },
       connections: scene.connections.map((row) =>
         row.id === chat(3)
           ? {
@@ -1088,13 +1056,7 @@ describe("a chat on the phone", () => {
       ),
     });
     await open(chat(2), client);
-    const texts = () =>
-      (state.page?.sections ?? []).flatMap((s) => [
-        ...s.rows.map((r) => r.label),
-        s.footer?.text ?? "",
-      ]);
     await vi.waitFor(() => expect(section("accounts")).toBeDefined());
-    expect(texts()).not.toContain(agentWords("consent.chromeTabs.repair"));
     act(() => root?.unmount());
     await open(chat(3), client);
     expect(section("accounts")).toBeUndefined();

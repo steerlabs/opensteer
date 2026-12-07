@@ -183,7 +183,7 @@ it("vetoes D on an ended session with confined CDP contact loss", async () => {
   }
 });
 
-it("keeps outstanding Shared Chrome and plugin handoffs outside D", async () => {
+it("keeps outstanding plugin handoffs outside D", async () => {
   const fixture = await createStoreFixture();
   try {
     const task = await fixture.createRunFixture("park-foreign-effects");
@@ -206,29 +206,29 @@ it("keeps outstanding Shared Chrome and plugin handoffs outside D", async () => 
       .executeTakeFirstOrThrow();
     const lineage = { userId: task.userId, agentConnectionId: connection.id };
     const { session } = await beginAgentSession(database, lineage);
-    for (const grant of [
-      { kind: "chrome-tabs", sourceId: createId("browserSource") },
-      { kind: "plugin", target: { kind: "installed", pluginId: "fixture-plugin" } },
-    ] as const) {
-      const { operation } = await admitAgentOperation(database, {
-        ...lineage,
-        sessionId: session.id,
-        operationKey: grant.kind,
-        tool: grant.kind,
-        argumentDigest: randomUUID(),
-        target: { grant, name: grant.kind, device: null },
-        targetGeneration: null,
-        grantRevision,
-        mode: "full-access",
-        effect: "write",
-        calls: grant.kind,
-        agentReason: null,
-      });
-      const reviewed = await decideAgentOperation(database, operation, { by: "full-access" });
-      await expect(
-        handOffAgentOperation(database, { ...lineage, reviewed }),
-      ).resolves.toMatchObject({ state: "handed-off", terminalEvidenceAt: null });
-    }
+    const grant = {
+      kind: "plugin",
+      target: { kind: "installed", pluginId: "fixture-plugin" },
+    } as const;
+    const { operation } = await admitAgentOperation(database, {
+      ...lineage,
+      sessionId: session.id,
+      operationKey: grant.kind,
+      tool: grant.kind,
+      argumentDigest: randomUUID(),
+      target: { grant, name: grant.kind, device: null },
+      targetGeneration: null,
+      grantRevision,
+      mode: "full-access",
+      effect: "write",
+      calls: grant.kind,
+      agentReason: null,
+    });
+    const reviewed = await decideAgentOperation(database, operation, { by: "full-access" });
+    await expect(handOffAgentOperation(database, { ...lineage, reviewed })).resolves.toMatchObject({
+      state: "handed-off",
+      terminalEvidenceAt: null,
+    });
     const target = {
       runnerId: task.runnerId,
       runtimeId: "pool-runtime",
@@ -246,7 +246,7 @@ it("keeps outstanding Shared Chrome and plugin handoffs outside D", async () => 
         .select("state")
         .where("sessionId", "=", session.id)
         .execute(),
-    ).toEqual([{ state: "handed-off" }, { state: "handed-off" }]);
+    ).toEqual([{ state: "handed-off" }]);
   } finally {
     await fixture.close();
   }

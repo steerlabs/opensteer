@@ -98,7 +98,6 @@ export interface TabComputerFact {
 }
 export interface TabServiceOptions {
   store: TabStore;
-  sharedChromeTabs?: (actor: TabActor) => Promise<Tab[]>;
   devices: Pick<OpensteerStore, "requireSelfDeviceId" | "requireDeviceSelfRunnerId">;
   nativeTargets: NativeTabTargetsPort;
   deviceNativeTargets?: DeviceNativeTabTargetsPort;
@@ -482,12 +481,11 @@ export class TabService implements TabServicePort {
       await this.options.authorizeMembership(actor, database);
       const { rows, layout } = await this.#catalog(actor.ownerId);
       return {
-        tabs: [...rows.values(), ...((await this.options.sharedChromeTabs?.(actor)) ?? [])],
+        tabs: [...rows.values()],
         layout,
       };
     }
     const { tabs, layout } = await this.#snapshotProject(actor, database);
-    tabs.push(...((await this.options.sharedChromeTabs?.(actor)) ?? []));
     return { tabs, layout };
   }
   async #snapshotProject(
@@ -861,10 +859,7 @@ export class TabService implements TabServicePort {
             tab.profile?.name,
             tab.appName,
             tab.bundleId,
-            tab.sharedByPerson?.computerName ??
-              (mayNameComputer?.(tab.computer.computerId) === false
-                ? undefined
-                : tab.computer.name),
+            mayNameComputer?.(tab.computer.computerId) === false ? undefined : tab.computer.name,
             groups.find((group) => group.groupId === tab.groupId)?.name,
           ].some((value) => value?.toLowerCase().includes(query))),
     );
@@ -1134,13 +1129,7 @@ export class TabService implements TabServicePort {
       if (cached) return cached;
     }
     const row = await this.options.store.get(ownerId, tabId);
-    if (!row) {
-      const shared = (await this.options.sharedChromeTabs?.(actor))?.find(
-        (tab) => tab.tabId === tabId,
-      );
-      if (shared) return shared;
-      notFound();
-    }
+    if (!row) notFound();
     const groupId = await this.#singleTabGroupId(ownerId, tabId, database);
     const { tabs } = await this.#projectRows(
       actor,
@@ -1688,9 +1677,8 @@ export class TabService implements TabServicePort {
       catalog,
     );
     const byId = new Map(tabs.map((tab) => [tab.tabId, tab]));
-    const shared = (await this.options.sharedChromeTabs?.({ kind: "person", ownerId })) ?? [];
-    return [
-      ...rows.map((row) => {
+    return rows
+      .map((row) => {
         const tab = byId.get(row.id);
         return {
           id: row.id,
@@ -1702,13 +1690,7 @@ export class TabService implements TabServicePort {
             ? { sessionId: row.pageBinding.sessionId }
             : {}),
         };
-      }),
-      ...shared
-        .filter(
-          ({ tabId }) => (!input.after || tabId > input.after) && (!input.id || input.id === tabId),
-        )
-        .map((tab) => ({ id: tab.tabId, tab })),
-    ]
+      })
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .slice(0, input.limit);
   }

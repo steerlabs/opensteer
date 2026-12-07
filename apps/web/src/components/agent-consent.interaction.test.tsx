@@ -559,9 +559,8 @@ describe("agent consent with grants", () => {
     );
   });
 
-  it("reads the consent again when its verification changed, keeping the choices still offered", async () => {
+  it("reads the consent again when its verification changed, keeping the person’s choices", async () => {
     host = consentHost();
-    const [workMac, homeMac] = [createId("browserSource"), createId("browserSource")];
     const claude = mockConnectedAgents("seeded").connections.find(
       ({ label }) => label === "Claude",
     )!;
@@ -579,16 +578,11 @@ describe("agent consent with grants", () => {
         identity: claude.identity!,
         identityAtConsent: claude.identityAtConsent!,
         verificationSnapshot: "a".repeat(64),
-        chromeTabs: [
-          { sourceId: workMac, computerName: "Work Mac", paired: true },
-          { sourceId: homeMac, computerName: "Home Mac", paired: true },
-        ],
       },
-      // Read again: the directory stopped vouching for it, and one Chrome is no longer paired.
+      // Read again: the directory stopped vouching for it.
       {
         ...consent,
         verificationSnapshot: "b".repeat(64),
-        chromeTabs: [{ sourceId: workMac, computerName: "Work Mac", paired: true }],
       },
     ];
     let read = 0;
@@ -613,23 +607,11 @@ describe("agent consent with grants", () => {
     });
     const { container, finish } = await mount(host);
     expect(container.querySelector("h1")?.textContent).toBe("Claude");
-    // A shared tab is one tab, with what the person already allowed its site in Chrome.
-    expect(container.textContent).toContain("read that tab’s own cookies.");
-    expect(container.textContent).toContain(
-      "In this tab it can use what you already allowed the site in Chrome, such as the camera, microphone, location and notifications.",
-    );
     const name = container.querySelector<HTMLInputElement>('input[placeholder="Connection name"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Mine");
       name.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    for (const label of [
-      "Tabs you share from Chrome on Work Mac",
-      "Tabs you share from Chrome on Home Mac",
-    ])
-      await act(async () =>
-        container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!.click(),
-      );
     await act(async () =>
       container.querySelector<HTMLInputElement>('[aria-labelledby="agent-grant-tasks"]')!.click(),
     );
@@ -646,14 +628,6 @@ describe("agent consent with grants", () => {
     );
     expect(container.textContent).not.toContain("Already answered");
     expect(name.value).toBe("Mine");
-    expect(
-      container.querySelector<HTMLInputElement>(
-        '[aria-label="Tabs you share from Chrome on Work Mac"]',
-      )!.checked,
-    ).toBe(true);
-    expect(
-      container.querySelector('[aria-label="Tabs you share from Chrome on Home Mac"]'),
-    ).toBeNull();
     expect(
       container.querySelector<HTMLInputElement>('[aria-labelledby="agent-grant-tasks"]')!.checked,
     ).toBe(true);
@@ -673,13 +647,10 @@ describe("agent consent with grants", () => {
       grant: {
         scope: "selected",
         tasks: true,
-        resources: expect.arrayContaining([
-          { kind: "browser-profile", profileId: created },
-          { kind: "chrome-tabs", sourceId: workMac },
-        ]),
+        resources: expect.arrayContaining([{ kind: "browser-profile", profileId: created }]),
       },
     });
-    expect((second!.decision.grant as { resources: unknown[] }).resources).toHaveLength(2);
+    expect((second!.decision.grant as { resources: unknown[] }).resources).toHaveLength(1);
     // The profile the first attempt created is reused, not made twice.
     expect(
       dispatch.mock.calls.filter(([command]) => command.type === "browser.profile.create"),

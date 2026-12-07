@@ -236,8 +236,6 @@ export interface OperationRow {
 
 const glyphs: Readonly<Record<AgentOperationTarget["grant"]["kind"], OperationGlyph>> = {
   "browser-profile": "globe",
-  // Tabs the person shares from Chrome are still browser tabs.
-  "chrome-tabs": "globe",
   "computer-app": "app",
   plugin: "plugin",
   device: "list",
@@ -572,12 +570,8 @@ export function sessionTaskRow(input: {
  * A tab an agent is using.
  * ------------------------------------------------------------------------- */
 
-/**
- * Who is using a tab and for which task, when that is a connected agent's own task. A tab
- * the person shares from their own Chrome says both of them.
- */
+/** The connected agent using a tab and the action that stops its session. */
 export function tabAgentLine(input: {
-  readonly sharedFromChrome?: boolean;
   readonly occupant: { readonly threadId: string; readonly title: string } | null;
   readonly slot: AgentSessionSlot | null | undefined;
   readonly withdrawnAt?: string | null | undefined;
@@ -595,13 +589,9 @@ export function tabAgentLine(input: {
     const stopped = workWords("tab.stopped");
     return { line: stopped, lineParts: [stopped], stop: null };
   }
-  const lineParts = input.sharedFromChrome
-    ? task
-      ? workSentence("tab.shared", { agent: agentName, task: { name: task } })
-      : workSentence("tab.sharedNoTask", { agent: agentName })
-    : task
-      ? workSentence("tab.using", { agent: agentName, task: { name: task } })
-      : workSentence("tab.usingNoTask", { agent: agentName });
+  const lineParts = task
+    ? workSentence("tab.using", { agent: agentName, task: { name: task } })
+    : workSentence("tab.usingNoTask", { agent: agentName });
   return { line: plainSentence(lineParts), lineParts, stop: { sessionId: slot.sessionId } };
 }
 

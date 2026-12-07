@@ -1,3 +1,4 @@
+import type { TabId } from "@opensteer/core";
 import {
   standardCdpBufferedMaxBytes,
   standardCdpMaxPending,
@@ -10,7 +11,6 @@ import type { FastifyInstance } from "fastify";
 import { WebSocket, type RawData } from "ws";
 import { z } from "zod";
 import { unversionedRoute } from "../server/unversioned-route.js";
-import { OpensteerError, type TabId } from "@opensteer/core";
 import { browserGrantKey, type AgentLiveWork } from "../agent-sessions/agent-live-work.js";
 import {
   cdpCommandRefusal,
@@ -28,7 +28,6 @@ import {
   standardCdpUnconfirmedRetryMs as unconfirmedRetryMs,
   type BrowserService,
 } from "./browser-service.js";
-import type { ChromeSharedTabs } from "./chrome-shared-tabs.js";
 import {
   standardCdpConnectPrefix,
   type StandardCdpTicketClaims,
@@ -66,7 +65,6 @@ export interface StandardCdpLiveWork extends Pick<AgentLiveWork, "note"> {
 export function registerStandardCdpRoute(
   app: FastifyInstance,
   browser: StandardCdpBrowser,
-  chromeTabs?: ChromeSharedTabs,
   liveWork?: StandardCdpLiveWork,
 ): void {
   const upgrades = new WeakMap<object, { upgrade: StandardCdpUpgrade; transferred?: () => void }>();
@@ -83,8 +81,7 @@ export function registerStandardCdpRoute(
         }
         const params = ticketParams.safeParse(request.params);
         const upgrade = params.success
-          ? (browser.standardCdpTickets?.consumeForUpgrade(params.data.ticket) ??
-            chromeTabs?.standardCdpTickets.consumeForUpgrade(params.data.ticket))
+          ? browser.standardCdpTickets?.consumeForUpgrade(params.data.ticket)
           : undefined;
         if (!upgrade) {
           void reply
@@ -134,13 +131,7 @@ export function registerStandardCdpRoute(
         if (remaining) liveByBinding.set(binding, remaining);
         else liveByBinding.delete(binding);
       });
-      relayStandardCdp(
-        socket,
-        claims,
-        claims.sharedChromeTab && chromeTabs ? chromeTabs : browser,
-        pool,
-        liveWork,
-      );
+      relayStandardCdp(socket, claims, browser, pool, liveWork);
     },
   );
 }
@@ -156,13 +147,8 @@ function relayStandardCdp(
   // The agent's work while the browser holds this attachment: counted once the browser admits
   // it, released once as the relay ends, whichever way it ends.
   let attachedWork: (() => void) | undefined;
-  // Where its frames work, when the ticket reaches one tab only (a shared Chrome tab, a session
-  // ticket). A whole-context client may address any page of its context, and this route does not
-  // know which tab a frame's target is: it names none.
-  const tabId =
-    claims.mode === "session"
-      ? (claims.sharedChromeTab?.tabId ?? claims.facts.seed?.surfaceId)
-      : undefined;
+  // A session ticket reaches one tab. A whole-context client can address any page.
+  const tabId = claims.mode === "session" ? claims.facts.seed?.surfaceId : undefined;
   // Settled when the ticket was issued, from the one authority rule's resolution of its binding.
   const connectionWork = claims.facts.agentConnectionId !== null;
   const pending = new Map<string, number>();
@@ -287,11 +273,9 @@ function relayStandardCdp(
       attachedWork = liveWork?.connectionOpened(
         claims.authority.agentBindingId,
         browserGrantKey(
-          claims.sharedChromeTab
-            ? { kind: "chrome-tabs", sourceId: claims.sharedChromeTab.sourceId }
-            : claims.facts.profileId
-              ? { kind: "browser-profile", profileId: claims.facts.profileId }
-              : { kind: "none" },
+          claims.facts.profileId
+            ? { kind: "browser-profile", profileId: claims.facts.profileId }
+            : { kind: "none" },
         ),
       );
       attached.onFrame((frame) => {
@@ -349,8 +333,7 @@ function relayStandardCdp(
       if (stopping.signal.aborted) return undefined;
       refusalTimer = setTimeout(() => end(1008, "Browser attachment refused"), 10_000);
       refusalTimer.unref();
-      return error instanceof BrowserCdpConnectionEnded ||
-        (claims.sharedChromeTab && error instanceof OpensteerError)
+      return error instanceof BrowserCdpConnectionEnded
         ? error.message
         : "Browser attachment refused.";
     },

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ComputerAppBundleIdSchema, ComputerAppTeamIdSchema } from "./computer-app.js";
 import { DeviceIdSchema, PhoneDisplayDefinitionIdSchema } from "./devices.js";
-import { BrowserProfileIdSchema, BrowserSourceIdSchema } from "./ids.js";
+import { BrowserProfileIdSchema } from "./ids.js";
 import { ThreadAccessModeSchema, type ThreadAccessMode } from "./models.js";
 import type { ResourceAccessLevel } from "./resource-access.js";
 
@@ -44,7 +44,6 @@ export type AgentGrantAppIdentity = z.infer<typeof AgentGrantAppIdentitySchema>;
 
 export const AgentGrantResourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("browser-profile"), profileId: BrowserProfileIdSchema }),
-  z.strictObject({ kind: z.literal("chrome-tabs"), sourceId: BrowserSourceIdSchema }),
   /** The exact owner approval row on one Device, and the app it approved. */
   z.strictObject({
     kind: z.literal("computer-app"),
@@ -119,7 +118,6 @@ export const AgentGrantAppIdentityViewSchema = z.discriminatedUnion("kind", [
 ]);
 const [
   browserProfileGrant,
-  chromeTabsGrant,
   appGrant,
   pluginGrant,
   deviceGrant,
@@ -128,7 +126,6 @@ const [
 ] = AgentGrantResourceSchema.options;
 const AgentGrantResourceViewSchema = z.discriminatedUnion("kind", [
   z.object(browserProfileGrant.shape),
-  z.object(chromeTabsGrant.shape),
   z.object({ ...appGrant.shape, app: AgentGrantAppIdentityViewSchema }),
   z.object({ ...pluginGrant.shape, target: AgentGrantPluginTargetViewSchema }),
   z.object(deviceGrant.shape),
@@ -152,8 +149,6 @@ export function agentGrantResourceKey(resource: AgentGrantResource): string {
   switch (resource.kind) {
     case "browser-profile":
       return `browser-profile:${resource.profileId}`;
-    case "chrome-tabs":
-      return `chrome-tabs:${resource.sourceId}`;
     case "computer-app":
       return `computer-app:${resource.approvalId}`;
     case "plugin":
@@ -205,7 +200,6 @@ function canonicalAgentGrant(
 /** A concrete thing an effect touches, as the Home resolved it at use time. */
 export type AgentGrantTarget =
   | { readonly kind: "browser-profile"; readonly profileId: string }
-  | { readonly kind: "chrome-tabs"; readonly sourceId: string }
   | {
       readonly kind: "computer-app";
       readonly approvalId: string;
@@ -257,10 +251,6 @@ function resourceAccess(
   switch (target.kind) {
     case "browser-profile":
       return resource.kind === "browser-profile" && resource.profileId === target.profileId
-        ? "read-write"
-        : null;
-    case "chrome-tabs":
-      return resource.kind === "chrome-tabs" && resource.sourceId === target.sourceId
         ? "read-write"
         : null;
     case "computer-app":
@@ -334,7 +324,6 @@ export function agentGrantToolFamilies(grant: AgentGrant): ReadonlySet<AgentGran
   for (const resource of grant.resources)
     switch (resource.kind) {
       case "browser-profile":
-      case "chrome-tabs":
       case "guest-browser":
         families.add("browser");
         break;
@@ -378,7 +367,6 @@ export function agentGrantHolds(grant: AgentGrant, resource: AgentGrantResource)
       return access === "read-write" || (access === "read" && resource.access === "read");
     }
     case "browser-profile":
-    case "chrome-tabs":
     case "computer-app":
       return agentGrantAccess(grant, resource) !== null;
   }
@@ -462,13 +450,7 @@ export function chatGrantShape(senders: "owner" | "anyone"): ChatGrantShape {
     ? { everything: false, resources: ["plugin"], tasks: "required" }
     : {
         everything: true,
-        resources: [
-          "browser-profile",
-          "chrome-tabs",
-          "computer-app",
-          "plugin",
-          ...agentGrantCoveringKinds,
-        ],
+        resources: ["browser-profile", "computer-app", "plugin", ...agentGrantCoveringKinds],
         tasks: "required",
       };
 }

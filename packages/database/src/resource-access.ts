@@ -1401,9 +1401,7 @@ export async function reachesTarget(
  *   (`agent`) or a Run of the person's own agents (`native`): a tab an agent drives may not be on
  *   it, so it is neither listed, opened nor reached there, and reads exactly as an absent page or
  *   a refused address.
- *   `home` is the set the Host holds now, where an agent works in the person's own browser (a
- *   shared Chrome tab, G3); none where no page of the Home loads at all (a browser the Home owns,
- *   G1) or for a recorded place, which keeps a site and never a page of this Home.
+ *   `home` is the set of Home addresses to check. A recorded place keeps only a site.
  * The person sees every page.
  */
 export function authorizePageAddress(
@@ -2470,10 +2468,6 @@ const grantNamed = {
   "browser-profile": {
     target: (id: string): AgentGrantTarget => ({ kind: "browser-profile", profileId: id }),
     holds: (entry: AgentGrantResource) => entry.kind === "browser-profile",
-  },
-  chrome: {
-    target: (id: string): AgentGrantTarget => ({ kind: "chrome-tabs", sourceId: id }),
-    holds: (entry: AgentGrantResource) => entry.kind === "chrome-tabs",
   },
   plugin: {
     target: (id: string): AgentGrantTarget => ({

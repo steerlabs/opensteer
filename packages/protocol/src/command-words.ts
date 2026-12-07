@@ -438,7 +438,7 @@ export function commandGives(
     case "runner.enrollment.createPhone":
       return "It adds a device your agents may then use.";
     case "browser.source.pair":
-      return "A Chrome could share its tabs with this Home.";
+      return "This Home could use approved site sign-ins from Chrome.";
     case "thread.access.update":
       return `Agents in this task would act with ${String(input.accessMode)} access.`;
     case "execution.preferences.remember":

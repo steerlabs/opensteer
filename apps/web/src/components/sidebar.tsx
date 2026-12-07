@@ -28,9 +28,6 @@ import type {
 } from "@opensteer/protocol/desktop";
 import {
   allTabs,
-  chromeTabDetail,
-  chromeTabUsedBy,
-  placeAgents,
   browserSiteLabel,
   devicesElsewhere,
   placeDeviceLabels,
@@ -1367,7 +1364,7 @@ const TabRowItem = memo(function TabRowItem({
     <TabRow
       {...props}
       badge={badges ? place.identity : null}
-      sort={place.tab.sharedByPerson ? null : props.sort}
+      sort={props.sort}
       device={device}
       directory={directory}
       place={place}
@@ -1446,15 +1443,6 @@ const TabRow = memo(function TabRow({
     () => actingOccupants(place.occupants, activity),
     [place.occupants, activity],
   );
-  const sharedChrome = place.tab.sharedByPerson;
-  const sharedDetail = sharedChrome ? chromeTabDetail(sharedChrome.computerName) : null;
-  const sharedUsers = sharedChrome
-    ? chromeTabUsedBy(
-        placeAgents({ destination: place.destination, occupants }, directory.snapshot).agents.map(
-          (agent) => agent.connectedAgentName ?? agent.title,
-        ),
-      )
-    : null;
   const site = place.site ? browserSiteLabel(place.site) : null;
   // A phone's row is its name already.
   const elsewhere =
@@ -1462,8 +1450,7 @@ const TabRow = memo(function TabRow({
   // The whole destination in words, label or not: "Q4 numbers – Notion — Work · Mac mini · Offline".
   const where =
     [
-      sharedDetail ?? (presentation ? browserWords(presentation, hereId) : elsewhere),
-      sharedUsers,
+      presentation ? browserWords(presentation, hereId) : elsewhere,
       // Marked though it is this device (not the main computer): the label overrides the mark's name.
       device?.id === hereId ? device.name : null,
       place.unavailableReason,
@@ -1569,15 +1556,7 @@ const TabRow = memo(function TabRow({
             </span>
           ) : null}
         </span>
-        {sharedDetail ? (
-          <span className="side-tab__words">
-            <span className="side-tab__title">{place.title}</span>
-            <span className="side-tab__detail">{sharedDetail}</span>
-            {sharedUsers ? <span className="side-tab__detail">{sharedUsers}</span> : null}
-          </span>
-        ) : (
-          <span className="side-tab__title">{place.title}</span>
-        )}
+        <span className="side-tab__title">{place.title}</span>
         {device ? <DeviceLabel className="side-tab__device" device={device} iconOnly /> : null}
       </button>
       <OccupantMarks

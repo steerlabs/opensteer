@@ -99,7 +99,6 @@ export interface BrowserCdpBackend {
    */
   setHomeAddresses?(home: ThisHomeAddressSet): void | Promise<void>;
   readonly protectProductWorlds?: boolean;
-  readonly allowsProfileCookieReads?: boolean;
   /** The browser keeps the profile's Chrome extensions and answers CDP's `Extensions` domain. */
   readonly extensions?: boolean;
   /**
@@ -1001,8 +1000,7 @@ export class SessionCdpRouter {
             ? connectionMethodRefusal(command.method)
             : "Saved login and card fills use browser_use on the personal hosting Mac. Open the approved tab there and call page.cdp.",
         );
-      const pageCookieRead = this.#pageCookieRead(state, command);
-      if (contextScopedCdpMethods.has(command.method) && !pageCookieRead) {
+      if (contextScopedCdpMethods.has(command.method)) {
         if (!state.standard.wholeContext)
           throw new SessionCdpRouterError(
             "forbidden",
@@ -1042,7 +1040,7 @@ export class SessionCdpRouter {
       }
       if (
         command.sessionId
-          ? !pageCookieRead && !standardCdpPageMethods.has(command.method)
+          ? !standardCdpPageMethods.has(command.method)
           : !standardRootTargets.has(command.method) && command.method !== "Browser.getVersion"
       )
         throw new SessionCdpRouterError(
@@ -1721,7 +1719,7 @@ export class SessionCdpRouter {
     if (connection) this.#retainConnectionTarget(targetId);
     // N2 + S9: start Runtime inventory at attach WITHOUT blocking attach so dialog-blocked pages
     // still accept Page.handleJavaScriptDialog; script and ID-bearing commands wait behind it.
-    if (connection && !this.#backend.allowsProfileCookieReads) {
+    if (connection) {
       void this.#ensureRuntimeInventory(state, attached).catch(() => undefined);
       // S6: if Runtime.enable synchronously revealed a main-frame extension commit before attach
       // returned, refuse with the single missing-target sentence and no stray detach event.
@@ -1763,15 +1761,6 @@ export class SessionCdpRouter {
     )
       return;
     if (!state.channels.has(attached.virtualSessionId)) return;
-    // A shared Chrome tab is one tab: a connection sees no cookie of any site in its events.
-    if (
-      attached.connection &&
-      this.#backend.allowsProfileCookieReads &&
-      (method.startsWith("Network.") || method.startsWith("Fetch."))
-    ) {
-      if (cookieOnlyEvents.has(method)) return;
-      parameters = withoutCookieMaterial(parameters) as CdpParameters;
-    }
     if (method === "Target.attachedToTarget") {
       const info = asRecord(parameters.targetInfo);
       const targetId = readString(info, "targetId");
@@ -1837,9 +1826,7 @@ export class SessionCdpRouter {
       state.channels.set(child.virtualSessionId, child);
       if (attached.connection) {
         this.#retainConnectionTarget(targetId);
-        if (!this.#backend.allowsProfileCookieReads) {
-          void this.#ensureRuntimeInventory(state, child).catch(() => undefined);
-        }
+        void this.#ensureRuntimeInventory(state, child).catch(() => undefined);
       }
       this.#appendEvent(
         state,
@@ -1932,28 +1919,10 @@ export class SessionCdpRouter {
 
   /** Whether a standard client's command is outside its lists, as its admission below reads them. */
   #outsideStandardLists(state: ConnectionState, command: CdpCommand): boolean {
-    const pageCookieRead = this.#pageCookieRead(state, command);
-    if (contextScopedCdpMethods.has(command.method) && !pageCookieRead)
-      return state.standard?.wholeContext !== true;
+    if (contextScopedCdpMethods.has(command.method)) return state.standard?.wholeContext !== true;
     return command.sessionId
-      ? !pageCookieRead && !standardCdpPageMethods.has(command.method)
+      ? !standardCdpPageMethods.has(command.method)
       : !standardRootTargets.has(command.method) && command.method !== "Browser.getVersion";
-  }
-
-  /**
-   * A page cookie read a cookie-reading backend admits: a shared tab is one tab, so a connection
-   * reads only that page's own cookies, never the profile's.
-   */
-  #pageCookieRead(state: ConnectionState, command: CdpCommand): boolean {
-    return (
-      this.#backend.allowsProfileCookieReads === true &&
-      command.sessionId !== undefined &&
-      (state.connection
-        ? command.method === "Network.getCookies" && command.parameters?.urls === undefined
-        : ["Network.getCookies", "Network.getAllCookies", "Storage.getCookies"].includes(
-            command.method,
-          ))
-    );
   }
 
   #admitAttachedCommand(state: ConnectionState, command: CdpCommand): AttachedChannel {
@@ -2174,11 +2143,7 @@ export class SessionCdpRouter {
         attached.agentRuntimeEnabled = false;
         if (attached.internalRuntimeEnabled || attached.runtimeEnableSent) return {};
       } else if (
-        isolation.needsRuntimeInventory(
-          command.method,
-          command.parameters,
-          !this.#backend.allowsProfileCookieReads,
-        ) &&
+        isolation.needsRuntimeInventory(command.method, command.parameters) &&
         !attached.internalRuntimeEnabled
       ) {
         await this.#ensureRuntimeInventory(state, attached);
@@ -3054,44 +3019,6 @@ function serializedBytes(value: unknown): number {
       cause: error,
     });
   }
-}
-
-/** Events that exist to report cookies sent and set: never delivered to a connection's tab. */
-const cookieOnlyEvents = new Set([
-  "Network.requestWillBeSentExtraInfo",
-  "Network.responseReceivedExtraInfo",
-]);
-const cookieHeader = /^(?:cookie|set-cookie|cookie2|set-cookie2)$/iu;
-const cookieKeys = new Set(["associatedCookies", "blockedCookies", "exemptedCookies"]);
-const rawHeaderText = new Set(["headersText", "requestHeadersText"]);
-
-/**
- * A Network or Fetch event without cookie material: `Cookie` and `Set-Cookie` headers removed
- * from every header map (`{ name: value }`) and header list (`[{ name, value }]`), raw header
- * text dropped, and cookie lists removed, at any depth.
- */
-function withoutCookieMaterial(value: unknown, depth = 0): unknown {
-  if (depth > 32 || typeof value !== "object" || value === null) return value;
-  if (Array.isArray(value)) return value.map((entry) => withoutCookieMaterial(entry, depth + 1));
-  const result: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (cookieKeys.has(key) || rawHeaderText.has(key)) continue;
-    if (/headers$/iu.test(key) && typeof entry === "object" && entry !== null) {
-      result[key] = Array.isArray(entry)
-        ? entry.filter(
-            (header: unknown) =>
-              !(
-                typeof header === "object" &&
-                header !== null &&
-                cookieHeader.test(String((header as { name?: unknown }).name))
-              ),
-          )
-        : Object.fromEntries(Object.entries(entry).filter(([name]) => !cookieHeader.test(name)));
-      continue;
-    }
-    result[key] = withoutCookieMaterial(entry, depth + 1);
-  }
-  return result;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

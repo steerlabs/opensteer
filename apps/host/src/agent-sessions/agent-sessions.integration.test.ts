@@ -2266,16 +2266,6 @@ describeStore("an external agent's direct work through sessions", (it) => {
         question: "Let “\u2068Test agent\u2069” use com.example.editor on Studio Mac?",
         line: "The app calls itself",
       },
-      {
-        tool: "browser_use",
-        target: {
-          device,
-          name: "Chrome tab on Studio Mac",
-          grant: { kind: "chrome-tabs", sourceId: createId("browserSource") },
-        },
-        question: "Run a script in Chrome tab on Studio Mac?",
-        line: "The page's title",
-      },
     ];
     for (const { tool, target, question, line } of cases) {
       const result = await s.sessions.run({

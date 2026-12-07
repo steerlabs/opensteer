@@ -265,9 +265,7 @@ export async function serveMcp(
     }),
     handlers: agentToolHandlers({
       discoverSources: {
-        store,
         tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
-        browserSources: { grantableChromeTabs: async () => [] },
         ...options.discoverSources,
       },
       ...(options.plugins ? { plugins: options.plugins } : {}),

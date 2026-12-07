@@ -27,7 +27,6 @@ import {
   connectionDestination,
   connectionModeDescriptions,
   consentVerificationChanged,
-  draftForCatalog,
   createDedicatedProfile,
   grantFromDraft,
   signInAgentPart,
@@ -347,7 +346,7 @@ export function AgentConsent({
     }
   }
 
-  /** Shows the consent as the Home now presents it, keeping the choices it still offers. */
+  /** Shows the consent as the Home now presents it, keeping the person’s choices. */
   async function reviewAgain(id: string, ownCode: string | null, stale: () => boolean) {
     try {
       const fresh = unwrapRpcResult(
@@ -355,7 +354,6 @@ export function AgentConsent({
       );
       if (stale()) return;
       setLoad({ kind: "ready", consent: fresh, ownCode });
-      setDraft((current) => current && draftForCatalog(current, fresh));
       setChanged(true);
     } catch (reason) {
       if (stale()) return;
@@ -687,7 +685,6 @@ function ConsentForm({
           <AgentGrantEditor
             agent={agent}
             browser={grants.browser}
-            chromeTabs={consent}
             client={grants.client}
             disabled={disabled}
             draft={grants.draft}

@@ -3091,7 +3091,7 @@
     {
       "type": "browser.source.pair",
       "family": "browser",
-      "governs": "pairing the tab-sharing extension",
+      "governs": "pairing the Chrome sign-in extension",
       "faces": [
         {
           "when": null,

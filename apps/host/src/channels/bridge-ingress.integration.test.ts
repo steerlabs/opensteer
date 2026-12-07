@@ -261,7 +261,7 @@ describe("a message from a chat reaches your own agents only as its bridge", () 
           kind: "plugin",
           target: { kind: "installed", pluginId: `plg_${crypto.randomUUID()}` },
         },
-        { kind: "chrome-tabs", sourceId: createId("browserSource") },
+        { kind: "browser-profile", profileId: createId("browserProfile") },
       ] as const)
         expect(authorizeTarget(admitted, target as never)).toBeNull();
       // And it never reaches the person's own tasks: it reads as not there, as the tools' one

@@ -13,7 +13,6 @@ import { agentToolFailure, hiddenTargetRefusals } from "./agent-tool-failure.js"
 
 const full = { scope: "everything" } as const;
 const profile = { kind: "browser-profile", profileId: createId("browserProfile") };
-const chrome = { kind: "chrome-tabs", sourceId: createId("browserSource") };
 const phone = {
   kind: "computer-app",
   deviceId: createId("device"),
@@ -155,7 +154,6 @@ describe("the connection's actual MCP listing", () => {
       [...common, ...browser, ...passwords],
       undefined,
     ],
-    ["Chrome tabs only", selected(false, chrome), [...common, ...browser], undefined],
     ["phone only", selected(false, phone), [...common, "computer_use"], undefined],
     ["Mac app only", selected(false, mac), [...common, "computer_use"], undefined],
     [
@@ -332,11 +330,6 @@ describe("the connection's actual MCP listing", () => {
           expect(input(name)?.properties?.code).toMatchObject({
             maxLength: requestOperationCallsMaxLength,
           });
-      if (grant.scope === "selected" && grant.resources[0]?.kind === "chrome-tabs") {
-        expect(input("browser_connect")?.required).toContain("tabId");
-        expect(input("browser_connect")?.properties).not.toHaveProperty("profileId");
-        expect(instructions).not.toContain("browser profiles");
-      }
       const covering = grant.scope === "selected" ? grant.resources : [];
       if (covering.some(({ kind }) => kind === "device-apps")) {
         // Mac apps it may name; no phone screen unless one is held.

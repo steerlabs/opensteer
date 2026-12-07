@@ -1,7 +1,6 @@
 import {
   chatGrantShape,
   BrowserProfileIdSchema,
-  BrowserSourceIdSchema,
   DeviceIdSchema,
   RunIdSchema,
   UserIdSchema,
@@ -9,7 +8,6 @@ import {
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type { AgentConnectionIdentityAtConsent } from "@opensteer/control-plane-protocol";
-import type { ChromeTabGrantCatalog } from "../host/connected-agent-options.js";
 import type {
   ApprovedComputerApp,
   AgentConnection,
@@ -22,10 +20,9 @@ import { channelProviderCatalog, type ChannelDashboard } from "@opensteer/channe
 /**
  * Connected agents a preview opens on (`?mock-agents`): one per state the list and an
  * agent's page show, and a consent waiting at `/mcp-authorization?request=` the scene's
- * `requestId`. `?mock-agents=expired` holds no consent, so its page says it expired. The
- * other scenes change only who asks and which Chrome can share tabs: `verified` (a verified
- * platform, no Chrome paired), `pair` (a verified pairing, two Chromes), `repair` (a Chrome
- * that must be paired again), `local` (an app on this computer), `long` (long names) and
+ * `requestId`. `?mock-agents=expired` holds no consent, so its page says it expired.
+ * Other scenes change who asks: `verified` (a verified platform), `pair` (a verified pairing),
+ * `local` (an app on this computer), `long` (long names) and
  * `changed` (verified when read, no longer by the time the person allows it). `chats` adds
  * chats in each state a person can see (live, paused by the person on Slack and on iMessage,
  * paused because its account needs attention, ended), with the Messaging accounts they speak
@@ -40,7 +37,6 @@ export const mockConnectedAgentScenes = [
   "expired",
   "verified",
   "pair",
-  "repair",
   "local",
   "long",
   "changed",
@@ -413,7 +409,6 @@ export function mockConnectedAgents(
   /** The tokens the scene's messaging connections hold, as their provider reads them. */
   readonly channelTokens?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly connectionConsent?: AgentConnectionConsent;
-  readonly chromeTabs?: ChromeTabGrantCatalog;
   /** Apps approved for agents beyond the mock computers' own. */
   readonly approvedComputerApps?: readonly ApprovedComputerApp[];
   readonly connectionConsentChange?: AgentConnectionConsent;
@@ -582,21 +577,6 @@ export function mockConnectedAgents(
       channelTokens: mockChannelTokens,
       unreadable: true,
     };
-  const chrome = (computerName: string, n: number, paired = true) => ({
-    sourceId: BrowserSourceIdSchema.parse(`bsr_00000000-0000-4000-8000-00000000000${n}`),
-    computerName,
-    paired,
-  });
-  const chromeTabs: ChromeTabGrantCatalog =
-    scene === "verified"
-      ? { chromeTabs: [] }
-      : scene === "pair"
-        ? { chromeTabs: [chrome("Studio Mac", 1), chrome("MacBook Air", 2)] }
-        : scene === "repair"
-          ? { chromeTabs: [chrome("Studio Mac", 1, false)], chromeTabsNeedPairing: true }
-          : scene === "long"
-            ? { chromeTabs: [chrome("Alexandra’s MacBook Pro (16-inch, 2024, Work)", 1)] }
-            : { chromeTabs: [chrome("Studio Mac", 1)] };
   const longName = "Personal Shopping Concierge for Weekly Groceries and Household Errands";
   const who =
     scene === "verified" || scene === "changed"
@@ -634,7 +614,6 @@ export function mockConnectedAgents(
     redirectUri: who.redirect,
     identityAtConsent: who.identityAtConsent,
     identity: who.identity,
-    ...chromeTabs,
     resource: "http://127.0.0.1:4315/internal/v1/mcp",
     expiresAt: new Date(now.getTime() + 10 * 60_000).toISOString(),
   };
@@ -642,7 +621,6 @@ export function mockConnectedAgents(
     const after = selfNamed("Claude", "https://claude.ai", false);
     return {
       connections,
-      chromeTabs,
       connectionConsent: { ...consent, verificationSnapshot: "a".repeat(64) },
       connectionConsentChange: {
         ...consent,
@@ -654,11 +632,10 @@ export function mockConnectedAgents(
   if (covering)
     return {
       connections: covering,
-      chromeTabs,
       connectionConsent: consent,
       approvedComputerApps: mockCoveringApps,
     };
-  return { connections, chromeTabs, connectionConsent: consent };
+  return { connections, connectionConsent: consent };
 }
 
 /**
