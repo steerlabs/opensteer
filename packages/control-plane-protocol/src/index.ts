@@ -110,8 +110,6 @@ export const ConnectStateSchema = z.enum([
 ]);
 export type ConnectState = z.infer<typeof ConnectStateSchema>;
 
-export const AccountDeploymentAccessSchema = z.enum(["owner", "member"]);
-
 export const AccountLinkGenerationSchema = z
   .string()
   .regex(/^[A-Za-z0-9_-]{43}$/u)
@@ -186,7 +184,6 @@ export const DeploymentConnectSchema = z
 // Every projection below is an Account answer, never something the Account
 // parses as input, so each tolerates fields a newer Account adds.
 const AccountDeploymentBaseSchema = z.object({
-  access: AccountDeploymentAccessSchema,
   generation: PublishedProjectionGenerationSchema,
   id: DeploymentIdSchema,
   lifecycle: z.literal("active"),
@@ -300,17 +297,9 @@ export type AccountDeploymentDirectoryEntry = z.infer<typeof AccountDeploymentDi
 
 /**
  * How many Opensteers (Deployments) one Account may hold: one. The account
- * service refuses a new one past it; an Account that already held more before
- * this cap keeps every one it has.
+ * service refuses a new one past it, so a listing holds at most this many.
  */
 export const accountOpensteerCapacity = 1;
-
-/**
- * The most directory entries one listing returns. It stays above
- * {@link accountOpensteerCapacity} so Accounts that already hold more than one
- * Opensteer keep listing all of them.
- */
-export const maximumAccountDirectoryEntries = 100;
 
 /**
  * What an app declares on `GET /v1/account/deployments` that it understands.
@@ -334,7 +323,7 @@ export function isCanonicalPersonalHome(entry: {
 }
 
 export const ListAccountDeploymentsResponseSchema = z.object({
-  deployments: z.array(AccountDeploymentDirectoryEntrySchema).max(maximumAccountDirectoryEntries),
+  deployments: z.array(AccountDeploymentDirectoryEntrySchema).max(accountOpensteerCapacity),
 });
 
 /**
@@ -635,11 +624,6 @@ export const UpdateAccountDeploymentNameRequestSchema = z.strictObject({
 });
 export const UpdateAccountDeploymentNameResponseSchema = z.object({
   deployment: AccountDeploymentSchema,
-});
-
-export const RemoveAccountDeploymentResponseSchema = z.object({
-  deploymentId: DeploymentIdSchema,
-  removed: z.literal(true),
 });
 
 export const AccountHostSessionGrantSchema = z
@@ -987,25 +971,6 @@ export const DeploymentProvisioningResultSchema = z
   })
   .strict();
 export type DeploymentProvisioningResult = z.infer<typeof DeploymentProvisioningResultSchema>;
-
-export const DirectoryProjectionRequestSchema = z
-  .object({
-    hostInstanceId: HostInstanceIdSchema,
-    generation: PublishedProjectionGenerationSchema,
-    present: z.boolean(),
-    observedAt: IsoDateTimeSchema,
-  })
-  .strict();
-export type DirectoryProjectionRequest = z.infer<typeof DirectoryProjectionRequestSchema>;
-
-export const DirectoryProjectionResponseSchema = z
-  .object({
-    accountId: ControlPlaneAccountIdSchema,
-    generation: PublishedProjectionGenerationSchema,
-    present: z.boolean(),
-  })
-  .strict();
-export type DirectoryProjectionResponse = z.infer<typeof DirectoryProjectionResponseSchema>;
 
 export const ConnectProjectionRequestSchema = z
   .object({

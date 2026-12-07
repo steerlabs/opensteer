@@ -252,17 +252,6 @@ integration("control-plane notification boundary", () => {
       hostInstanceId: otherHostInstanceId,
       id: otherDeploymentId,
     });
-    await database
-      .insertInto("deploymentDirectoryEntries")
-      .values({
-        accountId: memberId,
-        deploymentId,
-        generation: 1,
-        observedAt: createdAt,
-        present: true,
-        updatedAt: createdAt,
-      })
-      .execute();
   });
 
   afterAll(async () => {
@@ -352,7 +341,8 @@ integration("control-plane notification boundary", () => {
       recipientAccountIds: [ownerId, memberId],
       previews: [{ accountId: ownerId, installationId, preview }],
     });
-    await expect(notifications.ingest(authority, published)).resolves.toEqual({ deliveries: 3 });
+    // Only the owner is reached: another Account's phone gets nothing, whatever the Host names.
+    await expect(notifications.ingest(authority, published)).resolves.toEqual({ deliveries: 2 });
     await notifications.ingest(authority, {
       ...published,
       previews: [{ accountId: memberId, installationId, preview }],
@@ -483,9 +473,9 @@ integration("control-plane notification boundary", () => {
     ).toBeNull();
   });
 
-  it("turns one publication into a delivery for every reachable Account's phone", async () => {
-    const owner = await registerPhone({ accountId: ownerId });
-    const member = await registerPhone({ accountId: memberId });
+  it("turns one publication into a delivery for the owner's phone, and no one else's", async () => {
+    await registerPhone({ accountId: ownerId });
+    await registerPhone({ accountId: memberId });
     await registerPhone({ accountId: outsiderId });
     const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
 
@@ -494,15 +484,13 @@ integration("control-plane notification boundary", () => {
       publication({ recipientAccountIds: [ownerId, memberId, outsiderId] }),
     );
 
-    expect(accepted).toEqual({ deliveries: 2 });
+    expect(accepted).toEqual({ deliveries: 1 });
     const delivered = await database
       .selectFrom("notificationDeliveries")
       .innerJoin("notificationDevices", "notificationDevices.id", "notificationDeliveries.deviceId")
       .select(["notificationDevices.accountId as accountId"])
-      .orderBy("notificationDevices.accountId")
       .execute();
-    expect(new Set(delivered.map((row) => row.accountId))).toEqual(new Set([ownerId, memberId]));
-    expect([owner.installationId, member.installationId]).toHaveLength(2);
+    expect(delivered.map((row) => row.accountId)).toEqual([ownerId]);
   });
 
   it("delivers a reply published with a day-long window, worded and anchored for the phone", async () => {
@@ -954,23 +942,15 @@ integration("control-plane notification boundary", () => {
     await expect(notifications.listDevices(ownerId)).resolves.toHaveLength(16);
   });
 
-  it("reaches every device of every recipient rather than one page of them", async () => {
-    // Two Accounts the Deployment reaches, with more devices between them than
-    // any single page: the fan-out is bounded by registration, not by a limit
-    // that would drop phones without saying so.
-    for (const recipient of [ownerId, memberId]) {
-      for (let index = 0; index < 16; index += 1) {
-        await registerPhone({
-          accountId: recipient,
-          installationId: `install-fan-${recipient.slice(5, 13)}-${index}`,
-        });
-      }
+  it("reaches every device the owner registered", async () => {
+    for (let index = 0; index < 16; index += 1) {
+      await registerPhone({ accountId: ownerId, installationId: `install-fan-${index}` });
     }
     const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
 
     await expect(
       notifications.ingest(authority, publication({ recipientAccountIds: [ownerId, memberId] })),
-    ).resolves.toEqual({ deliveries: 32 });
+    ).resolves.toEqual({ deliveries: 16 });
   });
 
   it("drops settled deliveries and their receipts once they are a month old", async () => {

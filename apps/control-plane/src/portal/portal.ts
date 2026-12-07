@@ -69,9 +69,6 @@ export const portalSignOutPath = "/auth/sign-out";
 export const portalDeleteAccountPath = "/account/delete";
 export const portalPersonalConnectPath = (deploymentId: string) =>
   `/deployments/${encodeURIComponent(deploymentId)}/connect`;
-export const portalRemoveDeploymentPath = (deploymentId: string) =>
-  `/deployments/${encodeURIComponent(deploymentId)}/remove`;
-
 const portalFlowLifetimeMilliseconds = 10 * 60 * 1_000;
 const maximumReturnPathLength = 512;
 const silentSignInErrors = new Set([
@@ -198,20 +195,14 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         computer.deploymentId ? [computer.deploymentId] : [],
       ),
     );
-    const presence = await Promise.all(
-      deployments.map((deployment) =>
-        store.isDeploymentPresentForAccount(accountId, deployment.id),
-      ),
-    );
     return sendBrowserPage(reply, {
       body: portalHomeBody({
         account: { displayName: session.displayName || null, email: session.email },
         deleteAccountHref: portalDeleteAccountPath,
         desktopDownloadUrl: dependencies.desktopDownloadUrl ?? null,
-        rows: deployments.map((deployment, index) =>
+        rows: deployments.map((deployment) =>
           deploymentCard(
             deployment,
-            presence[index] === true,
             cloud.has(deployment.id) ? "cloud" : computers === null ? "unknown" : "not-cloud",
           ),
         ),
@@ -271,10 +262,12 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         email: session.email,
         failed,
         // A Cloud Computer is said for itself, never as a server that stops signing people in.
-        servers: owned.filter(
-          (deployment) =>
-            deployment.reachability !== "routed" && !cloudDeployments.has(deployment.id),
-        ),
+        servers: owned
+          .filter(
+            (deployment) =>
+              deployment.reachability !== "routed" && !cloudDeployments.has(deployment.id),
+          )
+          .map((deployment) => deployment.name),
         cloudComputer: live.length > 0,
       }),
       fonts,
@@ -640,20 +633,6 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           routeOrigin: deployment.connectRoute.document.route.origin,
         });
       });
-
-      app.post("/deployments/:deploymentId/remove", async (request, reply) => {
-        guard(request);
-        void reply.header("cache-control", "no-store");
-        requireExactOrigin(request, origin.origin);
-        const session = await readSession(request, reply);
-        if (!session) return reply.redirect(portalSignInPath, 303);
-        const { deploymentId } = PersonalConnectParamsSchema.parse(request.params);
-        await store.removeDeploymentFromDirectory(
-          ControlPlaneAccountIdSchema.parse(session.accountId),
-          deploymentId,
-        );
-        return reply.redirect("/", 303);
-      });
     },
   };
 }
@@ -710,7 +689,6 @@ function normalizedApexDomain(value: string): string {
  */
 export function deploymentCard(
   deployment: AccountDeploymentDirectoryEntry,
-  present: boolean,
   /**
    * What the Account's own read of Cloud Computers says of this Home: one of them, none of them,
    * or nothing known because the read failed.
@@ -719,7 +697,7 @@ export function deploymentCard(
   cloud: "cloud" | "not-cloud" | "unknown" = "not-cloud",
 ): string {
   const current = currentAccountDeployment(deployment);
-  const statusInfo = accountDeploymentStatus(deployment, present, current !== null);
+  const statusInfo = accountDeploymentStatus(deployment, current !== null);
   const selectable =
     current !== null &&
     (statusInfo === null || deploymentStatusSelectable(statusInfo.status)) &&
@@ -736,8 +714,6 @@ export function deploymentCard(
     id: deployment.id,
     ...placeKind(deployment, cloud),
     name: deployment.name,
-    remove:
-      deployment.access === "member" ? { action: portalRemoveDeploymentPath(deployment.id) } : null,
     status: statusInfo
       ? {
           label: deploymentStatusLabel(statusInfo.status),
@@ -778,12 +754,10 @@ function currentAccountDeployment(deployment: AccountDeploymentDirectoryEntry) {
 /** Where an AccountDeployment currently *is*, in the one status vocabulary. */
 function accountDeploymentStatus(
   deployment: AccountDeploymentDirectoryEntry,
-  present: boolean,
   compatible: boolean,
 ): DeploymentStatusInfo | null {
   return deploymentStatusFromAccountDirectory({
     compatible,
-    present: deployment.access === "owner" || present,
     reachability: deployment.reachability,
     ...(deployment.reachability === "routed"
       ? {

@@ -13,7 +13,6 @@ import {
   DeploymentProvisioningResultSchema,
   ListAccountDeploymentsResponseSchema,
   DeploymentOriginSchema,
-  DirectoryProjectionRequestSchema,
   PublishHostAuthorityRequestSchema,
   HostAccountAdoptionProofCredentialSchema,
   HostAccountAdoptionProofIdSchema,
@@ -112,27 +111,7 @@ describe("control-plane protocol", () => {
     );
   });
 
-  it("requires fenced positive generations for Host projections", () => {
-    const result = DirectoryProjectionRequestSchema.safeParse({
-      hostInstanceId: createId("hostInstance"),
-      generation: 0,
-      present: true,
-      observedAt: new Date().toISOString(),
-    });
-    expect(result.success).toBe(false);
-  });
-
-  it("keeps Host identity out of membership projections", () => {
-    const projection = {
-      hostInstanceId: createId("hostInstance"),
-      generation: 1,
-      present: true,
-      observedAt: new Date().toISOString(),
-    };
-    expect(DirectoryProjectionRequestSchema.safeParse(projection).success).toBe(true);
-    expect(
-      DirectoryProjectionRequestSchema.safeParse({ ...projection, authorityEnvelope: {} }).success,
-    ).toBe(false);
+  it("requires a signed authority envelope to publish Host authority", () => {
     expect(PublishHostAuthorityRequestSchema.safeParse({}).success).toBe(false);
   });
 

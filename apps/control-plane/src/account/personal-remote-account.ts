@@ -573,17 +573,6 @@ export class PersonalRemoteAccountService {
         })
         .executeTakeFirstOrThrow();
       await transaction
-        .insertInto("deploymentDirectoryEntries")
-        .values({
-          accountId: challenge.ownerAccountId,
-          deploymentId: authority.deploymentId,
-          generation: 1,
-          observedAt: now,
-          present: true,
-          updatedAt: now,
-        })
-        .executeTakeFirstOrThrow();
-      await transaction
         .updateTable("personalHostAccountLinkChallenges")
         .set({
           activatedAt: now,
@@ -717,11 +706,6 @@ export class PersonalRemoteAccountService {
     const current = await this.#database
       .selectFrom("deployments")
       .innerJoin("deploymentConnect", "deploymentConnect.deploymentId", "deployments.id")
-      .innerJoin(
-        "deploymentDirectoryEntries",
-        "deploymentDirectoryEntries.deploymentId",
-        "deployments.id",
-      )
       .select([
         "deployments.id as id",
         "deployments.ownerAccountId as ownerAccountId",
@@ -734,20 +718,13 @@ export class PersonalRemoteAccountService {
         "deploymentConnect.origin as connectOrigin",
         "deploymentConnect.generation as connectGeneration",
         "deploymentConnect.accessRoute as accessRoute",
-        "deploymentDirectoryEntries.accountId as directoryAccountId",
-        "deploymentDirectoryEntries.present as directoryPresent",
       ])
       .where("deployments.id", "=", request.expectedAuthority.deploymentId)
       .where("deployments.id", "=", deploymentId)
       .where("deployments.ownerAccountId", "=", ownerAccountId)
-      .where("deploymentDirectoryEntries.accountId", "=", ownerAccountId)
       .executeTakeFirst();
     if (!current) throw new ControlPlaneError("not_found", "Personal Host was not found");
-    if (
-      current.reachability !== "routed" ||
-      current.lifecycle !== "active" ||
-      !current.directoryPresent
-    ) {
+    if (current.reachability !== "routed" || current.lifecycle !== "active") {
       throw new ControlPlaneError("forbidden", "Personal Host remote access is unavailable");
     }
     assertStoredAuthority(

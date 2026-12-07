@@ -181,24 +181,6 @@ integration("hosted OAuth broker durable boundary", () => {
       .set({ canonicalOrigin: binding.canonicalOrigin })
       .where("id", "=", deploymentId)
       .execute();
-    if (before!.accountSubject !== binding.ownerAccountId) {
-      await database
-        .updateTable("deploymentDirectoryEntries")
-        .set({ present: false })
-        .where("deploymentId", "=", deploymentId)
-        .where("accountId", "=", before!.accountSubject)
-        .execute();
-      await expect(broker.returnAttempt(authority, attemptId, proof)).rejects.toMatchObject({
-        code: "forbidden",
-      });
-      expect(await store.getAttemptForHost(deploymentId, attemptId, now)).toEqual(before);
-      await database
-        .updateTable("deploymentDirectoryEntries")
-        .set({ present: true })
-        .where("deploymentId", "=", deploymentId)
-        .where("accountId", "=", before!.accountSubject)
-        .execute();
-    }
     // A database outage is not a refusal: the Host must be able to retry it.
     const outage = new Error("connection terminated unexpectedly");
     const read = vi.spyOn(store, "getAttemptForHost").mockRejectedValueOnce(outage);
@@ -413,102 +395,58 @@ integration("hosted OAuth broker durable boundary", () => {
     });
   });
 
-  it("binds launch and reuse to the exact present Deployment member", async ({ storeFixture }) => {
-    const { database, now, deploymentId, attempt, store, accountId } = storeFixture;
-    const memberId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
-    const otherMemberId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
+  it("binds launch to the Deployment's owner and nobody else", async ({ storeFixture }) => {
+    const { database, now, attempt, store, accountId } = storeFixture;
     const unrelatedId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
     await database
       .insertInto("users")
-      .values(
-        [
-          { id: memberId, email: "member@example.test", displayName: "Member" },
-          { id: otherMemberId, email: "other-member@example.test", displayName: "Other member" },
-          { id: unrelatedId, email: "unrelated@example.test", displayName: "Unrelated" },
-        ].map((user) => ({
-          ...user,
-          createdAt: now,
-          emailVerified: true,
-          image: null,
-          updatedAt: now,
-        })),
-      )
-      .execute();
-    await database
-      .insertInto("deploymentDirectoryEntries")
-      .values(
-        [memberId, otherMemberId].map((accountId) => ({
-          accountId,
-          deploymentId,
-          generation: "1",
-          observedAt: now,
-          present: true,
-          updatedAt: now,
-        })),
-      )
+      .values({
+        createdAt: now,
+        displayName: "Unrelated",
+        email: "unrelated@example.test",
+        emailVerified: true,
+        id: unrelatedId,
+        image: null,
+        updatedAt: now,
+      })
       .execute();
 
-    const attemptId = attemptIdAt(20);
-    const memberAttempt = {
-      ...attempt(attemptId, new Date(now.getTime() + 60_000)),
-      accountSubject: memberId,
-    };
-    await store.createAttempt(memberAttempt, now);
-    await expect(
-      store.createAttempt({ ...memberAttempt, accountSubject: unrelatedId }, now),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await expect(
-      store.launchAttempt({
-        accountId,
-        attemptId,
-        launchTicketHash: attemptDigest("launch", attemptId),
-        now,
-      }),
-    ).resolves.toBeNull();
-    await expect(
-      store.launchAttempt({
-        accountId: otherMemberId,
-        attemptId,
-        launchTicketHash: attemptDigest("launch", attemptId),
-        now,
-      }),
-    ).resolves.toBeNull();
+    const strangerAttemptId = attemptIdAt(20);
+    await store.createAttempt(
+      {
+        ...attempt(strangerAttemptId, new Date(now.getTime() + 60_000)),
+        accountSubject: unrelatedId,
+      },
+      now,
+    );
+    // An Account that does not own the Deployment reads as one with no access to it.
     await expect(
       store.launchAttempt({
         accountId: unrelatedId,
-        attemptId,
-        launchTicketHash: attemptDigest("launch", attemptId),
+        attemptId: strangerAttemptId,
+        launchTicketHash: attemptDigest("launch", strangerAttemptId),
+        now,
+      }),
+    ).resolves.toBeNull();
+
+    const ownerAttemptId = attemptIdAt(21);
+    await store.createAttempt(attempt(ownerAttemptId, new Date(now.getTime() + 60_000)), now);
+    await expect(
+      store.launchAttempt({
+        accountId: unrelatedId,
+        attemptId: ownerAttemptId,
+        launchTicketHash: attemptDigest("launch", ownerAttemptId),
         now,
       }),
     ).resolves.toBeNull();
     await expect(
       store.launchAttempt({
-        accountId: memberId,
-        attemptId,
-        launchTicketHash: attemptDigest("launch", attemptId),
+        accountId,
+        attemptId: ownerAttemptId,
+        launchTicketHash: attemptDigest("launch", ownerAttemptId),
         now,
       }),
     ).resolves.not.toBeNull();
-
-    const revokedAttemptId = attemptIdAt(21);
-    await store.createAttempt(
-      { ...attempt(revokedAttemptId, new Date(now.getTime() + 60_000)), accountSubject: memberId },
-      now,
-    );
-    await database
-      .updateTable("deploymentDirectoryEntries")
-      .set({ present: false, updatedAt: now })
-      .where("deploymentId", "=", deploymentId)
-      .where("accountId", "=", memberId)
-      .execute();
-    await expect(
-      store.launchAttempt({
-        accountId: memberId,
-        attemptId: revokedAttemptId,
-        launchTicketHash: attemptDigest("launch", revokedAttemptId),
-        now,
-      }),
-    ).resolves.toBeNull();
   });
 
   it.for(["held", "sealed"] as const)(
@@ -557,35 +495,12 @@ integration("hosted OAuth broker durable boundary", () => {
   );
 
   it.for(["session", "app", "expired-app"] as const)(
-    "exchanges a managed provider code for the initiating cloud member (app finish: %s)",
+    "exchanges a managed provider code for the Cloud Computer's owner (app finish: %s)",
     async (mode, { storeFixture }) => {
       const appFinish = mode !== "session";
       const { database, now, deploymentId, store } = storeFixture;
       let brokerNow = now;
-      const memberId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
-      await database
-        .insertInto("users")
-        .values({
-          createdAt: now,
-          displayName: "Managed member",
-          email: "managed-member@example.test",
-          emailVerified: true,
-          id: memberId,
-          image: null,
-          updatedAt: now,
-        })
-        .execute();
-      await database
-        .insertInto("deploymentDirectoryEntries")
-        .values({
-          accountId: memberId,
-          deploymentId,
-          generation: "1",
-          observedAt: now,
-          present: true,
-          updatedAt: now,
-        })
-        .execute();
+      const memberId = storeFixture.accountId;
       const binding = (await store.deploymentBinding(deploymentId))!;
       const oauth = brokerProviderFixture("google").oauth;
       const exchange = Promise.withResolvers<Response>();

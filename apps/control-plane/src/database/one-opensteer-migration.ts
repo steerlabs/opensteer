@@ -1,0 +1,95 @@
+import { sql, type Kysely } from "kysely";
+import type { Migration } from "kysely/migration";
+
+export const dropDeploymentDirectoryMigrationName = "0046_drop_deployment_directory";
+export const oneOpensteerPerAccountMigrationName = "0047_one_opensteer_per_account";
+
+/**
+ * A Home shared by several people is not built: an Account reaches exactly the
+ * Deployments it owns (`deployments.owner_account_id`). Membership rows and
+ * "hide from my list" markers go with their tables; an owner never needed one.
+ */
+export const dropDeploymentDirectoryMigration: Migration = {
+  async up(database: Kysely<unknown>): Promise<void> {
+    await sql`
+      drop table if exists public.deployment_directory_visibility, public.deployment_directory_entries
+    `.execute(database);
+  },
+};
+
+/**
+ * Before one Account had one Opensteer, an Account could own several. This
+ * keeps exactly one per Account and unlinks the rest, as unlinking a Personal
+ * Host does: the Deployment row goes (its credential, Connect state and
+ * resources, hosted sign-in attempts and other children cascade with it) and
+ * its link record becomes an `unlinked` tombstone. Nothing reaches the
+ * computers: a Mac whose Opensteer was unlinked learns it when its credential
+ * stops being accepted, and keeps every file on its disk.
+ *
+ * Kept: the Deployment of the Account's live Cloud Computer (paid and always
+ * on), else the most recently active one. Recency is the later of the
+ * Deployment's `updated_at` and its last Connect liveness observation
+ * (`deployment_connect.observed_at`); the newest `created_at`, then the id,
+ * break ties. Running it again finds nothing to do; an empty database is a
+ * no-op.
+ */
+export const oneOpensteerPerAccountMigration: Migration = {
+  async up(database: Kysely<unknown>): Promise<void> {
+    await sql`
+      do $one$ declare leaked text; begin
+        -- A rolling-deploy instance must not add a Deployment between the choice and the unlink.
+        lock table public.deployments in share row exclusive mode;
+        create temporary table one_opensteer_extra on commit drop as
+          select ranked.id, ranked.oidc_client_id from (
+            select deployment.id, deployment.oidc_client_id,
+              row_number() over (
+                partition by deployment.owner_account_id
+                order by
+                  exists (
+                    select 1 from public.cloud_computers computer
+                    where computer.deployment_id = deployment.id
+                      and computer.tombstoned_at is null
+                      and computer.deletion_requested_at is null
+                  ) desc,
+                  greatest(deployment.updated_at, connect.observed_at) desc,
+                  deployment.created_at desc,
+                  deployment.id desc
+              ) as rank
+            from public.deployments deployment
+            left join public.deployment_connect connect on connect.deployment_id = deployment.id
+          ) ranked
+          where ranked.rank > 1;
+        -- A Connect tunnel and DNS record live at the provider, which a migration cannot reach.
+        select string_agg(resource.deployment_id || ' (' || resource.tunnel_name || ')', ', ')
+          into leaked
+          from public.deployment_connect_resources resource
+          join one_opensteer_extra extra on extra.id = resource.deployment_id
+          where resource.state <> 'revoked';
+        if leaked is not null then
+          raise notice 'Unlinked Deployments still had Connect resources at the provider; remove them there: %', leaked;
+        end if;
+        update public.personal_host_account_link_challenges challenge
+          set state = case when challenge.state = 'activated' then 'unlinked' else 'cancelled' end,
+            sealed_issue = null,
+            sealed_result = null,
+            updated_at = now()
+          from one_opensteer_extra extra
+          where challenge.reserved_deployment_id = extra.id
+            and challenge.state in ('pending', 'reserved', 'activated');
+        delete from public.deployments deployment
+          using one_opensteer_extra extra
+          where deployment.id = extra.id;
+        delete from public.oauth_clients client
+          using one_opensteer_extra extra
+          where client.client_id = extra.oidc_client_id
+            and not exists (
+              select 1 from public.deployments other where other.oidc_client_id = client.client_id
+            )
+            and not exists (
+              select 1 from public.cloud_computers computer
+              where computer.oidc_client_id = client.client_id
+            );
+      end $one$
+    `.execute(database);
+  },
+};

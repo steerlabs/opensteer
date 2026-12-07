@@ -92,10 +92,7 @@ describe("deployment status vocabulary", () => {
   it("does not infer health or a fault from an unobserved canonical Host", () => {
     const now = new Date("2026-08-20T12:01:00.000Z");
     expect(
-      deploymentStatusFromAccountDirectory(
-        { compatible: true, present: true, reachability: "canonical" },
-        now,
-      ),
+      deploymentStatusFromAccountDirectory({ compatible: true, reachability: "canonical" }, now),
     ).toBeNull();
     expect(
       deploymentStatusFromAccountDirectory(
@@ -103,7 +100,6 @@ describe("deployment status vocabulary", () => {
           compatible: true,
           hasConnectRoute: true,
           livenessExpiresAt: "2026-08-20T12:02:00.000Z",
-          present: true,
           reachability: "routed",
         },
         now,
@@ -111,25 +107,12 @@ describe("deployment status vocabulary", () => {
     ).toBe("ready");
   });
 
-  it("puts removed access and incompatible authority ahead of stale reachability", () => {
-    expect(
-      deploymentStatusFromAccountDirectory({
-        compatible: true,
-        hasConnectRoute: true,
-        livenessExpiresAt: "2099-08-20T12:02:00.000Z",
-        present: false,
-        reachability: "routed",
-      }),
-    ).toStrictEqual({
-      reason: "You no longer have access to this Opensteer.",
-      status: "offline",
-    });
+  it("puts incompatible authority ahead of stale reachability", () => {
     expect(
       deploymentStatusFromAccountDirectory({
         compatible: false,
         hasConnectRoute: true,
         livenessExpiresAt: "2099-08-20T12:02:00.000Z",
-        present: true,
         reachability: "routed",
       }),
     ).toStrictEqual({

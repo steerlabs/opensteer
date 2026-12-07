@@ -25,6 +25,12 @@ import {
   hostedAppOperationsMigration,
   hostedAppsMigration,
 } from "../hosted-apps/migration.js";
+import {
+  dropDeploymentDirectoryMigration,
+  dropDeploymentDirectoryMigrationName,
+  oneOpensteerPerAccountMigration,
+  oneOpensteerPerAccountMigrationName,
+} from "./one-opensteer-migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -551,6 +557,8 @@ const migrationProvider = {
       "0043_hosted_app_operations": hostedAppOperationsMigration,
       "0044_connect_legacy_domains": connectLegacyDomainsMigration,
       "0045_drop_hosted_apps": dropHostedAppsMigration,
+      [dropDeploymentDirectoryMigrationName]: dropDeploymentDirectoryMigration,
+      [oneOpensteerPerAccountMigrationName]: oneOpensteerPerAccountMigration,
     };
   },
 };
