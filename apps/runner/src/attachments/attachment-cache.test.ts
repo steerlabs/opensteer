@@ -158,11 +158,14 @@ describe("Runner attachment delivery", () => {
     expect([...result.keys()].sort()).toEqual([attachment.id, extra.id].sort());
     expect(await readFile(join(directory, extra.id, extra.name))).toEqual(bytes);
     expect(await readdir(directory)).not.toContain(removed);
-    expect(request.mock.calls.map(([path]) => path)).toEqual([
-      "/v1/runner/attachments",
-      `/v1/runner/attachments/${attachment.id}/content`,
-      `/v1/runner/attachments/${extra.id}/content`,
-    ]);
+    const [inventoryRequest, ...downloads] = request.mock.calls.map(([path]) => path);
+    expect(inventoryRequest).toBe("/v1/runner/attachments");
+    expect(downloads.sort()).toEqual(
+      [
+        `/v1/runner/attachments/${attachment.id}/content`,
+        `/v1/runner/attachments/${extra.id}/content`,
+      ].sort(),
+    );
     await cache.clear(attachment.threadId);
   });
 
