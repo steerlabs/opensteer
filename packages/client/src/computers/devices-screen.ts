@@ -1,7 +1,7 @@
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
 import type { DeploymentShape, AuthSessionSummary } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
-import { formatRelativeTime } from "../host/thread-list-model.js";
+import { formatRelativeTime, formatTimeAgo } from "../host/thread-list-model.js";
 import { phoneScreenMac, phoneScreenStatus } from "../integrations/phone-screen.js";
 import { cloudSuggestionAllowed } from "./cloud-computer.js";
 import { cloudWords } from "./cloud-computer-copy.js";
@@ -103,12 +103,13 @@ export function homeKind(input: {
 export type DeviceRowTone = "online" | "asleep" | "offline" | "attention" | "waiting";
 export type HomeSymbol = "laptop" | "server" | "cloud";
 
-export interface HomeRowView {
+export interface MainComputerView {
   readonly kind: HomeKind;
   readonly machineId: string | null;
   readonly title: string;
   readonly detail: string;
   readonly symbol: HomeSymbol;
+  readonly backedUp: string | null;
 }
 
 export interface DeviceScreenRow {
@@ -119,15 +120,24 @@ export interface DeviceScreenRow {
   readonly temporary: boolean;
   readonly tone: DeviceRowTone;
   readonly thisDevice: boolean;
+  readonly main: boolean;
 }
 
 export interface DevicesScreen {
   readonly title: string;
   readonly lead: string;
-  readonly home: HomeRowView;
-  readonly devices: readonly DeviceScreenRow[];
+  readonly main: MainComputerView;
+  readonly computers: readonly DeviceScreenRow[];
+  readonly phones: readonly DeviceScreenRow[];
   readonly alsoSignedIn: ReturnType<typeof devicesView>["alsoSignedIn"];
   readonly alsoSignedInCaption: string;
+}
+
+/** Whether a machine is listed under Phones rather than Computers. */
+export function isPhoneMachine(machine: Pick<MachineSummary, "kind" | "phoneDisplay">): boolean {
+  return (
+    machine.kind === "phone" || machine.kind === "agent-phone" || Boolean(machine.phoneDisplay)
+  );
 }
 
 const capabilityWords: Readonly<Record<DeviceCapability, string>> = {
@@ -140,13 +150,19 @@ const capabilityWords: Readonly<Record<DeviceCapability, string>> = {
 /** One Device's row: its status first, then what agents may use on it when it is online. */
 export function deviceScreenRow(
   machine: MachineSummary,
-  options: { readonly thisDevice: boolean; readonly devicesAvailable: boolean; readonly now: Date },
+  options: {
+    readonly thisDevice: boolean;
+    readonly devicesAvailable: boolean;
+    readonly now: Date;
+    readonly main?: boolean;
+  },
 ): DeviceScreenRow {
   const base = {
     machine,
     title: machine.name,
     temporary: isTemporaryComputer(machine),
     thisDevice: options.thisDevice,
+    main: options.main ?? false,
   };
   if (
     machine.status === "needs-update" ||
@@ -207,55 +223,89 @@ export function deviceScreenRow(
   return { ...base, detail: computerStatus(machine, options.now).label, tone: "waiting" };
 }
 
-function homeRow(
+function mainMachineStatus(machine: MachineSummary | null, now: Date): string | null {
+  if (!machine) return null;
+  const stopped = deviceStoppedLabel(machine, now);
+  if (stopped) return stopped;
+  if (
+    machine.status === "needs-update" ||
+    machine.status === "updating" ||
+    machine.status === "update-pending"
+  )
+    return deviceWords("devices.status.needsUpdate", { device: machine.name });
+  if (isDeviceAsleep(machine)) {
+    const seen = machine.lastSeenAt ?? machine.asleepSince;
+    return seen
+      ? deviceWords("devices.status.asleep", { time: formatRelativeTime(seen, now) })
+      : deviceWords("devices.status.asleepNow");
+  }
+  if (machine.status === "offline") return computerStatus(machine, now).label;
+  return null;
+}
+
+function mainComputer(
   fact: HomeKindFact,
   machine: MachineSummary | null,
   deploymentName: string,
-): HomeRowView {
+  lastBackupAt: string | null,
+  now: Date,
+): MainComputerView {
   const name = machine?.name ?? deploymentName;
   const machineId = machine?.id ?? null;
+  const status = mainMachineStatus(machine, now);
   switch (fact.kind) {
     case "this-mac":
       return {
         kind: fact.kind,
         machineId,
         title: name,
-        detail: deviceWords("devices.home.thisMac"),
+        detail: status ?? deviceWords("devices.main.thisMac"),
         symbol: "laptop",
+        backedUp: null,
       };
     case "mac":
       return {
         kind: fact.kind,
         machineId,
         title: name,
-        detail: deviceWords("devices.home.mac"),
+        detail: status ?? deviceWords("devices.main.mac"),
         symbol: "laptop",
+        backedUp: null,
       };
     case "server":
       return {
         kind: fact.kind,
         machineId,
         title: name,
-        detail: deviceWords("devices.home.server"),
+        detail: status ?? deviceWords("devices.main.server"),
         symbol: "server",
+        backedUp: null,
       };
-    case "cloud":
+    case "cloud": {
+      const backedUpTime = lastBackupAt ? formatTimeAgo(lastBackupAt, now) : "";
+      const backedUp = backedUpTime
+        ? deviceWords("devices.main.backedUp", { time: backedUpTime })
+        : null;
       return {
         kind: fact.kind,
         machineId,
         title: cloudWords("cloud.shortTitle"),
-        detail: deviceWords("devices.home.cloud"),
+        detail: status ?? deviceWords("devices.main.cloud"),
         symbol: "cloud",
+        backedUp,
       };
+    }
   }
 }
 
-function leadHome(fact: HomeKindFact, row: HomeRowView): string {
+function leadMain(fact: HomeKindFact, main: MainComputerView): string {
   if (fact.kind === "cloud") return deviceWords("devices.lead.cloud");
-  return row.title;
+  return main.title;
 }
 
-/** The Devices screen: the Home, then every other Device, then who else is signed in. */
+const rowRank = (row: DeviceScreenRow) => (row.main ? 0 : row.thisDevice ? 1 : 2);
+
+/** The Devices screen: the main computer, Computers, Phones, then who else is signed in. */
 export function devicesScreen(input: {
   readonly machines: readonly MachineSummary[];
   readonly sessions: readonly AuthSessionSummary[];
@@ -264,6 +314,8 @@ export function devicesScreen(input: {
   readonly home: HomeKindFact;
   readonly deploymentName: string;
   readonly devicesAvailable: boolean;
+  /** Last backup time for the main computer when the client already holds one. */
+  readonly lastBackupAt?: string | null | undefined;
   readonly now?: Date;
 }): DevicesScreen {
   const now = input.now ?? new Date();
@@ -276,16 +328,35 @@ export function devicesScreen(input: {
     view.devices.find(({ machine }) => machine.kind === "home")?.machine ??
     view.devices.find(({ machine }) => hostsDeployment(machine))?.machine ??
     null;
-  const home = homeRow(input.home, homeMachine, input.deploymentName);
+  const main = mainComputer(
+    input.home,
+    homeMachine,
+    input.deploymentName,
+    input.lastBackupAt ?? null,
+    now,
+  );
+  const computers: DeviceScreenRow[] = [];
+  const phones: DeviceScreenRow[] = [];
+  for (const { machine, thisDevice } of view.devices) {
+    if (isServiceMachine(machine)) continue;
+    const isMain = machine.id === homeMachine?.id;
+    const row = deviceScreenRow(machine, {
+      thisDevice,
+      devicesAvailable: input.devicesAvailable,
+      now,
+      main: isMain,
+    });
+    if (!isMain && isPhoneMachine(machine)) phones.push(row);
+    else computers.push(row);
+  }
+  computers.sort((a, b) => rowRank(a) - rowRank(b));
+  phones.sort((a, b) => rowRank(a) - rowRank(b));
   return {
     title: deviceWords("devices.title"),
-    lead: deviceWords("devices.lead", { home: leadHome(input.home, home) }),
-    home,
-    devices: view.devices
-      .filter(({ machine }) => machine.id !== homeMachine?.id && !isServiceMachine(machine))
-      .map(({ machine, thisDevice }) =>
-        deviceScreenRow(machine, { thisDevice, devicesAvailable: input.devicesAvailable, now }),
-      ),
+    lead: deviceWords("devices.lead", { home: leadMain(input.home, main) }),
+    main,
+    computers,
+    phones,
     alsoSignedIn: view.alsoSignedIn,
     alsoSignedInCaption: view.alsoSignedInCaption,
   };

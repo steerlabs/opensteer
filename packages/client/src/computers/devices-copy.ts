@@ -1,20 +1,26 @@
 /**
- * Every word the Devices screens, the Device and Home pages and the asleep moment show, by
- * stable id. Web and phone both read these, so they say the same thing. `{name}` marks a
+ * Every word the Devices screens, the Device and main computer pages and the asleep moment show,
+ * by stable id. Web and phone both read these, so they say the same thing. `{name}` marks a
  * value filled in by `deviceWords`.
  */
 export const devicesCopy = {
   "devices.title": "Devices",
-  "devices.lead": "Your Opensteer lives on {home}. Agents reach your other devices through it.",
+  "devices.lead": "Opensteer runs on {home}. Agents reach your other devices through it.",
   "devices.lead.cloud": "your Cloud Computer",
-  "devices.section.home": "Home",
-  "devices.section.devices": "Devices",
+  "devices.section.main": "Main computer",
+  "devices.section.computers": "Computers",
+  "devices.section.phones": "Phones",
   "devices.section.alsoSignedIn": "Also signed in",
+  "devices.alsoSignedIn.caption": "Signed in to Opensteer in a browser. Agents can’t use these.",
+  "devices.phones.empty": "No phones yet. Add a phone to use Opensteer on the go.",
+  "devices.tag.main": "Main",
+  "devices.tag.thisDevice": "This device",
   "devices.add": "Add a device",
-  "devices.home.thisMac": "This Mac · Home · Running",
-  "devices.home.mac": "Home · Online",
-  "devices.home.server": "Home · Server · Online",
-  "devices.home.cloud": "Home · Always on",
+  "devices.main.thisMac": "This Mac · Running",
+  "devices.main.mac": "Online",
+  "devices.main.server": "Online",
+  "devices.main.cloud": "Always on",
+  "devices.main.backedUp": "Backed up {time}",
   "devices.status.online": "Online",
   "devices.status.asleep": "Asleep · seen {time}",
   "devices.status.asleepNow": "Asleep",
@@ -46,11 +52,8 @@ export const devicesCopy = {
   "devices.switch.filesDetail": "Read files and run commands",
   "devices.switch.agentsDetail": "Start and run tasks here",
   "home.remoteAccess": "Remote access",
-  "place.kind.cloud": "Cloud Computer",
   "home.thisMac": "Running on this Mac",
-  "home.kept.mac": "Your Opensteer lives on this Mac, so it can’t be removed.",
-  "home.kept.server": "Your Opensteer lives on this server, so it can’t be removed.",
-  "home.kept.cloud": "Your Opensteer lives on this Cloud Computer, so it can’t be removed.",
+  "main.kept": "This is your main computer, so it can’t be removed.",
   "home.address": "Address",
   "home.version": "Version",
   "home.owner": "Signed in as owner",
@@ -71,17 +74,7 @@ export function deviceWords(
   );
 }
 
-/**
- * Why the Home's own device can't be removed, said of what it is: a Mac, a server, or a
- * Cloud Computer. Never "this Mac" for a Home that isn't one.
- */
-export function homeKeptWords(home: "this-mac" | "mac" | "server" | "cloud"): string {
-  return deviceWords(homeKept[home]);
+/** Why the main computer can't be removed. */
+export function homeKeptWords(_home: "this-mac" | "mac" | "server" | "cloud"): string {
+  return deviceWords("main.kept");
 }
-
-const homeKept = {
-  "this-mac": "home.kept.mac",
-  mac: "home.kept.mac",
-  server: "home.kept.server",
-  cloud: "home.kept.cloud",
-} as const satisfies Record<string, DevicesCopyId>;

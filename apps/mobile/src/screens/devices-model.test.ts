@@ -85,13 +85,12 @@ const session = (overrides: Partial<Omit<AuthSessionSummary, "id">> & { readonly
   }) as AuthSessionSummary;
 
 describe("Devices on the phone", () => {
-  it("lists this phone and Home first, then other devices, then sessions that run nothing", () => {
+  it("lists Main computer, Computers (with Main first), Phones (with This device first), then Also signed in", () => {
     const sections = deviceListSections({
       ...common,
       here: { state: "member", runnerId: phone },
       machines: [
         ...machines,
-        // Both Android: only the Host's kind marks the Agent Phone, never the shape.
         machine({
           id: "rnr_55555555-5555-4555-8555-555555555555",
           kind: "phone",
@@ -106,7 +105,6 @@ describe("Devices on the phone", () => {
             device: { form: "phone", platform: "android" },
           }),
         ),
-        // A Mac-driven iPhone names its Mac only as the controller, never as an Agent Phone.
         mockIphoneScreenDevice("ready"),
       ],
       noun: "iPhone",
@@ -122,15 +120,17 @@ describe("Devices on the phone", () => {
       ],
     });
     expect(flat(sections)).toEqual([
-      { title: "Home", rows: ["Mac mini — Home · Online"] },
+      { title: "Main computer", rows: ["Mac mini — Online"] },
       {
-        title: "Devices",
+        title: "Computers",
+        rows: ["Mac mini — Main · Online", "Studio Mac — Online", "MacBook Pro (2) — Online"],
+      },
+      {
+        title: "Phones",
         rows: [
-          "Alex's iPhone — This iPhone · Online",
-          "Studio Mac — Online",
-          "MacBook Pro (2) — Online",
+          "Alex's iPhone — This device · Online",
           "Pixel 9 — Online",
-          "Pixel 7 — Agent Phone · Connecting…",
+          "Pixel 7 — Connecting…",
           "Work iPhone — iPhone Screen · through Alex’s MacBook Pro",
         ],
       },
@@ -140,40 +140,44 @@ describe("Devices on the phone", () => {
       },
     ]);
     expect(sections[0]?.footer).toBe(
-      "Your Opensteer lives on Mac mini. Agents reach your other devices through it.",
+      "Opensteer runs on Mac mini. Agents reach your other devices through it.",
     );
-    expect(sections[2]?.footer).toBe("These run nothing. Your agent can't use them.");
+    expect(sections[3]?.footer).toBe(
+      "Signed in to Opensteer in a browser. Agents can’t use these.",
+    );
     expect(sections[0]?.rows.map(({ symbol }) => symbol)).toEqual(["macmini"]);
-    expect(sections[1]?.rows[0]?.symbol).toBe("smartphone");
+    expect(sections[2]?.rows[0]?.symbol).toBe("smartphone");
   });
 
   it("offers an explicit move for a phone set up with another Opensteer, never a second device row", () => {
     const sections = deviceListSections({
       ...common,
-      here: { state: "elsewhere", deploymentId: "dep_home", deploymentName: "Home" },
+      here: { state: "elsewhere", deploymentId: "dep_home", deploymentName: "Studio" },
       machines: machines.filter(({ id }) => id !== phone),
       noun: "iPhone",
       sessions: [session({ current: true, id: "ses_here", deviceLabel: "Opensteer for iPhone" })],
     });
-    expect(sections[1]?.rows[0]).toMatchObject({
+    const phones = sections.find((section) => section.key === "phones");
+    expect(phones?.rows[0]).toMatchObject({
       title: "This iPhone",
-      detail: "Set up with Home",
-      opens: { kind: "use-here", elsewhere: "dep_home", elsewhereName: "Home" },
+      detail: "Set up with Studio",
+      opens: { kind: "use-here", elsewhere: "dep_home", elsewhereName: "Studio" },
     });
     // Its own session here is the phone, not something else signed in.
     expect(sections.some((section) => section.key === "signed-in")).toBe(false);
   });
 
   it("leads a phone not yet set up here back into setup", () => {
-    const [, first] = deviceListSections({
+    const sections = deviceListSections({
       ...common,
       here: { state: "needs-setup", deviceName: "Alex's iPhone" },
       machines: machines.filter(({ id }) => id !== phone),
       noun: "iPhone",
       sessions: [],
     });
-    expect(first?.rows[0]).toMatchObject({
-      detail: "This iPhone · Finish setting up",
+    const phones = sections.find((section) => section.key === "phones");
+    expect(phones?.rows[0]).toMatchObject({
+      detail: "This device · Finish setting up",
       opens: { kind: "set-up" },
     });
   });
@@ -203,15 +207,19 @@ describe("Devices on the phone", () => {
       now,
       sessions: [],
     });
-    const devices = sections.find(({ key }) => key === "devices");
-    expect(devices?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
+    const computers = sections.find(({ key }) => key === "computers");
+    const phones = sections.find(({ key }) => key === "phones");
+    expect(computers?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
       "Studio Mac — Asleep · seen 20m",
+    ]);
+    expect(computers?.rows.map(({ tone }) => tone)).toEqual(["attention"]);
+    expect(phones?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
       "Work iPhone — Asleep on Alex’s MacBook Pro",
     ]);
-    expect(devices?.rows.map(({ tone }) => tone)).toEqual(["attention", undefined]);
+    expect(phones?.rows.map(({ tone }) => tone)).toEqual([undefined]);
   });
 
-  it("shows a Mac whose person stopped agents on it as stopped, Home or not, and its iPhone too", () => {
+  it("shows a Mac whose person stopped agents on it as stopped, main or not, and its iPhone too", () => {
     const now = new Date("2026-11-20T11:00:00");
     const agentsStoppedSince = new Date("2026-11-20T10:42:00").toISOString();
     const time = new Date(agentsStoppedSince).toLocaleTimeString(undefined, {
@@ -243,12 +251,14 @@ describe("Devices on the phone", () => {
       sections.flatMap(({ rows }) => rows.map(({ title, detail }) => `${title} — ${detail}`)),
     ).toEqual([
       `Studio Mac — Stopped on Studio Mac · since ${time}`,
+      `Studio Mac — Main · Stopped on Studio Mac · since ${time}`,
       "Work iPhone — Stopped on Alex’s MacBook Pro",
     ]);
   });
 
-  it("says what kind of Home it is, for every kind the phone can tell", () => {
-    const home = (fact: HomeKindFact) =>
+  it("says what kind of main computer it is, including backedUp when available", () => {
+    const now = new Date("2026-11-20T12:00:00.000Z");
+    const main = (fact: HomeKindFact, lastBackupAt?: string | null) =>
       deviceListSections({
         ...common,
         home: fact,
@@ -256,24 +266,26 @@ describe("Devices on the phone", () => {
         machines,
         noun: "iPhone",
         sessions: [],
+        lastBackupAt,
+        now,
       })[0];
-    expect(home({ kind: "mac", from: "exposure" })?.rows[0]).toMatchObject({
+    expect(main({ kind: "mac", from: "exposure" })?.rows[0]).toMatchObject({
       title: "Mac mini",
-      detail: "Home · Online",
+      detail: "Online",
       symbol: "macmini",
       opens: { kind: "device", machineId: "rnr_11111111-1111-4111-8111-111111111111" },
     });
-    expect(home({ kind: "server", from: "exposure" })?.rows[0]).toMatchObject({
-      detail: "Home · Server · Online",
+    expect(main({ kind: "server", from: "exposure" })?.rows[0]).toMatchObject({
+      detail: "Online",
       symbol: "server.rack",
     });
-    const cloud = home({ kind: "cloud", from: "account" });
+    const cloud = main({ kind: "cloud", from: "account" }, "2026-11-20T10:00:00.000Z");
     expect(cloud?.rows[0]).toMatchObject({
       title: "Cloud Computer",
-      detail: "Home · Always on",
+      detail: "Always on · Backed up 2h ago",
       symbol: "cloud",
     });
-    expect(cloud?.footer).toContain("lives on your Cloud Computer.");
+    expect(cloud?.footer).toContain("runs on your Cloud Computer.");
   });
 
   it("marks a Device asleep or needing an update in amber, and says which", () => {
@@ -288,13 +300,15 @@ describe("Devices on the phone", () => {
       noun: "iPhone",
       sessions: [],
     });
-    expect(sections[1]?.rows.map(({ detail, tone }) => [detail, tone])).toEqual([
+    const computers = sections.find(({ key }) => key === "computers");
+    expect(computers?.rows.map(({ detail, tone }) => [detail, tone])).toEqual([
+      ["Main · Online", undefined],
       ["Update Opensteer on Air", "attention"],
       ["Offline", undefined],
     ]);
   });
 
-  it("carries a quiet Temporary marker on temporary computers without hiding them", () => {
+  it("carries a quiet Temporary marker on temporary computers with no Server badge, and invites a phone when none exist", () => {
     const sections = deviceListSections({
       ...common,
       here: { state: "none" },
@@ -318,10 +332,19 @@ describe("Devices on the phone", () => {
       noun: "iPhone",
       sessions: [],
     });
-    expect(sections[1]?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
+    const computers = sections.find(({ key }) => key === "computers");
+    expect(computers?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
+      "Mac mini — Main · Online",
       "Cloud GPU — Temporary · Online",
-      "Build box — Server · Temporary · Online",
+      "Build box — Temporary · Online",
     ]);
+    const phones = sections.find(({ key }) => key === "phones");
+    expect(phones).toEqual({
+      key: "phones",
+      title: "",
+      footer: "No phones yet. Add a phone to use Opensteer on the go.",
+      rows: [],
+    });
   });
 });
 

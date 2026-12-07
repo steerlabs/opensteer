@@ -68,6 +68,21 @@ a.devices-row:focus-visible {
   flex: none;
 }
 
+.devices-row__tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px var(--space-8);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--line-strong);
+  background: var(--fill-plate);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
 .devices-row__uses {
   color: var(--muted);
 }
@@ -106,6 +121,10 @@ a.devices-row:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--space-12);
+}
+
+.add-device__advanced > .add-device__choices {
+  margin-top: var(--space-8);
 }
 
 .add-device__panel > p {

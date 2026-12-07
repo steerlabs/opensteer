@@ -18,19 +18,18 @@ import { Icon, type IconName } from "../icon.js";
 import { OptionRow } from "../option-row.js";
 import { SettingsError } from "../settings/primitives.js";
 import { AddIphoneDialog } from "./add-iphone-dialog.js";
-import { AddChrome } from "../chrome/add-chrome.js";
 import { cancelDeviceSetup } from "./device-access.js";
 import { IphoneSetupOnMac } from "./iphone-setup-needs.js";
 import { localEnrollmentModules } from "./this-device.js";
 
-type Choice = "mac" | "phone" | "chrome" | "iphone-screen" | "agent-phone" | "server" | "pairing";
+type Choice = "mac" | "phone" | "iphone-screen" | "agent-phone" | "server" | "pairing";
 
 /**
- * Adding a device is organised by the thing being added. Each Mac or phone signs in with the
- * same Opensteer account; a pairing code, for a device that won't sign in, is under Advanced.
+ * Adding a device starts with Mac or Phone. Specialized phone options live inside Phone;
+ * connecting a Linux computer or using a pairing code lives under Advanced.
  */
 const choices: readonly {
-  readonly id: Exclude<Choice, "pairing">;
+  readonly id: "mac" | "phone";
   readonly icon: IconName;
   readonly title: string;
   readonly detail: string;
@@ -38,48 +37,23 @@ const choices: readonly {
   {
     id: "mac",
     icon: "laptop",
-    title: "A Mac",
+    title: "Mac",
     detail: "Install Opensteer on it and sign in with the same account.",
   },
   {
     id: "phone",
     icon: "phone",
-    title: "A phone",
+    title: "Phone",
     detail: "Get the Opensteer app and sign in, or scan this code.",
-  },
-  {
-    id: "chrome",
-    icon: "globe",
-    title: "Chrome",
-    detail: "Share tabs from your Chrome.",
-  },
-  {
-    id: "iphone-screen",
-    icon: "phone",
-    title: "iPhone screen control",
-    detail: "An iPhone your agent controls through your Mac, plugged in or on the same Wi‑Fi.",
-  },
-  {
-    id: "agent-phone",
-    icon: "phone",
-    title: "Android Agent Phone",
-    detail: "An Android phone you give to your agent, set up over USB.",
-  },
-  {
-    id: "server",
-    icon: "server",
-    title: "Linux server",
-    detail: "A computer without a screen, connected with one command.",
   },
 ];
 
 const choiceTitles: Readonly<Record<Choice, string>> = {
   mac: "Add a Mac",
   phone: "Add a phone",
-  chrome: "Add Chrome",
-  "iphone-screen": "Control an iPhone’s screen",
-  "agent-phone": "Add an Android Agent Phone",
-  server: "Add a Linux server",
+  "iphone-screen": "Let agents control an iPhone’s screen",
+  "agent-phone": "Add a phone only agents use",
+  server: "Add a Linux computer",
   pairing: "Use a pairing code",
 };
 
@@ -121,7 +95,11 @@ export function AddDeviceDialog({
       footer={
         choice ? (
           <>
-            <button className="btn btn--ghost" onClick={() => setChoice(null)} type="button">
+            <button
+              className="btn btn--ghost"
+              onClick={() => setChoice(choice === "iphone-screen" ? "phone" : null)}
+              type="button"
+            >
               Back
             </button>
             <button className="btn" onClick={onClose} type="button">
@@ -141,9 +119,11 @@ export function AddDeviceDialog({
       {choice === "mac" ? (
         <AddMac homeName={homeName} onPairing={() => setChoice("pairing")} />
       ) : choice === "phone" ? (
-        <AddPhone homeName={homeName} />
-      ) : choice === "chrome" ? (
-        <AddChrome />
+        <AddPhone
+          homeName={homeName}
+          onAgentPhone={() => setChoice("agent-phone")}
+          onIphoneScreen={() => setChoice("iphone-screen")}
+        />
       ) : choice === "pairing" ? (
         <PairingCode homeName={homeName} />
       ) : choice === "iphone-screen" ? (
@@ -170,19 +150,34 @@ export function AddDeviceDialog({
           ))}
           <details className="settings-advanced add-device__advanced">
             <summary>Advanced</summary>
-            <OptionRow
-              as="button"
-              detail="For a device that won’t sign in."
-              framed
-              leading={
-                <span className="option-row__glyph option-row__glyph--outline">
-                  <Icon name="devices" />
-                </span>
-              }
-              onClick={() => setChoice("pairing")}
-              title="Use a pairing code"
-              trailing={<Icon name="chevron-right" />}
-            />
+            <div className="add-device__choices">
+              <OptionRow
+                as="button"
+                detail="A computer without a screen, connected with one command."
+                framed
+                leading={
+                  <span className="option-row__glyph option-row__glyph--outline">
+                    <Icon name="server" />
+                  </span>
+                }
+                onClick={() => setChoice("server")}
+                title="A Linux computer for agents"
+                trailing={<Icon name="chevron-right" />}
+              />
+              <OptionRow
+                as="button"
+                detail="For a device that won’t sign in."
+                framed
+                leading={
+                  <span className="option-row__glyph option-row__glyph--outline">
+                    <Icon name="devices" />
+                  </span>
+                }
+                onClick={() => setChoice("pairing")}
+                title="Use a pairing code"
+                trailing={<Icon name="chevron-right" />}
+              />
+            </div>
           </details>
         </div>
       )}
@@ -288,7 +283,15 @@ function AddMac({
   );
 }
 
-function AddPhone({ homeName }: { readonly homeName: string }) {
+function AddPhone({
+  homeName,
+  onAgentPhone,
+  onIphoneScreen,
+}: {
+  readonly homeName: string;
+  readonly onAgentPhone: () => void;
+  readonly onIphoneScreen: () => void;
+}) {
   const { snapshot } = useShell();
   const portal = snapshot.identityConfig?.portalOrigin ?? null;
   const link = portal && snapshot.deploymentId ? phoneOpenUrl(portal, snapshot.deploymentId) : null;
@@ -321,6 +324,37 @@ function AddPhone({ homeName }: { readonly homeName: string }) {
           </div>
         </div>
       ) : null}
+      <details className="settings-advanced add-device__advanced">
+        <summary>Advanced</summary>
+        <div className="add-device__choices">
+          <OptionRow
+            as="button"
+            detail="An iPhone your agent controls through your Mac, plugged in or on the same Wi‑Fi."
+            framed
+            leading={
+              <span className="option-row__glyph option-row__glyph--outline">
+                <Icon name="phone" />
+              </span>
+            }
+            onClick={onIphoneScreen}
+            title="Let agents control an iPhone’s screen"
+            trailing={<Icon name="chevron-right" />}
+          />
+          <OptionRow
+            as="button"
+            detail="A spare Android phone plugged into a Mac, set up over USB."
+            framed
+            leading={
+              <span className="option-row__glyph option-row__glyph--outline">
+                <Icon name="phone" />
+              </span>
+            }
+            onClick={onAgentPhone}
+            title="A phone only agents use"
+            trailing={<Icon name="chevron-right" />}
+          />
+        </div>
+      </details>
     </div>
   );
 }
@@ -387,7 +421,7 @@ function PairingCode({ homeName }: { readonly homeName: string }) {
 
 function AddServer() {
   const { hostClient, snapshot } = useShell();
-  const [name, setName] = useState("Server");
+  const [name, setName] = useState("Linux computer");
   const [temporary, setTemporary] = useState(false);
   const [issued, setIssued] = useState<{
     readonly enrollmentId: string;

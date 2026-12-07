@@ -6,7 +6,7 @@ import { mockDeviceMachine } from "../mock/mock-device-machine.js";
 import { mockIphoneScreenDevice } from "../mock/mock-screen-devices.js";
 import { cloudSuggestionQuietMs } from "./cloud-computer.js";
 import { computerStatus } from "./computers.js";
-import { deviceWords, homeKeptWords } from "./devices-copy.js";
+import { devicesCopy, deviceWords, homeKeptWords, type DevicesCopyId } from "./devices-copy.js";
 import {
   asleepGateLine,
   asleepToolFailure,
@@ -111,7 +111,11 @@ describe("what kind of Home this is", () => {
 });
 
 describe("the Devices screen", () => {
-  const screen = (fact: HomeKindFact, machines = [home]) =>
+  const screen = (
+    fact: HomeKindFact,
+    machines = [home],
+    extra: Partial<Parameters<typeof devicesScreen>[0]> = {},
+  ) =>
     devicesScreen({
       machines,
       sessions: [],
@@ -120,35 +124,181 @@ describe("the Devices screen", () => {
       deploymentName: "Opensteer",
       devicesAvailable: true,
       now,
+      ...extra,
     });
 
-  it("says where Opensteer lives and what kind of Home it is", () => {
+  it("says where Opensteer runs and what kind of main computer it is", () => {
     const thisMac = screen({ kind: "this-mac", from: "this-device" });
     expect(thisMac.lead).toBe(
-      "Your Opensteer lives on Studio Mac. Agents reach your other devices through it.",
+      "Opensteer runs on Studio Mac. Agents reach your other devices through it.",
     );
-    expect(thisMac.home).toMatchObject({
+    expect(thisMac.main).toMatchObject({
       title: "Studio Mac",
-      detail: "This Mac · Home · Running",
+      detail: "This Mac · Running",
       symbol: "laptop",
+      backedUp: null,
     });
-    expect(screen({ kind: "mac", from: "exposure" }).home.detail).toBe("Home · Online");
-    expect(screen({ kind: "server", from: "exposure" }).home).toMatchObject({
-      detail: "Home · Server · Online",
+    expect(screen({ kind: "mac", from: "exposure" }).main.detail).toBe("Online");
+    expect(screen({ kind: "server", from: "exposure" }).main).toMatchObject({
+      detail: "Online",
       symbol: "server",
     });
     const cloud = screen({ kind: "cloud", from: "account" });
-    expect(cloud.home).toMatchObject({
+    expect(cloud.main).toMatchObject({
       title: "Cloud Computer",
-      detail: "Home · Always on",
+      detail: "Always on",
       symbol: "cloud",
+      backedUp: null,
     });
-    expect(cloud.lead).toContain("lives on your Cloud Computer.");
+    expect(cloud.lead).toContain("runs on your Cloud Computer.");
   });
 
-  it("lists every other Device, not the Home, in the Devices section", () => {
-    const view = screen({ kind: "mac", from: "exposure" }, [home, machine("MacBook Air")]);
-    expect(view.devices.map(({ title }) => title)).toEqual(["MacBook Air"]);
+  it("uses the real status on the main computer card when it is asleep, offline, or stopped", () => {
+    const asleepHome = machine("Studio Mac", {
+      kind: "home",
+      ownership: "deployment",
+      status: "offline",
+      asleepSince: "2026-11-20T10:00:00.000Z",
+      lastSeenAt: "2026-11-20T10:00:00.000Z",
+    });
+    expect(screen({ kind: "mac", from: "exposure" }, [asleepHome]).main.detail).toBe(
+      "Asleep · seen 2h",
+    );
+    const offlineHome = machine("Studio Mac", {
+      kind: "home",
+      ownership: "deployment",
+      status: "offline",
+      lastSeenAt: null,
+    });
+    expect(screen({ kind: "server", from: "exposure" }, [offlineHome]).main.detail).toBe("Offline");
+    const stoppedHome = machine("Studio Mac", {
+      kind: "home",
+      ownership: "deployment",
+      status: "online",
+      agentsStoppedSince: "2026-11-20T11:30:00.000Z",
+    });
+    expect(screen({ kind: "this-mac", from: "this-device" }, [stoppedHome]).main.detail).toMatch(
+      /^Stopped on Studio Mac · since /u,
+    );
+  });
+
+  it("formats backedUp when the client holds a Cloud Computer backup time, and omits it otherwise", () => {
+    const backedUp = screen({ kind: "cloud", from: "account" }, [home], {
+      lastBackupAt: "2026-11-20T10:00:00.000Z",
+    });
+    expect(backedUp.main.backedUp).toBe("Backed up 2h ago");
+    expect(
+      screen({ kind: "cloud", from: "account" }, [home], { lastBackupAt: null }).main.backedUp,
+    ).toBeNull();
+    expect(
+      screen({ kind: "this-mac", from: "this-device" }, [home], {
+        lastBackupAt: "2026-11-20T10:00:00.000Z",
+      }).main.backedUp,
+    ).toBeNull();
+  });
+
+  it("groups Computers (with Main first) and Phones, including server, unknown, phone, agent-phone and phoneDisplay", () => {
+    const iPhone = machine("Alex’s iPhone", { kind: "phone" });
+    const agentPhone = machine("Spare Pixel", { kind: "agent-phone" });
+    const screenPhone = mockIphoneScreenDevice("ready");
+    const linuxBox = machine("Build box", { kind: "server" });
+    const mysteryBox = machine("Mystery box", { kind: "unknown" });
+    const secondMac = machine("MacBook Air", { kind: "computer" });
+    const service: MachineSummary = {
+      ...machine("Relay", {
+        kind: "computer",
+        ownership: "deployment",
+        allowedModules: ["browser"],
+      }),
+      capabilities: undefined,
+    };
+    const view = screen(
+      { kind: "mac", from: "exposure" },
+      [linuxBox, secondMac, mysteryBox, home, iPhone, agentPhone, screenPhone, service],
+      { hereId: secondMac.id },
+    );
+    expect(
+      view.computers.map(({ title, main, thisDevice }) => ({ title, main, thisDevice })),
+    ).toEqual([
+      { title: "Studio Mac", main: true, thisDevice: false },
+      { title: "MacBook Air", main: false, thisDevice: true },
+      { title: "Build box", main: false, thisDevice: false },
+      { title: "Mystery box", main: false, thisDevice: false },
+    ]);
+    expect(view.phones.map(({ title, main, thisDevice }) => ({ title, main, thisDevice }))).toEqual(
+      [
+        { title: "Alex’s iPhone", main: false, thisDevice: false },
+        { title: "Spare Pixel", main: false, thisDevice: false },
+        { title: "Work iPhone", main: false, thisDevice: false },
+      ],
+    );
+  });
+
+  it("orders This device first in Phones, and Main then This device in Computers", () => {
+    const phoneA = machine("Phone A", { kind: "phone" });
+    const phoneHere = machine("Phone B", { kind: "phone" });
+    const phoneC = machine("Phone C", { kind: "phone" });
+    const view = screen({ kind: "mac", from: "exposure" }, [home, phoneA, phoneHere, phoneC], {
+      hereId: phoneHere.id,
+    });
+    expect(view.phones.map(({ title, thisDevice }) => [title, thisDevice])).toEqual([
+      ["Phone B", true],
+      ["Phone A", false],
+      ["Phone C", false],
+    ]);
+  });
+
+  it("renders the main card from deploymentName with no Main row when no home machine is listed", () => {
+    const other = machine("MacBook Air", { kind: "computer" });
+    const view = screen({ kind: "mac", from: "exposure" }, [other], {
+      deploymentName: "Alex’s Studio",
+    });
+    expect(view.main).toMatchObject({
+      machineId: null,
+      title: "Alex’s Studio",
+      detail: "Online",
+      symbol: "laptop",
+      backedUp: null,
+    });
+    expect(view.computers.map(({ title, main }) => [title, main])).toEqual([
+      ["MacBook Air", false],
+    ]);
+    expect(view.phones).toEqual([]);
+  });
+
+  it("keeps cut words out of devicesCopy and every produced screen row", () => {
+    // Ids explicitly deferred to a later phase (none currently contain the cut words below).
+    const deferredIds: ReadonlySet<DevicesCopyId> = new Set(["home.remoteAccess"]);
+    const cutWords = /\bHome\b|Server|Agent Phone|\bpair/i;
+    const copyViolations: string[] = [];
+    for (const [id, value] of Object.entries(devicesCopy) as [DevicesCopyId, string][]) {
+      if (deferredIds.has(id)) continue;
+      // Strip `{placeholder}` tokens so only user-visible words are scanned.
+      if (cutWords.test(value.replace(/\{\w+\}/gu, ""))) copyViolations.push(`${id}: ${value}`);
+    }
+    expect(copyViolations).toEqual([]);
+
+    const view = screen(
+      { kind: "server", from: "exposure" },
+      [
+        home,
+        machine("Build box", { kind: "server" }),
+        machine("Spare Pixel", { kind: "agent-phone" }),
+        machine("Alex’s iPhone", { kind: "phone" }),
+      ],
+      { hereId: home.id },
+    );
+    const produced = [
+      view.title,
+      view.lead,
+      view.main.title,
+      view.main.detail,
+      view.main.backedUp ?? "",
+      view.alsoSignedInCaption,
+      ...view.computers.flatMap((row) => [row.title, row.detail]),
+      ...view.phones.flatMap((row) => [row.title, row.detail]),
+    ];
+    for (const text of produced) expect(text).not.toMatch(cutWords);
   });
 });
 
@@ -396,18 +546,10 @@ describe("a server Home's page", () => {
   });
 });
 
-describe("why the Home's own device can't be removed", () => {
-  it("names what the Home is, and calls only a Mac a Mac", () => {
-    expect(homeKeptWords("this-mac")).toBe(
-      "Your Opensteer lives on this Mac, so it can’t be removed.",
-    );
-    expect(homeKeptWords("mac")).toBe(homeKeptWords("this-mac"));
-    expect(homeKeptWords("cloud")).toBe(
-      "Your Opensteer lives on this Cloud Computer, so it can’t be removed.",
-    );
-    expect(homeKeptWords("server")).toBe(
-      "Your Opensteer lives on this server, so it can’t be removed.",
-    );
+describe("why the main computer can't be removed", () => {
+  it("says it is your main computer for every kind", () => {
+    for (const kind of ["this-mac", "mac", "server", "cloud"] as const)
+      expect(homeKeptWords(kind)).toBe("This is your main computer, so it can’t be removed.");
   });
 });
 
@@ -452,9 +594,12 @@ describe("temporary computers on the Devices screen", () => {
       devicesAvailable: true,
       now,
     });
-    expect(view.devices.map(({ title, temporary }) => ({ title, temporary }))).toEqual([
-      { title: "Work Mac", temporary: false },
-      { title: "Cloud box", temporary: true },
+    expect(
+      view.computers.map(({ title, main, temporary }) => ({ title, main, temporary })),
+    ).toEqual([
+      { title: "Studio Mac", main: true, temporary: false },
+      { title: "Work Mac", main: false, temporary: false },
+      { title: "Cloud box", main: false, temporary: true },
     ]);
     expect(
       deviceScreenRow(temp, { thisDevice: false, devicesAvailable: true, now }).temporary,
