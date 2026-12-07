@@ -143,7 +143,9 @@ export function connectionStateDescription(
   const words = areas.map((area) =>
     area === "connections"
       ? "connections: this connection and its grant. Use connectionId for activity and before for its next page." +
-        (wholeHome ? " At Full access, the Agents directory and its activity." : "")
+        (wholeHome
+          ? " Your whole-Home grant also reads the Agents directory and its activity."
+          : "")
       : area === "devices"
         ? "devices: granted devices."
         : stateAreaWords[area],

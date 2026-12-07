@@ -410,7 +410,7 @@ export class AppBridgeService {
           if (!active) return;
           if (checkConnection && subscribed("connections")) {
             const holder = await agentCommandScope(this.#store.database)(active);
-            if (holder !== "gone" && connectionDirectoryScope(holder) === "all")
+            if (holder !== "gone" && connectionDirectoryScope(holder.execution) === "all")
               kinds.add("connections");
           }
           if (active.grant.scope === "selected") {
