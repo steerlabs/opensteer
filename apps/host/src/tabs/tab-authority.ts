@@ -13,7 +13,9 @@ import {
 } from "@opensteer/core";
 import {
   OpensteerStore,
-  PluginRegistryStore,
+  PluginStore,
+  pluginListLimit,
+  findPersonalSettings,
   integrationConnectionGrantTarget,
   resolveResourceAccess,
   admitExecution,
@@ -172,8 +174,9 @@ function tabTargetAuthority(
     .where("ownerId", "=", ownerId)
     .where("archivedAt", "is", null);
   let profiles: ReturnType<typeof profileRows.execute> | undefined;
-  const pluginRows = new PluginRegistryStore(database).placements(ownerId);
-  let plugins: ReturnType<typeof pluginRows.execute> | undefined;
+  const pluginRows = () =>
+    new PluginStore(database).inventoryPage(ownerId, { limit: pluginListLimit });
+  let plugins: ReturnType<typeof pluginRows> | undefined;
   const check = async (
     targetInput: TabTarget | TabWrite,
     required: ResourceAccessLevel = "read",
@@ -199,12 +202,17 @@ function tabTargetAuthority(
     let computerId = "computerId" in target ? target.computerId : undefined;
     let pluginId: string | undefined;
     if (target.kind === "plugin") {
-      const plugin = (await (plugins ??= pluginRows.execute())).find(
+      const plugin = (await (plugins ??= pluginRows())).items.find(
         (plugin) => plugin.id === target.pluginId,
       );
-      if (!plugin || plugin.deleting) return false;
+      if (!plugin) return false;
       pluginId = plugin.id;
-      computerId = await new OpensteerStore(database).requireSelfDeviceId(plugin.computerId);
+      // A page is on its server's computer, or on the Home's own.
+      const place =
+        plugin.placement?.computerId ??
+        (await findPersonalSettings(database))?.agentHome.computerId;
+      if (!place) return false;
+      computerId = await new OpensteerStore(database).requireSelfDeviceId(place);
     } else if (profileId) {
       const profile = (await (profiles ??= profileRows.execute())).find(
         (profile) => profile.id === profileId,

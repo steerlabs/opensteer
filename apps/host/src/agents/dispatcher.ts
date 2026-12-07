@@ -71,7 +71,7 @@ import {
   openRequestResponse,
   type RequestResponseVault,
 } from "../identity/request-response-vault.js";
-import type { PluginPackagesTokenService } from "../local-servers/plugin-package-service.js";
+import type { PluginPackagesTokenService } from "../plugins/parts/server-source.js";
 import type { EgressService } from "../server/egress-service.js";
 import { computeMachineAccess } from "../shell/machine-access-run-context.js";
 import { agentInstructionsUnusable } from "../threads/agent-home-files.js";

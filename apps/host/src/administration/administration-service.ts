@@ -48,7 +48,6 @@ export type AdministrationDependencies = Pick<
   | "authenticator"
   | "store"
   | "commands"
-  | "apps"
   | "browser"
   | "browserSources"
   | "shellControl"

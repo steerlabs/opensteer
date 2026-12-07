@@ -56,7 +56,7 @@ import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import type { Kysely } from "kysely";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
-import type { HostedAppsClientPort } from "../apps/hosted-apps-client.js";
+import type { HostedAppsClientPort } from "./hosted-apps-client.js";
 import type { PagesPart } from "./parts/pages-part.js";
 
 /**
@@ -187,7 +187,8 @@ export class PluginHosting {
         await hostedApps.revokeAccess(appId, proposedAccessId).catch(() => undefined);
       }
       if (current.hosted.status === "unshared" && current.hosted.live) {
-        await this.#hosting.updateHostedDeployment(ownerId, appId, {
+        await this.#hosting
+          .updateHostedDeployment(ownerId, appId, {
             ...current.hosted,
             status: "live",
             unsharedAt: null,
@@ -350,7 +351,8 @@ export class PluginHosting {
       };
       // Written only while the attempt is still open: a Disconnect or cancel that ended it while
       // `register()` was out leaves it ended, and it is never shipped.
-      const open = await this.#hosting.upsertHostedDeployment(ownerId, app.id, hostedRecord(registered, { operation }))
+      const open = await this.#hosting
+        .upsertHostedDeployment(ownerId, app.id, hostedRecord(registered, { operation }))
         .catch(async (error: unknown) => {
           if (!(error instanceof OpensteerError && error.code === "not_found")) throw error;
           // The app was deleted while `register()` was out: its cloud record, which may have
@@ -1157,11 +1159,7 @@ export class PluginHosting {
         );
     }
     await hostedApps.remove(appId);
-    if (
-      !attempt ||
-      (await hostedAttempt(this.#database, attempt.id))?.terminalEvidenceAt
-    )
-      return;
+    if (!attempt || (await hostedAttempt(this.#database, attempt.id))?.terminalEvidenceAt) return;
     const fenced = await hostedApps.cancel(appId, { operationId: attempt.id });
     if (!fenced.operation?.terminal)
       throw new OpensteerError({ code: "internal", message: "The publish is still in flight." });

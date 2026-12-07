@@ -47,7 +47,7 @@ import {
 import { z } from "zod";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
 import { unversionedRoute } from "../server/unversioned-route.js";
-import type { AppBridgeService } from "../apps/app-bridge.js";
+import type { AppBridgeService } from "./plugin-bridge.js";
 import type { PagesPart } from "./parts/pages-part.js";
 import type { ServerPart } from "./parts/server-part.js";
 import type { PluginCatalogue, PluginPage } from "./plugin-catalogue.js";
@@ -1342,10 +1342,13 @@ export class PluginPages {
     if (!/^text\/html(?:;|$)/iu.test(raw.headers["content-type"] ?? ""))
       return { status: raw.status, headers: outgoing, body: stream };
     let html = Buffer.from(
-      await readBoundedResponse(new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>), {
-        maximumBytes: appMaxBytes,
-        signal: input.signal,
-      }),
+      await readBoundedResponse(
+        new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>),
+        {
+          maximumBytes: appMaxBytes,
+          signal: input.signal,
+        },
+      ),
     ).toString("utf8");
     if (input.prefix) html = capabilityDocument(html, input.prefix);
     html = prepareAppHtml(html, input.theme, !!input.originMode, {

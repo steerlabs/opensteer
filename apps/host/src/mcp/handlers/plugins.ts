@@ -19,7 +19,8 @@ import {
 import type { PluginChange } from "@opensteer/protocol";
 import {
   commandNotFoundMessage,
-  PluginRegistryStore,
+  PluginStore,
+  pluginListLimit,
   type OpensteerStore,
   type PluginAgentStore,
 } from "@opensteer/database";
@@ -35,7 +36,7 @@ import type { PluginService } from "../../plugins/plugin-service.js";
 import type { PluginAuthority } from "../../plugins/plugin-authority.js";
 import type { PluginOwnerApi } from "../../plugins/plugin-owner-api.js";
 import { pluginInputNext, type PluginExecutions } from "../../plugins/plugin-executions.js";
-import type { LocalProviders } from "../../plugins/local-providers.js";
+import type { HostProviders } from "../../plugins/host-providers.js";
 import {
   PluginServiceError,
   type PluginConsent,
@@ -63,7 +64,7 @@ export class PluginToolHandlers {
   readonly options: {
     service: PluginService;
     /** Device data apps and local servers, which list beside plugins. */
-    localProviders?: Pick<LocalProviders, "providers">;
+    localProviders?: Pick<HostProviders, "providers">;
     authority: PluginAuthority;
     executions: PluginExecutions;
     command?: NonNullable<AgentToolHandlers["opensteer_command"]>;
@@ -520,14 +521,17 @@ export class PluginToolHandlers {
       const receiptTarget = receipt.target.grant;
       if (receiptTarget.kind !== "plugin") throw unavailable();
       const originTarget = canonicalJson(receiptTarget.target);
-      const pinnedServerId = receipt.target.serverId
+      // A server's tools are called under its provider name: its transport's, else the plugin's.
+      const [pinned] = receipt.target.serverId
         ? (
-            await new PluginRegistryStore(o.store.database).serverBackend(
-              caller.userId,
-              receipt.target.serverId,
-            )
-          )?.legacyId
-        : undefined;
+            await new PluginStore(o.store.database).inventoryPage(caller.userId, {
+              pluginIds: [receipt.target.serverId],
+              limit: 1,
+            })
+          ).items
+        : [];
+      const pinnedServerId =
+        pinned?.server && pinned.placement ? (pinned.transportId ?? pinned.id) : undefined;
       const provider = (await providers()).find((item) =>
         receipt.target.serverId
           ? item.id === `app_server_${pinnedServerId}`
@@ -548,8 +552,13 @@ export class PluginToolHandlers {
     const serverId = target.plugin.startsWith("app_server_")
       ? target.plugin.slice("app_server_".length)
       : undefined;
-    const registry = new PluginRegistryStore(o.store.database);
-    const pluginId = serverId ? await registry.localServerId(serverId) : target.plugin;
+    const pluginId = serverId
+      ? (
+          await new PluginStore(o.store.database).inventoryPage(caller.userId, {
+            limit: pluginListLimit,
+          })
+        ).items.find((item) => item.server && (item.transportId ?? item.id) === serverId)?.id
+      : target.plugin;
     if (!pluginId) throw unavailable();
     const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;
     if (continuation) {

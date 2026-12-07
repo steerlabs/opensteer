@@ -52,12 +52,7 @@ import {
   signOutDeviceSession,
 } from "./administration/device-removal.js";
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
-import {
-  requirePersonalOwner,
-  needsYouPage,
-  personTaskReader,
-  PluginRegistryStore,
-} from "@opensteer/database";
+import { requirePersonalOwner, needsYouPage, personTaskReader } from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -84,11 +79,14 @@ import {
   type ConnectionOAuth,
 } from "./mcp/connections/index.js";
 import { afterResponse } from "./server/after-response.js";
-import type { AppService } from "./apps/app-service.js";
-import { registerAppCertificateRoute } from "./apps/app-certificate.js";
-import { AppBridgeService } from "./apps/app-bridge.js";
-import { AppGateway, hasAppAuthority, registryPages } from "./apps/app-gateway.js";
-import { registerAppRoutes } from "./apps/app-routes.js";
+import { AppBridgeService, type AppBridgeServiceOptions } from "./plugins/plugin-bridge.js";
+import {
+  PluginPageGateway,
+  hasAppAuthority,
+  registerPluginPageRoutes,
+  type PluginPages,
+} from "./plugins/plugin-page-gateway.js";
+import { registerAppCertificateRoute, type PluginTunnel } from "./plugins/plugin-tunnel.js";
 
 import { AgentPhoneUpdateHub } from "./agent-phone/update-hub.js";
 import type { AgentPhoneUpdateRelease } from "./agent-phone/update-release.js";
@@ -325,8 +323,6 @@ import {
   deviceCommand,
   type DeviceRpcOptions,
 } from "./devices/device-routes.js";
-import type { LocalServerService } from "./local-servers/local-server-service.js";
-import type { LocalServerRegistry } from "./local-servers/local-server-registry.js";
 import type { LocalBootstrapService } from "./runtime/local-bootstrap.js";
 import {
   projectMachines,
@@ -479,10 +475,13 @@ export interface HostServerDependencies {
   readonly fetch?: typeof globalThis.fetch;
   readonly attachments: AttachmentService;
   readonly runFiles: RunFileRelay;
-  readonly apps: AppService;
+  /** Every plugin's page, whatever part serves it, and the tunnel a server's page comes through. */
+  readonly pluginPages: Pick<PluginPages, "page" | "respond" | "connect" | "authorizeView">;
+  readonly pluginTunnel: Pick<PluginTunnel, "accept">;
+  readonly pluginBridge: Pick<AppBridgeServiceOptions, "kv" | "onRevoked">;
   readonly appOriginSigningKey: Uint8Array;
   readonly appRealOrigins: boolean;
-  /** A networked Home's app host suffix; see `AppGateway`. */
+  /** A networked Home's app host suffix; see `PluginPageGateway`. */
   readonly appHostSuffix?: string;
   /**
    * The ids of this Home's published apps and active plugin pages: what the Home's proxy asks
@@ -545,9 +544,7 @@ export interface HostServerDependencies {
     readonly definitions: DeviceRpcOptions["definitions"];
     readonly devices: DeviceService;
     readonly listConnections: DeviceRpcOptions["listConnections"];
-    readonly localServers: LocalServerService;
-    readonly localServerRegistry: LocalServerRegistry;
-    readonly skills: import("./local-servers/plugin-package-service.js").PluginPackageService;
+    readonly skills: Pick<import("./plugins/parts/server-source.js").ServerSources, "stream">;
   };
   /** Shared with Runner registration so live sign-in attempts resume on reconnect. */
   readonly harnessAuthenticationCoordinator: HarnessAuthenticationCoordinator;
@@ -659,28 +656,16 @@ export async function createHostServer(
       }
     };
   const appBridge = new AppBridgeService({
-    apps: dependencies.apps,
+    ...dependencies.pluginBridge,
     store: dependencies.store,
     agentTools: dependencies.agentTools,
     realtime: dependencies.realtime,
     ownerTools: dependencies.plugins,
   });
-  const appGateway = new AppGateway({
-    apps: dependencies.apps,
+  const appGateway = new PluginPageGateway({
+    pages: dependencies.pluginPages,
     bridge: appBridge,
-    ...(dependencies.plugins?.pages ? { plugins: dependencies.plugins.pages } : {}),
     identity: dependencies.authenticator.identity,
-    ...registryPages(new PluginRegistryStore(dependencies.store.database)),
-    staticPages: {
-      find: (owner, pluginId, version) =>
-        new PluginRegistryStore(dependencies.store.database).staticPage(
-          owner,
-          pluginId,
-          version,
-          true,
-        ),
-      respond: (...input) => dependencies.apps.staticPageResponse(...input),
-    },
     signingKey: dependencies.appOriginSigningKey,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
     deploymentId: dependencies.discovery.document.deploymentId,
@@ -688,6 +673,7 @@ export async function createHostServer(
     ...(dependencies.appHostSuffix ? { appHostSuffix: dependencies.appHostSuffix } : {}),
   });
   appGateway.installHttp(app);
+  dependencies.pluginBridge.onRevoked((pluginId) => appGateway.revoke(pluginId));
   dependencies.plugins?.gateway(appGateway);
   dependencies.assets?.register(app);
   installPersonalVersionGate(app);
@@ -792,10 +778,10 @@ export async function createHostServer(
       else socketServer.options.maxPayload = limit;
     }
   };
-  registerAppRoutes(
+  registerPluginPageRoutes(
     app,
-    dependencies.apps,
-    dependencies.plugins?.pages,
+    dependencies.pluginTunnel,
+    dependencies.pluginPages,
     () => dependencies.homeOrigins?.() ?? [dependencies.discovery.document.canonicalOrigin],
   );
   if (dependencies.plugins?.webhooks)

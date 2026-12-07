@@ -7,7 +7,7 @@
  */
 import { createHash } from "node:crypto";
 import { OpensteerError, type UserId } from "@opensteer/core";
-import { PluginRegistryStore, type OpensteerStore } from "@opensteer/database";
+import { PluginStore, type OpensteerStore } from "@opensteer/database";
 import type { HomeCallInput, HomeCallResult, PluginCaller } from "./engine-protocol.js";
 import { pluginOwnerId } from "./engine-protocol.js";
 import type { EngineProcess } from "./engine-process.js";
@@ -92,20 +92,18 @@ export class PluginHomeCalls {
   }
 
   async call(owner: UserId, input: HomeCallInput, signal?: AbortSignal): Promise<HomeCallResult> {
-    const active = await new PluginRegistryStore(this.#options.database).activeVersion(
-      owner,
-      input.plugin,
-    );
-    // Only the active version calls anything; a version being replaced has lost the Home.
-    if (!active || active.sandbox?.deploymentId !== input.deployment) return refused();
-    if (await this.#off(owner, input.plugin)) return refused();
+    const active = await new PluginStore(this.#options.database).get(owner, input.plugin);
+    // Only the active version calls anything; a version being replaced has lost the Home. The
+    // person turned the plugin Off: nothing of it reaches the Home.
+    if (!active || active.version?.sandbox?.deploymentId !== input.deployment) return refused();
+    if (active.access === "off") return refused();
     const execution =
       input.execution === undefined ? undefined : await this.#execution(owner, input.execution);
     if (execution === null) return refused();
     const binding = {
       userId: owner,
       pluginId: input.plugin,
-      version: active.version,
+      version: active.activeVersion,
       generation: active.activationGeneration,
     };
     const operationKey = homeOperationKey(input);
@@ -145,7 +143,7 @@ export class PluginHomeCalls {
             input.name ?? "",
             toolInput(input.input),
             {
-              version: active.version,
+              version: active.activeVersion,
               generation: active.activationGeneration,
               ...identity,
             },
@@ -156,17 +154,6 @@ export class PluginHomeCalls {
     } catch (error) {
       return failure(error);
     }
-  }
-
-  /** The person turned the plugin Off: nothing of it reaches the Home. */
-  async #off(owner: UserId, plugin: string) {
-    const settings = await this.#options.database
-      .selectFrom("pluginAgentSettings")
-      .select("access")
-      .where("ownerUserId", "=", owner)
-      .where("pluginId", "=", plugin)
-      .executeTakeFirst();
-    return settings?.access === "off";
   }
 
   /**

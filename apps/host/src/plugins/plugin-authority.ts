@@ -20,7 +20,8 @@ import {
   runnerTransportGrantAccess,
   OpensteerStore,
   PluginAgentStore,
-  PluginRegistryStore,
+  PluginStore,
+  pluginListLimit,
   TriggerStore,
   type DatabaseSchema,
   liveConnection,
@@ -305,13 +306,24 @@ export class PluginAuthority {
     }
     if (input.execution && !handoff) await this.options.beforeAuthorize?.();
     signal?.throwIfAborted();
-    const [settings, components] = await Promise.all([
+    // A server's tools are granted and called under its provider name beside the plugin's own.
+    const plugins = new PluginStore(settingsStore.database);
+    const named = input.plugin?.startsWith("app_server_") ? undefined : input.plugin;
+    const [settings, inventory] = await Promise.all([
       settingsStore.settings(owner),
-      new PluginRegistryStore(settingsStore.database).componentProviders(owner, input.plugin),
+      plugins.inventoryPage(owner, {
+        limit: pluginListLimit,
+        ...(named ? { pluginIds: [named] } : {}),
+      }),
     ]);
-    const aliases = components.flatMap((row) =>
-      row.id ? [{ ...row, id: row.id, alias: `app_server_${row.legacyId}` }] : [],
-    );
+    const aliases = inventory.items.flatMap((row) => {
+      const alias = `app_server_${row.transportId ?? row.id}`;
+      return row.server && row.placement && (!input.plugin || named || alias === input.plugin)
+        ? [{ id: row.id, alias, sandbox: row.sandbox }]
+        : [];
+    });
+    const deployment = async (pluginId: string) =>
+      (await plugins.get(owner, pluginId))?.version?.sandbox?.deploymentId;
     // The person's switch on each plugin; a read-only entry comes only from a grant or a session.
     let grants: Record<string, "all" | "read-only" | "off"> = Object.fromEntries(
       settings.flatMap((s) =>
@@ -328,10 +340,9 @@ export class PluginAuthority {
       if (access) grants[alias] = access;
     }
     const part = aliases.find((entry) => entry.id === input.plugin && entry.sandbox);
-    const serverComponent = part?.sandbox && {
-      id: part.alias,
-      deployment: part.sandbox.deploymentId,
-    };
+    const partDeployment = part && (await deployment(part.id));
+    const serverComponent = part &&
+      partDeployment && { id: part.alias, deployment: partDeployment };
     if (input.plugin && input.write && (grants[input.plugin] ?? "all") !== "all")
       return { allowed: false, grants };
     if (input.caller === pluginOwnerId) {
@@ -342,11 +353,7 @@ export class PluginAuthority {
           (input.version && input.version !== pinned.version)
         )
           return { allowed: false };
-        const current = await new PluginRegistryStore(settingsStore.database).activeVersion(
-          owner,
-          pinned.pluginId,
-        );
-        if (current?.sandbox?.deploymentId !== pinned.version) return { allowed: false };
+        if ((await deployment(pinned.pluginId)) !== pinned.version) return { allowed: false };
       }
       const access = input.plugin ? (grants[input.plugin] ?? "all") : "all";
       if (
@@ -376,14 +383,12 @@ export class PluginAuthority {
     )
       return { allowed: false };
     const session = scope?.session;
-    const boundComponent =
+    const bound =
       session?.program &&
-      aliases.some(
-        (part) =>
-          part.alias === input.plugin &&
-          part.id === session.plugin &&
-          part.sandbox?.deploymentId === session.version,
+      aliases.find(
+        (part) => part.alias === input.plugin && part.id === session.plugin && part.sandbox,
       );
+    const boundComponent = bound && (await deployment(bound.id)) === session.version;
     if (
       session &&
       (session.signal?.aborted ||

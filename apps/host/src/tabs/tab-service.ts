@@ -1,5 +1,5 @@
 import type { OpensteerStore } from "@opensteer/database";
-import { PluginRegistryStore, requireSelfDeviceId } from "@opensteer/database";
+import { PluginStore, findPersonalSettings, requireSelfDeviceId } from "@opensteer/database";
 import { normalizeToolError } from "@opensteer/agent-tools";
 import {
   OpensteerError,
@@ -1779,7 +1779,10 @@ export class TabService implements TabServicePort {
   }
 }
 
-type PluginPageActivation = NonNullable<Awaited<ReturnType<PluginRegistryStore["pageActivation"]>>>;
+interface PluginPageActivation {
+  readonly version: number;
+  readonly generation: number;
+}
 type PluginTabPage = NonNullable<Awaited<ReturnType<PluginTabPort["page"]>>>;
 
 /**
@@ -1787,19 +1790,19 @@ type PluginTabPage = NonNullable<Awaited<ReturnType<PluginTabPort["page"]>>>;
  * page in the active version), the plugin's name, and the computer its page is placed on.
  */
 async function pluginPage(database: TabDatabase, ownerId: UserId, pluginId: string) {
-  const registry = new PluginRegistryStore(database);
-  const activation = await registry.pageActivation(ownerId, pluginId);
-  const placement = activation
-    ? await registry
-        .placements(ownerId)
-        .where("plugin.id", "=", pluginId)
-        .where("plugin.deleting", "=", false)
-        .executeTakeFirst()
-    : undefined;
-  if (!activation || !placement) notFound();
-  return {
-    activation,
-    name: placement.name,
-    computerId: await requireSelfDeviceId(database, placement.computerId),
+  const { items } = await new PluginStore(database).inventoryPage(ownerId, {
+    pluginIds: [pluginId],
+    limit: 1,
+  });
+  const plugin = items[0];
+  if (!plugin || plugin.access === "off" || plugin.pageSource === null) notFound();
+  // A page is on its server's computer, or on the Home's own.
+  const place =
+    plugin.placement?.computerId ?? (await findPersonalSettings(database))?.agentHome.computerId;
+  if (!place) notFound();
+  const activation: PluginPageActivation = {
+    version: plugin.version,
+    generation: plugin.activationGeneration,
   };
+  return { activation, name: plugin.name, computerId: await requireSelfDeviceId(database, place) };
 }

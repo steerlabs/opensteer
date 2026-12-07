@@ -466,7 +466,7 @@ export class PluginPublisher {
     });
   }
 
-/** The receipt of this publish when it committed, whether or not its reply arrived. */
+  /** The receipt of this publish when it committed, whether or not its reply arrived. */
   async #landed(reserve: () => Promise<PluginReservation>): Promise<PluginCommitReceipt | null> {
     const again = await reserve().catch(() => {
       throw new OperationOutcomeUnknown(
@@ -517,11 +517,11 @@ export class PluginPublisher {
       if (database.isTransaction && context.readmit)
         await context.readmit(database as Transaction<DatabaseSchema>);
       const subject = subjectOf(context);
-      // A person's approval stands in for the agent's own command rule; its standing still holds.
-      const execution =
-        subject.kind === "person" || (context.readmit && !context.authority)
-          ? await admitExecution(database, { ownerUserId: context.owner, subject })
-          : await admitPluginServerCommand(database, context.owner, subject, command);
+      // An agent's command answers to its command rule. A person's own, or their approval of an
+      // agent's ask, needs only the asker's standing.
+      const execution = context.authority
+        ? await admitPluginServerCommand(database, context.owner, subject, command)
+        : await admitExecution(database, { ownerUserId: context.owner, subject });
       if (
         homeSource &&
         (await admitPluginHomeSource(database, execution, this.#options.runnerActivity)).answer !==

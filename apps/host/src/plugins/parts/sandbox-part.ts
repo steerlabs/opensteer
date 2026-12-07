@@ -1,10 +1,11 @@
 import { OpensteerError, raisedBeforeEffect } from "@opensteer/core";
 import { z } from "zod";
-import type {
-  PluginCaller,
-  SandboxCommit,
-  SandboxFiles,
-  SandboxPublication,
+import {
+  PluginServiceError,
+  type PluginCaller,
+  type SandboxCommit,
+  type SandboxFiles,
+  type SandboxPublication,
 } from "../engine-protocol.js";
 import type { PluginService } from "../plugin-service.js";
 
@@ -25,8 +26,57 @@ export interface SandboxPartOptions {
   readonly service: Pick<PluginService, "install" | "activate" | "remove">;
   /** Reads a sandbox's source folder inside Agent home; a Home without one has no sandbox. */
   readonly folder?: (directory: string) => Promise<SandboxFiles>;
-  /** Says an engine refusal in the Home's words. */
-  readonly mapError: (error: unknown) => never;
+}
+
+/**
+ * Engine refusals keep their meaning on the wire; an engine that is starting says so. Two expected
+ * refusals of a version change are said plainly: a version whose migrations the plugin's data has
+ * moved past (the activation's migration check, the only `VersionBuildFailed` that is thrown rather
+ * than returned as a build error), and a change that lost to another one (`AppVersionChanged`).
+ */
+export function hostError(error: unknown): never {
+  if (error instanceof PluginServiceError) {
+    if (error.tag === "PluginBindingUnavailable")
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
+      );
+    const code =
+      error.code === "invalid"
+        ? "bad_request"
+        : error.code === "forbidden"
+          ? "forbidden"
+          : error.code === "cancelled" || error.code === "interrupted"
+            ? "timeout"
+            : "conflict";
+    throw new OpensteerError({
+      code,
+      message:
+        error.tag === "AppWebhooksActive"
+          ? "Remove this plugin's webhook subscriptions before removing the plugin."
+          : error.tag === "AppWorkflowsActive"
+            ? "Stop this plugin's workflow runs before removing the plugin."
+            : error.tag === "VersionBuildFailed"
+              ? "That older version isn't compatible with this plugin's data, so it can't be restored. The current version is still active."
+              : error.tag === "AppVersionChanged"
+                ? "Another change to this plugin finished first. Try again."
+                : error.message.slice(0, 1_000) || "The plugin engine refused this.",
+      reason:
+        error.tag === "AccountFieldsInvalid"
+          ? "plugin-key-invalid"
+          : error.tag === "AppWebhooksActive"
+            ? "plugin-webhooks-active"
+            : error.tag === "AppWorkflowsActive"
+              ? "plugin-workflows-active"
+              : error.tag === "VersionBuildFailed"
+                ? "plugin-version-incompatible"
+                : error.tag === "AppVersionChanged"
+                  ? "plugin-version-changed"
+                  : error.code === "unavailable"
+                    ? "plugin-engine-unavailable"
+                    : `plugin-${error.code}`,
+    });
+  }
+  throw error;
 }
 
 /**
@@ -85,7 +135,7 @@ export class SandboxPart {
         input.signal,
         input.readmit,
       )
-      .catch(this.#options.mapError);
+      .catch(hostError);
     return result.status === "installed"
       ? { status: "installed", ...(result.warnings ? { warnings: result.warnings } : {}) }
       : { status: "build-error", error: result.error };
@@ -109,7 +159,7 @@ export class SandboxPart {
         undefined,
         input.readmit,
       )
-      .catch(this.#options.mapError);
+      .catch(hostError);
   }
 
   /**
@@ -119,7 +169,7 @@ export class SandboxPart {
   async remove(pluginId: string, readmit?: () => Promise<void>): Promise<void> {
     await this.#options.service
       .remove({ plugin: pluginId }, owner, undefined, readmit)
-      .catch(this.#options.mapError);
+      .catch(hostError);
   }
 }
 

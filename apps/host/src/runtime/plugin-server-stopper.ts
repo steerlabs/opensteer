@@ -1,7 +1,7 @@
 import { hostedAttempt, pluginServerAttempt, type DatabaseSchema } from "@opensteer/database";
 import type { Kysely } from "kysely";
-import type { AppService } from "../apps/app-service.js";
-import type { LocalServerService } from "../local-servers/local-server-service.js";
+import type { ServerPart } from "../plugins/parts/server-part.js";
+import type { PluginHosting } from "../plugins/plugin-hosting.js";
 
 /**
  * Disconnect's stopper for one plugin attempt charged to a connection: a cloud publish, cancelled
@@ -10,18 +10,12 @@ import type { LocalServerService } from "../local-servers/local-server-service.j
 export async function stopPluginServerAttempt(
   database: Kysely<DatabaseSchema>,
   attemptId: string,
-  apps: Pick<AppService, "stopHostedAttempt" | "stopConnectionServer"> | undefined,
-  localServers: Pick<LocalServerService, "stopConnectionServer">,
+  hosting: Pick<PluginHosting, "stopAttempt">,
+  servers: Pick<ServerPart, "stopConnectionServer">,
 ): Promise<"ended" | "contact-lost" | undefined> {
   const hosted = await hostedAttempt(database, attemptId);
-  if (hosted) {
-    if (hosted.terminalEvidenceAt) return;
-    // No hosted service to ask: nothing can confirm the cancel. Not settled yet: ask again.
-    return apps ? apps.stopHostedAttempt(hosted.id) : "contact-lost";
-  }
+  if (hosted) return hosted.terminalEvidenceAt ? undefined : hosting.stopAttempt(hosted.id);
   const server = await pluginServerAttempt(database, attemptId);
   if (!server || server.terminalEvidenceAt) return;
-  if (server.backend === "http" || server.backend === "http-mcp")
-    return (await apps?.stopConnectionServer(server)) ?? "contact-lost";
-  return localServers.stopConnectionServer(server);
+  return servers.stopConnectionServer(server);
 }

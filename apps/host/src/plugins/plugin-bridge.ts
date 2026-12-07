@@ -12,15 +12,19 @@ import {
   type AuthSessionId,
   type UserId,
 } from "@opensteer/core";
-import { PluginRegistryStore, TabStore, type OpensteerStore } from "@opensteer/database";
+import {
+  PluginStore,
+  TabStore,
+  type OpensteerStore,
+  type PluginHostingStore,
+} from "@opensteer/database";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import type { AppTheme } from "@opensteer/shared/appFrame";
 import { z } from "zod";
-import { PluginHomeTools, type PluginHomeToolService } from "../plugins/plugin-home-tools.js";
-import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
-import { callOwnPluginTool } from "../plugins/plugin-own-tools.js";
+import { PluginHomeTools, type PluginHomeToolService } from "./plugin-home-tools.js";
+import type { PluginOwnerApi } from "./plugin-owner-api.js";
+import { callOwnPluginTool } from "./plugin-own-tools.js";
 import { tabReadAuthority } from "../tabs/tab-authority.js";
-import type { AppService } from "./app-service.js";
 
 export type AppBridgeEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv";
 
@@ -35,7 +39,9 @@ export interface AppBridgeInfo {
 }
 
 export interface AppBridgeServiceOptions {
-  readonly apps: Pick<AppService, "kvGet" | "kvList" | "kvSet" | "kvDelete" | "onBridgeRevoked">;
+  readonly kv: Pick<PluginHostingStore, "kvGet" | "kvList" | "kvSet" | "kvDelete">;
+  /** A plugin's version changed or it was removed: its open streams end. */
+  readonly onRevoked: (listener: (appId: AppId) => void) => () => void;
   readonly store: Pick<OpensteerStore, "database">;
   readonly agentTools: PluginHomeToolService;
   readonly ownerTools?: Pick<PluginOwnerApi, "callTool"> | undefined;
@@ -91,7 +97,8 @@ function parseOrBadRequest<T extends z.ZodType>(schema: T, value: unknown): z.in
 }
 
 export class AppBridgeService {
-  readonly #apps: AppBridgeServiceOptions["apps"];
+  readonly #kv: AppBridgeServiceOptions["kv"];
+  readonly #onRevoked: AppBridgeServiceOptions["onRevoked"];
   readonly #store: AppBridgeServiceOptions["store"];
   readonly #homeTools: PluginHomeTools;
   readonly #ownerTools: AppBridgeServiceOptions["ownerTools"];
@@ -102,7 +109,8 @@ export class AppBridgeService {
   readonly #kvListeners = new Map<string, Set<() => void>>();
 
   constructor(options: AppBridgeServiceOptions) {
-    this.#apps = options.apps;
+    this.#kv = options.kv;
+    this.#onRevoked = options.onRevoked;
     this.#store = options.store;
     this.#homeTools = new PluginHomeTools(options.store.database, options.agentTools);
     this.#ownerTools = options.ownerTools;
@@ -137,7 +145,7 @@ export class AppBridgeService {
   }
 
   async #active(userId: UserId, appId: AppId, calledVersion?: number, generation?: number) {
-    const plugin = await new PluginRegistryStore(this.#store.database).get(userId, appId);
+    const plugin = await new PluginStore(this.#store.database).get(userId, appId);
     if (!plugin?.activeVersion) throw unavailable();
     if (
       (calledVersion !== undefined && calledVersion !== plugin.activeVersion) ||
@@ -179,21 +187,21 @@ export class AppBridgeService {
     switch (envelope.method) {
       case "kv.get": {
         const { key } = parseOrBadRequest(kvGetParamsSchema, params);
-        return { entry: await this.#apps.kvGet(userId, appId, key) };
+        return { entry: await this.#kv.kvGet(userId, appId, key) };
       }
       case "kv.list": {
         const { prefix } = parseOrBadRequest(kvListParamsSchema, params);
-        return { entries: await this.#apps.kvList(userId, appId, prefix) };
+        return { entries: await this.#kv.kvList(userId, appId, prefix) };
       }
       case "kv.set": {
         const { key, value } = parseOrBadRequest(kvSetParamsSchema, params);
-        const entry = await this.#apps.kvSet(userId, appId, key, value);
+        const entry = await this.#kv.kvSet(userId, appId, key, value);
         this.#notifyKv(appId);
         return { entry };
       }
       case "kv.delete": {
         const { key } = parseOrBadRequest(kvDeleteParamsSchema, params);
-        const deleted = await this.#apps.kvDelete(userId, appId, key);
+        const deleted = await this.#kv.kvDelete(userId, appId, key);
         if (deleted) this.#notifyKv(appId);
         return { deleted };
       }
@@ -427,7 +435,7 @@ export class AppBridgeService {
 
     // Abort immediately when this app's grant/version is revoked or the owner's session logs out.
     unsubs.push(
-      this.#apps.onBridgeRevoked((revokedAppId) => {
+      this.#onRevoked((revokedAppId) => {
         if (revokedAppId === input.appId) close();
       }),
     );

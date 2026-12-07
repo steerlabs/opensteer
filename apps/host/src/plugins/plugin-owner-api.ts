@@ -12,14 +12,7 @@ import {
   EngineWebhookSetupSchema,
   EngineWebhookSchema,
 } from "./engine-feature-schemas.js";
-import {
-  OpensteerError,
-  raisedBeforeEffect,
-  type App,
-  type RunnerId,
-  type UserId,
-} from "@opensteer/core";
-import { callerLineage } from "../mcp/agent-caller.js";
+import { OpensteerError, type UserId } from "@opensteer/core";
 import {
   pluginDetailPageMax,
   pluginDetailPreview,
@@ -27,15 +20,12 @@ import {
   pluginReads,
   pluginRunsMax,
   pluginToolsMax,
-  pluginsInstalledPageMax,
   rpcSuccess,
   type HostApiHandlers,
   type HostApiServerContext,
   appShareNext,
   type PluginChange,
   type PluginResourceCategory,
-  type PluginServerSummaryView,
-  type PluginServerView,
   type PluginsInstalledFilter,
   type PluginCommand,
   type PluginCommandResult,
@@ -45,18 +35,14 @@ import {
   type PluginRequirementView,
   type PluginSummaryView,
   type PluginToolView,
-  type PluginVersionView,
 } from "@opensteer/protocol";
-import { admitPluginServerCommand } from "@opensteer/database";
 import type {
   AgentConnectionStore,
   AuthoritySubject,
   CommandIdentity,
   PluginAgentStore,
-  PluginBindingRequest,
+  PluginStore,
 } from "@opensteer/database";
-import { PluginRegistryStore } from "@opensteer/database";
-import { IntegrationServerIdSchema } from "@opensteer/integration-core/ids";
 import { requireSession } from "../server/rpc-context.js";
 import {
   PluginServiceError,
@@ -64,14 +50,18 @@ import {
   type EngineAccountMetadata,
   type PluginCaller,
   type PluginConsent,
-  type PluginInput,
   type PluginJson,
 } from "./engine-protocol.js";
 import type { PluginService, PluginServiceState } from "./plugin-service.js";
 import { keysetPage } from "./keyset-page.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import type { CommandProposal } from "../commands/actor.js";
-import { confirmedCommandFailure } from "../commands/command-effect.js";
+import { hostError } from "./parts/sandbox-part.js";
+import type { ServerPart } from "./parts/server-part.js";
+import type { CatalogueRow, PluginCatalogue } from "./plugin-catalogue.js";
+import type { PluginHosting } from "./plugin-hosting.js";
+import type { PluginPageGateway, PluginPages } from "./plugin-page-gateway.js";
+import type { PluginPublisher, PublisherContext } from "./plugin-publisher.js";
 
 type ServerCommand = Extract<
   PluginCommand,
@@ -90,31 +80,6 @@ type ShareCommand = Extract<
 >;
 type RemoveCommand = Extract<PluginCommand, { type: "plugins.remove" }>;
 type ActivateCommand = Extract<PluginCommand, { type: "plugins.version.activate" }>;
-type PageSource = NonNullable<PublishCommand["pageSource"]>;
-type ServerComponent = Awaited<ReturnType<PluginRegistryStore["reserveServerComponent"]>>;
-
-function publicationKey(command: PublishCommand, ownerId: UserId, authority?: CommandAuthority) {
-  return JSON.stringify([authority?.caller.key ?? ownerId, command.type, command.idempotencyKey]);
-}
-
-function invalidPublication(message: string) {
-  return raisedBeforeEffect(new OpensteerError({ code: "bad_request", message }));
-}
-
-function selectPageSource<P extends PageSource>(
-  requested: PageSource | undefined,
-  eligible: readonly P[],
-) {
-  if (requested !== undefined) {
-    const selected = eligible.find((source) => source === requested);
-    if (!selected) throw invalidPublication("Choose a page source this publication provides.");
-    return selected;
-  }
-  if (eligible.length > 1)
-    throw invalidPublication("Choose pageSource when more than one part serves a page.");
-  return eligible[0];
-}
-
 /**
  * The person's own authority over their plugins. Every call acts as the
  * personal owner; no caller context ever comes from a client.
@@ -150,74 +115,21 @@ type Service = Pick<
 
 export interface PluginOwnerApiOptions {
   readonly service: Service;
-  /** The canonical inventory every plugin list and version list reads. */
-  readonly registry: Pick<
-    PluginRegistryStore,
-    "enginePage" | "inventory" | "versions" | "engineVersion" | "pageActivation"
-  > &
-    Partial<Pick<PluginRegistryStore, "activeVersion">>;
-  readonly published?: {
-    readonly registry: Pick<
-      PluginRegistryStore,
-      | "backend"
-      | "engineVersion"
-      | "packageServer"
-      | "enginePublishedVersion"
-      | "admitPublication"
-      | "rename"
-    > &
-      Partial<
-        Pick<
-          PluginRegistryStore,
-          | "reserveServerComponent"
-          | "serverBackend"
-          | "serverToolNames"
-          | "recordInterruptedSandboxPublication"
-          | "componentBackend"
-          | "sandboxPublication"
-          | "pendingServerComponents"
-          | "abandonServerComponent"
-        >
-      >;
-    readonly apps: Pick<
-      import("../apps/app-service.js").AppService,
-      | "start"
-      | "stop"
-      | "delete"
-      | "read"
-      | "list"
-      | "rename"
-      | "grantAccess"
-      | "revokeAccess"
-      | "hostedLogs"
-      | "rollback"
-      | "publish"
-      | "place"
-      | "preparePages"
-      | "deployHosted"
-      | "cancelHosted"
-      | "removeHosted"
-    >;
-    readonly servers: Pick<
-      import("../local-servers/local-server-service.js").LocalServerService,
-      | "requestState"
-      | "place"
-      | "activateVersion"
-      | "prepareVersionActivation"
-      | "setServerSecrets"
-      | "serverSecrets"
-    >;
-    readonly packages: Pick<
-      import("../local-servers/local-server-registry.js").LocalServerRegistry,
-      "add" | "removePlugin" | "removePublishedServer"
-    >;
-    readonly deviceRunner: import("@opensteer/database").IntegrationPlatformStore["getDeviceSelfRunnerId"];
-  };
-  /** Reads a sandbox part's source from its folder inside Agent home for `plugins.publish`. */
-  readonly folder?: (
-    directory: string,
-  ) => Promise<Extract<PluginInput<"install">, { readonly kind: "files" }>>;
-  readonly pages?: import("./plugin-pages.js").PluginPages;
+  /** Every change to which parts a plugin has. */
+  readonly publisher: Pick<
+    PluginPublisher,
+    "publish" | "install" | "activate" | "remove" | "place"
+  >;
+  /** The inventory every plugin list, screen and version list reads. */
+  readonly catalogue: Pick<PluginCatalogue, "list" | "row" | "detail" | "versions">;
+  readonly plugins: Pick<PluginStore, "get" | "rename">;
+  /** Who a page is shared with, and its cloud copy. */
+  readonly hosting: Pick<
+    PluginHosting,
+    "grantAccess" | "revokeAccess" | "deploy" | "cancel" | "remove" | "logs"
+  >;
+  readonly server: Pick<ServerPart, "start" | "stop" | "secrets">;
+  readonly pages?: Pick<PluginPages, "view">;
   readonly webhooks?: {
     service: Pick<PluginService, "webhook" | "readStream">;
     origin: () => Promise<string | undefined>;
@@ -225,7 +137,6 @@ export interface PluginOwnerApiOptions {
   readonly settings: Pick<PluginAgentStore, "settings" | "versionAuthors" | "setAccess">;
   readonly connections?: Pick<AgentConnectionStore, "bindPlugin" | "preparePluginBinding">;
   readonly bindingChanged?: (owner: UserId) => void;
-  readonly database?: import("kysely").Kysely<import("@opensteer/database").DatabaseSchema>;
   readonly call?: import("./plugin-executions.js").PluginExecutions["callOwner"];
   /** Fulfils Requests waiting on this link; called after a person-reviewed link commits. */
   readonly accountLinked: (input: {
@@ -343,54 +254,9 @@ const iso = (value: unknown) => {
 const clip = (value: unknown, max: number) =>
   typeof value === "string" ? value.slice(0, max) : "";
 
-/** Plugins that need the person come first, as the list groups them. */
-const installedKey = (plugin: PluginSummaryView) =>
-  `${plugin.status === "ready" ? 1 : 0}\u0000${plugin.name.toLocaleLowerCase()}\u0000${plugin.id}`;
 const nameKey = (item: { name: string }) => item.name;
-const versionKey = (version: PluginVersionView) => String(version.version).padStart(16, "0");
-/** A cursor holds the filter it was made under; another filter's cursor is refused. */
-const installedScope = (filter: PluginsInstalledFilter) =>
-  `installed/${JSON.stringify([filter.hasPage ?? null, filter.query?.toLocaleLowerCase() ?? null])}`;
-
-/** A plugin the engine does not run, as its list shows it: no accounts, the registry's name. */
-function registrySummary(
-  row: {
-    readonly id: string;
-    readonly name: string;
-    readonly namespace: string | null;
-    readonly version: number | null;
-  },
-  settings: Settings | undefined,
-) {
-  return {
-    id: row.id,
-    name: row.name.slice(0, 240),
-    slug: (row.namespace ?? row.name).slice(0, 240),
-    icon: null,
-    iconRef: null,
-    author: settings?.author ?? ("agent" as const),
-    access: settings?.access ?? "all",
-    activeVersion: row.version === null ? null : String(row.version),
-    status: row.version === null ? ("not-built" as const) : ("ready" as const),
-    accounts: { required: 0, linked: 0 },
-  };
-}
-
-/** A local server's state as a plugin's server part: its computer, and whether it runs. */
-function localServerSummary(server: {
-  readonly runnerId: RunnerId | null;
-  readonly running: boolean;
-  readonly status: "active" | "disabled" | "needs-attention";
-  readonly statusDetail: string | null;
-}): PluginServerSummaryView {
-  // Older records used needs-attention for a deliberate stop.
-  const failed = server.status === "needs-attention" && server.statusDetail !== "Stopped.";
-  return {
-    computerId: server.runnerId,
-    state: server.running ? "running" : failed ? "failed" : "stopped",
-  };
-}
-
+const notFound = () =>
+  new OpensteerError({ code: "not_found", message: "That item is unavailable." });
 /** A provider no installed plugin names any more still reads as a word, not an identifier. */
 function providerTitle(provider: string) {
   const words = provider.replace(/[-_]+/gu, " ").trim();
@@ -405,57 +271,6 @@ const webhookView = (w: z.infer<typeof EngineWebhookSchema>) => ({
   account: w.sourceAccount,
   createdAt: w.createdAt,
 });
-
-/**
- * Engine refusals keep their meaning on the wire; an engine that is starting says so. Two expected
- * refusals of a version change are said plainly: a version whose migrations the plugin's data has
- * moved past (the activation's migration check, the only `VersionBuildFailed` that is thrown rather
- * than returned as a build error), and a change that lost to another one (`AppVersionChanged`).
- */
-function hostError(error: unknown): never {
-  if (error instanceof PluginServiceError) {
-    if (error.tag === "PluginBindingUnavailable")
-      throw raisedBeforeEffect(
-        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-      );
-    const code =
-      error.code === "invalid"
-        ? "bad_request"
-        : error.code === "forbidden"
-          ? "forbidden"
-          : error.code === "cancelled" || error.code === "interrupted"
-            ? "timeout"
-            : "conflict";
-    throw new OpensteerError({
-      code,
-      message:
-        error.tag === "AppWebhooksActive"
-          ? "Remove this plugin's webhook subscriptions before removing the plugin."
-          : error.tag === "AppWorkflowsActive"
-            ? "Stop this plugin's workflow runs before removing the plugin."
-            : error.tag === "VersionBuildFailed"
-              ? "That older version isn't compatible with this plugin's data, so it can't be restored. The current version is still active."
-              : error.tag === "AppVersionChanged"
-                ? "Another change to this plugin finished first. Try again."
-                : error.message.slice(0, 1_000) || "The plugin engine refused this.",
-      reason:
-        error.tag === "AccountFieldsInvalid"
-          ? "plugin-key-invalid"
-          : error.tag === "AppWebhooksActive"
-            ? "plugin-webhooks-active"
-            : error.tag === "AppWorkflowsActive"
-              ? "plugin-workflows-active"
-              : error.tag === "VersionBuildFailed"
-                ? "plugin-version-incompatible"
-                : error.tag === "AppVersionChanged"
-                  ? "plugin-version-changed"
-                  : error.code === "unavailable"
-                    ? "plugin-engine-unavailable"
-                    : `plugin-${error.code}`,
-    });
-  }
-  throw error;
-}
 
 type EngineDetail = Awaited<ReturnType<Service["detail"]>>;
 /** A plugin's tools, skills and versions whole, in the shapes the detail and its pages send. */
@@ -490,25 +305,15 @@ export class PluginOwnerApi {
     return pluginEngineStateView(this.#options.service.state());
   }
   readonly #options: PluginOwnerApiOptions;
-  /** A sandbox part needs Agent home's files; a Home without them has no folder to read. */
-  #folder(directory: string) {
-    if (!this.#options.folder)
-      throw new OpensteerError({ code: "not_found", message: "Folder not found" });
-    return this.#options.folder(directory);
-  }
   readonly pages: PluginOwnerApiOptions["pages"];
   readonly webhooks: PluginOwnerApiOptions["webhooks"];
-  #gateway: import("../apps/app-gateway.js").AppGateway | undefined;
-  gateway(gateway: import("../apps/app-gateway.js").AppGateway) {
+  #gateway: Pick<PluginPageGateway, "requireAppAddress" | "entryUrl"> | undefined;
+  gateway(gateway: Pick<PluginPageGateway, "requireAppAddress" | "entryUrl">) {
     this.#gateway = gateway;
   }
   /** Retried commands from a weak connection resolve to the first attempt's result. */
   readonly #recent = new Map<string, Promise<PluginCommandResult>>();
   readonly #versions = new KeyedMutationQueue();
-  #recoveringPublications: Promise<void> | undefined;
-  #rerunPublicationRecovery = false;
-  /** A start begun for a list that went out without plugins; it tells the owner when it ends. */
-  #warming: Promise<void> | undefined;
   constructor(options: PluginOwnerApiOptions) {
     this.#options = options;
     this.pages = options.pages;
@@ -558,28 +363,20 @@ export class PluginOwnerApi {
   }
 
   /**
-   * The first screen of Plugins, or of Apps with `hasPage`. Every installed plugin lists from the
-   * registry. A plugin the engine runs lists once the engine is ready: while it is not, the list
-   * goes out without them, the engine starts, and a change notice follows once it can say. Local
-   * tools never wait for it.
+   * The first screen of Plugins, or of Apps with `hasPage`: one page of the inventory by name.
+   * A sandbox plugin's account status comes from the engine when the engine is running; a list
+   * never waits for the engine and never starts it. Local tools come from the device stack.
    */
   async installed(userId: UserId, filter: PluginsInstalledFilter = {}, signal?: AbortSignal) {
-    const service = this.#options.service;
-    const [plugins, settings, local] = await Promise.all([
-      this.#summaries(userId, filter, signal),
+    const [page, settings, local] = await Promise.all([
+      this.#page(userId, filter, undefined, signal),
       this.#settings(userId),
       this.#options.localTools?.(userId) ?? [],
     ]);
-    if (plugins.engineWaiting) this.#warm(userId);
-    const engine = pluginEngineStateView(service.state());
     const access = (id: string) => settings.find((row) => row.pluginId === id)?.access ?? "all";
-    const page = keysetPage(plugins.items, installedKey, {
-      scope: installedScope(filter),
-      max: pluginsInstalledPageMax,
-    });
     return {
-      engine: this.#warming && engine.status === "idle" ? { status: "starting" as const } : engine,
-      plugins: page.items,
+      engine: this.engineState(),
+      plugins: page.plugins,
       cursor: page.cursor,
       local: local
         .slice(0, pluginLocalToolsMax)
@@ -593,288 +390,148 @@ export class PluginOwnerApi {
     };
   }
 
-  /**
-   * Every installed plugin as the list shows it, filtered. A plugin the engine runs is left out
-   * while the engine is not ready (`engineWaiting`), and its accounts come from the engine.
-   */
-  async #summaries(
+  /** One page of installed plugins, with the engine's account status for this page's rows. */
+  async #page(
     userId: UserId,
     filter: PluginsInstalledFilter,
+    cursor?: string,
     signal?: AbortSignal,
-  ): Promise<{ items: PluginSummaryView[]; engineWaiting: boolean }> {
-    const ready = this.#options.service.state().status === "ready";
-    const query = filter.query?.toLocaleLowerCase();
-    const inventory = (await this.#options.registry.inventory(userId)).filter(
-      (row) =>
-        (filter.hasPage === undefined || row.hasPage === filter.hasPage) &&
-        (!query || row.name.toLocaleLowerCase().includes(query)),
-    );
-    const engineRows = inventory.filter((row) => row.sandbox);
+  ): Promise<{ plugins: PluginSummaryView[]; cursor: string | null }> {
+    const page = await this.#options.catalogue.list(userId, filter, cursor);
+    const sandboxed = page.items.filter((row) => row.sandbox).map((row) => row.summary.id);
     const engine =
-      ready && engineRows.length
+      sandboxed.length && this.#options.service.state().status === "ready"
         ? await this.#options.service
-            .installed({ plugins: engineRows.map(({ id }) => id) }, owner, signal)
+            .installed({ plugins: sandboxed }, owner, signal)
             .catch((error: unknown) => {
-              if (error instanceof PluginServiceError && error.code === "unavailable") return null;
+              if (error instanceof PluginServiceError && error.code === "unavailable") return [];
               return hostError(error);
             })
         : [];
-    const settings = await this.#settings(
-      userId,
-      (engine ?? []).map(({ plugin }) => ({ pluginId: plugin.id, version: plugin.activeVersion })),
-    );
-    const servers = await this.#serverSummaries(
-      userId,
-      inventory.filter((row) => row.server !== null),
-    );
-    const items = inventory.flatMap((row) => {
-      const row_ = settings.find((entry) => entry.pluginId === row.id);
-      const server = servers.get(row.id);
-      const extra = {
-        version: row.version ?? null,
-        hasPage: row.hasPage,
-        taskId: row.threadId,
-        server: server ? { computerId: server.computerId, state: server.state } : null,
-        updatedAt: row.updatedAt.toISOString(),
-      };
-      if (row.sandbox) {
-        const installed = engine?.find(({ plugin }) => plugin.id === row.id);
-        return installed ? [{ ...summary(installed.plugin, installed, row_), ...extra }] : [];
-      }
-      return [{ ...registrySummary(row, row_), ...extra }];
-    });
-    return { items, engineWaiting: engineRows.length > 0 && (!ready || engine === null) };
+    const settings = engine.length
+      ? await this.#settings(
+          userId,
+          engine.map(({ plugin }) => ({ pluginId: plugin.id, version: plugin.activeVersion })),
+        )
+      : [];
+    return {
+      plugins: page.items.map((row) => {
+        const installed = engine.find(({ plugin }) => plugin.id === row.summary.id);
+        return installed
+          ? {
+              ...row.summary,
+              ...summary(
+                installed.plugin,
+                installed,
+                settings.find((entry) => entry.pluginId === row.summary.id),
+              ),
+            }
+          : row.summary;
+      }),
+      cursor: page.cursor,
+    };
   }
 
   /**
-   * Every plugin an agent may see, as its list shows it: the registry's inventory cut to what
-   * `visible` holds, each with where its server runs. A page server carries the local URL its
-   * computer calls it at; a local server carries the provider its tools list under.
+   * Every plugin an agent may see, as its list shows it: the inventory cut to what `visible`
+   * holds, each with where its server runs. A server that serves a page carries the local URL its
+   * computer calls it at, and every server the provider its tools list under.
    */
   async agentInventory(
     userId: UserId,
     visible: (pluginId: string, provider: string | null) => boolean,
     filter: PluginsInstalledFilter = {},
   ) {
-    const query = filter.query?.toLocaleLowerCase();
-    const rows = (await this.#options.registry.inventory(userId)).filter(
-      (row) =>
-        (filter.hasPage === undefined || row.hasPage === filter.hasPage) &&
-        (!query || row.name.toLocaleLowerCase().includes(query)),
-    );
-    const servers = await this.#serverSummaries(
-      userId,
-      rows.filter((row) => row.server !== null),
-    );
-    return rows.flatMap((row) => {
-      const server = servers.get(row.id);
-      const provider = server?.provider ?? null;
-      if (!visible(row.id, provider)) return [];
+    const { items } = await this.#options.catalogue.list(userId, filter, undefined, 500);
+    return items.flatMap((row) => {
+      const { summary: plugin, provider } = row;
+      if (!visible(plugin.id, provider)) return [];
       return [
         {
-          id: row.id,
-          name: row.name,
+          id: plugin.id,
+          name: plugin.name,
           namespace: row.namespace,
           sandbox: row.sandbox,
-          version: row.version ?? null,
-          hasPage: row.hasPage,
+          version: plugin.version,
+          hasPage: plugin.hasPage,
           provider,
-          server: server
-            ? {
-                computerId: server.computerId,
-                state: server.state,
-                ...(server.localUrl ? { localUrl: server.localUrl } : {}),
-              }
-            : null,
+          server: plugin.server && {
+            ...plugin.server,
+            ...(row.localUrl ? { localUrl: row.localUrl } : {}),
+          },
         },
       ];
     });
   }
 
-  /** The engine's version ID of a plugin's numbered version, when the engine runs it. */
+  /** The engine's version ID of a plugin's numbered version, when it has a sandbox. */
   async engineVersion(userId: UserId, pluginId: string, version: number) {
-    return this.#options.registry.engineVersion(userId, pluginId, version);
+    const plugin = await this.#options.plugins.get(userId, pluginId, version);
+    return plugin?.version?.sandbox?.deploymentId;
   }
 
   /** One plugin's kept versions as an agent reads them, newest first. */
   async agentVersions(userId: UserId, pluginId: string) {
-    return (await this.#options.registry.versions(userId, pluginId)).map((row) => ({
-      version: row.version,
-      active: row.active,
-    }));
-  }
-
-  /** Where each plugin's server part runs and whether it is running. */
-  async #serverSummaries(
-    userId: UserId,
-    rows: readonly { id: string }[],
-  ): Promise<Map<string, PluginServerSummaryView & { localUrl?: string; provider?: string }>> {
-    const result = new Map<
-      string,
-      PluginServerSummaryView & { localUrl?: string; provider?: string }
-    >();
-    const runtime = this.#options.published;
-    if (!runtime || rows.length === 0) return result;
-    const parts = await Promise.all(
-      rows.map(async ({ id }) => [id, await this.#serverPart(userId, id)] as const),
-    );
-    const apps = parts.some(([, part]) => part?.kind === "app")
-      ? new Map(
-          (await runtime.apps.list({ kind: "person", ownerId: userId })).map((app) => [
-            app.appId as string,
-            app,
-          ]),
-        )
-      : new Map<string, App>();
-    for (const [id, part] of parts) {
-      if (part?.kind === "app") {
-        const app = apps.get(part.legacyId);
-        if (app?.server)
-          result.set(id, {
-            computerId: app.computerId,
-            state: app.state,
-            ...(app.localUrl ? { localUrl: app.localUrl } : {}),
-          });
-      } else if (part?.kind === "local-server") {
-        const server = await runtime.servers.serverSecrets(
-          IntegrationServerIdSchema.parse(part.legacyId),
-        );
-        result.set(id, {
-          ...localServerSummary(server.server),
-          provider: `app_server_${part.legacyId}`,
-        });
-      }
-    }
-    return result;
-  }
-
-  /** The backing that runs a plugin's server part, when it has one this Host manages. */
-  async #serverPart(userId: UserId, pluginId: string) {
-    const runtime = this.#options.published;
-    if (!runtime) return undefined;
-    const backend =
-      (await runtime.registry.serverBackend?.(userId, pluginId)) ??
-      (await runtime.registry.backend(userId, pluginId));
-    return backend?.kind === "app" || backend?.kind === "local-server" ? backend : undefined;
-  }
-
-  #warm(userId: UserId) {
-    if (this.#warming || this.#options.service.state().status === "unavailable") return;
-    this.#warming = this.#options.service
-      .installed({}, owner)
-      .then(
-        () => undefined,
-        () => undefined,
-      )
-      .then(() => {
-        this.#warming = undefined;
-        this.#options.changed(userId);
-      });
+    const { items } = await this.#options.catalogue.versions(userId, pluginId, { max: 10_000 });
+    return items.map(({ version, active }) => ({ version, active }));
   }
 
   /**
-   * One plugin with everything its screen shows: its accounts, tools and background work when the
-   * engine runs it, its server part, who it is shared with and its cloud copy. Outside the
-   * owner's plugins it reads as not found.
+   * One plugin with everything its screen shows: its accounts, tools and background work when it
+   * has a sandbox, its server part, who it is shared with and its cloud copy. Outside the owner's
+   * plugins it reads as not found.
    */
-  /**
-   * A plugin's page as its tab shows it, from the one page check: `off` while the person has a
-   * plugin with a page Off, none when its active version has no page; open unless a server serves
-   * the page and is not running.
-   */
-  async pageState(userId: UserId, pluginId: string) {
-    const [[row], activation] = await Promise.all([
-      this.#options.registry.inventory(userId, pluginId),
-      this.#options.registry.pageActivation(userId, pluginId),
-    ]);
-    if (!row) return null;
-    if (!activation) {
-      if (!row.hasPage) return null;
-      const settings = await this.#options.settings.settings(userId);
-      return settings.some((entry) => entry.pluginId === pluginId && entry.access === "off")
-        ? { name: row.name, state: "off" as const }
-        : null;
-    }
-    // Static pages and a sandbox's page are always open; a server's page follows the server.
-    if (row.pageSource === null || row.pageSource === "pages" || row.pageSource === "sandbox")
-      return { name: row.name, state: "open" as const };
-    const server = await this.#serverView(userId, pluginId, row.server);
-    const state = server?.state ?? "failed";
-    return { name: row.name, state: state === "running" ? ("open" as const) : state };
-  }
-
   async detail(userId: UserId, pluginId: string, signal?: AbortSignal) {
-    const [row] = await this.#options.registry.inventory(userId, pluginId);
-    if (!row) throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    const [server, published, versions] = await Promise.all([
-      this.#serverView(userId, pluginId, row.server),
-      this.#publishedApp(userId, pluginId),
-      this.#versionPage(userId, pluginId, { max: pluginDetailPreview.versions }),
+    const detail = await this.#options.catalogue.detail(userId, pluginId, { refreshCloud: true });
+    if (!detail) throw notFound();
+    const { row, plugin: _plugin, ...parts } = detail;
+    if (row.sandbox) return this.#engineDetail(userId, row, parts, signal);
+    const [settings, local] = await Promise.all([
+      this.#settings(userId),
+      row.provider ? this.#options.localTools?.(userId, row.provider) : undefined,
     ]);
-    const extra = {
-      version: row.version ?? null,
-      hasPage: row.hasPage,
-      taskId: row.threadId,
-      server: server && { computerId: server.computerId, state: server.state },
-      updatedAt: row.updatedAt.toISOString(),
-    };
-    const parts = {
-      versions: versions.items,
-      versionCount: versions.count,
-      server,
-      share: row.hasPage && published ? published.access : null,
-      hosted: published?.hosted ?? null,
-    };
-    if (!row.sandbox) {
-      const settings = await this.#settings(userId);
-      const settingsRow = settings.find((entry) => entry.pluginId === pluginId);
-      const local = row.server
-        ? await this.#localServerTools(userId, pluginId)
-        : { tools: null, toolCount: 0 };
-      return pluginReads["plugins.get"].output.parse({
-        plugin: { ...registrySummary(row, settingsRow), ...extra },
-        requirements: [],
-        tools: local.tools,
-        toolCount: local.toolCount,
-        skills: null,
-        skillCount: 0,
-        schedules: [],
-        workflows: null,
-        webhooks: [],
-        webhookUnavailable: null,
-        backgroundUnavailable: null,
-        page: row.hasPage ? this.#pageView(pluginId, settingsRow) : null,
-        ...parts,
-      } satisfies InstalledPluginView);
-    }
-    return this.#engineDetail(userId, pluginId, extra, parts, signal);
+    const tools = local?.[0]?.tools;
+    return pluginReads["plugins.get"].output.parse({
+      plugin: row.summary,
+      requirements: [],
+      tools:
+        tools
+          ?.slice(0, pluginDetailPreview.tools)
+          .map(({ name, readOnly }) => ({ name, description: "", readOnly })) ?? null,
+      toolCount: tools?.length ?? 0,
+      skills: null,
+      skillCount: 0,
+      schedules: [],
+      workflows: null,
+      webhooks: [],
+      webhookUnavailable: null,
+      backgroundUnavailable: null,
+      page: row.summary.hasPage
+        ? this.#pageView(
+            pluginId,
+            settings.find((entry) => entry.pluginId === pluginId),
+          )
+        : null,
+      ...parts,
+    } satisfies InstalledPluginView);
   }
 
   async #engineDetail(
     userId: UserId,
-    pluginId: string,
-    extra: Pick<PluginSummaryView, "version" | "hasPage" | "taskId" | "server" | "updatedAt">,
+    row: CatalogueRow,
     parts: Pick<InstalledPluginView, "versions" | "versionCount" | "server" | "share" | "hosted">,
     signal?: AbortSignal,
   ) {
+    const pluginId = row.summary.id;
     const service = this.#options.service;
     const [detail, accounts] = await Promise.all([
       this.#call(service.detail({ plugin: pluginId }, owner, signal)),
       this.#call(service.accounts({}, owner, signal)),
     ]);
-    const [settings, hasPage] = await Promise.all([
-      this.#settings(userId, [
-        { pluginId, version: detail.plugin.activeVersion },
-        ...z
-          .array(z.object({ id: z.string() }))
-          .parse(detail.versions)
-          .map(({ id }) => ({ pluginId, version: id })),
-      ]),
-      detail.plugin.activeVersion
-        ? this.#options.registry?.enginePage(userId, pluginId, detail.plugin.activeVersion)
-        : undefined,
+    const settings = await this.#settings(userId, [
+      { pluginId, version: detail.plugin.activeVersion },
     ]);
-    const row = settings.find((entry) => entry.pluginId === pluginId);
+    const settingsOf = settings.find((entry) => entry.pluginId === pluginId);
     const plugin = detail.plugin;
     const requirementViews: PluginRequirementView[] = requirements(plugin)
       .slice(0, 50)
@@ -906,7 +563,7 @@ export class PluginOwnerApi {
       });
     const { tools, skills } = sections(detail);
     const view: InstalledPluginView = {
-      plugin: { ...summary(plugin, detail, row), ...extra },
+      plugin: { ...row.summary, ...summary(plugin, detail, settingsOf) },
       requirements: requirementViews,
       ...(detail.importWarnings ? { importWarnings: detail.importWarnings } : {}),
       tools:
@@ -947,7 +604,7 @@ export class PluginOwnerApi {
             })),
       webhooks: detail.webhooks.slice(0, 50).map(webhookView),
       backgroundUnavailable:
-        row?.access === "off"
+        settingsOf?.access === "off"
           ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
           : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
             ? "Review and link the changed account declaration before this plugin can run."
@@ -955,7 +612,7 @@ export class PluginOwnerApi {
       webhookUnavailable: await this.#webhookIssue(
         detail.webhooks.map((webhook) => webhook.callbackUrl),
       ),
-      page: (hasPage ?? detail.hasPage) ? this.#pageView(pluginId, row) : null,
+      page: row.summary.hasPage ? this.#pageView(pluginId, settingsOf) : null,
     };
     return pluginReads["plugins.get"].output.parse(view);
   }
@@ -970,96 +627,6 @@ export class PluginOwnerApi {
             ? null
             : "Plugin pages are unavailable on this Host.",
     };
-  }
-
-  /** The person's read of the app that backs a page or server plugin: its sharing and cloud copy. */
-  async #publishedApp(userId: UserId, pluginId: string) {
-    const runtime = this.#options.published;
-    const backend = await runtime?.registry.backend(userId, pluginId);
-    if (!runtime || backend?.kind !== "app") return undefined;
-    return runtime.apps.read(userId, backend.legacyId, { refreshCloud: true });
-  }
-
-  /** A plugin's server part as its screen shows it; null when it has none this Host runs. */
-  async #serverView(
-    userId: UserId,
-    pluginId: string,
-    kind: "http" | "stdio" | "attach" | null,
-  ): Promise<PluginServerView | null> {
-    if (!kind) return null;
-    const runtime = this.#options.published;
-    const part = await this.#serverPart(userId, pluginId);
-    if (!runtime || !part) return null;
-    if (part.kind === "app") {
-      const app = await runtime.apps.read(userId, part.legacyId);
-      if (!app.server) return null;
-      return {
-        kind: "http",
-        computerId: app.computerId,
-        state: app.state,
-        desiredState: app.server.desiredState,
-        lastError: app.server.lastError,
-        secretCount: 0,
-      };
-    }
-    const { server, secrets } = await runtime.servers.serverSecrets(
-      IntegrationServerIdSchema.parse(part.legacyId),
-    );
-    return {
-      ...localServerSummary(server),
-      kind: server.launch.type === "stdio" ? "stdio" : "attach",
-      desiredState: server.runtimeRequested ? "running" : "stopped",
-      lastError: server.statusDetail?.slice(0, 2_000) ?? null,
-      secretCount: secrets.length,
-    };
-  }
-
-  /** A local server plugin's tools, as agents reach them. */
-  async #localServerTools(userId: UserId, pluginId: string) {
-    const part = await this.#serverPart(userId, pluginId);
-    if (part?.kind !== "local-server") return { tools: null, toolCount: 0 };
-    const [provider] =
-      (await this.#options.localTools?.(userId, `app_server_${part.legacyId}`)) ?? [];
-    const tools = provider?.tools ?? [];
-    return {
-      tools: tools
-        .slice(0, pluginDetailPreview.tools)
-        .map(({ name, readOnly }) => ({ name, description: "", readOnly })),
-      toolCount: tools.length,
-    };
-  }
-
-  /** A page of a plugin's kept versions, newest first, from the registry. */
-  async #versionPage(
-    userId: UserId,
-    pluginId: string,
-    page: { readonly max: number; readonly cursor?: string },
-  ) {
-    const rows = await this.#options.registry.versions(userId, pluginId);
-    const named = rows.flatMap(({ deploymentId }) =>
-      deploymentId ? [{ pluginId, version: deploymentId }] : [],
-    );
-    const settings = (await this.#settings(userId, named)).find(
-      (entry) => entry.pluginId === pluginId,
-    );
-    const versions: PluginVersionView[] = rows.map((row) => ({
-      version: row.version,
-      id: row.deploymentId ?? String(row.version),
-      createdAt: row.createdAt.toISOString(),
-      active: row.active,
-      author: row.deploymentId
-        ? authorOf(settings, row.deploymentId)
-        : row.createdByRun
-          ? "agent"
-          : (settings?.author ?? "agent"),
-    }));
-    const result = keysetPage(versions, versionKey, {
-      scope: `versions/${pluginId}`,
-      ...(page.cursor ? { cursor: page.cursor } : {}),
-      max: page.max,
-      descending: true,
-    });
-    return { items: result.items, cursor: result.cursor, count: versions.length };
   }
 
   async review(
@@ -1206,21 +773,13 @@ export class PluginOwnerApi {
         if (!this.pages)
           throw new OpensteerError({ code: "not_found", message: "Plugin pages are unavailable" });
         const view = await this.pages.view(session.user.id, input.pluginId, input.theme);
-        const plugin = await this.#options.registry.activeVersion?.(
-          session.user.id,
-          input.pluginId,
-        );
         const entryUrl = this.#gateway?.entryUrl(
           input.pluginId,
           session,
           input.theme,
           context.headers,
         );
-        return rpcSuccess({
-          ...view,
-          ...(plugin ? { title: plugin.name } : {}),
-          ...(entryUrl ? { entryUrl } : {}),
-        });
+        return rpcSuccess({ ...view, ...(entryUrl ? { entryUrl } : {}) });
       },
       "plugins.installed.list": async (input, context) => {
         const session = await this.#owner(context);
@@ -1228,13 +787,7 @@ export class PluginOwnerApi {
       },
       "plugins.installed.page": async ({ cursor, ...filter }, context) => {
         const session = await this.#owner(context);
-        const plugins = await this.#summaries(session.user.id, filter, context.signal);
-        const page = keysetPage(plugins.items, installedKey, {
-          scope: installedScope(filter),
-          cursor,
-          max: pluginsInstalledPageMax,
-        });
-        return rpcSuccess({ plugins: page.items, cursor: page.cursor });
+        return rpcSuccess(await this.#page(session.user.id, filter, cursor, context.signal));
       },
       "devices.data-tools.get": async (input, context) => {
         const session = await this.#owner(context);
@@ -1262,27 +815,14 @@ export class PluginOwnerApi {
       },
       "plugins.hosted.logs": async (input, context) => {
         const session = await this.#owner(context);
-        const runtime = this.#options.published;
-        const backend = await runtime?.registry.backend(session.user.id, input.pluginId);
-        if (!runtime || backend?.kind !== "app")
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        const { appId: _appId, ...logs } = await runtime.apps.hostedLogs(
-          session.user.id,
-          backend.legacyId,
-        );
+        const logs = await this.#options.hosting.logs(session.user.id, input.pluginId);
         return rpcSuccess({ pluginId: input.pluginId, ...logs });
       },
       "plugins.server.secrets.list": async (input, context) => {
         const session = await this.#owner(context);
-        const runtime = this.#options.published;
-        const part = await this.#serverPart(session.user.id, input.pluginId);
-        if (!runtime || !part)
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        if (part.kind === "app") return rpcSuccess({ secrets: [] });
-        const { secrets } = await runtime.servers.serverSecrets(
-          IntegrationServerIdSchema.parse(part.legacyId),
-        );
-        return rpcSuccess({ secrets });
+        return rpcSuccess({
+          secrets: await this.#options.server.secrets.list(session.user.id, input.pluginId),
+        });
       },
       "plugins.get": async (input, context) => {
         const session = await this.#owner(context);
@@ -1328,13 +868,11 @@ export class PluginOwnerApi {
       },
       "plugins.versions.list": async (input, context) => {
         const session = await this.#owner(context);
-        const [row] = await this.#options.registry.inventory(session.user.id, input.pluginId);
-        if (!row)
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        const page = await this.#versionPage(session.user.id, input.pluginId, {
+        const page = await this.#options.catalogue.versions(session.user.id, input.pluginId, {
           max: pluginDetailPageMax,
           ...(input.cursor ? { cursor: input.cursor } : {}),
         });
+        if (page.count === 0) throw notFound();
         return rpcSuccess({ versions: page.items, cursor: page.cursor });
       },
       "plugins.catalog.list": async (input, context) => {
@@ -1479,9 +1017,8 @@ export class PluginOwnerApi {
       "plugins.workflow.runs": async (input, context) => {
         const session = await this.#owner(context);
         // Workflows run only in a sandbox: a plugin without one truthfully has none.
-        const [row] = await this.#options.registry.inventory(session.user.id, input.pluginId);
-        if (!row)
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        const row = await this.#options.catalogue.row(session.user.id, input.pluginId);
+        if (!row) throw notFound();
         if (!row.sandbox) return rpcSuccess({ runs: [], cursor: null });
         const page = EngineWorkflowRunPageSchema.parse(
           await this.#call(
@@ -1568,10 +1105,11 @@ export class PluginOwnerApi {
       command.type === "plugins.rename" ||
       command.type === "plugins.server.secrets.set" ||
       command.type === "plugins.remove";
+    // One change at a time per plugin; a new plugin's publish is alone under its own key.
     const queueKey =
       versioned &&
       (command.pluginId ??
-        (command.type === "plugins.publish" && publicationKey(command, session.user.id)));
+        (command.type === "plugins.publish" && `new:${session.user.id}:${command.idempotencyKey}`));
     const result = queueKey ? this.#versions.run(queueKey, run) : run();
     this.#recent.set(key, result);
     result.catch(() => this.#recent.delete(key));
@@ -1588,17 +1126,9 @@ export class PluginOwnerApi {
     const userId = authority.caller.userId;
     const run = async (): Promise<PluginCommandResult> => {
       if (command.type === "plugins.publish") return this.#publish(command, userId, authority);
-      if (command.type === "plugins.remove")
-        return this.#remove(
-          command,
-          userId,
-          JSON.stringify([authority.caller.key, command.type, command.idempotencyKey]),
-          authority,
-        );
-      if (command.type === "plugins.version.activate") {
-        await this.#readmit(userId, authority, command);
-        return this.#activate(command, userId);
-      }
+      if (command.type === "plugins.remove") return this.#remove(command, userId, authority);
+      if (command.type === "plugins.version.activate")
+        return this.#activate(command, userId, authority);
       if (command.type === "plugins.share.grant" || command.type === "plugins.share.revoke")
         return this.#share(command, userId, authority);
       if (command.type === "plugins.schedule.configure")
@@ -1623,73 +1153,68 @@ export class PluginOwnerApi {
     };
     const queueKey =
       ("pluginId" in command && command.pluginId) ||
-      (command.type === "plugins.publish" && publicationKey(command, userId, authority));
+      (command.type === "plugins.publish" &&
+        `new:${authority.caller.key}:${command.idempotencyKey}`);
     return queueKey ? this.#versions.run(queueKey, run) : run();
   }
 
-  /** A plugin's cloud copy: only a plugin an app backs has one. */
+  /** Who asks, as the publisher and the parts admit them where they write. */
+  #context(
+    userId: UserId,
+    authority?: CommandAuthority,
+    proposal?: CommandProposal,
+  ): PublisherContext {
+    return {
+      owner: userId,
+      ...(authority ? { authority } : {}),
+      ...(proposal?.subject ? { subject: proposal.subject } : {}),
+      ...(proposal?.readmit ? { readmit: proposal.readmit } : {}),
+    };
+  }
+
+  /** A plugin's cloud copy: the page source of its active version is what ships. */
   async #hosted(
     command: HostedCommand,
     userId: UserId,
     authority?: CommandAuthority,
   ): Promise<PluginCommandResult> {
-    const runtime = this.#options.published;
-    const backend = await runtime?.registry.backend(userId, command.pluginId);
-    if (!runtime || backend?.kind !== "app")
-      throw raisedBeforeEffect(
-        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-      );
+    const { hosting } = this.#options;
     const actor = authority
       ? ({ kind: "agent", authority } as const)
       : ({ kind: "person", ownerId: userId } as const);
-    const target = { ...command, pluginId: backend.legacyId };
     let result: PluginCommandResult;
-    if (target.type === "plugins.hosted.deploy") {
-      const deployed = await runtime.apps.deployHosted(actor, target);
-      result = { type: target.type, version: deployed.version, operationId: deployed.operationId };
-    } else if (target.type === "plugins.hosted.cancel") {
-      await runtime.apps.cancelHosted(actor, target);
-      result = { type: target.type };
-    } else {
-      await runtime.apps.removeHosted(actor, target);
-      result = { type: target.type };
+    if (command.type === "plugins.hosted.deploy")
+      result = { type: command.type, ...(await hosting.deploy(actor, command)) };
+    else {
+      await (command.type === "plugins.hosted.cancel"
+        ? hosting.cancel(actor, command)
+        : hosting.remove(actor, command));
+      result = { type: command.type };
     }
-    this.#options.changed(userId);
+    this.#options.changed(userId, { pluginIds: [command.pluginId] });
     return result;
   }
 
-  /** Who other than the person may open a plugin's page: only a page an app backs is shared. */
+  /** Who other than the person may open a plugin's page: stored pages and a server's page. */
   async #share(
     command: ShareCommand,
     userId: UserId,
     authority?: CommandAuthority,
   ): Promise<PluginCommandResult> {
-    const runtime = this.#options.published;
-    const backend = await runtime?.registry.backend(userId, command.pluginId);
-    // A link opens an app's page: a plugin shares exactly when its detail shows `share`.
-    const [row] = runtime ? await this.#options.registry.inventory(userId, command.pluginId) : [];
-    if (!runtime || backend?.kind !== "app" || !row?.hasPage)
-      throw raisedBeforeEffect(
-        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-      );
+    const { hosting } = this.#options;
     const actor = authority
       ? ({ kind: "agent", authority } as const)
       : ({ kind: "person", ownerId: userId } as const);
-    const target = { ...command, pluginId: backend.legacyId };
-    let result: PluginCommandResult;
-    if (target.type === "plugins.share.grant") {
-      const { appId: _appId, ...grant } = await runtime.apps.grantAccess(actor, target);
-      result = {
-        type: target.type,
-        pluginId: command.pluginId,
-        shared: true,
-        next: appShareNext,
-        ...grant,
-      };
-    } else {
-      const { revoked } = await runtime.apps.revokeAccess(actor, target);
-      result = { type: target.type, revoked };
-    }
+    const result: PluginCommandResult =
+      command.type === "plugins.share.grant"
+        ? {
+            type: command.type,
+            pluginId: command.pluginId,
+            shared: true,
+            next: appShareNext,
+            ...(await hosting.grantAccess(actor, command)),
+          }
+        : { type: command.type, ...(await hosting.revokeAccess(actor, command)) };
     this.#options.changed(userId, { pluginIds: [command.pluginId] });
     return result;
   }
@@ -1714,31 +1239,21 @@ export class PluginOwnerApi {
     return { type: command.type } as const;
   }
 
-  async #serverState(userId: UserId, command: ServerCommand, authority?: CommandAuthority) {
-    const runtime = this.#options.published;
-    const backend =
-      (await runtime?.registry.serverBackend?.(userId, command.pluginId)) ??
-      (await runtime?.registry.backend(userId, command.pluginId));
-    const starting = command.type === "plugins.server.start";
-    // An app's store announces its own start and stop; a server's is announced here.
-    if (runtime && backend?.kind === "app") {
-      await runtime.apps[starting ? "start" : "stop"](
-        authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
-        backend.legacyId,
-      );
-    } else if (runtime && backend?.kind === "local-server") {
-      await runtime.servers.requestState(
-        userId,
-        IntegrationServerIdSchema.parse(backend.legacyId),
-        starting,
-        ...(authority ? ([{ authority, command }] as const) : []),
-      );
-      this.#options.changed(userId, pageChange(command.pluginId));
-    } else {
-      throw raisedBeforeEffect(
-        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-      );
-    }
+  /** Starts or stops the server part; the part announces its own change. */
+  async #serverState(
+    userId: UserId,
+    command: ServerCommand,
+    authority?: CommandAuthority,
+    proposal?: CommandProposal,
+  ) {
+    const input = {
+      ...this.#context(userId, authority, proposal),
+      command,
+      pluginId: command.pluginId,
+    };
+    await (command.type === "plugins.server.start"
+      ? this.#options.server.start(input)
+      : this.#options.server.stop(input));
     return { type: command.type } as const;
   }
 
@@ -1748,612 +1263,56 @@ export class PluginOwnerApi {
     authority?: CommandAuthority,
     proposal?: CommandProposal,
   ) {
-    const runtime = this.#options.published;
-    if (!runtime)
-      throw raisedBeforeEffect(
-        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-      );
-    const subject = authority?.subject ?? proposal?.subject ?? ({ kind: "person" } as const);
-    const prepared = await this.#options.connections
-      ?.preparePluginBinding({
-        userId,
-        pluginId: command.pluginId,
-        subject,
-        connection: command.connection,
-      })
-      .catch((error: unknown) => {
-        throw error instanceof Error ? raisedBeforeEffect(error) : error;
-      });
-    const origin = prepared?.originConnectionId ?? undefined;
-    const { sandbox } = command.parts;
-    const binding = prepared
-      ? ({
-          userId,
-          pluginId: command.pluginId,
-          originConnectionId: prepared.originConnectionId,
-          subject,
-          connection: prepared.connection,
-        } satisfies PluginBindingRequest)
-      : undefined;
-    const result = sandbox
-      ? await this.#publishSandbox(
-          command,
-          userId,
-          runtime,
-          sandbox.path,
-          authority,
-          origin,
-          proposal,
-          binding,
-        )
-      : await this.#publishServerOrPages(
-          command,
-          userId,
-          runtime,
-          authority,
-          undefined,
-          origin,
-          proposal,
-          binding,
-        );
+    const published = await this.#options.publisher.publish(
+      this.#context(userId, authority, proposal),
+      command,
+    );
     this.#options.bindingChanged?.(userId);
     const { pagePublished } = this.#options;
     // Counting is never part of the publication: a failed read only goes uncounted.
     if (pagePublished)
-      void this.#options.registry
-        .inventory(userId, result.pluginId)
-        .then(([row]) => row?.hasPage && pagePublished())
+      void this.#options.catalogue
+        .row(userId, published.pluginId)
+        .then((row) => row?.summary.hasPage && pagePublished())
         .catch(() => {});
-    return result;
+    return { type: command.type, ...published };
   }
 
-  async #publishServerOrPages(
-    command: PublishCommand,
+  async #activate(
+    command: ActivateCommand,
     userId: UserId,
-    runtime: NonNullable<PluginOwnerApiOptions["published"]>,
     authority?: CommandAuthority,
-    component?: ServerComponent,
-    originConnectionId?: string,
     proposal?: CommandProposal,
-    binding?: PluginBindingRequest,
-  ) {
-    const { server } = command.parts;
-    const pages = component ? undefined : command.parts.pages;
-    const selectedPage = component
-      ? undefined
-      : selectPageSource(command.pageSource, [
-          ...(pages ? ["pages" as const] : []),
-          ...(server?.kind === "start" && server.page ? ["server" as const] : []),
-        ]);
-    if (server?.kind === "launch" || server?.kind === "attach") {
-      const existing =
-        command.pluginId && !component
-          ? await runtime.registry.backend(userId, command.pluginId)
-          : undefined;
-      if (
-        command.pluginId &&
-        !component &&
-        (existing?.kind !== "local-server" || !existing.packageId)
-      )
-        throw raisedBeforeEffect(
-          new OpensteerError({
-            code: "not_found",
-            message: "That item is unavailable.",
-          }),
-        );
-      const page =
-        pages &&
-        (await (async () => {
-          await runtime.registry.admitPublication(
-            userId,
-            authority?.subject ?? { kind: "person" },
-            command,
-          );
-          return this.#prepareStaticPages(runtime.apps, pages);
-        })().catch((error: unknown) => {
-          throw error instanceof Error ? raisedBeforeEffect(error) : error;
-        }));
-      const registration = await runtime.packages.add(
-        { userId },
-        {
-          name: component ? `server-${component.backendId.slice(4)}` : command.name,
-          computerId: server.targetDeviceId,
-          ...(server.kind === "launch"
-            ? { launch: server.launch, folder: server.source }
-            : { url: server.url }),
-        },
-        authority
-          ? JSON.stringify([authority.caller.key, command.idempotencyKey])
-          : command.idempotencyKey,
-        undefined,
-        {
-          authority,
-          command,
-          ...(proposal?.subject && proposal.readmit
-            ? { approval: { subject: proposal.subject, readmit: proposal.readmit } }
-            : {}),
-          pages: page,
-          binding,
-          expectedPackageId: existing?.packageId ?? undefined,
-          componentPackageId: component?.backendId,
-          ...(component ? {} : { title: command.name }),
-        },
-      );
-      const plugin = await runtime.registry.packageServer(userId, registration.server.pluginId);
-      if (!plugin?.activeVersion)
-        throw new OpensteerError({
-          code: "conflict",
-          message: "The published server version is unavailable.",
-        });
-      this.#options.changed(userId, pageChange(plugin.id));
-      return { type: command.type, pluginId: plugin.id, version: plugin.activeVersion };
-    }
-    if (server && !server.page && !server.mcpPath)
-      throw invalidPublication("The HTTP server must serve pages, declare an MCP path, or both.");
-    if (!pages && !server) throw invalidPublication("Choose a part to publish.");
-    const target = server && (await runtime.deviceRunner(server.targetDeviceId));
-    if (server && !target)
-      throw raisedBeforeEffect(
-        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-      );
-    const result = await runtime.apps.publish(
-      authority
-        ? { kind: "command", authority, command }
-        : {
-            kind: "person",
-            ownerId: userId,
-            originConnectionId,
-            proposalSubject: proposal?.subject,
-            readmit: proposal?.readmit,
-          },
-      command.idempotencyKey,
-      {
-        appId: component ? undefined : command.pluginId,
-        name: command.name,
-        ...(server ? { path: server.source, start: server.start } : { path: pages!.path }),
-      },
-      target
-        ? {
-            targetRunnerId: target,
-            ...(component ? { componentId: component.backendId, stageServer: true } : {}),
-            ...(server?.sourceOnTarget ? { sourceOnTarget: true } : {}),
-            ...(server?.kind === "start" && server.prepare ? { prepare: server.prepare } : {}),
-            ...(server?.kind === "start" && server.mcpPath ? { mcpPath: server.mcpPath } : {}),
-            ...(server?.page === false ? { serverPage: false } : {}),
-            ...(pages ? { pages } : {}),
-            ...(selectedPage === "pages" ? { staticPageSelected: true } : {}),
-            ...(binding ? { pluginBinding: binding } : {}),
-          }
-        : binding
-          ? { pluginBinding: binding }
-          : {},
-    );
-    // The app's store announces its own publication.
-    return { type: command.type, pluginId: result.appId, version: result.version };
-  }
-
-  async #publishSandbox(
-    command: PublishCommand,
-    userId: UserId,
-    runtime: NonNullable<PluginOwnerApiOptions["published"]>,
-    path: string,
-    authority?: CommandAuthority,
-    originConnectionId?: string,
-    proposal?: CommandProposal,
-    binding?: PluginBindingRequest,
-  ) {
-    const { registry, apps } = runtime;
-    if (command.pluginId && (await registry.backend(userId, command.pluginId))?.kind !== "engine")
-      throw raisedBeforeEffect(
-        new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-      );
-    const source = await (async () => {
-      await registry.admitPublication(userId, authority?.subject ?? { kind: "person" }, command);
-      const key = publicationKey(command, userId, authority);
-      const replay = await registry.sandboxPublication?.(userId, key);
-      return replay ? { key, replay } : { key, source: await this.#folder(path) };
-    })().catch((error: unknown) => {
-      throw error instanceof Error ? raisedBeforeEffect(error) : error;
-    });
-    if (source.replay) return { type: command.type, ...source.replay };
-    const sandboxPage = source.source.files.some(({ path }) => path === "ui/index.html");
-    const pageSource = selectPageSource(command.pageSource, [
-      ...(sandboxPage ? ["sandbox" as const] : []),
-      ...(command.parts.pages ? ["pages" as const] : []),
-      ...(command.parts.server?.kind === "start" && command.parts.server.page
-        ? ["server" as const]
-        : []),
-    ]);
-    const pages =
-      command.parts.pages && (await this.#prepareStaticPages(apps, command.parts.pages));
-    const lineage =
-      originConnectionId ?? (authority && callerLineage(authority.caller)?.agentConnectionId);
-    const { key } = source;
-    const part = command.parts.server;
-    const previousServer =
-      command.pluginId && registry.serverBackend
-        ? await registry.serverBackend(userId, command.pluginId)
-        : undefined;
-    let component: ServerComponent | undefined;
-    const result = await (async () => {
-      let server:
-        | { componentId: string; version: number; pendingKey: string; toolNames: string[] }
-        | undefined;
-      if (previousServer) await this.#stopBackend(runtime, userId, previousServer);
-      if (part) {
-        if (!registry.reserveServerComponent || !registry.serverToolNames)
-          throw invalidPublication("Server publication is unavailable.");
-        const hash = createHash("sha256").update(key).digest("hex");
-        const uuid = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-        const backendId = `${part.kind === "start" ? "app" : "iin"}_${uuid}`;
-        component = await registry
-          .reserveServerComponent(
-            userId,
-            command.pluginId,
-            backendId,
-            part.kind === "start" ? "app" : "local-server",
-            key,
-          )
-          .catch((error: unknown) => {
-            throw error instanceof Error ? raisedBeforeEffect(error) : error;
-          });
-        const published = await this.#publishServerOrPages(
-          command,
-          userId,
-          runtime,
-          authority,
-          component,
-          originConnectionId,
-          proposal,
-        );
-        server = {
-          componentId: component.pluginId,
-          version: published.version,
-          pendingKey: key,
-          toolNames: await registry.serverToolNames(userId, component.pluginId),
-        };
-      }
-      const installed = await this.#call(
-        this.#options.service.install(
-          {
-            ...source.source,
-            ...(command.pluginId ? { plugin: command.pluginId } : {}),
-            name: command.name,
-            key,
-            publication: {
-              sandboxPage,
-              pageSource: pageSource ?? null,
-              ...(pages ? { pages } : {}),
-              ...(server ? { server } : {}),
-              ...(lineage && !command.pluginId ? { originConnectionId: lineage } : {}),
-              ...(binding
-                ? {
-                    binding: {
-                      userId: binding.userId,
-                      originConnectionId: binding.originConnectionId,
-                      subject: binding.subject,
-                      connection: binding.connection,
-                    },
-                  }
-                : {}),
-            },
-          },
-          owner,
-          undefined,
-          authority || proposal?.readmit
-            ? async () => {
-                if (authority) await registry.admitPublication(userId, authority.subject, command);
-                else if (this.#options.database) await proposal?.readmit?.(this.#options.database);
-              }
-            : undefined,
-        ),
-      );
-      if (installed.status !== "installed") {
-        const message = z.object({ message: z.string() }).safeParse(installed.error).data?.message;
-        throw invalidPublication((message ?? "The sandbox did not build.").slice(0, 1_800));
-      }
-      return installed;
-    })().catch(async (error: unknown) => {
-      if (!component) throw error;
-      let discarded: boolean;
-      try {
-        discarded = await this.#discardComponent(runtime, component);
-      } catch {
-        if (component.parentPluginId)
-          await registry.recordInterruptedSandboxPublication?.(
-            userId,
-            component.parentPluginId,
-            key,
-          );
-        throw new OpensteerError({
-          code: "conflict",
-          reason: "outcome_unknown",
-          message: "The unpublished server could not be confirmed stopped.",
-        });
-      }
-      if (discarded && error instanceof OpensteerError && error.reason !== "outcome_unknown")
-        throw confirmedCommandFailure(error);
-      throw error;
-    });
-    const version = await registry.enginePublishedVersion(
-      userId,
-      result.plugin.id,
-      result.version.id,
-    );
-    if (!version)
-      throw new OpensteerError({
-        code: "conflict",
-        message:
-          "The plug-in engine committed the sandbox but its registry version is unavailable.",
-      });
-    this.#options.changed(userId, pageChange(result.plugin.id));
-    return { type: command.type, pluginId: result.plugin.id, version: version.version };
-  }
-
-  recoverServerPublications() {
-    return this.settleServerPublications();
-  }
-
-  settleServerPublications() {
-    const runtime = this.#options.published;
-    if (!runtime?.registry.pendingServerComponents) return Promise.resolve();
-    this.#rerunPublicationRecovery = true;
-    return (this.#recoveringPublications ??= this.#recoverPendingPublications(runtime));
-  }
-
-  async #recoverPendingPublications(runtime: NonNullable<PluginOwnerApiOptions["published"]>) {
-    try {
-      while (this.#rerunPublicationRecovery) {
-        this.#rerunPublicationRecovery = false;
-        for (const component of (await runtime.registry.pendingServerComponents?.()) ?? []) {
-          if (component.pendingKey === null) continue;
-          await this.#versions
-            .run(component.parentPluginId ?? component.pendingKey, () =>
-              this.#discardComponent(runtime, component, true),
-            )
-            .catch(() => undefined); // The durable reservation is retried on reconnect.
-        }
-      }
-    } finally {
-      this.#recoveringPublications = undefined;
-    }
-  }
-
-  async #discardComponent(
-    runtime: NonNullable<PluginOwnerApiOptions["published"]>,
-    expected: ServerComponent,
-    interrupted = false,
-  ): Promise<boolean> {
-    const { registry } = runtime;
-    const component = (await registry.pendingServerComponents?.())?.find(
-      (entry) => entry.pluginId === expected.pluginId && entry.pendingKey === expected.pendingKey,
-    );
-    if (!component?.pendingKey) return false;
-    if (interrupted && component.parentPluginId)
-      await registry.recordInterruptedSandboxPublication?.(
-        component.ownerId,
-        component.parentPluginId,
-        component.pendingKey,
-      );
-    const backend = await registry.componentBackend?.(component.ownerId, component.pluginId);
-    if (backend)
-      await this.#removeBackend(
-        runtime,
-        component.ownerId,
-        backend,
-        `${component.pendingKey}:abandon`,
-      );
-    await registry.abandonServerComponent?.(component);
-    return true;
-  }
-
-  async #stopBackend(
-    runtime: NonNullable<PluginOwnerApiOptions["published"]>,
-    ownerId: UserId,
-    backend: { kind: string; legacyId: string },
-  ) {
-    if (backend.kind === "app")
-      await runtime.apps.stop({ kind: "person", ownerId }, backend.legacyId, { requireStop: true });
-    if (backend.kind === "local-server")
-      await runtime.servers.requestState(
-        ownerId,
-        IntegrationServerIdSchema.parse(backend.legacyId),
-        false,
-      );
-  }
-
-  /**
-   * Makes a Runner backing's numbered version the active one; false for the engine's and a
-   * package's, which have no Runner version of their own. An app rolls back through its own
-   * store, which announces itself; a server's version swap is announced here.
-   */
-  async #activateBackend(
-    runtime: NonNullable<PluginOwnerApiOptions["published"]>,
-    ownerId: UserId,
-    pluginId: string,
-    backend: { kind: string; legacyId: string; activeVersion: number | null },
-    version: number,
-  ): Promise<boolean> {
-    if (backend.kind === "app") {
-      await runtime.apps.rollback(ownerId, backend.legacyId, version);
-      return true;
-    }
-    if (backend.kind !== "local-server" || !backend.activeVersion) return false;
-    await runtime.servers.activateVersion(
-      ownerId,
-      IntegrationServerIdSchema.parse(backend.legacyId),
-      backend.activeVersion,
-      version,
-    );
-    this.#options.changed(ownerId, pageChange(pluginId));
-    return true;
-  }
-
-  /** Every backing's numbered version: an app's, a server's or the engine's. */
-  async #activate(command: ActivateCommand, userId: UserId): Promise<PluginCommandResult> {
-    const runtime = this.#options.published;
-    const previous = await runtime?.registry.serverBackend?.(userId, command.pluginId);
-    const backend = await runtime?.registry.backend(userId, command.pluginId);
-    if (
-      runtime &&
-      backend &&
-      (await this.#activateBackend(runtime, userId, command.pluginId, backend, command.version))
-    )
-      return { type: command.type };
-    const versionId = await this.#options.registry.engineVersion(
-      userId,
-      command.pluginId,
-      command.version,
-    );
-    if (!versionId)
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    if (runtime && previous) await this.#stopBackend(runtime, userId, previous);
-    await this.#call(
-      this.#options.service.activate({ plugin: command.pluginId, version: versionId }, owner),
-    );
-    this.#options.changed(userId, pageChange(command.pluginId));
+  ): Promise<PluginCommandResult> {
+    await this.#options.publisher
+      .activate(this.#context(userId, authority, proposal), command)
+      .catch(hostError);
     return { type: command.type };
   }
 
-  /** An agent's command, admitted again just before its effect: what it held may have narrowed. */
-  async #readmit(
-    userId: UserId,
-    authority: CommandAuthority,
-    command: RemoveCommand | ActivateCommand,
-  ) {
-    if (!this.#options.database)
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    await admitPluginServerCommand(this.#options.database, userId, authority.subject, command);
-  }
-
-  /**
-   * Removes a plugin, whatever backs it, with its server components. An agent's removal comes
-   * through the command door; each backing is admitted again as that agent where it is written.
-   */
   async #remove(
     command: RemoveCommand,
     userId: UserId,
-    key: string,
     authority?: CommandAuthority,
+    proposal?: CommandProposal,
   ): Promise<PluginCommandResult> {
-    const runtime = this.#options.published;
-    const actor = authority
-      ? ({ kind: "command", authority, command } as const)
-      : ({ kind: "person", ownerId: userId } as const);
-    const readmit = authority ? () => this.#readmit(userId, authority, command) : undefined;
-    const changed = () => this.#options.changed(userId, pageChange(command.pluginId));
-    if (runtime) {
-      const backend = await runtime.registry.backend(userId, command.pluginId);
-      if (backend?.kind === "engine") {
-        const active = await runtime.registry.serverBackend?.(userId, command.pluginId);
-        if (active && !active.retired) {
-          await readmit?.();
-          await this.#stopBackend(runtime, userId, active);
-        }
-      }
-      if (backend?.kind === "app" || backend?.kind === "local-server") {
-        await this.#removeBackend(runtime, userId, backend, key, actor, readmit);
-        // An app's store announces its own removal.
-        if (backend.kind === "local-server") changed();
-        return { type: command.type };
-      }
-      if (backend?.kind === "package" && backend.packageId) {
-        await runtime.packages.removePlugin({ userId }, backend.packageId, key, undefined, readmit);
-        changed();
-        return { type: command.type };
-      }
-    }
-    await readmit?.();
-    await this.#call(this.#options.service.remove({ plugin: command.pluginId }, owner));
-    await this.#options.cancelPlugin?.(userId, command.pluginId);
-    this.pages?.forget(command.pluginId);
-    changed();
+    await this.#options.publisher
+      .remove(this.#context(userId, authority, proposal), command)
+      .catch(hostError);
     return { type: command.type };
   }
 
-  /** Removes a Runner backing: an app through its store, a server through its package. */
-  async #removeBackend(
-    runtime: NonNullable<PluginOwnerApiOptions["published"]>,
+  async #place(
+    command: PlaceCommand,
     userId: UserId,
-    backend: { kind: string; legacyId: string; packageId: string | null },
-    key: string,
-    actor: Parameters<NonNullable<PluginOwnerApiOptions["published"]>["apps"]["delete"]>[0] = {
-      kind: "person",
-      ownerId: userId,
-    },
-    readmit?: () => Promise<unknown>,
+    authority?: CommandAuthority,
+    proposal?: CommandProposal,
   ) {
-    if (backend.kind === "app") await runtime.apps.delete(actor, backend.legacyId);
-    if (backend.kind !== "local-server") return;
-    await readmit?.();
-    await runtime.packages.removePublishedServer(
-      { userId },
-      {
-        packageId: backend.packageId,
-        serverId: IntegrationServerIdSchema.parse(backend.legacyId),
-      },
-      key,
+    const placed = await this.#options.publisher.place(
+      this.#context(userId, authority, proposal),
+      command,
     );
-  }
-
-  async #prepareStaticPages(
-    apps: NonNullable<PluginOwnerApiOptions["published"]>["apps"],
-    input: NonNullable<PublishCommand["parts"]["pages"]>,
-  ) {
-    const page = await apps.preparePages(input, {});
-    return "html" in page
-      ? page.html
-      : {
-          bundle: page.bundle.manifest,
-          sizeBytes: page.bundle.totalBytes,
-        };
-  }
-
-  async #place(command: PlaceCommand, userId: UserId, authority?: CommandAuthority) {
-    const { runtime, backend, runnerId, link } = await (async () => {
-      const runtime = this.#options.published;
-      const link = await runtime?.registry.serverBackend?.(userId, command.pluginId);
-      const backend = link ?? (await runtime?.registry.backend(userId, command.pluginId));
-      if (
-        !runtime ||
-        !backend?.activeVersion ||
-        (backend.kind !== "app" && backend.kind !== "local-server")
-      )
-        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-      if (backend.activeVersion !== command.version)
-        throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
-      const runnerId = await runtime.deviceRunner(command.targetDeviceId);
-      if (!runnerId)
-        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-      return { runtime, backend, runnerId, link };
-    })().catch((error: unknown) => {
-      throw error instanceof Error ? raisedBeforeEffect(error) : error;
-    });
-    const current = link?.runtimeVersion ?? command.version;
-    let version: number | null | undefined;
-    if (backend.kind === "app") {
-      version = await runtime.apps.place(
-        authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
-        backend.legacyId,
-        current,
-        runnerId,
-        command.idempotencyKey,
-        link?.hasSandbox === true,
-      );
-    } else {
-      await runtime.servers.place(
-        userId,
-        IntegrationServerIdSchema.parse(backend.legacyId),
-        current,
-        runnerId,
-        ...(authority ? ([{ authority, command }] as const) : []),
-      );
-      version = (await runtime.registry.backend(userId, command.pluginId))?.activeVersion;
-    }
-    if (!version)
-      throw new OpensteerError({ code: "conflict", message: "The new placement is unavailable." });
-    this.#options.changed(userId);
-    return { type: command.type, version };
+    return { type: command.type, ...placed };
   }
 
   async #configureSchedule(
@@ -2412,15 +1371,9 @@ export class PluginOwnerApi {
           ...(proposal?.readmit ? { admit: proposal.readmit } : {}),
         });
       case "plugins.install": {
-        const source = command.source;
-        const result = await this.#call(
-          service.install(
-            source.kind === "catalog"
-              ? { kind: "catalog", id: source.catalogId, key: creationKey }
-              : { kind: source.kind, url: source.url, name: source.name, key: creationKey },
-            owner,
-          ),
-        );
+        const result = await this.#options.publisher
+          .install(this.#context(userId, undefined, proposal), command)
+          .catch(hostError);
         if (result.status === "build-error") {
           const stage = z
             .enum(["source", "dependencies", "compile", "declaration", "retain", "migrate"])
@@ -2443,72 +1396,53 @@ export class PluginOwnerApi {
             },
           };
         }
-        // Its author was recorded when it became active: catalog code is reviewed upstream, and a
-        // URL wrapper is generated code nobody reviewed.
-        changed();
         return {
           type: command.type,
           result: {
             status: "installed",
-            pluginId: result.plugin.id,
-            ...(result.warnings ? { warnings: result.warnings } : {}),
+            pluginId: result.pluginId,
+            ...(result.warnings ? { warnings: [...result.warnings] } : {}),
           },
         };
       }
       case "plugins.version.activate":
-        return this.#activate(command, userId);
+        return this.#activate(command, userId, undefined, proposal);
       case "plugins.remove":
-        return this.#remove(command, userId, creationKey);
-      case "plugins.rename": {
-        const runtime = this.#options.published;
-        const backend = await runtime?.registry.backend(userId, command.pluginId);
-        if (!runtime || !backend)
-          throw raisedBeforeEffect(
-            new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-          );
-        // A name is the canonical record's, whatever backs the plugin; an app also retitles its tab.
-        if (backend.kind === "app")
-          await runtime.apps.rename(userId, backend.legacyId, command.name);
-        else await runtime.registry.rename(userId, command.pluginId, command.name);
-        this.#options.changed(userId, { pluginIds: [command.pluginId] });
+        return this.#remove(command, userId, undefined, proposal);
+      case "plugins.rename":
+        // The name is the plugin's own record; its tab's title follows in the same transaction.
+        await this.#options.plugins.rename(userId, command.pluginId, command.name);
+        this.#options.changed(userId, pageChange(command.pluginId));
         return { type: command.type };
-      }
       case "plugins.share.grant":
       case "plugins.share.revoke":
         return this.#share(command, userId);
-      case "plugins.server.secrets.set": {
-        const runtime = this.#options.published;
-        const part = await this.#serverPart(userId, command.pluginId);
-        if (!runtime || part?.kind !== "local-server")
-          throw raisedBeforeEffect(
-            new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
-          );
-        await runtime.servers.setServerSecrets({
-          actorUserId: userId,
+      case "plugins.server.secrets.set":
+        await this.#options.server.secrets.set({
+          ...this.#context(userId, undefined, proposal),
+          command,
+          pluginId: command.pluginId,
           secrets: command.secrets,
-          serverId: IntegrationServerIdSchema.parse(part.legacyId),
         });
         this.#options.changed(userId, { pluginIds: [command.pluginId] });
         return { type: command.type };
-      }
       case "plugins.server.start":
       case "plugins.server.stop":
-        return this.#serverState(userId, command);
+        return this.#serverState(userId, command, undefined, proposal);
       case "plugins.server.place":
-        return this.#place(command, userId);
+        return this.#place(command, userId, undefined, proposal);
       case "plugins.hosted.deploy":
       case "plugins.hosted.cancel":
       case "plugins.hosted.remove":
         return this.#hosted(command, userId);
       case "plugins.access.set": {
-        const pluginId =
-          command.pluginId.startsWith("app_server_") && this.#options.database
-            ? await new PluginRegistryStore(this.#options.database).localServerId(
-                command.pluginId.slice("app_server_".length),
-              )
-            : command.pluginId;
-        if (!pluginId)
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        // A server's tools list under its provider name; access is the plugin's.
+        const pluginId = command.pluginId.startsWith("app_server_")
+          ? (await this.#options.catalogue.list(userId, {}, undefined, 500)).items.find(
+              (row) => row.provider === command.pluginId,
+            )?.summary.id
+          : command.pluginId;
+        if (!pluginId) throw notFound();
         await settings.setAccess(userId, pluginId, command.access);
         if (command.access === "off") await this.#options.cancelPlugin?.(userId, pluginId);
         // Off takes the page away, and On brings it back.

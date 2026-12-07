@@ -3,7 +3,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   AgentOperationIdSchema,
-  AppIdSchema,
   AgentSessionIdSchema,
   agentOperationHoldMs,
   OpensteerError,
@@ -18,7 +17,8 @@ import {
 } from "@opensteer/core";
 import {
   PluginAgentStore,
-  PluginRegistryStore,
+  PluginStore,
+  type PluginRecord,
   agentOperationGrantTarget,
   executionGrantAccess,
   findPersonalSettings,
@@ -57,14 +57,8 @@ import type { PluginService } from "./plugin-service.js";
 import { localToolPath, pluginNamespace } from "./provider-names.js";
 import { workspaceMcpServers } from "apps/contracts";
 import { sql, type Transaction } from "kysely";
-import { integrationToolEffect } from "@opensteer/integration-core/effect";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import type { AppService } from "../apps/app-service.js";
-import {
-  answeredMcpError,
-  localToolBlocked,
-  type LocalToolResponse,
-} from "../local-servers/mcp-clients.js";
+import { answeredMcpError } from "./parts/server-mcp.js";
 
 export const pluginInterruptedReason =
   "Plugin program interrupted. Earlier calls may have taken effect. Check current state with a safe read; never rerun the program blindly.";
@@ -107,8 +101,7 @@ export class PluginExecutions {
     authority: PluginAuthority;
     onError: (error: unknown) => void;
     localName?: (context: PluginCaller, plugin: string) => Promise<string | undefined>;
-    apps?: () => Pick<AppService, "callManagedMcp" | "managedMcpTools">;
-    localServerTool?: import("./local-providers.js").LocalProviders["ownerServerTool"];
+    serverTool?: import("./host-providers.js").HostProviders["ownerServerTool"];
   };
   constructor(options: PluginExecutions["options"]) {
     this.options = options;
@@ -175,28 +168,35 @@ export class PluginExecutions {
         },
       };
     };
-    const activeVersion = () =>
-      new PluginRegistryStore(database).activeVersion(userId, input.pluginId);
+    const activeVersion = () => new PluginStore(database).get(userId, input.pluginId);
     const active = activationGeneration === undefined ? undefined : await activeVersion();
     if (activationGeneration !== undefined && active?.activationGeneration !== activationGeneration)
       throw missing();
     const replay = await this.options.records.execution(id);
     if (replay) return receipt(replay);
     const target = active ?? (await activeVersion());
-    if (!target || (input.version !== undefined && input.version !== target.version))
+    const version = target?.activeVersion;
+    if (!target || !version || (input.version !== undefined && input.version !== version))
       throw missing();
     const readmit = async (tx: typeof database) => {
-      const current = await new PluginRegistryStore(tx).activeVersion(userId, input.pluginId);
+      const current = await new PluginStore(tx).get(userId, input.pluginId);
       if (
         !current ||
-        current.version !== target.version ||
+        current.activeVersion !== version ||
         current.activationGeneration !== target.activationGeneration
       )
         throw missing();
       signal?.throwIfAborted();
     };
     const context = { caller: pluginOwnerId, mode: "automatic" } as const;
-    const tool = await this.#resolveOwnerTool(userId, input, target, context, readmit, signal);
+    const tool = await this.#resolveOwnerTool(
+      userId,
+      input,
+      { ...target, activeVersion: version },
+      context,
+      readmit,
+      signal,
+    );
     if (!tool) throw missing();
     const submission = new AbortController();
     const lifetime = signal ? AbortSignal.any([submission.signal, signal]) : submission.signal;
@@ -204,15 +204,14 @@ export class PluginExecutions {
       const transientId = `owner:${randomUUID()}`;
       try {
         const reply = await tool.call(transientId, (tx) => readmit(tx), lifetime);
-        if (reply.kind === "mcp")
-          return { version: target.version, result: object.parse(reply.result) };
+        if (reply.kind === "mcp") return { version, result: object.parse(reply.result) };
         const engine = reply.execution;
         if (engine.state !== "completed" || !engine.result)
           throw new OpensteerError({
             code: "conflict",
             message: engine.reason ?? "The plugin read ended.",
           });
-        return { version: target.version, result: engine.result };
+        return { version, result: engine.result };
       } finally {
         this.options.authority.endOwnerCall(transientId);
       }
@@ -228,8 +227,8 @@ export class PluginExecutions {
         runId: null,
         occurrenceId: null,
         watchActivationId: null,
-        ownerCallDigest: digest(target.version),
-        ownerCallVersion: target.version,
+        ownerCallDigest: digest(version),
+        ownerCallVersion: version,
         caller: context.caller,
         mode: context.mode,
         connectionId: null,
@@ -266,8 +265,6 @@ export class PluginExecutions {
         await this.#record(reply.execution);
       } else {
         const { result } = reply;
-        if ((result as LocalToolResponse)[localToolBlocked]?.code === "outcome_unknown")
-          throw new OperationOutcomeUnknown();
         const settled = await this.options.records.updateLive(id, {
           state: result.isError === true ? "failed" : "completed",
           result: object.parse({ data: result }),
@@ -316,7 +313,7 @@ export class PluginExecutions {
   async #resolveOwnerTool(
     owner: UserId,
     input: { pluginId: string; tool: string; input: Record<string, PluginJson> },
-    target: NonNullable<Awaited<ReturnType<PluginRegistryStore["activeVersion"]>>>,
+    target: PluginRecord & { readonly activeVersion: number },
     context: PluginCaller,
     authorize: (tx: Transaction<DatabaseSchema>) => Promise<void>,
     signal?: AbortSignal,
@@ -326,10 +323,11 @@ export class PluginExecutions {
       engineProcess: EngineProcess | null,
     ) => Promise<void>;
     const { database } = this.options.store;
-    if (target.sandbox && target.namespace) {
+    const sandbox = target.version?.sandbox;
+    if (sandbox && target.namespace) {
       const path = localToolPath(pluginNamespace(target.namespace), input.tool);
       const [tool] = await this.options.service.resolveTools({ paths: [path] }, context, signal);
-      if (tool?.plugin === input.pluginId && tool.version === target.sandbox.deploymentId) {
+      if (tool?.plugin === input.pluginId && tool.version === sandbox.deploymentId) {
         return {
           readOnly: tool.readOnly === true,
           call: async (id: string, beforeSend: BeforeSend, signal: AbortSignal) => {
@@ -345,37 +343,12 @@ export class PluginExecutions {
         };
       }
     }
-    if (!target.runtimeVersion || target.runtimeVersion !== target.version || !target.server)
-      return undefined;
-    if (target.server.kind === "http") {
-      const apps = this.options.apps?.();
-      const appId = AppIdSchema.parse(input.pluginId);
-      const tool = (await apps?.managedMcpTools(owner, appId))?.find(
-        (entry) => entry.version === target.version && entry.name === input.tool,
-      );
-      if (!apps || !tool) return undefined;
-      return {
-        readOnly: integrationToolEffect(tool.annotations) === "read",
-        call: async (_id: string, beforeSend: BeforeSend, signal: AbortSignal) => ({
-          kind: "mcp" as const,
-          result: await apps.callManagedMcp({
-            appId,
-            owner,
-            version: target.version,
-            subject: { kind: "person" },
-            authorize,
-            recordOwnerHandoff: (tx) => beforeSend(tx, null),
-            args: input.input,
-            tool: input.tool,
-            signal,
-          }),
-        }),
-      };
-    }
-    const tool = await this.options.localServerTool?.(
+    // A server part answers only where its active version is placed.
+    if (!target.placement || !target.version?.server) return undefined;
+    const tool = await this.options.serverTool?.(
       owner,
       input.pluginId,
-      target.version,
+      target.activeVersion,
       input.tool,
     );
     if (!tool) return undefined;
@@ -383,7 +356,7 @@ export class PluginExecutions {
       readOnly: tool.readOnly,
       call: async (_id: string, beforeSend: BeforeSend, signal: AbortSignal) => ({
         kind: "mcp" as const,
-        result: await tool.call(input.input, (tx) => beforeSend(tx, null), signal),
+        result: await tool.call(input.input, (tx) => beforeSend(tx, null), signal, authorize),
       }),
     };
   }

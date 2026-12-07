@@ -24,7 +24,7 @@ import {
   appRequestPath,
   type AppHttpResponse,
   type AppOriginMode,
-} from "../../apps/app-proxy.js";
+} from "../plugin-tunnel.js";
 
 /** The pages part of a plugin version: one HTML file, or a folder of static files. */
 export type StoredPages = {
@@ -288,7 +288,8 @@ export class PagesPart {
     };
     await sweep(this.#directory, await readdir(this.#directory), await referenced.html());
     const blobNames = await readdir(this.#blobsDirectory).catch(() => []);
-    if (blobNames.length > 0) await sweep(this.#blobsDirectory, blobNames, await referenced.blobs());
+    if (blobNames.length > 0)
+      await sweep(this.#blobsDirectory, blobNames, await referenced.blobs());
   }
 
   /** One request for a static page, at the page's own origin or inside the owner's frame. */
@@ -303,10 +304,15 @@ export class PagesPart {
       : await this.#htmlFile(pages, input.originMode ? input.path.split("?")[0]! : input.path);
     const payload = file.contentType.startsWith("text/html")
       ? Buffer.from(
-          prepareAppHtml(decodeUtf8(file.bytes, "App HTML must be UTF-8"), input.theme, !!input.originMode, {
-            bridgeAvailable: !!input.originMode,
-            ...(bridgeToken ? { bridgeToken } : {}),
-          }),
+          prepareAppHtml(
+            decodeUtf8(file.bytes, "App HTML must be UTF-8"),
+            input.theme,
+            !!input.originMode,
+            {
+              bridgeAvailable: !!input.originMode,
+              ...(bridgeToken ? { bridgeToken } : {}),
+            },
+          ),
           "utf8",
         )
       : file.bytes;
