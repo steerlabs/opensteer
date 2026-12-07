@@ -66,6 +66,10 @@ $$;
 `;
 
 const upgrade = `
+-- The release-era version foreign keys are deferred. Drain their events as changes
+-- happen so the table can be altered again in the same migration transaction.
+set constraints all immediate;
+
 drop trigger plugin_servers_authority_update on plugin_servers;
 
 -- In a composite, 0153 already translated the placement's version from the old server ID

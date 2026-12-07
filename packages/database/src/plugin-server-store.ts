@@ -6,6 +6,7 @@ import type {
   LocalMcpLaunch,
 } from "@opensteer/integration-core";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { machineOwnershipIn } from "./machine-ownership.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { prepareToolCatalog, toolIdentity } from "./integration-platform-stores.js";
 import { lockPlugin, pluginMissing, type PluginAdmission } from "./plugin-store.js";
@@ -250,6 +251,15 @@ export class PluginServerStore {
   async stage(input: PluginPlacementInput): Promise<PluginPlacement> {
     return commitPersonalMutation(this.database, async (tx) => {
       await input.admit?.(tx);
+      await tx
+        .selectFrom("runners")
+        .select("id")
+        .where("id", "=", input.computerId)
+        .forShare()
+        .executeTakeFirst();
+      if ((await machineOwnershipIn(tx, input.computerId))?.effectiveOwner !== input.ownerId)
+        throw pluginMissing();
+
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
       const previous = await lockedPlacement(tx, input.pluginId);
       if (
@@ -380,6 +390,37 @@ export class PluginServerStore {
       .returning(placementColumns)
       .executeTakeFirstOrThrow();
     return pluginPlacement(changed);
+  }
+
+  async activatePlacement(
+    tx: Transaction<DatabaseSchema>,
+    prior: PluginPlacedServer,
+    version: number,
+    descriptor: PluginServerDescriptor,
+  ): Promise<void> {
+    const current = await lockedPlacement(tx, prior.pluginId);
+    if (!current || current.staged) throw placementConflict();
+    const generation = Math.max(Number(current.generation), Number(current.generationFloor)) + 1;
+    const port =
+      descriptor.kind === "start"
+        ? (current.port ?? (await allocatePort(tx, current.pluginId, current.computerId)))
+        : null;
+    await tx
+      .updateTable("pluginServers")
+      .set({
+        version,
+        generation,
+        generationFloor: generation,
+        port,
+        desiredState: "stopped",
+        lastError: null,
+        launchPending: false,
+        launchDigest: serverSnapshotDigest(descriptor),
+        retired: false,
+        updatedAt: new Date(),
+      })
+      .where("pluginId", "=", current.pluginId)
+      .execute();
   }
 
   async commitPlacement(

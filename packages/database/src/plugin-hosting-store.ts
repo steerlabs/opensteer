@@ -542,7 +542,7 @@ export class PluginHostingStore {
   /** Removes a server app's cloud-hosted deployment projection and revokes its hosted links. */
   async deleteHostedDeployment(ownerId: UserId, pluginId: string): Promise<readonly string[]> {
     return commitPersonalMutation(this.database, async (tx) => {
-      const app = await lockPlugin(tx, ownerId, pluginId);
+      const app = await lockPlugin(tx, ownerId, pluginId, { deleting: true });
       const revoked = await revokePluginAccess(tx, app.id, "hosted");
       await tx.deleteFrom("pluginHostedDeployments").where("pluginId", "=", app.id).execute();
       await tx.deleteFrom("pluginHostedCleanupQueue").where("pluginId", "=", app.id).execute();

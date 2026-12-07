@@ -1,8 +1,9 @@
+import { AppHostedDeploymentIdSchema } from "@opensteer/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql, type Kysely, type KyselyPlugin } from "kysely";
 import { beforeEach, expect, it } from "vitest";
-import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "../../access/src/vault.js";
+import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase } from "./connection.js";
 import {
@@ -77,8 +78,13 @@ beforeEach(async (context) => {
       await clone.drop();
     }
   });
-  await sql`drop schema public cascade; create schema public`.execute(database);
-  await migrateToLatest(database, beforeParts);
+  const ledger = await sql<{
+    name: string;
+  }>`select name from kysely_migration order by name desc limit 1`.execute(database);
+  if (ledger.rows[0]?.name !== pluginFinalCutoverMigrationName) {
+    await sql`drop schema public cascade; create schema public`.execute(database);
+    await migrateToLatest(database, beforeParts);
+  }
   home = await seedPrivatePublisher(database);
 });
 
@@ -120,7 +126,8 @@ async function oldEstate() {
   >();
   for (const kind of kindValues) {
     const id = appId();
-    const transportId = kind === "http" ? id : createIntegrationId("server");
+    const backendServerId = createIntegrationId("server");
+    const transportId = kind === "http" ? id : backendServerId;
     const dataKey = `legacy-data-${kind}`;
     const source = {
       kind: kind === "http" ? "app" : kind === "composite" ? "engine" : "package",
@@ -151,12 +158,10 @@ async function oldEstate() {
               dataKey,
               computerId: home.runnerId,
               serverName: "Legacy server",
-              backendServerId: createIntegrationId("server"),
+              backendServerId,
               installationId: source.installation.id,
               snapshotDigest: digest,
             };
-    if (server && server.kind !== "http")
-      server.backendServerId = transportId as typeof server.backendServerId;
     await database
       .insertInto("pluginVersions")
       .values({
@@ -403,6 +408,10 @@ function start(): PluginServerDescriptor {
   return { kind: "start", spec: spec() };
 }
 
+function sandboxFor(key: string) {
+  return { ...sandbox, deploymentId: `engine-deployment-${key}` };
+}
+
 async function publication(key: string, name: string, parts: PluginParts, pluginId?: string) {
   const store = new PluginStore(database);
   const server = new PluginServerStore(database);
@@ -426,6 +435,7 @@ async function publication(key: string, name: string, parts: PluginParts, plugin
     store.commitVersion(tx, {
       ...selection,
       ...parts,
+      ...(parts.sandbox ? { sandbox: sandboxFor(key) } : {}),
       ...reserve,
       ...(staged
         ? {
@@ -460,7 +470,7 @@ it("commits seven part combinations and adds or drops parts without changing ide
     expect(await publication(`publish-${index}`, `Plugin ${index}`, parts)).toEqual(receipt);
     expect((await plugins.get(home.userId, receipt.pluginId))?.version).toMatchObject({
       version: 1,
-      sandbox: "sandbox" in parts ? sandbox : null,
+      sandbox: "sandbox" in parts ? sandboxFor(`publish-${index}`) : null,
       pages: "pages" in parts ? pages : null,
       server: "server" in parts ? parts.server : null,
       pageSource: parts.pageSource,
@@ -493,6 +503,84 @@ it("commits seven part combinations and adds or drops parts without changing ide
   expect(await hosting.kvGet(home.userId, id, "retained")).toMatchObject({ value: 42 });
   expect((await plugins.inventoryPage(home.userId, { limit: 20 })).items).toHaveLength(7);
   expect(await plugins.referencedDigests()).toEqual({ html: [digest], blobs: [] });
+});
+
+it("shares a sandbox and pages version, revokes its links on a sandbox-only publish and activates a retired start placement", async () => {
+  await migrateToLatest(database, withParts);
+  const store = new PluginStore(database);
+  const hosting = new PluginHostingStore(database);
+  const ownerId = home.userId;
+  const first = await publication("shared-version", "Shared", {
+    sandbox,
+    pages,
+    server: start(),
+    pageSource: "pages",
+  });
+  const pluginId = first.pluginId;
+  const now = new Date();
+  await hosting.upsertHostedDeployment(ownerId, pluginId, {
+    deploymentId: AppHostedDeploymentIdSchema.parse(`had_${randomUUID()}`),
+    kind: "static",
+    status: "live",
+    url: "https://hosted.example.invalid",
+    live: { sourceVersion: first.version, deployedAt: now },
+    operation: null,
+    failure: null,
+    persistentData: false,
+    envKeys: [],
+    unsharedAt: null,
+    cleanupAt: null,
+    archivedAt: null,
+    updatedAt: now,
+  });
+  const grant = (key: string) =>
+    hosting.grantAccess({
+      ownerId,
+      pluginId,
+      kind: "link",
+      expiresAt: null,
+      externalLink: "https://hosted.example.invalid/link",
+      identity: {
+        requestedBy: ownerId,
+        idempotencyKey: key,
+        type: "plugins.share.grant",
+        request: { pluginId },
+        authoritySource: { kind: "user-session", userId: ownerId },
+      },
+    });
+  const link = await grant("new-share");
+  expect(await store.get(ownerId, pluginId)).toMatchObject({
+    shared: true,
+    hosted: { status: "live" },
+  });
+  const replacement = await publication(
+    "sandbox-ui",
+    "Shared",
+    { sandbox, pageSource: "sandbox" },
+    pluginId,
+  );
+  expect(replacement.revokedAccess).toEqual([link.accessId]);
+  expect(await hosting.access(ownerId, [pluginId])).toEqual([]);
+  await expect(grant("private-share")).rejects.toMatchObject({
+    code: "not_found",
+    message: "That item is unavailable.",
+  });
+  const activation = await commitPersonalMutation(database, (tx) =>
+    store.activateVersion(tx, {
+      ownerId,
+      pluginId,
+      version: first.version,
+      expectedVersion: replacement.version,
+    }),
+  );
+  expect(activation.version).toBe(1);
+  expect((await store.get(ownerId, pluginId))?.placement).toMatchObject({
+    version: 1,
+    desiredState: "stopped",
+    retired: false,
+    port: expect.any(Number),
+  });
+  expect(await hosting.access(ownerId, [pluginId])).toEqual([]);
 });
 
 it("keeps the active placement during staging and fences a lost stage until exact stop evidence", async () => {
@@ -562,16 +650,18 @@ it("keeps the active placement during staging and fences a lost stage until exac
 
 it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps the complete owner's inventory", async () => {
   await migrateToLatest(database, withParts);
-  await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+  await database.transaction().execute(async (tx) => {
+    await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
     select 'fixture-' || g, ${home.userId}, 'Fixture ' || lpad(g::text, 3, '0'), '{"origin":"files"}', 1, 1, now(), now()
-    from generate_series(1, 300) g`.execute(database);
-  await sql`insert into plugin_versions (plugin_id, version, pages, page_source, server, created_at)
+    from generate_series(1, 300) g`.execute(tx);
+    await sql`insert into plugin_versions (plugin_id, version, pages, page_source, server, created_at)
     select id, 1, case when right(id, 1) = '1' then '{"sha256":"digest","sizeBytes":1}'::jsonb end,
       case when right(id, 1) = '1' then 'pages' end,
       '{"kind":"attach","launch":{"type":"streamable-http","url":"http://127.0.0.1:1234","headers":{}}}'::jsonb, now()
-    from plugins`.execute(database);
-  await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
-    select id, ${home.runnerId}, 1, 3, 'running' from plugins`.execute(database);
+    from plugins`.execute(tx);
+    await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
+    select id, ${home.runnerId}, 1, 3, 'running' from plugins`.execute(tx);
+  });
   let statements = 0;
   const counter: KyselyPlugin = {
     transformQuery({ node }) {
