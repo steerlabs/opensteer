@@ -208,6 +208,7 @@ export const databaseLockOrder = [
   "plugin_servers",
   "plugin_server_secrets",
   "plugin_schedule_authority",
+  "plugin_workflow_authority",
   // Written under its app's row, which serializes grants and revokes.
   "app_access",
   "plugin_access",

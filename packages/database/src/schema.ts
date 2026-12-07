@@ -2340,6 +2340,20 @@ export interface DatabaseSchema {
     admittedGrantRevision: number | null;
     updatedAt: Timestamp;
   };
+  /** Who started an agent-started workflow run; each step is admitted under them as they stand. */
+  pluginWorkflowAuthority: {
+    id: string;
+    pluginId: string;
+    /** The start's key as the engine stores it on the run; null for a start plugin code made. */
+    startKey: string | null;
+    /** The engine's run, once its first check binds it. */
+    runId: string | null;
+    starterConnectionId: string | null;
+    admittedGrantRevision: number | null;
+    starterThreadId: ThreadId | null;
+    modeCeiling: ThreadAccessMode;
+    createdAt: Timestamp;
+  };
   /**
    * A plugin server's or hosted publish's durable attempt. Runner attempts carry their exact
    * stream; a hosted attempt (`backend: "hosted"`) is named by its operation ID, its plugin and

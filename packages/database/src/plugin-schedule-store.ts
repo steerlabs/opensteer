@@ -1,3 +1,4 @@
+import { currentTaskMode } from "./plugin-workflow-authority-store.js";
 import { OpensteerError, minThreadAccessMode, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { createExternalWorkTask } from "./agent-session-store.js";
@@ -152,7 +153,15 @@ export function admitPluginSchedule(
       });
       if (!execution || authorizeTarget(execution, target(input.pluginId)) !== "read-write")
         return "decline";
-      const mode = minThreadAccessMode(execution.mode, authority.modeCeiling);
+      // The enabler's task as it stands now narrows the firing too, as it narrows a workflow step.
+      const taskMode = authority.enablerThreadId
+        ? await currentTaskMode(tx, ownerId, authority.enablerThreadId)
+        : null;
+      const mode = minThreadAccessMode(
+        execution.mode,
+        authority.modeCeiling,
+        ...(taskMode ? [taskMode] : []),
+      );
       const plugin = await tx
         .selectFrom("plugins as plugin")
         .innerJoin("pluginVersions as version", (join) =>
