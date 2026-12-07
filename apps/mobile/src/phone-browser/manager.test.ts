@@ -157,6 +157,27 @@ describe("phone browser manager", () => {
     expect(fixture.native.output).toHaveLength(outputCount);
   });
 
+  test("accepts a same-epoch replacement online event queued immediately after an authoritative offline event", async () => {
+    const fixture = await setup("ios");
+    await fixture.present();
+    const reconnectEpoch = fixture.native.fence("network-lost");
+    const fenceSpy = vi.spyOn(fixture.native, "fence");
+    const offlineEvent = fixture.disconnect(reconnectEpoch);
+    const onlineEvent = fixture.connect(reconnectEpoch);
+    await Promise.all([offlineEvent, onlineEvent]);
+    expect(fenceSpy).not.toHaveBeenCalled();
+    await fixture.attach({ reattach: true });
+    expect(fixture.presentation()).toMatchObject({
+      mount: true,
+      offlineStanding: "online",
+    });
+    await fixture.manager.reload(fixture.surfaceId);
+    expect(fixture.native.calls).toContainEqual({
+      method: "navigate",
+      input: expect.objectContaining({ epoch: reconnectEpoch, kind: "reload" }),
+    });
+  });
+
   test.each([
     ["ios", "person"],
     ["android", "person"],

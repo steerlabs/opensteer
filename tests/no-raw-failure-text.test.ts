@@ -141,6 +141,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "apps/mobile/src/iphone-apps/controller.ts": { count: 1, reason: reasons.presenter },
   "apps/mobile/src/iphone-apps/model.ts": { count: 2, reason: reasons.presenter },
   "apps/mobile/src/phone-browser/agent-helper/helper.ts": { count: 1, reason: reasons.helper },
+  "apps/mobile/src/phone-browser/iphone-port.ts": { count: 1, reason: reasons.wire },
   "apps/mobile/src/phone-browser/manager.ts": { count: 1, reason: reasons.local },
   "apps/mobile/src/screens/plugins.tsx": { count: 2, reason: reasons.pluginBuild },
   "apps/mobile/src/screens/settings-ai-accounts.tsx": { count: 2, reason: reasons.presenter },

@@ -139,17 +139,18 @@ public final class PhoneBrowserModule: Module {
     }
     OnDestroy {
       if #available(iOS 17, *) {
-        let epoch = IphoneBrowserTransport.shared.connection.fence()
-        PhoneBrowserServices.shared.fence(epoch: epoch, reason: "module-destroyed")
         let cleanup: @MainActor () -> Void = {
           let pool = PhoneBrowserPool.shared
           guard pool.emitOwner == ownerId else {
-            // A newer module already took ownership; reclaim only tabs allocated before ownership handed over.
+            // A newer module already took ownership; do not fence the new owner's connection or pool.
+            // Reclaim only tabs allocated before ownership handed over.
             for (id, tab) in Array(pool.tabs) where tab.allocationEpoch < pool.emitOwnerEpoch {
               pool.destroy(id)
             }
             return
           }
+          let epoch = IphoneBrowserTransport.shared.connection.fence()
+          PhoneBrowserServices.shared.fence(epoch: epoch, reason: "module-destroyed")
           pool.flushPendingFence()
           pool.invalidateWork(before: epoch + 1, preservePersonInteractions: false)
           pool.foreground = false

@@ -643,6 +643,7 @@ export class PhoneBrowserManager {
     }
     if (event.type === "connection") {
       if (event.state === "offline") {
+        const nativeFenced = event.epoch !== undefined;
         if (event.epoch !== undefined && event.epoch > this.#epoch) this.#epoch = event.epoch;
         if (
           !this.#connection ||
@@ -652,7 +653,11 @@ export class PhoneBrowserManager {
           return;
         this.#retireConnection();
         const nativeParked = event.parked ?? true;
-        await this.#invalidate("connection-lost", { preserveLocal: !nativeParked, nativeParked });
+        await this.#invalidate("connection-lost", {
+          preserveLocal: !nativeParked,
+          nativeParked,
+          nativeFenced,
+        });
         return;
       }
       if (
@@ -664,13 +669,17 @@ export class PhoneBrowserManager {
         event.leaseDeadline <= this.#clock.now()
       )
         return;
+      const previousEpoch = this.#epoch;
       if (event.epoch !== undefined && event.epoch > this.#epoch) this.#epoch = event.epoch;
       if (this.#connection && sameRunnerAuxiliaryFence(this.#connection.fence, event.fence)) {
         this.#connection.deadline = event.leaseDeadline;
       } else {
         if (this.#connection) {
           this.#retireConnection();
-          await this.#invalidate("connection-replaced", { preserveLocal: true });
+          await this.#invalidate("connection-replaced", {
+            preserveLocal: true,
+            nativeFenced: event.epoch !== undefined && event.epoch > previousEpoch,
+          });
         }
         if (this.#disposed || this.#lifecyclePhase !== "active") return;
         this.#capabilityHighWater = 0;
@@ -2823,10 +2832,12 @@ export class PhoneBrowserManager {
     {
       preserveLocal = false,
       nativeParked = false,
+      nativeFenced = false,
       cause,
     }: {
       preserveLocal?: boolean;
       nativeParked?: boolean;
+      nativeFenced?: boolean;
       cause?: unknown;
     } = {},
   ): Promise<void> {
@@ -2850,7 +2861,7 @@ export class PhoneBrowserManager {
       this.#selected = null;
     }
 
-    this.#epoch = Math.max(this.#epoch, this.#native.fence(reason));
+    if (!nativeFenced) this.#epoch = Math.max(this.#epoch, this.#native.fence(reason));
     const epoch = this.#epoch;
     this.#abort.abort(cause);
     this.#abort = new AbortController();

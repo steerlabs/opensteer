@@ -3723,8 +3723,17 @@ export class BrowserService {
           if (agent) await this.admitAgentBrowser(agent, "read-write", [record]);
           budget.signal.throwIfAborted();
           // A submitted initial page cannot be repeated after an uncertain start.
-          if (binding.browserStarted)
-            throw new OperationOutcomeUnknown(browserOpenOutcomeUnknownWords);
+          // When this Host no longer holds the live ready broker, teardown cannot be proved,
+          // so the outcome stays OperationOutcomeUnknown. When the live ready broker is still
+          // held here, throw #tabOpenRefusal so openTab aborts the broker and settles it failed.
+          if (binding.browserStarted) {
+            if (record.state !== "ready" || !this.#brokers.get(record.id)?.live)
+              throw new OperationOutcomeUnknown(browserOpenOutcomeUnknownWords);
+            throw this.#tabOpenRefusal(
+              "browser-tab-open-outcome-unknown",
+              "The original page outcome is unknown. Inspect the browser before opening another page.",
+            );
+          }
           this.#requireOpenableSession(record);
           const broker = this.#brokers.get(record.id);
           if (!broker?.live)
@@ -10145,9 +10154,11 @@ export class BrowserService {
             sessionId,
             socket,
             validateInitialReady: (surfaces) => {
-              validateInitialPage((surfaceId) =>
-                surfaces.some((surface) => surface.id === surfaceId),
-              );
+              if (socket.initialPage !== undefined) {
+                validateInitialPage((surfaceId) =>
+                  surfaces.some((surface) => surface.id === surfaceId),
+                );
+              }
             },
           }),
       );
