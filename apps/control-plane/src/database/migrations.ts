@@ -893,6 +893,9 @@ export const authSessionSignInProviderMigration: Migration = {
         add column if not exists sign_in_provider text
           check (sign_in_provider is null or sign_in_provider in ('apple', 'google'))
     `.execute(database);
+  },
+};
+
 /** Allow device-connected push alerts (threadless, targeting the Devices page). */
 export const deviceConnectedNotificationsMigration: Migration = {
   async up(database) {

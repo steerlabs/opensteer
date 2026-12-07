@@ -13,7 +13,10 @@ const proof = { issuedAt: "2026-12-07T10:00:00.000Z", signature: "S".repeat(86) 
 describe("a window proving the person present", () => {
   it("asks the Mac app, which prompts and signs", async () => {
     const provePresence = vi.fn(async () => ({ status: "proven" as const, proof }));
-    const prover = desktopPresenceProver(() => ({ provePresence }), () => deploymentId);
+    const prover = desktopPresenceProver(
+      () => ({ provePresence }),
+      () => deploymentId,
+    );
     await expect(prover(ask)).resolves.toEqual(proof);
     expect(provePresence).toHaveBeenCalledWith({ deploymentId, ...ask });
   });
@@ -35,9 +38,12 @@ describe("a window proving the person present", () => {
   });
 
   it("cannot prove anything in a plain browser", async () => {
-    await expect(desktopPresenceProver(() => null, () => deploymentId)(ask)).resolves.toBe(
-      "unavailable",
-    );
+    await expect(
+      desktopPresenceProver(
+        () => null,
+        () => deploymentId,
+      )(ask),
+    ).resolves.toBe("unavailable");
     await expect(
       desktopPresenceProver(
         () => ({ provePresence: async () => ({ status: "proven" as const, proof }) }),

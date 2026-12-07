@@ -83,6 +83,7 @@ import {
   sessionSignedInAtMigrationName,
 } from "./session-signed-in-at-migration.js";
 export { sessionSignedInAtMigrationName } from "./session-signed-in-at-migration.js";
+import {
   applyDeviceConnectedNotices,
   deviceConnectedNoticesMigrationName,
 } from "./device-connected-notices-migration.js";

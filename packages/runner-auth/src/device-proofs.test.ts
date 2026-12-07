@@ -121,7 +121,11 @@ describe("device proofs", () => {
     const bind = createDeviceSessionBindingSignature(key.privateKey, { ...input });
     expect(verifyPresenceSignature(key.publicKey, { ...proof, signature: bind }, now)).toBe(false);
     expect(
-      verifyPresenceSignature(generateKeyPairSync("ed25519").publicKey, { ...proof, signature }, now),
+      verifyPresenceSignature(
+        generateKeyPairSync("ed25519").publicKey,
+        { ...proof, signature },
+        now,
+      ),
     ).toBe(false);
   });
   it("digests a command's input without its type or key, in canonical order", () => {

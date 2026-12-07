@@ -1,11 +1,7 @@
 import { sign, verify } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { Ed25519KeySource } from "@opensteer/shared/proof";
-import {
-  presenceProofLifetimeMs,
-  presenceTranscript,
-  type PresenceContext,
-} from "@opensteer/core";
+import { presenceProofLifetimeMs, presenceTranscript, type PresenceContext } from "@opensteer/core";
 import { normalizeRunnerPrivateKey, normalizeRunnerEd25519PublicKey } from "./proof.js";
 
 export interface DeviceLeaveContext {

@@ -7,6 +7,7 @@ import {
   assignmentCancellationMigrationName,
   deviceConnectedNoticesMigrationName,
   dropAccountDirectoryMigrationName,
+  sessionSignedInAtMigrationName,
 } from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { RequestSchema, TabIdSchema, createId } from "@opensteer/core";
@@ -192,6 +193,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         deviceUseSwitchMigrationName,
         removePersonalPairingCodesMigrationName,
         dropAccountDirectoryMigrationName,
+        sessionSignedInAtMigrationName,
         deviceConnectedNoticesMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`

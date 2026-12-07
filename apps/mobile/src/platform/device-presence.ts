@@ -41,11 +41,7 @@ export function phonePresenceProver(input: {
     const sign = input.bridge.signPresence;
     const { deploymentId } = input;
     const enrollment = input.bridge.getSnapshot().enrollment;
-    if (
-      !sign ||
-      enrollment?.deploymentId !== deploymentId ||
-      enrollment.state !== "enrolled"
-    )
+    if (!sign || enrollment?.deploymentId !== deploymentId || enrollment.state !== "enrolled")
       return "unavailable";
     const answer = await prompt(`Confirm it’s you to ${ask.reason}`);
     if (answer === "cancelled") return "cancelled";

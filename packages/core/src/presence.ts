@@ -61,7 +61,9 @@ export function presenceInputDigest(command: Readonly<Record<string, unknown>>):
 
 /** The header value: the proof as base64url JSON, so it is one plain token. */
 export function encodePresenceProof(proof: PresenceProof): string {
-  return encodeBase64Url(new TextEncoder().encode(JSON.stringify(PresenceProofSchema.parse(proof))));
+  return encodeBase64Url(
+    new TextEncoder().encode(JSON.stringify(PresenceProofSchema.parse(proof))),
+  );
 }
 
 /** The proof a header carries; null for none, or for anything that does not read as one. */
