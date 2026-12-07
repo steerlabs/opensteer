@@ -132,7 +132,7 @@ require("node:http").createServer(async (request, reply) => {
   if (req.method === "tools/call" && req.params.name === "write_without_reply") {
     const log = require("node:path").join(process.env.PLUGIN_DATA, "writes.txt");
     require("node:fs").appendFileSync(log, "wrote\n");
-    reply.destroy();
+    if (!req.params.arguments.holdReply) reply.destroy();
     return;
   }
   reply.writeHead(200, headers).end(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: answer(req) }));
@@ -259,5 +259,5 @@ export async function startRunner(
     .where("id", "=", device.id)
     .execute();
 
-  return { ...device, dataDirectory, close };
+  return { ...device, dataDirectory, close, logs: () => logs };
 }

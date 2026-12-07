@@ -13,6 +13,7 @@ import WebSocket from "ws";
 import { z } from "zod";
 import { ownChild } from "../../agents/owned-child.test-support.js";
 import { connectAgent } from "../../runtime/connected-agent.test-support.js";
+import { ServerMcp } from "./server-mcp.js";
 import { pluginFixture, runnerHome, startRunner, stdio } from "./server-runner.test-support.js";
 
 it("publishes and disconnects all server variants and preserves data until removal on real Runners", async (test) => {
@@ -449,8 +450,42 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
     ],
     operationKey: "lost-in-a-batch",
   };
+  const fenceBefore = await vi.waitFor(
+    async () => {
+      const fence = host.runtime.computerApps.mcpServerFence(device.runnerId);
+      expect(fence, device.logs()).toBeDefined();
+      const path = batch.calls[1]!.path;
+      const { structuredContent } = await agent.call("discover", { id: path });
+      const detail = JSON.stringify(structuredContent);
+      expect(structuredContent, detail).toMatchObject({ item: { id: path, kind: "tool" } });
+      expect(structuredContent, detail).not.toHaveProperty("item.blocked");
+      return fence;
+    },
+    { timeout: 15_000 },
+  );
   const outcome = await agent.call("plugin_call", batch);
-  expect(outcome.structuredContent).toMatchObject({
+  const response = JSON.stringify(outcome.structuredContent, null, 2);
+  const evidence =
+    outcome.structuredContent?.status === "unknown"
+      ? response
+      : JSON.stringify(
+          {
+            response: outcome.structuredContent,
+            writes: await writes(),
+            fenceBefore,
+            fenceAfter: host.runtime.computerApps.mcpServerFence(device.runnerId),
+            attempts: await db
+              .selectFrom("pluginServerAttempts")
+              .select(["backend", "connectionId", "terminalEvidenceAt", "contactLostAt"])
+              .where("resourceId", "=", pluginId)
+              .orderBy("createdAt")
+              .execute(),
+            runnerLog: device.logs(),
+          },
+          null,
+          2,
+        );
+  expect(outcome.structuredContent, evidence).toMatchObject({
     status: "unknown",
     next: `No answer came back from call 2 of 2 (${batch.calls[1]!.path}), so it may have taken effect. Check the current state before doing anything else; never repeat it blindly.`,
   });
@@ -570,4 +605,86 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
       admittedAccessMode: "full-access",
     }),
   ]);
+
+  // Put two batches on opposite sides of the write handoff before cutting the same Runner.
+  // The first server holds its reply after recording the write. The second batch finishes
+  // its read while the test holds its write before opening the transport.
+  const secondAgent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => secondAgent.close());
+  const resumeWrite = Promise.withResolvers<void>();
+  let writeAtDoor = false;
+  let readAnswered = false;
+  const call = ServerMcp.prototype.call;
+  const intercept = vi.spyOn(ServerMcp.prototype, "call").mockImplementation(async function (
+    this: ServerMcp,
+    input,
+  ) {
+    const pausedBatch =
+      input.server.pluginId === pluginId && input.arguments.pauseBeforeHandoff === true;
+    if (pausedBatch && input.name === "write_without_reply") {
+      writeAtDoor = true;
+      await resumeWrite.promise;
+    }
+    const answer = await call.call(this, input);
+    if (pausedBatch && input.name === "ping") readAnswered = true;
+    return answer;
+  });
+  const heldReply = agent.call("plugin_call", {
+    calls: [batch.calls[0]!, { path: batch.calls[1]!.path, input: { holdReply: true } }],
+    operationKey: "runner-lost-after-write",
+  });
+  void heldReply.catch(() => undefined);
+  const beforeWrite = secondAgent.call("plugin_call", {
+    calls: batch.calls.map(({ path }) => ({ path, input: { pauseBeforeHandoff: true } })),
+    operationKey: "runner-lost-before-write",
+  });
+  void beforeWrite.catch(() => undefined);
+  try {
+    await vi.waitFor(
+      async () => {
+        expect({ readAnswered, writeAtDoor }).toEqual({ readAnswered: true, writeAtDoor: true });
+        expect(await writes()).toBe(5);
+      },
+      { timeout: 15_000 },
+    );
+    await device.close();
+    await vi.waitFor(() =>
+      expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+    );
+  } finally {
+    resumeWrite.resolve();
+    intercept.mockRestore();
+  }
+  const lost = (await heldReply).structuredContent;
+  expect(lost, JSON.stringify(lost, null, 2)).toMatchObject({
+    status: "unknown",
+    next: expect.stringContaining(`No answer came back from call 2 of 2 (${batch.calls[1]!.path})`),
+  });
+  expect(
+    await db
+      .selectFrom("agentOperations")
+      .select(["state", "effect"])
+      .where("connectionId", "=", agent.id)
+      .where("operationKey", "=", "runner-lost-after-write")
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ state: "unknown", effect: "write" });
+
+  const offline = (await beforeWrite).structuredContent;
+  expect(offline, JSON.stringify(offline, null, 2)).toMatchObject({
+    status: "completed",
+    next: "Read the result before continuing.",
+    result: {
+      execution: {
+        value: [
+          { ok: true },
+          {
+            path: batch.calls[1]!.path,
+            ok: false,
+            error: { message: expect.stringMatching(/offline/i) },
+          },
+        ],
+      },
+    },
+  });
+  expect(await writes()).toBe(5);
 }, 240_000);
