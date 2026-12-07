@@ -318,6 +318,8 @@ test("carries a person's work from a database the released Home last migrated th
       taskWorkMigrationName,
       assignmentCancellationMigrationName,
       removeChromeTabsMigrationName,
+      "0156_remove_personal_pairing_codes_contract",
+      "0157_drop_account_directory_contract",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

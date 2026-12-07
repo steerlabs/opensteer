@@ -2684,6 +2684,11 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
       expect.objectContaining({ preferredSourceId: null }),
     ]),
   );
+  // A connection made for a device joins that device, so removing the device removes it.
+  await sql`insert into devices (id, deployment_id, owner_kind, owner_user_id, name, kind, access_policy)
+    select ${deviceId}, id, 'user', ${userId}, 'Mac', 'computer', '{}'::jsonb from deployments`.execute(
+    database,
+  );
   await expect(
     sources.consumePairing({
       codeHash: "new",
@@ -2693,7 +2698,7 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
       routeGeneration: null,
       replaces: null,
     }),
-  ).resolves.toMatchObject({ deviceId: null });
+  ).resolves.toMatchObject({ deviceId });
   expect(
     (
       await sql`select column_name from information_schema.columns
