@@ -5,7 +5,7 @@ import type { MobileClientState } from "../client/mobile-client.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import Animated from "react-native-reanimated";
 import { move } from "../ui/motion.js";
-import { ConnectedAgentsSection } from "./connected-agents-section.js";
+import { NeedsYouStrip } from "./needs-you-strip.js";
 import { useTaskOrigins } from "../threads/use-task-origins.js";
 import { SavedTasks } from "./saved-tasks.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
@@ -88,6 +88,8 @@ export interface SidebarActions {
   readonly onHome: () => void;
   /** Everything waiting on the reader, as its own list. */
   readonly onOpenNeedsYou: (deploymentId: string) => void;
+  /** The agents connected to this Home, each with what it last did. */
+  readonly onAgents: (deploymentId: string) => void;
   /** The Done page: every task in Done, newest Done first. */
   readonly onOpenDone: () => void;
   /** The sheet naming the tasks just moved to Done for the reader. */
@@ -380,10 +382,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       .catch(() => setEarlierFailed(true))
       .finally(() => setLoadingEarlier(false));
   }, [hostClient, loadingEarlier]);
-  const needsPage = useSyncExternalStore(
-    useCallback((notify) => hostClient?.subscribe(notify) ?? (() => {}), [hostClient]),
-    useCallback(() => hostClient?.getSnapshot().needsYou ?? null, [hostClient]),
-  );
   const openNeedsYou = useCallback(() => {
     if (hostClient === null || deploymentId === null) return;
     actions.onOpenNeedsYou(deploymentId);
@@ -399,7 +397,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     hostClient,
     shown.some((row) => row.originConnectionId !== undefined),
   );
-  const needsYou = needsPage?.count ?? 0;
   const doneCount = model?.done?.total ?? list?.done.length ?? 0;
   const moved =
     model === null || seen === null || model.quietScope === null
@@ -432,6 +429,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         </Text>
         {deploymentId === null ? null : (
           <>
+            <IconButton icon="link" label="Agents" onPress={() => actions.onAgents(deploymentId)} />
             <IconButton icon="magnifyingglass" label="Search tasks" onPress={actions.onSearch} />
             <IconButton icon="square.and.pencil" label="New task" onPress={actions.onHome} />
           </>
@@ -476,8 +474,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         )}
         {model === null || list === null || deploymentId === null || !model.loaded ? null : (
           <>
-            {hostClient ? <ConnectedAgentsSection host={hostClient} onOpen={openTask} /> : null}
-            <TasksHead needsYou={needsYou} onNeedsYou={openNeedsYou} />
+            {hostClient ? <NeedsYouStrip client={hostClient} onOpen={openNeedsYou} /> : null}
+            <TasksHead />
             {shown.length === 0 ? (
               <AppText role="caption" style={styles.empty} tone="muted">
                 {doneCount === 0 && !list.hasMore
@@ -611,14 +609,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   );
 });
 
-/**
- * "Tasks", with the amber pill when something needs the reader: the pill
- * opens Needs you, the list of everything waiting on them.
- */
-function TasksHead(props: {
-  readonly needsYou: number;
-  readonly onNeedsYou: () => void;
-}): ReactNode {
+/** "Tasks": what needs the reader sits above it, in its own row. */
+function TasksHead(): ReactNode {
   return (
     <View accessibilityRole="header" style={styles.groupHead}>
       <AppText
@@ -629,26 +621,6 @@ function TasksHead(props: {
       >
         Tasks
       </AppText>
-      {props.needsYou === 0 ? null : (
-        <Pressable
-          accessibilityHint="Opens everything that needs you"
-          accessibilityLabel={
-            props.needsYou === 1 ? "1 task needs you" : `${props.needsYou} tasks need you`
-          }
-          accessibilityRole="button"
-          hitSlop={space[8]}
-          onPress={props.onNeedsYou}
-          style={({ pressed }) => [styles.amberPill, pressed && styles.pressed]}
-        >
-          <Symbol name="exclamationmark.circle" size={11} tint={color.inkOnAmber} weight="bold" />
-          <Text
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            style={[type.caption, styles.amberCount]}
-          >
-            {String(props.needsYou)}
-          </Text>
-        </Pressable>
-      )}
     </View>
   );
 }
@@ -887,16 +859,6 @@ function DestinationRow(props: {
 }
 
 const styles = StyleSheet.create({
-  amberCount: { color: color.inkOnAmber, fontVariant: ["tabular-nums"], fontWeight: "700" },
-  amberPill: {
-    alignItems: "center",
-    backgroundColor: color.amber,
-    borderRadius: radius.full,
-    flexDirection: "row",
-    gap: space[2],
-    paddingHorizontal: space[6],
-    paddingVertical: 1,
-  },
   grow: { flex: 1 },
   brand: { color: color.text, flex: 1 },
   content: { paddingBottom: space[16], paddingHorizontal: space[8] },

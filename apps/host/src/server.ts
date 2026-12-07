@@ -455,11 +455,6 @@ export interface HostServerDependencies {
     /** A session's raw browser connection attached; returns its release. */
     connectionOpened?(bindingId: string, browser: string | null): (() => void) | undefined;
   };
-  /** Witnessed MCP activity across all connected-agent tools, for the Home's owner only. */
-  readonly connectedAgentActivity?: Pick<
-    import("./mcp/connected-agent-activity.js").ConnectedAgentActivityTracker,
-    "current"
-  >;
   /** Where agents work now, as told to each owner over realtime. */
   readonly placePresence?: Pick<import("./runtime/place-presence.js").PlacePresence, "current">;
   readonly notificationPreviews?: import("./notifications/notification-preview-service.js").NotificationPreviewService;
@@ -3438,15 +3433,11 @@ export async function createHostServer(
         ...(dependencies.liveText ? { liveText: dependencies.liveText } : {}),
         refreshOwner: () => dependencies.ownerProfile?.refreshSoon(),
         probeMachines: () => dependencies.runners.probeFullDiskAccess(),
-        // What each of the owner's connected agents is doing now, and where agents are working,
-        // as this socket attaches.
+        // Where each connected agent's session works now, and where agents are working, as this
+        // socket attaches.
         attachedNotices: (userId) => [
           ...(dependencies.agentOperations?.liveWork?.current(userId) ?? []).map((notice) => ({
             type: "host.agent-working-in" as const,
-            ...notice,
-          })),
-          ...(dependencies.connectedAgentActivity?.current(userId) ?? []).map((notice) => ({
-            type: "host.connected-agent-activity" as const,
             ...notice,
           })),
           // Unexpired presence, with its own sequence and expiry: the client forgot it on disconnect.

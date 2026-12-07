@@ -398,6 +398,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
         present(StackActions.push("QuietlyMoved", { deploymentId: targetDeploymentId })),
       onOpenNeedsYou: (targetDeploymentId) =>
         go({ name: "NeedsYou", params: { deploymentId: targetDeploymentId } }),
+      onAgents: (targetDeploymentId) =>
+        present(StackActions.push("SettingsExternalAgents", { deploymentId: targetDeploymentId })),
       onOpenTask: (targetDeploymentId, threadId, requestId) =>
         go({
           name: "Thread",

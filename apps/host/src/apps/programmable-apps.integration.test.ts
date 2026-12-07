@@ -5,8 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, vi } from "vitest";
-import { type AppId, type ComputerFolder, type ThreadId } from "@opensteer/core";
-import { AppStore, type DatabaseSchema } from "@opensteer/database";
+import { createId, type AppId, type ComputerFolder, type ThreadId } from "@opensteer/core";
+import {
+  AgentConnectionStore,
+  AppStore,
+  admitAgentOperation,
+  askForAgentOperation,
+  beginAgentSession,
+  type DatabaseSchema,
+} from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import { RealtimeHub } from "@opensteer/orchestration";
 import { appOriginKey, appOriginShareParameter } from "@opensteer/shared/appFrame";
@@ -583,5 +590,187 @@ describeStore("programmable apps end-to-end", (it) => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it("hides connected agents' session tasks from apps and reads their connections as thin facts", async ({
+    storeFixture,
+  }) => {
+    const { database, store, startRunFixture } = storeFixture;
+    const f = await startRunFixture("apps-connected-agents");
+    const kysely = database as unknown as Kysely<DatabaseSchema>;
+    const connections = new AgentConnectionStore(kysely);
+    const connect = async (label: string) => {
+      const connection = await connections.create({
+        userId: f.userId,
+        label,
+        clientName: `${label} client`,
+        accessMode: "approval-required",
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant: { scope: "everything" },
+      });
+      await connections.connect(connection.id, { accessHash: `hash-${label}` });
+      const { grantRevision } = await kysely
+        .selectFrom("agentConnections")
+        .select("grantRevision")
+        .where("id", "=", connection.id)
+        .executeTakeFirstOrThrow();
+      return { connection, grantRevision };
+    };
+    const { connection, grantRevision } = await connect("Helper");
+    const { session } = await beginAgentSession(kysely, {
+      userId: f.userId,
+      agentConnectionId: connection.id,
+      purpose: "inbox",
+    });
+    const admit = (key: string) =>
+      admitAgentOperation(kysely, {
+        userId: f.userId,
+        agentConnectionId: connection.id,
+        sessionId: session.id,
+        operationKey: key,
+        tool: "browser_use",
+        argumentDigest: key,
+        target: { grant: { kind: "device" }, name: "Browser", device: null },
+        targetGeneration: null,
+        grantRevision,
+        mode: "approval-required",
+        effect: "write",
+        calls: "browser_use",
+        agentReason: null,
+      });
+    for (let index = 0; index < 50; index += 1) await admit(`op-${index}`);
+    const { operation: asking } = await admit("op-asking");
+    const pending = await askForAgentOperation(kysely, store.requests, {
+      operation: asking,
+      threadId: session.threadId,
+      copy: () => ({ title: "Allow Helper?", summary: "Allow Helper?" }),
+    });
+    expect(pending.requestId).not.toBeNull();
+    const ended = await connect("Ended");
+    await connections.revoke(f.userId, ended.connection.id);
+
+    const realtime = new RealtimeHub();
+    const bridge = new AppBridgeService({
+      apps: {
+        checkApiAccess: async () => ({
+          appId: `app_${crypto.randomUUID()}` as AppId,
+          name: "Agents",
+          kind: "html" as const,
+          version: 1,
+          latestVersion: 1,
+          access: "read" as const,
+          approvedVersion: 1,
+          stale: false,
+        }),
+        onBridgeRevoked: () => () => undefined,
+      } as never,
+      store,
+      threads: {} as never,
+      commands: {} as never,
+      tabs: {} as never,
+      triggers: {} as never,
+      realtime,
+    });
+    const appId = `app_${crypto.randomUUID()}` as AppId;
+    const call = (method: string, params: Record<string, unknown> = {}) =>
+      bridge.rpc(f.userId, appId, { method, params });
+    const refusal = (method: string, params: Record<string, unknown>) =>
+      call(method, params).then(
+        () => {
+          throw new Error(`${method} was not refused`);
+        },
+        (error: { code: string; message: string }) => ({
+          code: error.code,
+          message: error.message,
+        }),
+      );
+
+    // The session task is not a task to an app: not listed, and missing wherever it is named.
+    const { tasks } = (await call("tasks.list", { includeDone: true, limit: 200 })) as {
+      tasks: { id: ThreadId }[];
+    };
+    expect(tasks.map(({ id }) => id)).toContain(f.thread.id);
+    expect(tasks.map(({ id }) => id)).not.toContain(session.threadId);
+    expect(await refusal("tasks.get", { taskId: session.threadId })).toEqual(
+      await refusal("tasks.get", { taskId: createId("thread") }),
+    );
+    expect(await refusal("tasks.get", { taskId: session.threadId })).toEqual({
+      code: "not_found",
+      message: "Task not found.",
+    });
+
+    // Its Request names the connection that asked, never the session task.
+    const { requests } = (await call("requests.list")) as {
+      requests: { id: string; threadId: string | null; connectionId?: string }[];
+    };
+    const asked = requests.find(({ id }) => id === pending.requestId);
+    expect(asked).toMatchObject({ threadId: null, connectionId: connection.id });
+    expect(JSON.stringify(requests)).not.toContain(session.threadId);
+    expect(
+      ((await call("requests.list", { taskId: session.threadId })) as { requests: unknown[] })
+        .requests,
+    ).toEqual([]);
+
+    // The standing connections, as facts; the ended one is not listed.
+    const listed = (await call("connections.list")) as {
+      connections: Record<string, unknown>[];
+    };
+    expect(listed.connections).toEqual([
+      {
+        id: connection.id,
+        name: "Helper",
+        client: "Helper client",
+        verified: false,
+        state: "active",
+        connectedAt: expect.any(String),
+        lastOperationAt: pending.createdAt.toISOString(),
+      },
+    ]);
+
+    // Its operations, newest first, paged; no session, task or mode.
+    const first = (await call("connections.activity", { connectionId: connection.id })) as {
+      operations: Record<string, unknown>[];
+      nextBefore: string | null;
+    };
+    expect(first.operations).toHaveLength(50);
+    expect(first.nextBefore).not.toBeNull();
+    expect(first.operations[0]).toEqual({
+      id: asking.id,
+      tool: "browser_use",
+      effect: "write",
+      target: { kind: "device", name: "Browser", device: null },
+      state: "pending",
+      outcome: null,
+      decidedBy: null,
+      requestId: pending.requestId,
+      at: asking.createdAt.toISOString(),
+      endedAt: null,
+    });
+    expect(JSON.stringify(first)).not.toContain(session.threadId);
+    expect(JSON.stringify(first)).not.toContain(session.id);
+    const second = (await call("connections.activity", {
+      connectionId: connection.id,
+      before: first.nextBefore,
+    })) as { operations: { id: string }[]; nextBefore: string | null };
+    expect(second.operations).toHaveLength(1);
+    expect(second.nextBefore).toBeNull();
+    expect(first.operations.map(({ id }) => id)).not.toContain(second.operations[0]!.id);
+
+    // An ended or unknown connection reads as not found, alike.
+    const notFound = { code: "not_found", message: "Connection not found." };
+    expect(await refusal("connections.activity", { connectionId: ended.connection.id })).toEqual(
+      notFound,
+    );
+    expect(
+      await refusal("connections.activity", { connectionId: `mcn_${crypto.randomUUID()}` }),
+    ).toEqual(notFound);
+    // Another user is never this Home's owner, so nothing of the owner's reads for them.
+    await expect(
+      bridge.rpc(createId("user"), appId, {
+        method: "connections.activity",
+        params: { connectionId: connection.id },
+      }),
+    ).rejects.toBeDefined();
   });
 });

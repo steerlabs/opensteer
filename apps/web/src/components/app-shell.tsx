@@ -99,7 +99,6 @@ import {
 } from "./composer-drafts.js";
 import { belongsToPreviousLogin, draftTaskStart, startTask } from "./home/task-start.js";
 import { SidebarChromeProvider } from "./sidebar-chrome.js";
-import { ConnectedAgentsProvider } from "./connected-agents-now.js";
 import { useChromeConnectEnvironment } from "./chrome/chrome-environment.js";
 import { selectedDeploymentFrom } from "../desktop/desktop-deployment-selection.js";
 import {
@@ -1194,12 +1193,7 @@ export function AppShell({
                   ) : null}
                   <VoiceIsland ask={<VoiceAsk />} />
                   <SidebarChromeProvider
-                    hostClient={hostClient}
                     onRestore={toggleSidebar}
-                    showConnectedAgents={
-                      !fullWindow &&
-                      (mobileNavigation ? !(mobileNavigationOpen && drawerReady) : sidebarCollapsed)
-                    }
                     restoreVisible={!fullWindow && !mobileNavigation && sidebarCollapsed}
                   >
                     {fullWindow ? (
@@ -1270,9 +1264,7 @@ export function AppShell({
   return (
     <ShellContext value={shell}>
       <UiThemeController hostClient={hostClient} />
-      <ConnectionGateScope>
-        <ConnectedAgentsProvider hostClient={hostClient}>{workspace}</ConnectedAgentsProvider>
-      </ConnectionGateScope>
+      <ConnectionGateScope>{workspace}</ConnectionGateScope>
     </ShellContext>
   );
 }

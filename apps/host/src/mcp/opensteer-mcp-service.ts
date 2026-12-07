@@ -74,7 +74,6 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { RequestHold } from "./request-hold.js";
-import type { ConnectedAgentActivityTracker } from "./connected-agent-activity.js";
 import type { SavedLoginService } from "../browser/saved-logins.js";
 import type { PluginExecutions } from "../plugins/plugin-executions.js";
 import { mcpToolCallId } from "./call-id.js";
@@ -319,10 +318,6 @@ export class OpensteerMcpService {
     };
     readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
-    readonly connectedAgentActivity?: Pick<
-      ConnectedAgentActivityTracker,
-      "begin" | "end" | "clearConnection"
-    >;
     /** A failure the caller was told only that something went wrong. */
     readonly onToolError?: (error: unknown, tool: string) => void;
   };
@@ -340,10 +335,6 @@ export class OpensteerMcpService {
     };
     readonly connectionPasswords?: boolean | (() => boolean);
     readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
-    readonly connectedAgentActivity?: Pick<
-      ConnectedAgentActivityTracker,
-      "begin" | "end" | "clearConnection"
-    >;
     readonly onToolError?: (error: unknown, tool: string) => void;
   }) {
     this.options = options;
@@ -1322,7 +1313,6 @@ export class OpensteerMcpService {
         }
       }
     }
-    let checkedTargets: readonly Thread[] = [];
     const check = async () => {
       identity.signal?.throwIfAborted();
       if (caller.kind === "connection") {
@@ -1336,7 +1326,6 @@ export class OpensteerMcpService {
         "delivery" in input &&
         input.delivery === "queue";
       const targets = await this.#targets(caller, tool, input, access !== "read" || queue);
-      checkedTargets = targets;
       toolAccess[queue ? "read" : access](caller, targets);
       if (
         caller.kind !== "connection" &&
@@ -1408,20 +1397,7 @@ export class OpensteerMcpService {
     };
     const perform = async () => {
       await check();
-      const activity =
-        caller.kind === "connection"
-          ? this.options.connectedAgentActivity?.begin(caller, tool.name, input, checkedTargets)
-          : undefined;
-      try {
-        const outcome = await invoke();
-        if (activity)
-          this.options.connectedAgentActivity?.end(activity, { kind: "returned", result: outcome });
-        return outcome;
-      } catch (error) {
-        // Failed or refused: what it set out to do is never told as done.
-        if (activity) this.options.connectedAgentActivity?.end(activity, { kind: "threw" });
-        throw error;
-      }
+      return invoke();
     };
     return resume && database
       ? withAgentOperationReceipt(database, resume, resume.taskId, perform)
@@ -1654,8 +1630,6 @@ export class OpensteerMcpService {
   }
   /** Closes every session held by a connection or by work in its lineage. */
   async closeLineage(connectionId: string, minimumGrantRevision?: number): Promise<void> {
-    if (minimumGrantRevision === undefined)
-      this.options.connectedAgentActivity?.clearConnection(connectionId);
     await Promise.allSettled(
       [...this.#activeSessions]
         .filter(({ authority }) => {

@@ -31,7 +31,12 @@ async function watch(
   prepare?: (source: typeof client) => void,
   beforeClick?: () => void,
 ) {
-  await mount("/", {
+  // Watch from the agent's own page in Settings, where its sessions offer Watch and Stop.
+  const label = name?.slice("Watch ".length) ?? "ChatGPT";
+  const connection = mockConnectedAgents("seeded").connections.find(
+    (entry) => entry.label === label,
+  )!;
+  await mount(`/settings/external-agents/${encodeURIComponent(connection.id)}`, {
     mock: mockConnectedAgents("seeded"),
     hostClient: (source) => {
       source.mockAgentWork({ livePanel: scene });
@@ -39,12 +44,8 @@ async function watch(
       return source;
     },
   });
-  const section = document.querySelector<HTMLElement>("section.agents-section")!;
-  const watching =
-    (name && button(name, section)) ||
-    [...section.querySelectorAll("button")].find((entry) =>
-      (entry.getAttribute("aria-label") ?? "").startsWith("Watch "),
-    )!;
+  await vi.waitFor(() => expect(button(`Watch ${label}`)).toBeDefined());
+  const watching = button(`Watch ${label}`)!;
   beforeClick?.();
   await act(async () => watching.click());
 }

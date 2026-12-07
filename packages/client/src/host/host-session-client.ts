@@ -3341,78 +3341,24 @@ export class HttpHostClient {
    */
   #quietLiveWork(): void {
     const current = this.#snapshot.agentLiveWork;
-    const activity = this.#snapshot.connectedAgentActivity;
-    let nextLive = current;
-    let nextActivity = activity;
+    if (!current) return;
     let changed = false;
-    if (current) {
-      const quiet: Record<string, AgentLiveWork> = {};
-      for (const [threadId, work] of Object.entries(current)) {
-        if (work.acting === false && !work.operations?.length && !work.connections) {
-          quiet[threadId] = work;
-          continue;
-        }
-        changed = true;
-        quiet[threadId] = { ...work, acting: false, operations: [], connections: 0 };
+    const quiet: Record<string, AgentLiveWork> = {};
+    for (const [threadId, work] of Object.entries(current)) {
+      if (work.acting === false && !work.operations?.length && !work.connections) {
+        quiet[threadId] = work;
+        continue;
       }
-      if (changed) nextLive = quiet;
+      changed = true;
+      quiet[threadId] = { ...work, acting: false, operations: [], connections: 0 };
     }
-    if (activity) {
-      // A call in flight when the socket went may have ended any way, which no one told this
-      // client: it is not shown, neither as running nor as done. What had returned stays.
-      let activityChanged = false;
-      const calm: Record<string, import("@opensteer/core").ConnectedAgentActivity> = {};
-      for (const [connectionId, entry] of Object.entries(activity)) {
-        if (!entry.items.some((item) => item.inFlight)) {
-          calm[connectionId] = entry;
-          continue;
-        }
-        activityChanged = true;
-        const settled = entry.items.filter((item) => !item.inFlight);
-        if (settled.length) calm[connectionId] = { ...entry, items: settled };
-      }
-      if (activityChanged) {
-        changed = true;
-        nextActivity = calm;
-      }
-    }
-    if (changed) {
-      this.#update({
-        ...this.#snapshot,
-        ...(nextLive !== undefined ? { agentLiveWork: nextLive } : {}),
-        ...(nextActivity !== undefined ? { connectedAgentActivity: nextActivity } : {}),
-      });
-    }
+    if (changed) this.#update({ ...this.#snapshot, agentLiveWork: quiet });
   }
 
   #dropLiveWork(): void {
-    if (
-      this.#snapshot.agentLiveWork === undefined &&
-      this.#snapshot.connectedAgentActivity === undefined
-    )
-      return;
-    const {
-      agentLiveWork: _dropped,
-      connectedAgentActivity: _droppedActivity,
-      ...snapshot
-    } = this.#snapshot;
+    if (this.#snapshot.agentLiveWork === undefined) return;
+    const { agentLiveWork: _dropped, ...snapshot } = this.#snapshot;
     this.#update(snapshot);
-  }
-
-  #applyConnectedAgentActivity(notice: import("@opensteer/core").ConnectedAgentActivity): void {
-    const current = this.#snapshot.connectedAgentActivity ?? {};
-    const held = current[notice.connectionId];
-    if (notice.cleared || !notice.items.length) {
-      if (!held) return;
-      const { [notice.connectionId]: _gone, ...rest } = current;
-      this.#update({ ...this.#snapshot, connectedAgentActivity: rest });
-      return;
-    }
-    if (held && canonicalJson(held) === canonicalJson(notice)) return;
-    this.#update({
-      ...this.#snapshot,
-      connectedAgentActivity: { ...current, [notice.connectionId]: notice },
-    });
   }
 
   /**
@@ -5516,11 +5462,6 @@ export class HttpHostClient {
       case "host.agent-working-in": {
         const { type: _type, ...notice } = message;
         this.#applyLiveWork(notice);
-        break;
-      }
-      case "host.connected-agent-activity": {
-        const { type: _type, ...notice } = message;
-        this.#applyConnectedAgentActivity(notice);
         break;
       }
       case "host.computer-view.changed":
