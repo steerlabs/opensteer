@@ -8,7 +8,6 @@ import {
   AgentConnectionStore,
   createDatabase,
   migrateToLatest,
-  migrationProvider,
   PluginServerStore,
   PluginStore,
   withPersonalTransaction,
@@ -16,15 +15,13 @@ import {
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import {
   TaskRuntimeFenceSchema,
+  RunnerAuxiliaryStreamIdSchema,
+  RunnerBootIdSchema,
   RunnerConnectionIdSchema,
   type PluginCommand,
 } from "@opensteer/protocol";
 import { expect, it, vi, type TestContext } from "vitest";
-import {
-  applyPluginPartsContract,
-  pluginPartsContractMigrationName,
-} from "../../../../../packages/database/src/plugin-parts-contract-migration.js";
-import { connectionAttempts } from "../../../../../packages/database/src/connection-disconnect.js";
+import { pluginPartsTestMigrationProvider } from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
 import { SignedTokenService } from "../../identity/host-keys.js";
@@ -45,14 +42,7 @@ async function fixture(test: TestContext) {
       await clone.drop();
     }
   });
-  await migrateToLatest(database, {
-    async getMigrations() {
-      return {
-        ...(await migrationProvider().getMigrations()),
-        [pluginPartsContractMigrationName]: { up: applyPluginPartsContract },
-      };
-    },
-  });
+  await migrateToLatest(database, pluginPartsTestMigrationProvider());
   const home = await seedPersonalFixture(database, "/tmp/server-lifecycle-fixture");
   const { deviceId } = await database
     .selectFrom("deviceDrivers")
@@ -64,7 +54,7 @@ async function fixture(test: TestContext) {
   const plugins = new PluginStore(database);
   const forgetRunner = new AbortController();
   const connection = {
-    bootId: `rbt_${randomUUID()}`,
+    bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
     connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
     signal: forgetRunner.signal,
   };
@@ -82,6 +72,7 @@ async function fixture(test: TestContext) {
   let failRemoval = false;
   let dataOnline = false;
   const removals: string[] = [];
+  const dataStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
   const tunnel = new PluginTunnel({
     appConnection: () => (connection.signal.aborted ? undefined : connection),
     syncApps: async (_runnerId, _connectionId, request) => ({
@@ -150,7 +141,7 @@ async function fixture(test: TestContext) {
           ? {
               runnerId: home.runnerId,
               runnerBootId: connection.bootId,
-              runnerConnectionId: "fixture-integrations",
+              runnerConnectionId: dataStreamId,
             }
           : undefined,
       removePluginData: async (_runnerId, dataKey) => {
@@ -179,6 +170,7 @@ async function fixture(test: TestContext) {
     source: { origin: "files" },
   });
   if (draft.kind !== "reserved") throw new Error("Expected the first version to reserve a draft");
+  const { pluginId } = draft;
 
   const publish = (
     start: string,
@@ -186,7 +178,7 @@ async function fixture(test: TestContext) {
   ): Extract<PluginCommand, { type: "plugins.publish" }> => ({
     type: "plugins.publish",
     idempotencyKey: key,
-    ...(key === "first" ? {} : { pluginId: draft.pluginId }),
+    ...(key === "first" ? {} : { pluginId }),
     name: "Server fixture",
     parts: {
       server: {
@@ -210,7 +202,7 @@ async function fixture(test: TestContext) {
     return part.stage({
       command,
       owner: home.userId,
-      pluginId: draft.pluginId,
+      pluginId,
       version,
       server: command.parts.server!,
       ...(subject ? { subject } : {}),
@@ -221,7 +213,7 @@ async function fixture(test: TestContext) {
     await withPersonalTransaction(database, (tx) =>
       plugins.commitVersion(tx, {
         ownerId: home.userId,
-        pluginId: draft.pluginId,
+        pluginId,
         nextVersion: 1,
         callerKey,
         publishKey: "first",
@@ -317,15 +309,11 @@ it("leaves the connection's server attempt unsettled when Disconnect loses Runne
       runnerConnectionId: attempt!.runnerConnectionId!,
     }),
   ).toBeUndefined();
-  expect(await connectionAttempts(f.database, connectionId)).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        kind: "plugin-server",
-        id: attempt!.id,
-        terminalEvidenceAt: null,
-        contactLostAt: expect.any(Date),
-      }),
-    ]),
+  expect(await f.store.attempts({ pluginId: server.pluginId, connectionId })).toMatchObject([
+    { id: attempt!.id, terminalEvidenceAt: null, contactLostAt: expect.any(Date) },
+  ]);
+  expect(await connections.list(f.home.userId, { includeRevoked: true })).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: connectionId, state: "stopping" })]),
   );
 });
 
@@ -349,8 +337,8 @@ it("coalesces both list_changed notifications on the MCP session already opened 
   const deviceId = createId("device");
   const fence = {
     runnerId: f.home.runnerId,
-    runnerBootId: "fixture",
-    runnerConnectionId: "integrations",
+    runnerBootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    runnerConnectionId: RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`),
   };
   const openMcpSession = vi.fn<ComputerAppHub["openMcpSession"]>(async (input) => {
     await input.beforeHandoff?.();
