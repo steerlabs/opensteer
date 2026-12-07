@@ -2261,13 +2261,15 @@ export async function enrollRunnerConnection(
       enrollment.initialAccess
         ? {
             ...machineAccessPolicyDefault,
+            // A new Mac or phone starts with "Let agents use" off unless its setup said otherwise.
+            use: enrollment.initialAccess.use ?? false,
             browser: enrollment.initialAccess.browser,
             apps: enrollment.initialAccess.apps,
             ...(enrollment.initialAccess.agents === undefined
               ? {}
               : { agents: enrollment.initialAccess.agents }),
             reach: enrollment.initialAccess.files ? "owner" : "nobody",
-            commands: true,
+            commands: enrollment.initialAccess.commands ?? enrollment.initialAccess.files,
             forwarding: true,
           }
         : machineAccessPolicyDefault,

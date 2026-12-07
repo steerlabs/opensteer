@@ -3,10 +3,12 @@ import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
+import { environmentAgentsOff } from "./device-store.js";
 import {
   admitExecution,
   authorizeTarget,
   bindingAgentConnectionId,
+  deviceSwitchAdmits,
   grantedDeviceApprovals,
   liveAgentConnection,
   reachesTarget,
@@ -528,6 +530,76 @@ describeStore("a grant's covering resources", (it) => {
       (await grantedDeviceApprovals(database, f.userId, phoneGrant)).map(({ id }) => id).sort(),
     ).toEqual([screen, phoneData].sort());
     expect(JSON.stringify(phoneGrant)).not.toContain(data);
+  });
+
+  it("a device agents may not use admits nothing there, though the grant still names it", async ({
+    storeFixture,
+  }) => {
+    const { f, database, mac, approval, connect, held, admit } =
+      await coveringFixture(storeFixture);
+    const calendar = await approval(mac, "data", "calendar");
+    const id = await connect([{ kind: "device", deviceId: mac }]);
+    await database
+      .updateTable("devices")
+      .set({ kind: "computer" })
+      .where("id", "=", mac as never)
+      .execute();
+    const policy = async () =>
+      (
+        await database
+          .selectFrom("devices")
+          .select("accessPolicy")
+          .where("id", "=", mac as never)
+          .executeTakeFirstOrThrow()
+      ).accessPolicy;
+    const agentsOff = async () =>
+      (
+        await database
+          .selectNoFrom(environmentAgentsOff(f.environmentId).as("off"))
+          .executeTakeFirstOrThrow()
+      ).off;
+    const set = (use: boolean) =>
+      database
+        .updateTable("devices")
+        .set({
+          accessPolicy: sql`${JSON.stringify({
+            use,
+            browser: true,
+            apps: true,
+            agents: true,
+            reach: "owner",
+            commands: true,
+            forwarding: true,
+            shares: [],
+          })}::jsonb` as never,
+        })
+        .where("id", "=", mac as never)
+        .execute();
+    const everything = ["browser", "apps", "files", "commands", "agents", "apple-calendar"];
+
+    await set(true);
+    const heldWhileOn = await held(id);
+    const on = await policy();
+    expect(everything.map((capability) => deviceSwitchAdmits(on, capability))).toEqual(
+      everything.map(() => true),
+    );
+    expect(await agentsOff()).toBe(false);
+
+    await set(false);
+    const off = await policy();
+    // Every capability, the allowed ones and an app's included, and where tasks run.
+    expect(everything.map((capability) => deviceSwitchAdmits(off, capability))).toEqual(
+      everything.map(() => false),
+    );
+    expect(await agentsOff()).toBe(true);
+    // The connection's standing is its grant, unchanged: the device's switch is its own term, so
+    // turning it on again needs no new grant.
+    expect(heldWhileOn.resources.length).toBeGreaterThan(0);
+    expect(await held(id)).toEqual(heldWhileOn);
+    expect(authorizeTarget(await admit(id), { kind: "shell", deviceId: mac })).toBe("read-write");
+    expect(
+      (await grantedDeviceApprovals(database, f.userId, await held(id))).map(({ id }) => id),
+    ).toContain(calendar);
   });
 
   it("a removed device grants nothing, and no other device takes its place", async ({

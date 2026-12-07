@@ -12,6 +12,7 @@ import {
   type DeviceSessionBindingProof,
   type RunnerLeaveRequest,
   type MachineAccessPolicy,
+  type DevicePolicyCapability,
   type RunnerModuleName,
   type RunnerDescriptor,
 } from "@opensteer/protocol";
@@ -208,7 +209,8 @@ export async function leaveDevice(
 }
 
 /**
- * Whether the Agents switch of an environment's computer is off, as SQL over an environment id:
+ * Whether the Agents switch of an environment's computer is off, or agents may not use that
+ * computer at all ("Let agents use this Mac" off), as SQL over an environment id:
  * that computer does not run tasks. A new task or delegation there is refused, and a Run queued
  * there is held, not failed, until it is on again. The Home's own computer always runs tasks.
  */
@@ -222,7 +224,8 @@ export function environmentAgentsOff(
     join devices switch_device on switch_device.id = switch_driver.device_id
     where switch_environment.id = ${environmentId}
       and switch_device.kind <> 'home'
-      and switch_device.access_policy->>'agents' = 'false')`;
+      and (switch_device.access_policy->>'agents' = 'false'
+        or switch_device.access_policy->>'use' = 'false'))`;
 }
 
 /** Said when a task would start on a computer whose Agents switch is off. */
@@ -230,15 +233,20 @@ export const agentsOffMessage =
   "Tasks are off on this computer. Ask the person to turn them on, or use another computer.";
 
 export type DeviceAccessState = "enabled" | "disabled" | "unsupported";
+/**
+ * Each policy-backed capability of a device as its Runner advertises it and its policy allows it,
+ * the master switch included (`deviceAccess`).
+ */
 export function deviceAccessStates(
   policy: MachineAccessPolicy,
   modules: readonly RunnerModuleName[],
   descriptors: RunnerDescriptor["modules"],
   home: boolean,
-) {
+): Record<DevicePolicyCapability, DeviceAccessState> {
   const access = deviceAccess(policy);
   const state = (supported: boolean, enabled: boolean): DeviceAccessState =>
     !supported ? "unsupported" : enabled ? "enabled" : "disabled";
+  const shell = modules.includes("shell") && descriptors.shell !== undefined;
   return {
     browser: state(
       modules.includes("browser") && descriptors.browser !== undefined,
@@ -248,9 +256,9 @@ export function deviceAccessStates(
       modules.includes("integrations") && descriptors.integrations !== undefined,
       access.apps,
     ),
-    files: home
-      ? ("enabled" as const)
-      : state(modules.includes("shell") && descriptors.shell !== undefined, access.files),
+    // The main computer's Files and Run commands are held only by agents with full access.
+    files: home ? ("enabled" as const) : state(shell, access.files),
+    commands: home ? ("enabled" as const) : state(shell, access.commands),
     // Tasks always run on the Home's own computer.
     agents: home
       ? ("enabled" as const)

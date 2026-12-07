@@ -1,3 +1,4 @@
+import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
 import { assignmentCancellationMigrationName } from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
@@ -180,6 +181,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         taskWorkMigrationName,
         assignmentCancellationMigrationName,
         removeChromeTabsMigrationName,
+        deviceUseSwitchMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

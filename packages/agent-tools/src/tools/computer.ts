@@ -103,10 +103,12 @@ export const computer_access_request = defineAgentTool({
   opensRequest: true,
   title: "Request computer access",
   description:
-    "Ask the person to turn on access to one of their computers: browser, apps or files when a refusal or computer_list shows that switch off, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. Never ask for an offline computer, and never ask again after Not now in this task. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
+    "Ask the person to allow one capability a computer or phone reports (browser, apps, files or commands) when a refusal or computer_list shows it is not allowed yet, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. The person answers Allow or Not now. Never ask for an offline device or one agents can't use, and never ask again after Not now in this task. For an app (Calendar, Photos, …) use app_access_request. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
   input: z.strictObject({
     computerId: DeviceIdSchema.describe("Computer or phone from the refusal or computer_list."),
-    access: z.enum(["browser", "apps", "files", "full_disk_access"]),
+    access: z
+      .union([z.enum(["browser", "apps", "files", "commands"]), z.literal("full_disk_access")])
+      .describe("The capability id the device reports."),
     reason: z.string().trim().min(1).max(500).describe("Why this task needs that access."),
     operationKey: OperationKeySchema.optional(),
   }),

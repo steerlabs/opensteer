@@ -290,7 +290,10 @@ export async function upsertSelfDeviceInTransaction(
       ownerKind: runner.ownerKind,
       ownerUserId: runner.ownerUserId,
       ...values,
-      accessPolicy: jsonValue(initialPolicy),
+      // The main computer has no "Let agents use" switch: it is always in use.
+      accessPolicy: jsonValue(
+        classification.kind === "home" ? { ...initialPolicy, use: true } : initialPolicy,
+      ),
       accessPolicyRevision: 1,
       ...(mergedHelloFacts
         ? {
@@ -307,6 +310,11 @@ export async function upsertSelfDeviceInTransaction(
         .column("id")
         .doUpdateSet({
           ...values,
+          ...(classification.kind === "home"
+            ? {
+                accessPolicy: sql<MachineAccessPolicy>`devices.access_policy || '{"use":true}'::jsonb`,
+              }
+            : {}),
           ...(mergedHelloFacts
             ? {
                 asleepSince: null,

@@ -1,3 +1,7 @@
+import {
+  applyDeviceUseSwitch,
+  deviceUseSwitchMigrationName,
+} from "./device-use-switch-migration.js";
 import { DEVICE_DRIVERS_SQL, deviceDriversMigrationName } from "./device-model-migration.js";
 export { deviceDriversMigrationName } from "./device-model-migration.js";
 import {
@@ -1385,6 +1389,7 @@ export function migrationProvider(options?: {
                 },
               },
               [removeChromeTabsMigrationName]: { up: applyRemoveChromeTabs },
+              [deviceUseSwitchMigrationName]: { up: applyDeviceUseSwitch },
             }
           : {}),
       };

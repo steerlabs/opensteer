@@ -78,7 +78,12 @@ export function hasReportedDeviceFacts(facts: DeviceFacts | null | undefined): b
   return Object.values(facts.permissions ?? {}).some((value) => value !== undefined);
 }
 
-export const DeviceCapabilitySwitchSchema = z.enum(["browser", "apps", "files"]);
+/** A policy-backed capability a device reports, by its open id ("browser", "files", "commands", …). */
+export const DeviceCapabilitySwitchSchema = z
+  .string()
+  .min(1)
+  .max(120)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u);
 export type DeviceCapabilitySwitch = z.infer<typeof DeviceCapabilitySwitchSchema>;
 
 /**
@@ -168,11 +173,8 @@ export interface DeviceNeedEvaluationState {
   readonly deviceId: DeviceId;
   readonly online: boolean;
   readonly asleep: boolean;
-  readonly switches: {
-    readonly browser: boolean;
-    readonly apps: boolean;
-    readonly files: boolean;
-  };
+  /** What agents may use there now, by capability id: off while the device's master switch is. */
+  readonly switches: Readonly<Record<string, boolean>>;
   readonly facts: DeviceFacts | null;
   readonly appApprovalMode?: "ask" | "automatic" | null;
   readonly approvedBundleIds?: ReadonlySet<string>;

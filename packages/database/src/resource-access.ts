@@ -54,6 +54,7 @@ import {
   type CommandScope,
   type EffectClass,
 } from "@opensteer/protocol/command-table";
+import { deviceAccess, isDevicePolicyCapability } from "@opensteer/protocol";
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
 import { connectionState } from "./connection-liveness.js";
@@ -1090,6 +1091,18 @@ export function authorizeTarget(
       ? agentGrantAccess(execution.agentConnection.grant, target)
       : null;
   return execution.actor === "person" || execution.actor === "native" ? "read-write" : null;
+}
+
+/**
+ * The device's term of an admission: "Let agents use this device" is on and the person allowed
+ * this capability there (`deviceAccess`). Off reads as off for every capability, the ones the
+ * person allowed included; a capability the policy does not back (an app, allowed by its own
+ * approval) is the master switch alone. Its SQL twin for where tasks run is `environmentAgentsOff`.
+ */
+export function deviceSwitchAdmits(accessPolicy: unknown, capability: string): boolean {
+  if (typeof accessPolicy !== "object" || accessPolicy === null) return false;
+  const access = deviceAccess(accessPolicy as Parameters<typeof deviceAccess>[0]);
+  return isDevicePolicyCapability(capability) ? access[capability] : access.use;
 }
 
 /**

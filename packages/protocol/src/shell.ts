@@ -221,6 +221,12 @@ export function machineAccessShareIssues(shares: readonly MachineAccessShare[]):
  */
 export const MachineAccessPolicySchema = z
   .strictObject({
+    /**
+     * "Let agents use this device": when off, agents can use nothing on it and cannot ask, whatever
+     * else is allowed. The main computer is always in use. Omitted reads as on; every row the Home
+     * writes states it, and a new Mac or phone starts with it off.
+     */
+    use: z.boolean().optional(),
     browser: z.boolean().optional(),
     apps: z.boolean().optional(),
     /** Whether tasks run on this computer. Omitted reads as on. */
@@ -249,23 +255,84 @@ export const MachineAccessPolicyViewSchema = z
   });
 export type MachineAccessPolicy = z.infer<typeof MachineAccessPolicySchema>;
 
-export function deviceAccess(
-  policy: Pick<MachineAccessPolicy, "browser" | "apps" | "agents" | "reach">,
-): {
-  browser: boolean;
-  apps: boolean;
-  files: boolean;
-  agents: boolean;
-} {
+/**
+ * The capabilities a device's stored policy backs, by their open capability id: Browser, Screen &
+ * apps, Files, Run commands, and running tasks there. Everything else a device reports (Calendar,
+ * Photos, …) is allowed by its own approval, not by the policy.
+ */
+export const devicePolicyCapabilities = ["browser", "apps", "files", "commands", "agents"] as const;
+export type DevicePolicyCapability = (typeof devicePolicyCapabilities)[number];
+export function isDevicePolicyCapability(id: string): id is DevicePolicyCapability {
+  return (devicePolicyCapabilities as readonly string[]).includes(id);
+}
+
+type DeviceAccessPolicyFields = Pick<
+  MachineAccessPolicy,
+  "use" | "browser" | "apps" | "agents" | "reach" | "commands"
+>;
+
+/** What the person allowed on a device, each as stored, whatever its master switch says. */
+export function deviceAllowed(
+  policy: Partial<DeviceAccessPolicyFields> & Pick<MachineAccessPolicy, "reach">,
+): Record<DevicePolicyCapability, boolean> & { use: boolean } {
   return {
+    use: policy.use ?? true,
     browser: policy.browser ?? true,
     apps: policy.apps ?? true,
     files: policy.reach !== "nobody",
+    // Run commands reaches the computer as Files does, so it is allowed only with Files.
+    commands: policy.reach !== "nobody" && (policy.commands ?? false),
     agents: policy.agents ?? true,
   };
 }
 
+/**
+ * The policy with exactly one capability allowed or not. Run commands needs Files, so allowing it
+ * allows Files too, and taking Files away takes Run commands with it; allowing Files alone leaves
+ * Run commands off.
+ */
+export function withDeviceCapability<P extends MachineAccessPolicy>(
+  policy: P,
+  capability: DevicePolicyCapability | "use",
+  on: boolean,
+): P {
+  const allowed = deviceAllowed(policy);
+  switch (capability) {
+    case "files":
+      return on
+        ? allowed.files
+          ? policy
+          : { ...policy, reach: "owner", commands: false }
+        : { ...policy, reach: "nobody", commands: false };
+    case "commands":
+      return on
+        ? { ...policy, reach: allowed.files ? policy.reach : "owner", commands: true }
+        : { ...policy, commands: false };
+    default:
+      return { ...policy, [capability]: on };
+  }
+}
+
+/**
+ * What agents may use on a device now: each allowed capability, only while "Let agents use this
+ * device" is on.
+ */
+export function deviceAccess(
+  policy: Partial<DeviceAccessPolicyFields> & Pick<MachineAccessPolicy, "reach">,
+): Record<DevicePolicyCapability, boolean> & { use: boolean } {
+  const allowed = deviceAllowed(policy);
+  return {
+    use: allowed.use,
+    browser: allowed.use && allowed.browser,
+    apps: allowed.use && allowed.apps,
+    files: allowed.use && allowed.files,
+    commands: allowed.use && allowed.commands,
+    agents: allowed.use && allowed.agents,
+  };
+}
+
 export const machineAccessPolicyDefault: MachineAccessPolicy = Object.freeze({
+  use: false,
   reach: "nobody",
   commands: false,
   forwarding: false,
