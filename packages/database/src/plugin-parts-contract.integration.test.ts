@@ -490,6 +490,22 @@ it("reads a version's author by its number and by the engine deployment that nam
     [`${pluginId}\u0000${agent.version}`]: "agent",
     [`${pluginId}\u0000engine-deployment-authored-agent`]: "agent",
   });
+  // The list names who wrote the version that is active, not whoever wrote last.
+  const plugins = new PluginStore(database);
+  const listed = async () =>
+    (await plugins.inventoryPage(home.userId, { limit: 10 })).items.find(
+      ({ id }) => id === pluginId,
+    )?.author;
+  expect(await listed()).toBe("agent");
+  await commitPersonalMutation(database, (tx) =>
+    plugins.activateVersion(tx, {
+      ownerId: home.userId,
+      pluginId,
+      version: catalog.version,
+      expectedVersion: agent.version,
+    }),
+  );
+  expect(await listed()).toBe("catalog");
 });
 
 it("commits seven part combinations and adds or drops parts without changing identity, KV or receipts", async () => {
