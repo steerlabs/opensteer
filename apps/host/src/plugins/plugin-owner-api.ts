@@ -199,7 +199,7 @@ export class PluginOwnerApi {
   /** Every plugin an agent may see, as its list shows it: the inventory cut to `visible`. */
   agentInventory(
     userId: UserId,
-    visible: (pluginId: string, provider: string | null) => boolean,
+    visible: (pluginId: string) => boolean,
     filter: PluginsInstalledFilter = {},
   ) {
     return agentInventory(this.#options.catalogue, userId, visible, filter);
@@ -209,12 +209,6 @@ export class PluginOwnerApi {
   async engineVersion(userId: UserId, pluginId: string, version: number) {
     const plugin = await this.#options.plugins.get(userId, pluginId, version);
     return plugin?.version?.sandbox?.deploymentId;
-  }
-
-  /** One plugin's kept versions as an agent reads them, newest first. */
-  async agentVersions(userId: UserId, pluginId: string) {
-    const { items } = await this.#options.catalogue.versions(userId, pluginId, { max: 10_000 });
-    return items.map(({ version, active }) => ({ version, active }));
   }
 
   /** One plugin with everything its screen shows; outside the owner's plugins, not found. */

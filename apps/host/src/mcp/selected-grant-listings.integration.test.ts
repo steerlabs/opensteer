@@ -1026,11 +1026,8 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       server: { computerId: f.runnerId, state: "running" },
     }));
     const owner = {
-      agentInventory: async (
-        _userId: string,
-        visible: (pluginId: string, provider: string | null) => boolean,
-      ) => inventory.filter((row) => visible(row.id, row.provider)),
-      agentVersions: async () => [{ version: 1, active: true }],
+      agentInventory: async (_userId: string, visible: (pluginId: string) => boolean) =>
+        inventory.filter((row) => visible(row.id)),
       engineVersion: async () => undefined,
     };
     const grant: AgentGrant = {
@@ -1088,7 +1085,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       nextCursor: null,
     });
     expect(names(discovered, [hidden, "Hidden server", "hidden-server"])).toEqual([]);
-    expect(listInstalled).toHaveBeenCalledOnce();
+    expect(listInstalled).not.toHaveBeenCalled();
     const [held] = await connectionGrantsAsHeld(storeFixture.database, f.userId, [grant]);
     const listed = await plugins.list({
       caller: {

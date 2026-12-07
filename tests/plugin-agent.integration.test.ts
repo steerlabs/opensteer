@@ -40,6 +40,8 @@ import {
 } from "../packages/database/src/test-database.test-support.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
+import { seedRetainedPackage } from "../packages/database/src/plugin-publication.test-support.js";
+import { traceQueries } from "../apps/host/src/runtime/trace-queries.test-support.js";
 import { jsonValue } from "../packages/database/src/store-primitives.js";
 import {
   createPersonalRunFixturePort,
@@ -226,11 +228,11 @@ async function answer(
           },
   });
 }
-function createPluginService() {
+function createPluginService(dataDirectory = directory) {
   return new PluginService({
     limits: { interactionTtlMs: 5000 },
     databaseUrl,
-    dataDirectory: directory,
+    dataDirectory,
     owner: "personal",
     credentialKey: new Uint8Array(32).fill(2),
     origin: "https://fixture.invalid",
@@ -287,7 +289,6 @@ function pluginOwner() {
   const api = pluginOwnerApi();
   return {
     agentInventory: api.agentInventory.bind(api),
-    agentVersions: api.agentVersions.bind(api),
     engineVersion: api.engineVersion.bind(api),
   };
 }
@@ -310,12 +311,12 @@ function pluginCommands() {
   });
 }
 
-function createPluginMcp() {
+function createPluginMcp(pluginService = service) {
   const commands = pluginCommands();
-  handlers = new PluginToolHandlers({
+  const pluginHandlers = new PluginToolHandlers({
     sessions: () => sessions,
     command: (call) => commands.opensteer_command(call),
-    service,
+    service: pluginService,
     authority,
     executions,
     store,
@@ -326,8 +327,9 @@ function createPluginMcp() {
       return exportPluginSource(homeFiles, d, f.files, authorize, signal);
     },
   });
+  if (pluginService === service) handlers = pluginHandlers;
   const lookups = {
-    ...handlers.handlers(),
+    ...pluginHandlers.handlers(),
     opensteer_plugin_activate: (c: ToolCall<"opensteer_plugin_activate">) =>
       commands.opensteer_command({
         ...c,
@@ -497,6 +499,58 @@ afterAll(async () => {
   await registry?.close();
   await database?.destroy();
   if (directory) await rm(directory, { recursive: true, force: true });
+});
+
+test("reads a 25-plugin page in constant statements and lists installed sandboxes while idle", async () => {
+  const caller = await run("full-access");
+  const list = async () => {
+    const statements: string[] = [];
+    const trace = traceQueries((statement) => statements.push(statement));
+    try {
+      const result = await call(caller, "opensteer_plugin_list", { query: "Fixture" });
+      return { result, statements };
+    } finally {
+      trace.mockRestore();
+    }
+  };
+  const single = await list();
+  expect(single.result.plugins).toEqual([expect.objectContaining({ id: plugin, versionCount: 1 })]);
+  const ids = Array.from({ length: 24 }, (_, index) => `list-budget-${index}`);
+  try {
+    for (const id of ids) {
+      await seedRetainedPackage(database, {
+        ownerId: personal.userId,
+        id,
+        name: `Fixture ${id}`,
+        digest: "a".repeat(64),
+      });
+    }
+    const full = await list();
+    expect(full.result.plugins).toHaveLength(25);
+    expect.soft(full.statements).toHaveLength(single.statements.length);
+    const idleService = createPluginService(join(directory, "idle-list"));
+    await idleService.start();
+    const idleMcp = createPluginMcp(idleService);
+    try {
+      const idle = idleService.state();
+      expect(idle.status).toBe("idle");
+      const listed = await idleMcp.callTool(
+        "token",
+        "opensteer_plugin_list",
+        { pluginId: plugin },
+        { caller, operationKey: randomUUID() },
+      );
+      expect(listed).toMatchObject({
+        plugins: [expect.objectContaining({ id: plugin, versionCount: 1 })],
+      });
+      expect(idleService.state()).toEqual(idle);
+    } finally {
+      await idleMcp.close();
+      await idleService.close();
+    }
+  } finally {
+    await database.deleteFrom("plugins").where("id", "in", ids).execute();
+  }
 });
 
 async function program(

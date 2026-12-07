@@ -38,7 +38,6 @@ import type { PluginOwnerApi } from "../../plugins/plugin-owner-api.js";
 import { pluginInputNext, type PluginExecutions } from "../../plugins/plugin-executions.js";
 import type { HostProviders } from "../../plugins/host-providers.js";
 import {
-  PluginServiceError,
   type PluginConsent,
   type PluginInput,
   type SandboxFiles,
@@ -72,7 +71,7 @@ export class PluginToolHandlers {
     store: OpensteerStore;
     settings: PluginAgentStore;
     /** Every plugin's registry inventory and versions, and removal of what the engine does not run. */
-    owner: () => Pick<PluginOwnerApi, "agentInventory" | "agentVersions" | "engineVersion">;
+    owner: () => Pick<PluginOwnerApi, "agentInventory" | "engineVersion">;
     exportFiles: (
       caller: AgentCaller,
       directory: string,
@@ -99,28 +98,17 @@ export class PluginToolHandlers {
     const context = this.options.authority.admit(caller);
     const settings = await this.options.settings.settings(caller.userId);
     const grant = callerLineage(caller)?.grant;
-    // Local providers are listed independently of the installed plugin engine.
-    // It may read the grant itself: it only decides whether to ask the engine for installed
-    // plugins, and names no device and no approval.
-    const listInstalled =
-      caller.kind !== "connection" ||
-      caller.grant.scope === "everything" ||
-      caller.grant.resources.some(
+    const listsInstalled =
+      !grant ||
+      grant.scope === "everything" ||
+      grant.resources.some(
         (resource) => resource.kind === "plugin" && resource.target.kind === "installed",
       );
-    const broadDiscovery = c.discoveryInput !== undefined && c.discoveryInput.id === undefined;
-    let pluginsUnavailable =
-      listInstalled && broadDiscovery && this.options.service.state().status === "unavailable";
-    const onEngineUnavailable = (error: unknown) => {
-      if (
-        !broadDiscovery ||
-        !(error instanceof PluginServiceError) ||
-        (error.code !== "unavailable" && error.code !== "interrupted")
-      )
-        throw error;
-      pluginsUnavailable = true;
-      return [];
-    };
+    const pluginsUnavailable =
+      listsInstalled &&
+      c.discoveryInput !== undefined &&
+      c.discoveryInput.id === undefined &&
+      this.options.service.state().status === "unavailable";
     const access = (id: string) => {
       const configured = settings.find((s) => s.pluginId === id)?.access ?? "all";
       if (caller.kind !== "connection" || configured === "off") return configured;
@@ -134,10 +122,7 @@ export class PluginToolHandlers {
       ...(c.input.hasPage === undefined ? {} : { hasPage: c.input.hasPage }),
       ...(c.input.query ? { query: c.input.query } : {}),
     };
-    const [plugins, local, inventory] = await Promise.all([
-      !listInstalled || pluginsUnavailable
-        ? []
-        : this.options.service.list({}, context, c.signal).catch(onEngineUnavailable),
+    const [local, inventory] = await Promise.all([
       c.input.pluginId || c.input.hasPage === true
         ? []
         : (this.options.localProviders?.providers(context) ?? []),
@@ -147,33 +132,24 @@ export class PluginToolHandlers {
         .agentInventory(caller.userId, (id) => !grant || grantHolds(grant, id, false), filter),
     ]);
     const rows = new Map(inventory.map((row) => [row.id, row]));
-    // A server-only plugin lists as itself, not as its provider too; a sandbox plugin's server
-    // component keeps its own entry while the caller cannot see the plugin (componentOf below).
-    const providers = new Set(
-      inventory.flatMap(({ provider, sandbox }) => (provider && !sandbox ? [provider] : [])),
+    const visible = inventory.filter(
+      (row) =>
+        (caller.kind !== "connection" && !row.sandbox) ||
+        (access(row.id) !== "off" &&
+          (row.sandbox || !row.provider || access(row.provider) !== "off")),
     );
+    const providers = new Set(visible.flatMap(({ provider }) => (provider ? [provider] : [])));
     const query = c.input.query?.toLocaleLowerCase();
     const entries = [
-      ...plugins
-        .filter(({ id }) => (caller.kind !== "connection" || access(id) !== "off") && rows.has(id))
-        .map((plugin) => ({ kind: "plugin" as const, id: plugin.id })),
-      ...inventory
-        .filter(
-          (row) =>
-            !row.sandbox &&
-            (caller.kind !== "connection" || access(row.provider ?? row.id) !== "off"),
-        )
-        .map((row) => ({ kind: "registry" as const, id: row.id })),
+      ...visible.map(({ id }) => ({ kind: "plugin" as const, id })),
       ...local
         .filter(
-          ({ id, name, componentOf }) =>
+          ({ id, name }) =>
             access(id) !== "off" &&
             !providers.has(id) &&
-            (!query || name.toLocaleLowerCase().includes(query)) &&
-            (!componentOf ||
-              !plugins.some((item) => item.id === componentOf && access(item.id) !== "off")),
+            (!query || name.toLocaleLowerCase().includes(query)),
         )
-        .map((provider) => ({ kind: "local" as const, id: provider.id })),
+        .map(({ id }) => ({ kind: "local" as const, id })),
     ];
     const page = c.input.pluginId
       ? { items: entries.filter(({ id }) => id === c.input.pluginId), cursor: null }
@@ -183,24 +159,44 @@ export class PluginToolHandlers {
           cursor: c.input.cursor,
           max: 25,
         });
-    const pagePlugins = page.items.filter(({ kind }) => kind === "plugin");
-    const installed = pagePlugins.length
-      ? await this.options.service
-          .installed({ plugins: pagePlugins.map(({ id }) => id) }, owner, c.signal)
-          .catch(onEngineUnavailable)
-      : [];
+    const pagePlugins = page.items.filter(({ kind }) => kind === "plugin").map(({ id }) => id);
+    const sandboxes = pagePlugins.filter((id) => rows.get(id)?.sandbox);
+    const [installed, summaries] = await Promise.all([
+      sandboxes.length
+        ? this.options.service.installedIfReady({ plugins: sandboxes }, owner, c.signal)
+        : [],
+      pagePlugins.length
+        ? new PluginStore(this.options.store.database).versionSummaries(
+            caller.userId,
+            pagePlugins,
+            c.input.pluginId ? 10_000 : 10,
+          )
+        : [],
+    ]);
+    const versionsByPlugin = new Map<
+      string,
+      {
+        items: { version: number; active: boolean }[];
+        count: number;
+      }
+    >();
+    for (const { pluginId, version, active, count } of summaries) {
+      const versions = versionsByPlugin.get(pluginId);
+      if (versions) versions.items.push({ version, active });
+      else versionsByPlugin.set(pluginId, { items: [{ version, active }], count });
+    }
     let versionCursor: string | null = null;
-    const versionsOf = async (id: string) => {
-      const all = await this.options.owner().agentVersions(caller.userId, id);
-      if (!c.input.pluginId) return { items: all.slice(0, 10), count: all.length };
-      const versionPage = keysetPage(all, ({ version }) => String(version).padStart(12, "0"), {
+    const versionsOf = (id: string) => {
+      const { items, count } = versionsByPlugin.get(id) ?? { items: [], count: 0 };
+      if (!c.input.pluginId) return { items, count };
+      const versionPage = keysetPage(items, ({ version }) => String(version).padStart(12, "0"), {
         scope: `agent-plugin-versions/${id}`,
         cursor: c.input.cursor,
         max: 200,
         descending: true,
       });
       versionCursor = versionPage.cursor;
-      return { items: versionPage.items, count: all.length };
+      return { items: versionPage.items, count };
     };
     const registryView = (id: string) => {
       const row = rows.get(id);
@@ -210,77 +206,67 @@ export class PluginToolHandlers {
         server: row?.server ?? null,
       };
     };
-    const items = await Promise.all(
-      page.items.map(async ({ kind, id }) => {
-        if (kind === "local") return undefined;
-        if (kind === "registry") {
-          const row = rows.get(id)!;
-          const provider = row.provider
-            ? local.find((entry) => entry.id === row.provider)
-            : undefined;
-          const versions = await versionsOf(id);
-          const blocked = provider?.blocked;
-          return {
-            ...(blocked ? { blocked } : {}),
-            id,
-            name: row.name,
-            slug: provider?.slug ?? row.namespace,
-            ...registryView(id),
-            versions: versions.items,
-            versionCount: versions.count,
-            requirements: {},
-            access: access(row.provider ?? id) as "all" | "read-only",
-            links: [],
-            ...(provider ? { toolCount: provider.tools.length } : {}),
-            status: blocked ? "unavailable" : "active",
-          };
-        }
-        const detail = installed.find(({ plugin }) => plugin.id === id);
-        if (!detail) return undefined;
-        const { plugin } = detail;
-        const versions = await versionsOf(id);
-        const needsAccount = Object.values(detail.readiness).some(
-          ({ state }) => state !== "usable",
-        );
-        const blocked = !plugin.activeVersion
-          ? {
-              code: "unavailable",
-              message: `${plugin.name} has no active version.`,
-              next: "The person can choose an active version in Plugins; continue without it until then.",
-            }
-          : needsAccount
-            ? pluginTargetBlocked({
-                id: plugin.id,
-                name: plugin.name,
-                reason: `${plugin.name} needs account setup.`,
-                requirements: plugin.requirements.accounts,
-                readiness: detail.readiness,
-                canRequestAccount: c.caller.kind === "run" || c.caller.kind === "program",
-                connection: c.caller.kind === "connection",
-              })
-            : undefined;
+    const items = pagePlugins.map((id) => {
+      const row = rows.get(id)!;
+      const provider = row.provider ? local.find((entry) => entry.id === row.provider) : undefined;
+      const versions = versionsOf(id);
+      const base = {
+        id,
+        name: row.name,
+        slug: row.namespace ?? provider?.slug ?? null,
+        ...registryView(id),
+        versions: versions.items,
+        versionCount: versions.count,
+        access: access(id) as "all" | "read-only",
+      };
+      const detail = installed.find(({ plugin }) => plugin.id === id);
+      if (!detail) {
+        const blocked = provider?.blocked;
         return {
+          ...base,
           ...(blocked ? { blocked } : {}),
-          id: plugin.id,
-          name: plugin.name,
-          slug: plugin.slug,
-          ...registryView(id),
-          versions: versions.items,
-          versionCount: versions.count,
-          requirements: Object.fromEntries(
-            Object.entries(detail.plugin.requirements.accounts).map(([name, r]) => [
-              name,
-              { scope: r.scope, provider: r.provider },
-            ]),
-          ),
-          access: access(plugin.id) as "all" | "read-only",
-          links: detail.links
-            .slice(0, 100)
-            .map(({ requirement, scope, account }) => ({ requirement, scope, account })),
-          status: blocked ? "unavailable" : "active",
+          requirements: {},
+          links: [],
+          ...(provider ? { toolCount: provider.tools.length } : {}),
+          status: blocked ? ("unavailable" as const) : ("active" as const),
         };
-      }),
-    );
+      }
+      const { plugin } = detail;
+      const needsAccount = Object.values(detail.readiness).some(({ state }) => state !== "usable");
+      const blocked = !plugin.activeVersion
+        ? {
+            code: "unavailable",
+            message: `${plugin.name} has no active version.`,
+            next: "The person can choose an active version in Plugins; continue without it until then.",
+          }
+        : needsAccount
+          ? pluginTargetBlocked({
+              id: plugin.id,
+              name: plugin.name,
+              reason: `${plugin.name} needs account setup.`,
+              requirements: plugin.requirements.accounts,
+              readiness: detail.readiness,
+              canRequestAccount: c.caller.kind === "run" || c.caller.kind === "program",
+              connection: c.caller.kind === "connection",
+            })
+          : undefined;
+      return {
+        ...(blocked ? { blocked } : {}),
+        ...base,
+        name: plugin.name,
+        slug: plugin.slug,
+        requirements: Object.fromEntries(
+          Object.entries(detail.plugin.requirements.accounts).map(([name, r]) => [
+            name,
+            { scope: r.scope, provider: r.provider },
+          ]),
+        ),
+        links: detail.links
+          .slice(0, 100)
+          .map(({ requirement, scope, account }) => ({ requirement, scope, account })),
+        status: blocked ? ("unavailable" as const) : ("active" as const),
+      };
+    });
     return {
       // An agent sees one list: device data tools are addressed as tools.<slug> like plugins.
       local: page.items.flatMap(({ kind, id }) => {
@@ -299,7 +285,7 @@ export class PluginToolHandlers {
           },
         ];
       }),
-      plugins: items.filter((item) => item !== undefined),
+      plugins: items,
       cursor: c.input.pluginId ? versionCursor : page.cursor,
       ...(pluginsUnavailable ? { pluginsUnavailable: true as const } : {}),
     };

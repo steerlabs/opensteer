@@ -406,13 +406,13 @@ export async function deviceDataTool(sources: PluginScreenSources, userId: UserI
 export async function agentInventory(
   catalogue: Pick<PluginCatalogue, "list">,
   userId: UserId,
-  visible: (pluginId: string, provider: string | null) => boolean,
+  visible: (pluginId: string) => boolean,
   filter: PluginsInstalledFilter = {},
 ) {
   const { items } = await catalogue.list(userId, filter, undefined, 500);
   return items.flatMap((row) => {
     const { summary: plugin, provider } = row;
-    if (!visible(plugin.id, provider)) return [];
+    if (!visible(plugin.id)) return [];
     return [
       {
         id: plugin.id,
