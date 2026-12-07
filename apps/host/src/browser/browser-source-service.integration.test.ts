@@ -468,7 +468,9 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
           computer: { name: "Test Mac", runnerId: placement.runnerId },
           placementKey: `runner:${placement.runnerId}:browser`,
           runtimeId: "browser",
+          // A Mac's browser with Passwords fills both logins and cards.
           signIn: runtime.signIn,
+          cardFill: runtime.signIn,
           stateImport: runtime.supportsImport,
         }),
       },

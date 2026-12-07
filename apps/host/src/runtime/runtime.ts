@@ -1739,7 +1739,8 @@ export async function createHostRuntime(
             (runner) =>
               runner.kind === "main" &&
               runner.ownerKind === "deployment" &&
-              runner.revokedAt === null,
+              runner.revokedAt === null &&
+              computerApps.passwordSignInSupported(runner.id),
           );
           if (runner) return runner.id;
           after = page.nextCursor ?? undefined;
