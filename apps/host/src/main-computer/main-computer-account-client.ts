@@ -100,7 +100,8 @@ export class MainComputerAccountClient implements MainComputerAccount {
     readonly fetch?: typeof globalThis.fetch;
   }) {
     this.#accountLink = options.accountLink;
-    this.#accountIssuer = options.accountIssuer ?? (async () => (await options.accountLink())?.issuer ?? null);
+    this.#accountIssuer =
+      options.accountIssuer ?? (async () => (await options.accountLink())?.issuer ?? null);
     this.#fetch = options.fetch ?? globalThis.fetch;
   }
 

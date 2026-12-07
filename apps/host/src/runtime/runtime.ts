@@ -4828,7 +4828,10 @@ export async function createHostRuntime(
           });
         } catch (error) {
           // A Run that finished or began finishing between `inFlight()` and Stop is already ending.
-          if (error instanceof OpensteerError && (error.code === "conflict" || error.code === "not_found"))
+          if (
+            error instanceof OpensteerError &&
+            (error.code === "conflict" || error.code === "not_found")
+          )
             return;
           throw error;
         }

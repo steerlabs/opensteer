@@ -25,9 +25,9 @@ export type MainComputerRow = Selectable<MainComputerTable>;
 /** The one reading of the row; the SQL twin is `homeWorkHeld` in `resource-access.ts`. */
 export function mainComputerStanding(
   row:
-    | Pick<MainComputerRow, "leaseUntil" | "sealedAt" | "supersededEpoch"> & {
+    | (Pick<MainComputerRow, "leaseUntil" | "sealedAt" | "supersededEpoch"> & {
         readonly pendingCompletionTransferId?: string | null;
-      }
+      })
     | undefined,
   now: Date,
 ): MainComputerStanding {

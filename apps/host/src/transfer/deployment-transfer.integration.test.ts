@@ -470,11 +470,10 @@ it(
         .execute();
 
       const archivePath = join(scratch, "sealed.osarchive");
-      await exportDeployment(
-        source.config,
-        createWriteStream(archivePath, { flags: "wx" }),
-        { quiesced: true, agentHome: source.config.personal!.agentHome },
-      );
+      await exportDeployment(source.config, createWriteStream(archivePath, { flags: "wx" }), {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
 
       const tokenSecret = "tok_never_log_me_12345";
       const looseTokenFile = join(scratch, "loose.token");

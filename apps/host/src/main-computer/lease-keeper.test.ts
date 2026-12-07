@@ -201,7 +201,13 @@ describe("MainComputerLeaseKeeper", () => {
     state.row!.pendingCompletionToken = "tok_secret_move";
     const account = new FakeMainComputerAccount();
     account.epoch = 2;
-    const { clock, keeper: lease, standing, events, proof } = keeper({
+    const {
+      clock,
+      keeper: lease,
+      standing,
+      events,
+      proof,
+    } = keeper({
       state,
       account,
       linked: false,

@@ -100,10 +100,7 @@ export async function deploymentTransferMain(
   const hasTransferId = values["transfer-id"] !== undefined;
   const hasTokenFlag = values["completion-token"] !== undefined;
   const hasTokenFile = values["completion-token-file"] !== undefined;
-  if (
-    (hasTokenFlag && hasTokenFile) ||
-    hasTransferId !== (hasTokenFlag || hasTokenFile)
-  ) {
+  if ((hasTokenFlag && hasTokenFile) || hasTransferId !== (hasTokenFlag || hasTokenFile)) {
     process.stderr.write(`${usage}\n`);
     return 2;
   }

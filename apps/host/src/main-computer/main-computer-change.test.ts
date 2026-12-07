@@ -1,4 +1,10 @@
-import { DeploymentIdSchema, HostInstanceIdSchema, OpensteerError } from "@opensteer/core";
+import {
+  DeploymentIdSchema,
+  HostInstanceIdSchema,
+  OpensteerError,
+  type DeviceId,
+} from "@opensteer/core";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { TransferTarget } from "@opensteer/control-plane-protocol/main-computer";
 import { describe, expect, it } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
@@ -7,13 +13,13 @@ import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-compute
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
-const mac = { kind: "device", deviceId: "dev_other" } as const;
+const mac = { kind: "device", deviceId: "dev_other" as DeviceId } as const;
 
 async function harness(
   input: {
     readonly managed?: boolean;
     readonly seal?: (transferId: string, signal?: AbortSignal) => Promise<void>;
-  readonly backup?: (signal?: AbortSignal) => Promise<void>;
+    readonly backup?: (signal?: AbortSignal) => Promise<void>;
     readonly state?: MemoryMainComputerState;
     readonly account?: FakeMainComputerAccount;
   } = {},
@@ -122,7 +128,9 @@ describe("MainComputerChange", () => {
     await expect(unmanaged.change.start(mac)).rejects.toMatchObject({ code: "conflict" });
 
     const { change, state, account } = await harness();
-    await expect(change.start({ kind: "device", deviceId: "dev_self" })).rejects.toMatchObject({
+    await expect(
+      change.start({ kind: "device", deviceId: "dev_self" as DeviceId }),
+    ).rejects.toMatchObject({
       code: "conflict",
     });
     expect(account.calls).toEqual([]);
@@ -241,7 +249,7 @@ describe("MainComputerChange", () => {
         }),
     });
     await change.start(mac);
-    await backupStarted;
+    await withTimeout(backupStarted, 5_000, "backup to start");
     await change.cancel();
     await change.idle();
     expect(account.transfers[0]!.backupId).toBeUndefined();
@@ -263,7 +271,7 @@ describe("MainComputerChange", () => {
         }),
     });
     await change.start(mac);
-    await sealing;
+    await withTimeout(sealing, 5_000, "sealing to start");
     await change.cancel();
     await change.idle();
     expect(steps).toEqual(["seal:trf_1", "unseal:trf_1"]);

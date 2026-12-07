@@ -6,7 +6,7 @@ import {
   commandRule,
   homeWaitingReason,
 } from "./index.js";
-import { commandRow } from "@opensteer/protocol/command-table";
+import { commandRow, type CommandRow } from "@opensteer/protocol/command-table";
 import {
   ensureMainComputerRow,
   endLease,
@@ -422,10 +422,8 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       "mainComputer.change.cancel",
     ] as const;
     for (const type of personOnlyCommands) {
-      const row = commandRow(type);
-      expect(
-        commandHolds(type, { scope: null, grant: null, mode: "full-access" }),
-      ).toBe(false);
+      const row = commandRow(type) as CommandRow;
+      expect(commandHolds(type, { scope: null, grant: null, mode: "full-access" })).toBe(false);
       expect(
         commandHolds(type, {
           scope: "everything",
@@ -437,6 +435,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
         commandRule(row, 0, {
           connection: null,
           mode: "full-access",
+          ownWork: true,
           reach: true,
         }),
       ).toEqual({ answer: "not_found" });
@@ -444,6 +443,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
         commandRule(row, 0, {
           connection: { grant: "everything" },
           mode: "full-access",
+          ownWork: true,
           reach: true,
         }),
       ).toEqual({ answer: "not_found" });
