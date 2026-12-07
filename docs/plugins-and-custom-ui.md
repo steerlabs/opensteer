@@ -65,12 +65,17 @@ else reads as not found. This is the authority rule's own definition of "acts as
 Home", written once in `resource-access.ts`.
 
 **Disconnect reverts it.** Each build records the connection that published it, and the active
-one the connection that activated it (a Run's connection where it has one; none for the person or
-their own Runs). The transaction that ends a connection also returns any web or mobile build it
-published or activated to the stock interface, then tells open clients and the phone as an
-activation does. This happens on Disconnect, expiry, a chat ending, and the end of a plugin's own
-connection (disconnecting the plugin, or changing its connection). The builds stay listed, so the
-person, or an agent at that trust level, can activate one again knowingly.
+one the connection that activated it: the agent the door admitted, or the agent whose ask the
+person approved (a Run's connection where it has one; none for the person or their own Runs). The
+transaction that ends a connection also returns any web or mobile build it published or activated
+to the stock interface, then tells open clients and the phone as an activation does. This happens
+on Disconnect, expiry, a chat ending, and the end of a plugin's own connection with nothing after
+it (the plugin disconnected, its connection set to none, or its parent gone or expired). A
+plugin's new version, or a new grant or mode for it, hands its connection to a successor: that is
+not a Disconnect, so its builds move to the successor and stay as they are. The builds stay
+listed, so the person, or an agent at that trust level, can activate one again knowingly. A
+plugin's connection changes inside the plugin engine's transaction, so after every plugin command
+that can replace or end one, the Host also reads its active builds again.
 
 **Storage:** builds are content-addressed blobs in the Home's data directory with one row per
 build (platform, files with sha256/size/content type, the `hostApiVersion` the Home had at
@@ -84,13 +89,21 @@ and agent are told the build is for an older Home; activating such a build is re
 
 ### Web
 
-The Host serves the active compatible web build in place of the stock one, with the same CSP and
-cache headers. A build is served before sign-in, so it never holds personal data or secrets.
-Downloads of the Host release (browser extensions, the Agent Phone app) always come from the
-stock release. Each response comes from one build; hashed `assets/` files of the other kept builds
-stay servable so a page loaded before an activation keeps loading its chunks. A stock hashed
-asset is always served from the stock release, whatever a build holds at that path: it is cached
-for a year, and safe mode and the way back to the standard interface load it again. Safe mode
+The Host serves the active compatible web build in place of the stock one, with the same CSP. A
+build is served before sign-in, so it never holds personal data or secrets. Downloads of the Host
+release (browser extensions, the Agent Phone app) always come from the stock release. Each
+response comes from one build; hashed `assets/` files of the other kept builds stay servable so a
+page loaded before an activation keeps loading its chunks.
+
+The Host promises `immutable` only for bytes it controls. A stock hashed asset is
+`public, max-age=31536000, immutable` and always served from the stock release, whatever a build
+holds at that path: safe mode and the way back to the standard interface load it again. A
+published build's files, hashed or not, are sent with `Cache-Control: no-cache` and a strong ETag
+(the file's sha256 from the manifest), and an `If-None-Match` that matches is answered `304`. The
+browser keeps them but asks on each use, so a name a build reuses for other bytes never pins a
+stale file, and a bundler's naming needs no rule. The cost is one conditional request per file a
+page loads (about 26 for the first screen of the stock web app). Files read by build id
+(`/v1/ui/builds/:buildId/files/*`) never change under that id and stay immutable. Safe mode
 (`/?safe-mode=1`) sets a session cookie that serves the stock UI; the stock UI shows, on every
 page, that it stands in for a published build (in safe mode, or because the build is for an older
 Home) and the way out. Where a gateway serves web files outside the Host (the
