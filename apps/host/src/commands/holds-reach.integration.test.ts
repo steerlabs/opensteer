@@ -449,6 +449,8 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         "tab-group": tabGroup,
         "device-setup": deviceSetup,
         app: reservation.appId,
+        // A plugin that is there: one that is not reads not found to every caller.
+        plugin: reservation.appId,
         bindablePlugin:
           connection?.id === everything.id
             ? everythingPlugin

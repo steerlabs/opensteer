@@ -2449,6 +2449,14 @@ async function commandReach(
   const owner = execution.ownerUserId;
   /** The task this caller works in: what it opens is its own work, and only that. */
   const ownTask = execution.threadId;
+  // A plugin that is not there is outside every caller's reach, whatever its grant: nothing is
+  // done to it, and nothing is asked of the person about it.
+  if (
+    resource.kind === "plugin" &&
+    resource.id !== null &&
+    !(await namesPlugin(database, owner, resource.id, command.type === "plugins.access.set"))
+  )
+    return outOfReach;
   if (command.type === "plugins.connection.set") {
     const plugin = await database
       .selectFrom("plugins")
@@ -2983,6 +2991,54 @@ async function commandReach(
       return resource.task === undefined ? inReach : task(resource.task);
     }
   }
+}
+
+/**
+ * Whether an ID names a plugin the owner has: one with an active version. The access switch
+ * also takes the two names agents see tools listed under (`providers`): a plugin's server, by
+ * its transport or the plugin's own ID, and a device's data app, by its connection.
+ */
+async function namesPlugin(
+  database: Kysely<DatabaseSchema>,
+  owner: UserId,
+  id: string,
+  providers: boolean,
+): Promise<boolean> {
+  const server = providers && id.startsWith("app_server_") ? id.slice("app_server_".length) : null;
+  if (providers && id.startsWith("app_device_"))
+    return (
+      (await database
+        .selectFrom("integrationConnections")
+        .select("id")
+        .where("id", "=", id.slice("app_device_".length) as never)
+        .where("ownerUserId", "=", owner)
+        .where("connectionKind", "=", "computer")
+        .where("status", "<>", "revoked")
+        .executeTakeFirst()) !== undefined
+    );
+  const plugin = await database
+    .selectFrom("plugins as plugin")
+    .innerJoin("pluginVersions as version", (join) =>
+      join
+        .onRef("version.pluginId", "=", "plugin.id")
+        .onRef("version.version", "=", "plugin.activeVersion"),
+    )
+    .select("plugin.id")
+    .where("plugin.ownerId", "=", owner)
+    .where("plugin.deleting", "=", false)
+    .where((eb) =>
+      server === null
+        ? eb("plugin.id", "=", id)
+        : eb.and([
+            eb("version.server", "is not", null),
+            eb.or([
+              eb("plugin.id", "=", server),
+              eb(sql<string | null>`version.server->>'transportId'`, "=", server),
+            ]),
+          ]),
+    )
+    .executeTakeFirst();
+  return plugin !== undefined;
 }
 
 /**

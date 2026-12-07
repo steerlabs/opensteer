@@ -19,6 +19,7 @@ import {
 } from "./administration-command.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { beginAgentSession } from "./agent-session-store.js";
+import { seedRetainedPackage } from "./plugin-publication.test-support.js";
 import { admitCommand, commandSubject } from "./resource-access.js";
 import { jsonValue } from "./store-primitives.js";
 import {
@@ -1008,6 +1009,12 @@ describeStore("one admission for Home commands", (it) => {
     });
     expect(await remember("approval-required")).toMatchObject({ accessMode: "approval-required" });
     // A new version of a plugin: a selected grant without it reads nothing, with it asks.
+    await seedRetainedPackage(database, {
+      ownerId: f.userId,
+      id: "github",
+      name: "GitHub",
+      digest: "a".repeat(64),
+    });
     const without = await connect({ scope: "selected", tasks: true, resources: [] });
     const withIt = await connect({
       scope: "selected",
@@ -1037,6 +1044,12 @@ describeStore("one admission for Home commands", (it) => {
     storeFixture,
   }) => {
     const { f, database, connect } = await setup(storeFixture);
+    await seedRetainedPackage(database, {
+      ownerId: f.userId,
+      id: "board",
+      name: "Board",
+      digest: "b".repeat(64),
+    });
     const granted = (access: "read" | "read-write") =>
       connect({
         scope: "selected",
