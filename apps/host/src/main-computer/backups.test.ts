@@ -159,6 +159,31 @@ describe("writeBackup stopped", () => {
     ).rejects.toThrow();
     expect([...account.backups.values()][0]!.state).toBe("aborted");
   });
+
+  it("aborts immediately during a part upload retry sleep when cancelled", async () => {
+    const account = new FakeMainComputerAccount();
+    account.partSizeBytes = 64 * 1024;
+    account.failPartUploads = 5;
+    const controller = new AbortController();
+    await expect(
+      writeBackup({
+        account,
+        deploymentId,
+        hostInstanceId,
+        epoch: 1,
+        archiveId,
+        quiesced: true,
+        signal: controller.signal,
+        exportArchive: fakeExport(randomBytes(1024)),
+        sleep: () =>
+          new Promise(() => {
+            controller.abort(new Error("cancelled"));
+          }),
+      }),
+    ).rejects.toThrow();
+    expect([...account.backups.values()][0]!.state).toBe("aborted");
+    expect(account.calls.filter((call) => call === "backup.part:1")).toHaveLength(1);
+  });
 });
 
 describe("BackupScheduler", () => {
@@ -247,5 +272,58 @@ describe("BackupScheduler", () => {
       },
     });
     await expect(backups.runNow()).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("runs Back up now even when a backup already completed within the last day, and at most one at a time", async () => {
+    let finish!: () => void;
+    const state = new MemoryMainComputerState();
+    await state.ensure();
+    state.row!.leaseUntil = new Date(Date.now() + 100 * 24 * 3_600_000);
+    state.row!.lastBackupAt = new Date(Date.now() - 3_600_000);
+    let started = 0;
+    const backups = new BackupScheduler({
+      state,
+      write: async () => {
+        started += 1;
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return { backupId: `bkp_${started}`, completedAt: new Date(), sizeBytes: 1 };
+      },
+    });
+    await backups.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(started).toBe(0);
+
+    await backups.runNow();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(started).toBe(1);
+    expect(backups.running).toBe(true);
+    expect(state.row!.backupStartedAt).not.toBeNull();
+
+    // Calling Back up now while one is running does not start a second.
+    await backups.runNow();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(started).toBe(1);
+
+    finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(backups.running).toBe(false);
+    expect(state.row!.backupStartedAt).toBeNull();
+    backups.close();
+  });
+
+  it("wakes right away when the lease becomes valid instead of waiting for the idle poll", async () => {
+    const { backups, writes, state } = await scheduler();
+    state.row!.leaseUntil = null;
+    await backups.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(writes).toEqual([]);
+
+    state.row!.leaseUntil = new Date(Date.now() + 24 * 3_600_000);
+    backups.wake();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(writes).toEqual([false]);
+    backups.close();
   });
 });

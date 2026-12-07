@@ -4792,6 +4792,7 @@ export async function createHostRuntime(
       coordinator.wake();
       wakeTriggerSchedules?.();
       channels.wake();
+      mainComputerBackups?.wake();
       void watchService?.deploymentChanged().catch((error: unknown) => {
         app.log.warn({ err: error }, "Watch reconciliation failed after main computer wake");
       });

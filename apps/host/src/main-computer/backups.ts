@@ -62,21 +62,41 @@ export async function writeBackup(input: BackupWriteInput): Promise<BackupWritte
   let completing = false;
   try {
     const sleep = input.sleep ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
+    const wait = async (ms: number) => {
+      if (!input.signal) {
+        await sleep(ms);
+        return;
+      }
+      input.signal.throwIfAborted();
+      let onAbort: (() => void) | undefined;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(input.signal!.reason);
+        input.signal!.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        await Promise.race([sleep(ms), aborted]);
+      } finally {
+        if (onAbort) input.signal.removeEventListener("abort", onAbort);
+      }
+    };
     const upload = async (body: Uint8Array) => {
       const partNumber = parts.length + 1;
       const attempts = input.partAttempts ?? 5;
       for (let attempt = 1; ; attempt += 1) {
+        input.signal?.throwIfAborted();
         try {
           // A fresh signed URL each try: one that expired while the last try failed is not reused.
           const target = await input.account.backupPart(begun.backupId, partNumber);
+          input.signal?.throwIfAborted();
           const etag = await input.account.uploadPart(target, body);
           parts.push({ partNumber, etag });
           sizeBytes += body.byteLength;
           input.onProgress?.(sizeBytes);
           return;
         } catch (error) {
-          if (attempt >= attempts || !accountUnavailable(error)) throw error;
-          await sleep((input.retryDelayMs ?? 1_000) * 2 ** (attempt - 1));
+          if (input.signal?.aborted || attempt >= attempts || !accountUnavailable(error))
+            throw error;
+          await wait((input.retryDelayMs ?? 1_000) * 2 ** (attempt - 1));
         }
       }
     };
@@ -88,10 +108,23 @@ export async function writeBackup(input: BackupWriteInput): Promise<BackupWritte
     const stop = () => seal.destroy(input.signal?.reason as Error);
     input.signal?.throwIfAborted();
     input.signal?.addEventListener("abort", stop, { once: true });
-    const [exported] = await Promise.all([
-      input.exportArchive(seal, { quiesced: input.quiesced, archiveId: input.archiveId }),
-      pipeline(seal, sink),
-    ]).finally(() => input.signal?.removeEventListener("abort", stop));
+    let exported: { readonly manifest: ArchiveManifest };
+    try {
+      const exportPromise = input
+        .exportArchive(seal, { quiesced: input.quiesced, archiveId: input.archiveId })
+        .catch((error: unknown) => {
+          seal.destroy(error instanceof Error ? error : new Error(String(error)));
+          throw error;
+        });
+      const pipePromise = pipeline(seal, sink);
+      const [exportResult, pipeResult] = await Promise.allSettled([exportPromise, pipePromise]);
+      if (exportResult.status === "rejected") throw exportResult.reason;
+      if (pipeResult.status === "rejected") throw pipeResult.reason;
+      exported = exportResult.value;
+    } finally {
+      input.signal?.removeEventListener("abort", stop);
+      if (!seal.destroyed) seal.destroy();
+    }
     input.signal?.throwIfAborted();
     const manifest = exported.manifest;
     if (manifest.archiveId !== input.archiveId)
@@ -195,6 +228,7 @@ export class BackupScheduler {
   readonly #now: () => number;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #running: Promise<unknown> | undefined;
+  #forceNow = false;
   #failures = 0;
   #closed = false;
 
@@ -219,6 +253,11 @@ export class BackupScheduler {
     return this.#running !== undefined;
   }
 
+  /** Re-checks right away (e.g. after a lease renewal or unseal). */
+  wake(): void {
+    if (!this.#closed && !this.#running) this.#schedule(0);
+  }
+
   /** "Back up now": runs one unless one is running; refused unless this Home may back up. */
   async runNow(): Promise<void> {
     const row = await this.#options.state.read();
@@ -239,7 +278,10 @@ export class BackupScheduler {
               : "Opensteer is waiting to reach your Opensteer account; it backs up once it does.",
         retryable: standing !== "moved",
       });
-    if (!this.#running) this.#schedule(0);
+    if (!this.#running) {
+      this.#forceNow = true;
+      this.#schedule(0);
+    }
   }
 
   /** The move's own backup, written after the seal; waits for a scheduled one to end first. */
@@ -260,13 +302,15 @@ export class BackupScheduler {
 
   async #tick(): Promise<void> {
     if (this.#closed || this.#running) return;
+    const forced = this.#forceNow;
+    this.#forceNow = false;
     let next = idleCheckMs;
     try {
       const row = await this.#options.state.read();
       const now = this.#now();
       if (!row || mainComputerStanding(row, new Date(now)) !== "ok") return;
       const due = (row.lastBackupAt?.getTime() ?? -Infinity) + backupEveryMs;
-      if (due > now) {
+      if (!forced && due > now) {
         next = due - now;
         return;
       }
