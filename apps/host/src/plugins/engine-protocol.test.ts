@@ -96,7 +96,7 @@ test("source and HTTP payloads keep their own limits instead of the agent result
       id: "source",
       operation: "install",
       context: { caller: "personal", mode: "automatic" },
-      input: { kind: "files", files },
+      input: { kind: "files", files, publication: { commit: { pluginId: "app_test" } } },
     }).success,
   ).toBe(true);
   expect(

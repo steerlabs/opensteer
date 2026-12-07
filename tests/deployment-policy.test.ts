@@ -37,10 +37,24 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { "metadata.kind": 2, "row.kind": 2, "app.kind": 1 },
     reason: "The published content type selects static files or a server runtime and its recovery.",
   },
-  "apps/host/src/apps/app-service.ts": {
-    counts: { "pinned.source.kind": 1 },
+  "apps/host/src/plugins/plugin-hosting.ts": {
+    counts: { "pinned.source.kind": 1, "record.pageSource": 1, "plugin.pageSource": 1, source: 1 },
     reason:
-      "A pinned hosted source's kind distinguishes HTML bundles from server apps, not Deployment policy.",
+      "A plugin's page source says which part serves its page (stored pages or its server), and a pinned hosted source's kind distinguishes HTML bundles from server apps; neither is Deployment policy.",
+  },
+  "apps/host/src/plugins/plugin-catalogue.ts": {
+    counts: { "item.pageSource": 1 },
+    reason:
+      "A page served by the plugin's server follows that server's state, not Deployment policy.",
+  },
+  "apps/host/src/plugins/plugin-page-gateway.ts": {
+    counts: { "admitted.page.source": 1, "page.source": 1 },
+    reason: "A page's source selects the part that answers it, not Deployment policy.",
+  },
+  "apps/host/src/plugins/plugin-publisher.ts": {
+    counts: { "target.pageSource": 1 },
+    reason:
+      "Only a page served from stored pages or a server can stay shared, not Deployment policy.",
   },
   "apps/mobile/src/markdown/reference-link.tsx": {
     counts: { "navigation.context.kind": 2 },

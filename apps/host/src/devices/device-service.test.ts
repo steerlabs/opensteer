@@ -60,6 +60,7 @@ import {
   type ComputerUseServiceOptions,
 } from "../computer-use/computer-use-service.js";
 import type { ComputerUseGateway } from "../devices/device-service.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import type { ToolCaller } from "../agents/tool-caller.js";
 
 /** A call with no Run behind it, as a Trigger occurrence makes. */
@@ -272,10 +273,6 @@ describe("DeviceService computer invocation", () => {
       "Allow Opensteer to control Messages in System Settings › Privacy & Security › Automation on Studio Mac.",
     ],
     ["unsupported", "Update Opensteer on Studio Mac to use Send message."],
-    [
-      "outcome-unknown",
-      "Studio Mac did not confirm this. Check whether it happened before trying again.",
-    ],
     ["lost", "Studio Mac did not answer. Try again."],
     ["busy", "Studio Mac is busy with other requests. Try again in a moment."],
     ["invalid-arguments", "Recipient is invalid."],
@@ -303,6 +300,26 @@ describe("DeviceService computer invocation", () => {
       caller,
     );
     expect(result).toMatchObject({ content: [{ text: expected, type: "text" }], isError: true });
+  });
+
+  it("raises an unconfirmed write as an unknown outcome, never a failure to repeat", async () => {
+    const { callable, service } = invocationFixture({
+      outcome: {
+        code: "outcome-unknown",
+        kind: "error",
+        message: "runner detail",
+        retryable: false,
+      },
+    });
+    const call = service.callTool(
+      callable,
+      { text: "hello", to: { address: "a@example.test" } },
+      caller,
+    );
+    await expect(call).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+    await expect(call).rejects.toThrow(
+      "Studio Mac did not confirm this. Check whether it happened before trying again.",
+    );
   });
 
   it("does not call an online computer offline when its integrations stream drops", async () => {

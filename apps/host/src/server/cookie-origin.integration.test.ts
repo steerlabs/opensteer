@@ -39,12 +39,11 @@ type Answer = { status: number; body: string };
  */
 const socketSources = [
   "apps/host/src/access/personal-remote-administration-routes.ts",
-  "apps/host/src/apps/app-gateway.ts",
-  "apps/host/src/apps/app-routes.ts",
   "apps/host/src/browser/standard-cdp-route.ts",
   "apps/host/src/browser/trigger-cdp-bridge.ts",
   "apps/host/src/computer-use/computer-use-display-routes.ts",
   "apps/host/src/media/media-routes.ts",
+  "apps/host/src/plugins/plugin-page-gateway.ts",
   "apps/host/src/server.ts",
   "apps/host/src/server/browser-source-registration.ts",
   "apps/host/src/server/connection-drain.ts",
