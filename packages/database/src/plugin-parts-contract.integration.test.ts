@@ -287,6 +287,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     .execute();
   expect(upgrade.results).toEqual([
     { migrationName: pluginServerAdmissionMigrationName, direction: "Up", status: "Success" },
+    { migrationName: defaultPluginsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
