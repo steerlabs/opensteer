@@ -701,12 +701,14 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  /** The Personal Home is on this Mac; a pairing asked for over its loopback origin is the main computer's. */
+  const thisMac = { sessionId: null, onThisMac: true } as const;
   async function pairChrome(
     ownerId: UserId,
     name: string,
     replaces: { readonly sourceId: string; readonly token: string } | null = null,
   ) {
-    const pairing = await service.createPairing({ ownerId, route: null });
+    const pairing = await service.createPairing({ caller: thisMac, ownerId, route: null });
     return service.pair(
       {
         ...sourceDestination,
@@ -2166,7 +2168,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
 
   it("pairs and proves canonical HTTPS authority through a proxy without forwarded protocol", async () => {
     const ownerId = personal.userId;
-    const pairing = await service.createPairing({ ownerId, route: null });
+    const pairing = await service.createPairing({ caller: thisMac, ownerId, route: null });
     const host = Fastify();
     await host.register(websocket);
     registerBrowserSourceWire(host, service, sourceOrigin);
@@ -2300,7 +2302,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         document: { route: { origin: remoteOrigin, generation } },
       }) as unknown as PersonalHostAccessRouteEnvelope;
     currentRoute = route(1);
-    const pairing = await service.createPairing({ ownerId, route: currentRoute });
+    const pairing = await service.createPairing({ caller: thisMac, ownerId, route: currentRoute });
     currentRoute = route(2);
     await expect(
       service.pair(
@@ -2339,7 +2341,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       sourceOrigin,
     );
     expect(local.token).toBeTruthy();
-    const fresh = await service.createPairing({ ownerId, route: currentRoute });
+    const fresh = await service.createPairing({ caller: thisMac, ownerId, route: currentRoute });
     const remote = await service.pair(
       {
         code: fresh.code,
@@ -3330,7 +3332,11 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
   });
 
   it("pairs an extension of any wire version this Host supports", async () => {
-    const pairing = await service.createPairing({ ownerId: personal.userId, route: null });
+    const pairing = await service.createPairing({
+      caller: thisMac,
+      ownerId: personal.userId,
+      route: null,
+    });
     const pair = (version: number) =>
       service.pair(
         { ...sourceDestination, code: pairing.code, name: "Chrome", replaces: null, version },
@@ -3873,6 +3879,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
 
     // Owner starts a targeted repair pairing; extension lost its old token (`replaces: null`).
     const repair = await service.createPairing({
+      caller: thisMac,
       ownerId,
       route: null,
       replaceSourceId: broken.sourceId,
@@ -3992,7 +3999,11 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     // 4. Remote route change derives route-changed on listState and inspect.
     const remoteOrigin = "https://remote-health.test";
     currentRoute = remoteRoute(remoteOrigin, 1);
-    const remotePairing = await service.createPairing({ ownerId, route: currentRoute });
+    const remotePairing = await service.createPairing({
+      caller: thisMac,
+      ownerId,
+      route: currentRoute,
+    });
     const remoteSource = await service.pair(
       {
         origin: remoteOrigin,
@@ -4037,6 +4048,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     });
 
     const repair = await service.createPairing({
+      caller: thisMac,
       ownerId,
       route: null,
       replaceSourceId: personalChrome.sourceId,
@@ -4089,6 +4101,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
 
     // A fresh targeted repair on Work persists pairingId so clients can match the exact source.
     const workRepair = await service.createPairing({
+      caller: thisMac,
       ownerId,
       route: null,
       replaceSourceId: workChrome.sourceId,

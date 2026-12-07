@@ -88,7 +88,7 @@ import {
 } from "./app/application-paths.js";
 import type { DeploymentAccessUnavailable } from "@opensteer/protocol/desktop";
 import { passwordsBrokerProtocolVersion } from "@opensteer/protocol/passwords-broker";
-import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
+import { DeploymentIdSchema } from "@opensteer/core";
 import { AccountDeploymentDirectoryService } from "@opensteer/client/connections";
 import { AccountDirectoryRefreshService } from "@opensteer/client/connections";
 import { installPublishedAppProtocol } from "./app/published-app-protocol.js";
@@ -1611,12 +1611,14 @@ async function runDesktop(
           helperPath,
           log: reportEvent,
           onConnect: createChromeNativeConnectHandler({
+            bindDeviceSession: async (deploymentId) => {
+              await localRunner.bindDeviceSession(deploymentId);
+            },
             computerName: () => computerName(),
             isSignedIn: async () => (await nativeAuth.state()).account.status === "signed-in",
-            pair: async ({ deploymentId, deviceId, idempotencyKey }) => {
+            pair: async ({ deploymentId, idempotencyKey }) => {
               const output = hostApiData(
                 await ownerHost(deploymentId)["commands.dispatch"]({
-                  deviceId,
                   idempotencyKey,
                   type: "browser.source.pair",
                 }),
@@ -1637,7 +1639,7 @@ async function runDesktop(
                 if (manifest && manifest.deploymentId === personal.status.deploymentId) {
                   return {
                     deploymentId: DeploymentIdSchema.parse(manifest.deploymentId),
-                    deviceId: DeviceIdSchema.parse(manifest.runnerId),
+                    place: "main" as const,
                   };
                 }
               }
@@ -1654,10 +1656,7 @@ async function runDesktop(
                 if (!joined.has(deploymentId) || !catalogIds.has(deploymentId)) continue;
                 const runnerStatus = await localRunner.status(deploymentId);
                 if (runnerStatus.runner.enrolled && runnerStatus.runner.runnerId) {
-                  return {
-                    deploymentId,
-                    deviceId: DeviceIdSchema.parse(runnerStatus.runner.runnerId),
-                  };
+                  return { deploymentId, place: "device" as const };
                 }
               }
               return null;

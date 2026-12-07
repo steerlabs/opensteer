@@ -7,7 +7,7 @@ import {
 import { sql } from "kysely";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { it as baseIt, describe, expect } from "vitest";
-import { BrowserSourceStore } from "./browser-source-store.js";
+import { BrowserSourceStore, type BrowserSourcePairingCaller } from "./browser-source-store.js";
 import { createDatabase } from "./connection.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { personalComputerGrant } from "./runner-store.js";
@@ -43,6 +43,7 @@ integration.sequential("browser sign-in authority", () => {
       const codeHash = createHash("sha256").update(randomUUID()).digest("hex");
       const tokenHash = createHash("sha256").update(randomUUID()).digest("hex");
       await sources.createPairing({
+        caller: { sessionId: null, onThisMac: true },
         codeHash,
         ownerId,
         expiresAt: new Date(Date.now() + 60_000),
@@ -158,6 +159,7 @@ integration.sequential("browser sign-in authority", () => {
       const codeHash = createHash("sha256").update(randomUUID()).digest("hex");
       const nextToken = createHash("sha256").update(randomUUID()).digest("hex");
       await sources.createPairing({
+        caller: { sessionId: null, onThisMac: true },
         codeHash,
         ownerId,
         expiresAt: new Date(Date.now() + 60_000),
@@ -235,6 +237,7 @@ integration.sequential("browser sign-in authority", () => {
     // A pairing past its time: refused.
     const expired = createHash("sha256").update(randomUUID()).digest("hex");
     await sources.createPairing({
+      caller: { sessionId: null, onThisMac: true },
       codeHash: expired,
       ownerId,
       expiresAt: new Date(Date.now() - 1_000),
@@ -691,19 +694,70 @@ integration.sequential("browser sign-in authority", () => {
     const pendingCodeHash = createHash("sha256").update("device-pending-code").digest("hex");
     const tokenHash = createHash("sha256").update("device-bound-token").digest("hex");
 
+    // That Mac's own sign-in, bound to its device by its key (as `bindDeviceSession` does).
+    const sessionId = createId("authSession");
+    await database
+      .insertInto("authSessions")
+      .values({
+        id: sessionId,
+        userId: scope.ownerId,
+        token: randomUUID(),
+        deviceLabel: "Device Mac",
+        userAgent: null,
+        ipAddress: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        lastSeenAt: new Date(),
+        expiresAt: new Date(Date.now() + 60_000),
+        absoluteExpiresAt: new Date(Date.now() + 120_000),
+      })
+      .execute();
+    const pairOn = (caller: BrowserSourcePairingCaller, codeHash = randomUUID()) =>
+      sources.createPairing({
+        caller,
+        canonicalOrigin: "http://127.0.0.1:4310",
+        codeHash,
+        expiresAt: new Date(Date.now() + 60_000),
+        ownerId: scope.ownerId,
+        remoteGeneration: null,
+        remoteOrigin: null,
+      });
+    // A sign-in bound to no device, away from the Home's own Mac, has no device to lend Chrome.
+    await expect(pairOn({ sessionId, onThisMac: false })).rejects.toMatchObject({
+      code: "forbidden",
+      reason: "chrome-device-unknown",
+    });
+    await expect(pairOn({ sessionId: null, onThisMac: false })).rejects.toMatchObject({
+      reason: "chrome-device-unknown",
+    });
+    // On the Home's own Mac, an unbound sign-in's Chrome is the main computer's.
+    const home = await database
+      .selectFrom("devices")
+      .select("id")
+      .where("kind", "=", "home")
+      .executeTakeFirstOrThrow();
+    expect(await pairOn({ sessionId, onThisMac: true })).toEqual({ deviceId: home.id });
+    await database
+      .updateTable("authSessions")
+      .set({ deviceId })
+      .where("id", "=", sessionId)
+      .execute();
+    // Bound, the sign-in's device decides, wherever the request came in.
+    expect(await pairOn({ sessionId, onThisMac: true })).toEqual({ deviceId });
+
     await sources.createPairing({
+      caller: { sessionId, onThisMac: false },
       canonicalOrigin: "http://127.0.0.1:4310",
       codeHash: consumedCodeHash,
-      deviceId,
       expiresAt: new Date(Date.now() + 60_000),
       ownerId: scope.ownerId,
       remoteGeneration: null,
       remoteOrigin: null,
     });
     await sources.createPairing({
+      caller: { sessionId, onThisMac: false },
       canonicalOrigin: "http://127.0.0.1:4310",
       codeHash: pendingCodeHash,
-      deviceId,
       expiresAt: new Date(Date.now() + 60_000),
       ownerId: scope.ownerId,
       remoteGeneration: null,

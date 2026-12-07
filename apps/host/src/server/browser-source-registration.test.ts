@@ -1,12 +1,7 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import * as frozen from "@opensteer/browser-source-wire/frozen";
-import {
-  DeploymentIdSchema,
-  DeviceIdSchema,
-  HostInstanceIdSchema,
-  UserIdSchema,
-} from "@opensteer/core";
-import type { HostApiServerContext } from "@opensteer/protocol";
+import { DeploymentIdSchema, HostInstanceIdSchema, UserIdSchema } from "@opensteer/core";
+import { hostApi, type HostApiServerContext } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import type { BrowserSourceService } from "../browser/browser-source-service.js";
 import { signHostDiscovery, signPersonalHostAccessRoute } from "../identity/host-keys.js";
@@ -35,7 +30,7 @@ describe("what the Host signs for a Chrome connection", () => {
       purpose: "opensteer-personal-access-route",
       route: { generation: 3, kind: "connect", origin: "https://connect-frozen.opensteer.test" },
     });
-    const deviceId = DeviceIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");
+    const sessionId = "ses_88888888-8888-4888-8888-888888888888";
     const createPairing = vi.fn(async () => ({
       code: "c".repeat(43),
       expiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -56,14 +51,29 @@ describe("what the Host signs for a Chrome connection", () => {
         > as BrowserSourceService,
         signInvitation: (bytes) => sign(null, bytes, keys.privateKey).toString("base64url"),
       },
-      { deviceId, idempotencyKey: "pair", type: "browser.source.pair" },
+      { idempotencyKey: "pair", type: "browser.source.pair" },
       {
-        session: { user: { id: UserIdSchema.parse("usr_55555555-5555-4555-8555-555555555555") } },
+        session: {
+          id: sessionId,
+          user: { id: UserIdSchema.parse("usr_55555555-5555-4555-8555-555555555555") },
+        },
+        surface: "canonical",
       } as unknown as HostApiServerContext,
     );
     if (output.type !== "browser.source.pair") throw new Error("Expected a pairing");
 
-    expect(createPairing).toHaveBeenCalledWith(expect.objectContaining({ deviceId }));
+    // The connection's device is derived from the verified sign-in and the surface it reached,
+    // never from a field the caller chose: the command has no device to name.
+    expect(createPairing).toHaveBeenCalledWith(
+      expect.objectContaining({ caller: { sessionId, onThisMac: true } }),
+    );
+    expect(
+      hostApi["commands.dispatch"].payload.safeParse({
+        deviceId: "dev_88888888-8888-4888-8888-888888888888",
+        idempotencyKey: "pair",
+        type: "browser.source.pair",
+      }).success,
+    ).toBe(false);
     expect(frozen.verifyHostDiscoveryEnvelope(authority)).toEqual(authority.document);
     expect(frozen.verifyPersonalHostAccessRouteEnvelope(route)).toEqual(route);
     expect(frozen.decodeBrowserSourceInvitation(output.pairing.invitation)).toMatchObject({

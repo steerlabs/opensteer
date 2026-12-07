@@ -1,4 +1,4 @@
-import { OpensteerError, isLoopbackHostname, type DeviceId, type UserId } from "@opensteer/core";
+import { OpensteerError, isLoopbackHostname, type UserId } from "@opensteer/core";
 import {
   BrowserSourcePairChallengeResultSchema,
   BrowserSourcePairResultSchema,
@@ -100,12 +100,7 @@ export async function handleBrowserSourceCommand(
     case "browser.source.pair":
       return {
         type: command.type,
-        pairing: await createPairing(
-          options,
-          ownerId,
-          command.replaceSourceId ?? null,
-          command.deviceId ?? null,
-        ),
+        pairing: await createPairing(options, ownerId, context, command.replaceSourceId ?? null),
       };
     case "browser.source.rename":
       await options.service.renameSource({
@@ -190,16 +185,21 @@ export async function handleBrowserSourceCommand(
 async function createPairing(
   options: BrowserSourceRpcOptions,
   ownerId: UserId,
+  context: HostApiServerContext,
   replaceSourceId: import("@opensteer/core").BrowserSourceId | null = null,
-  deviceId: DeviceId | null = null,
 ): Promise<BrowserSourcePairing> {
   const loopback = isLoopbackHostname(new URL(options.canonicalOrigin).hostname);
   const route = options.personal && loopback ? await options.currentRoute() : null;
   const pairing = await options.service.createPairing({
     ownerId,
+    // What the Home verified about the caller: its sign-in, and whether it reached a Personal
+    // Home on this same Mac through the loopback origin (a remote route is another surface).
+    caller: {
+      sessionId: context.session?.id ?? null,
+      onThisMac: options.personal && loopback && context.surface === "canonical",
+    },
     route,
     replaceSourceId,
-    deviceId,
   });
   const document: BrowserSourceInvitationDocument = {
     version: 2,

@@ -1,19 +1,27 @@
 import { randomUUID } from "node:crypto";
-import { DeviceIdSchema, type DeploymentId, type DeviceId } from "@opensteer/core";
+import type { DeploymentId } from "@opensteer/core";
 import type { ChromeNativeResponse } from "@opensteer/protocol/browser-sources";
 import { DesktopHostApiError } from "../connections/desktop-host-api.js";
 
+/**
+ * The Opensteer this Mac's Chrome connects to: the one whose main computer this Mac is, or one
+ * this Mac is a device of.
+ */
 export interface ChromeNativeLocalTarget {
   readonly deploymentId: DeploymentId;
-  readonly deviceId: DeviceId;
+  readonly place: "main" | "device";
 }
 
 export interface ChromeNativeConnectPorts {
+  /**
+   * Binds this Mac's sign-in to its device with the device's key. The Home derives the
+   * connection's device from that binding alone, so a device Mac binds before it asks.
+   */
+  readonly bindDeviceSession: (deploymentId: DeploymentId) => Promise<void>;
   readonly computerName: () => Promise<string>;
   readonly isSignedIn: () => Promise<boolean>;
   readonly pair: (input: {
     readonly deploymentId: DeploymentId;
-    readonly deviceId: DeviceId;
     readonly idempotencyKey: string;
   }) => Promise<{ readonly invitation: string }>;
   readonly resolveLocalTarget: () => Promise<ChromeNativeLocalTarget | null>;
@@ -28,8 +36,9 @@ function defaultChromeName(machineName: string): string {
 /**
  * Handles one connect request from the Chrome native messaging helper.
  * Refuses when nobody is signed in or this Mac is not connected to Opensteer;
- * otherwise obtains a fresh device-bound invitation through the same Host API
- * channel the desktop app uses for commands.
+ * otherwise obtains a fresh invitation through the same Host API channel the
+ * desktop app uses for commands. The Home decides the connection's device from
+ * this Mac's verified sign-in, never from anything sent here.
  */
 export function createChromeNativeConnectHandler(
   ports: ChromeNativeConnectPorts,
@@ -42,12 +51,11 @@ export function createChromeNativeConnectHandler(
     if (!target) {
       return { ok: false, reason: "not-connected" };
     }
-    const deviceId = DeviceIdSchema.parse(target.deviceId);
     try {
+      if (target.place === "device") await ports.bindDeviceSession(target.deploymentId);
       const [{ invitation }, name] = await Promise.all([
         ports.pair({
           deploymentId: target.deploymentId,
-          deviceId,
           idempotencyKey: `chrome-native:${randomUUID()}`,
         }),
         ports.computerName().catch(() => ""),

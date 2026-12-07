@@ -419,10 +419,9 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
         onConnect: async () => {
           if (!nativeConnectAllowed) return { ok: false, reason: "not-connected" };
           nativeConnectCalls += 1;
-          const pair = await rpc.command({
-            deviceId: personal.agentHome.computerId,
-            type: "browser.source.pair",
-          });
+          // The Home names the device from this sign-in: on its own Mac's loopback origin,
+          // the main computer.
+          const pair = await rpc.command({ type: "browser.source.pair" });
           const pairing = pair.pairing as {
             invitation: string;
             destinations: { origin: string }[];

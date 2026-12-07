@@ -8,7 +8,6 @@ import {
   browserSessionClosedReason,
   isLoopbackHostname,
   type BrowserSourceId,
-  type DeviceId,
   type Request,
   type RequestId,
   type RunId,
@@ -52,6 +51,7 @@ import {
 import type {
   BrowserSignInActor,
   BrowserSignInReceipt,
+  BrowserSourcePairingCaller,
   BrowserSiteGrantRecord,
   BrowserSourceRecord,
   BrowserSourceStore,
@@ -202,17 +202,10 @@ export class BrowserSourceService {
   readonly #drains = new Map<UserId, Promise<void>>();
   readonly #calls = new Map<string, number[]>();
   readonly #heartbeat: ReturnType<typeof setInterval>;
-  readonly #pairingDevice:
-    | ((ownerId: UserId, requestedDeviceId?: DeviceId | null) => Promise<DeviceId | undefined>)
-    | undefined;
   readonly #refusesSite: (site: string) => Promise<boolean>;
   #closed = false;
 
   constructor(options: {
-    readonly pairingDevice?: (
-      ownerId: UserId,
-      requestedDeviceId?: DeviceId | null,
-    ) => Promise<DeviceId | undefined>;
     readonly deploymentId: DeploymentId;
     readonly store: BrowserSourceStore;
     readonly requests: SignInRequests;
@@ -230,7 +223,6 @@ export class BrowserSourceService {
     readonly onError?: (error: unknown) => void;
     readonly now?: () => number;
   }) {
-    this.#pairingDevice = options.pairingDevice;
     this.#deploymentId = options.deploymentId;
     this.#store = options.store;
     this.#requests = options.requests;
@@ -257,19 +249,21 @@ export class BrowserSourceService {
     this.#heartbeat.unref?.();
   }
 
-  /** `route` is the remote destination the invitation lists, if any. */
+  /**
+   * `route` is the remote destination the invitation lists, if any. The connection belongs to
+   * the device the store derives from `caller`, never one the caller names.
+   */
   async createPairing(input: {
     readonly ownerId: UserId;
+    readonly caller: BrowserSourcePairingCaller;
     readonly route: PersonalHostAccessRouteEnvelope | null;
     readonly replaceSourceId?: BrowserSourceId | null;
-    readonly deviceId?: DeviceId | null;
   }): Promise<{ readonly code: string; readonly expiresAt: string; readonly pairingId: string }> {
     const code = randomBytes(32).toString("base64url");
     const pairingId = randomUUID();
     const expiresAt = new Date(this.#now() + pairingLifetimeMs);
-    const deviceId = await this.#pairingDevice?.(input.ownerId, input.deviceId ?? null);
     await this.#store.createPairing({
-      ...(deviceId ? { deviceId } : {}),
+      caller: input.caller,
       codeHash: digest(code),
       ownerId: input.ownerId,
       expiresAt,
