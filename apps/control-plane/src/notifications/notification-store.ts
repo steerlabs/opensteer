@@ -315,21 +315,28 @@ export class ControlPlaneNotificationStore {
       readonly accountId: ControlPlaneAccountId;
       readonly installationId: string;
     }[] = [];
+    const excluded = new Set(publication.excludeInstallationIds ?? []);
     for (let index = 0; index < reachable.length; index += fanOutRecipientChunkSize) {
       const chunk = reachable.slice(index, index + fanOutRecipientChunkSize);
-      devices.push(
-        ...(await transaction
-          .selectFrom("notificationDevices")
-          .select(["id", "accountId", "installationId"])
-          .where("accountId", "in", chunk)
-          .where("disabledAt", "is", null)
-          .where(
-            publication.kind === "request-opened" ? "approvalsEnabled" : "runOutcomesEnabled",
-            "=",
-            true,
-          )
-          .execute()),
-      );
+      let query = transaction
+        .selectFrom("notificationDevices")
+        .select(["id", "accountId", "installationId"])
+        .where("accountId", "in", chunk)
+        .where("disabledAt", "is", null);
+      if (excluded.size > 0) {
+        query = query.where("installationId", "not in", [...excluded]);
+      }
+      query =
+        publication.kind === "device-connected"
+          ? query.where((eb) =>
+              eb.or([eb("approvalsEnabled", "=", true), eb("runOutcomesEnabled", "=", true)]),
+            )
+          : query.where(
+              publication.kind === "request-opened" ? "approvalsEnabled" : "runOutcomesEnabled",
+              "=",
+              true,
+            );
+      devices.push(...(await query.execute()));
     }
     if (devices.length === 0) return 0;
     const deviceIds = devices.map((device) => device.id);

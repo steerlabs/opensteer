@@ -2313,6 +2313,9 @@ export async function createHostRuntime(
           savedLogins.forgetVault(reaction.runnerId);
           void runnerRegistry?.revoke(reaction.runnerId).catch(reportMutationFailure);
           break;
+        case "deviceConnected":
+          notificationDispatcher?.dispatch(reaction);
+          break;
         case "authorityChanged":
           passwordSignIns.authorityChanged();
           browser.invalidatePlaceAuthority();
