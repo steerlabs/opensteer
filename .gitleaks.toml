@@ -21,7 +21,7 @@ paths = [
   # Example env templates
   '''(^|/)\.env\.example$''',
   # Public Chrome extension RSA public keys (required by Chrome to keep a stable extension ID)
-  '''^apps/browser-extension/src/manifest(\.live-tabs)?\.json$''',
+  '''^apps/browser-extension/src/manifest\.json$''',
   # SHA-256 digests of Node-API headers pinned for native addon compilation
   '''^apps/desktop/native/passkeys/toolchain\.json$''',
 ]

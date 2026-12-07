@@ -2463,6 +2463,10 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     values
       (${crypto.randomUUID()}, ${userId}, ${deploymentId}, 'https://retired.example', ${liveSource}),
       (${crypto.randomUUID()}, ${userId}, ${deploymentId}, 'https://kept.example', ${signInSource})`);
+  await seed(sql`insert into browser_sign_ins (id, owner_id, site, source_id, source_name, session_id, actor)
+    values
+      ('retired-receipt', ${userId}, 'https://retired.example', ${liveSource}, 'Live source', 'browser', 'owner'),
+      ('sign-in-receipt', ${userId}, 'https://kept.example', ${signInSource}, 'Sign-in source', 'browser', 'owner')`);
   await seed(
     sql`update agent_connections set "grant" = ${JSON.stringify(selected)}::jsonb where id = ${mixed.id}`,
   );
@@ -2518,6 +2522,10 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     select ${commandId}, ${userId}, id, '{"kind":"person"}'::jsonb, 'approve-chrome', 'connection.authorize',
       ${JSON.stringify(recorded)}::jsonb, 'succeeded'
     from principals where user_id = ${userId}`);
+  await seed(sql`insert into command_attempts
+    (id, requested_by, caller_key, type, idempotency_key, state, settled_at, outcome)
+    values ('legacy-attempt', ${userId}, 'person', 'connection.authorize', 'approve-chrome', 'done', now(),
+      ${JSON.stringify({ status: "done", result: recorded.result })}::jsonb)`);
 
   await migrateToLatest(database);
 
@@ -2529,7 +2537,11 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
   expect(view(unrelated.id).grant).toEqual({ scope: "everything" });
   expect(view(confirmed.id).lastActionUncertainAt).toBeNull();
   expect(view(acknowledged.id).lastActionUncertainAt).toBeNull();
-  expect(view(mixed.id).lastActionUncertain).toMatchObject({ attemptId: handedOff.id });
+  expect(view(mixed.id).lastActionUncertain).toMatchObject({
+    attemptId: handedOff.id,
+    generation: grantRevision,
+    ending: "contact-lost",
+  });
   expect(view(stopping.id)).toMatchObject({
     cleanupCompletedAt: null,
     cleanupClaimToken: null,
@@ -2571,8 +2583,23 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     result: { connection: { grant: { ...chromeOnly, resources: [] } } },
     output: { connection: { grant: { ...selected, resources: [profile] } } },
   });
+  const commandAttempt = await database
+    .selectFrom("commandAttempts")
+    .select("outcome")
+    .where("id", "=", "legacy-attempt")
+    .executeTakeFirstOrThrow();
+  expect(commandAttempt.outcome).toMatchObject({
+    status: "done",
+    result: { connection: { grant: { ...chromeOnly, resources: [] } } },
+  });
 
   expect(await sources.list(userId)).toMatchObject([{ id: signInSource, deviceId: null }]);
+  await expect(
+    sources.getSignIn({ ownerId: userId, invocationId: "retired-receipt" }),
+  ).resolves.toBe(null);
+  await expect(
+    sources.getSignIn({ ownerId: userId, invocationId: "sign-in-receipt" }),
+  ).resolves.toMatchObject({ sourceId: signInSource });
   expect(
     await database
       .selectFrom("browserSourcePairings")

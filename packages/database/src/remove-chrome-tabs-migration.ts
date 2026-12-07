@@ -16,15 +16,17 @@ export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
     await sql`
     with lost as (
       select c.id as connection_id, attempt.id, attempt.witness->>'threadId' as task_id,
-        null::text as tool, null::text as target, null::text as device,
+        null::integer as generation, null::text as tool, null::text as target,
+        null::text as device, null::text as ending,
         coalesce((attempt.witness->>'contactLostAt')::timestamptz, now()) as lost_at
       from agent_connections c
       cross join lateral jsonb_each(c.shared_chrome_attempts) attempt(id, witness)
       where attempt.witness->>'terminalEvidenceAt' is null
         or attempt.witness->>'contactLostAt' is not null
       union all
-      select o.connection_id, o.id, s.thread_id, o.tool, o.target->>'name',
-        o.target#>>'{device,name}', coalesce(o.contact_lost_at, now())
+      select o.connection_id, o.id, s.thread_id, o.grant_revision, o.tool, o.target->>'name',
+        o.target#>>'{device,name}', coalesce(o.ending, 'contact-lost'),
+        coalesce(o.contact_lost_at, now())
       from agent_operations o join agent_sessions s on s.id = o.session_id
       where o.target#>>'{grant,kind}' = 'chrome-tabs'
         and (o.contact_lost_at is not null or (o.handed_off_at is not null and o.outcome is null))
@@ -35,10 +37,12 @@ export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
     update agent_connections c
     set last_action_uncertain_at = latest.lost_at,
         last_action_uncertain = jsonb_build_object(
-          'attemptId', latest.id, 'generation', null, 'taskId', latest.task_id,
-          'tool', latest.tool, 'target', latest.target, 'device', latest.device,
-          'reason', 'Contact was lost before this action confirmed it had ended.'
-        )
+          'attemptId', latest.id, 'generation', latest.generation, 'taskId', latest.task_id,
+          'reason', case when latest.ending is null or latest.ending = 'contact-lost'
+            then 'Contact was lost before this action confirmed it had ended.' end
+        ) || case when latest.tool is not null then jsonb_build_object(
+          'tool', latest.tool, 'target', latest.target, 'device', latest.device, 'ending', latest.ending
+        ) else '{}'::jsonb end
     from latest
     where c.id = latest.connection_id
       and latest.lost_at > greatest(
