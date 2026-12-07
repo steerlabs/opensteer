@@ -580,16 +580,15 @@ export function Sidebar({
   );
   const startPageOpen = workspace.selection.kind === "launcher";
   // The order the tab list shows; a change slides its rows to their new places.
-  const motionSignature = [
-    ...strip.entries.map((row) =>
+  const motionSignature = strip.entries
+    .map((row) =>
       row.kind === "tab"
         ? row.tabId
         : row.group.collapsed || row.group.groupId === sort.lift?.groupId
           ? row.group.groupId
           : `${row.group.groupId}:${row.tabIds.join(",")}`,
-    ),
-    startPageOpen ? "start" : "",
-  ].join("|");
+    )
+    .join("|");
   const newTab = () => {
     onCloseMobile();
     onNewTab();
@@ -662,27 +661,6 @@ export function Sidebar({
       for (const tabId of tabIds)
         entry(tabId, rowSize, () => tabRow(tabId, tabIndices.get(tabId)!, group.color));
   }
-  // The open start page is a tab like the rest, last in the list, until it shows a place.
-  if (startPageOpen)
-    entry("start", rowSize, () => (
-      <li className="side-tab side-tab--start is-active" data-motion-key="start" key="start">
-        <button aria-current="true" className="side-tab__main" onClick={newTab} type="button">
-          <span aria-hidden className="place-mark place-mark--glyph">
-            <Icon name="plus" />
-          </span>
-          <span className="side-tab__title">New tab</span>
-        </button>
-        <button
-          aria-label="Close New tab"
-          className="side-row-action side-tab__close"
-          onClick={() => workspace.startPage.leave()}
-          title="Close"
-          type="button"
-        >
-          <Icon name="close" />
-        </button>
-      </li>
-    ));
 
   return (
     <nav
@@ -923,19 +901,16 @@ export function Sidebar({
                 all={sort.lift !== null}
                 entries={tabEntries}
                 list={tabsList}
-                pinned={[
-                  shownPlaceKey ?? "",
-                  editingGroup ?? "",
-                  "filter-empty",
-                  "syncing",
-                  "start",
-                ]}
+                pinned={[shownPlaceKey ?? "", editingGroup ?? "", "filter-empty", "syncing"]}
               />
             </RowMotion>
           </SideList>
-          {/* New tab trails the last tab, and stays at Tabs' foot once the list scrolls. */}
-          <div className="side-new" ref={newTabRow}>
+          {/* New tab trails the last tab, and stays at Tabs' foot once the list scrolls. While
+              the start page is open, this row is its tab: lit, with its close, never a second
+              "New tab" in the list. */}
+          <div className={startPageOpen ? "side-new is-active" : "side-new"} ref={newTabRow}>
             <button
+              aria-current={startPageOpen ? "true" : undefined}
               aria-keyshortcuts={desktopWindowChrome ? "Meta+T" : undefined}
               className="side-new__main"
               onClick={newTab}
@@ -943,12 +918,23 @@ export function Sidebar({
             >
               <Icon name="plus" />
               <span>New tab</span>
-              {desktopWindowChrome ? (
+              {desktopWindowChrome && !startPageOpen ? (
                 <kbd aria-hidden className="side-new__keys">
                   ⌘T
                 </kbd>
               ) : null}
             </button>
+            {startPageOpen ? (
+              <button
+                aria-label="Close New tab"
+                className="side-row-action side-tab__close"
+                onClick={() => workspace.startPage.leave()}
+                title="Close"
+                type="button"
+              >
+                <Icon name="close" />
+              </button>
+            ) : null}
           </div>
           <p aria-live="polite" className="visually-hidden" ref={announcer} />
           <RowTip root={sidebarRef} />
@@ -1653,9 +1639,11 @@ function RowTip({ root }: { readonly root: { readonly current: HTMLElement | nul
     : null;
 }
 
-/** The row of the place in the middle now, the start page's included. */
+/** The row of the place in the middle now, the start page's (New tab, lit) included. */
 function activeRow(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(".side-tab.is-active .side-tab__main");
+  return document.querySelector<HTMLElement>(
+    ".side-tab.is-active .side-tab__main, .side-new.is-active .side-new__main",
+  );
 }
 
 /** The row that takes focus when the focused one leaves the list. */

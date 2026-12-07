@@ -29,9 +29,9 @@ const expectedRows = () =>
       : [entry.group.groupId, ...(entry.group.collapsed ? [] : entry.tabIds)],
   );
 const drawnRows = () =>
-  [...document.querySelectorAll<HTMLElement>(".side-section--tabs .side-tab")]
-    .filter((row) => !row.classList.contains("side-tab--start"))
-    .map((row) => row.dataset.tabGroupId ?? row.dataset.placeKey);
+  [...document.querySelectorAll<HTMLElement>(".side-section--tabs .side-tab")].map(
+    (row) => row.dataset.tabGroupId ?? row.dataset.placeKey,
+  );
 const row = (key: string) => element<HTMLElement>(`.side-tab[data-place-key="${key}"]`);
 const main = (key: string) => element<HTMLButtonElement>(".side-tab__main", row(key));
 const shown = () => document.querySelector<HTMLElement>(".place:not([hidden])")?.dataset.placeKey;
@@ -88,6 +88,27 @@ describe("one tab list", () => {
     )!;
     expect(row(closed.key).classList.contains("is-unavailable")).toBe(true);
     expect(main(closed.key).title).toContain(closed.unavailableReason!);
+  });
+
+  it("New tab, opened, lights its own row at Tabs' foot instead of adding a second New tab", async () => {
+    await mount("/");
+    const before = drawnRows();
+    await click(element(".side-section--tabs .side-new__main"));
+    await until("New tab never lit", () =>
+      expect(element(".side-section--tabs .side-new").classList.contains("is-active")).toBe(true),
+    );
+    // One New tab in Tabs, the start page's: the list keeps exactly the tabs it had.
+    const newTabs = [...document.querySelectorAll(".side-section--tabs button")].filter((button) =>
+      button.textContent?.trim().startsWith("New tab"),
+    );
+    expect(newTabs).toHaveLength(1);
+    expect(newTabs[0]!.getAttribute("aria-current")).toBe("true");
+    expect(drawnRows()).toEqual(before);
+    await click(element('.side-section--tabs [aria-label="Close New tab"]'));
+    await until("New tab never went out", () =>
+      expect(element(".side-section--tabs .side-new").classList.contains("is-active")).toBe(false),
+    );
+    expect(document.querySelector('[aria-label="Close New tab"]')).toBeNull();
   });
 
   it("walks that same order with ⌃Tab and ⌘1–9, passing over a collapsed group", async () => {

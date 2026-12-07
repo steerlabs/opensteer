@@ -1116,10 +1116,18 @@ try {
       "New tab left Tabs' foot as the list scrolled",
     );
     await page.locator(".side-section--tabs .side-new__main").click();
+    // The start page is New tab's own row, lit, never a second New tab in the list.
+    const lit = page.locator(".side-section--tabs .side-new.is-active");
+    await lit.waitFor();
+    const newTabs = await page
+      .locator(".side-section--tabs")
+      .getByRole("button", { name: "New tab", exact: true })
+      .count();
+    expectThat({ newTabs }, newTabs === 1, "the start page drew a second New tab");
     // Its close button shows while the row is hovered.
-    await page.locator(".side-tab--start").hover();
+    await lit.hover();
     await page.getByRole("button", { name: "Close New tab", exact: true }).click();
-    await page.locator(".side-tab--start").waitFor({ state: "detached" });
+    await lit.waitFor({ state: "detached" });
     // Pointing at the row scrolled the list to its end; the checks after start from its top.
     await foot("top");
     await settle(page);
@@ -1229,7 +1237,7 @@ try {
       );
       keptAsShown(shrunk, "shrunk");
       // Every row fits: New tab trails the last one, and glides a row down and back as a tab
-      // opens after it and closes, never jumping.
+      // opens over it and closes, never jumping. The start page itself adds no row.
       const trailing = () =>
         fitted.page.locator(".side-section--tabs").evaluate((panel) => ({
           gap:
@@ -1245,18 +1253,38 @@ try {
         Math.abs(trails.gap) < 0.5 && trails.room > 40,
         "New tab does not trail the last tab",
       );
-      const opened = await footGlide(fitted.page, () =>
+      const rows = fitted.page.locator(".side-section--tabs .side-tab[data-place-key]");
+      const rowsBefore = await rows.count();
+      const lit = await footGlide(fitted.page, () =>
         fitted.page.locator(".side-section--tabs .side-new__main").click(),
+      );
+      expectThat(
+        { lit },
+        Math.abs(lit.moved) < 0.5 && (await rows.count()) === rowsBefore,
+        "opening the start page moved New tab or added a row",
+      );
+      // The start page's phone opens a tab over New tab, the start page going with it.
+      const opened = await footGlide(fitted.page, () =>
+        fitted.page
+          .locator("main")
+          .getByRole("button", { name: /Pixel 7/u })
+          .first()
+          .click(),
       );
       // How far New tab moves for a tab opened or closed over it: a row, and the gap before it
       // when it has one.
-      const row = await fitted.page
-        .locator(".side-tab--start")
-        .evaluate((start) => start.getBoundingClientRect().height);
-      await fitted.page.locator(".side-tab--start").hover();
-      const closed = await footGlide(fitted.page, () =>
-        fitted.page.getByRole("button", { name: "Close New tab", exact: true }).click(),
+      expectThat(
+        { rows: [rowsBefore, await rows.count()] },
+        (await rows.count()) === rowsBefore + 1,
+        "the phone opened no tab",
       );
+      const addedKey = await rows.last().getAttribute("data-place-key");
+      const added = fitted.page.locator(
+        `.side-section--tabs .side-tab[data-place-key="${addedKey}"]`,
+      );
+      const row = await added.evaluate((tab) => tab.getBoundingClientRect().height);
+      await added.hover();
+      const closed = await footGlide(fitted.page, () => added.locator(".side-tab__close").click());
       for (const [name, glide, way] of [
         ["opening", opened, 1],
         ["closing", closed, -1],
