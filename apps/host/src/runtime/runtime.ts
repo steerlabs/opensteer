@@ -1257,6 +1257,14 @@ export async function createHostRuntime(
           return null;
         }
       },
+      loginVault: (target) => {
+        try {
+          const binding = deviceDrivers.binding(DeviceIdSchema.parse(target));
+          return binding.role === "self" ? binding.runnerId : null;
+        } catch {
+          return null;
+        }
+      },
       passwords: {
         validateLease: (input) => passwordSignIns.validateLease(input),
         seal: (input) => passwordSignIns.seal(input),

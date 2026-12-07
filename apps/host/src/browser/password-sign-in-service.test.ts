@@ -15,6 +15,7 @@ import {
 } from "@opensteer/core";
 import {
   BrowserSessionIdSchema,
+  type BrowserSurfaceId,
   type LoginAuthorizationOutcome,
   type CardAuthorizationOutcome,
   type PasswordSignInAuthorityEvent,
@@ -410,6 +411,53 @@ describe("a vault per Mac", () => {
         admitStart: () => true,
       }),
     ).toMatchObject({ status: "ready", loginRef: theirs!.loginRef });
+  });
+
+  it("lets a lease type into an app only on its own vault's Mac, and a browser tab's into no phone app", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const studio = h.addVault("Studio Mac");
+    const mainMac = h.target.computer.runnerId;
+    const forApp = h.start();
+    const inStudioBrowser = h.service.request({
+      ...h.call,
+      ...otherRun(),
+      callId: "studio-tab",
+      vaultRunnerId: studio,
+      sessionId: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000002"),
+      surfaceId: "tab-studio" as BrowserSurfaceId,
+      site: h.site,
+      admitStart: () => true,
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    const starts = h.hub.sendPasswordSignIn.mock.calls.flatMap(([runnerId, command]) =>
+      command.type === "login.authorize" && "loginRef" in command
+        ? [{ runnerId, operationId: command.operationId, loginRef: command.loginRef }]
+        : [],
+    );
+    for (const start of starts)
+      h.emit(start.runnerId, {
+        type: "login.result",
+        operationId: start.operationId,
+        outcome: {
+          kind: "authorized",
+          account: "a•••",
+          loginRef: start.loginRef,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        },
+      });
+    const appLease = (await forApp) as { loginRef: string };
+    const tabLease = (await inStudioBrowser) as { loginRef: string };
+    const fill = (loginRef: string, where: { vaultRunnerId?: RunnerId; approvedForApp?: true }) =>
+      h.service.validateLease({ loginRef, deploymentId: h.call.deploymentId, ...where });
+    // The Studio Mac's browser approval never types into an app on the main computer or a phone.
+    expect(fill(tabLease.loginRef, { vaultRunnerId: mainMac })).toBe(false);
+    expect(fill(tabLease.loginRef, { approvedForApp: true })).toBe(false);
+    expect(fill(tabLease.loginRef, { vaultRunnerId: studio })).toBe(true);
+    // A login approved for an app types on the Mac whose vault released it, or a phone.
+    expect(fill(appLease.loginRef, { vaultRunnerId: mainMac })).toBe(true);
+    expect(fill(appLease.loginRef, { vaultRunnerId: studio })).toBe(false);
+    expect(fill(appLease.loginRef, { approvedForApp: true })).toBe(true);
   });
 
   it("asks the named Mac's vault, and names that Mac in the Request", async () => {

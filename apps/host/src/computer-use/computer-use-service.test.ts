@@ -189,6 +189,7 @@ function harness(
     readonly hub?: Partial<ComputerUseServiceOptions["hub"]>;
     readonly passwords?: ComputerUseServiceOptions["passwords"];
     readonly loginReceiver?: ComputerUseServiceOptions["loginReceiver"];
+    readonly loginVault?: ComputerUseServiceOptions["loginVault"];
     readonly expireSetupRequests?: () => Promise<void>;
     readonly onAuthorityRevoked?: ComputerUseServiceOptions["onAuthorityRevoked"];
     readonly onError?: (error: unknown) => void;
@@ -215,6 +216,7 @@ function harness(
     deploymentId: deploymentId,
     ...(options.passwords ? { passwords: options.passwords } : {}),
     ...(options.loginReceiver ? { loginReceiver: options.loginReceiver } : {}),
+    ...(options.loginVault ? { loginVault: options.loginVault } : {}),
     ...(options.expireSetupRequests ? { expireSetupRequests: options.expireSetupRequests } : {}),
     ...(options.onAuthorityRevoked ? { onAuthorityRevoked: options.onAuthorityRevoked } : {}),
     ...(options.onError ? { onError: options.onError } : {}),
@@ -2295,11 +2297,19 @@ describe("saved login batch admission", () => {
     });
     it(`${kind}: sends ciphertext with reserved act identity only after all fields seal`, async () => {
       const passwords = authority();
-      const h = harness({ passwords, loginReceiver: () => receiver });
+      const macRunner = createId("runner");
+      const h = harness({ passwords, loginReceiver: () => receiver, loginVault: () => macRunner });
       try {
         const lease = await h.service.prepare(callable, context);
         const sent = await h.service.sendAct(lease, target, batch, false);
         const result = await sent.settle();
+        // A Mac app types only a login its own Mac's vault released; a phone app only one
+        // approved for an app, never a browser tab's.
+        for (const [validated] of passwords.validateLease.mock.calls as unknown as [object][])
+          expect(validated).toMatchObject(
+            kind === "app" ? { vaultRunnerId: macRunner } : { approvedForApp: true },
+          );
+        expect(passwords.validateLease).toHaveBeenCalled();
         expect(result.performed).toEqual([
           "Waited 10 ms",
           "Typed saved username",
