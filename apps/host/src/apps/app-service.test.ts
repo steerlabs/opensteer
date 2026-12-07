@@ -125,18 +125,19 @@ it("connects a viewer only to a reconciled running server, never starting a stop
     stream: connect({ host: "127.0.0.1", port: address.port, signal }),
     port: address.port,
   }));
-  const { path } = await f.service.view(app.ownerId, app.id, "dark");
   const view = () =>
-    f.service.response({
-      appId: app.id,
-      token: path.split("/").at(-2)!,
-      theme: "dark",
-      method: "GET",
-      path: "/",
-      prefix: path.slice(0, -1),
-      headers: { accept: "text/html" },
-      signal: AbortSignal.timeout(2_000),
-    });
+    f.service.ownerPageResponse(
+      {
+        appId: app.id,
+        theme: "dark",
+        method: "GET",
+        path: "/",
+        prefix: "",
+        headers: { accept: "text/html" },
+        signal: AbortSignal.timeout(2_000),
+      },
+      app.ownerId,
+    );
   try {
     const offline = await view();
     expect(offline.status).toBe(503);
@@ -196,20 +197,21 @@ it("explains an app removed while its tunnel decision waited", async () => {
     generation: 1,
     state: "running",
   });
-  const { path } = await f.service.view(app.ownerId, app.id, "dark");
   f.apps.get
     .mockResolvedValueOnce(app)
     .mockRejectedValueOnce(new OpensteerError({ code: "not_found", message: "App removed" }));
-  const response = await f.service.response({
-    appId: app.id,
-    token: path.split("/").at(-2)!,
-    theme: "dark",
-    method: "GET",
-    path: "/",
-    prefix: path.slice(0, -1),
-    headers: {},
-    signal: AbortSignal.timeout(2_000),
-  });
+  const response = await f.service.ownerPageResponse(
+    {
+      appId: app.id,
+      theme: "dark",
+      method: "GET",
+      path: "/",
+      prefix: "",
+      headers: {},
+      signal: AbortSignal.timeout(2_000),
+    },
+    app.ownerId,
+  );
   expect(response.status).toBe(404);
   expect(await text(response.body)).toContain("This app is no longer available");
   expect(f.connectApp).not.toHaveBeenCalled();
@@ -263,10 +265,11 @@ it("serves stored HTML with origin bootstrap while keeping the capability docume
     expect(html).toContain("opensteer-app:ready");
     expect(result.headers["content-security-policy"]).toBe("frame-ancestors app://opensteer");
     expect(result.headers["cache-control"]).toBe("private, no-store");
-    const view = await service.view(app.ownerId, app.id, "dark");
-    expect(view.app).toMatchObject({ kind: "html", state: "running", server: null });
-    const capability = await service.content(app.id, view.path.split("/").at(-2)!, "dark");
-    expect(capability).not.toContain("Object.defineProperty(document,'cookie'");
+    expect(await service.read(app.ownerId, app.id)).toMatchObject({
+      kind: "html",
+      state: "running",
+      server: null,
+    });
     expect(f.connectApp).not.toHaveBeenCalled();
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -356,7 +359,7 @@ it("scopes change effects per mutation and suppresses duplicate unchanged runner
   expect(changed).toHaveBeenCalledTimes(2);
 });
 
-it("maps AppChangeEffect into host.apps.changed, host.plugins-changed and tab notifications via dispatchAppChange", () => {
+it("maps AppChangeEffect into host.plugins-changed and tab notifications via dispatchAppChange", () => {
   const ownerId = createId("user");
   const appId = `app_${crypto.randomUUID()}` as AppId;
   const notifyRealtime = vi.fn();
@@ -367,11 +370,6 @@ it("maps AppChangeEffect into host.apps.changed, host.plugins-changed and tab no
   // Metadata-only change skips view reloads, surface refetches, and tab projections.
   dispatchAppChange(targets, ownerId, [appId], { view: false, tab: false });
   expect(notifyRealtime).toHaveBeenNthCalledWith(1, ownerId, {
-    type: "host.apps.changed",
-    appIds: [appId],
-    viewAppIds: [],
-  });
-  expect(notifyRealtime).toHaveBeenNthCalledWith(2, ownerId, {
     type: "host.plugins-changed",
     pluginIds: [appId],
     viewPluginIds: [],
@@ -381,12 +379,7 @@ it("maps AppChangeEffect into host.apps.changed, host.plugins-changed and tab no
 
   // Rename updates tabs and surfaces without reloading open app views.
   dispatchAppChange(targets, ownerId, [appId], { view: false, tab: true });
-  expect(notifyRealtime).toHaveBeenNthCalledWith(3, ownerId, {
-    type: "host.apps.changed",
-    appIds: [appId],
-    viewAppIds: [],
-  });
-  expect(notifyRealtime).toHaveBeenNthCalledWith(4, ownerId, {
+  expect(notifyRealtime).toHaveBeenNthCalledWith(2, ownerId, {
     type: "host.plugins-changed",
     pluginIds: [appId],
     viewPluginIds: [],
@@ -396,12 +389,7 @@ it("maps AppChangeEffect into host.apps.changed, host.plugins-changed and tab no
 
   // Omitted effect defaults to full view + tab + surface invalidation.
   dispatchAppChange(targets, ownerId, [appId]);
-  expect(notifyRealtime).toHaveBeenNthCalledWith(5, ownerId, {
-    type: "host.apps.changed",
-    appIds: [appId],
-    viewAppIds: [appId],
-  });
-  expect(notifyRealtime).toHaveBeenNthCalledWith(6, ownerId, {
+  expect(notifyRealtime).toHaveBeenNthCalledWith(3, ownerId, {
     type: "host.plugins-changed",
     pluginIds: [appId],
     viewPluginIds: [appId],

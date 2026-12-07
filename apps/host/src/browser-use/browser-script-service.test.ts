@@ -102,7 +102,7 @@ it("keeps Guest and ungranted profiles out of a selected binding's script", asyn
           url: "about:blank",
           profileId: null,
           profileName: null,
-          appId: null,
+          pluginId: null,
           windowId: null,
           windowApp: null,
           pageBinding: null,

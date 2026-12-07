@@ -486,7 +486,6 @@ function seedPlugins(): MockPlugin[] {
           settings: {
             id: "sch_linear_sync",
             enabled: true,
-            approvalMode: "automatic",
             nextAt: "2026-11-16T21:15:00.000Z",
             running: false,
             accountRequired: null,
@@ -499,7 +498,6 @@ function seedPlugins(): MockPlugin[] {
           settings: {
             id: "sch_linear_stale",
             enabled: true,
-            approvalMode: "browser",
             nextAt: "2026-11-17T09:00:00.000Z",
             running: false,
             accountRequired: null,
@@ -2142,17 +2140,13 @@ export class MockPlugins {
           result: {
             status: "installed",
             pluginId: id,
-            versionId,
             ...(warnings ? { warnings } : {}),
           },
         };
       }
       case "plugins.version.activate": {
         const plugin = this.#plugin(command.pluginId);
-        const target =
-          command.version !== undefined
-            ? this.versions(plugin).find((entry) => entry.version === command.version)?.id
-            : command.versionId;
+        const target = this.versions(plugin).find((entry) => entry.version === command.version)?.id;
         if (!target || !plugin.versions.some((version) => version.id === target))
           throw refusal("not_found", "That version is no longer kept.");
         plugin.activeVersion = target;
@@ -2228,7 +2222,6 @@ export class MockPlugins {
         schedule.settings = {
           id: schedule.settings?.id ?? this.#id("sch"),
           enabled: command.enabled,
-          approvalMode: "automatic",
           nextAt: command.enabled ? new Date(Date.now() + 15 * 60_000).toISOString() : null,
           running: false,
           accountRequired: null,

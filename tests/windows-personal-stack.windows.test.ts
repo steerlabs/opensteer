@@ -533,20 +533,18 @@ describe("the personal stack from source", () => {
       "Published.",
     );
     const page = await rpc("thread.items.page", { threadId });
-    const published = page.kind === "page" ? page.items.find((item) => item.kind === "app") : null;
-    if (published?.kind !== "app") throw new Error("The task never published its app");
-    const appId = published.appId;
-    const { apps } = await rpc("apps.list", {});
-    const app = apps.find((app) => app.appId === appId);
-    expect(app).toMatchObject({ name: "Greeting", kind: "server", state: "running" });
-    const localUrl = new URL(app!.localUrl!);
-    expect(localUrl.hostname).toBe("127.0.0.1");
-    expect(Number(localUrl.port)).toBeGreaterThanOrEqual(49_152);
-    expect(Number(localUrl.port)).toBeLessThanOrEqual(65_535);
+    const published =
+      page.kind === "page" ? page.items.find((item) => item.kind === "plugin") : null;
+    if (published?.kind !== "plugin") throw new Error("The task never published its plugin");
+    const pluginId = published.pluginId;
+    expect(await rpc("plugins.get", { pluginId })).toMatchObject({
+      plugin: { name: "Greeting" },
+      server: { kind: "http", state: "running" },
+    });
     expect((await rpc("tabs.state", {})).tabs).toEqual([]);
 
-    // The app is reached through the Host, which tunnels to the Runner's loopback server.
-    const view = await rpc("apps.view", { appId, theme: "light" });
+    // The page is reached through the Host, which tunnels to the Runner's loopback server.
+    const view = await rpc("plugins.page.view", { pluginId, theme: "light" });
     const served = (await (await fetch(new URL(view.path, origin))).json()) as {
       readonly child: number;
       readonly cwd: string;
@@ -597,7 +595,7 @@ describe("the personal stack from source", () => {
     // Publishing a page in its place stops the server and everything it started.
     await turn(
       `${toolCall("opensteer_plugin_publish", {
-        pluginId: appId,
+        pluginId,
         name: "Greeting",
         parts: { pages: { path: "server app/index.html" } },
       })} [[reply Replaced.]]`,

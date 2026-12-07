@@ -756,7 +756,6 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
       pluginId,
       schedule: "personal",
       enabled: true,
-      approvalMode: "browser" as const,
       idempotencyKey: randomUUID(),
     };
     await testRpcData(host.origin, "commands.dispatch", config, { headers: host.ownerHeaders });

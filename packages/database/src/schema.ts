@@ -2696,13 +2696,13 @@ export interface PersonalSettingsTable {
 export interface PersonalTabTable {
   id: import("@opensteer/core").TabId;
   ownerId: UserId;
-  kind: Exclude<import("@opensteer/core").TabKind, "app"> | "plugin";
+  kind: import("@opensteer/core").TabKind;
   computerId: DeviceId;
   title: string;
   url: string | null;
   profileId: BrowserProfileId | null;
   profileName: string | null;
-  pluginId: import("@opensteer/core").AppId | null;
+  pluginId: string | null;
   windowId: import("@opensteer/core").WindowId | null;
   windowApp: JsonColumn<ComputerAppIdentity | null>;
   pageBinding: JsonColumn<import("@opensteer/core").PageBinding | null>;

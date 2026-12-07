@@ -66,7 +66,7 @@ integration("production tab authority", () => {
           return () => {};
         },
       },
-      apps: { get: unused },
+      plugins: { page: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: false,
@@ -595,7 +595,7 @@ integration("tab projection database cost", () => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      apps: { get: unused },
+      plugins: { page: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,

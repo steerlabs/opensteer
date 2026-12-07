@@ -456,7 +456,7 @@ return { found, described, refused };`,
     // The list counts a local tool's tools; its own page reads them.
     const calendarTool = await testRpcData(
       host.origin,
-      "plugins.local.get",
+      "devices.data-tools.get",
       { id: `app_device_${calendar.connection.id}` },
       { headers: host.ownerHeaders },
     );
@@ -518,7 +518,7 @@ return { found, described, refused };`,
     expect(
       await testRpcData(
         host.origin,
-        "plugins.local.get",
+        "devices.data-tools.get",
         { id: reminderPlugin },
         { headers: host.ownerHeaders },
       ),
@@ -535,7 +535,7 @@ return { found, described, refused };`,
     expect(
       await testRpcData(
         host.origin,
-        "plugins.local.get",
+        "devices.data-tools.get",
         { id: reminderPlugin },
         { headers: host.ownerHeaders },
       ),

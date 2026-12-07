@@ -2,7 +2,6 @@ import type { Command } from "@opensteer/protocol/command-table";
 import { createHash } from "node:crypto";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
-import { isLocalProviderId } from "./provider-names.js";
 import { pluginIconRefOf } from "./plugin-icons.js";
 import {
   ownerManagementResults,
@@ -151,7 +150,7 @@ export interface PluginOwnerApiOptions {
   /** The canonical inventory every plugin list and version list reads. */
   readonly registry: Pick<
     PluginRegistryStore,
-    "enginePage" | "inventory" | "versions" | "engineVersion"
+    "enginePage" | "inventory" | "versions" | "engineVersion" | "pageActivation"
   > &
     Partial<Pick<PluginRegistryStore, "activeVersion">>;
   readonly published?: {
@@ -766,6 +765,22 @@ export class PluginOwnerApi {
    * engine runs it, its server part, who it is shared with and its cloud copy. Outside the
    * owner's plugins it reads as not found.
    */
+  /**
+   * A plugin's page as its tab shows it, from the one page check: none when it is Off or its
+   * active version has no page; open unless a server serves the page and is not running.
+   */
+  async pageState(userId: UserId, pluginId: string) {
+    if (!(await this.#options.registry.pageActivation(userId, pluginId))) return null;
+    const [row] = await this.#options.registry.inventory(userId, pluginId);
+    if (!row) return null;
+    // Static pages and a sandbox's page are always open; a server's page follows the server.
+    if (row.pageSource === null || row.pageSource === "pages" || row.pageSource === "sandbox")
+      return { name: row.name, state: "open" as const };
+    const server = await this.#serverView(userId, pluginId, row.server);
+    const state = server?.state ?? "failed";
+    return { name: row.name, state: state === "running" ? ("open" as const) : state };
+  }
+
   async detail(userId: UserId, pluginId: string, signal?: AbortSignal) {
     const [row] = await this.#options.registry.inventory(userId, pluginId);
     if (!row) throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
@@ -894,7 +909,6 @@ export class PluginOwnerApi {
           ? {
               id: schedule.settings.id,
               enabled: schedule.settings.enabled,
-              approvalMode: "automatic",
               nextAt: iso(schedule.settings.nextAt),
               running: schedule.settings.activeRun !== null,
               accountRequired: schedule.settings.accountRequired?.slice(0, 240) ?? null,
@@ -1245,31 +1259,6 @@ export class PluginOwnerApi {
           IntegrationServerIdSchema.parse(part.legacyId),
         );
         return rpcSuccess({ secrets });
-      },
-      "plugins.local.get": async (input, context) => {
-        const session = await this.#owner(context);
-        const [local, settings] = await Promise.all([
-          isLocalProviderId(input.id)
-            ? (this.#options.localTools?.(session.user.id, input.id) ?? [])
-            : [],
-          this.#settings(session.user.id),
-        ]);
-        const tool = local.find((entry) => entry.id === input.id);
-        if (!tool)
-          throw new OpensteerError({
-            code: "not_found",
-            message:
-              "This isn't available to agents anymore. It may have been removed on its device.",
-          });
-        const tools = tool.tools.slice(0, pluginToolsMax);
-        return rpcSuccess({
-          ...tool,
-          tools,
-          toolCount: tool.tools.length,
-          readOnlyToolCount: tool.tools.filter(({ readOnly }) => readOnly).length,
-          access:
-            settings.find((row) => row.pluginId === (tool.pluginId ?? tool.id))?.access ?? "all",
-        });
       },
       "plugins.get": async (input, context) => {
         const session = await this.#owner(context);
@@ -2106,7 +2095,7 @@ export class PluginOwnerApi {
     expected: ServerComponent,
     interrupted = false,
   ): Promise<boolean> {
-    const { registry, apps, servers } = runtime;
+    const { registry } = runtime;
     const component = (await registry.pendingServerComponents?.())?.find(
       (entry) => entry.pluginId === expected.pluginId && entry.pendingKey === expected.pendingKey,
     );
@@ -2125,15 +2114,7 @@ export class PluginOwnerApi {
         await this.#removeBackend(runtime, ownerId, backend, `${component.pendingKey}:abandon`);
       } else {
         if (backend.activeVersion && backend.activeVersion !== restoreVersion) {
-          if (backend.kind === "app")
-            await apps.rollback(ownerId, backend.legacyId, restoreVersion, { component: true });
-          else if (backend.kind === "local-server")
-            await servers.activateVersion(
-              ownerId,
-              IntegrationServerIdSchema.parse(backend.legacyId),
-              backend.activeVersion,
-              restoreVersion,
-            );
+          await this.#activateBackend(runtime, ownerId, backend, restoreVersion, true);
         } else {
           await this.#stopBackend(runtime, ownerId, backend);
         }
@@ -2158,34 +2139,51 @@ export class PluginOwnerApi {
       );
   }
 
+  /**
+   * Makes a Runner backing's numbered version the active one; false for the engine's and a
+   * package's, which have no Runner version of their own. An app rolls back through its own
+   * store, which announces itself; a server's version swap is announced here.
+   */
+  async #activateBackend(
+    runtime: NonNullable<PluginOwnerApiOptions["published"]>,
+    ownerId: UserId,
+    backend: { kind: string; legacyId: string; activeVersion: number | null },
+    version: number,
+    component = false,
+  ): Promise<boolean> {
+    if (backend.kind === "app") {
+      await (component
+        ? runtime.apps.rollback(ownerId, backend.legacyId, version, { component })
+        : runtime.apps.rollback(ownerId, backend.legacyId, version));
+      return true;
+    }
+    if (backend.kind !== "local-server" || !backend.activeVersion) return false;
+    await runtime.servers.activateVersion(
+      ownerId,
+      IntegrationServerIdSchema.parse(backend.legacyId),
+      backend.activeVersion,
+      version,
+    );
+    if (!component) this.#options.changed(ownerId);
+    return true;
+  }
+
   /** Every backing's numbered version: an app's, a server's or the engine's. */
   async #activate(command: ActivateCommand, userId: UserId): Promise<PluginCommandResult> {
     const runtime = this.#options.published;
     const previous = await runtime?.registry.serverBackend?.(userId, command.pluginId);
-    let versionId = command.versionId;
-    if (command.version !== undefined && runtime) {
-      const backend = await runtime.registry.backend(userId, command.pluginId);
-      if (backend?.kind === "app") {
-        await runtime.apps.rollback(userId, backend.legacyId, command.version);
-        return { type: command.type };
-      }
-      if (backend?.kind === "local-server" && backend.activeVersion) {
-        await runtime.servers.activateVersion(
-          userId,
-          IntegrationServerIdSchema.parse(backend.legacyId),
-          backend.activeVersion,
-          command.version,
-        );
-        this.#options.changed(userId);
-        return { type: command.type };
-      }
-    }
-    if (command.version !== undefined && !versionId)
-      versionId = await this.#options.registry.engineVersion(
-        userId,
-        command.pluginId,
-        command.version,
-      );
+    const backend = await runtime?.registry.backend(userId, command.pluginId);
+    if (
+      runtime &&
+      backend &&
+      (await this.#activateBackend(runtime, userId, backend, command.version))
+    )
+      return { type: command.type };
+    const versionId = await this.#options.registry.engineVersion(
+      userId,
+      command.pluginId,
+      command.version,
+    );
     if (!versionId)
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     if (runtime && previous) await this.#stopBackend(runtime, userId, previous);
@@ -2232,21 +2230,10 @@ export class PluginOwnerApi {
           await this.#stopBackend(runtime, userId, active);
         }
       }
-      if (backend?.kind === "app") {
-        await runtime.apps.delete(actor, backend.legacyId);
-        return { type: command.type };
-      }
-      if (backend?.kind === "local-server") {
-        await readmit?.();
-        await runtime.packages.removePublishedServer(
-          { userId },
-          {
-            packageId: backend.packageId,
-            serverId: IntegrationServerIdSchema.parse(backend.legacyId),
-          },
-          key,
-        );
-        changed();
+      if (backend?.kind === "app" || backend?.kind === "local-server") {
+        await this.#removeBackend(runtime, userId, backend, key, actor, readmit);
+        // An app's store announces its own removal.
+        if (backend.kind === "local-server") changed();
         return { type: command.type };
       }
       if (backend?.kind === "package" && backend.packageId) {
@@ -2263,23 +2250,29 @@ export class PluginOwnerApi {
     return { type: command.type };
   }
 
+  /** Removes a Runner backing: an app through its store, a server through its package. */
   async #removeBackend(
     runtime: NonNullable<PluginOwnerApiOptions["published"]>,
     userId: UserId,
     backend: { kind: string; legacyId: string; packageId: string | null },
     key: string,
+    actor: Parameters<NonNullable<PluginOwnerApiOptions["published"]>["apps"]["delete"]>[0] = {
+      kind: "person",
+      ownerId: userId,
+    },
+    readmit?: () => Promise<unknown>,
   ) {
-    if (backend.kind === "app")
-      await runtime.apps.delete({ kind: "person", ownerId: userId }, backend.legacyId);
-    if (backend.kind === "local-server")
-      await runtime.packages.removePublishedServer(
-        { userId },
-        {
-          packageId: backend.packageId,
-          serverId: IntegrationServerIdSchema.parse(backend.legacyId),
-        },
-        key,
-      );
+    if (backend.kind === "app") await runtime.apps.delete(actor, backend.legacyId);
+    if (backend.kind !== "local-server") return;
+    await readmit?.();
+    await runtime.packages.removePublishedServer(
+      { userId },
+      {
+        packageId: backend.packageId,
+        serverId: IntegrationServerIdSchema.parse(backend.legacyId),
+      },
+      key,
+    );
   }
 
   async #prepareStaticPages(
@@ -2436,7 +2429,6 @@ export class PluginOwnerApi {
           result: {
             status: "installed",
             pluginId: result.plugin.id,
-            versionId: result.version.id,
             ...(result.warnings ? { warnings: result.warnings } : {}),
           },
         };

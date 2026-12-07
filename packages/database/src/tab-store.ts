@@ -12,7 +12,6 @@ import {
   tabGroupsMaxPerOwner,
   tabsMaxPerMutation,
   tabsMaxPerOwner,
-  type AppId,
   type BrowserProfileId,
   type BrowserSessionId,
   type ClosedPosition,
@@ -36,10 +35,7 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { databaseOperationOptions } from "./operation-budget.js";
 
 type StoredTab = Selectable<DatabaseSchema["personalTabs"]>;
-export type TabRecord = Omit<StoredTab, "kind" | "pluginId"> & {
-  kind: Exclude<StoredTab["kind"], "plugin"> | "app";
-  appId: StoredTab["pluginId"];
-};
+export type TabRecord = StoredTab;
 export type TabDatabase = Kysely<DatabaseSchema>;
 export type TabTransaction = Transaction<DatabaseSchema>;
 export type TabWrite = Pick<
@@ -52,7 +48,7 @@ export type TabWrite = Pick<
       | "url"
       | "profileId"
       | "profileName"
-      | "appId"
+      | "pluginId"
       | "windowId"
       | "windowApp"
       | "pageBinding"
@@ -281,11 +277,9 @@ export class TabStore {
     `.execute(database);
     return new Map(result.rows.map(({ tabId, groupId }) => [tabId, groupId]));
   }
-  #parse({ kind, pluginId, ...row }: StoredTab): TabRecord {
+  #parse(row: StoredTab): TabRecord {
     return {
       ...row,
-      kind: kind === "plugin" ? "app" : kind,
-      appId: pluginId,
       generation: Number(row.generation),
       openedBy: TabOpenedBySchema.parse(row.openedBy),
       pageBinding: row.pageBinding ? PageBindingSchema.parse(row.pageBinding) : null,
@@ -321,7 +315,7 @@ export class TabStore {
   }
   async singleton(
     ownerId: UserId,
-    target: Pick<TabWrite, "kind" | "computerId" | "appId" | "windowId">,
+    target: Pick<TabWrite, "kind" | "computerId" | "pluginId" | "windowId">,
     database: TabDatabase = this.database,
   ): Promise<TabRecord | null> {
     if (target.kind === "page") return null;
@@ -329,8 +323,8 @@ export class TabStore {
       .selectFrom("personalTabs")
       .selectAll()
       .where("ownerId", "=", ownerId)
-      .where("kind", "=", target.kind === "app" ? "plugin" : target.kind);
-    if (target.kind === "app") query = query.where("pluginId", "=", target.appId!);
+      .where("kind", "=", target.kind);
+    if (target.kind === "plugin") query = query.where("pluginId", "=", target.pluginId!);
     else query = query.where("computerId", "=", target.computerId);
     if (target.kind === "window") query = query.where("windowId", "=", target.windowId!);
     const row = await query.executeTakeFirst(databaseOperationOptions());
@@ -573,7 +567,7 @@ export class TabStore {
         const values = {
           id: input.id,
           ownerId: input.ownerId,
-          kind: input.kind === "app" ? ("plugin" as const) : input.kind,
+          kind: input.kind,
           computerId: input.computerId,
           title:
             input.kind === "page" ? outsideName(input.title, 1024) : input.title.slice(0, 1024),
@@ -581,7 +575,7 @@ export class TabStore {
           url: input.url ?? null,
           profileId: input.profileId ?? null,
           profileName: input.profileName ?? null,
-          pluginId: input.appId ?? null,
+          pluginId: input.pluginId ?? null,
           windowId: input.windowId ?? null,
           windowApp: input.windowApp
             ? sql<ComputerAppIdentity>`${JSON.stringify(input.windowApp)}::jsonb`
@@ -1043,13 +1037,13 @@ export class TabStore {
       return true;
     });
   }
-  /** AppService calls this inside its existing personal transaction, before removing the app. */
-  async removeTabs(tx: TabTransaction, appId: AppId): Promise<TabId[]> {
+  /** Called inside the existing personal transaction, before a plugin is removed. */
+  async removeTabs(tx: TabTransaction, pluginId: string): Promise<TabId[]> {
     return commitPersonalMutation(tx, async (tx, mutation) => {
       const owned = await tx
         .selectFrom("personalTabs")
         .select(["id", "ownerId"])
-        .where("pluginId", "=", appId)
+        .where("pluginId", "=", pluginId)
         .execute(databaseOperationOptions());
       for (const ownerId of [...new Set(owned.map((row) => row.ownerId))].sort()) {
         const ids = owned.filter((row) => row.ownerId === ownerId).map((row) => row.id);

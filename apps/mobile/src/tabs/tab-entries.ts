@@ -38,7 +38,6 @@ export function listedTabCount(
 }
 
 export const tabKindGlyph: Record<TabKind, SFSymbolName> = {
-  app: "square.grid.2x2",
   plugin: "square.grid.2x2",
   page: "globe",
   phone: "smartphone",
@@ -46,7 +45,6 @@ export const tabKindGlyph: Record<TabKind, SFSymbolName> = {
 };
 
 export const tabKindNoun: Record<TabKind, string> = {
-  app: "App",
   plugin: "App",
   page: "Tab",
   phone: "Phone",

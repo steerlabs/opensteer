@@ -184,14 +184,14 @@ export const commandResultReceipts: Partial<
         "bad_request",
       );
     }
-    const { status, pluginId, versionId } = result;
+    const { status, pluginId } = result;
     // These are import diagnostics about omitted operations, with no account credentials.
     const warnings = result.warnings
       ?.slice(0, 16)
       .map((warning) => outsideProse(warning).slice(0, 200).toWellFormed());
     return {
       status: "done",
-      result: { type, result: { status, pluginId, versionId, ...(warnings ? { warnings } : {}) } },
+      result: { type, result: { status, pluginId, ...(warnings ? { warnings } : {}) } },
     };
   },
 };

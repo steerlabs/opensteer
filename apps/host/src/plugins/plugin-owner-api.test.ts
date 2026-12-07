@@ -317,6 +317,9 @@ function setup(
   const engineIds = Array.from({ length: options.plugins ?? 3 }, (_, index) => `p${index}`);
   const registry = {
     enginePage: vi.fn(async () => undefined),
+    engineVersion: vi.fn(
+      async (_owner: UserId, pluginId: string, version: number) => `${pluginId}-v${version}`,
+    ),
     inventory: vi.fn(async (_owner: UserId, pluginId?: string) =>
       engineIds
         .filter((id) => pluginId === undefined || id === pluginId)
@@ -697,26 +700,6 @@ describe("the person's plugin API", () => {
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(ownerId), { timeout: 1_000 });
     const ready = await api.reads()["plugins.installed.list"]({}, context(ownerId));
     expect(ready.ok && ready.data.plugins).toHaveLength(3);
-
-    const one = await api.reads()["plugins.local.get"]({ id: "app_device_con1" }, context(ownerId));
-    if (!one.ok) throw new Error("refused");
-    expect(hostApi["plugins.local.get"].success.parse(one.data)).toMatchObject({
-      access: "all",
-      unavailable: "Mac is offline.",
-      toolCount: 600,
-    });
-    expect(one.data.tools).toHaveLength(500);
-    await expect(
-      api.reads()["plugins.local.get"]({ id: "app_device_gone" }, context(ownerId)),
-    ).rejects.toMatchObject({ code: "not_found" });
-  });
-
-  it("skips local inventory when the owner requests a cloud plugin id as a local tool", async () => {
-    const { api, localTools } = setup();
-    await expect(
-      api.reads()["plugins.local.get"]({ id: "app_cloud" }, context(ownerId)),
-    ).rejects.toMatchObject({ code: "not_found" });
-    expect(localTools).not.toHaveBeenCalled();
   });
 
   it("keeps local tools listed while the engine is down", async () => {
@@ -1019,7 +1002,7 @@ describe("the person's plugin API", () => {
         owner,
       ],
     ]);
-    await run(api, { type: "plugins.version.activate", pluginId: "p0", versionId: "p0-v1" });
+    await run(api, { type: "plugins.version.activate", pluginId: "p0", version: 1 });
     expect(service.activate).toHaveBeenCalledWith({ plugin: "p0", version: "p0-v1" }, owner);
     // The engine records the author of the version that became active, with its activation.
     expect(changed).toHaveBeenCalledTimes(3);
@@ -1041,7 +1024,7 @@ describe("the person's plugin API", () => {
           type: "plugins.version.activate",
           idempotencyKey: crypto.randomUUID(),
           pluginId: "p0",
-          versionId: "p0-v1",
+          version: 1,
         },
         headers,
       );

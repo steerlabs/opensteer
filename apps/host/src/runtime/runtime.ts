@@ -681,6 +681,8 @@ export async function createHostRuntime(
     // Only the Host knows the origin its own web app answers on, so it is the
     // Host that teaches the store how to name a Thread in a channel message.
     let tabs: TabService | undefined;
+    /** The plugin side of tabs: built after tabs, read only when a plugin tab is shown. */
+    let pluginTabPages: Pick<PluginOwnerApi, "pageState"> | undefined;
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
     let agentSessionsLate: AgentSessionService | undefined;
     let apps: AppService | undefined;
@@ -837,10 +839,13 @@ export async function createHostRuntime(
       listHarnessCatalogs: store.listHarnessCatalogs.bind(store),
     };
     const pluginSettings = new PluginSettingsStore(database);
-    const pluginsChanged = (_owner?: UserId, change?: PluginChange) =>
+    const pluginsChanged = (_owner?: UserId, change?: PluginChange) => {
+      // A plugin's tab shows its page: a change to the plugin is a change to its tab.
+      if (!change?.categories) tabs?.pluginsChanged(change?.pluginIds ?? []);
       announceResources(
         ...(change?.categories?.map((category) => pluginCategoryResources[category]) ?? ["plugin"]),
       );
+    };
     const notices = createPluginChangeNotices(
       (target) => pluginSettings.affectedViewers(target),
       () => pluginsChanged(),
@@ -2005,7 +2010,9 @@ export async function createHostRuntime(
       pages: browser.pageTabs,
       nativeTargets: nativeTabs,
       deviceNativeTargets: nativeTabs,
-      apps: { get: (owner, id) => requiredService(apps, "Apps").get(owner, id) },
+      plugins: {
+        page: (owner, id) => requiredService(pluginTabPages, "Plugins").pageState(owner, id),
+      },
       computer: async (owner, id, db) => {
         const computer = await tabComputer(owner, id, db);
         return {
@@ -3956,7 +3963,7 @@ export async function createHostRuntime(
         dispatchAppChange(
           {
             notifyRealtime: (ownerId, message) => realtime.sendToUsers([ownerId], message),
-            notifyTabs: (appIds) => tabs?.appsChanged(appIds),
+            notifyTabs: (pluginIds) => tabs?.pluginsChanged(pluginIds),
             announceTabResource: () => announceResources("tab"),
           },
           owner,
@@ -4058,11 +4065,7 @@ export async function createHostRuntime(
           channels: { service: channels, relay: messagingRelay },
           realtime,
           reconcileIdleCompaction: () => idleCompactionService?.reconcile() ?? Promise.resolve(),
-          integrations: {
-            continuations,
-            devices,
-            localServerRegistry,
-          },
+          integrations: { continuations, devices },
         },
         (id) => administrationCatalogs?.schedule(id),
       ),
@@ -4137,6 +4140,7 @@ export async function createHostRuntime(
         pluginExecutions?.cancelPlugin(owner, plugin) ?? Promise.resolve(),
       changed: pluginsChanged,
     });
+    pluginTabPages = pluginOwnerApi;
     await pluginOwnerApi.recoverServerPublications();
     settlePluginPublications = () => pluginOwnerApi.settleServerPublications();
     pluginOAuth = new PluginOAuthService({
@@ -4219,13 +4223,7 @@ export async function createHostRuntime(
     const commandTools = new CommandTools({
       database,
       reads: () => personReadHandlers,
-      registry: agentCommandRegistry(
-        administration.service,
-        triggerTools,
-        apps,
-        ui,
-        pluginOwnerApi,
-      ),
+      registry: agentCommandRegistry(administration.service, triggerTools, ui, pluginOwnerApi),
       requests: () => commandRequestsForTools,
       sessions: agentSessions,
       administration,

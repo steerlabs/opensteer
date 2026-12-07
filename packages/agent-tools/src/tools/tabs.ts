@@ -49,7 +49,7 @@ export const tab_list = defineAgentTool({
   name: "tab_list",
   title: "List tabs",
   description:
-    "Find the person's page, window, phone and app tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
+    "Find the person's page, window, phone and plugin tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
   input: TabListInputSchema.extend(directInput),
   output: TabListResultSchema.partial().extend({
     ...directOutput,

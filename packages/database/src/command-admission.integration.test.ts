@@ -58,7 +58,6 @@ const administrationTypes = [
   "channel.connection.status.set",
   "integration.disconnect",
   "integration.grant.revoke",
-  "plugin.remove",
 ] as const satisfies readonly CommandType[];
 /** What the administration service refused every agent before the table existed. */
 const refusedToEveryAgent = new Set<CommandType>([

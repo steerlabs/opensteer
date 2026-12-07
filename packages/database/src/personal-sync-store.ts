@@ -539,7 +539,12 @@ export function itemView(row: Item): TranscriptItem {
         assignment,
       });
     case "plugin":
-      return TranscriptItemSchema.parse({ ...base, kind: "app", appId: row.pluginId, version });
+      return TranscriptItemSchema.parse({
+        ...base,
+        kind: "plugin",
+        pluginId: row.pluginId,
+        version,
+      });
     case "place":
       return TranscriptItemSchema.parse({
         ...base,

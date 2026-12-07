@@ -491,12 +491,12 @@ describe("dispatchCommand", () => {
 
   it("refuses secretFields on commands without agentMaySet even when runsNow is true (S1)", async () => {
     const { registry, calls } = spyRegistry();
-    const row = commandTable["integration.server.secrets.set"] as CommandRow & { step: string };
+    const row = commandTable["plugins.server.secrets.set"] as CommandRow & { step: string };
     const originalStep = row.step;
     row.step = "A";
     const anyRegistry = {
       ...registry,
-      "integration.server.secrets.set": {
+      "plugins.server.secrets.set": {
         accepts: "any" as const,
         run: async (_actor: unknown, command: HostApiCommand) => {
           calls.push(command.type);
@@ -509,9 +509,9 @@ describe("dispatchCommand", () => {
         dispatchCommand(
           run("full-access"),
           withPath(
-            sample("integration.server.secrets.set"),
+            sample("plugins.server.secrets.set"),
             "secrets",
-            validSecret("integration.server.secrets.set", "secrets"),
+            validSecret("plugins.server.secrets.set", "secrets"),
           ),
           {
             registry: anyRegistry as never,

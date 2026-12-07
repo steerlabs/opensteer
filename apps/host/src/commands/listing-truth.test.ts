@@ -80,8 +80,7 @@ const sample = (type: CommandType) =>
   }) as unknown as HostApiCommand;
 
 /**
- * The agents' own registry, with an administration service and an app access list that only say
- * they ran.
+ * The agents' own registry, with an administration service that only says it ran.
  */
 const registry = agentCommandRegistry(
   {
@@ -90,16 +89,6 @@ const registry = agentCommandRegistry(
     }),
   } as unknown as AdministrationService,
   undefined,
-  {
-    get: async () => ({}) as never,
-    start: async () => ({}) as never,
-    stop: async () => ({}) as never,
-    grantAccess: async (_actor, command) => ({ type: command.type }) as never,
-    revokeAccess: async (_actor, command) => ({ type: command.type }) as never,
-    deployHosted: async () => ({}) as never,
-    cancelHosted: async () => ({}) as never,
-    removeHosted: async () => ({}) as never,
-  },
   {
     command: async (_actor, command) => ({
       type: "ui.activate",

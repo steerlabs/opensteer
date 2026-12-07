@@ -298,7 +298,6 @@ export const PluginScheduleViewSchema = z.object({
     .object({
       id: name,
       enabled: z.boolean(),
-      approvalMode: z.enum(["automatic", "browser"]),
       nextAt: IsoDateTimeSchema.nullable(),
       running: z.boolean(),
       /** The requirement it needs an account for; runs are skipped until one is linked. */
@@ -555,10 +554,6 @@ export const pluginReads = {
       cursor: pageCursor.nullable(),
     }),
   },
-  "plugins.local.get": {
-    input: z.strictObject({ id: PluginIdSchema }),
-    output: PluginLocalToolViewSchema,
-  },
   "plugins.get": {
     input: z.strictObject({ pluginId: PluginIdSchema }),
     output: InstalledPluginViewSchema,
@@ -737,17 +732,12 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     idempotencyKey,
     source: pluginInstallSourceSchema,
   }),
-  z
-    .strictObject({
-      type: z.literal("plugins.version.activate"),
-      idempotencyKey,
-      pluginId: PluginIdSchema,
-      versionId: name.optional(),
-      version: z.number().int().positive().optional(),
-    })
-    .refine(({ versionId, version }) => (versionId === undefined) !== (version === undefined), {
-      message: "Choose one plugin version.",
-    }),
+  z.strictObject({
+    type: z.literal("plugins.version.activate"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    version: z.number().int().positive(),
+  }),
   z.strictObject({ type: z.literal("plugins.remove"), idempotencyKey, pluginId: PluginIdSchema }),
   z.strictObject({
     type: z.literal("plugins.rename"),
@@ -873,7 +863,6 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     pluginId: PluginIdSchema,
     schedule: name,
     enabled: z.boolean(),
-    approvalMode: z.enum(["automatic", "browser"]).optional(),
   }),
   z.strictObject({
     type: z.literal("plugins.schedule.answer"),
@@ -931,7 +920,6 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
       z.object({
         status: z.literal("installed"),
         pluginId: PluginIdSchema,
-        versionId: name,
         warnings: z.array(text(1_000)).optional(),
       }),
       /** No version became active; the message says what to fix. */

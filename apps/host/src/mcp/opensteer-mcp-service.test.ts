@@ -899,7 +899,6 @@ describe("Opensteer MCP spine", () => {
         "host.requests-changed",
         "host.notification",
         "host.triggers-changed",
-        "host.apps.changed",
         "host.browser-history-changed",
         "host.computer-presence",
         "host.machine.access.session.started",

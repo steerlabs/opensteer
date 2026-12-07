@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  AppIdSchema,
   AppKvKeySchema,
   IconNameSchema,
   OpensteerError,
@@ -34,7 +33,11 @@ import type { ConnectionCaller } from "../mcp/agent-caller.js";
 import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import type { HostApiCommand } from "@opensteer/protocol";
 import type { RealtimeHub } from "@opensteer/orchestration";
-import { TabOrganizeInputSchema, type HostToClientMessage } from "@opensteer/protocol";
+import {
+  PluginIdSchema,
+  TabOrganizeInputSchema,
+  type HostToClientMessage,
+} from "@opensteer/protocol";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { AppTheme } from "@opensteer/shared/appFrame";
 import { z } from "zod";
@@ -152,7 +155,7 @@ const safeHttpUrlSchema = z
 
 const tabsOpenParamsSchema = z.strictObject({
   target: z.union([
-    z.strictObject({ kind: z.literal("app"), appId: AppIdSchema }),
+    z.strictObject({ kind: z.literal("app"), appId: PluginIdSchema }),
     z.strictObject({ kind: z.literal("url"), url: safeHttpUrlSchema }),
   ]),
 });
@@ -238,13 +241,14 @@ function summarizeTask(
   };
 }
 
-function summarizeTab(tab: Pick<Tab, "tabId" | "kind" | "title" | "url" | "appId" | "groupId">) {
+// App SDK v1 names a plugin ID `appId`.
+function summarizeTab(tab: Pick<Tab, "tabId" | "kind" | "title" | "url" | "pluginId" | "groupId">) {
   return {
     tabId: tab.tabId,
     kind: tab.kind,
     title: tab.title,
     ...(tab.url ? { url: tab.url } : {}),
-    ...(tab.appId ? { appId: tab.appId } : {}),
+    ...(tab.pluginId ? { appId: tab.pluginId } : {}),
     groupId: tab.groupId ?? null,
   };
 }
@@ -267,7 +271,7 @@ function mapResourceKinds(kinds: ReadonlySet<PersonalResourceKind>): AppBridgeEv
 }
 
 function mapRealtimeNotice(notice: HostToClientMessage): AppBridgeEventKind[] {
-  if (notice.type === "host.apps.changed") return ["apps"];
+  if (notice.type === "host.plugins-changed") return ["apps"];
   if (notice.type === "host.triggers-changed") return ["automations"];
   return [];
 }
@@ -922,7 +926,7 @@ export class AppBridgeService {
           type: "tab.open",
           target:
             target.kind === "app"
-              ? { kind: "app", appId: target.appId }
+              ? { kind: "plugin", pluginId: target.appId }
               : { kind: "page", url: target.url, guest: true },
         });
       }

@@ -28,7 +28,6 @@ import { ThreadService } from "../threads/thread-service.js";
 import { TriggerService } from "../triggers/trigger-service.js";
 import { TabService } from "../tabs/tab-service.js";
 import { AppService } from "../apps/app-service.js";
-import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { startBrowserRuntime } from "../browser/browser-runtime.test-support.js";
 import { agentCommandAdmission, agentCommandScope, dispatchCommand } from "./dispatch.js";
@@ -137,8 +136,8 @@ const decided: Readonly<Record<string, string>> = {
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "assignment.cancel / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-  "app.access.grant / own-full":
-    "the test's Home has no address other people can reach: the grant was admitted and then refused there (conflict), as app.start is by the offline apps computer",
+  "plugins.share.grant / own-full":
+    "the test's Home has no address other people can reach: the grant was admitted and then refused there (conflict)",
   "plugins.remove / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "plugins.workflow.start / own-supervised":
@@ -193,14 +192,8 @@ const withoutTool: Readonly<Record<string, string>> = {
   "plugins.server.start":
     "opensteer_plugin_start sends this command through the door itself: there is no other tool path to compare",
   "plugins.server.place": "only the canonical command moves a server",
-  "plugins.share.grant": "no tool shares a page; added directly through opensteer_command",
-  "plugins.share.revoke": "no tool ends a page's share; added directly through opensteer_command",
   "plugins.server.stop":
     "opensteer_plugin_stop sends this command through the door itself: there is no other tool path to compare",
-  "app.start": "app_start was removed: a plugin's server starts with plugins.server.start",
-  "app.stop": "app_stop was removed: a plugin's server stops with plugins.server.stop",
-  "app.delete": "app_delete was removed: opensteer_plugin_remove removes the plugin",
-  "plugin.remove": "local_server_remove was removed: opensteer_plugin_remove removes the plugin",
   "viewer.quietTasks.update": "no tool sets quiet-task days; only the person's settings screen",
   "viewer.timeZone.update": "no tool sets the time zone; only the person's apps send it",
   "integration.grant.revoke":
@@ -209,12 +202,6 @@ const withoutTool: Readonly<Record<string, string>> = {
     "no tool disconnects a device app: computer_apps lists, app_access_request asks for more",
   "trigger.secrets.set":
     "no legacy tool sets automation secrets; added directly through opensteer_command",
-  "app.host.deploy":
-    "no legacy tool deploys cloud-hosted apps; added directly through opensteer_command",
-  "app.host.cancel":
-    "no legacy tool cancels cloud-hosted app deploys; added directly through opensteer_command",
-  "app.host.remove":
-    "no legacy tool removes cloud-hosted apps; added directly through opensteer_command",
   "plugins.hosted.deploy":
     "no legacy tool publishes a plugin to the cloud; the canonical command has no tool of the same shape",
   "plugins.hosted.cancel":
@@ -622,7 +609,7 @@ async function setUpParity() {
         .execute();
     };
     /** Its turn back, and the asks the scenario opened declined by the person. */
-    const settleAsks = async (commandType = "app.access.%") => {
+    const settleAsks = async (commandType = "plugins.share.%") => {
       await host.store.database
         .updateTable("runs")
         .set({ phase: "turn" })
@@ -660,6 +647,7 @@ export default defineApp({}, { tools: router({ tick }),
   workflows: { hold: workflow({ input: object({}) }, async ctx => { await ctx.step.sleep("hold", "1 hour"); return "done"; }) } });`,
       },
     ];
+    const versionNumbers = new Map<string, number>();
     const installed = async (name: string, revision = 1, plugin?: string) => {
       const result = (await plugins.install(
         { kind: "files", name, files: featureFiles(revision), ...(plugin ? { plugin } : {}) },
@@ -667,6 +655,8 @@ export default defineApp({}, { tools: router({ tick }),
       )) as { status: string; plugin?: { id: string }; version?: { id: string } };
       if (result.status !== "installed")
         throw new Error(`A parity plugin did not build: ${JSON.stringify(result)}`);
+      // Each install here is its plugin's next version: its number is the revision.
+      versionNumbers.set(result.version!.id, revision);
       return { pluginId: result.plugin!.id, versionId: result.version!.id };
     };
     const featured = await installed("Parity features");
@@ -985,7 +975,7 @@ export default defineApp({}, { tools: router({ tick }),
         command: () => ({
           type: "plugins.version.activate",
           pluginId: firstVersion.pluginId,
-          versionId: firstVersion.versionId,
+          version: 1,
         }),
       },
       {
@@ -1450,26 +1440,28 @@ export default defineApp({}, { tools: router({ tick }),
         args: (c) => ({ target: "profile", profileId: profiles[c].id }),
         command: (c) => ({ type: "browser.profile.delete", profileId: profiles[c].id }),
       },
-      // Sharing an app by link has no tool of its own: every caller sends it with the door's own
-      // tool, opensteer_command. This Home has no address other people can reach, so a grant the
+      // Sharing a plugin's page by link has no tool of its own: every caller sends it with the
+      // door's own tool, opensteer_command. This Home has no address other people can reach, so a grant the
       // door admits is refused where it runs, and no link is ever made here.
       {
-        name: "app.access.grant",
+        name: "plugins.share.grant",
         tool: "opensteer_command",
         before: askAtOnce,
         after: settleAsks,
         args: async (c) => ({
-          command: { type: "app.access.grant", appId: await page(c), kind: "link" },
+          command: { type: "plugins.share.grant", pluginId: await page(c), kind: "link" },
         }),
-        command: (c) => ({ type: "app.access.grant", appId: pages[c], kind: "link" }),
+        command: (c) => ({ type: "plugins.share.grant", pluginId: pages[c], kind: "link" }),
       },
       {
-        name: "app.access.revoke",
+        name: "plugins.share.revoke",
         tool: "opensteer_command",
         before: askAtOnce,
         after: settleAsks,
-        args: async (c) => ({ command: { type: "app.access.revoke", appId: await page(c) } }),
-        command: (c) => ({ type: "app.access.revoke", appId: pages[c] }),
+        args: async (c) => ({
+          command: { type: "plugins.share.revoke", pluginId: await page(c) },
+        }),
+        command: (c) => ({ type: "plugins.share.revoke", pluginId: pages[c] }),
       },
     );
 
@@ -1596,7 +1588,11 @@ export default defineApp({}, { tools: router({ tick }),
     });
     intercept(plugins, "activate", ([input]) => {
       const i = input as { plugin: string; version: string };
-      return { type: "plugins.version.activate", pluginId: i.plugin, versionId: i.version };
+      return {
+        type: "plugins.version.activate",
+        pluginId: i.plugin,
+        version: versionNumbers.get(i.version),
+      };
     });
     intercept(plugins, "remove", ([input]) => ({
       type: "plugins.remove",
@@ -1619,10 +1615,6 @@ export default defineApp({}, { tools: router({ tick }),
       }[action];
       return type ? { type, pluginId, ...rest } : undefined;
     });
-    intercept(LocalServerRegistry.prototype, "removePlugin", ([, pluginId]) => ({
-      type: "plugin.remove",
-      pluginId,
-    }));
     intercept(CommandService.prototype, "cancelAssignment", ([input]) => ({
       type: "assignment.cancel",
       assignmentId: (input as { assignmentId: string }).assignmentId,

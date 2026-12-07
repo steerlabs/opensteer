@@ -1,37 +1,13 @@
 import Fastify from "fastify";
 import { Readable, Writable } from "node:stream";
-import { createId } from "@opensteer/core";
-import { hostApi } from "@opensteer/protocol";
 import { appFrameContentSecurityPolicy } from "@opensteer/shared/appFrame";
 import { expect, it, vi } from "vitest";
+import type { PluginPages } from "../plugins/plugin-pages.js";
 import type { AppService } from "./app-service.js";
-import { createAppHandlers, registerAppRoutes } from "./app-routes.js";
-import { testHostApiContext } from "../server/test-host-api-context.js";
+import { registerAppRoutes } from "./app-routes.js";
 
 const appId = "app_11111111-1111-4111-8111-111111111111";
-it("reads apps only as the signed-in person", async () => {
-  // The person's read of one app: with its access list and links, only on their session.
-  const read = vi.fn(async () => ({ appId }));
-  const list = vi.fn(async () => []);
-  const view = vi.fn(async () => ({ path: "/view" }));
-  const handlers = createAppHandlers({ read, list, view } as unknown as AppService);
-  const userId = createId("user");
-  const context = testHostApiContext(userId);
-  await handlers["apps.get"]({ appId }, context);
-  await handlers["apps.list"]({ query: "notes" }, context);
-  await handlers["apps.view"]({ appId, theme: "dark" }, context);
-  expect(read).toHaveBeenCalledWith(userId, appId, { refreshCloud: true });
-  expect(list).toHaveBeenCalledWith({ kind: "person", ownerId: userId }, "notes");
-  expect(view).toHaveBeenCalledWith(userId, appId, "dark");
-  await expect(
-    handlers["apps.get"]({ appId }, { ...context, session: null }),
-  ).rejects.toMatchObject({ code: "unauthorized" });
-  for (const name of ["apps.get", "apps.view"] as const) {
-    expect(hostApi[name].payload.safeParse({ appId: "wrong" }).success).toBe(false);
-    expect(hostApi[name].payload.safeParse({}).success).toBe(false);
-  }
-  expect(hostApi).not.toHaveProperty("apps.surface.get");
-});
+const tunnels = {} as AppService;
 it("serves only capability-addressed HTML, with the same opaque-origin sandbox on success and failure", async () => {
   const logs: string[] = [];
   const stream = new Writable({
@@ -47,11 +23,11 @@ it("serves only capability-addressed HTML, with the same opaque-origin sandbox o
     headers: {},
     body: Readable.from([await content()]),
   }));
-  registerAppRoutes(server, { response: serve } as unknown as AppService);
+  registerAppRoutes(server, tunnels, { response: serve } as unknown as PluginPages);
   try {
     const response = await server.inject({
       method: "GET",
-      url: `/v1/apps/${appId}/dark/${"a".repeat(43)}/`,
+      url: `/v1/plugin-pages/${appId}/dark/${"a".repeat(43)}/`,
     });
     expect(response.statusCode).toBe(200);
     expect(serve).toHaveBeenCalledWith(
@@ -72,7 +48,7 @@ it("serves only capability-addressed HTML, with the same opaque-origin sandbox o
       (
         await server.inject({
           method: "GET",
-          url: `/v1/apps/${appId}/content`,
+          url: `/v1/plugin-pages/${appId}/content`,
           headers: { cookie: "opensteer=ambient-session" },
         })
       ).statusCode,
@@ -92,8 +68,8 @@ it("authorizes CORS preflight without starting a server and supports opaque-orig
     headers: { "content-type": "application/json", "access-control-allow-origin": "*" },
     body: (await import("node:stream")).Readable.from(['{"ok":true}']),
   }));
-  registerAppRoutes(server, { authorizeView, response } as unknown as AppService);
-  const url = `/v1/apps/${appId}/dark/${"a".repeat(43)}/api/`;
+  registerAppRoutes(server, tunnels, { authorizeView, response } as unknown as PluginPages);
+  const url = `/v1/plugin-pages/${appId}/dark/${"a".repeat(43)}/api/`;
   try {
     const preflight = await server.inject({
       method: "OPTIONS",
@@ -147,16 +123,16 @@ it.each([
     server.addHook("onRequest", async (request) => {
       delete request.headers.host;
     });
-  registerAppRoutes(server, {
+  registerAppRoutes(server, tunnels, {
     response: async () => ({
       status: 200,
       headers: { "Content-Security-Policy": appFrameContentSecurityPolicy },
       body: Readable.from(["app"]),
     }),
-  } as unknown as AppService);
+  } as unknown as PluginPages);
   try {
     const response = await server.inject({
-      url: `/v1/apps/${appId}/dark/${"a".repeat(43)}/`,
+      url: `/v1/plugin-pages/${appId}/dark/${"a".repeat(43)}/`,
       headers: { host, "x-forwarded-proto": "https" },
     });
     expect(response.statusCode).toBe(200);

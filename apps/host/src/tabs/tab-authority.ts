@@ -172,8 +172,8 @@ function tabTargetAuthority(
     .where("ownerId", "=", ownerId)
     .where("archivedAt", "is", null);
   let profiles: ReturnType<typeof profileRows.execute> | undefined;
-  const appRows = new PluginRegistryStore(database).placements(ownerId);
-  let apps: ReturnType<typeof appRows.execute> | undefined;
+  const pluginRows = new PluginRegistryStore(database).placements(ownerId);
+  let plugins: ReturnType<typeof pluginRows.execute> | undefined;
   const check = async (
     targetInput: TabTarget | TabWrite,
     required: ResourceAccessLevel = "read",
@@ -197,10 +197,12 @@ function tabTargetAuthority(
       return false;
     if (actor.kind === "person" && "id" in target && required === "read") return true;
     let computerId = "computerId" in target ? target.computerId : undefined;
-    if (target.kind === "app") {
-      const app = (await (apps ??= appRows.execute())).find((app) => app.id === target.appId);
-      if (!app || app.deleting) return false;
-      computerId = await new OpensteerStore(database).requireSelfDeviceId(app.computerId);
+    if (target.kind === "plugin") {
+      const plugin = (await (plugins ??= pluginRows.execute())).find(
+        (plugin) => plugin.id === target.pluginId,
+      );
+      if (!plugin || plugin.deleting) return false;
+      computerId = await new OpensteerStore(database).requireSelfDeviceId(plugin.computerId);
     } else if (profileId) {
       const profile = (await (profiles ??= profileRows.execute())).find(
         (profile) => profile.id === profileId,

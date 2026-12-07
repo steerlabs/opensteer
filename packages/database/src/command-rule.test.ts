@@ -325,9 +325,9 @@ describe("the command rule, generated from the table", () => {
       { type: "thread.execution.update", threadId: "thr_1" },
       { type: "request.respond", requestId: "req_1", response: { kind: "external" } },
       { type: "browser.session.start", input: { threadId: "thr_1" } },
-      { type: "app.start", appId: "app_1" },
+      { type: "plugins.server.start", pluginId: "p" },
       { type: "plugins.install", source: { kind: "mcp" } },
-      { type: "plugins.version.activate", pluginId: "p", versionId: "v" },
+      { type: "plugins.version.activate", pluginId: "p", version: 1 },
       { type: "plugins.workflow.start", pluginId: "p" },
     ]) {
       for (const lineage of [false, undefined])
@@ -485,16 +485,15 @@ describe("the command rule, generated from the table", () => {
       d: nowInStepA("d"),
       // b is 19, not the data file's first 22: creating (D1), changing (D0a), or removing secrets
       // on (B1, destroy) an automation needs Full access. a and c each count making a browser
-      // profile, whose handler admits an agent itself; d is still asked (a new thing, D1). a and
-      // c each count sharing an app by link and ending its sharing (`app.access.grant`, `.revoke`),
-      // Cloud hosting deploys, cancels and removes shared copies. Server publish, start, stop
-      // and placement have agent handlers for held placements. A plugin's cloud publish, its
-      // cancel and its removal (`plugins.hosted.*`) count in a and c; a selected grant covering
-      // the plugin counts the publish and the cancel, and is asked for the removal (destroy).
+      // profile, whose handler admits an agent itself; d is still asked (a new thing, D1). Server
+      // publish, start, stop and placement have agent handlers for held placements. A plugin's
+      // cloud publish, its cancel and its removal (`plugins.hosted.*`) count in a and c; a
+      // selected grant covering the plugin counts the publish and the cancel, and is asked for
+      // the removal (destroy).
       // Connection binding has an agent handler for a plugin in the publisher's lineage.
       // Sharing a plugin's page by link and ending it (`plugins.share.*`) count in a, c and d.
       // A connection may configure a schedule in its own lineage.
-    }).toEqual({ a: 70, b: 19, c: 66, d: 34 });
+    }).toEqual({ a: 61, b: 19, c: 57, d: 34 });
   });
 });
 

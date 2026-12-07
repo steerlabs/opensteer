@@ -30,7 +30,13 @@ export class PluginRegistryStore {
       .selectFrom("pluginRegistryPlugins as plugin")
       .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
       .innerJoin("personalSettings as home", "home.ownerId", "plugin.ownerId")
-      .select(["plugin.id", "plugin.deleting", "plugin.activeVersion", "placement.generation"])
+      .select([
+        "plugin.id",
+        "plugin.name",
+        "plugin.deleting",
+        "plugin.activeVersion",
+        "placement.generation",
+      ])
       .select(
         sql<RunnerId>`coalesce(placement.computer_id, plugin.source->>'computerId',
         home.agent_home_computer_id)`.as("computerId"),
@@ -511,6 +517,7 @@ export class PluginRegistryStore {
         "plugin.threadId",
         "plugin.updatedAt",
         "version.version",
+        "version.pageSource",
         sql<boolean>`coalesce(version.sandbox is not null, false)`.as("sandbox"),
         sql<"http" | "stdio" | "attach" | null>`version.server->>'kind'`.as("server"),
         sql<boolean>`case when version.page_source in ('pages', 'server') then true

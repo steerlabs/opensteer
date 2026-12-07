@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 const integration = describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL);
 integration("mixed workspace layout", () => {
-  it("keeps the same page/window/phone/app group and a held-tab closure on a second client reconnect", async () => {
+  it("keeps the same page/window/phone/plugin group and a held-tab closure on a second client reconnect", async () => {
     const f = await tabDatabaseFixture();
     const taskId = createId("thread"),
       windowId = WindowIdSchema.parse(`win_${randomUUID()}`);
@@ -94,7 +94,7 @@ integration("mixed workspace layout", () => {
       store: f.tabs,
       devices: f.store,
       nativeTargets: native,
-      apps: { get: async () => app },
+      plugins: { page: async () => ({ name: app.name, state: "open" as const }) },
       computer: async () => ({ name: "Computer", connected: true, removed: false }),
       canRead: async (actor, row) =>
         row.ownerId ===
@@ -158,7 +158,7 @@ integration("mixed workspace layout", () => {
           "window",
         ),
         tabs.open(actor, { kind: "phone", computerId: f.runnerId }, "phone"),
-        tabs.open(actor, { kind: "app", appId: app.appId }, "app"),
+        tabs.open(actor, { kind: "plugin", pluginId: app.appId }, "app"),
       ]);
       const ids = opened.map((result) => result.tab.tabId);
       const grouped = await tabs.organize(

@@ -886,23 +886,6 @@ export const commandTable: CommandTable = {
     governsKinds: ["device-app"],
     governs: (c) => resource("device-app", c.connectionId),
   },
-  "plugin.remove": {
-    family: "device-apps",
-    scope: "nameable",
-    step: "A",
-    faces: one("destroy"),
-    governsKinds: ["device-plugin"],
-    governs: (c) => resource("device-plugin", c.pluginId),
-  },
-  "integration.server.secrets.set": {
-    family: "device-apps",
-    scope: "nameable",
-    step: "none",
-    faces: one("secret"),
-    governsKinds: ["local-server"],
-    governs: (c) => resource("local-server", c.serverId),
-    secretFields: ["secrets"],
-  },
   "settings.plugin.enabled.set": {
     family: "device-apps",
     scope: "nameable",
@@ -1633,86 +1616,6 @@ export const commandTable: CommandTable = {
     faces: one("narrow", { readWrite: "connections" }),
     governsKinds: ["tab-group"],
     governs: (c) => resource("tab-group", c.groupId),
-  },
-  "app.rename": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "B",
-    faces: one("preference"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.start": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("widen-self", { lineage: true, fullAccess: true }),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.stop": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.delete": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("destroy"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.access.grant": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    // Anyone with the link may open the app: it widens who sees the person's data, and the link
-    // works on after the command, in no connection's Disconnect set (X11). Full access runs now;
-    // below it, and for a connection, the person is asked.
-    faces: one("widen-self", { lineage: true }),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.access.revoke": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.host.deploy": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    // Uploads the app's snapshot (static HTML/bundle or server folder) to Opensteer's standalone
-    // hosted-apps publishing service (X11). Optional `env` carries runtime secrets and is
-    // redacted from transcripts and stored Requests (`secretFields` + `agentMaySet`).
-    faces: one("widen-self", { fullAccess: true, lineage: true }),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-    secretFields: ["env"],
-    agentMaySet: ["env"],
-  },
-  "app.host.cancel": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.host.remove": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("destroy"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
   },
 
   // Automations

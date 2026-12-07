@@ -257,16 +257,15 @@ integration("local servers as plugin tools", () => {
     expect(servers).toMatchObject([{ runnerId: computer.runnerId }]);
     const [installed] = servers;
     if (!installed) throw new Error("Placement fixture did not install");
-    expect(
-      await testRpcData(
-        host.origin,
-        "plugins.local.get",
-        { id: `app_server_${installed.id}` },
-        {
-          headers: host.ownerHeaders,
-        },
-      ),
-    ).not.toHaveProperty("waitingForLaunchApproval");
+    const { local } = await testRpcData(
+      host.origin,
+      "plugins.installed.list",
+      {},
+      { headers: host.ownerHeaders },
+    );
+    const listed = local.find(({ id }) => id === `app_server_${installed.id}`);
+    expect(listed).toBeDefined();
+    expect(listed).not.toHaveProperty("waitingForLaunchApproval");
 
     const hub = host.runtime.computerApps;
     const openingEntered = Promise.withResolvers<void>();

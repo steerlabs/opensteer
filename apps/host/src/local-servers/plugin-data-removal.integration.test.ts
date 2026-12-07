@@ -4,10 +4,9 @@ import { mkdir, mkdtemp, realpath, rm, writeFile, readFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { type HostApiCommand, runnerIntegrationsProtocolVersion } from "@opensteer/protocol";
+import { runnerIntegrationsProtocolVersion } from "@opensteer/protocol";
 import { LocalMcpServers } from "@opensteer/runner";
 import { IntegrationPlatformStore } from "@opensteer/database";
-import { testRpcData } from "../server/test-host-api-request.js";
 import { connectComputerAppMachine } from "../computer-apps/computer-apps.test-support.js";
 import {
   createMachineAccessDatabase,
@@ -45,16 +44,6 @@ it("queues plugin cleanup atomically, gates old Runners, acknowledges and replay
     const plugin = join(work, "plugin");
     await mkdir(plugin);
 
-    const dispatch = (input: Extract<HostApiCommand, { type: "plugin.remove" }>) =>
-      testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          ...input,
-          idempotencyKey: globalThis.crypto.randomUUID(),
-        },
-        { headers: host.ownerHeaders },
-      );
     await host.runtime.localServers.installPackage({
       actorUserId: host.ownerId,
       directory: plugin,
@@ -147,11 +136,11 @@ it("queues plugin cleanup atomically, gates old Runners, acknowledges and replay
       await new IntegrationPlatformStore(host.store.database).plugins.pendingDataRemovals(),
     ).toEqual([]);
     expect(remove).not.toHaveBeenCalled();
-    await dispatch({
-      idempotencyKey: globalThis.crypto.randomUUID(),
-      type: "plugin.remove",
-      pluginId: installed.id,
-    });
+    await host.runtime.localServers.removePlugin(
+      { userId: host.ownerId },
+      installed.id,
+      globalThis.crypto.randomUUID(),
+    );
     await vi.waitFor(
       () =>
         expect(remove, "Attached capable Runner did not receive cleanup").toHaveBeenCalledTimes(1),

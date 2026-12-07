@@ -373,10 +373,13 @@ integration("MCP servers on a computer", () => {
     );
     expect(await registry.componentBackend(host.ownerId, interrupted.pluginId)).toBeDefined();
     const restarted = new PluginOwnerApi({
-      service: host.runtime.plugins,
-      published: { registry, packages, servers: packages.options.localServers },
-      changed: () => {},
-    } as unknown as PluginOwnerApiOptions);
+      registry,
+      ...({
+        service: host.runtime.plugins,
+        published: { registry, packages, servers: packages.options.localServers },
+        changed: () => {},
+      } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+    });
     await restarted.recoverServerPublications();
     expect(await registry.pendingServerComponents()).toEqual([]);
     expect(await registry.componentBackend(host.ownerId, interrupted.pluginId)).toBeUndefined();
@@ -1099,24 +1102,21 @@ integration("MCP servers on a computer", () => {
     };
     const packages = host.runtime.localServers;
     const plugins = new PluginOwnerApi({
-      published: {
-        registry: new PluginRegistryStore(db),
-        packages,
-        servers: packages.options.localServers,
-        deviceRunner: (id: typeof deviceId) => host.store.getDeviceSelfRunnerId(id),
-      },
-      changed: () => {},
-    } as unknown as PluginOwnerApiOptions);
+      registry: new PluginRegistryStore(db),
+      ...({
+        published: {
+          registry: new PluginRegistryStore(db),
+          packages,
+          servers: packages.options.localServers,
+          deviceRunner: (id: typeof deviceId) => host.store.getDeviceSelfRunnerId(id),
+        },
+        changed: () => {},
+      } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+    });
     const door = agentCommandDoor({
       database: db,
       secretDigestKey: Buffer.alloc(32),
-      registry: agentCommandRegistry(
-        {} as AdministrationService,
-        undefined,
-        undefined,
-        undefined,
-        plugins,
-      ),
+      registry: agentCommandRegistry({} as AdministrationService, undefined, undefined, plugins),
     });
     const publish = (name: string) => ({
       type: "plugins.publish" as const,
@@ -1893,25 +1893,19 @@ integration("MCP servers on a computer", () => {
         env: expect.not.objectContaining({ CAMERA_PASSWORD: expect.anything() }),
         secrets: [{ name: "CAMERA_PASSWORD", title: "Camera password" }],
       });
+      const pluginId = (await new PluginRegistryStore(host.store.database).localServerId(
+        server.id,
+      ))!;
       const yours = () =>
         testRpcData(
           host.origin,
-          "integration.server.secrets.list",
-          {},
+          "plugins.server.secrets.list",
+          { pluginId },
           { headers: host.ownerHeaders },
-        ).then(({ servers }) => servers);
-      expect(await yours()).toEqual([
-        expect.objectContaining({
-          id: server.id,
-          secrets: [expect.objectContaining({ name: "CAMERA_PASSWORD" })],
-        }),
-      ]);
+        ).then(({ secrets }) => secrets);
+      expect(await yours()).toEqual([expect.objectContaining({ name: "CAMERA_PASSWORD" })]);
       const setSecrets = (secrets: Record<string, string>) =>
-        dispatch("secrets", {
-          secrets,
-          serverId: server.id,
-          type: "integration.server.secrets.set",
-        });
+        dispatch("secrets", { secrets, pluginId, type: "plugins.server.secrets.set" });
       await expect(setSecrets({})).rejects.toThrow("Enter Camera password.");
       await expect(setSecrets({ CAMERA_PASSWORD: "x", OTHER: "y" })).rejects.toThrow(
         "This server doesn't ask for OTHER.",
@@ -1939,21 +1933,14 @@ integration("MCP servers on a computer", () => {
       );
       expect(listed).not.toContain("hunter2");
       expect(listed).not.toContain("encryptedPayload");
-      expect(await yours()).toEqual([
-        expect.objectContaining({
-          id: server.id,
-          name: "camera-fixture",
-          plugin: "camera-fixture",
-          secrets: [expect.objectContaining({ name: "CAMERA_PASSWORD" })],
-        }),
-      ]);
+      expect(await yours()).toEqual([expect.objectContaining({ name: "CAMERA_PASSWORD" })]);
       expect(JSON.stringify(await yours())).not.toContain("hunter2");
 
       // Changed: its running process ends, and the next starts with the new value.
       await dispatch("change", {
         secrets: { CAMERA_PASSWORD: "swordfish" },
-        serverId: server.id,
-        type: "integration.server.secrets.set",
+        pluginId,
+        type: "plugins.server.secrets.set",
       });
       await started("swordfish");
       // Values aren't part of the launch, so changing one asks nothing again.
@@ -1969,8 +1956,8 @@ integration("MCP servers on a computer", () => {
       // lists and tells agents quotes its output, never the secret.
       await dispatch("leak", {
         secrets: { CAMERA_PASSWORD: "leaky-hunter3" },
-        serverId: server.id,
-        type: "integration.server.secrets.set",
+        pluginId,
+        type: "plugins.server.secrets.set",
       });
       await awaitServer(
         "Failed launch reports the diagnostic",
@@ -1992,8 +1979,8 @@ integration("MCP servers on a computer", () => {
       ).not.toContain("leaky-hunter3");
       await dispatch("unleak", {
         secrets: { CAMERA_PASSWORD: "swordfish" },
-        serverId: server.id,
-        type: "integration.server.secrets.set",
+        pluginId,
+        type: "plugins.server.secrets.set",
       });
       await started("swordfish");
 

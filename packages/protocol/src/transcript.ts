@@ -1,5 +1,4 @@
 import {
-  AppIdSchema,
   PluginIdSchema,
   ArtifactContentPartSchema,
   BrowserPageContentPartSchema,
@@ -206,12 +205,6 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     kind: z.literal("assignment"),
     delegationId: DelegationIdSchema,
     assignment: AssignmentSummarySchema.optional(),
-  }),
-  z.object({
-    ...card,
-    kind: z.literal("app"),
-    appId: AppIdSchema,
-    version: z.int().nonnegative().optional(),
   }),
   /** A plugin page a Run published, opened as its tab. */
   z.object({

@@ -40,7 +40,7 @@ function row(kind: "phone" | "window" = "phone"): TabRecord {
     url: null,
     profileId: null,
     profileName: null,
-    appId: null,
+    pluginId: null,
     windowId: kind === "window" ? WindowIdSchema.parse(`win_${randomUUID()}`) : null,
     windowApp:
       kind === "window" ? { bundleId: "test.app", displayName: "Test", teamId: null } : null,
@@ -94,7 +94,7 @@ function fixture(rows: TabRecord[]) {
       requireDeviceSelfRunnerId: async (id) => RunnerIdSchema.parse(id),
     },
     nativeTargets: native,
-    apps: { get: unavailable },
+    plugins: { page: unavailable },
     pages: {
       open: unavailable,
       activate: unavailable,
@@ -258,14 +258,11 @@ describe("tab projection and viewer admission", () => {
   });
 });
 
-it("keeps unrelated tabs listable while an app is deleting or missing", async () => {
+it("keeps unrelated tabs listable while a plugin is deleting or missing", async () => {
   const ordinary = row(),
-    app = { ...row(), kind: "app" as const, appId: `app_${randomUUID()}` };
+    app = { ...row(), kind: "plugin" as const, pluginId: `app_${randomUUID()}` };
   const f = fixture([ordinary, app]);
-  const { OpensteerError } = await import("@opensteer/core");
-  f.options.apps.get = async () => {
-    throw new OpensteerError({ code: "not_found", message: "App not found" });
-  };
+  f.options.plugins.page = async () => null;
   const listed = await f.service.list(actor, {});
   expect(listed.tabs).toMatchObject([
     { tabId: ordinary.id },
@@ -1196,12 +1193,12 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     f.service.dispose();
   });
 
-  it("batches windowStates, deduplicates apps.get, and reuses computer.selfRunnerId", async () => {
-    const appId = `app_${randomUUID()}`;
+  it("batches windowStates, deduplicates plugin pages, and reuses computer.selfRunnerId", async () => {
+    const pluginId = `app_${randomUUID()}`;
     const win1 = row("window");
     const win2 = row("window");
-    const app1 = { ...row(), kind: "app" as const, appId };
-    const app2 = { ...row(), kind: "app" as const, appId };
+    const app1 = { ...row(), kind: "plugin" as const, pluginId };
+    const app2 = { ...row(), kind: "plugin" as const, pluginId };
     const f = fixture([win1, win2, app1, app2]);
     const selfRunnerId = RunnerIdSchema.parse(computerId);
     f.options.computer = async () => ({
@@ -1211,16 +1208,8 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
       selfRunnerId,
     });
     const requireRunner = vi.spyOn(f.options.devices, "requireDeviceSelfRunnerId");
-    const appsGet = vi.fn(async () => ({
-      appId,
-      computerId: win1.computerId,
-      name: "Dashboard",
-      kind: "html" as const,
-      state: "running" as const,
-      version: 1,
-      server: null,
-    }));
-    f.options.apps.get = appsGet as unknown as TabServiceOptions["apps"]["get"];
+    const pluginPage = vi.fn(async () => ({ name: "Dashboard", state: "open" as const }));
+    f.options.plugins.page = pluginPage;
     const windowStatesBatch = vi.fn(
       async (_owner: unknown, windows: readonly { readonly tabId: TabRecord["id"] }[]) =>
         new Map(
@@ -1233,7 +1222,7 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     const projected = await f.service.project(actor);
     expect(projected.tabs).toHaveLength(4);
     expect(requireRunner).not.toHaveBeenCalled();
-    expect(appsGet).toHaveBeenCalledTimes(1);
+    expect(pluginPage).toHaveBeenCalledTimes(1);
     expect(windowStatesBatch).toHaveBeenCalledTimes(1);
     expect(windowStatesBatch.mock.calls[0]?.[1]).toHaveLength(2);
     expect(singleWindowState).not.toHaveBeenCalled();

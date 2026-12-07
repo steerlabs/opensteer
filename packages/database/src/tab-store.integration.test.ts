@@ -35,7 +35,10 @@ integration("workspace tabs", () => {
       .executeTakeFirstOrThrow();
     const computerId = settings.agentHomeComputerId;
     const tabs = new TabStore(database);
-    const write = (kind: "phone" | "app" | "window", extra: Partial<TabWrite> = {}): TabWrite => ({
+    const write = (
+      kind: "phone" | "plugin" | "window",
+      extra: Partial<TabWrite> = {},
+    ): TabWrite => ({
       id: id(),
       ownerId,
       computerId: DeviceIdSchema.parse(computerId),
@@ -51,7 +54,7 @@ integration("workspace tabs", () => {
     const phone = write("phone", {
         id: TabIdSchema.parse("tab_00000000-0000-4000-8000-000000000000"),
       }),
-      app = write("app", { appId: `app_${randomUUID()}` });
+      app = write("plugin", { pluginId: `app_${randomUUID()}` });
     const window = write("window", {
       windowId: WindowIdSchema.parse(`win_${randomUUID()}`),
       windowApp: { bundleId: "test.app", displayName: "Test", teamId: null },
@@ -106,9 +109,9 @@ integration("workspace tabs", () => {
   });
   it("moves whole groups, rejects stale anchors atomically, retains empty groups and dissolves in place", async () => {
     const { tabs, write, ownerId } = await fixture();
-    const a = write("app", { appId: `app_${randomUUID()}` }),
+    const a = write("plugin", { pluginId: `app_${randomUUID()}` }),
       b = write("phone"),
-      c = write("app", { appId: `app_${randomUUID()}` });
+      c = write("plugin", { pluginId: `app_${randomUUID()}` });
     await tabs.open(a, "a");
     await tabs.open(b, "b");
     await tabs.open(c, "c");
@@ -146,9 +149,9 @@ integration("workspace tabs", () => {
   async function groupOf(count: number) {
     const f = await fixture();
     const members = Array.from({ length: count }, () =>
-      f.write("app", { appId: `app_${randomUUID()}` }),
+      f.write("plugin", { pluginId: `app_${randomUUID()}` }),
     );
-    const outside = f.write("app", { appId: `app_${randomUUID()}` });
+    const outside = f.write("plugin", { pluginId: `app_${randomUUID()}` });
     for (const [index, tab] of [...members, outside].entries())
       await f.tabs.open(tab, `open-${index}`);
     const grouped = await f.tabs.organize(
@@ -184,7 +187,7 @@ integration("workspace tabs", () => {
   it("closes a member the closing side never named: the group names its members, not the caller", async () => {
     const { tabs, ownerId, members, groupId, write } = await groupOf(2);
     // Another device moves a third tab into the group; the closing device never saw it.
-    const late = write("app", { appId: `app_${randomUUID()}` });
+    const late = write("plugin", { pluginId: `app_${randomUUID()}` });
     await tabs.open(late, "late");
     await tabs.organize(ownerId, { tabIds: [late.id], group: { groupId } }, "join");
     const closed = await tabs.closeGroup(ownerId, groupId, "close-group");
@@ -197,7 +200,7 @@ integration("workspace tabs", () => {
     const { tabs, ownerId, members, groupId, write } = await groupOf(2);
     const shown = members.map((tab) => tab.id);
     // A third tab joins after the person read the card: the group changed, and nothing closes.
-    const late = write("app", { appId: `app_${randomUUID()}` });
+    const late = write("plugin", { pluginId: `app_${randomUUID()}` });
     await tabs.open(late, "late");
     await tabs.organize(ownerId, { tabIds: [late.id], group: { groupId } }, "join");
     await expect(
@@ -277,7 +280,7 @@ integration("workspace tabs", () => {
   it("inserts roots at a group's first-member boundary and appends whole group blocks without an anchor", async () => {
     const { tabs, write, ownerId } = await fixture();
     const [a, b, c, d] = Array.from({ length: 4 }, () =>
-      write("app", { appId: `app_${randomUUID()}` }),
+      write("plugin", { pluginId: `app_${randomUUID()}` }),
     );
     for (const row of [a!, b!, c!, d!]) await tabs.open(row, row.id);
     const grouped = await tabs.organize(
@@ -330,7 +333,7 @@ integration("workspace tabs", () => {
   it("moves a group's first tab out to just before its own group", async () => {
     const { tabs, write, ownerId } = await fixture();
     const [a, b, c] = Array.from({ length: 3 }, () =>
-      write("app", { appId: `app_${randomUUID()}` }),
+      write("plugin", { pluginId: `app_${randomUUID()}` }),
     );
     for (const row of [a!, b!, c!]) await tabs.open(row, row.id);
     const grouped = await tabs.organize(
@@ -549,9 +552,9 @@ integration("workspace tabs", () => {
   });
   it("removes open and closed app records inside the app deletion transaction without disturbing other kinds", async () => {
     const { tabs, database, ownerId, write } = await fixture();
-    const app = write("app", {
+    const app = write("plugin", {
         id: TabIdSchema.parse("tab_00000000-0000-4000-8000-000000000000"),
-        appId: `app_${randomUUID()}`,
+        pluginId: `app_${randomUUID()}`,
       }),
       phone = write("phone", {
         id: TabIdSchema.parse("tab_ffffffff-ffff-4fff-bfff-ffffffffffff"),
@@ -560,7 +563,7 @@ integration("workspace tabs", () => {
     await tabs.open(phone, "phone");
     await tabs.close(ownerId, [app.id], "close");
     const { commitPersonalMutation } = await import("./personal-mutation.js");
-    await commitPersonalMutation(database, (tx) => tabs.removeTabs(tx, app.appId!));
+    await commitPersonalMutation(database, (tx) => tabs.removeTabs(tx, app.pluginId!));
     expect(await tabs.get(ownerId, app.id, true)).toBeNull();
     expect(tabLayoutIds((await tabs.snapshot(ownerId)).layout)).toEqual([phone.id]);
   });
@@ -568,8 +571,8 @@ integration("workspace tabs", () => {
     const { tabs, database, ownerId, computerId, write } = await fixture();
     const ids = Array.from({ length: 1000 }, () => id());
     await sql`insert into personal_tabs(id,owner_id,kind,computer_id,title,plugin_id,opened_by)
-      select value->>'id',${ownerId},'plugin',${computerId},'App',value->>'appId','"person"'::jsonb
-      from jsonb_array_elements(${JSON.stringify(ids.map((id) => ({ id, appId: `app_${randomUUID()}` })))}::jsonb) value`.execute(
+      select value->>'id',${ownerId},'plugin',${computerId},'App',value->>'pluginId','"person"'::jsonb
+      from jsonb_array_elements(${JSON.stringify(ids.map((id) => ({ id, pluginId: `app_${randomUUID()}` })))}::jsonb) value`.execute(
       database,
     );
     const groups = Array.from({ length: 200 }, (_, index) => ({

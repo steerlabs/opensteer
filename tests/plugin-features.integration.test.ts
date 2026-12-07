@@ -845,7 +845,7 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     {
       type: "plugins.version.activate",
       pluginId: fixture.plugin,
-      versionId: fixture.version,
+      version: 1,
       idempotencyKey: randomUUID(),
     },
     context,

@@ -229,14 +229,17 @@ describeStore("published app HTML", (it) => {
     }).service;
     const owner = { kind: "person", ownerId: fixture.userId } as const;
     const api = new PluginOwnerApi({
-      assertOwner: async () => {},
-      changed: () => {},
-      published: {
-        registry: new PluginRegistryStore(f.database),
-        apps: service,
-        deviceRunner: async () => fixture.runnerId,
-      },
-    } as unknown as PluginOwnerApiOptions);
+      registry: new PluginRegistryStore(f.database),
+      ...({
+        assertOwner: async () => {},
+        changed: () => {},
+        published: {
+          registry: new PluginRegistryStore(f.database),
+          apps: service,
+          deviceRunner: async () => fixture.runnerId,
+        },
+      } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+    });
     const command = {
       type: "plugins.publish",
       idempotencyKey: "both-page-parts",
@@ -1208,11 +1211,10 @@ describeStore("published app HTML", (it) => {
       expect(await appCards(database, f.run.id)).toMatchObject([
         { appId: first.appId, view: { version: 1, title: "Budget" } },
       ]);
-      const view = await service.view(f.userId, first.appId, "dark");
-      expect(view.app).toMatchObject({ kind: "html", state: "running", server: null });
-      expect(view.app).not.toHaveProperty("localUrl");
-      const token = view.path.split("/").at(-2)!;
-      expect(await service.content(first.appId, token, "dark")).toContain("First");
+      const read = await service.read(f.userId, first.appId);
+      expect(read).toMatchObject({ kind: "html", state: "running", server: null });
+      expect(read).not.toHaveProperty("localUrl");
+      expect(await ownerPage(service, f.userId, first.appId, "dark")).toContain("First");
       bytes = Buffer.from(html.replace("First", "Latest"));
       const updates = await Promise.all(
         ["publish-2", "publish-3"].map((key) =>
@@ -1232,11 +1234,8 @@ describeStore("published app HTML", (it) => {
         { appId: first.appId, view: { version: 3 } },
       ]);
       expect(await service.get(f.userId, first.appId)).toMatchObject({ version: 3 });
-      expect(await service.content(first.appId, token, "light")).toContain("Latest");
+      expect(await ownerPage(service, f.userId, first.appId, "light")).toContain("Latest");
       await expect(service.get(createId("user"), first.appId)).rejects.toMatchObject({
-        code: "not_found",
-      });
-      await expect(service.content(first.appId, "x".repeat(43), "light")).rejects.toMatchObject({
         code: "not_found",
       });
 
@@ -1281,7 +1280,7 @@ describeStore("published app HTML", (it) => {
       expect(await service.get(f.userId, first.appId)).toMatchObject({ taskId: null, version: 4 });
       await service.collectGarbage();
       expect(await readdir(join(directory, "apps"))).toHaveLength(2);
-      expect(await service.content(first.appId, token, "dark")).toContain("Latest");
+      expect(await ownerPage(service, f.userId, first.appId, "dark")).toContain("Latest");
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -1563,8 +1562,6 @@ describeStore("published app HTML", (it) => {
         server: { desiredState: "running", lastError: null },
       });
       expect(await (await fetch(running.localUrl!)).text()).toBe(appId);
-      const { path } = await service.view(f.userId, appId, "dark");
-      const token = path.split("/").at(-2)!;
 
       // Offline Stop records intent; reconnecting keeps the server stopped.
       await runner.disconnect();
@@ -1578,16 +1575,18 @@ describeStore("published app HTML", (it) => {
       expect(runner.serving(appId)).toBe(false);
       // Viewing a stopped server explains itself and never starts it.
       const starts = runner.starts.length;
-      const viewed = await service.response({
-        appId,
-        token,
-        theme: "dark",
-        method: "GET",
-        path: "/",
-        prefix: path.slice(0, -1),
-        headers: { accept: "text/html" },
-        signal: AbortSignal.timeout(2_000),
-      });
+      const viewed = await service.ownerPageResponse(
+        {
+          appId,
+          theme: "dark",
+          method: "GET",
+          path: "/",
+          prefix: "",
+          headers: { accept: "text/html" },
+          signal: AbortSignal.timeout(2_000),
+        },
+        f.userId,
+      );
       expect(viewed.status).toBe(503);
       expect(await text(viewed.body)).toContain("stopped");
       expect(runner.starts).toHaveLength(starts);
@@ -1629,14 +1628,12 @@ describeStore("published app HTML", (it) => {
       expect(await service.get(f.userId, appId)).toMatchObject({ taskId: null, state: "running" });
 
       // Delete stops the server, removes tabs and records, revokes viewing, keeps the folder.
-      const view = await service.view(f.userId, appId, "light");
-      const viewToken = view.path.split("/").at(-2)!;
       await service.delete(person, appId);
       expect(runner.serving(appId)).toBe(false);
       await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
       expect(built.removedTabs).toEqual([appId]);
       await expect(service.get(f.userId, appId)).rejects.toMatchObject({ code: "not_found" });
-      await expect(service.authorizeView(appId, viewToken)).rejects.toMatchObject({
+      await expect(ownerPage(service, f.userId, appId, "light")).rejects.toMatchObject({
         code: "not_found",
       });
       expect(
@@ -1709,19 +1706,16 @@ describeStore("app lifecycle admission", (it) => {
     const registry = new PluginRegistryStore(database);
     const deviceId = await new IntegrationPlatformStore(database).requireSelfDeviceId(f.runnerId);
     const plugins = new PluginOwnerApi({
-      published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
-      folder: async () => ({ kind: "files", files: [] }),
-      changed: () => {},
-    } as unknown as PluginOwnerApiOptions);
+      registry,
+      ...({
+        published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
+        folder: async () => ({ kind: "files", files: [] }),
+        changed: () => {},
+      } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+    });
     const door = agentCommandDoor({
       database,
-      registry: agentCommandRegistry(
-        {} as AdministrationService,
-        undefined,
-        b.service,
-        undefined,
-        plugins,
-      ),
+      registry: agentCommandRegistry({} as AdministrationService, undefined, undefined, plugins),
       secretDigestKey: Buffer.alloc(32),
     });
     const command = (idempotencyKey: string, source = ".") => ({
@@ -1869,9 +1863,12 @@ describeStore("app lifecycle admission", (it) => {
       const registry = new PluginRegistryStore(database);
       const deviceId = await new IntegrationPlatformStore(database).requireSelfDeviceId(f.runnerId);
       const plugins = new PluginOwnerApi({
-        published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
-        changed: () => {},
-      } as unknown as PluginOwnerApiOptions);
+        registry,
+        ...({
+          published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
+          changed: () => {},
+        } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+      });
       const caller = {
         kind: "connection" as const,
         key: `connection:${connection.id}`,
@@ -1883,13 +1880,7 @@ describeStore("app lifecycle admission", (it) => {
       };
       const door = agentCommandDoor({
         database,
-        registry: agentCommandRegistry(
-          {} as AdministrationService,
-          undefined,
-          b.service,
-          undefined,
-          plugins,
-        ),
+        registry: agentCommandRegistry({} as AdministrationService, undefined, undefined, plugins),
         secretDigestKey: Buffer.alloc(32),
       });
       await b.service.onRunnerConnected(f.runnerId);
@@ -1939,13 +1930,11 @@ describeStore("app lifecycle admission", (it) => {
             .select("id")
             .where("originConnectionId", "=", connection.id)
             .executeTakeFirstOrThrow();
-          const start = lost
-            ? { type: "app.start" as const, idempotencyKey: "start", appId: plugin.id }
-            : {
-                type: "plugins.server.start" as const,
-                idempotencyKey: "start",
-                pluginId: plugin.id,
-              };
+          const start = {
+            type: "plugins.server.start" as const,
+            idempotencyKey: "start",
+            pluginId: plugin.id,
+          };
           await b.service.stop({ kind: "person", ownerId: f.userId }, plugin.id);
           expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });
           expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });
@@ -2336,9 +2325,9 @@ describeStore("app lifecycle admission", (it) => {
           {
             id: createId("tab"),
             ownerId: f.userId,
-            kind: "app",
+            kind: "plugin",
             computerId: DeviceIdSchema.parse(f.runnerId),
-            appId,
+            pluginId: appId,
             title: "App",
             openedBy: "person",
           },
@@ -2429,6 +2418,28 @@ describeStore("app lifecycle admission", (it) => {
     }
   });
 });
+
+/** The owner's page as the page route serves it. */
+async function ownerPage(
+  service: AppService,
+  userId: UserId,
+  appId: string,
+  theme: "light" | "dark",
+): Promise<string> {
+  const page = await service.ownerPageResponse(
+    {
+      appId,
+      theme,
+      method: "GET",
+      path: "/",
+      prefix: "",
+      headers: { accept: "text/html" },
+      signal: AbortSignal.timeout(2_000),
+    },
+    userId,
+  );
+  return text(page.body);
+}
 
 async function text(body: Readable): Promise<string> {
   let result = "";

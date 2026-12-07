@@ -1,5 +1,5 @@
 import { staticBundleFiles } from "./static-bundle-files.js";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, utimes } from "node:fs/promises";
 import { basename, join, posix, win32 } from "node:path";
 import { readVerifiedPluginSnapshot, storePluginSnapshot } from "@opensteer/agent-plugins";
@@ -144,29 +144,14 @@ export interface AppAccessGrantedEntry {
 export type AppAccessActor =
   | { readonly kind: "person"; readonly ownerId: UserId }
   | { readonly kind: "agent"; readonly authority: CommandAuthority };
-type AccessCommand<
-  K extends
-    | "app.access.grant"
-    | "app.access.revoke"
-    | "plugins.share.grant"
-    | "plugins.share.revoke"
-    | "app.host.deploy"
-    | "app.host.cancel"
-    | "app.host.remove",
-> = Extract<Command, { readonly type: K }>;
+type AccessCommand<K extends "plugins.share.grant" | "plugins.share.revoke"> = Extract<
+  Command,
+  { readonly type: K }
+>;
 type AppPublishActor = AppActor;
-type HostedDeployCommand = Extract<
-  Command,
-  { readonly type: "app.host.deploy" | "plugins.hosted.deploy" }
->;
-type HostedCancelCommand = Extract<
-  Command,
-  { readonly type: "app.host.cancel" | "plugins.hosted.cancel" }
->;
-type HostedRemoveCommand = Extract<
-  Command,
-  { readonly type: "app.host.remove" | "plugins.hosted.remove" }
->;
+type HostedDeployCommand = Extract<Command, { readonly type: "plugins.hosted.deploy" }>;
+type HostedCancelCommand = Extract<Command, { readonly type: "plugins.hosted.cancel" }>;
+type HostedRemoveCommand = Extract<Command, { readonly type: "plugins.hosted.remove" }>;
 /** A version's pinned hosted source, with the exact archive that ships it. */
 interface PinnedHostedSource {
   readonly source: HostedSource;
@@ -203,26 +188,20 @@ export interface AppChangeEffect {
 }
 
 /**
- * Fans out an `AppService` change into the realtime `host.apps.changed` and `host.plugins-changed`
- * notices and (only when tab-visible fields changed) the tab projection + resource announcement.
+ * Fans out an `AppService` change into the realtime `host.plugins-changed` notice and (only when
+ * tab-visible fields changed) the tab projection + resource announcement.
  */
 export function dispatchAppChange(
   targets: {
     readonly notifyRealtime: (
       ownerId: UserId,
-      message:
-        | {
-            readonly type: "host.apps.changed";
-            readonly appIds: AppId[];
-            readonly viewAppIds: AppId[];
-          }
-        | {
-            readonly type: "host.plugins-changed";
-            readonly pluginIds: AppId[];
-            readonly viewPluginIds: AppId[];
-          },
+      message: {
+        readonly type: "host.plugins-changed";
+        readonly pluginIds: AppId[];
+        readonly viewPluginIds: AppId[];
+      },
     ) => void;
-    readonly notifyTabs?: ((appIds: AppId[]) => void) | undefined;
+    readonly notifyTabs?: ((pluginIds: AppId[]) => void) | undefined;
     readonly announceTabResource: () => void;
   },
   ownerId: UserId,
@@ -231,12 +210,7 @@ export function dispatchAppChange(
 ): void {
   const view = effect?.view ?? true;
   const tab = effect?.tab ?? true;
-  targets.notifyRealtime(ownerId, {
-    type: "host.apps.changed",
-    appIds,
-    viewAppIds: view ? appIds : [],
-  });
-  // An app's plugin ID is its app ID: the same change, as the plugin list reads it.
+  // An app's plugin ID is its app ID: the change as the plugin list reads it.
   targets.notifyRealtime(ownerId, {
     type: "host.plugins-changed",
     pluginIds: appIds,
@@ -326,8 +300,6 @@ function joinComputerPath(root: string, segments: readonly string[]): string {
 }
 
 export class AppService {
-  readonly #views = new Map<string, { appId: AppId; userId: UserId }>();
-  readonly #tokensByPair = new Map<string, string>();
   readonly #locks = new KeyedMutationQueue();
   /** Deploys this Host follows; closing the Host stops following, never the cloud's deploy. */
   readonly #hostedJobs = new Set<Promise<unknown>>();
@@ -1188,10 +1160,10 @@ export class AppService {
    */
   async grantAccess(
     actor: AppAccessActor,
-    command: AccessCommand<"app.access.grant" | "plugins.share.grant">,
+    command: AccessCommand<"plugins.share.grant">,
   ): Promise<AppAccessGrantedEntry> {
     const { ownerId, identity } = accessIdentity(actor, command);
-    const appId = parseAppId(accessTarget(command));
+    const appId = parseAppId(command.pluginId);
     const result = (grant: AppAccessGrant): AppAccessGrantedEntry => ({
       appId,
       accessId: grant.accessId,
@@ -1267,10 +1239,10 @@ export class AppService {
   /** Ends one entry of an app's access list, or every one: the app is private again. */
   async revokeAccess(
     actor: AppAccessActor,
-    command: AccessCommand<"app.access.revoke" | "plugins.share.revoke">,
+    command: AccessCommand<"plugins.share.revoke">,
   ): Promise<{ appId: AppId; revoked: number }> {
     const { ownerId, identity } = accessIdentity(actor, command);
-    const appId = parseAppId(accessTarget(command));
+    const appId = parseAppId(command.pluginId);
     return this.#locks.run(appId, async () => {
       await this.#readmitCommandActor(actor, ownerId, command);
       const replay = await this.#replayAccessCommand<{ revoked: readonly string[] }>(identity);
@@ -1344,7 +1316,7 @@ export class AppService {
     command: HostedDeployCommand,
   ): Promise<{ readonly app: App; readonly version: number; readonly operationId: string }> {
     const ownerId = accessOwner(actor);
-    const appId = parseAppId(hostedTarget(command));
+    const appId = parseAppId(command.pluginId);
     return this.#locks.run(appId, async () => {
       const view = () =>
         actor.kind === "person" ? this.read(ownerId, appId) : this.get(ownerId, appId);
@@ -1502,7 +1474,7 @@ export class AppService {
    */
   async cancelHosted(actor: AppAccessActor, command: HostedCancelCommand): Promise<App> {
     const ownerId = accessOwner(actor);
-    const appId = parseAppId(hostedTarget(command));
+    const appId = parseAppId(command.pluginId);
     return this.#locks.run(appId, async () => {
       await this.#readmitCommandActor(actor, ownerId, command);
       const view = () =>
@@ -2216,7 +2188,7 @@ export class AppService {
    */
   async removeHosted(actor: AppAccessActor, command: HostedRemoveCommand): Promise<App> {
     const ownerId = accessOwner(actor);
-    const appId = parseAppId(hostedTarget(command));
+    const appId = parseAppId(command.pluginId);
     return this.#locks.run(appId, async () => {
       await this.#readmitCommandActor(actor, ownerId, command);
       const app = await this.#options.apps.get(ownerId, appId);
@@ -2453,7 +2425,11 @@ export class AppService {
   async start(actor: AppActor, appId: string, lifetime: AppCallLifetime = {}): Promise<App> {
     const id = parseAppId(appId);
     const owner = ownerOf(actor);
-    const command: Command = { type: "app.start", appId: id, idempotencyKey: "app.start" };
+    const command: Command = {
+      type: "plugins.server.start",
+      pluginId: id,
+      idempotencyKey: "plugins.server.start",
+    };
     return this.#locks.run(id, async () => {
       let prepared:
         | { spec: AppRuntimeSpec; connection: AppRunnerConnection; retirePrevious: boolean }
@@ -2697,24 +2673,9 @@ export class AppService {
     if (record) this.#options.changed(record.ownerId, [appId], appRuntimeChange);
   }
 
-  /** The person's view of an app: its frame's path, and the app as the person reads it. */
-  async view(ownerId: UserId, appId: string, theme: AppTheme) {
-    const app = await this.read(ownerId, appId);
-    const pair = `${app.appId}:${ownerId}`;
-    const token = this.#tokensByPair.get(pair) ?? randomBytes(32).toString("base64url");
-    this.#tokensByPair.set(pair, token);
-    this.#views.set(token, { appId: app.appId, userId: ownerId });
-    return { app, path: `/v1/apps/${app.appId}/${theme}/${token}/` };
-  }
-
-  async authorizeView(appId: string, token: string): Promise<PublishedApp> {
-    const view = this.#views.get(token);
-    if (!view || view.appId !== appId) throw unavailable();
-    return this.#options.apps.get(view.userId, appId);
-  }
-
   async response(input: {
     appId: string;
+    /** The page route's view token, which `PluginPages` checks before an owner's page is served. */
     token?: string;
     userId?: UserId;
     originMode?: AppOriginMode;
@@ -2727,12 +2688,9 @@ export class AppService {
     body?: Readable;
     signal: AbortSignal;
   }): Promise<AppHttpResponse> {
-    const userId = input.originMode ? input.userId : this.#views.get(input.token ?? "")?.userId;
-    if (!userId) throw unavailable();
-    const app = input.originMode
-      ? await this.#options.apps.get(userId, input.appId)
-      : await this.authorizeView(input.appId, input.token ?? "");
-    return this.#servePage(input, app);
+    // Only an app's own origin is served here; an owner's page comes through `ownerPageResponse`.
+    if (!input.originMode || !input.userId) throw unavailable();
+    return this.#servePage(input, await this.#options.apps.get(input.userId, input.appId));
   }
 
   /** An owner's page of an app-backed plugin, admitted by its owner rather than a view token. */
@@ -3079,11 +3037,6 @@ export class AppService {
 
   acceptTunnel(ticket: string, socket: import("ws").WebSocket): void {
     this.#options.tunnels.accept(ticket, socket);
-  }
-
-  async content(appId: string, token: string, theme: AppTheme): Promise<string> {
-    const { version } = await this.authorizeView(appId, token);
-    return this.#content(version, theme, false);
   }
 
   /** The App read model: actual state from the current connection, intent otherwise. */
@@ -3551,11 +3504,6 @@ export class AppService {
   }
 
   #revoke(appId: AppId): void {
-    for (const [token, view] of this.#views)
-      if (view.appId === appId) {
-        this.#views.delete(token);
-        this.#tokensByPair.delete(`${appId}:${view.userId}`);
-      }
     this.#options.tunnels.close(appId);
     this.#endBridge(appId);
     for (const listener of this.#revocations) listener(appId);
@@ -3700,9 +3648,7 @@ export function appListItem(
  */
 function accessIdentity(
   actor: AppAccessActor,
-  command: AccessCommand<
-    "app.access.grant" | "app.access.revoke" | "plugins.share.grant" | "plugins.share.revoke"
-  >,
+  command: AccessCommand<"plugins.share.grant" | "plugins.share.revoke">,
 ): { ownerId: UserId; identity: CommandIdentity } {
   if (actor.kind === "agent")
     return { ownerId: actor.authority.caller.userId, identity: actor.authority.identity };
@@ -3893,20 +3839,6 @@ function failureWords(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(
     -hostedAppMaxFailureMessageBytes,
   );
-}
-
-function accessTarget(
-  command: AccessCommand<
-    "app.access.grant" | "app.access.revoke" | "plugins.share.grant" | "plugins.share.revoke"
-  >,
-): string {
-  return "appId" in command ? command.appId : command.pluginId;
-}
-
-function hostedTarget(
-  command: HostedDeployCommand | HostedCancelCommand | HostedRemoveCommand,
-): string {
-  return "appId" in command ? command.appId : command.pluginId;
 }
 
 function accessOwner(actor: AppAccessActor): UserId {

@@ -12,7 +12,6 @@ import {
   describeStore,
   reachOnlyModules,
 } from "@opensteer/database/test-support/store";
-import { executeDeviceAdministration } from "../devices/device-administration.js";
 import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import {
   connectCallerMachine,
@@ -344,12 +343,7 @@ describeStore("plugin devices", (test) => {
         platform.plugins.assertCanRemove(pluginId, { userId: foreign }),
       ).rejects.toMatchObject({ code: "forbidden" });
       await expect(
-        executeDeviceAdministration(
-          { devices: service.devices, localServers: service.registry },
-          { userId: foreign },
-          { type: "plugin.remove", pluginId, idempotencyKey: "denied" },
-          "denied",
-        ),
+        service.registry.removePlugin({ userId: foreign }, pluginId, "denied"),
       ).rejects.toMatchObject({ code: "forbidden" });
       expect((await platform.plugins.list()).some((p) => p.id === pluginId)).toBe(true);
       expect(
@@ -360,12 +354,7 @@ describeStore("plugin devices", (test) => {
         [],
       );
       expect(removeRunnerData).not.toHaveBeenCalled();
-      await executeDeviceAdministration(
-        { devices: service.devices, localServers: service.registry },
-        { userId: run.userId },
-        { type: "plugin.remove", pluginId, idempotencyKey: "remove" },
-        "remove",
-      );
+      await service.registry.removePlugin({ userId: run.userId }, pluginId, "remove");
       expect((await platform.plugins.list()).some((p) => p.id === pluginId)).toBe(false);
       expect((await platform.listInstallations()).some((i) => i.pluginId === pluginId)).toBe(false);
       await expect(readFile(data)).rejects.toMatchObject({ code: "ENOENT" });

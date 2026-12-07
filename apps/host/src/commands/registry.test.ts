@@ -58,7 +58,7 @@ const expectedFamily = (type: CommandType): string => {
   if (type.startsWith("plugin.authorization.") || type.startsWith("plugin.oauthApp."))
     return "plugin-sign-in";
   if (type.startsWith("trigger.")) return "triggers";
-  if (type === "plugin.remove" || type.startsWith("integration.")) return "devices";
+  if (type.startsWith("integration.")) return "devices";
   if (type.startsWith("channel.")) return "channels";
   return "core";
 };

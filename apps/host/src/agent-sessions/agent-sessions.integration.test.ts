@@ -210,7 +210,7 @@ async function setUp(
     requireOpenPage: unexpectedTabOperation,
     authorizeShow: unexpectedTabOperation,
     authorizeBind: unexpectedTabOperation,
-    appsChanged: unexpectedTabOperation,
+    pluginsChanged: unexpectedTabOperation,
   };
   const home = { runnerId: createId("runner"), name: "Mac" };
   const url = await serveMcp(storeFixture, {

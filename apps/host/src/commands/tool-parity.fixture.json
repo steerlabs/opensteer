@@ -335,14 +335,14 @@
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
   },
-  "app.access.grant": {
+  "plugins.share.grant": {
     "own-full": "refused:conflict",
     "own-supervised": "asked",
     "everything": "asked",
     "selected-covering": "not_found",
     "selected-not": "not_found"
   },
-  "app.access.revoke": {
+  "plugins.share.revoke": {
     "own-full": "allowed",
     "own-supervised": "asked",
     "everything": "allowed",

@@ -52,7 +52,7 @@ export type AgentThreadActivityItem = ActivityBase &
     | { type: "place.entered"; place: PlaceView }
     | { type: "node.message"; text: string }
     | {
-        type: "app.published" | "node.started" | "node.completed";
+        type: "plugin.published" | "node.started" | "node.completed";
         title: string | null;
         status: string;
       }
@@ -355,7 +355,7 @@ async function activityItems(
           : [];
       case "plugin":
         return [
-          { ...base, type: "app.published", status: "published", title: row.view.title ?? null },
+          { ...base, type: "plugin.published", status: "published", title: row.view.title ?? null },
         ];
       case "node":
         return row.nodeStatus

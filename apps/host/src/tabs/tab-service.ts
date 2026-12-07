@@ -2,13 +2,10 @@ import type { OpensteerStore } from "@opensteer/database";
 import { PluginRegistryStore, requireSelfDeviceId } from "@opensteer/database";
 import { normalizeToolError } from "@opensteer/agent-tools";
 import {
-  AppIdSchema,
   OpensteerError,
   TabIdSchema,
   TabSchema,
   DeviceTabTargetSchema,
-  type App,
-  type AppId,
   type DeviceId,
   type RunnerId,
   type Tab,
@@ -52,7 +49,7 @@ import {
 } from "@opensteer/database";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import type {
-  AppTabPort,
+  PluginTabPort,
   BrowserBindingTabActor,
   NativeTabTargetsPort,
   DeviceNativeTabTargetsPort,
@@ -104,7 +101,8 @@ export interface TabServiceOptions {
   nativeTargets: NativeTabTargetsPort;
   deviceNativeTargets?: DeviceNativeTabTargetsPort;
   pages: PageTabsPort;
-  apps: Pick<AppTabPort, "get">;
+  /** A plugin's page as a tab shows it: its name and whether it serves now; null when it has none. */
+  plugins: Pick<PluginTabPort, "page">;
   computer(ownerId: UserId, computerId: DeviceId, database: TabDatabase): Promise<TabComputerFact>;
   /** Metadata reach includes offline computers; this must not depend on runtime connectivity. */
   canRead(actor: TabActor, row: TabRecord, database: TabDatabase): Promise<boolean>;
@@ -278,10 +276,12 @@ export class TabService implements TabServicePort {
       }
     }
   }
-  appsChanged(appIds: AppId[]): void {
+  pluginsChanged(pluginIds: readonly string[]): void {
     for (const [ownerId, catalog] of this.#catalogs) {
       const ids = [...catalog.rows.values()].flatMap((tab) =>
-        tab.kind === "app" && (!appIds.length || appIds.includes(tab.appId!)) ? [tab.tabId] : [],
+        tab.kind === "plugin" && (!pluginIds.length || pluginIds.includes(tab.pluginId!))
+          ? [tab.tabId]
+          : [],
       );
       if (ids.length) this.changed(ownerId, ids);
     }
@@ -612,26 +612,20 @@ export class TabService implements TabServicePort {
           ).map((profile) => [profile.id, profile.name])
         : [],
     );
-    const appIds = [
+    const pluginIds = [
       ...new Set(
         shown.flatMap((row) => {
-          if (row.kind !== "app" || !row.appId) return [];
+          if (row.kind !== "plugin" || !row.pluginId) return [];
           const computer = computers.get(row.computerId);
-          return computer && !computer.removed ? [row.appId] : [];
+          return computer && !computer.removed ? [row.pluginId] : [];
         }),
       ),
     ];
-    const apps = new Map<AppId, App | null>(
+    const pluginPages = new Map(
       await Promise.all(
-        appIds.map(
-          async (appId) =>
-            [
-              appId,
-              await this.options.apps.get(ownerId, appId).catch((error: unknown) => {
-                if (error instanceof OpensteerError && error.code === "not_found") return null;
-                throw error;
-              }),
-            ] as const,
+        pluginIds.map(
+          async (pluginId) =>
+            [pluginId, await this.options.plugins.page(ownerId, pluginId)] as const,
         ),
       ),
     );
@@ -688,7 +682,7 @@ export class TabService implements TabServicePort {
               : row.kind === "window"
                 ? windowStates?.get(row.id)
                 : undefined,
-          app: row.kind === "app" && row.appId ? apps.get(row.appId) : undefined,
+          plugin: row.kind === "plugin" && row.pluginId ? pluginPages.get(row.pluginId) : undefined,
           selfRunnerId: selfRunnerIds.get(row.computerId),
           groupId: catalog ? catalog.get(row.id)?.groupId : (groupByTab?.get(row.id) ?? null),
         });
@@ -726,7 +720,7 @@ export class TabService implements TabServicePort {
       computer: TabComputerFact;
       profile?: string | undefined;
       live?: NativeTabTargetState | undefined;
-      app?: App | null | undefined;
+      plugin?: PluginTabPage | null | undefined;
       selfRunnerId?: RunnerId | undefined;
       groupId?: TabGroupId | null | undefined;
     },
@@ -742,7 +736,7 @@ export class TabService implements TabServicePort {
         unavailableReason: "This computer was removed.",
         usedBy: [],
       };
-    else if (!computer.connected && row.kind !== "app")
+    else if (!computer.connected && row.kind !== "plugin")
       live = {
         state: "unavailable",
         unavailableCode: "computer-offline",
@@ -770,32 +764,31 @@ export class TabService implements TabServicePort {
     else if (row.kind === "page")
       live = facts.live ?? (await this.options.pages.state(ownerId, row));
     else {
-      const app =
-        facts.app !== undefined
-          ? facts.app
-          : await this.options.apps.get(ownerId, row.appId!).catch((error: unknown) => {
-              if (error instanceof OpensteerError && error.code === "not_found") return null;
-              throw error;
-            });
-      title = app?.name ?? row.title;
+      const page =
+        facts.plugin !== undefined
+          ? facts.plugin
+          : await this.options.plugins.page(ownerId, row.pluginId!);
+      title = page?.name ?? row.title;
       live =
-        app && (app.kind === "html" || app?.state === "running")
+        page?.state === "open"
           ? { state: "open", usedBy: [] }
           : {
               state: "unavailable",
               usedBy: [],
               unavailableCode:
-                app?.state === "offline"
+                page?.state === "offline"
                   ? "computer-offline"
-                  : app?.state === "stopped"
+                  : page?.state === "stopped"
                     ? "app-stopped"
                     : "app-failed",
               unavailableReason:
-                app?.state === "offline"
+                page?.state === "offline"
                   ? "This computer is offline."
-                  : app?.state === "stopped"
-                    ? "This app is stopped."
-                    : "This app failed to start.",
+                  : page?.state === "stopped"
+                    ? "This plugin's server is stopped."
+                    : page
+                      ? "This plugin's server failed to start."
+                      : "This plugin has no page now.",
             };
     }
     // Each task once, with the latest time its work took the tab up.
@@ -834,7 +827,7 @@ export class TabService implements TabServicePort {
       ...(row.kind === "window"
         ? { appName: row.windowApp!.displayName, bundleId: row.windowApp!.bundleId }
         : {}),
-      ...(row.kind === "app" ? { appId: row.appId! } : {}),
+      ...(row.kind === "plugin" ? { pluginId: row.pluginId! } : {}),
     });
   }
   async list(
@@ -953,7 +946,7 @@ export class TabService implements TabServicePort {
     typed = false,
   ): Promise<{ tab: Tab; layout: TabLayout }> {
     if (actor.kind === "browser-binding") actor.signal?.throwIfAborted();
-    const target = pluginTabTarget(DeviceTabTargetSchema.parse(targetInput));
+    const target = DeviceTabTargetSchema.parse(targetInput);
     const ownerId = owner(actor),
       database = this.options.store.database;
     await this.options.authorize(actor, target, database);
@@ -970,7 +963,7 @@ export class TabService implements TabServicePort {
     );
     let write: TabWrite;
     let rollbackOpen: (() => void) | undefined;
-    let appFence: { version: number; generation: number | null } | undefined;
+    let pageFence: PluginPageActivation | undefined;
     if (target.kind === "page")
       write = await this.options.pages.open(
         actor,
@@ -981,16 +974,16 @@ export class TabService implements TabServicePort {
           rollbackOpen = rollback;
         },
       );
-    else if (target.kind === "app") {
-      const app = await this.options.apps.get(ownerId, target.appId);
-      appFence = { version: app.version, generation: app.server?.generation ?? null };
+    else if (target.kind === "plugin") {
+      const page = await pluginPage(this.options.store.database, ownerId, target.pluginId);
+      pageFence = page.activation;
       write = {
         id,
         ownerId,
-        kind: "app",
-        computerId: await this.options.devices.requireSelfDeviceId(app.computerId),
-        appId: app.appId,
-        title: app.name,
+        kind: "plugin",
+        computerId: page.computerId,
+        pluginId: target.pluginId,
+        title: page.name,
         openedBy,
       };
     } else if (target.kind === "phone") {
@@ -1033,21 +1026,13 @@ export class TabService implements TabServicePort {
         async (tx) => {
           await this.options.authorize(actor, target, tx);
           await this.options.authorize(actor, write, tx);
-          if (target.kind === "app") {
-            const current = await new PluginRegistryStore(tx)
-              .placements(ownerId)
-              .where("plugin.id", "=", target.appId)
-              .executeTakeFirst();
+          if (target.kind === "plugin") {
+            // The same page check, again where the tab is written: a new version or Off since.
+            const current = await pluginPage(tx, ownerId, target.pluginId);
+            if (current.computerId !== write.computerId) notFound();
             if (
-              !current ||
-              current.deleting ||
-              (await requireSelfDeviceId(tx, current.computerId)) !== write.computerId
-            )
-              notFound();
-            if (current.activeVersion !== appFence!.version) conflict();
-            if (
-              appFence!.generation !== null &&
-              Number(current.generation) !== appFence!.generation
+              current.activation.version !== pageFence!.version ||
+              String(current.activation.generation) !== String(pageFence!.generation)
             )
               conflict();
           }
@@ -1386,9 +1371,9 @@ export class TabService implements TabServicePort {
     await this.options.authorize(actor, row, this.options.store.database);
     let viewer: TabViewer;
     if (row.kind === "page") viewer = await this.options.pages.activate(ownerId, row, key);
-    else if (row.kind === "app") {
-      await this.options.apps.get(ownerId, row.appId!);
-      viewer = { kind: "app", appId: row.appId! };
+    else if (row.kind === "plugin") {
+      if (!(await this.options.plugins.page(ownerId, row.pluginId!))) notFound();
+      viewer = { kind: "plugin", pluginId: row.pluginId! };
     } else {
       const view =
         row.kind === "phone" && this.options.deviceNativeTargets
@@ -1785,16 +1770,27 @@ export class TabService implements TabServicePort {
   }
 }
 
+type PluginPageActivation = NonNullable<Awaited<ReturnType<PluginRegistryStore["pageActivation"]>>>;
+type PluginTabPage = NonNullable<Awaited<ReturnType<PluginTabPort["page"]>>>;
+
 /**
- * A plugin's page opens as the tab of the app that serves it, under the same ID; a plugin with no
- * such page reads as not found.
+ * A plugin's page as a tab opens it, from the canonical record: the one page check (Off, and a
+ * page in the active version), the plugin's name, and the computer its page is placed on.
  */
-function pluginTabTarget<T extends { readonly kind: string }>(
-  target: T,
-): Exclude<T, { readonly kind: "plugin" }> {
-  if (target.kind !== "plugin") return target as Exclude<T, { readonly kind: "plugin" }>;
-  const appId = AppIdSchema.safeParse((target as { readonly pluginId?: unknown }).pluginId);
-  if (!appId.success)
-    throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-  return { kind: "app", appId: appId.data } as unknown as Exclude<T, { readonly kind: "plugin" }>;
+async function pluginPage(database: TabDatabase, ownerId: UserId, pluginId: string) {
+  const registry = new PluginRegistryStore(database);
+  const activation = await registry.pageActivation(ownerId, pluginId);
+  const placement = activation
+    ? await registry
+        .placements(ownerId)
+        .where("plugin.id", "=", pluginId)
+        .where("plugin.deleting", "=", false)
+        .executeTakeFirst()
+    : undefined;
+  if (!activation || !placement) notFound();
+  return {
+    activation,
+    name: placement.name,
+    computerId: await requireSelfDeviceId(database, placement.computerId),
+  };
 }

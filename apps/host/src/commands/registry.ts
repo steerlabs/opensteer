@@ -235,7 +235,6 @@ function familyHandler(
 
 function isDeviceCommand(type: CommandType): boolean {
   switch (type) {
-    case "plugin.remove":
     case "integration.disconnect":
     case "integration.computer.setup.request":
     case "integration.computer.setup.cancel":
@@ -246,7 +245,6 @@ function isDeviceCommand(type: CommandType): boolean {
     case "integration.computer.app.block":
     case "integration.grant.create":
     case "integration.grant.revoke":
-    case "integration.server.secrets.set":
       return true;
     default:
       return false;

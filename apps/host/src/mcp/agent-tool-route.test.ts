@@ -483,11 +483,11 @@ it("redacts secret fields before recording relay activity for admitted and refus
   expect(refusedRes.statusCode).toBe(200);
   expect(refusedRes.body).not.toContain(refusedMarker);
 
-  // 3. Another secret-bearing command (integration.server.secrets.set): also redacted.
+  // 3. Another secret-bearing command (plugins.server.secrets.set): also redacted.
   await post({
     command: {
-      type: "integration.server.secrets.set",
-      serverId: "srv_1",
+      type: "plugins.server.secrets.set",
+      pluginId: "app_1",
       secrets: { API_KEY: otherCmdMarker },
     },
   });
@@ -519,8 +519,8 @@ it("redacts secret fields before recording relay activity for admitted and refus
   });
   expect(savedArgs[2]).toMatchObject({
     command: {
-      type: "integration.server.secrets.set",
-      serverId: "srv_1",
+      type: "plugins.server.secrets.set",
+      pluginId: "app_1",
       secrets: "[redacted]",
     },
   });

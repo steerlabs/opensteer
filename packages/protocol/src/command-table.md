@@ -81,7 +81,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `runner.enrollment.createPhone` | a new phone; returns token and pairing | widen-other + secret | ask | ask | ask | nf | — |  |
 | `runner.enrollment.retire` | a pending enrollment ← `enrollmentId` | narrow | now | ask | now | nf | B | `server.ts:2495` |
 
-## Device apps, approvals, local servers (13)
+## Device apps, approvals, local servers (11)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -95,8 +95,6 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `integration.grant.create` | which installation may use a device-data account ← `input.connectionId`,`installationId` | approve | ask | ask | ask | ask | — | today's `app_access_request {dataApp}` |
 | `integration.grant.revoke` | same ← `grantId` | narrow | now | ask | now | now | A (d: B) | `dev-admin:42` takes an identity; only the tool whitelist (`h/administration.ts:43-53`) blocks it |
 | `integration.disconnect` | a device-app connection ← `connectionId` | narrow | now | ask | now | now | A (d: B) | `dev-admin:50` |
-| `plugin.remove` | a local server ← `pluginId` | destroy | now | ask | now | ask | A | `dev-admin:39`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `integration.server.secrets.set` | a local server's secrets ← `serverId` | secret | ask | ask | ask | ask | — |  |
 | `settings.plugin.enabled.set` | a plugin target ← `target`; `false` narrow / `true` approve | narrow / approve | now/ask | ask | now/ask | now/ask | B | store takes an identity; handler does not pass it (`server.ts:1746`) |
 
 ## Remote access, account link, sign-ins (9)
@@ -142,7 +140,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.hosted.cancel` | same | narrow | now | ask | now | now | A | `app-service.ts` `cancelHosted`: cancels the plugin's publish in flight by its exact operation ID, fencing it if it has not arrived |
 | `plugins.hosted.remove` | same | destroy | now | ask | now | ask | A | `app-service.ts` `removeHosted`: ends any publish in flight and destroys the plugin's cloud copy, its persistent volume and its share links |
 | `plugins.install` | a plugin ← `source` | widen-self | now | ask | now | ask | A | `pauth:390`; (d): a new plugin is outside the grant, ask for more; X11: its code runs wherever the plugin is used, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: a grant holding nothing has no tool server today; a new plugin is outside the grant and the door asks for more (the table's (d)) |
-| `plugins.version.activate` | a plugin version ← `pluginId`,`versionId` | widen-self | now | ask | now | now | A | (d): a new version is a changed target (architecture: "A granted thing that changed is not granted"); X11: what the plugin's schedules and workflows run from now on, so a connection asks unless that lineage is its own; G2: it names a plugin that exists, so a selected grant holding it reaches it as admission does (no longer a new thing) |
+| `plugins.version.activate` | a plugin version ← `pluginId`,`version` | widen-self | now | ask | now | now | A | (d): a new version is a changed target (architecture: "A granted thing that changed is not granted"); X11: what the plugin's schedules and workflows run from now on, so a connection asks unless that lineage is its own; G2: it names a plugin that exists, so a selected grant holding it reaches it as admission does (no longer a new thing) |
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; lower narrow / higher approve | narrow / approve | now/ask | ask | now/ask | now/ask | B |  |
 | `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | ask | ask | ask | ask | — | today's `plugin_account_request` |
@@ -196,7 +194,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.pool.restart` | a Cloud Computer's pooled browser ← `runnerId` | destroy | now | ask | now | nf | B |  |
 | `browser.pool.notice.seen` | a notice shown to the person | person-view | nf | nf | nf | nf | — |  |
 
-## Tabs and apps (17)
+## Tabs and apps (8)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -208,15 +206,6 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `tab.group.update` | a tab group ← `groupId` | preference | now | now | now | now | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `tab.group.delete` | a tab group ← `groupId` | preference | now | now | now | now | B | `deleteGroup(ownerId, …)` (`tab-service.ts:913`) |
 | `tab.group.close` | a tab group ← `groupId` | narrow | now | now | now | now | B | `closeGroup(actor, …)` (`tab-service.ts:1208`): closes the tabs the group has, so it answers as `tab.close` of them (added with the Electron smokes branch's command) |
-| `app.rename` | a published app ← `appId` | preference | now | ask | now | nf | B | `rename(ownerId, …)` (`app-service.ts:401`) |
-| `app.start` | an app server ← `appId` | widen-self | now | ask | now | nf | A | `AppActor` (`app-service.ts:51-53`); a connected start records the app generation in its Disconnect set |
-| `app.stop` | same | narrow | now | ask | now | nf | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `app.delete` | an app ← `appId` | destroy | now | ask | now | nf | A | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `app.access.grant` | an app's access list ← `appId` | widen-self | now | ask | now | nf | A | `app-service.ts` `grantAccess`; anyone with the link may open the app, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own |
-| `app.access.revoke` | same | narrow | now | ask | now | nf | A | `app-service.ts` `revokeAccess`: one entry, or every entry (make private); it only takes authority away |
-| `app.host.deploy` | an app's hosted deployment ← `appId` | widen-self | now | ask | now | nf | A | `app-service.ts` `deployHosted`: snapshots the app (static HTML/bundle or server folder) and publishes it to Opensteer's standalone hosted-apps service; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`) |
-| `app.host.cancel` | same | narrow | now | ask | now | nf | A | `app-service.ts` `cancelHosted`: aborts an in-flight cloud publish and cleans up partial cloud resources |
-| `app.host.remove` | same | destroy | now | ask | now | nf | A | `app-service.ts` `removeHosted`: destroys the hosted cloud container, its persistent volume, and all hosted share links |
 
 ## Automations (6)
 

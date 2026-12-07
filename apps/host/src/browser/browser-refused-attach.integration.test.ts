@@ -82,8 +82,8 @@ async function refusingHome(label: string) {
         throw new Error("unexpected");
       },
     },
-    apps: {
-      get: async () => {
+    plugins: {
+      page: async () => {
         throw new Error("unexpected");
       },
     },

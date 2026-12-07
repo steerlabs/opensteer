@@ -2107,12 +2107,7 @@ export async function admitCommand(
       : await withDatabaseTransaction(database, admit);
   if (unavailable) return { answer: "not_found", face: undefined, execution };
   const connection = execution.agentConnection;
-  if (
-    (input.command.type === "app.start" ||
-      input.command.type === "app.stop" ||
-      input.command.type === "plugins.publish") &&
-    !reach.reach
-  )
+  if (input.command.type === "plugins.publish" && !reach.reach)
     return { answer: "not_found", face: undefined, execution };
   // Connected agents (and Runs in a connected agent's lineage) never open non-HTTP(S) pages as tabs.
   if (
@@ -2267,10 +2262,7 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
     type === "plugins.server.place"
   )
     return grant.resources.some((entry) => entry.kind === "device");
-  if (
-    (type === "plugins.server.stop" || type === "app.stop") &&
-    grant.resources.some((entry) => entry.kind === "device")
-  )
+  if (type === "plugins.server.stop" && grant.resources.some((entry) => entry.kind === "device"))
     return true;
   // A new thing has nothing to be outside of: admission reaches it, and a selected grant asks.
   if (row.scope === "new") return true;
@@ -2642,16 +2634,11 @@ async function commandReach(
     };
   }
   if (
-    command.type === "app.start" ||
-    command.type === "app.stop" ||
     command.type === "plugins.server.start" ||
     command.type === "plugins.server.stop" ||
     command.type === "plugins.server.place"
   ) {
-    const pluginId =
-      command.type === "app.start" || command.type === "app.stop"
-        ? command.appId
-        : command.pluginId;
+    const pluginId = command.pluginId;
     const placement = await database
       .selectFrom("pluginRegistryPlugins as plugin")
       .innerJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
@@ -2673,7 +2660,7 @@ async function commandReach(
       !(await reachesPluginForWrite(database, execution, pluginId, placement.computerId))
     )
       return outOfReach;
-    if (command.type !== "plugins.server.stop" && command.type !== "app.stop") {
+    if (command.type !== "plugins.server.stop") {
       const target =
         command.type === "plugins.server.place"
           ? await findPlacementRunner(database, command.targetDeviceId)

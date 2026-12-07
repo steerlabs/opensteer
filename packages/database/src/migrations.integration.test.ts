@@ -1407,7 +1407,10 @@ it("keeps pre-tabs/apps history and recent places readable without live tabs", a
     before.map(({ data: _data, ...row }) => row),
   );
   expect(after.slice(places.length)).toEqual(before.slice(places.length));
-  const events = after.map(parseLegacy);
+  // `app.published` is no event of today's: the personal-state upgrade reads it as legacy activity.
+  const events = after
+    .filter((row) => (row as { type?: string }).type !== "app.published")
+    .map(parseLegacy);
   for (const event of events) expect(AgentEventViewSchema.parse(event)).toEqual(event);
   const migrated = events.slice(0, places.length).map((event, index) => {
     const place = PlaceEnteredEventViewSchema.parse(event);

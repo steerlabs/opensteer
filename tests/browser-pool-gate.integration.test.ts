@@ -5325,7 +5325,7 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      apps: { get: unused },
+      plugins: { page: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: false,

@@ -1,6 +1,4 @@
 import type {
-  App,
-  AppId,
   ComputerAppIdentity,
   ComputerViewTarget,
   RunnerId,
@@ -90,12 +88,21 @@ export interface TabServicePort {
   requireOpenPage(claims: RunToolScope, tabId: TabId): Promise<PageAgentBinding>;
   authorizeBind(claims: RunToolScope, tabId: TabId): Promise<void>;
   authorizeShow(claims: RunToolScope, tabId: TabId): Promise<void>;
-  appsChanged(appIds: AppId[]): void;
+  pluginsChanged(pluginIds: readonly string[]): void;
+}
+export interface PluginTabPort {
+  /** A plugin's page as its tab shows it; null when the plugin has no page now (or is Off). */
+  page(
+    ownerId: UserId,
+    pluginId: string,
+  ): Promise<{
+    readonly name: string;
+    readonly state: "open" | "stopped" | "failed" | "offline";
+  } | null>;
 }
 export interface AppTabPort {
-  get(ownerId: UserId, appId: AppId): Promise<App>;
   // Uses the existing personal transaction; no native or process I/O.
-  removeTabs(tx: Transaction<DatabaseSchema>, appId: AppId): Promise<TabId[]>;
+  removeTabs(tx: Transaction<DatabaseSchema>, pluginId: string): Promise<TabId[]>;
 }
 export type NativeTabTargetState = (
   | { state: "open" | "asleep" }
