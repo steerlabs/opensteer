@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { AgentGrant } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
@@ -13,6 +14,13 @@ import {
   startPrivateMachineHost,
 } from "../runtime/private-machine-host.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
+import {
+  createInProcessHomeFilesTransport,
+  testNativeFsHelperBinary,
+} from "../threads/home-files.test-support.js";
+import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
+import { RunFileRelay } from "../agents/run-file-relay.js";
+import { publishSandbox } from "./plugin-publish.test-support.js";
 
 interface PluginFixture {
   pluginFixtureFiles(revision: number): { readonly path: string; readonly content: string }[];
@@ -67,28 +75,63 @@ const linger = mutation({ input: object({ until: string(), args: string() }) }, 
   }
   return callHome(ctx, { name: "opensteer_task_create", args, key: "" });
 });
+// Calls one of this plugin's own tools through its connection's plugin_call, as an agent would.
+const callOwn = async (ctx, tool, input, key) => {
+  const found = await ctx.opensteer.home.tools.call("discover", { query: "Caller" });
+  const item = found.structuredContent.items.find((entry) => entry.name === "Caller");
+  return ctx.opensteer.home.tools.call(
+    "plugin_call",
+    { calls: { path: item.id + "." + tool, input } },
+    key ? { idempotencyKey: key } : undefined,
+  );
+};
 // A write to a plugin through the connection: what a Supervised connection asks about.
-const asking = mutation({ input: object({}) }, (ctx) =>
-  answer(async () => {
-    const found = await ctx.opensteer.home.tools.call("discover", { query: "Caller" });
-    const item = found.structuredContent.items.find((entry) => entry.name === "Caller");
-    return ctx.opensteer.home.tools.call("plugin_call", {
-      calls: { path: item.id + ".signal", input: { count: 0 } },
-    });
-  }));
+const asking = mutation({ input: object({ key: string() }) }, (ctx, { key }) =>
+  answer(() => callOwn(ctx, "signal", { count: 0 }, key)));
+// Runs long enough for the engine to be stopped under it.
+const nap = mutation({ input: object({}) }, async () => {
+  await new Promise((resolve) => setTimeout(resolve, 120000));
+  return "woke";
+});
+const slow = mutation({ input: object({ key: string() }) }, (ctx, { key }) =>
+  answer(() => callOwn(ctx, "nap", {}, key)));
+// This plugin's own read and write tools under the invocation's own authority.
+const ownRead = query({ input: object({}) }, (ctx) => answer(() => ctx.opensteer.tools.call("count", {})));
+const ownWrite = query({ input: object({}) }, (ctx) =>
+  answer(() => ctx.opensteer.tools.call("signal", { count: 0 })));
+const ownWriteFromWrite = mutation({ input: object({}) }, (ctx) =>
+  answer(() => ctx.opensteer.tools.call("signal", { count: 0 })));
 const flow = workflow({ input: object({ title: string() }) }, async (ctx, { title }) =>
   ctx.step.runMutation("create", home, {
     name: "opensteer_task_create",
     args: JSON.stringify({ mode: "async", message: "From a step", title }),
     key: "",
   }));
-const start = mutation({ input: object({ title: string() }) }, async (ctx, { title }) =>
-  (await ctx.workflows.start({ workflow: "flow", input: { title }, key: title })).id);
+// A step.do whose first attempt fails after its first Home call, told apart by the time a prior
+// step recorded (a checkpoint, so it holds however the engine retries); the retry makes the same
+// call again, then one more.
+const stepFlow = workflow({ input: object({ title: string() }) }, async (ctx, { title }) => {
+  const began = await ctx.step.do("began", async () => Date.now());
+  return ctx.step.do("create", { retries: { limit: 2, delay: "3 seconds" } }, async (step) => {
+    const create = (name) =>
+      step.opensteer.home.tools.call("opensteer_task_create", {
+        mode: "async",
+        message: "From step.do",
+        title: name,
+      });
+    await create(title);
+    if (Date.now() - began < 2000) throw new Error("The first attempt fails after its call");
+    await create(title + " retried");
+    return "done";
+  });
+});
+const start = mutation({ input: object({ title: string(), workflow: string() }) }, async (ctx, { title, workflow }) =>
+  (await ctx.workflows.start({ workflow: workflow || "flow", input: { title }, key: title })).id);
 export default defineApp({}, {
-  tools: router({ home, tools, signal, count, own, linger, start, asking }),
-  workflows: { flow },
+  tools: router({ home, tools, signal, count, own, linger, start, asking, nap, slow, ownRead, ownWrite, ownWriteFromWrite }),
+  workflows: { flow, stepFlow },
   schedules: {
-    asked: userInterval({ hours: 1 }, asking, {}),
+    asked: userInterval({ hours: 1 }, asking, { key: "scheduled-ask" }),
   },
 });`;
 
@@ -102,8 +145,14 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
     const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
     close.unshift(() => registry.close());
+    const relay = new RunFileRelay();
+    let homeFiles: HomeFilesTransport;
     host = await startPrivateMachineHost(database.url, {
       logger: false,
+      homeFilesTransport: {
+        relay,
+        requestHomeFile: (...args) => homeFiles.requestHomeFile(...args),
+      },
       pluginEngine: {
         npmRegistry: registry.origin,
         catalogUrl: `${registry.origin}/catalog`,
@@ -111,25 +160,26 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       },
     });
     close.unshift(() => host.close());
+    homeFiles = createInProcessHomeFilesTransport({
+      relay,
+      runnerId: host.agentHome.computerId,
+      agentHomePath: host.agentHome.path,
+      helperBinary: testNativeFsHelperBinary,
+    }).transport;
     const machine = await connectCallerMachine(host, {
       name: "Home computer",
       token: host.hostingRunnerEnrollmentToken,
     });
     close.unshift(() => machine.close());
-    const installed = (await host.runtime.plugins.install(
-      {
-        kind: "files",
-        name: "Caller",
-        files: [
-          ...pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
-          { path: "index.ts", content: pluginSource },
-        ],
-      },
-      { caller: "personal", mode: "automatic" } as never,
-    )) as { status: string; plugin?: { id: string } };
-    if (installed.status !== "installed")
-      throw new Error(`The plugin did not build: ${JSON.stringify(installed)}`);
-    pluginId = installed.plugin!.id;
+    // Published as the person would: the sandbox source is a folder in Agent home.
+    ({ pluginId } = await publishSandbox(host, {
+      name: "Caller",
+      folder: "caller-plugin",
+      files: [
+        ...pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
+        { path: "index.ts", content: pluginSource },
+      ],
+    }));
   }, 300_000);
   afterAll(async () => {
     for (const step of close) await step().catch(() => undefined);
@@ -250,7 +300,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
   });
 
   it(
-    "asks the person for a Supervised schedule's call and runs it once when allowed",
+    "ends a Supervised schedule's asking call with its Request, and runs it once by key when allowed",
     { timeout: 90_000 },
     async () => {
       await connect({
@@ -305,6 +355,30 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         });
       const [request, ...more] = await pending();
       expect(more).toEqual([]);
+      // The scheduled invocation was not held for the person: it ended while the Request is
+      // still open.
+      const scheduled = await vi.waitFor(
+        async () => {
+          const { rows } = await sql<{ status: string; finished_at: Date | null }>`
+            select status, finished_at from plugin_engine.plugin_engine_scheduled_runs
+            where app = ${pluginId} and name = 'asked'`.execute(host.store.database);
+          expect(rows).toHaveLength(1);
+          expect(rows[0]!.status).not.toBe("running");
+          return rows[0]!;
+        },
+        { timeout: 15_000 },
+      );
+      expect(scheduled.status).toBe("succeeded");
+      expect(await pending()).toEqual([request]);
+      // The same key from another invocation answers at once with the open Request.
+      const asked = (await run("asking", { key: "scheduled-ask" })) as {
+        value?: { structuredContent?: Record<string, unknown> };
+      };
+      expect(asked.value?.structuredContent, JSON.stringify(asked)).toMatchObject({
+        status: "pending",
+        requestId: request!.id,
+      });
+      expect(await pending()).toEqual([request]);
       expect(await written()).toBe(0);
       await testRpcData(
         host.origin,
@@ -318,8 +392,18 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         },
         owner(),
       );
-      await vi.waitFor(async () => expect(await written()).toBe(1), { timeout: 15_000 });
       expect(await pending()).toEqual([]);
+      // A later invocation with the same key reads the outcome: the allowed call runs then, once.
+      type Answer = { value?: { structuredContent?: Record<string, unknown> } };
+      const outcome = (await run("asking", { key: "scheduled-ask" })) as Answer;
+      expect(outcome.value?.structuredContent, JSON.stringify(outcome)).toMatchObject({
+        status: "completed",
+      });
+      expect(await written()).toBe(1);
+      // The same receipt again (a stored record, so its keys may come back in another order).
+      const again = (await run("asking", { key: "scheduled-ask" })) as Answer;
+      expect(again.value?.structuredContent).toEqual(outcome.value?.structuredContent);
+      expect(await written()).toBe(1);
       await testRpcData(
         host.origin,
         "commands.dispatch",
@@ -343,7 +427,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         grant: { scope: "selected", tasks: true, resources: [] },
         accessMode: "full-access",
       });
-      await runRaw("start", { title: "Step task" });
+      await runRaw("start", { title: "Step task", workflow: "" });
       await vi
         .waitFor(async () => expect(await tasksTitled("Step task")).toHaveLength(1), {
           timeout: 30_000,
@@ -483,6 +567,164 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     await call;
     expect(await tasksTitled("After invoker")).toEqual([]);
   });
+
+  it("admits an agent's own-tool call from sandbox code by the called tool's effect", async () => {
+    const callAs = async (access: "read" | "read-write", tool: string) => {
+      const agent = await connectAgent(host, {
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access }],
+      });
+      try {
+        const root = (await agent.call("discover", { query: "Caller" })).structuredContent as {
+          items: { id: string; name: string }[];
+        };
+        const item = root.items.find(({ name }) => name === "Caller");
+        const reply = await agent.call("plugin_call", {
+          calls: { path: `${item!.id}.${tool}`, input: {} },
+          operationKey: `effect-${randomUUID()}`,
+        });
+        return JSON.stringify(reply.structuredContent);
+      } finally {
+        await agent.close();
+      }
+    };
+    // A read grant reaches the plugin's read tool and not its write tool, which reads as absent.
+    const read = await callAs("read", "ownRead");
+    expect(read).toContain("7");
+    expect(read).not.toContain("failed");
+    const write = await callAs("read", "ownWrite");
+    expect(write).toContain('\\"code\\":\\"not_found\\"');
+    expect(write).toContain("That item is unavailable.");
+    // Under a read-write grant a write tool's call may write; a read tool's call still may not.
+    expect(await callAs("read-write", "ownWriteFromWrite")).not.toContain("failed");
+    expect(await callAs("read-write", "ownWrite")).toContain('\\"code\\":\\"not_found\\"');
+  });
+
+  it(
+    "names a step.do body's calls by the step, so a retried attempt repeats them",
+    { timeout: 90_000 },
+    async () => {
+      await connect({
+        grant: { scope: "selected", tasks: true, resources: [] },
+        accessMode: "full-access",
+      });
+      await runRaw("start", { title: "Do task", workflow: "stepFlow" });
+      await vi
+        .waitFor(async () => expect(await tasksTitled("Do task retried")).toHaveLength(1), {
+          timeout: 60_000,
+        })
+        .catch(async (error: unknown) => {
+          const runs = await sql`select * from plugin_engine.plugin_engine_workflow_runs
+          where app = ${pluginId}`.execute(host.store.database);
+          const first = await tasksTitled("Do task");
+          const read = await testRpcData(
+            host.origin,
+            "plugins.workflow.runs",
+            { pluginId, workflow: "stepFlow" },
+            owner(),
+          );
+          throw new Error(
+            `${String(error)} first=${first.length} read=${JSON.stringify(read)} runs=${JSON.stringify(
+              (runs.rows as Record<string, unknown>[]).map(({ encrypted: _, ...row }) => row),
+            )}`,
+          );
+        });
+      // The failed attempt's call and the retry's first call are one call: one task.
+      expect(await tasksTitled("Do task")).toHaveLength(1);
+    },
+  );
+
+  it(
+    "reads what a stopped engine was doing as unknown, and a retry with the same key reads the same receipt",
+    { timeout: 180_000 },
+    async () => {
+      await connect({
+        grant: {
+          scope: "selected",
+          tasks: false,
+          resources: [
+            { kind: "plugin", target: { kind: "installed", pluginId }, access: "read-write" },
+          ],
+        },
+        accessMode: "full-access",
+      });
+      const binding = (await pluginConnection())!;
+      const database = host.store.database;
+      const started = new Date();
+      const key = `nap-${randomUUID()}`;
+      const first = runRaw("slow", { key }).catch((error: unknown) => error);
+      const napping = await vi.waitFor(
+        async () => {
+          const row = await database
+            .selectFrom("pluginExecutions")
+            .select(["id", "engineProcess"])
+            .where("connectionId", "=", binding.id)
+            .where("state", "=", "running")
+            .where("engineUnsent", "is", null)
+            .where("createdAt", ">=", started)
+            .executeTakeFirstOrThrow();
+          if (!row.engineProcess) throw new Error("The call has not reached the engine");
+          return row;
+        },
+        { timeout: 30_000 },
+      );
+      const pid = napping.engineProcess!.pid;
+      // Stops only this Host's own engine, a child of this test process, without its shutdown.
+      expect(
+        Number(
+          execFileSync("ps", ["-o", "ppid=", "-p", String(pid)])
+            .toString()
+            .trim(),
+        ),
+      ).toBe(process.pid);
+      process.kill(pid, "SIGUSR2");
+      await first;
+      // The owner's call and the call it made through the plugin's connection both read unknown.
+      await vi.waitFor(
+        async () => {
+          const rows = await database
+            .selectFrom("pluginExecutions")
+            .select(["contactLostAt", "ownerCallDigest", "connectionId"])
+            .where("createdAt", ">=", started)
+            .execute();
+          const outer = rows.filter((row) => row.ownerCallDigest !== null);
+          const inner = rows.filter((row) => row.connectionId === binding.id);
+          expect(outer).toHaveLength(1);
+          expect(inner).toHaveLength(1);
+          expect(outer[0]!.contactLostAt).not.toBeNull();
+          expect(inner[0]!.contactLostAt).not.toBeNull();
+        },
+        { timeout: 30_000 },
+      );
+      const operations = await database
+        .selectFrom("agentOperations")
+        .select("id")
+        .where("connectionId", "=", binding.id)
+        .where("tool", "=", "plugin_call")
+        .where("createdAt", ">=", started)
+        .execute();
+      expect(operations).toHaveLength(1);
+      // The engine comes back; the same key in a new invocation reads the same receipt, unknown,
+      // and nothing runs again.
+      await vi.waitFor(async () => expect(await run("count", {})).toBe(7), { timeout: 60_000 });
+      const retried = (await run("slow", { key })) as {
+        value?: { structuredContent?: Record<string, unknown> };
+      };
+      expect(retried.value?.structuredContent, JSON.stringify(retried)).toMatchObject({
+        status: "unknown",
+        operationId: operations[0]!.id,
+      });
+      expect(
+        await database
+          .selectFrom("pluginExecutions")
+          .select("id")
+          .where("connectionId", "=", binding.id)
+          .where("createdAt", ">=", started)
+          .execute(),
+      ).toHaveLength(1);
+    },
+  );
 
   async function runRaw(tool: string, input: Record<string, string | number>) {
     return (
