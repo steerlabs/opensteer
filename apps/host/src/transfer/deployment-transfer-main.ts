@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, constants as fsConstants } from "node:fs";
-import { link, lstat, open, rm } from "node:fs/promises";
+import { link, lstat, open, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
@@ -17,10 +17,14 @@ import {
 const usage = `Usage, with the Host's own configuration in the environment:
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|-> --kind change|restore
+      (--data-key-file <file> | --unauthenticated-plain-archive)
       [--promote-runner <runnerId>] [--agent-home <dir>] [--credential-key-out <file>]
 
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
-computer, into its empty database and folders. A summary goes to stderr as one JSON line.
+computer, into its empty database and folders. It takes a sealed archive and the file holding its
+data key (32 bytes, base64url) from the Opensteer account; nothing proves where a plain archive came
+from, so adopting one takes --unauthenticated-plain-archive. A summary goes to stderr as one JSON
+line.
 Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").`;
 
 /**
@@ -58,6 +62,14 @@ export async function writeFileWhole<Result>(
   }
 }
 
+async function readDataKey(path: string): Promise<Buffer> {
+  const encoded = (await readFile(path, "utf8")).trim();
+  const key = Buffer.from(encoded, "base64url");
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(encoded) || key.byteLength !== 32)
+    throw new Error("The data key file must hold 32 bytes in base64url form");
+  return key;
+}
+
 /** Exit status: 0 done, 1 failed, 2 usage, 3 update this computer's Opensteer first. */
 export async function deploymentTransferMain(
   argv: readonly string[],
@@ -74,6 +86,8 @@ export async function deploymentTransferMain(
       "promote-runner": { type: "string" },
       "agent-home": { type: "string" },
       "credential-key-out": { type: "string" },
+      "data-key-file": { type: "string" },
+      "unauthenticated-plain-archive": { type: "boolean", default: false },
       help: { type: "boolean", default: false },
     },
     strict: true,
@@ -102,14 +116,21 @@ export async function deploymentTransferMain(
     );
     return 0;
   }
-  if (!values.input || (values.kind !== "change" && values.kind !== "restore")) {
+  if (
+    !values.input ||
+    (values.kind !== "change" && values.kind !== "restore") ||
+    Boolean(values["data-key-file"]) === values["unauthenticated-plain-archive"]
+  ) {
     process.stderr.write(`${usage}\n`);
     return 2;
   }
   try {
+    const input = values.input === "-" ? process.stdin : createReadStream(values.input);
     const result = await adoptDeployment(
       config,
-      values.input === "-" ? process.stdin : createReadStream(values.input),
+      values["data-key-file"]
+        ? { sealed: input, dataKey: await readDataKey(values["data-key-file"]) }
+        : { unauthenticatedPlain: input },
       {
         kind: values.kind,
         ...(values["promote-runner"]

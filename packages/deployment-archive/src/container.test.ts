@@ -20,11 +20,13 @@ import { Header, list } from "tar";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ArchiveFormatError,
+  SealedArchiveError,
   packArchive,
+  sealArchive,
   unpackArchive,
   type ArchiveManifest,
   type ArchiveTreeRoot,
-  type ArchiveUnpackTargets,
+  type ArchiveStaging,
 } from "./index.js";
 
 const manifest: ArchiveManifest = {
@@ -53,10 +55,24 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-function targetsUnder(
+/** Unpacks a plain archive into `directory`, one staging folder per tree. */
+async function unpackPlain(
+  source: Readable,
   directory: string,
-  seen: { dump?: Buffer; key?: Buffer; manifest?: ArchiveManifest } = {},
-): ArchiveUnpackTargets {
+  seen: { manifest?: ArchiveManifest } = {},
+): Promise<{ readonly manifest: ArchiveManifest; readonly credentialKey: Buffer }> {
+  return unpackArchive({ unauthenticatedPlain: source }, async (value) =>
+    stagingUnder(directory, seen, value),
+  );
+}
+
+async function stagingUnder(
+  directory: string,
+  seen: { manifest?: ArchiveManifest },
+  value: ArchiveManifest,
+): Promise<ArchiveStaging> {
+  seen.manifest = value;
+  await mkdir(directory, { recursive: true });
   const trees = Object.fromEntries(
     (
       [
@@ -69,18 +85,7 @@ function targetsUnder(
       ] as const
     ).map((name) => [name, join(directory, name.replace("/", "-"))]),
   ) as Record<ArchiveTreeRoot, string>;
-  return {
-    onManifest: async (value) => {
-      seen.manifest = value;
-    },
-    database: async (dump) => {
-      seen.dump = await buffer(dump);
-    },
-    trees,
-    onCredentialKey: async (key) => {
-      seen.key = key;
-    },
-  };
+  return { databaseDumpPath: join(directory, "database.dump"), trees };
 }
 
 async function sourceArchive(): Promise<Buffer> {
@@ -132,12 +137,11 @@ describe("the plaintext container", () => {
     expect(listed.at(-1)).toBe("keys/credential-key");
     expect(listed).toContain(`agent-home/deep/${"x".repeat(120)}/notes.md`);
 
-    const seen: { dump?: Buffer; key?: Buffer; manifest?: ArchiveManifest } = {};
     const out = join(root, "out");
-    const read = await unpackArchive(Readable.from([archive]), targetsUnder(out, seen));
-    expect(read).toEqual(manifest);
-    expect(seen.dump?.toString()).toBe("PGDMP-fake");
-    expect(seen.key).toEqual(Buffer.alloc(32, 9));
+    const read = await unpackPlain(Readable.from([archive]), out);
+    expect(read.manifest).toEqual(manifest);
+    expect(await readFile(join(out, "database.dump"), "utf8")).toBe("PGDMP-fake");
+    expect(read.credentialKey).toEqual(Buffer.alloc(32, 9));
     const home = join(out, "agent-home");
     expect(await readFile(join(home, "deep", "x".repeat(120), "notes.md"), "utf8")).toBe("hello");
     expect((await stat(join(home, "run.sh"))).mode & 0o777).toBe(0o755);
@@ -252,22 +256,16 @@ describe("the plaintext container", () => {
     const out = join(root, "out");
     await mkdir(join(out, "agent-home"), { recursive: true });
     await writeFile(join(out, "agent-home", "run.sh"), "mine");
-    await expect(unpackArchive(Readable.from([archive]), targetsUnder(out))).rejects.toThrow(
-      /EEXIST/u,
-    );
+    await expect(unpackPlain(Readable.from([archive]), out)).rejects.toThrow(/EEXIST/u);
     expect(await readFile(join(out, "agent-home", "run.sh"), "utf8")).toBe("mine");
   });
 
   it("refuses before writing anything when the manifest is refused", async () => {
     const archive = await sourceArchive();
     const out = join(root, "out");
-    const targets = targetsUnder(out);
     await expect(
-      unpackArchive(Readable.from([archive]), {
-        ...targets,
-        onManifest: async () => {
-          throw new Error("Update Opensteer on this computer");
-        },
+      unpackArchive({ unauthenticatedPlain: Readable.from([archive]) }, async () => {
+        throw new Error("Update Opensteer on this computer");
       }),
     ).rejects.toThrow("Update Opensteer");
     await expect(readdir(out)).rejects.toThrow(/ENOENT/u);
@@ -279,9 +277,71 @@ describe("the plaintext container", () => {
       Readable.from([archive]).pipe((await import("node:zlib")).createGunzip()),
     );
     const cut = gzipSync(raw.subarray(0, raw.length - 2048));
-    await expect(
-      unpackArchive(Readable.from([cut]), targetsUnder(join(root, "out"))),
-    ).rejects.toThrow(ArchiveFormatError);
+    await expect(unpackPlain(Readable.from([cut]), join(root, "out"))).rejects.toThrow(
+      ArchiveFormatError,
+    );
+  });
+
+  describe("a sealed archive", () => {
+    const dataKey = Buffer.alloc(32, 3);
+    const sealed = async (
+      header = { archiveId: manifest.archiveId, deploymentId: manifest.deploymentId },
+    ) =>
+      buffer(
+        Readable.from([await sourceArchive()]).pipe(
+          sealArchive(dataKey, header, { chunkBytes: 4096 }),
+        ),
+      );
+
+    it("unpacks with its data key", async () => {
+      const out = join(root, "out");
+      const read = await unpackArchive(
+        { sealed: Readable.from([await sealed()]), dataKey },
+        (value) => stagingUnder(out, {}, value),
+      );
+      expect(read.manifest).toEqual(manifest);
+      expect(read.credentialKey).toEqual(Buffer.alloc(32, 9));
+    });
+
+    it("refuses a wrong key before anything is staged", async () => {
+      const out = join(root, "out");
+      await expect(
+        unpackArchive(
+          { sealed: Readable.from([await sealed()]), dataKey: Buffer.alloc(32, 4) },
+          (value) => stagingUnder(out, {}, value),
+        ),
+      ).rejects.toThrow(SealedArchiveError);
+      await expect(readdir(out)).rejects.toThrow(/ENOENT/u);
+    });
+
+    it("refuses a header that names another archive than its manifest", async () => {
+      const other = await sealed({
+        archiveId: "arc_00000000-0000-4000-8000-0000000000ff",
+        deploymentId: manifest.deploymentId,
+      });
+      await expect(
+        unpackArchive({ sealed: Readable.from([other]), dataKey }, (value) =>
+          stagingUnder(join(root, "out"), {}, value),
+        ),
+      ).rejects.toThrow(/header does not match/u);
+    });
+
+    it("refuses an archive cut at a chunk boundary, after staging but before returning", async () => {
+      const whole = await sealed();
+      let offset = 8 + 1 + 4 + 32;
+      for (let field = 0; field < 2; field += 1) offset += 2 + whole.readUInt16BE(offset);
+      const ends: number[] = [];
+      while (offset < whole.length) {
+        offset += 5 + whole.readUInt32BE(offset + 1) + 16;
+        ends.push(offset);
+      }
+      const cut = whole.subarray(0, ends.at(-2));
+      await expect(
+        unpackArchive({ sealed: Readable.from([cut]), dataKey }, (value) =>
+          stagingUnder(join(root, "out"), {}, value),
+        ),
+      ).rejects.toThrow();
+    });
   });
 
   describe("reads to a clean end of the compressed stream", () => {
@@ -309,9 +369,7 @@ describe("the plaintext container", () => {
       ["a missing gzip footer", async () => gzipSync(await plain()).subarray(0, -8)],
     ])("refuses %s", async (_name, make) => {
       const archive = await make();
-      await expect(
-        unpackArchive(Readable.from([archive]), targetsUnder(join(root, "out"))),
-      ).rejects.toThrow();
+      await expect(unpackPlain(Readable.from([archive]), join(root, "out"))).rejects.toThrow();
     });
 
     it("fails when the source fails after the end marker", async () => {
@@ -322,9 +380,7 @@ describe("the plaintext container", () => {
           throw new Error("the source broke");
         })(),
       );
-      await expect(unpackArchive(failing, targetsUnder(join(root, "out")))).rejects.toThrow(
-        "the source broke",
-      );
+      await expect(unpackPlain(failing, join(root, "out"))).rejects.toThrow("the source broke");
     });
   });
 
@@ -371,9 +427,9 @@ describe("the plaintext container", () => {
       ["a second manifest", entry("manifest.json", "File", Buffer.from("{}"))],
     ])("%s", async (_name, bad) => {
       const out = join(root, "out");
-      await expect(
-        unpackArchive(Readable.from([archiveOf(bad)]), targetsUnder(out)),
-      ).rejects.toThrow(ArchiveFormatError);
+      await expect(unpackPlain(Readable.from([archiveOf(bad)]), out)).rejects.toThrow(
+        ArchiveFormatError,
+      );
       await expect(stat(join(root, "escape"))).rejects.toThrow();
     });
 
@@ -381,9 +437,9 @@ describe("the plaintext container", () => {
       const bad = gzipSync(
         Buffer.concat([entry("database.dump", "File", Buffer.from("x")), Buffer.alloc(1024)]),
       );
-      await expect(
-        unpackArchive(Readable.from([bad]), targetsUnder(join(root, "out"))),
-      ).rejects.toThrow(ArchiveFormatError);
+      await expect(unpackPlain(Readable.from([bad]), join(root, "out"))).rejects.toThrow(
+        ArchiveFormatError,
+      );
     });
 
     it("an archive missing a tree its manifest lists", async () => {
@@ -393,29 +449,29 @@ describe("the plaintext container", () => {
         entry("agent-home/", "Directory"),
         key,
       );
-      await expect(
-        unpackArchive(Readable.from([archive]), targetsUnder(join(root, "out"))),
-      ).rejects.toThrow(/missing a tree/u);
+      await expect(unpackPlain(Readable.from([archive]), join(root, "out"))).rejects.toThrow(
+        /missing a tree/u,
+      );
     });
 
     it("an entry in a tree the manifest does not list", async () => {
       const archive = archiveOf(entry("host/apps/", "Directory"));
-      await expect(
-        unpackArchive(Readable.from([archive]), targetsUnder(join(root, "out"))),
-      ).rejects.toThrow(/does not list/u);
+      await expect(unpackPlain(Readable.from([archive]), join(root, "out"))).rejects.toThrow(
+        /does not list/u,
+      );
     });
 
     it("an entry before its tree's root", async () => {
       const archive = archiveOf(entry("agent-home/a", "File", Buffer.from("x")));
-      await expect(
-        unpackArchive(Readable.from([archive]), targetsUnder(join(root, "out"))),
-      ).rejects.toThrow(/before its tree's root/u);
+      await expect(unpackPlain(Readable.from([archive]), join(root, "out"))).rejects.toThrow(
+        /before its tree's root/u,
+      );
     });
 
     it("an archive with no credential key", async () => {
-      await expect(
-        unpackArchive(Readable.from([archiveOf()]), targetsUnder(join(root, "out"))),
-      ).rejects.toThrow(/credential key/u);
+      await expect(unpackPlain(Readable.from([archiveOf()]), join(root, "out"))).rejects.toThrow(
+        /credential key/u,
+      );
     });
   });
 });

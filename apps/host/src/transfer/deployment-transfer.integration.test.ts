@@ -1,10 +1,21 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
-import { createId, type EnvironmentId } from "@opensteer/core";
+import { createId, type DeploymentId, type EnvironmentId } from "@opensteer/core";
 import type { HostConfig } from "@opensteer/config";
 import {
   beginDeploymentAdoption,
@@ -22,7 +33,7 @@ import {
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
 import { createStoreFixture, enrollTestRunner } from "@opensteer/database/test-support/store";
-import { packArchive, type ArchiveManifest } from "@opensteer/deployment-archive";
+import { packArchive, sealArchive, type ArchiveManifest } from "@opensteer/deployment-archive";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
@@ -101,6 +112,28 @@ async function computer(
   return { directory, config, close: () => rm(directory, { recursive: true, force: true }) };
 }
 
+/** The data key the Opensteer account makes for an archive; each test makes its own. */
+const dataKey = randomBytes(32);
+
+/** Exports a Home sealed, as every archive the product adopts is. */
+async function exportSealed(
+  config: HostConfig,
+  path: string,
+  deploymentId: DeploymentId,
+  options: { readonly quiesced: boolean; readonly agentHome: string },
+) {
+  const archiveId = `arc_${randomUUID()}` as const;
+  const sealing = sealArchive(dataKey, { archiveId, deploymentId }, { chunkBytes: 64 * 1024 });
+  const written = pipeline(sealing, createWriteStream(path, { flags: "wx" }));
+  const result = await exportDeployment(config, sealing, { ...options, archiveId });
+  await written;
+  return result;
+}
+
+function sealedFile(path: string) {
+  return { sealed: createReadStream(path), dataKey };
+}
+
 async function seedSource(bin: string, kind: "change" | "restore") {
   const fixture = await createStoreFixture();
   const run = await fixture.startRunFixture(kind);
@@ -136,11 +169,10 @@ it(
       const bin = await postgresTools(scratch);
       const { run, occurrence, source, credentialKey, hostKeys } = await seedSource(bin, "change");
       const archivePath = join(scratch, "home.osarchive");
-      const exported = await exportDeployment(
-        source.config,
-        createWriteStream(archivePath, { flags: "wx" }),
-        { quiesced: true, agentHome: source.config.personal!.agentHome },
-      );
+      const exported = await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
       expect(exported.manifest).toMatchObject({
         deploymentId: run.deploymentId,
         quiesced: true,
@@ -149,7 +181,7 @@ it(
 
       const target = await emptyDatabase();
       const destination = await computer("destination", target.url, bin);
-      const adopted = await adoptDeployment(destination.config, createReadStream(archivePath), {
+      const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {
         kind: "change",
       });
       expect(adopted.adoption).toMatchObject({
@@ -276,7 +308,7 @@ it(
       // A second adoption into what is now a Home is refused before anything is written.
       const again = await computer("again", target.url, bin);
       await expect(
-        adoptDeployment(again.config, createReadStream(archivePath), { kind: "change" }),
+        adoptDeployment(again.config, sealedFile(archivePath), { kind: "change" }),
       ).rejects.toThrow(/database is not empty/u);
       await again.close();
       await destination.close();
@@ -324,7 +356,7 @@ it(
         tokenSuffix: `device-${deviceRunnerId}`,
       });
       const archivePath = join(scratch, "backup.osarchive");
-      await exportDeployment(source.config, createWriteStream(archivePath, { flags: "wx" }), {
+      await exportSealed(source.config, archivePath, run.deploymentId, {
         quiesced: false,
         agentHome: source.config.personal!.agentHome,
       });
@@ -332,7 +364,7 @@ it(
       const target = await emptyDatabase();
       const destination = await computer("studio", target.url, bin, deviceEnvironmentId);
       const now = new Date();
-      const adopted = await adoptDeployment(destination.config, createReadStream(archivePath), {
+      const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {
         kind: "restore",
         promoteRunnerId: deviceRunnerId,
         now: () => now,
@@ -381,6 +413,122 @@ it(
   wholeLoopMs,
 );
 
+/** The same tools, with a pg_restore that leaves a mark each time it starts. */
+async function watchedTools(bin: string, directory: string) {
+  const watched = join(directory, "watched-bin");
+  const mark = join(directory, "pg_restore-ran");
+  await mkdir(watched);
+  await writeFile(join(watched, "pg_dump"), `#!/bin/sh\nexec "${join(bin, "pg_dump")}" "$@"\n`);
+  await writeFile(
+    join(watched, "pg_restore"),
+    `#!/bin/sh\necho ran >> "${mark}"\nexec "${join(bin, "pg_restore")}" "$@"\n`,
+  );
+  await chmod(join(watched, "pg_dump"), 0o700);
+  await chmod(join(watched, "pg_restore"), 0o700);
+  return {
+    bin: watched,
+    ran: () =>
+      readFile(mark, "utf8").then(
+        () => true,
+        () => false,
+      ),
+  };
+}
+
+/** Each chunk frame of a sealed archive, after its header. */
+function sealedFrames(sealed: Buffer) {
+  let offset = 8 + 1 + 4 + 32;
+  for (let field = 0; field < 2; field += 1) offset += 2 + sealed.readUInt16BE(offset);
+  const headerEnd = offset;
+  const frames: { start: number; end: number }[] = [];
+  while (offset < sealed.length) {
+    const end = offset + 5 + sealed.readUInt32BE(offset + 1) + 16;
+    frames.push({ start: offset, end });
+    offset = end;
+  }
+  return { headerEnd, frames };
+}
+
+it(
+  "refuses an altered, cut or reordered sealed archive before pg_restore runs, placing nothing",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-tamper-")));
+    try {
+      const tools = await watchedTools(await postgresTools(scratch), scratch);
+      const { run, source } = await seedSource(tools.bin, "change");
+      // Enough that the archive is many chunks.
+      await writeFile(
+        join(source.config.personal!.agentHome, "noise.bin"),
+        randomBytes(512 * 1024),
+      );
+      const archivePath = join(scratch, "home.osarchive");
+      await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
+      const whole = await readFile(archivePath);
+      const { headerEnd, frames } = sealedFrames(whole);
+      expect(frames.length).toBeGreaterThanOrEqual(4);
+      const flip = (offset: number) => {
+        const copy = Buffer.from(whole);
+        copy[offset]! ^= 0x01;
+        return copy;
+      };
+      const middle = frames[Math.floor(frames.length / 2)]!;
+      const last = frames.at(-1)!;
+      const variants: [string, Buffer][] = [
+        ["a header bit", flip(20)],
+        // The manifest is the first bytes of the first chunk.
+        ["a manifest bit", flip(frames[0]!.start + 5 + 100)],
+        ["a middle chunk bit", flip(middle.start + 5 + 10)],
+        ["a last chunk bit", flip(last.end - 20)],
+        ["a cut at a chunk boundary", whole.subarray(0, last.start)],
+        ["a cut inside the last chunk", whole.subarray(0, last.end - 1)],
+        [
+          "two chunks swapped",
+          Buffer.concat([
+            whole.subarray(0, frames[1]!.start),
+            whole.subarray(frames[2]!.start, frames[2]!.end),
+            whole.subarray(frames[1]!.start, frames[1]!.end),
+            whole.subarray(frames[3]!.start),
+          ]),
+        ],
+      ];
+      expect(headerEnd).toBe(frames[0]!.start);
+      for (const [name, bytes] of variants) {
+        const target = await emptyDatabase();
+        const destination = await computer("tampered", target.url, tools.bin);
+        const path = join(scratch, `${name.replaceAll(" ", "-")}.osarchive`);
+        await writeFile(path, bytes);
+        await expect(
+          adoptDeployment(destination.config, sealedFile(path), { kind: "change" }),
+          name,
+        ).rejects.toThrow();
+        expect(await tools.ran(), name).toBe(false);
+        expect(await readdir(destination.config.dataDirectory).catch(() => []), name).toEqual([
+          "host-instance.json",
+        ]);
+        await expect(readdir(destination.config.personal!.agentHome), name).rejects.toThrow(
+          /ENOENT/u,
+        );
+        expect((await readdir(destination.directory)).sort(), name).toEqual(["data"]);
+        await destination.close();
+      }
+
+      // The same archive, untouched, goes through.
+      const target = await emptyDatabase();
+      const destination = await computer("intact", target.url, tools.bin);
+      await adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" });
+      expect(await tools.ran()).toBe(true);
+      await destination.close();
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs * 2,
+);
+
 it("refuses an archive a newer Opensteer made, writing nothing", async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-newer-")));
   try {
@@ -415,9 +563,11 @@ it("refuses an archive a newer Opensteer made, writing nothing", async () => {
       },
       createWriteStream(archivePath, { flags: "wx" }),
     );
-    const error = await adoptDeployment(destination.config, createReadStream(archivePath), {
-      kind: "change",
-    }).catch((caught: unknown) => caught);
+    const error = await adoptDeployment(
+      destination.config,
+      { unauthenticatedPlain: createReadStream(archivePath) },
+      { kind: "change" },
+    ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(DeploymentArchiveNeedsUpdateError);
     expect((error as Error).message).toMatch(/^Update Opensteer on this computer\./u);
     expect(await databaseIsEmpty(target.database)).toBe(true);

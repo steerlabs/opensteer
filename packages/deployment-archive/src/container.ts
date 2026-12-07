@@ -1,15 +1,11 @@
 import { constants as fsConstants, existsSync, type Stats } from "node:fs";
 import { lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import { Header, Pax } from "tar";
-import {
-  noFollowFlag,
-  setPrivateDirectoryMode,
-  setPrivateHandleMode,
-} from "@opensteer/shared/privateFiles";
+import { noFollowFlag, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
 import {
   ArchiveManifestSchema,
   archiveCredentialKeyEntry,
@@ -20,6 +16,7 @@ import {
   type ArchiveManifest,
   type ArchiveTreeRoot,
 } from "./manifest.js";
+import { openArchive, type SealedArchiveHeader } from "./sealing.js";
 
 const block = 512;
 const zeroBlock = Buffer.alloc(block);
@@ -423,36 +420,75 @@ async function writeAll(handle: FileHandle, bytes: Buffer): Promise<void> {
   }
 }
 
-/** Where an archive's contents go on this computer. */
-export interface ArchiveUnpackTargets {
-  /** Checked before anything is written: refuse here and nothing has been touched. */
-  readonly onManifest: (manifest: ArchiveManifest) => Promise<void>;
-  /** Receives `database.dump`; resolves once it has taken all of it. */
-  readonly database: (dump: Readable) => Promise<void>;
-  /** Each tree's directory. Each must be absent or empty; nothing in it is ever overwritten. */
+/** Where an archive's contents are staged on this computer until the whole archive is proved. */
+export interface ArchiveStaging {
+  /** Created exclusively; receives `database.dump`. */
+  readonly databaseDumpPath: string;
+  /** Each tree's staging directory: absent, in a directory that exists. */
   readonly trees: Readonly<Record<ArchiveTreeRoot, string>>;
-  readonly onCredentialKey: (key: Buffer) => Promise<void>;
 }
 
 /**
- * Reads a plaintext container strictly. Anything but a directory or a regular file, an absolute
- * path, `..`, a path outside the known roots, or an entry out of order is refused. Files are
+ * An archive to read. A sealed one is the product's only kind: its data key is the trust (see
+ * `unpackArchive`). A plain one proves nothing about where it came from; only an operator who
+ * vouches for the file says so, by naming it unauthenticated.
+ */
+export type ArchiveInput =
+  | { readonly sealed: Readable; readonly dataKey: Buffer }
+  | { readonly unauthenticatedPlain: Readable };
+
+export interface UnpackedArchive {
+  readonly manifest: ArchiveManifest;
+  readonly credentialKey: Buffer;
+}
+
+/**
+ * Reads an archive strictly into staging. Anything but a directory or a regular file, an absolute
+ * path, `..`, a path outside the manifest's trees, or an entry out of order is refused. Files are
  * created exclusively with their archived modes; owners are not restored.
+ *
+ * Where the trust comes from: a sealed archive opens only with the data key the Opensteer account
+ * service made for it (wrapped by its KMS key, and handed only to the computer adopting it), so
+ * what it holds was written by a Home that had that key. Each chunk is authenticated in order
+ * before any of its bytes are read here, but a chunk only proves itself, not that the archive goes
+ * on: until the final chunk authenticates, the source ends and gzip ends cleanly, everything is
+ * still staging. This returns only then, and the caller uses nothing staged before it returns.
  */
 export async function unpackArchive(
-  source: Readable,
-  targets: ArchiveUnpackTargets,
-): Promise<ArchiveManifest> {
+  input: ArchiveInput,
+  onManifest: (manifest: ArchiveManifest) => Promise<ArchiveStaging>,
+): Promise<UnpackedArchive> {
+  let sealedHeader: SealedArchiveHeader | undefined;
   const gunzip = createGunzip();
   const stop = new AbortController();
   // One pipeline: a failure anywhere upstream fails the read, and the read finishes only once the
-  // source has ended and gzip has checked its own end.
-  const flowing = pipeline(source, gunzip, { signal: stop.signal });
+  // source has ended, the seal has proved its end, and gzip has checked its own end.
+  const flowing =
+    "sealed" in input
+      ? pipeline(
+          input.sealed,
+          openArchive(input.dataKey, {
+            onHeader: (header) => {
+              sealedHeader = header;
+            },
+          }),
+          gunzip,
+          { signal: stop.signal },
+        )
+      : pipeline(input.unauthenticatedPlain, gunzip, { signal: stop.signal });
   flowing.catch(() => undefined);
   try {
-    const manifest = await unpackEntries(new BlockReader(gunzip), targets);
+    const unpacked = await unpackEntries(new BlockReader(gunzip), async (manifest) => {
+      if (
+        "sealed" in input &&
+        (sealedHeader?.archiveId !== manifest.archiveId ||
+          sealedHeader.deploymentId !== manifest.deploymentId)
+      )
+        throw new ArchiveFormatError("The sealed archive's header does not match its manifest");
+      return onManifest(manifest);
+    });
     await flowing;
-    return manifest;
+    return unpacked;
   } catch (error) {
     stop.abort();
     throw error;
@@ -461,10 +497,12 @@ export async function unpackArchive(
 
 async function unpackEntries(
   reader: BlockReader,
-  targets: ArchiveUnpackTargets,
-): Promise<ArchiveManifest> {
+  onManifest: (manifest: ArchiveManifest) => Promise<ArchiveStaging>,
+): Promise<UnpackedArchive> {
   let stage: "manifest" | "database" | "trees" | "end" = "manifest";
   let manifest: ArchiveManifest | undefined;
+  let staging: ArchiveStaging | undefined;
+  let credentialKey: Buffer | undefined;
   const seenTrees = new Set<ArchiveTreeRoot>();
   const created = new Set<string>();
   for (;;) {
@@ -485,16 +523,14 @@ async function unpackEntries(
       const result = ArchiveManifestSchema.safeParse(parsed);
       if (!result.success) throw new ArchiveFormatError("The archive manifest is not valid");
       manifest = result.data;
-      await targets.onManifest(manifest);
+      staging = await onManifest(manifest);
       stage = "database";
       continue;
     }
     if (stage === "database") {
       if (path !== archiveDatabaseEntry || type !== "File")
         throw new ArchiveFormatError("The archive's database does not follow its manifest");
-      const body = reader.body(size);
-      await targets.database(Readable.from(body.chunks));
-      if (!body.finished()) throw new Error("The archive's database was not read to its end");
+      await writeExclusive(staging!.databaseDumpPath, 0o600, reader.body(size).chunks);
       await reader.skip(padding(size).byteLength);
       stage = "trees";
       continue;
@@ -505,13 +541,12 @@ async function unpackEntries(
         throw new ArchiveFormatError("The archive is missing a tree its manifest lists");
       if (type !== "File" || size !== credentialKeyBytes)
         throw new ArchiveFormatError("The archive's credential key is not valid");
-      const key = await reader.read(size);
+      credentialKey = await reader.read(size);
       await reader.skip(padding(size).byteLength);
-      await targets.onCredentialKey(key);
       stage = "end";
       continue;
     }
-    const placed = placeTreeEntry(path, targets.trees);
+    const placed = placeTreeEntry(path, staging!.trees);
     if (!manifest!.trees.includes(placed.name))
       throw new ArchiveFormatError(`${path} is in a tree the manifest does not list`);
     if (placed.segments.length === 0) {
@@ -526,15 +561,17 @@ async function unpackEntries(
       continue;
     }
     if (type !== "File") throw new ArchiveFormatError(`${path} is not a directory or a file`);
-    await writeExclusive(placed, mode, reader.body(size).chunks, created);
+    if (placed.segments.length === 0) throw new ArchiveFormatError("A tree root cannot be a file");
+    await ensureParents(placed.root, placed.segments, created);
+    await writeExclusive(join(placed.root, ...placed.segments), mode, reader.body(size).chunks);
     await reader.skip(padding(size).byteLength);
   }
-  if (!manifest || stage !== "end")
+  if (!manifest || stage !== "end" || !credentialKey)
     throw new ArchiveFormatError("The archive ended before its credential key");
   // Nothing may follow the end marker, not even a further gzip member.
   if ((await reader.readOrEnd(1)) !== null)
     throw new ArchiveFormatError("The archive continues past its end marker");
-  return manifest;
+  return { manifest, credentialKey };
 }
 
 function placeTreeEntry(
@@ -555,17 +592,14 @@ function placeTreeEntry(
   return { name, root: trees[name], segments };
 }
 
+/** A tree's root is its staging directory, created here and nowhere that already exists. */
 async function createDirectory(
   placed: { readonly root: string; readonly segments: readonly string[] },
   mode: number,
   created: Set<string>,
 ): Promise<void> {
-  await ensureParents(placed.root, placed.segments, created);
+  if (placed.segments.length > 0) await ensureParents(placed.root, placed.segments, created);
   const path = join(placed.root, ...placed.segments);
-  if (placed.segments.length === 0) {
-    await setPrivateDirectoryMode(path, mode & 0o777);
-    return;
-  }
   try {
     await mkdir(path, { mode: mode & 0o777 });
   } catch (error) {
@@ -580,12 +614,7 @@ async function ensureParents(
   segments: readonly string[],
   created: Set<string>,
 ): Promise<void> {
-  if (!created.has(root)) {
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    const stat = await lstat(root);
-    if (!stat.isDirectory()) throw new Error(`${root} is not a directory`);
-    created.add(root);
-  }
+  if (!created.has(root)) throw new ArchiveFormatError("An entry comes before its tree's root");
   let current = root;
   for (const segment of segments.slice(0, -1)) {
     current = join(current, segment);
@@ -596,14 +625,10 @@ async function ensureParents(
 }
 
 async function writeExclusive(
-  placed: { readonly root: string; readonly segments: readonly string[] },
+  path: string,
   mode: number,
   body: AsyncIterable<Buffer>,
-  created: Set<string>,
 ): Promise<void> {
-  if (placed.segments.length === 0) throw new ArchiveFormatError("A tree root cannot be a file");
-  await ensureParents(placed.root, placed.segments, created);
-  const path = join(placed.root, ...placed.segments);
   const handle = await open(
     path,
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
