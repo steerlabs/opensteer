@@ -42,6 +42,8 @@ When they clearly tell you how agents should always work, save it now in their i
 
 To forget, first add a content-free line to `memory/forgotten.md`, such as "a health matter, forgotten 2026-11-03", then remove it from the summary, notes, `memory/open.md` and `memory/prompts/`, and from `memory/inbox/`, `memory/passes/` and `skills/light-pass/` if an older version left them. Say task history remains unless the person deletes it.
 
+Find the `suggestions` plugin with `plugin_search` for `"suggestions"`. Use `plugin_call` to `get` Home suggestions and `remove` with `{ ids }` for any that match what they asked you to forget. Skip quietly if the plugin is missing or disabled.
+
 "Remind me Thursday" is a real timer: create it with opensteer:automations (references/reminders.md), not a memory note.
 
 Otherwise take no notes. The passes read every task, and Voice, and keep memory current themselves.

@@ -111,6 +111,7 @@ export * from "./connected-agents-now.js";
 export * from "./connected-agent-earlier.js";
 export * from "./agent-work-copy.js";
 export * from "./task-starters.js";
+export * from "./home-suggestions.js";
 export * from "./command-request.js";
 export * from "./connected-agent-options.js";
 

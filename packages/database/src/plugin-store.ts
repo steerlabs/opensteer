@@ -151,6 +151,7 @@ export interface PluginInventoryCursor {
 export interface PluginInventoryInput {
   readonly hasPage?: boolean;
   readonly query?: string;
+  readonly slug?: string;
   readonly cursor?: PluginInventoryCursor;
   readonly limit: number;
   readonly pluginIds?: readonly string[];
@@ -211,6 +212,7 @@ export interface PluginCommitInput extends PluginParts {
   readonly namespace?: string | null;
   readonly description?: string | null;
   readonly source?: Readonly<Record<string, unknown>>;
+  readonly defaultPlugin?: string;
   readonly threadId?: ThreadId | null;
   readonly runId?: RunId | null;
   readonly author?: "catalog" | "agent";
@@ -528,11 +530,56 @@ type PublishKey = Pick<
 const draftKey = (input: Pick<PublishKey, "callerKey" | "publishKey" | "command">) =>
   JSON.stringify([input.callerKey, input.publishKey, ...(input.command ? [input.command] : [])]);
 
+/** A default's ledger entry outlives its plugin and can only be written once. */
+async function recordDefaultPlugin(
+  tx: Transaction<DatabaseSchema>,
+  owner: UserId,
+  key: string,
+  pluginId: string,
+) {
+  const result = await tx
+    .updateTable("personalSettings")
+    .set({
+      defaultPlugins: sql`jsonb_set(default_plugins, array[${key}]::text[], jsonb_build_object('pluginId', ${pluginId}::text))`,
+    })
+    .where("singletonKey", "=", "personal")
+    .where("ownerId", "=", owner)
+    .where(sql<boolean>`not (default_plugins ? ${key})`)
+    .executeTakeFirst();
+  return result.numUpdatedRows === 1n;
+}
+
 export class PluginStore {
   readonly database: Kysely<DatabaseSchema>;
 
   constructor(database: Kysely<DatabaseSchema>) {
     this.database = database;
+  }
+
+  defaultPluginSettings() {
+    return this.database
+      .selectFrom("personalSettings")
+      .select(["ownerId", "defaultPlugins"])
+      .where("singletonKey", "=", "personal")
+      .executeTakeFirst();
+  }
+
+  /** Adopts an installed plugin under the same fence that serializes publishes and removals. */
+  async adoptDefaultPlugin(owner: UserId, key: string): Promise<boolean> {
+    return commitPersonalMutation(this.database, async (tx) => {
+      const settings = await new PluginStore(tx).defaultPluginSettings();
+      if (settings?.ownerId !== owner) return false;
+      if (Object.hasOwn(settings.defaultPlugins, key)) return true;
+      const plugin = await tx
+        .selectFrom("plugins")
+        .select("id")
+        .where("ownerId", "=", owner)
+        .where("namespace", "=", key)
+        .where("deleting", "=", false)
+        .where("activeVersion", "is not", null)
+        .executeTakeFirst();
+      return plugin ? recordDefaultPlugin(tx, owner, key, plugin.id) : false;
+    });
   }
 
   /** The receipt of the publish a caller made under a key, once it committed. It only reads. */
@@ -649,6 +696,11 @@ export class PluginStore {
           code: "conflict",
           message: "The plugin's server generation is not staged.",
         });
+      if (
+        input.defaultPlugin !== undefined &&
+        !(await recordDefaultPlugin(tx, input.ownerId, input.defaultPlugin, input.pluginId))
+      )
+        throw versionChanged();
       const bind = await this.#prepareBinding(tx, input);
       const before = await tx
         .selectFrom("plugins")
@@ -953,6 +1005,7 @@ export class PluginStore {
       const pattern = input.query.replace(/[\\%_]/gu, (char) => `\\${char}`);
       query = query.where("plugin.name", "ilike", `%${pattern}%`);
     }
+    if (input.slug !== undefined) query = query.where("plugin.namespace", "=", input.slug);
     if (input.cursor)
       query = query.where(
         sql<boolean>`(lower(plugin.name), plugin.id) > (${input.cursor.name}, ${input.cursor.id})`,

@@ -205,10 +205,11 @@ export const PluginLocalToolViewSchema = PluginLocalToolSummaryViewSchema.extend
 export type PluginLocalToolView = z.infer<typeof PluginLocalToolViewSchema>;
 
 const pageCursor = z.string().min(1).max(2_048);
-/** Which installed plugins a list shows: those with a page (the Apps page), or by name. */
+/** Which installed plugins a list shows, filtered by page presence, name, or exact slug. */
 export const PluginsInstalledFilterSchema = z.strictObject({
   hasPage: z.boolean().optional(),
   query: z.string().trim().min(1).max(200).optional(),
+  slug: z.string().min(1).max(240).optional(),
 });
 export type PluginsInstalledFilter = z.infer<typeof PluginsInstalledFilterSchema>;
 export const PluginsInstalledViewSchema = z.object({

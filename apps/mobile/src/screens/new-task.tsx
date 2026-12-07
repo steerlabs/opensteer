@@ -5,7 +5,7 @@ import {
   type ClientConnection,
 } from "@opensteer/client/connections";
 import { clientIssue, clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
-import { useClientConnection } from "@opensteer/client/react";
+import { useClientConnection, useHomeSuggestions, useHostSelector } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { notSent, notSentIssue } from "../ui/connection-live.js";
@@ -27,13 +27,11 @@ import {
   mutationIdempotencyKey,
   resolveExecutionSelection,
   selectionForExecutionComputer,
-  taskStarters,
   threadPlacementOptions,
   type HostClient,
   type HostSnapshot,
   type ExecutionSelection,
 } from "@opensteer/client/host";
-import { useHostSelector } from "@opensteer/client/react";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { MobileClientState } from "../client/mobile-client.js";
@@ -142,6 +140,7 @@ function NewTask(props: {
   const drafts = client.drafts;
   const snapshot = useHostSelector(props.hostClient, selectNewTaskHost, sameNewTaskHost);
   const { deploymentId, hostClient, onClearFolder, onStarted, userId } = props;
+  const suggestions = useHomeSuggestions(hostClient);
   const draftId = homeDraftId;
   const draftKey = newTaskDraftKey(draftId);
   useDraftVersion(drafts, deploymentId, userId, draftKey);
@@ -689,6 +688,14 @@ function NewTask(props: {
           ...(pickerAttemptId === undefined ? {} : { pickerAttemptId }),
         })
       }
+      onDismissStarter={suggestions.dismiss}
+      onPickStarter={(starter) => {
+        if (!starter.home) return;
+        const home = computers.find((computer) => computer.home);
+        if (home && home.environmentId !== execution.environmentId) {
+          selectComputer(home.environmentId);
+        }
+      }}
       onRemoveQuote={noop}
       onSend={(selection, committedText) => void send(null, selection, committedText)}
       pinned={sent === null ? props.waiting : null}
@@ -706,7 +713,7 @@ function NewTask(props: {
       staged={staged}
       started={sent !== null}
       // One thing to answer at a time: while something waits on the person, only it.
-      starters={props.waiting == null ? taskStarters : undefined}
+      starters={props.waiting == null ? suggestions.starters : undefined}
       // While what was sent is being written down, the draft still holds it.
       text={starting === null ? text : ""}
       topInset={props.topInset}
@@ -880,7 +887,7 @@ export function HeldNewTaskPane(props: {
       selectionLabel="Choose AI"
       sending={false}
       staged={noAttachments}
-      starters={props.waiting == null ? taskStarters : undefined}
+      starters={undefined}
       text={text}
       topInset={props.topInset}
       usageScope={{ deploymentId, userId }}

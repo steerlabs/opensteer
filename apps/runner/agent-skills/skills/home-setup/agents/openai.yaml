@@ -1,0 +1,4 @@
+interface:
+  display_name: "Opensteer Home Setup"
+  short_description: "Connect your tools and get started with Opensteer"
+  default_prompt: "Use $opensteer:home-setup to set up my Home and connect the tools I choose."
