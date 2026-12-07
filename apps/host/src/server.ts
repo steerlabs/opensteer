@@ -2902,7 +2902,21 @@ export async function createHostServer(
         return { type: command.type, access };
       }
       case "session.revoke":
-        await signOutDeviceSession(dependencies, session, command.sessionId, context.afterResponse);
+        // Signing another device out removes it: the presence rule `machine.revoke` has.
+        await signOutDeviceSession(
+          dependencies,
+          session,
+          command.sessionId,
+          context.afterResponse,
+          (deviceId) =>
+            presence.require({
+              session,
+              name: command.type,
+              input: command as unknown as Readonly<Record<string, unknown>>,
+              request: context,
+              unlessOwnDevice: deviceId,
+            }),
+        );
         return { type: command.type };
       case "runner.enrollment.createLocal": {
         const enrollment = await dependencies.runnerAuthenticator.createEnrollment({

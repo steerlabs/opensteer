@@ -101,6 +101,8 @@ export function presenceReason(
       const name = deviceName(String(subject.input.machineId));
       return name ? `remove ${name}` : "remove this device";
     }
+    case "session.revoke":
+      return "sign out another device";
     case "connection.token.create":
       return "show an agent's access token";
     case "runner.enrollment.createLocal":

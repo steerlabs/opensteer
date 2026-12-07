@@ -1504,10 +1504,9 @@ describe("rpc envelope", () => {
         origin: "https://opensteer.example",
       });
       expect(fromBrowser.statusCode, fromBrowser.body).toBe(200);
-      expect(revokeDeviceSession).toHaveBeenCalledWith({
-        sessionId: command.sessionId,
-        userId: session.user.id,
-      });
+      expect(revokeDeviceSession).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: command.sessionId, userId: session.user.id }),
+      );
     } finally {
       await app.close();
     }
@@ -1559,10 +1558,9 @@ describe("rpc envelope", () => {
       );
 
       expect(own.statusCode, own.body).toBe(200);
-      expect(revokeDeviceSession).toHaveBeenCalledWith({
-        sessionId: session.id,
-        userId: session.user.id,
-      });
+      expect(revokeDeviceSession).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: session.id, userId: session.user.id }),
+      );
     } finally {
       await app.close();
     }
@@ -1605,10 +1603,9 @@ describe("rpc envelope", () => {
       );
 
       expect(own.statusCode, own.body).toBe(200);
-      expect(revokeDeviceSession).toHaveBeenCalledWith({
-        sessionId: session.id,
-        userId: session.user.id,
-      });
+      expect(revokeDeviceSession).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: session.id, userId: session.user.id }),
+      );
     } finally {
       await app.close();
     }

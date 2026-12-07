@@ -4,6 +4,7 @@ import {
   OpensteerError,
   RunnerIdSchema,
   type AuthSessionId,
+  type DeviceId,
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
@@ -91,6 +92,12 @@ export async function revokeDeviceSession(
   input: {
     readonly sessionId: AuthSessionId;
     readonly userId: UserId;
+    /**
+     * Signing out a session bound to a device removes that device: called with that device,
+     * as this transaction reads it, before anything is removed. It throws to refuse (the
+     * presence rule, which lets the device in your hand remove itself).
+     */
+    readonly removesDevice?: (deviceId: DeviceId) => Promise<void>;
   },
 ) {
   return commitPersonalMutation(database, async (transaction) => {
@@ -112,6 +119,7 @@ export async function revokeDeviceSession(
           .executeTakeFirst()
       : undefined;
     if (runner && !(runner.kind === "main" && runner.ownerKind === "deployment")) {
+      await input.removesDevice?.(session.deviceId!);
       const removed = await revokeRunner(transaction, links, runner.id, input.userId);
       return { runnerId: runner.id, removed, endedSessionIds: removed.endedSessionIds };
     }

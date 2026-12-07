@@ -153,6 +153,7 @@ export async function signOutDeviceSession(
   session: AuthenticatedSession,
   sessionId: import("@opensteer/core").AuthSessionId,
   afterResponse?: (effect: () => void) => void,
+  removesDevice?: (deviceId: DeviceId) => Promise<void>,
 ) {
   return deviceMembershipTurn(dependencies.store, async () => {
     const binding = await dependencies.store.database
@@ -162,7 +163,11 @@ export async function signOutDeviceSession(
       .where("userId", "=", session.user.id)
       .executeTakeFirst();
     const remove = () =>
-      dependencies.store.revokeDeviceSession({ sessionId, userId: session.user.id });
+      dependencies.store.revokeDeviceSession({
+        sessionId,
+        userId: session.user.id,
+        ...(removesDevice ? { removesDevice } : {}),
+      });
     const runnerId = binding?.deviceId
       ? await dependencies.store.getDeviceSelfRunnerId(binding.deviceId)
       : null;

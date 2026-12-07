@@ -12,7 +12,7 @@ import {
 } from "@opensteer/runner-auth";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { type Kysely } from "kysely";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDatabase } from "./connection.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
@@ -321,6 +321,39 @@ it("tombstones and deletes every bound session atomically; session revoke uses t
   await expect(
     store.revokeDeviceSession({ sessionId: one, userId: fixture.userId }),
   ).resolves.toMatchObject({ runnerId: null });
+});
+
+it("signing out a device's session removes it only when the removal check allows it", async () => {
+  const target = await device();
+  const one = await session();
+  await bind(target, one);
+  const deviceId = (
+    await db
+      .selectFrom("authSessions")
+      .select("deviceId")
+      .where("id", "=", one)
+      .executeTakeFirstOrThrow()
+  ).deviceId;
+  const refused = new Error("Confirm it's you");
+  const removesDevice = vi.fn(async () => {
+    throw refused;
+  });
+  await expect(
+    store.revokeDeviceSession({ sessionId: one, userId: fixture.userId, removesDevice }),
+  ).rejects.toBe(refused);
+  expect(removesDevice).toHaveBeenCalledWith(deviceId);
+  expect((await policy(target.runnerId)).revokedAt).toBeNull();
+  expect(
+    await db.selectFrom("authSessions").select("id").where("id", "=", one).executeTakeFirst(),
+  ).toBeDefined();
+  const allowed = vi.fn(async () => {});
+  await store.revokeDeviceSession({
+    sessionId: one,
+    userId: fixture.userId,
+    removesDevice: allowed,
+  });
+  expect(allowed).toHaveBeenCalledWith(deviceId);
+  expect((await policy(target.runnerId)).revokedAt).not.toBeNull();
 });
 
 it("Home sign-out deletes only its session", async () => {
