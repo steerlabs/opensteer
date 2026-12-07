@@ -812,3 +812,57 @@ it("lets a connection granted only the computer use a plugin's server tools, and
   ).toEqual(notFound);
   expect(await home.rows("Composite")).toEqual([{ id: pluginId, activeVersion: 1 }]);
 }, 240_000);
+
+it(
+  "never answers a committed catalog install as a failure when access changes before its answer",
+  { timeout: 240_000 },
+  async (test) => {
+    const home = await publishingHome(test);
+    const { host } = home;
+    const agent = await connectAgent(host, { scope: "everything" });
+    test.onTestFinished(() => agent.close());
+    const committed = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const install = host.runtime.plugins.install.bind(host.runtime.plugins);
+    vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async (...input) => {
+      const installed = await install(...input);
+      committed.resolve();
+      await release.promise;
+      return installed;
+    });
+    const installing = agent.call("opensteer_command", {
+      command: {
+        type: "plugins.install",
+        source: { kind: "catalog", catalogId: "fixture" },
+        idempotencyKey: randomUUID(),
+      },
+    });
+    try {
+      await Promise.race([committed.promise, installing]);
+      const installed = () =>
+        host.store.database
+          .selectFrom("plugins")
+          .select("activeVersion")
+          .where("originConnectionId", "=", agent.id)
+          .execute();
+      expect(await installed()).toEqual([{ activeVersion: 1 }]);
+
+      // The change retires the MCP call while the engine's reply is held after its commit.
+      const narrowed = await host.api["commands.dispatch"]({
+        type: "connection.update",
+        connectionId: agent.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [] },
+        idempotencyKey: randomUUID(),
+      });
+      expect(narrowed).toMatchObject({ ok: true });
+      const answered = await installing;
+      // The install happened: its answer says so, or says it is unknown, and never that it failed.
+      expect(await installed()).toEqual([{ activeVersion: 1 }]);
+      expect(answered.isError, JSON.stringify(answered.structuredContent)).not.toBe(true);
+      expect(["done", "unknown"]).toContain(answered.structuredContent?.status);
+    } finally {
+      release.resolve();
+    }
+  },
+);

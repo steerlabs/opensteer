@@ -208,9 +208,12 @@ export class UiBuildService {
         : {}),
     };
     // An interface acts with the person's session, so the connection behind one is recorded:
-    // its Disconnect puts the stock interface back. Read after admission, in the same transaction.
+    // its Disconnect puts the stock interface back. That is the agent the door admitted, or the
+    // agent whose ask the person approved. Read after admission, in the same transaction.
+    const subject =
+      authority?.subject ?? (actor.kind === "person" ? actor.proposal?.subject : undefined);
     const connection = (tx: Kysely<DatabaseSchema>) =>
-      authority ? subjectAgentConnectionId(tx, authority.subject) : Promise.resolve(null);
+      subject ? subjectAgentConnectionId(tx, subject) : Promise.resolve(null);
     if (command.type === "ui.activate")
       return this.#mutations.run(() => this.#activate(actor, command, identity, connection));
     return this.#publish(actor, command, identity, connection, signal);

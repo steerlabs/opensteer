@@ -37,7 +37,12 @@ const hostReleasePaths: ReadonlySet<string> = new Set([
 interface VerifiedStaticAsset {
   readonly contentType: string;
   readonly etag: string;
-  readonly immutable: boolean;
+  /**
+   * `immutable`: bytes the Host controls under a name that never changes them (a stock hashed
+   * asset, a build's file by its build id). `revalidate`: a published build's file at a page
+   * path, whose name a build chooses: cached, but asked about on each use. `none`: never stored.
+   */
+  readonly cache: "immutable" | "revalidate" | "none";
   readonly mtimeMs?: number;
   readonly realPath: string;
   readonly size: number;
@@ -176,7 +181,7 @@ export class HostStaticDistribution {
       files.set(file.path, {
         contentType: staticContentType(file.path),
         etag: `"${file.sha256}"`,
-        immutable: hashedAsset(file.path),
+        cache: hashedAsset(file.path) ? "immutable" : "none",
         mtimeMs: Math.trunc(metadata.mtimeMs),
         realPath: realCandidate,
         size: bytes.byteLength,
@@ -250,7 +255,7 @@ export function registerStaticDistribution(
     custom ??= active?.files.get("index.html");
     if (custom && ui) {
       if (isServiceWorkerScript(request)) return reply.code(404).send();
-      return sendUiBuildFile(ui, request, reply, custom, hashed);
+      return sendUiBuildFile(ui, request, reply, custom, "revalidate");
     }
     const index = stock.file("index.html");
     return index ? sendStaticFile(request, reply, index) : reply.code(404).send();
@@ -299,7 +304,7 @@ export function sendUiBuildFile(
   request: FastifyRequest,
   reply: FastifyReply,
   file: UiBuildFile,
-  immutable: boolean,
+  cache: VerifiedStaticAsset["cache"],
   ownerOnly = false,
 ) {
   return sendStaticFile(
@@ -309,7 +314,7 @@ export function sendUiBuildFile(
       realPath: ui.blobPath(file.sha256),
       contentType: file.contentType,
       etag: `"${file.sha256}"`,
-      immutable,
+      cache,
       size: file.sizeBytes,
     },
     ownerOnly,
@@ -360,12 +365,15 @@ async function sendStaticFile(
   file: VerifiedStaticAsset,
   ownerOnly = false,
 ) {
+  const cache = reply.hasHeader("set-cookie") ? "none" : file.cache;
   void reply
     .header(
       "cache-control",
-      file.immutable && !reply.hasHeader("set-cookie")
+      cache === "immutable"
         ? `${ownerOnly ? "private" : "public"}, max-age=31536000, immutable`
-        : "no-store",
+        : cache === "revalidate"
+          ? "no-cache"
+          : "no-store",
     )
     .header("etag", file.etag);
   if (matchesIfNoneMatch(request.headers["if-none-match"], file.etag)) {

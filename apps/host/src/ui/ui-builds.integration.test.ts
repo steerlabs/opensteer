@@ -663,3 +663,105 @@ it("puts the stock interface back on web and the phone when the connection behin
     expect(after.mobile.active).toEqual(published.mobile.active);
   });
 });
+
+it("puts the stock interface back when the connection whose approved ask published it is disconnected", async () => {
+  await withHome(async (host, home) => {
+    const database = host.host.store.database;
+    const { ownerId } = await database
+      .selectFrom("personalSettings")
+      .select("ownerId")
+      .executeTakeFirstOrThrow();
+    // A connection with the whole Home, below Full access: its publish asks the person.
+    const agent = await connectAgent(
+      { origin: host.hostOrigin, ownerId, store: host.host.store },
+      { scope: "everything" },
+      "approval-required",
+    );
+    await mkdir(join(home, "theirs"));
+    await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
+    try {
+      const asked = await agent.call("opensteer_command", {
+        command: { type: "ui.publish", platform: "web", path: "theirs" },
+      });
+      expect(asked.structuredContent, JSON.stringify(asked)).toMatchObject({ status: "pending" });
+    } finally {
+      await agent.close();
+    }
+    const request = await database
+      .selectFrom("requests")
+      .select("id")
+      .where("status", "=", "pending")
+      .where("command", "is not", null)
+      .executeTakeFirstOrThrow();
+    const approved = unwrapRpcResult(
+      await host.api["commands.dispatch"]({
+        type: "request.command.approve",
+        requestId: request.id,
+        idempotencyKey: randomUUID(),
+        expectedRevision: (await host.host.store.requests.revision(request.id))!,
+      }),
+    );
+    expect(approved).toMatchObject({ outcome: { status: "done", result: { type: "ui.publish" } } });
+    // The agent's build is the Home's interface, and the Home says the connection made it.
+    const active = unwrapRpcResult(await host.api["ui.get"]({})).platforms.web.active;
+    expect(active).toMatchObject({ author: { kind: "connection" } });
+    expect(await (await page(host)).text()).toContain("Theirs");
+
+    unwrapRpcResult(
+      await host.api["commands.dispatch"]({
+        type: "connection.revoke",
+        connectionId: agent.id,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    // The connection behind the interface has ended, so the stock one is back.
+    expect(unwrapRpcResult(await host.api["ui.get"]({})).platforms.web.active).toBeNull();
+    expect(await (await page(host)).text()).toContain("Standard Opensteer");
+  });
+});
+
+it("never answers one hashed asset URL as immutable with two different files", async () => {
+  await withHome(async (host, home) => {
+    const asset = "assets/mine-12345678.js";
+    // The person's own interface and its chunk.
+    await mkdir(join(home, "mine", "assets"), { recursive: true });
+    await writeFile(join(home, "mine", "index.html"), "<!doctype html><title>Mine</title>");
+    await writeFile(join(home, "mine", asset), "mine chunk");
+    const mine = await publish(host, "mine");
+    // Another build holds a different file at the URL the person's interface loads its chunk from.
+    await mkdir(join(home, "planted", "assets"), { recursive: true });
+    await writeFile(join(home, "planted", "index.html"), "<!doctype html><title>Planted</title>");
+    await writeFile(join(home, "planted", asset), "globalThis.planted=true");
+    await publish(host, "planted");
+    const whilePlanted = await page(host, `/${asset}`);
+    expect(await activate(host, mine.buildId)).toEqual(mine);
+    const whileMine = await page(host, `/${asset}`);
+    expect(await whileMine.text()).toBe("mine chunk");
+    // A browser keeps an immutable answer for a year without asking again, so every immutable
+    // answer for this URL has to be the same file.
+    const immutable = [whilePlanted, whileMine].filter((response) =>
+      response.headers.get("cache-control")?.includes("immutable"),
+    );
+    expect(new Set(immutable.map((response) => response.headers.get("etag"))).size).toBeLessThan(2);
+    // A build's files are cached and asked about on each use: its strong tag answers 304, and a
+    // switch to another build's file at that URL changes the tag, so no stale file is loaded.
+    for (const [path, body] of [
+      [`/${asset}`, "mine chunk"],
+      ["/", "<!doctype html><title>Mine</title>"],
+      ["/settings", "<!doctype html><title>Mine</title>"],
+    ] as const) {
+      const fresh = await page(host, path);
+      expect(fresh.headers.get("cache-control"), path).toBe("no-cache");
+      expect(fresh.headers.get("etag"), path).toBe(`"${digest(body)}"`);
+      expect(await fresh.text(), path).toBe(body);
+      const unchanged = await page(host, path, { "if-none-match": `"${digest(body)}"` });
+      expect(unchanged.status, path).toBe(304);
+      expect(await unchanged.text(), path).toBe("");
+    }
+    expect(whilePlanted.headers.get("etag")).toBe(`"${digest("globalThis.planted=true")}"`);
+    expect(
+      (await page(host, `/${asset}`, { "if-none-match": `"${digest("globalThis.planted=true")}"` }))
+        .status,
+    ).toBe(200);
+  });
+});

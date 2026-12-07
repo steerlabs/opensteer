@@ -119,6 +119,7 @@ export interface PluginOwnerApiOptions {
   };
   readonly settings: Pick<PluginAgentStore, "settings" | "versionAuthors" | "setAccess">;
   readonly connections?: Pick<AgentConnectionStore, "bindPlugin" | "preparePluginBinding">;
+  /** After any command that can replace or end a plugin's own connection, done or not. */
   readonly bindingChanged?: (owner: UserId) => void;
   readonly call?: import("./plugin-executions.js").PluginExecutions["callOwner"];
   /** Fulfils Requests waiting on this link; called after a person-reviewed link commits. */
@@ -419,7 +420,6 @@ export class PluginOwnerApi {
       connection: command.connection,
       identity,
     });
-    this.#options.bindingChanged?.(userId);
     this.#options.changed(userId);
     return { type: command.type } as const;
   }
@@ -462,6 +462,22 @@ export class PluginOwnerApi {
     proposal?: CommandProposal,
     authority?: CommandAuthority,
   ): Promise<PluginCommandResult> {
+    try {
+      return await this.#runCommand(command, userId, sessionId, proposal, authority);
+    } finally {
+      // A plugin's connection is replaced or ended in the engine's transaction, which the Host's
+      // commit notices do not reach: whatever came of the command, what holds it is read again.
+      if (bindsPlugin.has(command.type)) this.#options.bindingChanged?.(userId);
+    }
+  }
+
+  async #runCommand(
+    command: PluginCommand,
+    userId: UserId,
+    sessionId: string | null,
+    proposal?: CommandProposal,
+    authority?: CommandAuthority,
+  ): Promise<PluginCommandResult> {
     const { service, settings, publisher, hosting, server } = this.#options;
     const context = this.#context(userId, authority, proposal);
     const asOwner = this.#context(userId, undefined, proposal);
@@ -482,7 +498,6 @@ export class PluginOwnerApi {
     switch (command.type) {
       case "plugins.publish": {
         const published = await publisher.publish(context, command);
-        this.#options.bindingChanged?.(userId);
         const { pagePublished } = this.#options;
         // Counting is never part of the publication: a failed read only goes uncounted.
         if (pagePublished)
@@ -799,6 +814,16 @@ export function isPluginCommand(command: { type: string }): command is PluginCom
 }
 
 /** The person's commands that wait their turn on the plugin they change. */
+/** Commands that can replace or end a plugin's own connection (its binding). */
+const bindsPlugin: ReadonlySet<string> = new Set([
+  "plugins.publish",
+  "plugins.install",
+  "plugins.version.activate",
+  "plugins.server.place",
+  "plugins.connection.set",
+  "plugins.remove",
+]);
+
 const queuedForPerson: ReadonlySet<string> = new Set([
   "plugins.publish",
   "plugins.connection.set",

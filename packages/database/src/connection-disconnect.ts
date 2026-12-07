@@ -508,10 +508,14 @@ export async function markPluginChildrenRevoked<
  * published again, and an interface they published or made active goes back to the stock one.
  * An interface runs with the person's session, so it does not outlive the connection behind it.
  * The builds stay listed, for the person to choose again. It only narrows: no door is needed.
+ *
+ * A plugin's binding handed over to its `successor` (a new version, or a new grant or mode) is
+ * not a Disconnect: its builds move to the successor and stay as they are.
  */
 export async function publishEndedConnections(
   database: Transaction<DatabaseSchema>,
   ended: readonly { readonly id: string }[],
+  successor?: string,
 ): Promise<void> {
   if (!ended.length) return;
   const ids = ended.map(({ id }) => id);
@@ -523,6 +527,34 @@ export async function publishEndedConnections(
     .orderBy("id")
     .execute();
   for (const thread of threads) await publishThreadSummary(database, thread.id);
+  if (successor !== undefined) {
+    const builds = await database
+      .selectFrom("uiBuilds")
+      .select("buildId")
+      .where((eb) =>
+        eb.or([eb("publisherConnectionId", "in", ids), eb("activatorConnectionId", "in", ids)]),
+      )
+      .orderBy("buildId")
+      .forNoKeyUpdate()
+      .execute();
+    if (!builds.length) return;
+    const moved = (column: "publisherConnectionId" | "activatorConnectionId") =>
+      sql<string | null>`case when ${sql.ref(column)} in (${sql.join(ids)}) then ${successor}
+        else ${sql.ref(column)} end`;
+    await database
+      .updateTable("uiBuilds")
+      .set({
+        publisherConnectionId: moved("publisherConnectionId"),
+        activatorConnectionId: moved("activatorConnectionId"),
+      })
+      .where(
+        "buildId",
+        "in",
+        builds.map(({ buildId }) => buildId),
+      )
+      .execute();
+    return;
+  }
   const interfaces = await database
     .selectFrom("uiBuilds")
     .select("buildId")
