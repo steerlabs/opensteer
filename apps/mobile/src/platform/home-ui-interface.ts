@@ -51,7 +51,7 @@ export function homeMobileInterfaceSource(client: HostClient): MobileInterfaceSo
       return {
         buildId: active.buildId,
         compatible: active.compatible,
-        behind: active.behind,
+        behind: active.behind === true,
         updateTaskId: updateTaskId ?? null,
         createdAt: active.createdAt,
         author: active.author.label ?? null,
