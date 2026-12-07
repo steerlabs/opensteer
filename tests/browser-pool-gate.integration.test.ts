@@ -5403,6 +5403,7 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
           { kind: "binding", bindingId: caller.key },
           {
             type: "tab.open",
+            idempotencyKey: `v8-private-${randomUUID()}`,
             target: { kind: "page", profileId: privateProfile.id, url: "https://example.com/" },
           },
         )
@@ -5417,6 +5418,7 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
           { kind: "binding", bindingId: caller.key },
           {
             type: "tab.open",
+            idempotencyKey: `v8-missing-${randomUUID()}`,
             target: {
               kind: "page",
               profileId: missingProfileId,
@@ -5478,6 +5480,7 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
         { kind: "binding", bindingId: caller.key },
         {
           type: "tab.open",
+          idempotencyKey: `v9-stop-wait-${randomUUID()}`,
           target: { kind: "page", profileId: j.profile!.id, url: "https://example.com/" },
         },
       )
