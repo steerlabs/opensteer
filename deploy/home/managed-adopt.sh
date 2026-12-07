@@ -115,7 +115,9 @@ case "$action" in
 
   reset-attempt)
     [[ $# == 0 ]] || fail "Usage: managed-adopt.sh reset-attempt"
-    compose down --volumes
+    # --remove-orphans takes the adopt tool's one-off container too: one a power loss left
+    # behind would keep its volumes in use, and `down` would leave them (and still succeed).
+    compose down --volumes --remove-orphans
     ;;
 
   *)

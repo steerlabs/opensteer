@@ -842,6 +842,17 @@ export -f env install`;
     expect(said).toContain("run=completion.token data.key \n");
     expect(said).toContain("mode=700\n");
     expect(existsSync(run)).toBe(false);
+
+    // A reset also takes a one-off adopt container a power loss left, which holds the volumes.
+    const reset = spawnSync(
+      "bash",
+      ["-c", `${stubs}\nexec bash "${join(deployHome, "managed-adopt.sh")}" reset-attempt`],
+      { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
+    );
+    expect(reset.status, reset.stderr).toBe(0);
+    expect(readFileSync(calls, "utf8").trim().split("\n").at(-1)).toMatch(
+      / down --volumes --remove-orphans$/u,
+    );
     // Every release carries the layer.
     expect(readFileSync(join(deployHome, "common.sh"), "utf8")).toMatch(
       /release_files=\([^)]*compose\.adopt\.yaml/u,
