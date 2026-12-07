@@ -1,3 +1,4 @@
+import { expectPublishedTaskWork } from "@opensteer/database/test-support/personal-state";
 import { setBackgroundDeadline } from "./execution-clock.test-support.js";
 import { openVerticalViewer } from "./vertical-stack.test-support.js";
 import { readTestResource } from "../server/test-host-api-request.js";
@@ -12,6 +13,7 @@ import { readTranscriptPage } from "@opensteer/database/personal-sync-store";
 import { PendingAgentEventV2Schema } from "@opensteer/protocol";
 import {
   harnessMinimumVersion,
+  idleTaskWork,
   ModelSelectionSchema,
   runBackgroundMaxMs,
   type RunId,
@@ -179,6 +181,13 @@ integration("Background work", () => {
     async () => {
       const { active, captureFile, release, runId, threadId } = await start(["--token-usage"]);
       expect((await runRow(active, runId)).status).toBe("running");
+      await expect(
+        expectPublishedTaskWork(active.host.store.database, threadId, { shell: true }),
+      ).resolves.toEqual({
+        ...idleTaskWork,
+        phase: "background",
+        subagents: 1,
+      });
       // What every client shows: the turn's reply, no typing, and that the
       // work carries on.
       const during = await clientView(active, threadId, runId);
@@ -230,6 +239,9 @@ integration("Background work", () => {
       });
       await release();
       await settled(active, runId);
+      await expect(
+        expectPublishedTaskWork(active.host.store.database, threadId, { shell: true }),
+      ).resolves.toEqual(idleTaskWork);
       // Both of the root's turns and every response of the child working
       // through them are this Run's; the child's are also its node's.
       const frames = await codexUsageFrames(captureFile);
@@ -427,9 +439,20 @@ integration("Background work", () => {
       timeout: 120_000,
     },
     async () => {
-      const { active, runId, threadId } = await start();
+      const { active, runId, threadId } = await start(["--thread-read-delay-ms=750"]);
       const run = await runRow(active, runId);
       expect(run.backgroundDeadlineAt).not.toBeNull();
+      // Codex reads the child's model asynchronously. Its node update can reach the Home
+      // after the root enters background and renew the deadline before the sweep sees it.
+      await waitFor(async () => {
+        const child = await active.host.store.database
+          .selectFrom("executionNodes")
+          .select("model")
+          .where("runId", "=", runId)
+          .where("kind", "=", "subagent")
+          .executeTakeFirst();
+        return child?.model === "gpt-6-luna";
+      }, "the background child's model");
       // Pull the inactivity deadline into the past to simulate >4h of silence.
       await setBackgroundDeadline(active.host, [runId], new Date(Date.now() - 1_000));
       await settled(active, runId);

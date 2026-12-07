@@ -103,7 +103,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   // A connected agent's own task wears the agent's mark and says what it is using.
   const session = props.session ?? null;
   const ask = props.ask ?? null;
-  const said = ask ?? (session ? phoneSentence(session.lineParts) : null);
+  const said = ask ?? row.workLine ?? (session ? phoneSentence(session.lineParts) : null);
   const subtitle = line === null ? said : line;
   const startedBy = props.origin ? phoneSentence(props.origin) : null;
 
@@ -273,9 +273,17 @@ export function TaskRowState(
     ) : null;
   const when =
     time !== null && (row.tone === "finished" || shelf === "done") ? <Time text={time} /> : null;
-  if (tone === null && !drafted && !row.unread && when === null) return null;
+  if (tone === null && !drafted && !row.unread && when === null && !row.badge) return null;
   return (
     <View style={styles.state}>
+      {row.badge ? (
+        <View accessible={false} style={styles.workCount}>
+          <Symbol name="person.2" size={12} tint={color.muted} />
+          <AppText role="caption" tone="muted">
+            {row.badge}
+          </AppText>
+        </View>
+      ) : null}
       {tone}
       {drafted ? <DraftPen /> : null}
       {row.unread ? <UnreadDot /> : null}
@@ -476,6 +484,7 @@ const styles = StyleSheet.create({
   ask: { color: color.amber },
   grow: { flex: 1, minWidth: 0 },
   state: { alignItems: "center", flexDirection: "row", gap: space[8], flexShrink: 0 },
+  workCount: { alignItems: "center", flexDirection: "row", gap: space[4] },
   needsYou: {
     ...material.attention,
     marginVertical: space[2],

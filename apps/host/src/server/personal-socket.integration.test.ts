@@ -853,6 +853,7 @@ it("reads fifty tasks with their continuation and return details within a fixed 
       ownerId: host.ownerId,
       suffix: "full-task-page",
     });
+    const taskIds = [thread.id];
     let pageTask = thread;
     for (let index = 0; index < 50; index++) {
       ({ thread: pageTask } = await host.store.createThread({
@@ -863,12 +864,13 @@ it("reads fifty tasks with their continuation and return details within a fixed 
         idempotencyKey: `page-seed:${index}`,
         title: `Task number ${index}`,
       }));
+      taskIds.push(pageTask.id);
     }
     const started = await createPersonalRunFixturePort(host.store).startTask(
       pageTask.id,
       "Open a session",
     );
-    // A settled task: the open list beside the shell's active window lists settled tasks only.
+    // End the Run so the page can carry its completed session's return hint.
     const owner = await host.store.database
       .selectFrom("executionEnvironments")
       .select("runnerId")
@@ -904,6 +906,16 @@ it("reads fifty tasks with their continuation and return details within a fixed 
       })
       .where("id", "=", started.run.providerSessionId!)
       .execute();
+    for (const threadId of taskIds) {
+      await host.store.enqueueThreadInput({
+        requestedBy: host.ownerId,
+        threadId,
+        content: [{ type: "text", text: "Queued work" }],
+        source: { kind: "human" },
+        policy: "queue",
+        idempotencyKey: `page-work:${threadId}`,
+      });
+    }
     const selected = await host.store.getThreadForOwner(pageTask.id, host.ownerId);
     expect(selected).toMatchObject({
       providerSessionId: started.run.providerSessionId,
@@ -925,22 +937,30 @@ it("reads fifty tasks with their continuation and return details within a fixed 
       { store } as HostServerDependencies,
       {} as PersonalResources,
     );
-    const page = await handlers["tasks.page"]({ limit: 50 }, {
+    const page = await handlers["tasks.page"]({ limit: 50, active: true }, {
       session: { user: { id: host.ownerId } },
     } as Parameters<(typeof handlers)["tasks.page"]>[1]);
     expect(page.ok).toBe(true);
     if (!page.ok) throw new Error("Task page did not succeed");
     expect(page.data.tasks).toHaveLength(50);
-    // A continued page carries each row's queued bit, as the shell's rows do.
-    expect(page.data.tasks.every(({ runQueued }) => runQueued === false)).toBe(true);
+    expect(
+      page.data.tasks.every(({ runQueued, work }) => runQueued && work?.phase === "queued"),
+    ).toBe(true);
     expect(page.data.window).toMatchObject({ hasMore: true, nextBefore: expect.any(String) });
     expect(page.data.tasks.find(({ thread }) => thread.id === pageTask.id)?.thread).toMatchObject({
       providerSessionId: selected!.providerSessionId,
       continuationIdentity: selected!.continuationIdentity,
       returnHint: selected!.returnHint,
     });
-    // A fixed number of reads, the window's bounded count among them, however many tasks.
-    expect(statements).toEqual(Array.from({ length: 6 }, () => "SelectQueryNode"));
+    expect(statements).toEqual([
+      "SelectQueryNode", // Sync authorization
+      "SelectQueryNode", // Task window
+      "RawNode", // One batched task-work read, regardless of how many tasks the page returns
+      "SelectQueryNode", // Window IDs embedded in the bounded count
+      "RawNode", // Bounded count
+      "SelectQueryNode", // Continuation details
+      "SelectQueryNode", // Return hints
+    ]);
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(64 * 1024);
   } finally {
     await host?.close();

@@ -18,6 +18,7 @@ import {
   liveDelegatingConnection,
   threadExecutionAdmitted,
 } from "./resource-access.js";
+import { cancelledAssignmentLineage } from "./work-predicates.js";
 type Database = Kysely<DatabaseSchema>;
 export interface ActiveExecutionBindingInput {
   readonly lostExecution?: boolean;
@@ -117,13 +118,7 @@ export async function assignmentWasCancelled(
 ): Promise<boolean> {
   if (!assignmentId) return false;
   const { rows } = await sql<{ cancelled: boolean }>`
-    with recursive ancestors(id, parent_assignment_id, status) as (
-      select id, parent_assignment_id, status from delegations where id = ${assignmentId}
-      union
-      select parent.id, parent.parent_assignment_id, parent.status
-      from delegations parent join ancestors on parent.id = ancestors.parent_assignment_id
-    )
-    select exists (select 1 from ancestors where status = 'cancelled') as cancelled
+    select ${cancelledAssignmentLineage(sql<AssignmentId>`${assignmentId}`)} as cancelled
   `.execute(database);
   return rows[0]!.cancelled;
 }

@@ -1,6 +1,7 @@
 import {
   MessageIdSchema,
   ExecutionNodeViewSchema,
+  taskWorkIsIdle,
   RunAttemptIdSchema,
   type AgentEventView,
   type ContentPart,
@@ -62,7 +63,7 @@ export function mockScopedTask(
   lastReplyPreview: string | null,
   failurePreview: string | null,
   runs: readonly { readonly threadId: string; readonly status: string }[] = [],
-  session?: Pick<ThreadSummary, "agentSessionId" | "externalWork">,
+  summary?: Pick<ThreadSummary, "agentSessionId" | "externalWork" | "work">,
 ) {
   const own = runs.filter(({ threadId }) => threadId === thread.id);
   return {
@@ -83,8 +84,9 @@ export function mockScopedTask(
     latestRunCompletedAt: thread.latestRunCompletedAt,
     environmentId: thread.environmentId,
     harnessInstanceId: thread.harnessInstanceId,
-    ...(session?.agentSessionId ? { agentSessionId: session.agentSessionId } : {}),
-    ...(session?.externalWork ? { externalWork: session.externalWork } : {}),
+    ...(summary?.agentSessionId ? { agentSessionId: summary.agentSessionId } : {}),
+    ...(summary?.externalWork ? { externalWork: summary.externalWork } : {}),
+    ...(summary && !taskWorkIsIdle(summary.work) ? { work: summary.work } : {}),
     runQueued:
       own.some(({ status }) => status === "queued") &&
       !own.some(({ status }) => status !== "queued"),

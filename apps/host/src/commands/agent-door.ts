@@ -8,6 +8,7 @@ import {
   type AdministrationCommand,
   type AdministrationService,
 } from "../administration/administration-service.js";
+import type { ThreadService } from "../threads/thread-service.js";
 import type { AppService } from "../apps/app-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { commandAttempts } from "./command-effect.js";
@@ -71,6 +72,7 @@ export function agentCommandRegistry(
     AppService,
     "grantAccess" | "revokeAccess" | "deployHosted" | "cancelHosted" | "removeHosted"
   >,
+  threads?: Pick<ThreadService, "stopTask">,
 ): CommandRegistry {
   const personOnly = {
     accepts: "person" as const,
@@ -81,7 +83,7 @@ export function agentCommandRegistry(
       });
     },
   };
-  return Object.fromEntries(
+  const registry = Object.fromEntries(
     (Object.keys(commandTable) as CommandType[]).map((type) => [
       type,
       agentAdministrationTypes.has(type)
@@ -153,6 +155,17 @@ export function agentCommandRegistry(
             : personOnly,
     ]),
   ) as unknown as CommandRegistry;
+  if (!threads) return registry;
+  return {
+    ...registry,
+    "thread.stop": {
+      accepts: "any",
+      run: async (actor, command, { authority }) => ({
+        type: command.type,
+        ...(await threads.stopTask(actor, command, authority ?? undefined)),
+      }),
+    },
+  };
 }
 
 /** The door for one agent's call: the one admission, the scope as the Home has it, its asks. */

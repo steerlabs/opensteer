@@ -298,6 +298,7 @@ export function executionNodeFromRow(
 ): ExecutionNode {
   return {
     attemptId: row.attemptId,
+    awaited: row.awaited,
     stopSupported: row.stopSupported,
     stopping: row.stopping,
     effort: row.effort,

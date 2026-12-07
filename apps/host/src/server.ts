@@ -2240,6 +2240,11 @@ export async function createHostServer(
         const result = await dependencies.commands.stopNode({ ...command, requestedBy: userId });
         return { type: command.type, wasDuplicate: result.wasDuplicate };
       }
+      case "thread.stop":
+        return {
+          type: command.type,
+          ...(await threadService.stopTask({ kind: "person", userId }, command)),
+        };
       case "run.interrupt":
         return {
           ...(await threadService.interrupt({ kind: "person", userId }, command)),

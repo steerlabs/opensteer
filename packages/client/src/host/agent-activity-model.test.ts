@@ -1,4 +1,4 @@
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, idleTaskWork } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import {
   BrowserSurfaceIdSchema,
@@ -2411,7 +2411,12 @@ it("automatic background work has no Chat indicator, while a new human input sti
 });
 
 describe("threadWatch", () => {
-  const thread = { id: "thread-a", inputQueuePaused: false, status: "running" as const };
+  const thread = {
+    id: "thread-a",
+    inputQueuePaused: false,
+    status: "running" as const,
+    work: idleTaskWork,
+  };
   const queued = { createdAt: at(0), id: "run-a", runOrdinal: 1, threadId: "thread-a" };
   const asked = {
     assignments: [],

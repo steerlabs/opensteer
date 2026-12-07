@@ -396,6 +396,13 @@ const eventDataSchemas = {
     personWaiting: z.boolean(),
     startedBy: MessageAuthorSchema,
     phase: z.enum(["turn", "background"]),
+    /**
+     * On `background`: whether the work left running still holds the task's completion (a
+     * subagent, a workflow, an awaited command, or a wake under way). False when only commands
+     * nobody awaits remain, such as a dev server. Omitted on entering the background means true;
+     * omitted on a repeat of the same phase keeps what was recorded.
+     */
+    holdsCompletion: z.boolean().optional(),
     replyMessageId: MessageIdSchema.nullable().optional(),
   }),
   "tool.completed": z.object({
@@ -422,6 +429,11 @@ const eventDataSchemas = {
    */
   "node.started": z.strictObject({
     stopSupported: z.boolean().optional(),
+    /**
+     * A background command or monitor the agent said it waits on: only such a command holds its
+     * task's completion (subagents and workflows always do). Absent means not awaited.
+     */
+    awaited: z.boolean().optional(),
     effort: executionNodeEffort.nullable().optional(),
     kind: ExecutionNodeKindSchema,
     model: executionNodeModel.nullable(),
@@ -439,6 +451,8 @@ const eventDataSchemas = {
   /** What the engine said about a subagent after it was first seen. */
   "node.updated": z.strictObject({
     stopSupported: z.boolean().optional(),
+    /** The agent marked (true) or cleared (false) its wait on this background command. */
+    awaited: z.boolean().optional(),
     /** Host-set: a stop was asked for and has not ended the subagent yet. */
     stopping: z.boolean().optional(),
     effort: executionNodeEffort.optional(),

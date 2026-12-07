@@ -8,7 +8,8 @@ import { removeDevice } from "./device-removal-store.js";
 import * as deviceInventoryStore from "./device-inventory-store.js";
 import * as deviceDriverStore from "./device-driver-store.js";
 import * as waitingInputs from "./waiting-inputs.js";
-import { setExecutionClock } from "./personal-transaction.js";
+import { setExecutionClock, withPersonalReadTransaction } from "./personal-transaction.js";
+import { readAgentTaskWork } from "./task-work.js";
 import { pauseLineageTrigger, TriggerStore } from "./trigger-store.js";
 import {
   claimConnectionCleanup,
@@ -190,6 +191,7 @@ import { type CommandRow, type DatabaseSchema, type PendingCommandRow } from "./
 import { readPersonalTaskPage } from "./personal-task-store.js";
 import { drainRunFinish } from "./run-finalization.js";
 import { lockCommandIdempotency, threadPathLinks, type ChannelLinks } from "./store-primitives.js";
+import * as taskStop from "./task-stop.js";
 import * as taskDone from "./task-done.js";
 import * as quietTasks from "./quiet-tasks.js";
 import { readThreadHistory, type ThreadHistoryQuery } from "./thread-history.js";
@@ -1533,6 +1535,15 @@ export class OpensteerStore {
     return threadStore.readTask(this.#database, reader, threadId, ownerId, options);
   }
 
+  readAgentTaskWork(
+    threadIds: readonly ThreadId[],
+    options: Parameters<typeof readAgentTaskWork>[2],
+  ) {
+    return withPersonalReadTransaction(this.#database, (tx) =>
+      readAgentTaskWork(tx, threadIds, options),
+    );
+  }
+
   /** A Run's attempts and subagents, for a person who can read its Thread; null otherwise. */
   async listRunAttemptsForOwner(input: {
     readonly ownerId: UserId;
@@ -1655,6 +1666,13 @@ export class OpensteerStore {
     readonly thread: Thread;
   }> {
     return threadStore.resumeThreadInputQueue(this.#database, input);
+  }
+  taskStopScope(input: taskStop.TaskStopInput) {
+    return taskStop.taskStopScope(this.#database, input);
+  }
+  async stopTask(input: taskStop.TaskStopInput, admittedThreadIds: ReadonlySet<ThreadId>) {
+    const result = await taskStop.stopTask(this.#database, this.#links, input, admittedThreadIds);
+    return result && this.#announceRevokedGrants(result);
   }
   doneScopeThreadIds(threadId: ThreadId): Promise<readonly ThreadId[]> {
     return taskDone.doneScopeThreadIds(this.#database, threadId);

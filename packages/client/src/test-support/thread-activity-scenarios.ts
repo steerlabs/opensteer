@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, idleTaskWork } from "@opensteer/core";
 import { HarnessInstanceCatalogViewSchema } from "@opensteer/protocol";
 import type {
   EnvironmentSummary,
@@ -24,6 +24,7 @@ export interface ThreadActivityScenario {
   readonly name: string;
   readonly runQueue: readonly RunQueueEntry[];
   readonly status: ThreadSummary["status"];
+  readonly work?: ThreadSummary["work"];
 }
 
 const at = "2026-08-16T10:00:00.000Z";
@@ -81,6 +82,22 @@ export function threadActivityScenarios(
     runId: null,
   };
   return [
+    {
+      entries: [asked],
+      expected: { line: "Working in the background · 2 subagents", stop: "enabled" },
+      name: "its background work arrives without a Run card",
+      runQueue: [run("running")],
+      status: "running",
+      work: { ...idleTaskWork, phase: "background", subagents: 2 },
+    },
+    {
+      entries: [asked],
+      expected: { line: "Waiting on 2 tasks", stop: "enabled" },
+      name: "its own Run ended while two tasks work",
+      runQueue: [],
+      status: "idle",
+      work: { ...idleTaskWork, tasks: { ...idleTaskWork.tasks, working: 2 } },
+    },
     {
       entries: [asked],
       expected: { line: null, stop: "absent" },

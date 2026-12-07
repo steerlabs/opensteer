@@ -1,10 +1,11 @@
-import { OpensteerError } from "@opensteer/core";
+import { OpensteerError, taskWorkIsIdle } from "@opensteer/core";
 import type { DatabaseSchema } from "./schema.js";
 import type {
   AgentSessionEndReason,
   AgentSessionId,
   Thread,
   ThreadId,
+  TaskWork,
   UserId,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
@@ -21,6 +22,9 @@ import {
   threadStartedByOtherSelection,
   threadVisitSelection,
 } from "./thread-row-mappers.js";
+
+import { readTaskWork } from "./task-work.js";
+import { outstandingDelegation } from "./work-predicates.js";
 
 export type TaskWindow = "recent" | "active" | "done";
 
@@ -109,7 +113,28 @@ function currentSidebarTasks(tx: PersonalMutationTransaction, viewerId: UserId) 
   return currentTasks(tx, viewerId).where(sidebarTaskSql());
 }
 
-function taskWindowQuery(
+function activeTaskIds(viewerId: UserId) {
+  return sql<{ taskId: ThreadId }>`(
+    select threads.id as task_id
+    from threads
+    where threads.created_by = ${viewerId} and ${sidebarTaskSql()}
+      and threads.removed_at is null and threads.done_at is null
+      and threads.status in ('running','waiting')
+    union all
+    select threads.id as task_id
+    from (
+      select distinct d.parent_thread_id
+      from delegations d
+      where ${outstandingDelegation("d")}
+    ) outstanding
+    join threads on threads.id = outstanding.parent_thread_id
+    where threads.created_by = ${viewerId} and ${sidebarTaskSql()}
+      and threads.removed_at is null and threads.done_at is null
+      and threads.status not in ('archived','running','waiting')
+  )`.as("active_tasks");
+}
+
+export function taskWindowQuery(
   tx: PersonalMutationTransaction,
   input: {
     readonly viewerId: UserId;
@@ -129,7 +154,7 @@ function taskWindowQuery(
     .$if(input.window === "done", (part) => part.where("doneAt", "is not", null))
     .$if(input.window !== "done", (part) => part.where("doneAt", "is", null))
     .$if(input.window === "active", (part) =>
-      part.where(sql<boolean>`status in ('running','waiting')`),
+      part.innerJoin(activeTaskIds(input.viewerId), "active_tasks.taskId", "threads.id"),
     )
     // Active rows also supply the connected agents' live work. Done and settled Tasks page
     // only the person's tasks. Keep the session lookup correlated so it can probe the unique
@@ -142,7 +167,11 @@ function taskWindowQuery(
     .$if(input.window === "done", (part) => part.where(sql<boolean>`status <> 'archived'`))
     // The shell lists every active task, so the open list beside it is the settled ones.
     .$if(input.window === "recent", (part) =>
-      part.where(sql<boolean>`status not in ('archived','running','waiting')`),
+      part.where(sql<boolean>`status not in ('archived','running','waiting')`)
+        .where(sql<boolean>`not exists (
+          select 1 from delegations d
+          where d.parent_thread_id = threads.id and ${outstandingDelegation("d")} offset 0
+        )`),
     )
     .orderBy(date, "desc")
     .orderBy("id", "desc")
@@ -161,21 +190,32 @@ function taskWindow(...args: Parameters<typeof taskWindowQuery>) {
 export const taskWindowCountCap = 10_000;
 
 /** A window's length from its partial index, bounded so a long history costs a bounded scan. */
+export function countTaskWindowQuery(
+  tx: PersonalMutationTransaction,
+  viewerId: UserId,
+  window: TaskWindow,
+) {
+  const ids = taskWindowQuery(tx, { viewerId, window, limit: taskWindowCountCap })
+    .clearSelect()
+    .select("id");
+  return sql<{ count: string }>`select count(*) from (${ids}) task_window`;
+}
+
 async function countTaskWindow(
   tx: PersonalMutationTransaction,
   viewerId: UserId,
   window: TaskWindow,
 ) {
-  const counted = await tx
-    .selectFrom(
-      taskWindowQuery(tx, { viewerId, window, limit: taskWindowCountCap })
-        .clearSelect()
-        .select("id")
-        .as("window"),
-    )
-    .select(sql<string>`count(*)`.as("count"))
-    .executeTakeFirstOrThrow();
-  return Number(counted.count);
+  const { rows } = await countTaskWindowQuery(tx, viewerId, window).execute(tx);
+  return Number(rows[0]!.count);
+}
+
+function withWork<Row extends { readonly id: ThreadId }>(
+  row: Row,
+  work: ReadonlyMap<ThreadId, TaskWork>,
+): Row & { readonly work?: TaskWork } {
+  const value = work.get(row.id);
+  return value && !taskWorkIsIdle(value) ? { ...row, work: value } : row;
 }
 
 export function readPersonalTaskPage(
@@ -196,7 +236,12 @@ export function readPersonalTaskPage(
       });
     }
     const limit = Math.max(1, Math.min(input.limit ?? 25, 50));
-    const candidates = await taskWindow(tx, { ...input, limit: limit + 1 });
+    const rows = await taskWindow(tx, { ...input, limit: limit + 1 });
+    const work = await readTaskWork(
+      tx,
+      rows.map(({ id }) => id),
+    );
+    const candidates = rows.map((row) => withWork(row, work));
     let bytes = 1024;
     const tasks: typeof candidates = [];
     for (const task of candidates) {
@@ -292,15 +337,19 @@ export async function readInitialTaskWindows(
     window: "recent",
     limit: personalShellSettledTasks + 1,
   });
-  const tasks = new Map<
-    ThreadId,
-    Awaited<ReturnType<ReturnType<typeof currentTasks>["executeTakeFirstOrThrow"]>>
-  >();
-  if (selected) tasks.set(selected.id, selected);
+  const work = await readTaskWork(tx, [
+    ...(selected ? [selected.id] : []),
+    ...active.map(({ id }) => id),
+    ...recent.map(({ id }) => id),
+  ]);
+  const first = selected ? withWork(selected, work) : undefined;
+  const tasks = new Map<ThreadId, NonNullable<typeof first>>();
+  if (first) tasks.set(first.id, first);
   function add(rows: readonly (typeof recent)[number][], limit: number, budget: number) {
     const admitted: TaskBoundary[] = [];
     let bytes = 0;
-    for (const { cursorAt, ...row } of rows.slice(0, limit)) {
+    for (const { cursorAt, ...task } of rows.slice(0, limit)) {
+      const row = withWork(task, work);
       if (!tasks.has(row.id)) {
         const size = Buffer.byteLength(JSON.stringify(row)) + 1;
         if (bytes + size > budget) break;

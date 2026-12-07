@@ -28,6 +28,7 @@ import {
   TriggerIdSchema,
   RunSchema,
   RunnerIdSchema,
+  TaskWorkSchema,
   ThreadDoneBySchema,
   ThreadIdSchema,
   PersonNameSchema,
@@ -150,6 +151,7 @@ const task = ThreadSchema.shape;
 const PageSchema = { hasMore: z.boolean(), nextCursor: z.string().nullable() };
 
 export const ThreadDetailSchema = z.object({
+  work: TaskWorkSchema.optional(),
   link: AgentLinkSchema.optional(),
   id: task.id,
   title: task.title,
@@ -168,6 +170,7 @@ export const ThreadDetailSchema = z.object({
   updatedAt: task.updatedAt,
 });
 export const ThreadSummarySchema = z.object({
+  work: TaskWorkSchema.optional(),
   link: AgentLinkSchema.optional(),
   delegationId: AssignmentIdSchema.nullable(),
   doneAt: task.doneAt.optional(),
@@ -215,6 +218,8 @@ export const ThreadMessageOutputSchema = z.object({
 export const ThreadInterruptOutputSchema = z.object({
   link: AgentLinkSchema.optional(),
   interruptedRunId: RunSchema.shape.id.nullable(),
+  interruptedRunIds: z.array(RunSchema.shape.id).optional(),
+  unconfirmedRunIds: z.array(RunSchema.shape.id).optional(),
 });
 export const ThreadUpdateOutputSchema = z.object({
   link: AgentLinkSchema.optional(),
@@ -511,6 +516,7 @@ export const ThreadItemSchema = z.object({
 export type ThreadItem = z.infer<typeof ThreadItemSchema>;
 
 export const ThreadWaitOutputSchema = z.object({
+  work: TaskWorkSchema.optional(),
   status: z.enum(["running", "settled", "offline", "timed_out"]),
   pendingRequest: z
     .object({ id: z.string(), kind: z.string(), link: AgentLinkSchema.optional() })

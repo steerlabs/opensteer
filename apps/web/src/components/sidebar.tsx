@@ -1161,7 +1161,7 @@ const TaskRowItem = memo(function TaskRowItem({
     `side-task--${row.tone}`,
     open ? (work ? "is-open" : "is-filled") : quiet ? "is-quiet" : "",
     lit ? "is-match" : "",
-    needsYou || origin ? "has-ask" : "",
+    needsYou || origin || row.workLine ? "has-ask" : "",
   ];
   const words = taskStateWords(row.tone);
   const mainRef = useRef<HTMLAnchorElement | null>(null);
@@ -1172,7 +1172,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const label = [
     row.unread && row.tone !== "needs-you" ? `${row.title}, unread` : row.title,
     origin ? isolatedPlainSentence(origin) : null,
-    words ? `${words}${needsYou && ask ? `: ${ask}` : ""}` : null,
+    needsYou && ask ? `${words}: ${ask}` : (row.workLine ?? words),
     unsent ? "unsent draft" : null,
   ]
     .filter(Boolean)
@@ -1233,8 +1233,17 @@ const TaskRowItem = memo(function TaskRowItem({
             <span className="side-task__title">{row.title}</span>
             <TaskOriginLine parts={origin} />
             {needsYou ? <span className="side-task__ask">{ask}</span> : null}
+            {row.workLine && row.workLine !== ask ? (
+              <span className="side-task__work">{row.workLine}</span>
+            ) : null}
           </span>
           {unsent ? <UnsentMark /> : null}
+          {row.badge ? (
+            <span aria-hidden="true" className="side-task__work-count">
+              <Icon name="users" />
+              {row.badge}
+            </span>
+          ) : null}
           <TaskState state={row.tone} unread={row.unread} />
         </Link>
       )}

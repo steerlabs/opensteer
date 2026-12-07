@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   groupTranscriptEntries,
+  taskWorkView,
   threadActivity,
   threadActivityIndicator,
   threadStartHold,
@@ -208,7 +209,7 @@ describe("a Thread's activity on the phone", () => {
         ? withAccountPreparing(snapshot.environments, harness)
         : snapshot.environments;
       // What the Thread screen derives and hands to the transcript and composer.
-      const thread = { ...summary, status: scenario.status };
+      const thread = { ...summary, status: scenario.status, work: scenario.work ?? summary.work };
       const activity = threadActivity({
         entries: scenario.entries,
         runQueue: scenario.runQueue,
@@ -219,8 +220,11 @@ describe("a Thread's activity on the phone", () => {
         conversation: false,
         groups: groupTranscriptEntries(scenario.entries, { startHold }),
         startHold,
+        workLine: taskWorkView(thread).line,
       });
-      const running = threadStopTarget({ runQueue: scenario.runQueue, thread }) !== null;
+      const running =
+        taskWorkView(thread).stoppable ||
+        threadStopTarget({ runQueue: scenario.runQueue, thread }) !== null;
 
       const container = document.createElement("div");
       document.body.append(container);

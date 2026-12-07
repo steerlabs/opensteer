@@ -1242,6 +1242,7 @@
 .side-task__title,
 .side-tab__title,
 .side-task__origin,
+.side-task__work,
 .side-task__ask {
   mask-image: linear-gradient(to right, var(--mask-ink) calc(100% - var(--space-24)), transparent);
 }
@@ -1262,6 +1263,7 @@
 }
 
 .side-task__ask,
+.side-task__work,
 .side-task__origin {
   overflow: hidden;
   font-size: var(--text-sm);
@@ -1273,8 +1275,23 @@
   color: var(--amber-text);
 }
 
-.side-task__origin {
+.side-task__origin,
+.side-task__work,
+.side-task__work-count {
   color: var(--muted);
+}
+
+.side-task__work-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+}
+
+.side-task__work-count svg {
+  width: var(--space-12);
+  height: var(--space-12);
 }
 
 /* A task with no state to show keeps no column for one. */

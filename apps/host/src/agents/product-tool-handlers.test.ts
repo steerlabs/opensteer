@@ -1217,6 +1217,7 @@ function makeService(options: {
       const value = options.threads.find((candidate) => candidate.id === id);
       return value?.createdBy === requestedBy ? value : null;
     },
+    readAgentTaskWork: async () => new Map(),
     listEnvironmentsForUser,
     getHarnessCatalog: async () =>
       options.harnessCatalog === undefined ? readyCatalog() : options.harnessCatalog,

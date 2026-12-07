@@ -46,7 +46,7 @@ export function sessionTaskOf(
   if (!thread) return null;
   const slot = sessionSlotFromHome(thread.externalWork, operations);
   return sessionTaskView({
-    thread: { status: thread.status, agentSessionId: thread.agentSessionId ?? null },
+    thread,
     slot,
     acting,
   });
@@ -61,7 +61,7 @@ export function sessionRowOf(
   const thread = snapshot.threads.find(({ id }) => id === threadId);
   if (!thread) return null;
   return sessionTaskRow({
-    thread: { status: thread.status, agentSessionId: thread.agentSessionId ?? null },
+    thread,
     slot: slotOf(snapshot, threadId),
     acting,
   });

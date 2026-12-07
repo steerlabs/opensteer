@@ -1,3 +1,4 @@
+import { reconcileTaskWorkRow } from "./task-work-state.js";
 import { utf8ByteLength, type AssignmentSummary } from "@opensteer/core";
 import { personalCheckpointMaxBytes } from "./personal-stream-cache.js";
 import type { PersonalResumeCursor, ScopedHostMessage } from "@opensteer/protocol/personal-sync";
@@ -61,6 +62,7 @@ export interface TranscriptState {
   readonly liveItems: ReadonlyMap<string, TranscriptItem>;
   readonly removed: boolean;
   readonly snapshot: DetailSnapshot | null;
+  readonly threadSequence?: string | undefined;
   /** Waiting messages keyed by message id; `snapshot.queue.inputs` orders them. */
   readonly queueEntries: ReadonlyMap<string, WaitingInputView>;
   readonly inputQueue: PersonalInputQueue | null;
@@ -365,14 +367,22 @@ export class ThreadTranscriptStore {
         let queueEntries: Map<string, WaitingInputView> | undefined;
         let assignments: Map<string, AssignmentSummary | null> | undefined;
         let snapshot = state.snapshot;
+        let threadSequence = state.threadSequence;
         for (const change of frame.changes) {
           switch (change.entityKind) {
-            case "thread":
+            case "thread": {
               if (!snapshot) break;
               if (change.operation === "remove") return false;
-              if (newer(snapshot.thread, change.value.revision))
-                snapshot = { ...snapshot, thread: change.value };
+              const next = reconcileTaskWorkRow(
+                snapshot.thread,
+                threadSequence,
+                change.value,
+                change.sequence,
+              );
+              if (next.row !== snapshot.thread) snapshot = { ...snapshot, thread: next.row };
+              threadSequence = next.sequence;
               break;
+            }
             case "run-queue":
               if (!snapshot) break;
               if (change.operation === "upsert") {
@@ -513,6 +523,7 @@ export class ThreadTranscriptStore {
             ...state,
             through: frame.throughSequence,
             snapshot,
+            threadSequence,
             liveItems: liveItems ?? state.liveItems,
             items: items ?? state.items,
             ids: ids ?? state.ids,
@@ -574,6 +585,7 @@ export class ThreadTranscriptStore {
         ...state,
         through,
         snapshot,
+        threadSequence: through,
         synchronized: state.synchronized,
         removed: false,
         // Live text stays through a repair; a provisional card the cut finalized gives way to it.

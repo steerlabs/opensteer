@@ -145,7 +145,7 @@ export const Composer = memo(function Composer(props: {
   /** Focus after a quote or an edit has been saved in this draft. */
   readonly focusDraft?: number;
   readonly running: boolean;
-  readonly stopRunId: string | null;
+  readonly replyStopRunId: string | null;
   readonly runStopping: boolean;
   /** Names what Stop stops, where more than one thing on screen can be stopped. */
   readonly stopLabel?: string;
@@ -177,39 +177,41 @@ export const Composer = memo(function Composer(props: {
   const [sending, setSending] = useState(false);
   // What Send came to, beside the bar: a message that couldn't be written down here.
   const [failure, setFailure] = useState<ActionLineValue | null>(null);
-  const stopAction = useScreenAction<string, void>(
+  const stopAction = useScreenAction<string | null, void>(
     props.hostClient,
-    `run-stop:${threadId}:${props.stopRunId ?? ""}`,
+    props.replyStopRunId ? `run-stop:${threadId}:${props.replyStopRunId}` : `task-stop:${threadId}`,
     {
-      label: "stop this run",
+      label: props.replyStopRunId ? "stop the reply" : "stop the task",
       done: "stopped",
-      // Stop ends the task's current work, whichever Run that is by the time it lands.
-      execute: async () => {
+      execute: async (runId) => {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-        await props.hostClient.stopRun(threadId);
+        if (runId === null) await hostClient.stopTask(threadId);
+        else await hostClient.stopRun(threadId);
       },
-      reconcile: async (runId) => {
-        const detail = props.hostClient.getThreadTranscript(threadId)?.getSnapshot();
-        if (!detail?.synchronized) return null;
-        const running = detail.runQueue.some(
-          (run) => run.id === runId && run.threadId === threadId,
-        );
-        return !running || runStopRequested(detail.entries, runId)
-          ? { kind: "confirmed", value: undefined }
-          : null;
-      },
+      ...(props.replyStopRunId !== null && {
+        reconcile: async (runId: string | null) => {
+          if (runId === null) return null;
+          const detail = hostClient.getThreadTranscript(threadId)?.getSnapshot();
+          if (!detail?.synchronized) return null;
+          const running = detail.runQueue.some(
+            (run) => run.id === runId && run.threadId === threadId,
+          );
+          return !running || runStopRequested(detail.entries, runId)
+            ? { kind: "confirmed" as const, value: undefined }
+            : null;
+        },
+      }),
     },
   );
   const stopping = stopAction.running;
-  // The fact that the run stopped can land just after the connection is back,
-  // after the ready revision's check: it settles the line as it arrives.
-  const { stopRunId } = props;
+  // A reply Stop can settle from that Run’s evidence. The task Stop covers its whole tree.
+  const { replyStopRunId } = props;
   const detail = useThreadTranscript(props.hostClient, threadId, props.observed ?? true);
   const stopEvidence =
-    stopRunId !== null &&
+    replyStopRunId !== null &&
     detail.synchronized &&
-    (!detail.runQueue.some((run) => run.id === stopRunId && run.threadId === threadId) ||
-      runStopRequested(detail.entries, stopRunId));
+    (!detail.runQueue.some((run) => run.id === replyStopRunId && run.threadId === threadId) ||
+      runStopRequested(detail.entries, replyStopRunId));
   const stopUnconfirmed = stopAction.state.outcome?.kind === "unconfirmed";
   const { reconcile: reconcileStop } = stopAction;
   useEffect(() => {
@@ -522,8 +524,8 @@ export const Composer = memo(function Composer(props: {
   };
 
   const stop = async (): Promise<void> => {
-    if (stopping || props.runStopping || !props.stopRunId) return;
-    await stopAction.run(props.stopRunId);
+    if (stopping || props.runStopping || !props.running) return;
+    await stopAction.run(props.replyStopRunId);
   };
 
   // Not the connection: offline, an answer is tapped and said not to have gone out.

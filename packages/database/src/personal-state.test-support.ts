@@ -1,6 +1,10 @@
 import { emptyPersonalResourceRevisions } from "./personal-state-schema.js";
 import type { DatabaseSchema } from "./schema.js";
-import { sql } from "kysely";
+import { sql, type Kysely } from "kysely";
+import { idleTaskWork, TaskWorkSchema, type ThreadId } from "@opensteer/core";
+import { expect } from "vitest";
+import { withPersonalReadTransaction } from "./personal-transaction.js";
+import { readTaskWork } from "./task-work.js";
 import { createDatabase } from "./connection.js";
 import { createStoreFixture } from "./store.integration.test-support.js";
 import { ownTestDatabaseProducer } from "./test-database.test-support.js";
@@ -73,5 +77,36 @@ export async function preparePersonalConversion(
         unreadTaskCount: 0,
       })
       .execute();
+  });
+}
+
+/** Compare the latest live task and detail values against the same database cut. */
+export function expectPublishedTaskWork(
+  database: Kysely<DatabaseSchema>,
+  threadId: ThreadId,
+  options: { readonly shell?: boolean } = {},
+) {
+  return withPersonalReadTransaction(database, async (tx) => {
+    const work = (await readTaskWork(tx, [threadId])).get(threadId);
+    for (const scopeKey of [
+      `thread:${threadId}` as const,
+      ...(options.shell ? ["shell" as const] : []),
+    ]) {
+      const row = await tx
+        .selectFrom("clientChanges")
+        .select(["payload", "operation"])
+        .where("scopeKey", "=", scopeKey)
+        .where("entityKind", "=", scopeKey === "shell" ? "task" : "thread")
+        .where("entityId", "=", threadId)
+        .orderBy("sequence", "desc")
+        .orderBy("ordinal", "desc")
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      expect(row.operation).toBe("upsert");
+      expect(
+        TaskWorkSchema.parse((row.payload as { work?: unknown }).work ?? idleTaskWork),
+      ).toEqual(work);
+    }
+    return work;
   });
 }

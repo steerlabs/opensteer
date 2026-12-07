@@ -43,7 +43,7 @@ import { AgentConnectionIdSchema } from "./agent-connections.js";
 
 import { ProtocolErrorSchema, type RealtimeFrameDiagnostic } from "./common.js";
 import { ComputerUseSessionIdSchema, computerUseMaxSessionApps } from "./computer-use.js";
-import { PersonalTaskExternalWorkSchema } from "./personal-sync.js";
+import { PersonalTaskExternalWorkSchema, TaskWorkViewSchema } from "./personal-sync.js";
 import { ShellCloseReasonSchema, ShellSessionSummarySchema } from "./shell.js";
 
 const clientMessageBase = {} as const;
@@ -208,6 +208,7 @@ export const TaskEntryViewSchema = z.object({
   runQueued: z.boolean().optional(),
   /** Active provider retry on the task's executing Run, when retrying. */
   retry: RunRetryViewSchema.nullable().optional(),
+  work: TaskWorkViewSchema.optional(),
 });
 export type TaskEntryView = z.infer<typeof TaskEntryViewSchema>;
 
@@ -220,6 +221,7 @@ export function taskPageEntryView({
   externalWork,
   runQueued,
   retry,
+  work,
 }: Omit<TaskEntryView, "externalWork" | "originConnectionId"> & {
   externalWork?: TaskEntryView["externalWork"] | null;
   originConnectionId?: string | null | undefined;
@@ -231,6 +233,7 @@ export function taskPageEntryView({
     lastReply: lastReply?.slice(0, taskLineMaxLength) ?? null,
     ...(runQueued === undefined ? {} : { runQueued }),
     ...(retry === undefined ? {} : { retry }),
+    ...(work === undefined ? {} : { work }),
   };
 }
 

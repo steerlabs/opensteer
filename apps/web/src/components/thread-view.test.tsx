@@ -1,4 +1,5 @@
 import {
+  idleTaskWork,
   ModelSelectionSchema,
   ProviderContinuationIdentitySchema,
   ThreadAccessModeSchema,
@@ -55,6 +56,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     purpose: "task",
     runnerLabel: "Main runner",
     status: "failed",
+    work: idleTaskWork,
     title: "Ship the fix",
     unread: false,
     updatedAt: "2026-09-05T00:00:00.000Z",

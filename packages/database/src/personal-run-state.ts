@@ -151,7 +151,7 @@ export async function readFinishChildren(
           .where("runId", "=", runId)
           .where(
             options?.runnerProvenExecute
-              ? sql<boolean>`status in ('pending','dispatched') or (type = 'run.execute' and status = 'unknown')`
+              ? sql<boolean>`(status in ('pending','dispatched') or (type = 'run.execute' and status = 'unknown'))`
               : sql<boolean>`status in ('pending','dispatched')`,
           )
           .orderBy("id")
@@ -266,6 +266,7 @@ export async function beginPersonalRunFinish(
     .set({ finishIntent: intent, providerRetry: null, revision: mutation.sequence })
     .where("id", "=", input.runId)
     .execute();
+  mutation.ownWorkChanged(run.threadId);
   if (run.providerRetry !== null) {
     await publishTranscriptRun(tx, mutation, input.runId);
     await publishThreadSummary(tx, run.threadId);
@@ -341,6 +342,7 @@ export async function advancePersonalRunFinish(
     .set({ finishIntent: null, revision: mutation.sequence })
     .where("id", "=", runId)
     .execute();
+  mutation.ownWorkChanged(run.threadId);
   await publishRunQueue(tx, run.threadId);
   return "settled" as const;
 }
