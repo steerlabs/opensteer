@@ -84,7 +84,7 @@ import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { accountOpensteerSlots } from "../account/account-deployment-capacity.js";
 import { PersonalAccountLinkOperationCipher } from "../account/personal-account-link-operation-crypto.js";
 import { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
-import { createId, HostKeyFingerprintSchema } from "@opensteer/core";
+import { createId, DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
 import { ControlPlaneAuthenticator, createControlPlaneAuth } from "../auth/auth.js";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
@@ -4281,7 +4281,9 @@ integration("Cloud Computer Account service", () => {
         .executeTakeFirstOrThrow();
       expect(formerRow.deploymentId).toBeNull();
       expect(formerRow.deletionRequestedAt).not.toBeNull();
-      await cloud.reconcileBilling();
+      await cloud.reconcileBilling((error) => {
+        throw error;
+      });
       expect(stripe.cancel).toHaveBeenCalledWith(formerRow.stripeSubscriptionId);
       expect(
         (
@@ -4321,7 +4323,7 @@ integration("Cloud Computer Account service", () => {
         .select(["deploymentId"])
         .where("id", "=", id)
         .executeTakeFirstOrThrow();
-      const deploymentId = computerRow.deploymentId!;
+      const deploymentId = DeploymentIdSchema.parse(computerRow.deploymentId);
       const hostCredential = `osc_${randomBytes(32).toString("base64url")}`;
       const depRow = await database
         .selectFrom("deployments")
@@ -4385,7 +4387,9 @@ integration("Cloud Computer Account service", () => {
         ...subscriptions.get(stripeSubscriptionId)!,
         status: "past_due",
       });
-      await cloud.reconcileBilling();
+      await cloud.reconcileBilling((error) => {
+        throw error;
+      });
       const expectedDelete = new Date(lapsedAt.getTime() + billingLapseKeptMilliseconds);
       expect(await cloud.listForAccount(account.id)).toEqual([
         expect.objectContaining({
@@ -4398,7 +4402,9 @@ integration("Cloud Computer Account service", () => {
 
       // Day 29: still kept.
       now = new Date(lapsedAt.getTime() + billingLapseKeptMilliseconds - 24 * 60 * 60 * 1_000);
-      await cloud.reconcileBilling();
+      await cloud.reconcileBilling((error) => {
+        throw error;
+      });
       expect(
         (
           await database
@@ -4411,7 +4417,9 @@ integration("Cloud Computer Account service", () => {
 
       // Day 30: enters deletion flow and cancels Stripe, while Deployment + Deployment backup stay intact.
       now = expectedDelete;
-      await cloud.reconcileBilling();
+      await cloud.reconcileBilling((error) => {
+        throw error;
+      });
       expect(stripe.cancel).toHaveBeenCalledWith(stripeSubscriptionId);
       const afterLapse = await database
         .selectFrom("cloudComputers")
@@ -4441,9 +4449,8 @@ integration("Cloud Computer Account service", () => {
         backup: { backupId },
         transfer: { kind: "restore", state: "ready" },
       });
-      const restoreTransferId = (
-        restoreResp.json() as { transfer: { transferId: string } }
-      ).transfer.transferId;
+      const restoreTransferId = (restoreResp.json() as { transfer: { transferId: string } })
+        .transfer.transferId;
       const claimResp = await requestAs(
         account,
         "POST",

@@ -33,6 +33,8 @@ export interface MainComputerRouteDependencies {
   readonly backups?: DeploymentBackupService;
   /** Present whenever backups are; moving an Opensteer needs its archive. */
   readonly transfers?: DeploymentTransferService;
+  /** Asks the backup erasure sweep to run now after a deletion commits, best effort. */
+  readonly kickBackupSweep?: () => void;
 }
 
 const BackupParamsSchema = z.object({ backupId: z.string().min(1).max(128) });

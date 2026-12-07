@@ -214,9 +214,7 @@ export async function startControlPlane(
           backups: deploymentBackups,
           operationKey: config.adoptionOperationKey,
           issuer: config.publicOrigin,
-          ...(cloudComputers
-            ? { cloudComputers: cloudComputerTransfers(() => runBilling()) }
-            : {}),
+          ...(cloudComputers ? { cloudComputers: cloudComputerTransfers(() => runBilling()) } : {}),
           settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
         })
       : undefined;
@@ -231,7 +229,9 @@ export async function startControlPlane(
         agentDirectory: new AgentDirectoryStore(database),
         mainComputer: {
           lease: new MainComputerLeaseStore(database, { openTransfer: leaseTransfer }),
-          ...(deploymentBackups ? { backups: deploymentBackups } : {}),
+          ...(deploymentBackups
+            ? { backups: deploymentBackups, kickBackupSweep: () => runDeploymentBackupSweep() }
+            : {}),
           ...(deploymentTransfers ? { transfers: deploymentTransfers } : {}),
         },
         ...(cloud && cloudComputers

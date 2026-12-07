@@ -533,7 +533,10 @@ export class DeploymentTransferService {
       if (deployment.lifecycle !== "active" || deployment.epoch !== transfer.fromEpoch)
         throw refusal("This Opensteer moved on", "main-computer-epoch-moved");
       const now = this.#now();
-      if (transfer.kind === "restore" && !(await deploymentTakeover(tx, deploymentId, now))?.allowed)
+      if (
+        transfer.kind === "restore" &&
+        !(await deploymentTakeover(tx, deploymentId, now))?.allowed
+      )
         throw refusal("The old main computer's lease is held again", "main-computer-epoch-moved");
       verifyProof(request, authority, transfer, tokenHash, envelope, now);
       if (authority.deploymentId !== deploymentId)

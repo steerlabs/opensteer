@@ -408,13 +408,7 @@ export class CloudComputerStore {
           throw new ControlPlaneError("conflict", "This checkout expired", {
             reason: "cloud-computer-checkout-expired",
           });
-        const adopts = await requireOpensteerSlotForCloudComputer(
-          tx,
-          accountId,
-          requestId,
-          existing,
-          now,
-        );
+        await requireOpensteerSlotForCloudComputer(tx, accountId, requestId, existing, now);
         await tx
           .updateTable("cloudComputerCheckouts")
           .where("accountId", "=", accountId)

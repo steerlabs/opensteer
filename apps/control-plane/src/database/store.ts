@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  AccountDeletionViewSchema,
   AccountDeploymentDirectoryEntrySchema,
   AccountDeploymentSchema,
   AdoptExistingDeploymentResponseSchema,
@@ -15,6 +16,7 @@ import {
   controlPlaneOAuthScopes,
   hostOidcCallbackPath,
   adoptedHostProvisioningBundle,
+  type AccountDeletionView,
   type AccountDeployment,
   type AccountDeploymentDirectoryEntry,
   type AdoptExistingDeploymentRequest,
@@ -1350,6 +1352,38 @@ export class ControlPlaneStore {
       name: row.name,
       reachability: row.reachability,
     }));
+  }
+
+  /** Whether this Account's main computer still holds its lease, so an app can offer Export first. */
+  async accountDeletionView(
+    accountId: ControlPlaneAccountId,
+    now: Date = new Date(),
+  ): Promise<AccountDeletionView> {
+    const rows = await this.#database
+      .selectFrom("deployments")
+      .select(["leaseExpiresAt", "mainComputerKind", "mainComputerName", "mainComputerSeenAt"])
+      .where("ownerAccountId", "=", accountId)
+      .where("lifecycle", "=", "active")
+      .orderBy("leaseExpiresAt", "desc")
+      .execute();
+    const current = rows.find((row) => !leaseRunOut(row.leaseExpiresAt, now));
+    const chosen = current ?? rows[0];
+    const mainComputer =
+      chosen &&
+      chosen.mainComputerKind !== null &&
+      chosen.mainComputerName !== null &&
+      chosen.mainComputerSeenAt !== null
+        ? {
+            kind: chosen.mainComputerKind,
+            name: chosen.mainComputerName,
+            lastSeenAt: chosen.mainComputerSeenAt.toISOString(),
+          }
+        : null;
+    return AccountDeletionViewSchema.parse({
+      mainComputerCurrent: current !== undefined,
+      mainComputer,
+      leaseEndsAt: current ? current.leaseExpiresAt.toISOString() : null,
+    });
   }
 
   async oauthRefreshToken(

@@ -17,6 +17,7 @@ import {
 } from "./main-computer.test-support.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
+// The focused integration launcher supplies a disposable Account database.
 const integration = databaseUrl ? describe : describe.skip;
 
 integration("Deployment backups", () => {

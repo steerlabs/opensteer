@@ -24,6 +24,7 @@ import {
 import { DeploymentTransferService, leaseTransfer, transferProtectedBackups } from "./transfers.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
+// The focused integration launcher supplies a disposable Account database.
 const integration = databaseUrl ? describe : describe.skip;
 
 /**
@@ -117,7 +118,10 @@ integration("main computer rules", () => {
     host: TestHost,
     epoch: number,
   ) {
-    const begun = await transfers.begin(bearer(credential), { ...fence(host, epoch), target: device });
+    const begun = await transfers.begin(bearer(credential), {
+      ...fence(host, epoch),
+      target: device,
+    });
     clock = new Date(clock.getTime() + 1_000);
     const backupId = await backup(credential, host, epoch);
     await transfers.attachArchive(bearer(credential), begun.transferId, { backupId });
@@ -207,7 +211,10 @@ integration("main computer rules", () => {
       .where("id", "=", host.deploymentId)
       .execute();
     await expect(
-      transfers.complete(restoreTransferId, completionRequest(restoreClaim, testHost(host.deploymentId))),
+      transfers.complete(
+        restoreTransferId,
+        completionRequest(restoreClaim, testHost(host.deploymentId)),
+      ),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-epoch-moved" });
   });
 

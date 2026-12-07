@@ -25,6 +25,7 @@ import {
 import { DeploymentTransferService, leaseTransfer, transferProtectedBackups } from "./transfers.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
+// The focused integration launcher supplies a disposable Account database.
 const integration = databaseUrl ? describe : describe.skip;
 
 integration("moving an Opensteer to another computer", () => {
