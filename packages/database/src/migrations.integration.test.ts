@@ -2767,8 +2767,38 @@ it("gives every device its use switch, on where anything was on, and keeps what 
   await seed("dev_files", "computer", { ...off, reach: "owner" });
   await seed("dev_legacy", "computer", { reach: "nobody", ...shell });
   await seed("dev_main", "home", off);
+  // A Mac being added: its issuance input is replayed with the same key and must still match.
+  const initialAccess = { browser: true, apps: false, files: false };
+  await database
+    .insertInto("runnerEnrollments")
+    .values({
+      id: "enr_pending",
+      name: "Pending Mac",
+      tokenHash: "pending-token-hash",
+      allowedModules: jsonValue(["shell"]),
+      createdBy: null,
+      ownerKind: "deployment",
+      ownerUserId: null,
+      idempotencyKey: "pending-mac",
+      requestFingerprint: "pending-fingerprint",
+      runnerKind: "local",
+      expiresAt: new Date(Date.now() + 600_000),
+      consumedAt: null,
+      runnerId: null,
+      initialAccess: jsonValue(initialAccess),
+    } as never)
+    .execute();
 
   await migrateToLatest(database);
+  expect(
+    (
+      await database
+        .selectFrom("runnerEnrollments")
+        .select("initialAccess")
+        .where("id", "=", "enr_pending")
+        .executeTakeFirstOrThrow()
+    ).initialAccess,
+  ).toEqual(initialAccess);
 
   const policies = Object.fromEntries(
     (
