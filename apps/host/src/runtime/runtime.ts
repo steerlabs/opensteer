@@ -1824,6 +1824,9 @@ export async function createHostRuntime(
       dataDirectory,
       owner: "personal",
       agentWorkStopped: hostingComputerStopped,
+      onDiagnostic: (phase, detail) => {
+        if (detail) app.log.warn({ phase, detail }, "The plugin engine reported a failure");
+      },
       authorize: (input, signal) => pluginAuthority.authorize(input, signal),
       schedules: {
         admit: async (input, process) => {

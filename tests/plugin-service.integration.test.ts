@@ -20,12 +20,13 @@ import {
   ownTestDatabaseProducer,
 } from "../packages/database/src/test-database.test-support.js";
 import { createDatabase } from "../packages/database/src/connection.js";
-import { PluginAgentStore, PluginRegistryStore } from "../packages/database/src/index.js";
+import { PluginAgentStore, PluginStore } from "../packages/database/src/index.js";
+import { SandboxPart } from "../apps/host/src/plugins/parts/sandbox-part.js";
+import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import {
-  PluginOwnerApi,
-  type PluginOwnerApiOptions,
-} from "../apps/host/src/plugins/plugin-owner-api.js";
-import { testHostApiContext } from "../apps/host/src/server/test-host-api-context.js";
+  PluginPublisher,
+  type PluginPublisherOptions,
+} from "../apps/host/src/plugins/plugin-publisher.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
@@ -102,6 +103,8 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
   });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
   context.onTestFinished(() => service.close());
+  const home = await EngineHome.open(clone.url);
+  context.onTestFinished(() => home.close());
   await deadline(service.start(), "Engine did not initialize");
   const health = await service.health({}, caller);
   const initial = pluginFixtureProcesses(health.pid);
@@ -111,7 +114,12 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
     workerdIdle: initial.filter((row) => row.command.endsWith("workerd")),
   });
   const installed = await service.install(
-    { kind: "files", name: "Fixture", files: pluginFixtureFiles(1) },
+    {
+      kind: "files",
+      name: "Fixture",
+      files: pluginFixtureFiles(1),
+      publication: await home.publication("Fixture"),
+    },
     caller,
   );
   expect(installed.status).toBe("installed");
@@ -181,15 +189,30 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
       code: "forbidden",
     });
   refused = false;
-  const v2 = await service.install({ kind: "files", plugin, files: pluginFixtureFiles(2) }, caller);
+  const v2 = await service.install(
+    {
+      kind: "files",
+      files: pluginFixtureFiles(2),
+      publication: await home.publication("Fixture", plugin),
+    },
+    caller,
+  );
   expect(v2.status).toBe("installed");
-  await service.activate({ plugin, version: v1 }, caller);
+  await service.activate(
+    { plugin, version: v1, expectedVersion: await home.activeVersion(plugin) },
+    caller,
+  );
   expect(
     (await service.call({ calls: { path: "tools.fixture.read", input: { amount: 2 } } }, caller))
       .result,
   ).toMatchObject({ execution: { value: { value: 3 } } });
   const secured = await service.install(
-    { kind: "files", name: "Secured", files: pluginFixtureFiles(1, ["api.fixture.invalid"]) },
+    {
+      kind: "files",
+      name: "Secured",
+      files: pluginFixtureFiles(1, ["api.fixture.invalid"]),
+      publication: await home.publication("Secured"),
+    },
     caller,
   );
   if (secured.status !== "installed" || typeof secured.plugin.id !== "string")
@@ -221,8 +244,8 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
   await service.install(
     {
       kind: "files",
-      plugin: secured.plugin.id,
       files: pluginFixtureFiles(2, ["api.fixture.invalid", "other.fixture.invalid"]),
+      publication: await home.publication("Secured", secured.plugin.id),
     },
     caller,
   );
@@ -246,7 +269,14 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
     caller,
   );
   expect(retained.state).toBe("waiting");
-  await service.activate({ plugin: secured.plugin.id, version: secured.version.id }, caller);
+  await service.activate(
+    {
+      plugin: secured.plugin.id,
+      version: secured.version.id,
+      expectedVersion: await home.activeVersion(secured.plugin.id),
+    },
+    caller,
+  );
   await service.linkAccount(
     { ...target, account: account.id, consent: await service.reviewAccountLink(target, caller) },
     caller,
@@ -305,22 +335,32 @@ async function outputFixture(
   });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
   context.onTestFinished(() => service.close());
-  return { service, databaseUrl: clone.url };
+  const home = await EngineHome.open(clone.url);
+  context.onTestFinished(() => home.close());
+  return { service, databaseUrl: clone.url, home };
 }
 
 test("changes of one plugin run one at a time and of two at once one wins, while calls and other plugins go on", async (context) => {
   // A call of the first plugin that runs until the test releases it.
   const reached = Promise.withResolvers<void>();
   let release = () => {};
-  const { service } = await outputFixture(context, {}, (request, response) => {
+  const { service, home } = await outputFixture(context, {}, (request, response) => {
     if (request.url !== "/wait") return false;
     release = () => response.end("released");
     reached.resolve();
     return true;
   });
   const installed = await Promise.all(
-    ["First", "Second"].map((name) =>
-      service.install({ kind: "files", name, files: pluginFixtureFiles(1) }, caller),
+    ["First", "Second"].map(async (name) =>
+      service.install(
+        {
+          kind: "files",
+          name,
+          files: pluginFixtureFiles(1),
+          publication: await home.publication(name),
+        },
+        caller,
+      ),
     ),
   );
   const [a, b] = installed.map((result) => {
@@ -331,9 +371,19 @@ test("changes of one plugin run one at a time and of two at once one wins, while
   await deadline(reached.promise, "The call never reached the fixture");
   // Four installs into the first plugin build at once, each expecting the version active when it
   // started. A running call holds none of them.
-  const installs = [2, 3, 4, 5].map((revision) =>
+  const publications = await Promise.all(
+    [2, 3, 4, 5].map(() => home.publication("First", a!.plugin)),
+  );
+  const installs = [2, 3, 4, 5].map((revision, index) =>
     service
-      .install({ kind: "files", plugin: a!.plugin, files: pluginFixtureFiles(revision) }, caller)
+      .install(
+        {
+          kind: "files",
+          files: pluginFixtureFiles(revision),
+          publication: publications[index]!,
+        },
+        caller,
+      )
       .then(
         (result) => ({ ok: true as const, result }),
         (error: unknown) => ({ ok: false as const, error }),
@@ -341,7 +391,14 @@ test("changes of one plugin run one at a time and of two at once one wins, while
   );
   // The other plugin's changes go on meanwhile.
   await deadline(
-    service.activate({ plugin: b!.plugin, version: b!.version }, caller),
+    service.activate(
+      {
+        plugin: b!.plugin,
+        version: b!.version,
+        expectedVersion: await home.activeVersion(b!.plugin),
+      },
+      caller,
+    ),
     "Another plugin's activation waited",
   );
   await deadline(service.remove({ plugin: b!.plugin }, caller), "Another plugin's removal waited");
@@ -368,9 +425,14 @@ test("changes of one plugin run one at a time and of two at once one wins, while
 });
 
 test("reads installed metadata without decoding unrequested plugins", async (context) => {
-  const { service, databaseUrl } = await outputFixture(context);
+  const { service, databaseUrl, home } = await outputFixture(context);
   const installed = await service.install(
-    { kind: "files", name: "Requested", files: pluginFixtureFiles(1) },
+    {
+      kind: "files",
+      name: "Requested",
+      files: pluginFixtureFiles(1),
+      publication: await home.publication("Requested"),
+    },
     caller,
   );
   if (installed.status !== "installed") throw new Error("Fixture did not install");
@@ -415,13 +477,14 @@ test("search and describe project local blockers from one inventory per answer",
 });
 
 test("consent discloses a raw secret that reaches plugin code", async (context) => {
-  const { service } = await outputFixture(context);
+  const { service, home } = await outputFixture(context);
   const target = { requirement: "service", scope: "user" as const };
   const syntheticKey = "synthetic-raw-key";
   const exposed = await service.install(
     {
       kind: "files",
       name: "Exposed",
+      publication: await home.publication("Exposed"),
       files: pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
         file.path === "index.ts"
           ? {
@@ -505,11 +568,13 @@ async function personalPluginService(context: import("vitest").TestContext) {
   });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
   context.onTestFinished(() => service.close());
-  return { database, directory, personal, service, settings };
+  // The engine is called directly, so each version is reserved here as the publisher does.
+  const home = new EngineHome(database, personal.userId);
+  return { database, directory, personal, service, settings, home };
 }
 
 test("a skill refresh that failed fails no install and is repaired by the next, and a replay changes no author", async (context) => {
-  const { directory, personal, service, settings } = await personalPluginService(context);
+  const { directory, personal, service, settings, home } = await personalPluginService(context);
   const caller = { caller: "personal", mode: "automatic" } as const;
   const authors = (plugin: string, versions: string[]) =>
     settings
@@ -519,7 +584,12 @@ test("a skill refresh that failed fails no install and is repaired by the next, 
       )
       .then((found) => versions.map((version) => found.get(`${plugin}\u0000${version}`)));
   // Reviewed catalog source, then an agent's update of it.
-  const catalog = { kind: "catalog" as const, id: "fixture", key: "catalog-install" };
+  const catalog = {
+    kind: "catalog" as const,
+    id: "fixture",
+    key: "catalog-install",
+    publication: await home.publication("fixture"),
+  };
   const first = await service.install(catalog, caller);
   if (first.status !== "installed") throw new Error(JSON.stringify(first));
   const plugin = first.plugin.id;
@@ -529,7 +599,12 @@ test("a skill refresh that failed fails no install and is repaired by the next, 
   await rm(active, { recursive: true, force: true });
   await writeFile(active, "not a folder");
   const update = await service.install(
-    { kind: "files", plugin, files: pluginFixtureFiles(2), key: "agent-update" },
+    {
+      kind: "files",
+      files: pluginFixtureFiles(2),
+      key: "agent-update",
+      publication: await home.publication("fixture", plugin),
+    },
     caller,
   );
   if (update.status !== "installed") throw new Error(JSON.stringify(update));
@@ -566,15 +641,17 @@ test("a skill refresh that failed fails no install and is repaired by the next, 
 });
 
 test("publishes a sandbox and static pages as one version and restores its selected source", async (context) => {
-  const { database, personal, service, settings } = await personalPluginService(context);
-  const registry = new PluginRegistryStore(database);
+  const { database, personal, service } = await personalPluginService(context);
+  const plugins = new PluginStore(database);
   const pages = { sha256: "a".repeat(64), sizeBytes: 42 };
-  const api = new PluginOwnerApi({
-    registry,
-    ...({
+  // The real publisher over the real engine and registry; only the folder and the page file are
+  // given rather than read from Agent home.
+  const publisher = new PluginPublisher({
+    database,
+    plugins,
+    pages: { prepare: async () => pages, collectGarbage: async () => {} },
+    sandbox: new SandboxPart({
       service,
-      settings,
-      published: { registry, apps: { preparePages: async () => ({ html: pages }) } },
       folder: async () => ({
         kind: "files",
         files: [
@@ -582,21 +659,28 @@ test("publishes a sandbox and static pages as one version and restores its selec
           { path: "ui/index.html", content: "<!doctype html><title>Sandbox page</title>" },
         ],
       }),
-      assertOwner: async () => {},
-      changed: () => {},
-    } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+    }),
+    server: {} as PluginPublisherOptions["server"],
+    hosting: { endVisits: () => {}, removed: async () => {} },
+    agentHome: async () => personal.agentHome,
+    deviceRunner: async () => undefined,
+    revoked: () => {},
+    changed: () => {},
+    onError: (error) => {
+      throw error;
+    },
   });
-  const session = testHostApiContext(personal.userId);
+  const person = { owner: personal.userId };
+  const active = async () => (await plugins.get(personal.userId, first.pluginId))?.version;
   const command = {
     type: "plugins.publish",
     idempotencyKey: "sandbox-with-pages",
     name: "Sandbox and Pages",
     parts: { sandbox: { path: "plugin" }, pages: { path: "built/index.html" } },
   } as const;
-  await expect(api.command(command, session)).rejects.toThrow(/Choose pageSource/);
-  const first = await api.command({ ...command, pageSource: "pages" }, session);
-  if (first.type !== "plugins.publish") throw new Error("Missing publication receipt");
-  expect(await registry.staticPage(personal.userId, first.pluginId)).toEqual(pages);
+  await expect(publisher.publish(person, command)).rejects.toThrow(/Choose pageSource/);
+  const first = await publisher.publish(person, { ...command, pageSource: "pages" });
+  expect(await active()).toMatchObject({ version: first.version, pageSource: "pages", pages });
   expect(
     await database
       .selectFrom("pluginVersions")
@@ -606,39 +690,26 @@ test("publishes a sandbox and static pages as one version and restores its selec
       .executeTakeFirstOrThrow(),
   ).toMatchObject({ sandbox: { hasPage: true }, pages, pageSource: "pages" });
   await expect(
-    api.command(
-      {
-        ...command,
-        idempotencyKey: "sandbox-namespace-collision",
-        name: "Sandbox-and-Pages",
-        pageSource: "pages",
-      },
-      session,
-    ),
-  ).rejects.toThrow();
-  const second = await api.command(
-    {
+    publisher.publish(person, {
       ...command,
-      idempotencyKey: "select-sandbox-page",
-      pluginId: first.pluginId,
-      pageSource: "sandbox",
-    },
-    session,
-  );
-  expect(second).toMatchObject({
-    type: "plugins.publish",
+      idempotencyKey: "sandbox-namespace-collision",
+      name: "Sandbox-and-Pages",
+      pageSource: "pages",
+    }),
+  ).rejects.toThrow();
+  const second = await publisher.publish(person, {
+    ...command,
+    idempotencyKey: "select-sandbox-page",
     pluginId: first.pluginId,
-    version: first.version + 1,
+    pageSource: "sandbox",
   });
-  expect(await registry.staticPage(personal.userId, first.pluginId)).toBeUndefined();
-  await api.command(
-    {
-      type: "plugins.version.activate",
-      idempotencyKey: "restore-static-page",
-      pluginId: first.pluginId,
-      version: first.version,
-    },
-    session,
-  );
-  expect(await registry.staticPage(personal.userId, first.pluginId)).toEqual(pages);
+  expect(second).toEqual({ pluginId: first.pluginId, version: first.version + 1 });
+  expect(await active()).toMatchObject({ version: second.version, pageSource: "sandbox" });
+  await publisher.activate(person, {
+    type: "plugins.version.activate",
+    idempotencyKey: "restore-static-page",
+    pluginId: first.pluginId,
+    version: first.version,
+  });
+  expect(await active()).toMatchObject({ version: first.version, pageSource: "pages", pages });
 });

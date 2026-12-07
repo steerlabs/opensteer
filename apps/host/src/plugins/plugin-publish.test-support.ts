@@ -3,13 +3,18 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { RunId, RunnerId, ThreadId, UserId } from "@opensteer/core";
 import {
+  createDatabase,
   PluginServerStore,
   PluginStore,
+  type DatabaseSchema,
   type OpensteerStore,
   type PluginBindingRequest,
   type PluginServerDescriptor,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
+import type { Kysely } from "kysely";
+import type { SandboxPublication } from "./engine-protocol.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 
 export interface PublishingHost {
@@ -188,5 +193,57 @@ export class PagePlugins {
         expectedVersion,
       }),
     );
+  }
+}
+
+/**
+ * The Home's side of an install made straight on a `PluginService`. No publisher stands in front
+ * of a bare engine, so this holds the person the Home belongs to and reserves each version the way
+ * the publisher does before it asks the engine to build one.
+ */
+export class EngineHome {
+  /** A Home on the cloned database at `url`, with its person seeded; `close` ends its connection. */
+  static async open(url: string): Promise<EngineHome & { close(): Promise<void> }> {
+    const database = createDatabase<DatabaseSchema>({ connectionString: url, maxConnections: 2 });
+    const { userId } = await seedPersonalFixture(database, "/fixture/agent-home");
+    return Object.assign(new EngineHome(database, userId), { close: () => database.destroy() });
+  }
+
+  readonly database: Kysely<DatabaseSchema>;
+  readonly ownerId: UserId;
+  constructor(database: Kysely<DatabaseSchema>, ownerId: UserId) {
+    this.database = database;
+    this.ownerId = ownerId;
+  }
+
+  /** What an install of `name` carries; `pluginId` makes it that plugin's next version. */
+  async publication(name: string, pluginId?: string): Promise<SandboxPublication> {
+    const key = { callerKey: `owner:${this.ownerId}`, publishKey: randomUUID() };
+    const reserved = await new PluginStore(this.database).reserve({
+      ownerId: this.ownerId,
+      ...(pluginId ? { pluginId } : {}),
+      name,
+      ...key,
+      source: { kind: "fixture" },
+    });
+    if (reserved.kind !== "reserved") throw new Error("A fresh publish key replayed");
+    return {
+      commit: {
+        ownerId: this.ownerId,
+        pluginId: reserved.pluginId,
+        nextVersion: reserved.nextVersion,
+        ...key,
+        name,
+        pages: null,
+        server: null,
+      },
+    };
+  }
+
+  /** The version the plugin has active now: what an activation must name as expected. */
+  async activeVersion(pluginId: string): Promise<number> {
+    const record = await new PluginStore(this.database).get(this.ownerId, pluginId);
+    if (!record?.version) throw new Error("Missing the plugin");
+    return record.version.version;
   }
 }

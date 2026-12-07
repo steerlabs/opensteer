@@ -123,7 +123,8 @@ export interface PluginServiceOptions {
       input: z.infer<typeof callbackOperations.scheduleSettled.input>,
     ) => Promise<void>;
   };
-  readonly onDiagnostic?: (phase: string) => void;
+  /** A startup phase; with `detail`, a failure the engine could not say in its typed error. */
+  readonly onDiagnostic?: (phase: string, detail?: string) => void;
   readonly onState?: (state: PluginServiceState) => void;
 }
 export type PluginServiceState = {
@@ -461,7 +462,7 @@ export class PluginService {
       if (message.type === "resourcesChanged") {
         this.#options.onResourcesChanged?.(message.categories);
       } else if (message.type === "diagnostic") {
-        this.#options.onDiagnostic?.(message.phase);
+        this.#options.onDiagnostic?.(message.phase, message.detail);
       } else if (message.type === "ready") {
         ready = true;
         this.#healthySince = Date.now();

@@ -115,8 +115,19 @@ export function engineAccounts(options: {
   blobs: BlobStorage;
   authorizeBackground(plugin: string): Effect.Effect<void, Error>;
   purgeAccountData?(plugins: { id: string; namespace: string }[]): Effect.Effect<void, Error>;
+  /** Says a failure whose cause `StorageError` cannot carry out of the engine. */
+  diagnose?(phase: string, detail: string): void;
 }) {
   const { sql, engine, owner, blobs } = options;
+  // The Home's commit failed for a reason its stores did not name: `StorageError` says nothing
+  // about a driver, so the cause stays on the error here and is said once to the Host's log.
+  const homeCommitFailed = (cause: unknown) => {
+    options.diagnose?.(
+      "home-commit-failed",
+      (cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)).slice(0, 4_000),
+    );
+    return Object.assign(new StorageError(), { cause });
+  };
   const disconnecting = new Map<AccountId, number>();
   const purge = (account: AccountId, onlyApp?: AppId) =>
     Effect.gen(function* () {
@@ -795,7 +806,7 @@ export function engineAccounts(options: {
                     "PluginBindingUnavailable",
                   ),
                 )
-              : Effect.fail(new StorageError()),
+              : Effect.fail(homeCommitFailed(error)),
           ),
         );
       }),
@@ -803,7 +814,8 @@ export function engineAccounts(options: {
     // leaves it as it was. The publisher then stops its server and deletes the row.
     appRemoving: (app) =>
       hostRegistryWrite(async (tx, userId) => {
-        if (await new PluginStore(tx).owner(app)) await new PluginStore(tx).markDeleting(userId, app);
+        if (await new PluginStore(tx).owner(app))
+          await new PluginStore(tx).markDeleting(userId, app);
       }),
     appAccountConnected: (input) =>
       Effect.gen(function* () {

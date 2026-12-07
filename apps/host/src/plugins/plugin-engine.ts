@@ -140,7 +140,7 @@ process.on("message", (raw: unknown) => {
         message.config,
         callback,
         (execution) => send({ type: "execution", execution }),
-        (phase) => send({ type: "diagnostic", phase }),
+        (phase, detail) => send({ type: "diagnostic", phase, ...(detail ? { detail } : {}) }),
         (categories) => send({ type: "resourcesChanged", categories }),
       )
         .then((started) => {

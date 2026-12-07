@@ -239,7 +239,7 @@ export async function startEngine(
   config: EngineInit,
   callback: Callback,
   report: (execution: PluginExecution) => void,
-  phase: (name: string) => void = () => {},
+  phase: (name: string, detail?: string) => void = () => {},
   changed: (categories: PluginResourceCategory[]) => void = () => {},
 ) {
   const started = performance.now();
@@ -331,6 +331,7 @@ export async function startEngine(
           engine: Deferred.await(ready),
           owner,
           blobs,
+          diagnose: phase,
           purgeAccountData: (plugins) =>
             Effect.forEach(plugins, ({ id }) => local.purgeCache(id), { discard: true }).pipe(
               Effect.andThen(callback("purgeAccountData", { plugins })),

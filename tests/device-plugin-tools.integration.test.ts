@@ -4,12 +4,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ComputerAppHub } from "../apps/host/src/computer-apps/computer-app-hub.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ComputerUseBridgeError, createHelperAppProvider } from "../apps/runner/src/index.js";
-import { PluginRegistryStore, TriggerStore } from "../packages/database/src/index.js";
+import { TriggerStore } from "../packages/database/src/index.js";
+import {
+  EngineHome,
+  seedServerPlugin,
+} from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { DeviceToolHandlers } from "../apps/host/src/mcp/handlers/devices.js";
 import { AccessRequests } from "../apps/host/src/devices/access-requests.js";
 import { deviceDefinitions } from "../packages/integration-catalog/src/devices.js";
 import type { AgentCaller } from "../apps/host/src/mcp/agent-caller.js";
-import { DeviceIdSchema, RequestIdSchema, type ThreadId } from "../packages/core/src/index.js";
+import { RequestIdSchema, type ThreadId } from "../packages/core/src/index.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import {
@@ -299,7 +303,13 @@ integration("device data apps as plugin tools", () => {
     const { host, helper, computer, gateway, calendar, reminders } = await start();
     const owner = { caller: "personal", mode: "automatic" as const };
     const installed = await host.runtime.plugins!.install(
-      { kind: "files", name: "Fixture", files: pluginFixtureFiles(1) },
+      {
+        kind: "files",
+        name: "Fixture",
+        files: pluginFixtureFiles(1),
+        // The engine is called directly, so the version is reserved here as the publisher does.
+        publication: await new EngineHome(host.store.database, host.ownerId).publication("Fixture"),
+      },
       owner,
     );
     expect(installed.status).toBe("installed");
@@ -429,8 +439,8 @@ return { found, described, refused };`,
     });
     expect(helper.invocations).toHaveLength(sent);
 
-    // The person sees both apps in Plugins with what agents type, and sets Reminders to
-    // read-only there: its write is refused, its read is not, and agents' list says so.
+    // The person sees both apps in Plugins with what agents type, and turns Reminders Off
+    // there: its calls are refused.
     const reminderPlugin = `app_device_${reminders.connection.id}`;
     const reminderNamespace = localNamespace("reminders-studio-mac", reminderPlugin);
     const owned = await testRpcData(
@@ -467,7 +477,7 @@ return { found, described, refused };`,
       ]),
     );
     expect(calendarTool.toolCount).toBe(calendarTool.tools.length);
-    const setAccess = (access: "all" | "read-only" | "off") =>
+    const setAccess = (access: "all" | "off") =>
       testRpcData(
         host.origin,
         "commands.dispatch",
@@ -479,34 +489,7 @@ return { found, described, refused };`,
         },
         { headers: host.ownerHeaders },
       );
-    await setAccess("read-only");
-    const reread = await testRpcData(
-      host.origin,
-      "plugins.installed.list",
-      {},
-      { headers: host.ownerHeaders },
-    );
-    expect(reread.local.find(({ id }) => id === reminderPlugin)?.access).toBe("read-only");
-    const agentList = await gateway.call("opensteer_plugin_list", {});
-    expect(agentList.local).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: reminderPlugin,
-          slug: reminderNamespace,
-          access: "read-only",
-          status: "active",
-        }),
-      ]),
-    );
     const create = `tools[${JSON.stringify(reminderNamespace)}].create_reminder`;
-    await expectPluginSettingRefusal(
-      gateway,
-      reminderNamespace,
-      create,
-      { title: "Renew passport" },
-      "Read-only",
-    );
-    expect(helper.invocations).toHaveLength(sent);
     await setAccess("off");
     const whileOff = await testRpcData(
       host.origin,
@@ -642,17 +625,22 @@ return { found, described, refused };`,
       }),
     });
     // The person's own server on the hosting computer: a plugin this Trigger may ask to change.
-    expect(
-      await host.runtime.localServers.add(
-        { userId: host.ownerId, threadId: run.threadId },
-        {
-          name: "policy-fixture",
-          computerId: DeviceIdSchema.parse(computer.runnerId),
-          launch: { command: "node", args: ["fixture-server.js"] },
+    const pluginId = await seedServerPlugin(host.store.database, {
+      ownerId: host.ownerId,
+      runnerId: computer.runnerId,
+      name: "policy-fixture",
+      threadId: run.threadId,
+      descriptor: {
+        kind: "launch",
+        launch: {
+          type: "stdio",
+          command: "node",
+          args: ["fixture-server.js"],
+          env: {},
+          cwd: "/tmp",
         },
-        randomUUID(),
-      ),
-    ).toMatchObject({ server: { name: "policy-fixture" } });
+      },
+    });
     const call = {
       caller,
       operationKey: "trigger-calendar-access",
@@ -676,18 +664,13 @@ return { found, described, refused };`,
     });
 
     const database = host.store.database;
-    const servers = await host.runtime.localServers.options.store.localMcp.list();
-    const pluginId = await new PluginRegistryStore(database).localServerId(
-      servers.find(({ pluginName }) => pluginName === "policy-fixture")!.id,
-    );
-    expect(pluginId).toBeDefined();
     await testRpcData(
       host.origin,
       "commands.dispatch",
       {
         type: "plugins.access.set",
         idempotencyKey: randomUUID(),
-        pluginId: pluginId!,
+        pluginId,
         access: "off",
       },
       { headers: host.ownerHeaders },

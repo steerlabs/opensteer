@@ -7,6 +7,7 @@ import {
   PluginService,
   type PluginServiceOptions,
 } from "../apps/host/src/plugins/plugin-service.js";
+import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { createDatabase } from "../packages/database/src/connection.js";
 import {
   cloneTestDatabase,
@@ -55,11 +56,13 @@ async function fixture(context: { onTestFinished(fn: () => unknown): void }) {
     context.onTestFinished(() => service.close());
     return service;
   };
-  return { url: clone.url, open };
+  const home = await EngineHome.open(clone.url);
+  context.onTestFinished(() => home.close());
+  return { url: clone.url, open, home };
 }
 
 test("starts on first use for concurrent callers and stops when idle without losing a waiting execution", async (context) => {
-  const { open } = await fixture(context);
+  const { open, home } = await fixture(context);
   let launches = 0;
   const service = await open({
     onState: (state) => {
@@ -78,7 +81,12 @@ test("starts on first use for concurrent callers and stops when idle without los
   expect(first[1].pid).toBe(first[0].pid);
 
   const installed = await service.install(
-    { kind: "files", name: "Fixture", files: pluginFixtureFiles(1) },
+    {
+      kind: "files",
+      name: "Fixture",
+      files: pluginFixtureFiles(1),
+      publication: await home.publication("Fixture"),
+    },
     caller,
   );
   expect(installed.status).toBe("installed");

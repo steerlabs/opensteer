@@ -380,7 +380,11 @@ export const operations = {
   versions: { input: plugin, output: z.array(VersionSchema) },
   activate: {
     /** `expectedVersion` is the registry version the Host expects this activation to replace. */
-    input: z.strictObject({ plugin: id, version: id, expectedVersion: z.number().int().positive() }),
+    input: z.strictObject({
+      plugin: id,
+      version: id,
+      expectedVersion: z.number().int().positive(),
+    }),
     output: JsonSchema,
   },
   remove: { input: plugin, output: JsonSchema },
@@ -889,7 +893,12 @@ const engineMessage = z.union([
     type: z.literal("resourcesChanged"),
     categories: z.array(PluginResourceCategorySchema).min(1).max(5),
   }),
-  z.strictObject({ type: z.literal("diagnostic"), phase: z.string() }),
+  // A startup phase, or with `detail` a failure whose cause would otherwise stay in the engine.
+  z.strictObject({
+    type: z.literal("diagnostic"),
+    phase: z.string(),
+    detail: z.string().max(4_000).optional(),
+  }),
   z.strictObject({ type: z.literal("ready"), pid: z.number().int(), startupMs: z.number() }),
   z.strictObject({
     type: z.literal("result"),
