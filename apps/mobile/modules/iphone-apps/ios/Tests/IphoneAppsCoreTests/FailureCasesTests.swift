@@ -106,6 +106,11 @@ final class FailureCasesTests: XCTestCase {
     XCTAssertFalse(ConnectionPolicy.shouldRetry(.enrollmentExpired))
   }
 
+  func testRestoreRefusalKeepsTryingUntilSignedInAgain() {
+    XCTAssertEqual(ConnectionPolicy.issue(reason: "runner-sign-in-required", closeCode: 4003), .signInRequired)
+    XCTAssertTrue(ConnectionPolicy.shouldRetry(.signInRequired))
+  }
+
   func testReasonlessEnrollmentRefusalStopsRetryWithoutChangingOtherRefusals() {
     let issue = ConnectionPolicy.issue(reason: nil, closeCode: 4003, enrolling: true)
     XCTAssertEqual(issue, .enrollmentRefused)

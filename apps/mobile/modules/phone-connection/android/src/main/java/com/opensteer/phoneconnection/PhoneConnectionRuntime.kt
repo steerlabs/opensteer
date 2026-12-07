@@ -532,7 +532,7 @@ class PhoneConnectionRuntime private constructor(context: Context) {
         }
         close(reason)
         issue = when (reason) {
-            "removed", "host-mismatch", "needs-update", "enrollment-expired", "enrollment-refused", "protocol-error", "profile-mismatch", "remote-access-off" -> reason
+            "removed", "host-mismatch", "needs-update", "enrollment-expired", "enrollment-refused", "protocol-error", "profile-mismatch", "remote-access-off", "sign-in-required" -> reason
             else -> "host-unreachable"
         }
         if (reason == "removed") {
@@ -560,6 +560,7 @@ class PhoneConnectionRuntime private constructor(context: Context) {
             "runner-proof-format-mismatch" -> "needs-update"
             "runner-device-profile-mismatch" -> "profile-mismatch"
             "personal-remote-access-off" -> "remote-access-off"
+            "runner-sign-in-required" -> "sign-in-required"
             else -> "enrollment-refused"
         })
     }

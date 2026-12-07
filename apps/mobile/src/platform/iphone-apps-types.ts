@@ -22,6 +22,8 @@ export type IphoneAppsIssue =
   | "needs-update"
   | "profile-mismatch"
   | "protocol-error"
+  /** Opensteer was restored, and this phone waits for its owner's sign-in to carry on. */
+  | "sign-in-required"
   | "failed";
 export interface IphoneAppsEnrollment {
   readonly deploymentId: string;

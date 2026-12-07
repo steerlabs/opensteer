@@ -23,7 +23,7 @@ public struct HostTarget {
 
 public enum ConnectionIssue: Equatable {
   case enrollmentExpired, enrollmentRefused, hostUnreachable, hostMismatch, remoteAccessOff
-  case removed, needsUpdate, profileMismatch, protocolError, failed
+  case removed, needsUpdate, profileMismatch, protocolError, signInRequired, failed
 }
 
 public struct ConnectionPolicy {
@@ -45,6 +45,7 @@ public struct ConnectionPolicy {
     case "personal-remote-access-off": return .remoteAccessOff
     case "runner-device-profile-mismatch": return .profileMismatch
     case "iphone-app-outdated", "runner-proof-format-mismatch": return .needsUpdate
+    case "runner-sign-in-required": return .signInRequired
     default: return .failed
     }
   }
