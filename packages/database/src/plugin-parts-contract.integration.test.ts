@@ -10,11 +10,11 @@ import {
   migrateToLatest,
   migrationProvider,
   pluginFinalCutoverMigrationName,
+  pluginAccessOffOrAllMigrationName,
+  pluginPartsContractMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginHostingStore } from "./plugin-hosting-store.js";
-import { pluginPartsContractMigrationName } from "./plugin-parts-contract-migration.js";
-import { pluginPartsTestMigrationProvider } from "./migration-replay.test-support.js";
 import { PluginServerStore, type PluginServerDescriptor } from "./plugin-server-store.js";
 import { PluginStore, type PluginParts } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
@@ -58,7 +58,6 @@ const beforeParts = {
     );
   },
 };
-const withParts = pluginPartsTestMigrationProvider();
 
 beforeEach(async (context) => {
   const clone = await cloneTestDatabase("host");
@@ -230,12 +229,23 @@ async function oldEstate() {
 
 it("moves a Stage 5 estate forward, boots again, and decrypts every retained server secret", async () => {
   const { estate, staging, vault } = await oldEstate();
-  expect((await migrateToLatest(database, withParts)).results).toContainEqual({
-    migrationName: pluginPartsContractMigrationName,
-    direction: "Up",
-    status: "Success",
-  });
-  expect((await migrateToLatest(database, withParts)).results).toEqual([]);
+  const [composite] = [...estate].find(([, entry]) => entry.kind === "composite")!;
+  await sql`update plugin_agent_settings set access = 'read-only' where plugin_id = ${composite}`.execute(
+    database,
+  );
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: pluginAccessOffOrAllMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
+  ]);
+  expect((await migrateToLatest(database)).results).toEqual([]);
+  expect(
+    await database
+      .selectFrom("pluginAgentSettings")
+      .select("access")
+      .where("ownerUserId", "=", home.userId)
+      .where("pluginId", "=", composite)
+      .executeTakeFirst(),
+  ).toEqual({ access: "all" });
   const stores = new PluginStore(database);
   const servers = new PluginServerStore(database);
   expect(await stores.owner(staging)).toBeNull();
@@ -385,7 +395,7 @@ it.each([
     .selectAll()
     .orderBy("pluginId")
     .execute();
-  await expect(migrateToLatest(database, withParts)).rejects.toMatchObject({
+  await expect(migrateToLatest(database)).rejects.toMatchObject({
     cause: { message: `Plugin parts: ${message}` },
   });
   expect(await database.selectFrom("plugins").selectAll().orderBy("id").execute()).toEqual(before);
@@ -446,7 +456,7 @@ async function publication(key: string, name: string, parts: PluginParts, plugin
 }
 
 it("commits seven part combinations and adds or drops parts without changing identity, KV or receipts", async () => {
-  await migrateToLatest(database, withParts);
+  await migrateToLatest(database);
   const plugins = new PluginStore(database);
   const hosting = new PluginHostingStore(database);
   const combinations = [
@@ -501,7 +511,7 @@ it("commits seven part combinations and adds or drops parts without changing ide
 });
 
 it("shares a sandbox and pages version, revokes its links on a sandbox-only publish and activates a retired start placement", async () => {
-  await migrateToLatest(database, withParts);
+  await migrateToLatest(database);
   const store = new PluginStore(database);
   const hosting = new PluginHostingStore(database);
   const ownerId = home.userId;
@@ -579,7 +589,7 @@ it("shares a sandbox and pages version, revokes its links on a sandbox-only publ
 });
 
 it("keeps the active placement during staging and fences a lost stage until exact stop evidence", async () => {
-  await migrateToLatest(database, withParts);
+  await migrateToLatest(database);
   const current = await publication("first", "Server", { server: start(), pageSource: "server" });
   const owner = home.userId;
   const pluginId = current.pluginId;
@@ -644,7 +654,7 @@ it("keeps the active placement during staging and fences a lost stage until exac
 });
 
 it("keeps approved tools and their definitions while a placement is stopped or fenced", async () => {
-  await migrateToLatest(database, withParts);
+  await migrateToLatest(database);
   const { pluginId } = await publication("tools", "Available tools", {
     server: start(),
     pageSource: "server",
@@ -726,7 +736,7 @@ it("keeps approved tools and their definitions while a placement is stopped or f
 });
 
 it("rolls the deletion mark back with the outer engine transaction and lists pending deletions after commit", async () => {
-  await migrateToLatest(database, withParts);
+  await migrateToLatest(database);
   const { pluginId } = await publication("remove-with-engine", "Removal", {
     sandbox,
     pageSource: "sandbox",
@@ -755,7 +765,7 @@ it("rolls the deletion mark back with the outer engine transaction and lists pen
 it("pins a migrated package by its plugin ID while its manifest is active and enabled", async () => {
   const { estate } = await oldEstate();
   const [pluginId] = [...estate].find(([, entry]) => entry.kind === "package")!;
-  await migrateToLatest(database, withParts);
+  await migrateToLatest(database);
   const store = new PluginStore(database);
   const owner = home.userId;
   const expected = [{ id: pluginId, name: "Pinned skills", digest }];
@@ -819,10 +829,10 @@ it("pins a migrated package by its plugin ID while its manifest is active and en
 });
 
 it("reads only the owner's active enabled sandbox deployment in one SQL statement", async () => {
-  await migrateToLatest(database, withParts);
+  await migrateToLatest(database);
   const owner = home.userId;
   const key = "active-sandbox";
-  const { pluginId, version } = await publication(key, "Sandbox", {
+  const { pluginId, version, activationGeneration } = await publication(key, "Sandbox", {
     sandbox,
     pageSource: "sandbox",
   });
@@ -843,7 +853,7 @@ it("reads only the owner's active enabled sandbox deployment in one SQL statemen
     expect(statements).toBe(1);
     return result;
   };
-  const expected = { version, deploymentId: sandboxFor(key).deploymentId };
+  const expected = { version, deploymentId: sandboxFor(key).deploymentId, activationGeneration };
 
   expect(await read()).toEqual(expected);
   expect(await read(createId("user"))).toBeNull();
@@ -869,7 +879,7 @@ it("reads only the owner's active enabled sandbox deployment in one SQL statemen
   );
   expect(await read()).toBeNull();
   const plugins = new PluginStore(database);
-  await commitPersonalMutation(database, (tx) =>
+  const restored = await commitPersonalMutation(database, (tx) =>
     plugins.activateVersion(tx, {
       ownerId: owner,
       pluginId,
@@ -877,13 +887,17 @@ it("reads only the owner's active enabled sandbox deployment in one SQL statemen
       expectedVersion: replacement.version,
     }),
   );
-  expect(await read()).toEqual(expected);
+  expect(restored.activationGeneration).toBeGreaterThan(activationGeneration);
+  expect(await read()).toEqual({
+    ...expected,
+    activationGeneration: restored.activationGeneration,
+  });
   await plugins.markDeleting(owner, pluginId);
   expect(await read()).toBeNull();
 });
 
 it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps the complete owner's inventory", async () => {
-  await migrateToLatest(database, withParts);
+  await migrateToLatest(database);
   await database.transaction().execute(async (tx) => {
     await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
     select 'fixture-' || g, ${home.userId}, 'Fixture ' || lpad(g::text, 3, '0'), '{"origin":"files"}', 1, 1, now(), now()

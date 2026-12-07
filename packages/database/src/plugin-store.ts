@@ -1536,15 +1536,17 @@ export class PluginStore {
   async activeSandbox(
     owner: UserId,
     pluginId: string,
-  ): Promise<{ version: number; deploymentId: string } | null> {
+  ): Promise<{ version: number; deploymentId: string; activationGeneration: number } | null> {
     const deploymentId = sql<string | null>`version.sandbox->>'deploymentId'`;
     const sandbox = await activeEnabledVersions(this.database, owner)
-      .select(["version.version", deploymentId.as("deploymentId")])
+      .select(["version.version", "plugin.activationGeneration", deploymentId.as("deploymentId")])
       .where("plugin.id", "=", pluginId)
       .where(deploymentId, "is not", null)
       .$narrowType<{ deploymentId: NotNull }>()
       .executeTakeFirst();
-    return sandbox ?? null;
+    return sandbox
+      ? { ...sandbox, activationGeneration: Number(sandbox.activationGeneration) }
+      : null;
   }
 
   async rename(
