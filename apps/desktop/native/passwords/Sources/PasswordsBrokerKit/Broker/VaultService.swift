@@ -281,6 +281,19 @@ public final class VaultService: @unchecked Sendable {
     }
   }
 
+  /// Removes the vault folder (saved logins, cards, grants) and every protected
+  /// value unconditionally when this Mac is removed from Opensteer.
+  public func erase() async throws -> VaultCondition {
+    try await run {
+      self.discardImportNow()
+      self.vault = nil
+      self.owner = nil
+      if AtomicFile.exists(self.root) { try FileManager.default.removeItem(at: self.root) }
+      for name in ProtectedName.allCases { try self.protectedStore.delete(name) }
+      return self.examineNow()
+    }
+  }
+
   // MARK: Settings
 
   /// "Agents can use saved passwords and cards". Missing means on (setting up
