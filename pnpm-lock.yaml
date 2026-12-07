@@ -796,6 +796,9 @@ importers:
       '@opensteer/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@opensteer/deployment-archive':
+        specifier: workspace:*
+        version: link:../../packages/deployment-archive
       '@opensteer/deployment-authority':
         specifier: workspace:*
         version: link:../../packages/deployment-authority
