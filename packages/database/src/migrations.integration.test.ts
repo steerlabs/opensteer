@@ -2,6 +2,8 @@ import { historicalPluginSchema } from "./migration-replay.test-support.js";
 import { personTaskReader } from "./task-reader.js";
 import { requestFromRow } from "./request-persistence.js";
 import { DeviceIdSchema } from "@opensteer/core";
+import { randomUUID } from "node:crypto";
+import { RunnerAgentInstructionsReportSchema } from "@opensteer/protocol";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import {
   AgentEventSchema,
@@ -39,7 +41,12 @@ import {
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
-import { seedPersonalFixture } from "./personal-fixture.test-support.js";
+import { seedPersonalFixture, writeAgentHomeSettings } from "./personal-fixture.test-support.js";
+import { readAgentHomeSettings } from "./agent-home-settings-store.js";
+import {
+  readAgentHomeInstructions,
+  reportAgentHomeInstructions,
+} from "./agent-home-instructions-store.js";
 import { TriggerStore } from "./trigger-store.js";
 import { agentGrantsMigrationName } from "./agent-grants-migration.js";
 import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
@@ -79,6 +86,68 @@ async function catalog() {
     select c.relname as name,c.relkind as kind,case when c.relkind='i' then pg_get_indexdef(c.oid) else null end as definition
     from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' order by c.relname
   `.execute(database)
+  ).rows;
+}
+
+async function publicSchema() {
+  return (
+    await sql<{ kind: string; relation: string; name: string; definition: string | null }>`
+      with relations as (
+        select c.oid, c.relname, c.relkind
+        from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public'
+      ), objects as (
+        select 'relation' as kind, '' as relation, relname::text as name, relkind::text as definition
+        from relations where relkind in ('r', 'p', 'S', 'f', 'v', 'm')
+        union all
+        select 'column', r.relname, a.attname,
+          jsonb_build_object(
+            'type', format_type(a.atttypid, a.atttypmod),
+            'nullable', not a.attnotnull,
+            'default', pg_get_expr(d.adbin, d.adrelid),
+            'identity', a.attidentity,
+            'generated', a.attgenerated
+          )::text
+        from relations r
+        join pg_attribute a on a.attrelid = r.oid and a.attnum > 0 and not a.attisdropped
+        left join pg_attrdef d on d.adrelid = r.oid and d.adnum = a.attnum
+        where r.relkind in ('r', 'p', 'f', 'v', 'm')
+        union all
+        select 'constraint', coalesce(r.relname, t.typname, ''), c.conname,
+          jsonb_build_object(
+            'sql', pg_get_constraintdef(c.oid), 'validated', c.convalidated
+          )::text
+        from pg_constraint c join pg_namespace n on n.oid = c.connamespace
+        left join relations r on r.oid = c.conrelid
+        left join pg_type t on t.oid = c.contypid
+        where n.nspname = 'public'
+        union all
+        select 'index', r.relname, i.relname, pg_get_indexdef(i.oid)
+        from relations r join pg_index x on x.indrelid = r.oid
+        join relations i on i.oid = x.indexrelid
+        union all
+        select 'trigger', r.relname, t.tgname,
+          jsonb_build_object('sql', pg_get_triggerdef(t.oid), 'enabled', t.tgenabled)::text
+        from relations r join pg_trigger t on t.tgrelid = r.oid
+        -- PostgreSQL numbers its internal referential triggers. Their rules are in the constraints.
+        where not t.tgisinternal
+        union all
+        select 'function', '', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
+          pg_get_functiondef(p.oid)
+        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public' and p.prokind <> 'a'
+        union all
+        select 'enum', '', t.typname, jsonb_agg(e.enumlabel order by e.enumsortorder)::text
+        from pg_type t join pg_namespace n on n.oid = t.typnamespace
+        join pg_enum e on e.enumtypid = t.oid
+        where n.nspname = 'public'
+        group by t.typname
+        union all
+        select 'view', '', relname, pg_get_viewdef(oid)
+        from relations where relkind in ('v', 'm')
+      )
+      select kind, relation, name, definition from objects order by kind, relation, name, definition
+    `.execute(database)
   ).rows;
 }
 async function createOwner() {
@@ -169,6 +238,149 @@ async function legacyQueuedInput(input: {
   );
   await sql`update deployment_event_state set sequence=sequence+1`.execute(database);
   return { message: { id: messageId }, run: runId ? { id: runId } : null };
+}
+
+async function seedForkUpgradeData() {
+  const owner = await seedPersonalFixture(database, "/tmp/opensteer-fork-upgrade");
+  const settings = { taskTitleInstructions: "Use sentence case." };
+  await writeAgentHomeSettings(database, settings);
+  const harnessId = createId("harnessInstance");
+  const config = { provider: "openai-compatible", baseUrl: "https://models.example.invalid/v1" };
+  const oldConfig = { ...config, maxTurns: 20, startupTimeoutMs: 5_000 };
+  await sql`
+    insert into harness_instances(id, environment_id, driver_kind, name, config, runtime_revision,
+      state_kind, enabled, is_default, source_id)
+    values (${harnessId}, ${owner.environmentId}, 'codex', 'Codex', ${JSON.stringify(oldConfig)}::jsonb,
+      1, 'isolated', true, true, 'native')
+  `.execute(database);
+
+  const chainId = createId("causalChain");
+  await sql`
+    insert into causal_chains(id, max_delegations, max_autonomous_runs, used_delegations, used_autonomous_runs)
+    values (${chainId}, 100, 100, 0, 0)
+  `.execute(database);
+  const taskIds = () => ({
+    threadId: createId("thread"),
+    runId: createId("run"),
+    messageId: createId("message"),
+  });
+  const parent = taskIds();
+  const child = taskIds();
+  const grandchild = taskIds();
+  const leaf = taskIds();
+  const expired = new Date("2000-01-01T00:00:00Z");
+  for (const task of [parent, child, grandchild, leaf]) {
+    const background = task === parent;
+    await sql`
+      insert into threads(id, lineage_root_thread_id, purpose, title, icon_source, color,
+        environment_id, harness_instance_id, model_selection, created_by, created_by_principal_id)
+      select ${task.threadId}, ${parent.threadId}, 'task', 'Existing work', 'provisional', 'blue',
+        ${owner.environmentId}, ${harnessId}, '{}', ${owner.userId}, id
+      from principals where user_id = ${owner.userId}
+    `.execute(database);
+    await sql`
+      insert into messages(id, thread_id, sequence, kind, actor_principal_id, author, content)
+      select ${task.messageId}, id, 1, 'input', created_by_principal_id,
+        '{"kind":"human","displayName":"Alex"}', '[]'
+      from threads where id = ${task.threadId}
+    `.execute(database);
+    await sql`
+      insert into runs(id, thread_id, environment_id, harness_instance_id, model_selection, access_mode,
+        activation_input_id, seed_input_id, causal_chain_id, requested_by, actor_principal_id,
+        authority_source, run_ordinal, status, phase, background_deadline_at)
+      select ${task.runId}, id, environment_id, harness_instance_id, model_selection, access_mode,
+        ${task.messageId}, ${task.messageId}, ${chainId}, created_by, created_by_principal_id, '{}', 0,
+        ${background ? "running" : "queued"}, ${background ? "background" : "turn"},
+        ${background ? expired : null}
+      from threads where id = ${task.threadId}
+    `.execute(database);
+  }
+  const attemptId = createId("runAttempt");
+  const nodeId = createId("executionNode");
+  await sql`
+    insert into run_attempts(id, run_id, ordinal, reason, status)
+    values (${attemptId}, ${parent.runId}, 0, 'initial', 'current')
+  `.execute(database);
+  await sql`
+    insert into execution_nodes(id, run_id, attempt_id, kind, phases, title, native_ref, status)
+    values (${nodeId}, ${parent.runId}, ${attemptId}, 'task', '[]', 'Existing command', 'shell-1', 'running')
+  `.execute(database);
+  const root = createId("delegation");
+  const branch = createId("delegation");
+  const tip = createId("delegation");
+  await sql`
+    insert into delegations(id, initial_input_message_id, objective, origin, status, child_run_id,
+      child_thread_id, parent_run_id, parent_thread_id, parent_assignment_id, result_status,
+      cancellation_root_id)
+    values
+      (${root}, ${child.messageId}, 'Cancelled work', 'run', 'cancelled', ${child.runId},
+        ${child.threadId}, ${parent.runId}, ${parent.threadId}, null, 'pending', ${root}),
+      (${branch}, ${grandchild.messageId}, 'Open child', 'run', 'open', ${grandchild.runId},
+        ${grandchild.threadId}, ${child.runId}, ${child.threadId}, ${root}, 'pending', null),
+      (${tip}, ${leaf.messageId}, 'Open grandchild', 'run', 'open', ${leaf.runId},
+        ${leaf.threadId}, ${grandchild.runId}, ${grandchild.threadId}, ${branch}, 'pending', null)
+  `.execute(database);
+  const report = RunnerAgentInstructionsReportSchema.parse({
+    type: "runner.agent-instructions.report",
+    runnerId: owner.runnerId,
+    environmentId: owner.environmentId,
+    connectionGeneration: 1,
+    bootId: `rbt_${randomUUID()}`,
+    connectionId: `rcn_${randomUUID()}`,
+    connectionLeaseId: `rls_${randomUUID()}`,
+    readSequence: 1,
+    readAt: new Date().toISOString(),
+    result: { status: "present", text: "# Keep the Agent home instructions\n" },
+  });
+
+  return {
+    readInstructions: () => readAgentHomeInstructions(database, owner.userId, owner.runnerId),
+    writeInstructions: () => reportAgentHomeInstructions(database, report, report),
+    instructions: report.result,
+    async assertMigrated(deadlineFloor: number) {
+      expect(await readAgentHomeSettings(database, owner.userId)).toEqual({
+        settings,
+        file: { status: "valid" },
+      });
+      expect(
+        await database
+          .selectFrom("harnessInstances")
+          .select("config")
+          .where("id", "=", harnessId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ config });
+      const run = await database
+        .selectFrom("runs")
+        .select(["phase", "status", "backgroundHoldsCompletion", "backgroundDeadlineAt"])
+        .where("id", "=", parent.runId)
+        .executeTakeFirstOrThrow();
+      expect(run).toEqual({
+        phase: "background",
+        status: "running",
+        backgroundHoldsCompletion: true,
+        backgroundDeadlineAt: expect.any(Date),
+      });
+      expect(run.backgroundDeadlineAt?.getTime()).toBeGreaterThanOrEqual(deadlineFloor);
+      expect(
+        await database
+          .selectFrom("executionNodes")
+          .select(["status", "awaited"])
+          .where("id", "=", nodeId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ status: "running", awaited: false });
+      const delegations = await database
+        .selectFrom("delegations")
+        .select(["id", "cancellationRootId", "status"])
+        .execute();
+      expect(new Map(delegations.map(({ id, ...state }) => [id, state]))).toEqual(
+        new Map([
+          [root, { cancellationRootId: root, status: "cancelled" }],
+          [branch, { cancellationRootId: root, status: "open" }],
+          [tip, { cancellationRootId: root, status: "open" }],
+        ]),
+      );
+    },
+  };
 }
 
 describe("fresh personal/team lineage", () => {
@@ -1233,18 +1445,47 @@ describe("fresh personal/team lineage", () => {
               : !main.has(name) && name <= uiBuildConnectionsMigrationName),
         ),
       );
-      await migrateToLatest(database, { getMigrations: async () => initial });
+      const parentProvider = { getMigrations: async () => initial };
+      if (parent === "main") {
+        await migrateToLatest(database, migrationsBefore(tabPreviewsMigrationName));
+      } else {
+        await migrateToLatest(database, parentProvider);
+      }
+      const fixture = await seedForkUpgradeData();
+      const deadlineFloor = Date.now() + runBackgroundMaxMs;
+      if (parent === "main") {
+        await migrateToLatest(database, parentProvider);
+        await fixture.assertMigrated(deadlineFloor);
+        expect(await fixture.readInstructions()).toBeNull();
+        expect(await fixture.writeInstructions()).toBe(true);
+      }
       const ledger = () =>
         sql<{ name: string; timestamp: string }>`
       select name, timestamp from kysely_migration order by name
     `.execute(database);
       const before = (await ledger()).rows;
-      await migrateToLatest(database);
+      const upgrade = await migrateToLatest(database);
+      expect(upgrade.results?.map(({ migrationName }) => migrationName)).toEqual(
+        Object.keys(all).filter((name) => !Object.hasOwn(initial, name)),
+      );
+      await fixture.assertMigrated(deadlineFloor);
+      if (parent === "thin") {
+        expect(await fixture.readInstructions()).toBeNull();
+        expect(await fixture.writeInstructions()).toBe(true);
+      }
       const after = (await ledger()).rows;
       expect(after.map(({ name }) => name)).toEqual(Object.keys(all));
       expect(after.filter(({ name }) => Object.hasOwn(initial, name))).toEqual(before);
       await migrateToLatest(database);
       expect((await ledger()).rows).toEqual(after);
+      expect(await fixture.readInstructions()).toEqual(fixture.instructions);
+
+      const upgradedSchema = await publicSchema();
+      // Start from an empty schema in this disposable test database to exercise the fresh order.
+      await sql`drop schema public cascade; create schema public`.execute(database);
+      const fresh = await migrateToLatest(database);
+      expect(fresh.results?.map(({ migrationName }) => migrationName)).toEqual(Object.keys(all));
+      expect(upgradedSchema).toEqual(await publicSchema());
     },
   );
   it.each([
