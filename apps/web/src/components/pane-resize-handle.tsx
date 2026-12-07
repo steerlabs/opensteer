@@ -345,6 +345,13 @@ export function PaneResizeHandle({
    * Ends the gesture. Let go past the hide point (`letGo`), the pane hides; a gesture the
    * pointer did not end (a cancel, a lost capture) keeps the pane, settling within its limits.
    */
+  // Limits that change while the pane springs (a window narrowing) bring it to rest within them.
+  useLayoutEffect(() => {
+    if (!settling.current) return;
+    const to = clampPaneSize(resting.current, min, max);
+    if (to !== resting.current) settleAt(to);
+  }, [max, min, settleAt]);
+
   const release = useCallback(
     (letGo: boolean) => {
       const current = gesture.current;

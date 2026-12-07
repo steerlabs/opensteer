@@ -35,25 +35,29 @@ function mount(props: { value?: number; hides?: boolean } = {}) {
   const onCommit = vi.fn();
   const onHide = vi.fn();
   const onMovingChange = vi.fn();
-  act(() =>
-    root.render(
-      <PaneResizeHandle
-        ariaControls="pane"
-        ariaLabel="Resize pane"
-        max={range.max}
-        min={range.min}
-        onCommit={onCommit}
-        onHide={props.hides ? onHide : undefined}
-        onMovingChange={onMovingChange}
-        range={range}
-        show={(size) => shown.push(size)}
-        side="left"
-        value={props.value ?? 260}
-      />,
-    ),
-  );
+  const show = (size: number) => void shown.push(size);
+  /** Renders the handle with these callbacks, within limits that may change. */
+  const render = (max: number) =>
+    act(() =>
+      root.render(
+        <PaneResizeHandle
+          ariaControls="pane"
+          ariaLabel="Resize pane"
+          max={max}
+          min={range.min}
+          onCommit={onCommit}
+          onHide={props.hides ? onHide : undefined}
+          onMovingChange={onMovingChange}
+          range={range}
+          show={show}
+          side="left"
+          value={props.value ?? 260}
+        />,
+      ),
+    );
+  render(range.max);
   const handle = container.querySelector<HTMLElement>('[role="separator"]')!;
-  return { handle, onCommit, onHide, onMovingChange, shown };
+  return { handle, onCommit, onHide, onMovingChange, render, shown };
 }
 
 function pointer(target: HTMLElement, type: string, clientX: number) {
@@ -177,6 +181,33 @@ describe("PaneResizeHandle gestures", () => {
       expect(shown.at(-1)).toBe(range.defaultValue + range.step);
       await act(frame);
       expect(shown.at(-1)).toBe(range.defaultValue + range.step);
+    });
+
+    it("comes to rest within limits that narrow while it springs", () => {
+      // The spring runs on frames' timestamps: a clock steps them 16ms at a time.
+      const waiting = new Map<number, FrameRequestCallback>();
+      let next = 0;
+      let now = 0;
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        waiting.set(++next, callback);
+        return next;
+      });
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => waiting.delete(id));
+      const tick = () =>
+        act(() => {
+          now += 16;
+          const due = [...waiting.values()];
+          waiting.clear();
+          for (const callback of due) callback(now);
+        });
+      const { handle, onCommit, render, shown } = mount({ value: 320 });
+      act(() => void handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+      tick();
+      tick();
+      render(240);
+      for (let i = 0; i < 200 && !onCommit.mock.calls.length; i++) tick();
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(240);
+      expect(shown.at(-1)).toBe(240);
     });
 
     it("taken away mid-spring, keeps where the spring was going", async () => {
