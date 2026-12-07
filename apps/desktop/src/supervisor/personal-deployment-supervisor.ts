@@ -58,6 +58,7 @@ import { syncBrowserExtensionDirectory } from "./browser-extension-directory.js"
 import { logShutdownError, runShutdownStep, type ShutdownLog } from "../app/desktop-shutdown.js";
 import {
   PersonalRuntimeReleaseError,
+  personalRuntimePostgresBinDirectory,
   readPersonalRuntimeRelease,
   type VerifiedPersonalRuntimeRelease,
 } from "../releases/personal-runtime-release.js";
@@ -2631,6 +2632,10 @@ export function hostSpec(
         OPENSTEER_HOST_PUBLIC_KEY_PATH: paths.hostPublicKeyPath,
         OPENSTEER_HOST_RELEASE_VERSION: release.assets.webDistribution.hostVersion,
         OPENSTEER_LOCAL_PASSWORD_ENABLED: "false",
+        // This Mac's own Opensteer is always a managed main computer: once signed in it works
+        // only under the account's lease, and it writes its backups with the bundled tools.
+        OPENSTEER_MAIN_COMPUTER: "mac",
+        OPENSTEER_POSTGRES_BIN_DIR: personalRuntimePostgresBinDirectory(release),
         OPENSTEER_PASSKEYS: passkeys ? "1" : "0",
         OPENSTEER_HOSTING_ENVIRONMENT_ID: manifest.environmentId,
         OPENSTEER_MODE: "production",
