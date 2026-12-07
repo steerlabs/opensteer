@@ -299,6 +299,28 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     ).resolves.toHaveLength(1);
   });
 
+  it("says an issue whose answer was lost has expired, so the Mac starts a new one", async () => {
+    const host = hostAuthority();
+    const operationId = PersonalHostAccountLinkOperationIdSchema.parse(
+      `plo_${crypto.randomUUID()}`,
+    );
+    await issueChallenge(service, ownerA, host, operationId);
+    // The Mac comes back after the challenge expired, still holding only the issue's id.
+    await database
+      .updateTable("personalHostAccountLinkChallenges")
+      .set({ challengeExpiresAt: new Date(Date.now() - 1_000) })
+      .where("operationId", "=", operationId)
+      .execute();
+    await expect(issueChallenge(service, ownerA, host, operationId)).rejects.toMatchObject({
+      code: "conflict",
+      reason: "personal-account-link-issue-expired",
+    });
+    // A new id is a new attempt, which goes through.
+    await expect(issueChallenge(service, ownerA, host)).resolves.toMatchObject({
+      account: { subject: ownerA },
+    });
+  });
+
   it("cancels pending and reserved Account operations without a timeout dead zone", async () => {
     const host = hostAuthority();
     const pendingOperationId = PersonalHostAccountLinkOperationIdSchema.parse(

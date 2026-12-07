@@ -41,6 +41,7 @@ describe("control-plane protocol", () => {
   it("publishes the exact machine reasons a client is expected to branch on", () => {
     expect(ControlPlaneErrorReasonSchema.options).toEqual([
       "personal-account-link-challenge-expired",
+      "personal-account-link-issue-expired",
       "personal-account-link-reservation-expired",
       "personal-account-link-cancelled",
       "personal-account-link-not-found",

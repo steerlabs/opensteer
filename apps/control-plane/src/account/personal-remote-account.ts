@@ -175,7 +175,17 @@ export class PersonalRemoteAccountService {
             isSameHost(storedAuthority, authorityEnvelope) &&
             sameDiscoveryDocument(storedAuthority.document, authorityEnvelope.document);
           // An operation ID is minted per attempt, so the only legitimate reuse
-          // is one client retrying the exact issue whose response it lost.
+          // is one client retrying the exact issue whose response it lost. When
+          // that issue expired unused, the client is told so and starts anew.
+          if (
+            sameRequest &&
+            (existing.state === "expired" ||
+              (existing.state === "pending" && existing.challengeExpiresAt <= now))
+          ) {
+            throw new ControlPlaneError("conflict", "Account-link issue has expired", {
+              reason: "personal-account-link-issue-expired",
+            });
+          }
           if (
             !sameRequest ||
             existing.state !== "pending" ||
