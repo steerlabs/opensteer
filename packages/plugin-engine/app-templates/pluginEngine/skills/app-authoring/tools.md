@@ -30,6 +30,14 @@ export default defineApp(
 - `object()` strips undeclared properties. There is no nullable schema helper:
   `string().optional()` rejects `null`, so decode nullable fields with `json()`
   and narrow at runtime.
+- **`ctx.opensteer`** (tool, schedule and webhook handlers; workflow
+  `runQuery`/`runMutation` steps, not `step.do`): `home.tools.list()` and
+  `home.tools.call(name, input, { idempotencyKey? })` call the Home as the
+  plugin's own connection; `tools.call(name, input)` runs this app's own tool
+  under the current caller; `changed()` tells the app's open pages its data
+  changed (coalesced). Failures throw `OpensteerCallFailed` with a `code`;
+  `outcome_unknown` means the call may have taken effect, so it is never
+  retried for you. A mode that asks returns `pending` without waiting.
 
 ## App icons
 

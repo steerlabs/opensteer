@@ -121,6 +121,8 @@ A version shows at most one page: the sandbox's `ui/`, the pages part, or a `sta
 
 A plugin without a connection can use only its own storage. To let its page or code use Opensteer (read tasks, open tabs, start work), declare `connection: {grant, accessMode}`: the same grant a connected agent holds (`{scope:"selected",tasks:true,resources:[…]}` or `{scope:"everything"}`) and a mode ceiling such as `"approval-required"`. It can never be wider than your own. The person sees it under Connected agents and can disconnect it; `connection: null` removes it. Ask for the narrowest grant the plugin needs.
 
+Sandbox code reaches Opensteer through `ctx.opensteer` in tools, schedules, webhooks and workflow `runQuery`/`runMutation` steps: `home.tools.list()` and `home.tools.call(name, input, {idempotencyKey?})` call the Home as the plugin's connection, `tools.call(name, input)` runs the plugin's own tool under the current caller, and `changed()` tells the plugin's open pages that its data changed. Without a connection, every Home tool reads as unavailable (`not_found`). A mode that asks returns `pending` once; nothing waits or retries for you. A failure throws `OpensteerCallFailed` with its `code`; `outcome_unknown` means the call may have happened, so read before acting again. Pass `idempotencyKey` when the same work can arrive twice (a redelivered webhook).
+
 ## Verify, update and roll back
 
 Test the published behavior before claiming success: a safe read through `plugin_search` and `plugin_call`, a request to the server's `localUrl` from `opensteer_plugin_list`, or the page itself. Build errors are data: fix the indicated source and publish again.
