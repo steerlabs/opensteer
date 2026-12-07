@@ -1413,72 +1413,6 @@ label.machine-access__grant-head {
   color: var(--red-text);
 }
 
-.settings-pairing-code {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  padding: var(--space-16);
-  border-top: 1px solid var(--ember-line);
-  background: var(--fill-quiet);
-  color: var(--muted);
-  font-size: var(--text-md);
-}
-
-.settings-pairing-code__label {
-  color: var(--text);
-  font-size: var(--text-xl);
-  font-weight: var(--weight-bold);
-}
-
-.settings-pairing-code__values {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-8);
-}
-
-.settings-pairing-value {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--space-6);
-}
-
-.settings-pairing-value__label {
-  color: var(--text-soft);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-bold);
-}
-
-.settings-pairing-value__content {
-  display: flex;
-  min-width: 0;
-  align-items: stretch;
-  gap: var(--space-6);
-}
-
-.settings-pairing-value code {
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  padding: var(--space-8) var(--space-10);
-  border: 1px solid var(--ember-line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text-soft);
-  white-space: nowrap;
-}
-
-.settings-pairing-value__copy {
-  min-height: var(--control-height);
-  flex: none;
-  gap: var(--space-6);
-}
-
-.settings-pairing-value__copy svg {
-  width: 14px;
-  height: 14px;
-}
-
 .copy-row {
   display: flex;
   align-items: center;
@@ -1958,20 +1892,6 @@ label.machine-access__grant-head {
 
   .settings-ai-engine-row:not(.is-confirming) .card__row-actions {
     width: auto;
-  }
-
-  .settings-pairing-value__content {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .settings-pairing-value__copy {
-    min-height: var(--touch-target);
-    width: 100%;
-  }
-
-  .settings-pairing-code__values {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 

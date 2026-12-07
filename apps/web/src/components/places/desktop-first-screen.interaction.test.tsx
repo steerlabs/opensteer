@@ -94,7 +94,7 @@ const screens: ReadonlyArray<{
     account: { available: false, status: "signed-out" },
     is: "no-account",
     name: "the welcome of a build without an account",
-    shows: ["Welcome to Opensteer", "Connect to my Opensteer", "No account needed"],
+    shows: ["Welcome to Opensteer", "Add a Home by address", "No account needed"],
   },
 ];
 

@@ -84,7 +84,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "integration.server.secrets.set": "Enter a local server's secrets",
   "settings.plugin.enabled.set": "Turn a plugin, device app or skill on or off",
   "personal.remoteAccess.request": "Change Remote access",
-  "personal.remoteAccess.pairing.create": "Make a pairing code",
   "personal.accountLink.approve": "Link this Home to an Opensteer account",
   "personal.accountLink.complete": "Finish linking an Opensteer account",
   "personal.accountLink.resume": "Resume linking an Opensteer account",
@@ -433,8 +432,6 @@ export function commandGives(
       return "It turns on something agents may use on this device.";
     case "personal.remoteAccess.request":
       return "Your other devices could reach this Home over the internet.";
-    case "personal.remoteAccess.pairing.create":
-      return "The code lets another device connect to this Home.";
     case "runner.enrollment.createLocal":
     case "runner.enrollment.createPhone":
       return "It adds a device your agents may then use.";

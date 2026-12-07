@@ -3575,19 +3575,6 @@ async function executeMockCommand(
       for (const listener of client.remoteAdministrationListeners) listener();
       return rpcSuccess({ type: command.type, operation: client.remoteAdministration.operation! });
     }
-    case "personal.remoteAccess.pairing.create": {
-      if (client.remoteAdministration.access.mode !== "private")
-        throw mockConflict("Enable Private network access before creating a pairing code");
-      return rpcSuccess({
-        type: command.type,
-        pairing: {
-          code: `osp_${"m".repeat(43)}` as import("@opensteer/protocol").PersonalPairingCode,
-          expiresAt: new Date(Date.now() + 600000).toISOString(),
-          generation: client.remoteAdministration.access.generation,
-          schemaVersion: 1 as const,
-        },
-      });
-    }
     case "personal.accountLink.unlink":
       client.remoteAdministration = {
         ...client.remoteAdministration,

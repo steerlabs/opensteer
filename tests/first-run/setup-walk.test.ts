@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { setupSteps } from "../../apps/web/src/components/first-run/setup-memory.js";
-import { phoneStepTitle, setupMoves } from "./setup-walk.js";
+import { setupMoves } from "./setup-walk.js";
 
 /*
  * The first-run journey's walk through setup, held to the steps it walks: each title it waits
@@ -31,7 +31,6 @@ describe("the first-run journey's walk through setup", () => {
   it("knows every step before Home, in a Mac's order", () => {
     expect(setupSteps({ mac: true, onThisComputer: true })).toEqual(["ai"]);
     expect(Object.keys(setupMoves)).toEqual(steps.map(({ title }) => title));
-    expect(source("first-run/setup-phone-step.tsx")).toContain(`title="${phoneStepTitle}"`);
   });
 
   it("reads the step's title by the class the setup frame gives it", () => {

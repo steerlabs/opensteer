@@ -11,7 +11,7 @@ export async function runDeploymentRecovery(
   client: DeploymentRecoveryClient,
   row: DeploymentRow,
 ): Promise<void> {
-  if (row.sessionFailure === "account-required" || row.signIn === "pairing-code") {
+  if (row.sessionFailure === "account-required" || row.signIn === "account-sign-in") {
     await client.signInAccount();
     await client.refreshDirectory();
     await client.openDeployment(row.deploymentId);
@@ -21,7 +21,7 @@ export async function runDeploymentRecovery(
 }
 
 export function deploymentRecoveryLabel(row: DeploymentRow): string {
-  if (row.sessionFailure === "account-required" || row.signIn === "pairing-code") {
+  if (row.sessionFailure === "account-required" || row.signIn === "account-sign-in") {
     return "Sign in with Opensteer";
   }
   return row.signIn === null ? "Try again" : deploymentSignInLabel(row.signIn);

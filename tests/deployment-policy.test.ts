@@ -75,10 +75,6 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { "machine.kind": 1 },
     reason: "Device presentation kind selects a hardware icon, not Deployment policy.",
   },
-  "apps/web/src/components/devices/add-device-dialog.tsx": {
-    counts: { choice: 1 },
-    reason: "The add-device choice selects headless enrollment, not a Deployment kind.",
-  },
   "packages/database/src/migrations.ts": {
     counts: { kind: 1 },
     reason:

@@ -1,5 +1,4 @@
 import type { RemoteAccessAction, RemoteAccessView } from "@opensteer/client/host";
-import type { IssuePersonalPairingCodeResponse } from "@opensteer/protocol";
 import type {
   NativeSettingsRow,
   NativeSettingsSection,
@@ -23,15 +22,12 @@ export type RemoteAccessRowAction =
 export interface RemoteAccessSectionsInput {
   readonly view: RemoteAccessView;
   readonly computer: string;
-  readonly pairing: IssuePersonalPairingCodeResponse | null;
-  readonly now: number;
 }
 
 const failedStates: ReadonlySet<RemoteAccessView["state"]> = new Set([
   "unreadable",
   "turn-on-failed",
   "change-failed",
-  "add-device-failed",
 ]);
 
 function tone(view: RemoteAccessView): NativeSettingsTone {
@@ -99,19 +95,6 @@ export function remoteAccessSections(
       onPress: () => act({ kind: "view", action }),
     })),
   ];
-  const pairing =
-    input.pairing !== null && Date.parse(input.pairing.expiresAt) > input.now
-      ? input.pairing
-      : null;
-  if (pairing)
-    rows.push({
-      key: "pairing",
-      kind: "text",
-      label: pairing.code,
-      detail: `Enter this on the other device. It works once, until ${new Date(
-        pairing.expiresAt,
-      ).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`,
-    });
 
   const advanced: NativeSettingsRow[] = [
     ...(view.privateNetwork

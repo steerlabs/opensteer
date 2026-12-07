@@ -225,6 +225,21 @@ describe("Devices: Computers and Phones groups and statuses", () => {
     );
     expect(container.querySelector('[aria-labelledby="devices-phones-title"]')).toBeNull();
   });
+
+  it("offers Add a Linux computer for agents at the bottom of the Computers section", async () => {
+    const { container } = await render(<DevicesSection />);
+    const computersSection = container.querySelector('[aria-labelledby="devices-computers-title"]');
+    expect(computersSection).not.toBeNull();
+    const trigger = [...(computersSection?.querySelectorAll("button") ?? [])].find((button) =>
+      button.textContent?.includes("Add a Linux computer for agents"),
+    );
+    expect(trigger).toBeDefined();
+    await act(async () => {
+      trigger!.click();
+    });
+    expect(document.body.textContent).toContain("Add a Linux computer");
+    expect(document.body.textContent).toContain("Create connection command");
+  });
 });
 
 describe("the Home page's own facts", () => {

@@ -9,7 +9,6 @@ import {
   ConfigurePersonalRemoteAccessRequestSchema,
   ConsumePersonalHostAccountLinkRequestSchema,
   PersonalHostAccountLinkErrorResponseSchema,
-  IssuePersonalPairingCodeResponseSchema,
   LocalBootstrapSchema,
   PersonalRemoteAccessStatusSchema,
   PersonalHostAccountUnlinkStepRequestSchema,
@@ -576,17 +575,6 @@ export class NativePersonalRemoteHostControl {
       },
     );
     return hostAnswer(ConnectCredentialResponseSchema, await this.#json(response));
-  }
-
-  async issuePairingCode(runtimeInput: PersonalHostRuntimeRecord) {
-    const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access/pairing-codes",
-      { body: {}, method: "POST", origin: runtime.localOrigin },
-    );
-    return hostAnswer(IssuePersonalPairingCodeResponseSchema, await this.#json(response));
   }
 
   async approveAccountLink(

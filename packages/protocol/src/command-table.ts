@@ -929,14 +929,6 @@ export const commandTable: CommandTable = {
     governsKinds: ["home"],
     governs: home("remote-access"),
   },
-  "personal.remoteAccess.pairing.create": {
-    family: "home",
-    scope: "home",
-    step: "none",
-    faces: one("widen-other", { also: "secret" }),
-    governsKinds: ["home"],
-    governs: home("remote-access"),
-  },
   "personal.accountLink.approve": {
     family: "home",
     scope: "home",

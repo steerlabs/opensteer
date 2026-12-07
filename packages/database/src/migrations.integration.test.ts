@@ -65,6 +65,7 @@ import {
 import { BrowserSourceStore } from "./browser-source-store.js";
 import { RequestStore } from "./request-store.js";
 import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
+import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 
 let clone: TestDatabase;
@@ -2728,4 +2729,40 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
       )
     ).rows,
   ).toEqual([]);
+});
+
+it("drops personal_remote_pairing_codes while preserving sessions created earlier by a pairing code", async () => {
+  await migrateToLatest(database, migrationsBefore(removePersonalPairingCodesMigrationName));
+  const owner = await seedPersonalFixture(database, "/tmp/opensteer-remove-pairing-codes");
+  const sessionId = createId("authSession");
+  const expiresAt = new Date("2027-01-01T00:00:00Z");
+  await sql`
+    insert into auth_sessions(id, user_id, token, device_label, expires_at, created_at, updated_at)
+    values (${sessionId}, ${owner.userId}, ${`tok_${sessionId}`}, 'Paired Mac', ${expiresAt}, now(), now())
+  `.execute(database);
+  await sql`
+    insert into personal_remote_sessions(auth_session_id, delivery, route_generation, route_kind, route_origin, created_at)
+    values (${sessionId}, 'header', 1, 'private', 'https://mac.tailnet.example', now())
+  `.execute(database);
+  await sql`
+    insert into personal_remote_pairing_codes(id, credential_hash, generation, issued_by_session_id, expires_at, created_at)
+    values ('prp_1', 'hash_1', 1, ${sessionId}, ${expiresAt}, now())
+  `.execute(database);
+
+  await migrateToLatest(database);
+
+  const table = await sql<{ exists: string | null }>`
+    select to_regclass('public.personal_remote_pairing_codes') as exists
+  `.execute(database);
+  expect(table.rows[0]?.exists).toBeNull();
+  const keptSession = await database
+    .selectFrom("personalRemoteSessions")
+    .select(["authSessionId", "routeKind", "routeOrigin"])
+    .where("authSessionId", "=", sessionId)
+    .executeTakeFirst();
+  expect(keptSession).toEqual({
+    authSessionId: sessionId,
+    routeKind: "private",
+    routeOrigin: "https://mac.tailnet.example",
+  });
 });

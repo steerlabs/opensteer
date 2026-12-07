@@ -52,10 +52,10 @@ export type DeploymentStatus =
  * A Home at its own address runs its own authorization server, so the person
  * signs in through the system browser. A Personal computer reached over Opensteer
  * Connect needs nobody: the Account signs a grant for the route and the Host
- * exchanges it. A Personal computer on its own private route needs the one-use
- * pairing code the operator carries off it, which only the Add door can take.
+ * exchanges it. A legacy private-route entry without a live session asks the
+ * person to sign in with their Opensteer account.
  */
-export type DeploymentSignIn = "account-grant" | "host-oauth" | "pairing-code";
+export type DeploymentSignIn = "account-grant" | "account-sign-in" | "host-oauth";
 
 export interface DeploymentFacts {
   /** The open attachment's state, or null for every row that is not attached. */
@@ -113,13 +113,11 @@ export function describeDeploymentRow(
         ? null
         : sessionFailure === "account-required"
           ? "account-grant"
-          : sessionFailure === "pairing-required"
-            ? "pairing-code"
-            : usesHostNativeOAuth(connection)
-              ? "host-oauth"
-              : access.access === "connect"
-                ? "account-grant"
-                : "pairing-code",
+          : usesHostNativeOAuth(connection)
+            ? "host-oauth"
+            : access.access === "connect"
+              ? "account-grant"
+              : "account-sign-in",
     sessionFailure,
     status,
     verification: facts.verification,
@@ -151,7 +149,7 @@ function deploymentStatusOf(reachable: boolean, facts: DeploymentFacts): Deploym
 
 /** What the action on a row that needs a credential is called. */
 export function deploymentSignInLabel(signIn: DeploymentSignIn): string {
-  return signIn === "pairing-code" ? "Sign in with Opensteer" : "Sign in";
+  return signIn === "account-sign-in" ? "Sign in with Opensteer" : "Sign in";
 }
 
 /**
@@ -233,7 +231,7 @@ export function deploymentStatusDetail(row: DeploymentRow): string | null {
       if (row.sessionFailure === "blocked") {
         return "Opensteer on this computer no longer accepts sign-in with your Opensteer account.";
       }
-      return row.signIn === "pairing-code"
+      return row.signIn === "account-sign-in"
         ? "Sign in with your Opensteer account to reconnect."
         : "Sign in to Opensteer to see your work.";
     case "unavailable":

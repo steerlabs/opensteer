@@ -2,7 +2,9 @@ import { iphoneSetupNeeds, iphoneSetupOnMacSteps } from "@opensteer/client/integ
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { space } from "../theme.js";
+import { AddressSentence } from "../ui/address-text.js";
 import { AppText, SecondaryButton, SectionLabel } from "../ui/primitives.js";
+import { plainSentence, type SentencePart } from "../ui/sentence-parts.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
 /**
@@ -17,6 +19,8 @@ export function addDeviceGuideSections(input: {
     readonly homeName: string;
     /** The Opensteer account's site, when this Home has one: it links to the Mac app. */
     readonly portalOrigin: string | null;
+    /** The Home's own HTTPS address when it is a networked Home with no Account portal. */
+    readonly publicOrigin?: string | null;
     readonly onShareLink: (link: string) => void;
   };
 }): readonly NativeSettingsSection[] {
@@ -126,29 +130,45 @@ export function addDeviceGuideSections(input: {
 
 /**
  * Adding a Mac, in the order a person does it. With an Opensteer account behind this Home, the
- * app comes from the account's own link (`/mac`), sent to the Mac from here, and signing in there
- * lists this Home: opening it asks to connect this Mac, and Connect does. A Home with no
- * Opensteer account has no such link or list: a pairing code from that Home connects the Mac.
+ * app comes from the account's download page (`/mac`), sent to the Mac from here, and signing in
+ * there opens this Home: choosing Connect makes the Mac one of the devices. Without an Account
+ * portal, a networked Home is opened directly at its own address.
  */
 function macRows(mac: {
   readonly homeName: string;
   readonly portalOrigin: string | null;
+  readonly publicOrigin?: string | null;
   readonly onShareLink: (link: string) => void;
 }): readonly NativeSettingsRow[] {
+  if (mac.portalOrigin === null) {
+    if (mac.publicOrigin) {
+      const labelParts: readonly SentencePart[] = [
+        "Open ",
+        { address: mac.publicOrigin },
+        " on that Mac and sign in.",
+      ];
+      return [
+        {
+          key: "no-portal",
+          kind: "text" as const,
+          label: plainSentence(labelParts),
+          labelParts,
+        },
+      ];
+    }
+    return [
+      {
+        key: "no-portal",
+        kind: "text" as const,
+        label: "Adding another Mac requires an Opensteer account.",
+      },
+    ];
+  }
   const install = {
     key: "install",
     kind: "text" as const,
     label: "1. Install Opensteer on the Mac.",
   };
-  if (mac.portalOrigin === null)
-    return [
-      install,
-      {
-        key: "pair",
-        kind: "text",
-        label: `2. Connect it with a pairing code: in Opensteer on ${mac.homeName}, choose Add a device › Advanced › Use a pairing code.`,
-      },
-    ];
   const link = new URL("/mac", mac.portalOrigin).toString();
   return [
     install,
@@ -189,7 +209,11 @@ function GuideRow(props: { readonly row: NativeSettingsRow }): ReactNode {
   if (row.kind === "button") return <SecondaryButton label={row.label} onPress={row.onPress} />;
   return (
     <View style={styles.row}>
-      <AppText role="body">{row.label}</AppText>
+      {"labelParts" in row && row.labelParts ? (
+        <AddressSentence parts={row.labelParts} role="body" />
+      ) : (
+        <AppText role="body">{row.label}</AppText>
+      )}
       {"detail" in row && row.detail ? (
         <AppText role="secondary" tone="muted">
           {row.detail}

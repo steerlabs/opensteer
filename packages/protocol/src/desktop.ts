@@ -63,18 +63,15 @@ import {
   ComputerUseDataGrantSchema,
 } from "./computer-use.js";
 import { AgentPhoneArtifactManifestSchema, agentPhoneApkMaxBytes } from "./android-phone.js";
-import { PersonalPairingCodeSchema } from "./personal-remote-access.js";
 
 export {
   DesktopConfigurePersonalRemoteAccessInputSchema,
-  DesktopPersonalPairingCodeSchema,
   DesktopPersonalRemoteAccessPhaseSchema,
   DesktopPersonalRemoteAccessStatusSchema,
   PersonalRemoteAccessModeSchema,
 } from "./personal-remote-access.js";
 export type {
   DesktopConfigurePersonalRemoteAccessInput,
-  DesktopPersonalPairingCode,
   DesktopPersonalRemoteAccessPhase,
   DesktopPersonalRemoteAccessStatus,
   PersonalRemoteAccessMode,
@@ -1034,26 +1031,16 @@ export const DesktopAddDirectRouteInputSchema = z.strictObject({
 export type DesktopAddDirectRouteInput = z.infer<typeof DesktopAddDirectRouteInputSchema>;
 
 /**
- * Connects a fresh Desktop client through one explicitly selected trust path.
- * Personal pairing verifies the Host-signed remote route before spending its
- * one-use code. Adding by address (a Home at its own address) verifies
- * ordinary signed discovery and then delegates
- * authentication to that Host's native OAuth surface. The renderer, the bridge
- * and the service share this one discriminator. Electron
- * main derives every Deployment identity and catalog field from those signed
- * documents; the renderer cannot infer or assert a Deployment kind.
+ * Connects a fresh Desktop client to a Home at its own address, verifying
+ * ordinary signed discovery and delegating authentication to that Host's
+ * native OAuth surface. Electron main derives every Deployment identity and
+ * catalog field from those signed documents; the renderer cannot infer or
+ * assert a Deployment kind.
  */
-export const DesktopConnectPrivateDeploymentInputSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("personal-pairing"),
-    origin: DesktopAccessOriginSchema,
-    pairingCode: PersonalPairingCodeSchema,
-  }),
-  z.strictObject({
-    kind: z.literal("address"),
-    origin: DesktopAccessOriginSchema,
-  }),
-]);
+export const DesktopConnectPrivateDeploymentInputSchema = z.strictObject({
+  kind: z.literal("address"),
+  origin: DesktopAccessOriginSchema,
+});
 export type DesktopConnectPrivateDeploymentInput = z.infer<
   typeof DesktopConnectPrivateDeploymentInputSchema
 >;

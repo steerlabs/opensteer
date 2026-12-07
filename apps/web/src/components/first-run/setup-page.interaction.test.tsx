@@ -1,15 +1,12 @@
 // @vitest-environment happy-dom
-import { act, StrictMode, useState } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClientRequestError, type ThreadPlacementOption } from "@opensteer/client/host";
-import { usePersonalRemoteAccess } from "@opensteer/client/react";
-import { useWebRemoteAccess } from "../../account/remote-access-port.js";
+import type { ThreadPlacementOption } from "@opensteer/client/host";
 import type { AddHarnessAccount } from "../account-sign-in-dialog.js";
 import { HomeSetupStep } from "../devices/home-setup-step.js";
 import { SetupPage } from "./setup-page.js";
-import { SetupPhoneStep } from "./setup-phone-step.js";
 
 type Listener = () => void;
 
@@ -203,23 +200,6 @@ async function mount() {
 /** The app runs under StrictMode; a test opts in where effect replay matters. */
 let strict = false;
 
-function PhoneStepHarness() {
-  const [closed, setClosed] = useState(false);
-  const remote = usePersonalRemoteAccess(shell.hostClient as never);
-  const connect = useWebRemoteAccess(remote);
-  if (closed) return <p>Task home</p>;
-  return (
-    <SetupPhoneStep
-      bridge={shell.desktopBridge as never}
-      connect={connect}
-      onBack={() => setClosed(true)}
-      onFinish={() => setClosed(true)}
-      progress={{ count: 1, index: 0 }}
-      remote={remote}
-    />
-  );
-}
-
 async function render() {
   const requested = localStorage.getItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`);
   const entry =
@@ -229,8 +209,6 @@ async function render() {
         onNext={() => undefined}
         progress={{ count: 1, index: 0 }}
       />
-    ) : requested === "phone" && shell.desktopBridge ? (
-      <PhoneStepHarness />
     ) : (
       <SetupPage />
     );
@@ -244,45 +222,6 @@ async function render() {
     </MemoryRouter>
   );
   await act(async () => root?.render(strict ? <StrictMode>{tree}</StrictMode> : tree));
-}
-
-function type(input: HTMLInputElement, value: string) {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-/** A computer already reachable at its own address, with a code on screen. */
-function atOwnAddress(origin: string) {
-  const { access, bridge } = desktopBridge();
-  onThisMac(bridge, access);
-  remoteStatus = {
-    ...remoteStatus,
-    access: {
-      ...(remoteStatus.access as object),
-      mode: "private",
-      route: { document: { route: { origin } } },
-    },
-  };
-  localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "phone");
-}
-
-function pairingCreated() {
-  return {
-    pairing: {
-      code: `osp_${"c".repeat(43)}`,
-      expiresAt: new Date(Date.now() + 600_000).toISOString(),
-      generation: 1,
-      schemaVersion: 1,
-    },
-    type: "personal.remoteAccess.pairing.create",
-  };
-}
-
-async function remoteChanged(next: Record<string, unknown>) {
-  remoteStatus = next;
-  await act(async () => {
-    for (const listener of state.remoteListeners) listener();
-  });
 }
 
 function button(label: string): HTMLButtonElement {
@@ -574,214 +513,6 @@ it("shows Home only what it can change, and asks macOS once notifications stay o
   expect(container.textContent).toContain("Allowed");
 });
 
-it("connects a phone through Opensteer Connect and names the phone that signed in", async () => {
-  const { bridge } = desktopBridge();
-  const access = {
-    account: { available: true, status: "signed-in" },
-    personalAccountLink: { status: "unlinked" },
-  };
-  onThisMac(bridge, access);
-  localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "phone");
-  const operationId = "8f0b6c6e-2a4b-4f6d-9e1a-111111111111";
-  shell.hostClient.dispatch.mockResolvedValue({
-    operation: {
-      detail: null,
-      executionId: "8f0b6c6e-2a4b-4f6d-9e1a-222222222222",
-      id: operationId,
-      intent: { action: "configure", mode: "connect", privateOrigin: null },
-      state: "pending",
-    },
-    type: "personal.remoteAccess.request",
-  });
-  await mount();
-  // No choice of transport: the account is the way, and one action turns it on.
-  expect(container.querySelector('[role="radio"]')).toBeNull();
-  await act(async () => button("Turn on Remote access").click());
-  // The Desktop answers "linked" before the app's own snapshot catches up;
-  // that gap must never start a second browser sign-in.
-  for (let flush = 0; flush < 5; flush += 1) await act(async () => undefined);
-  expect(bridge.linkPersonal).toHaveBeenCalledTimes(1);
-  expect(container.textContent).toContain("Add Studio Mac to your account");
-  expect(button("Turning on…").disabled).toBe(true);
-
-  const linked = { ...access, personalAccountLink: { status: "linked" } };
-  shell.deploymentAccess = linked;
-  await act(async () => {
-    for (const listener of state.accessListeners) listener(linked);
-  });
-  await remoteChanged({
-    ...remoteStatus,
-    access: { ...(remoteStatus.access as object), accountLink: { state: "active" } },
-    revision: 2,
-  });
-  await render();
-  expect(shell.hostClient.dispatch).toHaveBeenCalledWith(
-    expect.objectContaining({
-      intent: { action: "configure", mode: "connect", privateOrigin: null },
-      type: "personal.remoteAccess.request",
-    }),
-  );
-  // The code's wait for a phone polls on a timer from the moment it shows.
-  vi.useFakeTimers();
-  await remoteChanged({
-    ...remoteStatus,
-    access: {
-      ...(remoteStatus.access as object),
-      mode: "connect",
-      route: { document: { route: { origin: "https://studio.connect.test" } } },
-    },
-    operation: { id: operationId, state: "succeeded" },
-    revision: 3,
-  });
-  expect(container.querySelector(".setup-scan__svg")?.getAttribute("aria-label")).toContain(
-    "opens this computer on your phone",
-  );
-  shell.hostClient.rpc["sessions.list"].mockResolvedValue({
-    data: {
-      sessions: [
-        {
-          absoluteExpiresAt: "2026-12-01T00:00:00.000Z",
-          createdAt: "2026-11-03T10:05:00.000Z",
-          current: false,
-          deviceLabel: "Opensteer on iPhone",
-          expiresAt: "2026-12-01T00:00:00.000Z",
-          form: "mobile",
-          id: "ses_phone",
-          lastSeenAt: "2026-11-03T10:05:00.000Z",
-        },
-      ],
-    },
-    ok: true,
-  });
-  await act(async () => vi.advanceTimersByTimeAsync(4_000));
-  expect(container.textContent).toContain("Opensteer on iPhone");
-  expect(container.textContent).toContain("Signed in");
-});
-
-it("signs in through the browser first when Connect is turned on signed out", async () => {
-  let current: Record<string, unknown> = {
-    account: { available: true, status: "signed-out" },
-    personalAccountLink: { status: "unlinked" },
-  };
-  const publish = (account: { available: boolean; status: string }) => {
-    current = { ...current, account };
-    shell.deploymentAccess = current;
-    for (const listener of state.accessListeners) listener(current);
-  };
-  const { bridge } = desktopBridge({
-    getDeploymentAccessSnapshot: vi.fn(async () => current),
-    signIn: vi.fn(async () => publish({ available: true, status: "authorizing" })),
-  });
-  onThisMac(bridge, current);
-  localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "phone");
-  await mount();
-  expect(container.textContent).toContain(
-    "Your phone reaches Studio Mac through your Opensteer account. You’ll sign in in your browser.",
-  );
-  await act(async () => button("Sign in and turn on Remote access").click());
-  for (let flush = 0; flush < 5; flush += 1) await act(async () => undefined);
-  expect(bridge.signIn).toHaveBeenCalledTimes(1);
-  // Linking needs the Account session the browser is still making.
-  expect(bridge.linkPersonal).not.toHaveBeenCalled();
-  expect(container.querySelector('[aria-current="step"]')?.textContent).toBe(
-    "Sign in to your Opensteer account",
-  );
-
-  await act(async () => publish({ available: true, status: "signed-in" }));
-  await render();
-  for (let flush = 0; flush < 5; flush += 1) await act(async () => undefined);
-  expect(bridge.linkPersonal).toHaveBeenCalledTimes(1);
-  expect(bridge.signIn).toHaveBeenCalledTimes(1);
-});
-
-it("never undoes a mode another device chose after Connect came on", async () => {
-  const { access, bridge } = desktopBridge();
-  onThisMac(bridge, access);
-  remoteStatus = {
-    ...remoteStatus,
-    access: { ...(remoteStatus.access as object), accountLink: { state: "active" } },
-  };
-  localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "phone");
-  shell.hostClient.dispatch.mockResolvedValue({
-    operation: { id: "8f0b6c6e-2a4b-4f6d-9e1a-555555555555", state: "pending" },
-    type: "personal.remoteAccess.request",
-  });
-  await mount();
-  await act(async () => button("Turn on Remote access").click());
-  expect(shell.hostClient.dispatch).toHaveBeenCalledTimes(1);
-  await remoteChanged({
-    ...remoteStatus,
-    access: {
-      ...(remoteStatus.access as object),
-      mode: "connect",
-      route: { document: { route: { origin: "https://studio.connect.test" } } },
-    },
-    revision: 2,
-  });
-  expect(container.querySelector(".setup-scan__svg")).not.toBeNull();
-  // Another device switches this computer to a private network.
-  await remoteChanged({
-    ...remoteStatus,
-    access: {
-      ...(remoteStatus.access as object),
-      generation: 2,
-      mode: "private",
-      route: { document: { route: { origin: "https://mac.example.com" } } },
-    },
-    revision: 3,
-  });
-  // Connect is never asked for again on the person's behalf; the step now
-  // shows the address the other device chose.
-  const configures = shell.hostClient.dispatch.mock.calls.filter(
-    ([command]) => (command as { type: string }).type === "personal.remoteAccess.request",
-  );
-  expect(configures).toHaveLength(1);
-  expect(radio("Your own address").getAttribute("aria-checked")).toBe("true");
-});
-
-it("offers to try again when the phone's code could not be made", async () => {
-  const origin = "https://mac.example.com";
-  const { access, bridge } = desktopBridge();
-  onThisMac(bridge, access);
-  remoteStatus = {
-    ...remoteStatus,
-    access: {
-      ...(remoteStatus.access as object),
-      mode: "private",
-      route: { document: { route: { origin } } },
-    },
-  };
-  localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "phone");
-  let failing = true;
-  shell.hostClient.dispatch.mockImplementation(async () => {
-    if (failing)
-      throw new HostClientRequestError({
-        code: "unavailable",
-        message: "Opensteer is offline.",
-        status: 503,
-      });
-    return {
-      pairing: {
-        code: `osp_${"b".repeat(43)}`,
-        expiresAt: new Date(Date.now() + 600_000).toISOString(),
-        generation: 1,
-        schemaVersion: 1,
-      },
-      type: "personal.remoteAccess.pairing.create",
-    };
-  });
-  await mount();
-  // "unavailable" is not a refusal the Home words for a person: the app says it in its own words.
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-    "A code for your phone couldn’t be made: Something went wrong. Try again.",
-  );
-  failing = false;
-  await act(async () => button("Try again").click());
-  expect(container.querySelector(".setup-scan__svg")?.getAttribute("aria-label")).toContain(
-    "at your address",
-  );
-});
-
 it("adds a plan's account with only the plan's own way in, under StrictMode as the app runs", async () => {
   strict = true;
   const addHarnessAccount = vi.fn();
@@ -811,147 +542,6 @@ it("adds a plan's account with only the plan's own way in, under StrictMode as t
       { inputLabel: "Key", kind: "secret-input", label: "Key", methodId: "key" },
     ]),
   ).toBeUndefined();
-});
-
-it("asks before moving phones to a different address of the person's own", async () => {
-  atOwnAddress("https://mac.example.com");
-  shell.hostClient.dispatch.mockResolvedValue(pairingCreated());
-  const confirm = vi.fn(() => false);
-  Object.defineProperty(window, "confirm", { configurable: true, value: confirm });
-  await mount();
-  await act(async () => button("Change").click());
-  type(
-    container.querySelector('input[aria-label="Your HTTPS address"]')!,
-    "https://studio.example.com",
-  );
-  await act(async () => button("Turn on").click());
-  expect(confirm).toHaveBeenCalled();
-  const requests = shell.hostClient.dispatch.mock.calls.filter(
-    ([command]) => (command as { type: string }).type === "personal.remoteAccess.request",
-  );
-  expect(requests).toHaveLength(0);
-});
-
-it("keeps an address change and its failure on screen instead of the old code", async () => {
-  atOwnAddress("https://mac.example.com");
-  shell.hostClient.dispatch.mockImplementation(async (command: { type: string }) => {
-    if (command.type === "personal.remoteAccess.request") {
-      throw new Error("That address isn’t this computer’s.");
-    }
-    return pairingCreated();
-  });
-  Object.defineProperty(window, "confirm", { configurable: true, value: vi.fn(() => true) });
-  await mount();
-  await act(async () => button("Change").click());
-  type(
-    container.querySelector('input[aria-label="Your HTTPS address"]')!,
-    "https://studio.example.com",
-  );
-  await act(async () => button("Turn on").click());
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-    "Couldn't confirm this turned on.",
-  );
-  expect(container.querySelector('input[aria-label="Your HTTPS address"]')).not.toBeNull();
-  expect(container.querySelector(".setup-scan__svg")).toBeNull();
-});
-
-it.each(["Skip for now", "Back", "choice", "generation"])(
-  "discards a pending tailnet share after %s",
-  async (change) => {
-    const origin = "https://studio.tail2f9.ts.net";
-    let resolve!: (value: { ok: true; origin: string }) => void;
-    const pending = new Promise<{ ok: true; origin: string }>((done) => {
-      resolve = done;
-    });
-    const { access, bridge } = desktopBridge({
-      tailscaleShare: vi.fn(() => pending),
-      tailscaleStatus: vi.fn(async () => ({
-        dnsName: "studio.tail2f9.ts.net",
-        sharedOrigin: null,
-        state: "ready",
-      })),
-    });
-    onThisMac(bridge, access);
-    localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "phone");
-    await mount();
-    await act(async () => button("Use a private network instead").click());
-    await act(async () => radio("Tailscale").click());
-    await act(async () => button("Turn on").click());
-    expect(bridge.tailscaleShare).toHaveBeenCalledTimes(1);
-    if (change === "choice") await act(async () => radio("Your own address").click());
-    else if (change === "generation")
-      await remoteChanged({
-        ...remoteStatus,
-        revision: 2,
-        access: { ...(remoteStatus.access as object), generation: 2 },
-      });
-    else await act(async () => button(change).click());
-    await act(async () => {
-      resolve({ ok: true, origin });
-      await pending;
-    });
-    expect(shell.hostClient.dispatch).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: "personal.remoteAccess.request" }),
-    );
-  },
-);
-
-it("offers no choice of transport to a Home in an account, and no private network link", async () => {
-  const { access, bridge } = desktopBridge();
-  onThisMac(bridge, access);
-  remoteStatus = {
-    ...remoteStatus,
-    access: { ...(remoteStatus.access as object), accountLink: { state: "active" } },
-  };
-  localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "phone");
-  await mount();
-  expect(container.querySelector('[role="radio"]')).toBeNull();
-  expect(container.textContent).not.toContain("Tailscale");
-  expect(container.textContent).not.toContain("Use a private network instead");
-  expect(container.textContent).toContain(
-    "Your phone reaches Studio Mac through your Opensteer account.",
-  );
-  expect(button("Turn on Remote access")).toBeTruthy();
-});
-
-it("leads a Home without an account with sign-in, and opens a private network from one link without any account call", async () => {
-  const signedOut = {
-    account: { available: true, status: "signed-out" },
-    personalAccountLink: { status: "unlinked" },
-  };
-  const { bridge } = desktopBridge({ getDeploymentAccessSnapshot: vi.fn(async () => signedOut) });
-  onThisMac(bridge, signedOut);
-  localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "phone");
-  shell.hostClient.dispatch.mockResolvedValue({
-    operation: { id: "8f0b6c6e-2a4b-4f6d-9e1a-777777777777", state: "pending" },
-    type: "personal.remoteAccess.request",
-  });
-  await mount();
-  expect(button("Sign in and turn on Remote access")).toBeTruthy();
-  await act(async () => button("Use a private network instead").click());
-  // The same two private networks as before, now one link away.
-  expect(radio("Tailscale")).toBeTruthy();
-  await act(async () => radio("Your own address").click());
-  type(
-    container.querySelector('input[aria-label="Your HTTPS address"]')!,
-    "https://mac.example.com",
-  );
-  await act(async () => button("Turn on").click());
-  expect(shell.hostClient.dispatch).toHaveBeenCalledWith(
-    expect.objectContaining({
-      intent: { action: "configure", mode: "private", privateOrigin: "https://mac.example.com" },
-      type: "personal.remoteAccess.request",
-    }),
-  );
-  // Nothing on this path reaches the Opensteer account unless the person presses Sign in.
-  expect(bridge.signIn).not.toHaveBeenCalled();
-  expect(bridge.linkPersonal).not.toHaveBeenCalled();
-  expect(shell.hostClient.dispatch).not.toHaveBeenCalledWith(
-    expect.objectContaining({ intent: expect.objectContaining({ mode: "connect" }) }),
-  );
-  // And back to the account, which is still one press.
-  await act(async () => button("Use your Opensteer account instead").click());
-  expect(button("Sign in and turn on Remote access")).toBeTruthy();
 });
 
 describe("Reaching this Mac from other devices", () => {

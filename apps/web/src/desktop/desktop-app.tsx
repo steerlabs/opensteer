@@ -401,7 +401,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         ? {
             bridge: placesBridge,
             facts,
-            onAddPlace: () => setScreen("pairing"),
+            onAddPlace: () => setScreen("address"),
             snapshot,
           }
         : null,
@@ -560,8 +560,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           accountAvailable={snapshot.account.available}
           detail={personalLoadFailure}
           onAccount={() => runBridgeOperation(bridge.signIn())}
-          // Opening Opensteer by address or pairing code is for a build without an account.
-          onAddDeployment={snapshot.account.available ? undefined : () => setScreen("pairing")}
+          // Opening Opensteer by address is for a build without an account.
+          onAddDeployment={snapshot.account.available ? undefined : () => setScreen("address")}
         />
       );
     }

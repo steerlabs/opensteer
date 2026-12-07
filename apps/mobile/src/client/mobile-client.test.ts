@@ -2734,12 +2734,11 @@ describe("MobileClient sign-in", () => {
   });
 
   it.each<{
-    readonly door: "account-grant" | "pairing-code" | null;
+    readonly door: "account-grant" | null;
     readonly outcome: HostSessionExchangeFailure;
     readonly status: "needs-sign-in" | "offline";
   }>([
     { door: "account-grant", outcome: "account-required", status: "needs-sign-in" },
-    { door: "pairing-code", outcome: "pairing-required", status: "needs-sign-in" },
     { door: "account-grant", outcome: "blocked", status: "needs-sign-in" },
     { door: null, outcome: "unavailable", status: "offline" },
   ])(
@@ -2820,7 +2819,7 @@ describe("MobileClient sign-in", () => {
     await settle();
 
     expect(client.getSnapshot().selection.row?.status).toBe("needs-sign-in");
-    expect(client.getSnapshot().selection.row?.signIn).toBe("pairing-code");
+    expect(client.getSnapshot().selection.row?.signIn).toBe("account-sign-in");
     client.dispose();
   });
 

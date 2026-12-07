@@ -11,14 +11,12 @@ import {
   requirePersonalAdministrator,
 } from "./personal-remote-administration.js";
 import { isDeepStrictEqual } from "node:util";
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { digestSecret } from "@opensteer/shared/secretDigest";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   createId,
   OpensteerError,
   type AuthenticatedSession,
   type AuthSessionId,
-  type PersonalRemoteSessionDelivery,
 } from "@opensteer/core";
 import { requestSettlementActor, type DatabaseSchema } from "@opensteer/database";
 import {
@@ -48,16 +46,11 @@ import {
   ConfigurePersonalRemoteAccessRequestSchema,
   ApprovePersonalHostAccountLinkRequestSchema,
   ConsumePersonalHostAccountLinkRequestSchema,
-  IssuePersonalPairingCodeResponseSchema,
-  PersonalPairingCodeCredentialSchema,
-  PersonalPairingCodeSchema,
   PersonalRemoteAccessStatusSchema,
   PublishPersonalConnectProjectionRequestSchema,
   sessionExchangeDeliveryForClientSurface,
   ResumePersonalHostAccountLinkRequestSchema,
   type ConfigurePersonalRemoteAccessRequest,
-  type IssuePersonalPairingCodeResponse,
-  type PersonalPairingCodeCredential,
   type PersonalRemoteAccessStatus,
   type PersonalRemoteConnectorReport,
   type PersonalRemoteReach,
@@ -96,8 +89,6 @@ type AccountOperationInput = AccountOperation extends infer Operation
     : never
   : never;
 
-const pairingCodeLifetimeMilliseconds = 10 * 60 * 1_000;
-const maximumPendingPairingCodes = 64;
 const sessionGrantReplayRetentionMilliseconds = 10 * 60 * 1_000;
 const maximumSessionExchangesPerAccount = 30;
 const maximumSessionExchangesPerIp = 60;
@@ -407,14 +398,6 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       // cannot outlive this transaction even if connector shutdown is delayed.
       ended = await revokeRemoteSessions(transaction, caller.session);
       await transaction
-        .selectFrom("personalRemotePairingCodes")
-        .select("id")
-        .orderBy("id", "asc")
-        // FOR UPDATE: the following statements delete these rows.
-        .forUpdate()
-        .execute();
-      await transaction.deleteFrom("personalRemotePairingCodes").execute();
-      await transaction
         .selectFrom("personalRemoteSessionGrantUses")
         .select("grantId")
         .orderBy("grantId", "asc")
@@ -467,142 +450,6 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       await this.#disconnectRunners();
     }
     return this.status();
-  }
-
-  async issuePairingCode(caller: {
-    readonly session: AuthenticatedSession;
-  }): Promise<IssuePersonalPairingCodeResponse> {
-    await requirePersonalAdministrator(this.#database, caller.session);
-    const now = this.#now();
-    const code = PersonalPairingCodeSchema.parse(`osp_${randomBytes(32).toString("base64url")}`);
-    const expiresAt = new Date(now.getTime() + pairingCodeLifetimeMilliseconds);
-    const result = await this.#database.transaction().execute(async (transaction) => {
-      await lockRemoteAccess(transaction);
-      const state = await transaction
-        .selectFrom("personalRemoteAccess")
-        .selectAll()
-        .where("singletonKey", "=", "personal")
-        .forShare()
-        .executeTakeFirstOrThrow();
-      if (state.mode !== "private" || state.routeOrigin === null) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "Enable Private network access before creating a pairing code",
-        });
-      }
-      await requestSettlementActor(transaction, caller.session.user.id, caller.session.id);
-      await transaction
-        .deleteFrom("personalRemotePairingCodes")
-        .where((expression) =>
-          expression.or([
-            expression("expiresAt", "<=", now),
-            expression("issuedBySessionId", "=", caller.session.id),
-          ]),
-        )
-        .execute();
-      const pending = await transaction
-        .selectFrom("personalRemotePairingCodes")
-        .select((expression) => expression.fn.countAll<string>().as("count"))
-        .where("consumedAt", "is", null)
-        .where("expiresAt", ">", now)
-        .executeTakeFirstOrThrow();
-      if (Number(pending.count) >= maximumPendingPairingCodes) {
-        throw new OpensteerError({
-          code: "timeout",
-          message: "Too many pairing attempts; try again shortly",
-          retryable: true,
-        });
-      }
-      await transaction
-        .insertInto("personalRemotePairingCodes")
-        .values({
-          consumedAt: null,
-          createdAt: now,
-          credentialHash: digestSecret(code),
-          expiresAt,
-          generation: state.generation,
-          id: `prp_${randomUUID()}`,
-          issuedBySessionId: caller.session.id,
-        })
-        .executeTakeFirstOrThrow();
-      return Number(state.generation);
-    });
-    return IssuePersonalPairingCodeResponseSchema.parse({
-      code,
-      expiresAt: expiresAt.toISOString(),
-      generation: result,
-      schemaVersion: 1,
-    });
-  }
-
-  /**
-   * A pairing code has no Account grant behind it, so there is no signed
-   * surface to derive delivery from: the operator carried the code to a client
-   * only they chose, and that client says which presentation it can hold.
-   */
-  async exchangePairingCode(
-    input: PersonalPairingCodeCredential | unknown,
-    context: {
-      readonly delivery: PersonalRemoteSessionDelivery;
-      readonly routeOrigin: string | undefined;
-      readonly userAgent: string | null;
-    },
-  ): Promise<PersonalRemoteSessionExchange> {
-    const request = PersonalPairingCodeCredentialSchema.parse(input);
-    const now = this.#now();
-    const result = await this.#database.transaction().execute(async (transaction) => {
-      await lockRemoteAccess(transaction);
-      const state = await transaction
-        .selectFrom("personalRemoteAccess")
-        .selectAll()
-        .where("singletonKey", "=", "personal")
-        .forShare()
-        .executeTakeFirstOrThrow();
-      this.#assertCurrentRoute(state, request.expectedRoute, "private");
-      if (state.routeOrigin !== context.routeOrigin) {
-        throw new OpensteerError({
-          code: "forbidden",
-          message: "Pairing must be completed through the signed Personal access route",
-        });
-      }
-      await transaction
-        .selectFrom("users")
-        .select("id")
-        .where("disabledAt", "is", null)
-        .orderBy("id", "asc")
-        .forShare()
-        .execute();
-      const code = await transaction
-        .selectFrom("personalRemotePairingCodes")
-        .selectAll()
-        .where("credentialHash", "=", digestSecret(request.code))
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (
-        !code ||
-        code.consumedAt !== null ||
-        code.expiresAt <= now ||
-        Number(code.generation) !== Number(state.generation)
-      ) {
-        throw invalidPairingCode();
-      }
-      const consumed = await transaction
-        .updateTable("personalRemotePairingCodes")
-        .set({ consumedAt: now })
-        .where("id", "=", code.id)
-        .where("consumedAt", "is", null)
-        .executeTakeFirst();
-      if (consumed.numUpdatedRows !== 1n) throw invalidPairingCode();
-      return this.#identity.issuePersonalRemoteSession(transaction, {
-        delivery: context.delivery,
-        now,
-        routeGeneration: state.generation,
-        routeKind: "private",
-        routeOrigin: state.routeOrigin!,
-        userAgent: context.userAgent,
-      });
-    });
-    return { headers: result.headers, issued: result.data };
   }
 
   async approveAccountLink(
@@ -1954,10 +1801,6 @@ async function requireConnectDisabled(transaction: Transaction<DatabaseSchema>):
       message: "Disable the Connect route before unlinking the Opensteer Account",
     });
   }
-}
-
-function invalidPairingCode(): OpensteerError {
-  return new OpensteerError({ code: "forbidden", message: "Pairing code is invalid or expired" });
 }
 
 function constantTimeJsonEqual(left: unknown, right: unknown): boolean {

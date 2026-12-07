@@ -319,8 +319,6 @@ function AccountSettingsContent(props: {
         {
           view: remoteAccess.view,
           computer,
-          pairing: remoteAccess.pairing,
-          now: Date.now(),
         },
         act,
       ),

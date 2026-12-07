@@ -9,11 +9,11 @@ vi.mock("../ui/primitives.js", () => ({}));
 
 const { addDeviceGuideSections } = await import("./add-device-guide.js");
 
-function macRows(portalOrigin: string | null) {
+function macRows(portalOrigin: string | null, publicOrigin: string | null = null) {
   const share = vi.fn();
   const sections = addDeviceGuideSections({
     onConnectSomethingElse: () => undefined,
-    mac: { homeName: "Mac mini", portalOrigin, onShareLink: share },
+    mac: { homeName: "Mac mini", portalOrigin, publicOrigin, onShareLink: share },
   });
   const rows = sections.find((section) => section.key === "mac")!.rows;
   return { rows, share };
@@ -34,13 +34,21 @@ describe("Add a device › A Mac on the phone", () => {
     expect(share).toHaveBeenCalledExactlyOnceWith("https://opensteer.example/mac");
   });
 
-  it("points a Home with no Opensteer account to its pairing code, with no link", () => {
-    const { rows } = macRows(null);
+  it("tells a networked Home with no Account portal to open its address, with no pairing code", () => {
+    const { rows } = macRows(null, "https://home.example");
     expect(rows.some((row) => row.kind === "button")).toBe(false);
     expect(rows.map((row) => row.label)).toEqual([
-      "1. Install Opensteer on the Mac.",
-      "2. Connect it with a pairing code: in Opensteer on Mac mini, choose Add a device › Advanced › Use a pairing code.",
+      "Open https://home.example on that Mac and sign in.",
     ]);
-    expect(rows.map((row) => row.label).join(" ")).not.toContain("Opensteer account");
+    expect(rows.map((row) => row.label).join(" ")).not.toMatch(/pairing/iu);
+  });
+
+  it("explains that a non-networked Home without an Account portal requires an Opensteer account", () => {
+    const { rows } = macRows(null, null);
+    expect(rows.some((row) => row.kind === "button")).toBe(false);
+    expect(rows.map((row) => row.label)).toEqual([
+      "Adding another Mac requires an Opensteer account.",
+    ]);
+    expect(rows.map((row) => row.label).join(" ")).not.toMatch(/pairing/iu);
   });
 });

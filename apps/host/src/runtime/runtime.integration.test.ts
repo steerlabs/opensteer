@@ -46,7 +46,6 @@ import {
 import { HostDescriptorSchema, hostApiVersion } from "@opensteer/deployment-authority";
 import {
   HarnessInstanceCatalogSchema,
-  IssuePersonalPairingCodeResponseSchema,
   PersonalHostAccessRouteEnvelopeSchema,
   PersonalRemoteAccessStatusSchema,
   RunnerAuxiliaryChallengeSchema,
@@ -55,7 +54,6 @@ import {
   RunnerChallengeSchema,
   RunnerDescriptorSchema,
   RunnerEnrollmentCredentialSchema,
-  SessionExchangeResponseSchema,
   createBrowserSessionId,
   hostApiVersionHeader,
   sessionExchangePath,
@@ -78,7 +76,13 @@ import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { gate } from "@opensteer/shared/test-support/observation";
 import { SignJWT, exportJWK } from "jose";
 import { sql } from "kysely";
-import { generateKeyPairSync, randomUUID, type KeyObject } from "node:crypto";
+import {
+  createHmac,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  type KeyObject,
+} from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -2462,7 +2466,9 @@ integration("Host vertical slice", () => {
       authority: expect.objectContaining({ canonicalOrigin: origin }),
       route: { generation: 1, kind: "private", origin: privateOrigin },
     });
-    const pairing = await jsonFetch(`${origin}/v1/personal-remote-access/pairing-codes`, {
+    // Pairing-code minting and exchange are gone; existing private-route sessions
+    // created before removal still work for both cookie and header delivery.
+    const retiredPairing = await fetch(`${origin}/v1/personal-remote-access/pairing-codes`, {
       body: "{}",
       headers: {
         ...sessionHeaders,
@@ -2471,75 +2477,15 @@ integration("Host vertical slice", () => {
       },
       method: "POST",
     });
-    const pairingCredential = {
-      code: pairing.code,
-      expectedRoute: accessRoute.document,
-      kind: "personal-pairing-code",
-    };
-    const pairingBody = JSON.stringify({
-      credential: pairingCredential,
-      credentialDelivery: "cookie",
-      schemaVersion: 2,
+    expect(retiredPairing.status).toBe(404);
+    const remoteCredential = await seedExistingPrivateSession(runtime.store.database, {
+      authSecret: config.authSecret,
+      delivery: "cookie",
+      routeGeneration: privateStatus.generation,
+      routeOrigin: privateOrigin,
+      userId: bootstrap.session.user.id,
     });
-    // The exchange must match the signed route coordinates; an Origin header
-    // alone cannot supply them.
-    const exchangeIngress = {
-      [hostApiVersionHeader]: String(hostApiVersion),
-      "content-type": "application/json",
-      host: new URL(privateOrigin).host,
-      "x-forwarded-proto": "https",
-    };
-    const wrongRoute = await fetchWithExplicitHost(`${origin}${sessionExchangePath}`, {
-      body: pairingBody,
-      headers: {
-        [hostApiVersionHeader]: String(hostApiVersion),
-        ...Object.fromEntries(new Headers({ ...exchangeIngress, host: "wrong.example" })),
-      },
-      method: "POST",
-    });
-    expect(wrongRoute.status).toBe(403);
-    const claimedOrigin = await fetchWithExplicitHost(`${origin}${sessionExchangePath}`, {
-      body: pairingBody,
-      headers: {
-        [hostApiVersionHeader]: String(hostApiVersion),
-        ...Object.fromEntries(
-          new Headers({
-            [hostApiVersionHeader]: String(hostApiVersion),
-            "content-type": "application/json",
-            origin: privateOrigin,
-          }),
-        ),
-      },
-      method: "POST",
-    });
-    expect(claimedOrigin.status).toBe(403);
-    const paired = await fetchWithExplicitHost(`${origin}${sessionExchangePath}`, {
-      body: pairingBody,
-      headers: {
-        [hostApiVersionHeader]: String(hostApiVersion),
-        ...Object.fromEntries(new Headers(exchangeIngress)),
-      },
-      method: "POST",
-    });
-    expect(paired.status, await paired.clone().text()).toBe(200);
-    const remoteCookies = responseCookies(paired);
-    const remoteCookie = paired.headers
-      .getSetCookie()
-      .find((value) => value.startsWith("__Host-opensteer.session="));
-    expect(remoteCookie).toContain("Path=/");
-    expect(remoteCookie).toContain("HttpOnly");
-    expect(remoteCookie).toContain("Secure");
-    expect(remoteCookie).toContain("SameSite=Lax");
-    expect(remoteCookie).not.toContain("Domain=");
-    const replay = await fetchWithExplicitHost(`${origin}${sessionExchangePath}`, {
-      body: pairingBody,
-      headers: {
-        [hostApiVersionHeader]: String(hostApiVersion),
-        ...Object.fromEntries(new Headers(exchangeIngress)),
-      },
-      method: "POST",
-    });
-    expect(replay.status).toBe(403);
+    const remoteCookies = [`__Host-opensteer.session=${encodeURIComponent(remoteCredential)}`];
     const remoteHeaders = {
       [hostApiVersionHeader]: String(hostApiVersion),
       cookie: remoteCookies.join("; "),
@@ -2555,46 +2501,14 @@ integration("Host vertical slice", () => {
       sessionSurface: "personal-remote",
       user: expect.objectContaining({ id: bootstrap.session.user.id }),
     });
-    const remoteMinted = await fetch(`${origin}/v1/personal-remote-access/pairing-codes`, {
-      body: "{}",
-      headers: {
-        [hostApiVersionHeader]: String(hostApiVersion),
-        ...Object.fromEntries(
-          new Headers({ ...remoteHeaders, "content-type": "application/json" }),
-        ),
-      },
-      method: "POST",
+    const nativeCredential = await seedExistingPrivateSession(runtime.store.database, {
+      authSecret: config.authSecret,
+      delivery: "header",
+      routeGeneration: privateStatus.generation,
+      routeOrigin: privateOrigin,
+      userId: bootstrap.session.user.id,
     });
-    expect(remoteMinted.status, await remoteMinted.clone().text()).toBe(200);
-    expect(remoteMinted.headers.get("cache-control")).toBe("no-store");
-    const nativePairing = IssuePersonalPairingCodeResponseSchema.parse(await remoteMinted.json());
-    expect(nativePairing.generation).toBe(privateStatus.generation);
-
-    // A code minted by a remote owner bootstraps another device with the same
-    // owner authority. Header delivery sets no cookie.
-    const nativePaired = await fetchWithExplicitHost(`${origin}${sessionExchangePath}`, {
-      body: JSON.stringify({
-        credential: {
-          code: nativePairing.code,
-          expectedRoute: accessRoute.document,
-          kind: "personal-pairing-code",
-        },
-        credentialDelivery: "header",
-        schemaVersion: 2,
-      }),
-      headers: {
-        [hostApiVersionHeader]: String(hostApiVersion),
-        ...Object.fromEntries(new Headers(exchangeIngress)),
-      },
-      method: "POST",
-    });
-    expect(nativePaired.status, await nativePaired.clone().text()).toBe(200);
-    expect(nativePaired.headers.getSetCookie()).toEqual([]);
-    expect(nativePaired.headers.get("cache-control")).toBe("no-store");
-    const nativeSession = SessionExchangeResponseSchema.parse(await nativePaired.json());
-    if (nativeSession.credentialDelivery !== "header") {
-      throw new Error("Expected header delivery");
-    }
+    const nativeSession = { credential: { token: nativeCredential } };
     const nativeHeaders = {
       authorization: `PersonalRemote ${nativeSession.credential.token}`,
     };
@@ -2605,22 +2519,6 @@ integration("Host vertical slice", () => {
     ).resolves.toMatchObject({
       sessionSurface: "personal-remote",
       user: expect.objectContaining({ id: bootstrap.session.user.id }),
-    });
-
-    const nativeMinted = await fetch(`${origin}/v1/personal-remote-access/pairing-codes`, {
-      body: "{}",
-      headers: {
-        [hostApiVersionHeader]: String(hostApiVersion),
-        ...Object.fromEntries(
-          new Headers({ ...nativeHeaders, "content-type": "application/json" }),
-        ),
-      },
-      method: "POST",
-    });
-    expect(nativeMinted.status, await nativeMinted.clone().text()).toBe(200);
-    expect(nativeMinted.headers.get("cache-control")).toBe("no-store");
-    expect(IssuePersonalPairingCodeResponseSchema.parse(await nativeMinted.json())).toMatchObject({
-      generation: privateStatus.generation,
     });
 
     // Owner sessions can request Connect work, but cannot read executor credentials.
@@ -2666,7 +2564,6 @@ integration("Host vertical slice", () => {
       },
     );
     expect(wrongFamily.status).toBe(401);
-    const remoteCredential = decodeURIComponent(remoteCookies[0]?.split("=", 2)[1] ?? "");
     const cookieAsHeader = await testRpcRequest(
       origin,
       "personal.shell.get",
@@ -3067,11 +2964,17 @@ integration("Host vertical slice", () => {
       refusedPortalSocket.once("open", () => reject(new Error("Portal-origin socket opened")));
       refusedPortalSocket.once("error", () => undefined);
     });
-    const portalCannotMutate = await fetch(`${origin}/v1/personal-remote-access/pairing-codes`, {
+    const portalCannotMutate = await fetch(`${origin}/v1/rpc/commands.dispatch`, {
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        intent: { action: "configure", mode: "off", privateOrigin: null },
+        type: "personal.remoteAccess.request",
+      }),
       headers: {
         [hostApiVersionHeader]: String(hostApiVersion),
         ...Object.fromEntries(
           new Headers({
+            "content-type": "application/json",
             cookie: browserCookiePair,
             origin: portalOrigin,
           }),
@@ -3507,38 +3410,22 @@ integration("Host vertical slice", () => {
     expect(configuredPrivate).toMatchObject({
       accountLink: { ...accountIdentity, generation: linkGeneration, state: "activating" },
     });
-    const accessRoute = PersonalHostAccessRouteEnvelopeSchema.parse(
-      await jsonFetch(`${origin}/.well-known/opensteer/personal-access-route`),
-    );
-    const pairing = await jsonFetch(`${origin}/v1/personal-remote-access/pairing-codes`, {
-      body: "{}",
-      headers: jsonHeaders,
-      method: "POST",
+    const ownerRow = await runtime.store.database
+      .selectFrom("users")
+      .select("id")
+      .where("disabledAt", "is", null)
+      .executeTakeFirstOrThrow();
+    const privateCookie = await seedExistingPrivateSession(runtime.store.database, {
+      authSecret: config.authSecret,
+      delivery: "cookie",
+      routeGeneration: configuredPrivate.generation,
+      routeOrigin: privateOrigin,
+      userId: ownerRow.id,
     });
-    const paired = await fetchWithExplicitHost(`${origin}${sessionExchangePath}`, {
-      body: JSON.stringify({
-        credential: {
-          code: pairing.code,
-          expectedRoute: accessRoute.document,
-          kind: "personal-pairing-code",
-        },
-        credentialDelivery: "cookie",
-        schemaVersion: 2,
-      }),
-      headers: {
-        [hostApiVersionHeader]: String(hostApiVersion),
-        ...Object.fromEntries(
-          new Headers({
-            "content-type": "application/json",
-            host: new URL(privateOrigin).host,
-            "x-forwarded-proto": "https",
-          }),
-        ),
-      },
-      method: "POST",
-    });
-    expect(paired.status, await paired.clone().text()).toBe(200);
-    const remoteHeaders = { cookie: responseCookies(paired).join("; "), origin: privateOrigin };
+    const remoteHeaders = {
+      cookie: `__Host-opensteer.session=${encodeURIComponent(privateCookie)}`,
+      origin: privateOrigin,
+    };
     const remoteStatus = await jsonFetch(`${origin}/v1/personal-remote-access`, {
       headers: remoteHeaders,
     });
@@ -3615,6 +3502,51 @@ integration("Host vertical slice", () => {
     expect(response.status).toBe(404);
   });
 });
+
+async function seedExistingPrivateSession(
+  database: OpensteerStore["database"],
+  input: {
+    readonly authSecret: string;
+    readonly delivery: "cookie" | "header";
+    readonly routeGeneration: number | string;
+    readonly routeOrigin: string;
+    readonly userId: import("@opensteer/core").UserId;
+  },
+): Promise<string> {
+  const now = new Date();
+  const id = createId("authSession");
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1_000);
+  const absoluteExpiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1_000);
+  await database
+    .insertInto("authSessions")
+    .values({
+      absoluteExpiresAt,
+      createdAt: now,
+      deviceLabel: "Existing paired device",
+      expiresAt,
+      id,
+      ipAddress: null,
+      lastSeenAt: now,
+      token,
+      updatedAt: now,
+      userAgent: null,
+      userId: input.userId,
+    })
+    .executeTakeFirstOrThrow();
+  await database
+    .insertInto("personalRemoteSessions")
+    .values({
+      authSessionId: id,
+      createdAt: now,
+      delivery: input.delivery,
+      routeGeneration: input.routeGeneration,
+      routeKind: "private",
+      routeOrigin: input.routeOrigin,
+    })
+    .executeTakeFirstOrThrow();
+  return `${token}.${createHmac("sha256", input.authSecret).update(token).digest("base64")}`;
+}
 
 function testHostConfig(hostPort: number, hostDataDirectory: string, _storageUrl: URL): HostConfig {
   return parseHostConfig({

@@ -6,7 +6,6 @@ import {
 } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema, type NativeOAuthApplication } from "@opensteer/core";
 import {
-  PersonalPairingCodeSchema,
   SessionExchangeRequestSchema,
   SessionExchangeResponseSchema,
   sessionExchangeDeliveryForClientSurface,
@@ -29,16 +28,14 @@ const unauthenticatedCooldownMs = 5_000;
 const maximumSessionResponseBytes = 64 * 1_024;
 
 const blockedDetail = "This Opensteer no longer admits your Account. Ask its administrator.";
-const pairingDetail = "Enter a new pairing code from the computer that hosts this Opensteer.";
 
 /**
  * Why a credential could not be turned into a Host session.
- * `account-required` belongs to Account authorization, `pairing-required` to a
- * proof only the operator can carry, `blocked` to Host admission, and transport
- * failures remain `unavailable` rather than being misreported as either.
+ * `account-required` belongs to Account authorization, `blocked` to Host
+ * admission, and transport failures remain `unavailable` rather than being
+ * misreported as either.
  */
-export type HostSessionExchangeFailure =
-  "account-required" | "blocked" | "pairing-required" | "unavailable";
+export type HostSessionExchangeFailure = "account-required" | "blocked" | "unavailable";
 
 export class HostSessionExchangeError extends ClientOperationError {
   readonly outcome: HostSessionExchangeFailure;
@@ -88,7 +85,6 @@ export function credentialKindFor(
 ): SessionExchangeCredential["kind"] | null {
   for (const method of bootstrapMethods) {
     if (method === "connect-grant" && access === "connect") return "account-connect-grant";
-    if (method === "pairing-code" && access === "private") return "personal-pairing-code";
   }
   return null;
 }
@@ -99,12 +95,11 @@ export function credentialKindFor(
  * desktop's Electron partition, or a phone that keeps the session itself.
  *
  * The arm follows from the verified attachment, never from a caller-chosen
- * mode: a Personal Connect route presents the Account grant bound to that signed route,
- * and a Personal Private route presents the one-use pairing code the operator
- * carried off the host computer. Nothing is persisted here: under cookie
- * delivery the HttpOnly partition cookie the Host sets is the only durable
- * credential, and under header delivery the established session is handed back
- * for the application that owns a credential store to keep.
+ * mode: a Personal Connect route presents the Account grant bound to that
+ * signed route. Nothing is persisted here: under cookie delivery the HttpOnly
+ * partition cookie the Host sets is the only durable credential, and under
+ * header delivery the established session is handed back for the application
+ * that owns a credential store to keep.
  */
 export class HostSessionExchange {
   readonly #account: SessionExchangeAccount;
@@ -138,15 +133,14 @@ export class HostSessionExchange {
 
   /**
    * Exchanges this attachment's credential, replacing whatever session the
-   * partition holds. A Private route needs the operator's pairing code; without
-   * one it fails as `pairing-required` rather than inventing a credential.
+   * partition holds.
    */
   async establish(
     resolved: ResolvedConnection,
-    options: { readonly pairingCode?: string; readonly signal?: AbortSignal } = {},
+    options: { readonly signal?: AbortSignal } = {},
   ): Promise<SessionExchangeResponse> {
     options.signal?.throwIfAborted();
-    const kind = this.#requireKind(resolved);
+    this.#requireKind(resolved);
     const delivery = sessionExchangeDeliveryForClientSurface(this.#clientSurface);
     if (resolved.route === null) {
       throw new Error("This Opensteer attachment does not use a signed access route.");
@@ -154,29 +148,20 @@ export class HostSessionExchange {
     const route = resolved.route;
     const key = resolved.key;
     this.#unauthenticatedUntil.delete(key);
-    let credential: SessionExchangeCredential;
-    let accountSignal: AbortSignal | undefined;
-    if (kind === "personal-pairing-code") {
-      if (options.pairingCode === undefined) {
-        throw this.#fail(key, new HostSessionExchangeError("pairing-required", pairingDetail));
-      }
-      credential = {
-        code: PersonalPairingCodeSchema.parse(options.pairingCode),
-        expectedRoute: route.document,
-        kind: "personal-pairing-code",
-      };
-    } else {
-      let leased: AccountHostSessionGrant;
-      try {
-        leased = await this.#leaseGrant(resolved);
-        leased.signal.throwIfAborted();
-      } catch (error) {
-        throw this.#fail(key, accountFailure(error));
-      }
-      const grant = IssueAccountHostSessionGrantResponseSchema.parse(leased.response).grant;
-      accountSignal = leased.signal;
-      credential = { expectedRoute: route, grant, kind: "account-connect-grant" };
+    let leased: AccountHostSessionGrant;
+    try {
+      leased = await this.#leaseGrant(resolved);
+      leased.signal.throwIfAborted();
+    } catch (error) {
+      throw this.#fail(key, accountFailure(error));
     }
+    const grant = IssueAccountHostSessionGrantResponseSchema.parse(leased.response).grant;
+    const accountSignal = leased.signal;
+    const credential: SessionExchangeCredential = {
+      expectedRoute: route,
+      grant,
+      kind: "account-connect-grant",
+    };
 
     try {
       return await this.#request(
@@ -194,7 +179,7 @@ export class HostSessionExchange {
         },
         async (response, signal) => {
           if (!response.ok) {
-            throw this.#fail(key, exchangeFailure(kind, response.status));
+            throw this.#fail(key, exchangeFailure(response.status));
           }
           let payload: unknown;
           try {
@@ -251,7 +236,7 @@ export class HostSessionExchange {
   async probe(
     resolved: ResolvedConnection,
   ): Promise<"authenticated" | "blocked" | "unauthenticated"> {
-    this.#requireKind(resolved);
+    if (resolved.access !== "private") this.#requireKind(resolved);
     const key = resolved.key;
     const until = this.#unauthenticatedUntil.get(key);
     if (until !== undefined && this.#now().getTime() < until) return "unauthenticated";
@@ -385,14 +370,9 @@ function accountFailure(error: unknown): HostSessionExchangeError {
   );
 }
 
-function exchangeFailure(
-  kind: SessionExchangeCredential["kind"],
-  status: number,
-): HostSessionExchangeError {
+function exchangeFailure(status: number): HostSessionExchangeError {
   if (status === 401 || status === 403 || status === 404) {
-    return kind === "personal-pairing-code"
-      ? new HostSessionExchangeError("pairing-required", pairingDetail)
-      : new HostSessionExchangeError("blocked", blockedDetail);
+    return new HostSessionExchangeError("blocked", blockedDetail);
   }
   return new HostSessionExchangeError(
     "unavailable",

@@ -38,14 +38,12 @@ import {
   type HostSessionExchangeError,
 } from "./host-session-exchange.js";
 
-const pairingCode = `osp_${"p".repeat(43)}`;
-
 describe("credentialKindFor", () => {
   it("derives the arm from the resolved access, never from a caller's choice", () => {
     expect(credentialKindFor("connect", ["connect-grant"])).toBe("account-connect-grant");
-    expect(credentialKindFor("private", ["pairing-code"])).toBe("personal-pairing-code");
-    // A Host that signs its own users in, and a Personal Host running on this
-    // computer, exchange nothing.
+    // A Host that signs its own users in, a Private route, and a Personal Host running on this
+    // computer exchange nothing.
+    expect(credentialKindFor("private", ["pairing-code"])).toBeNull();
     expect(credentialKindFor("native", ["password"])).toBeNull();
     expect(credentialKindFor("owner", [])).toBeNull();
     // The Host has to offer the arm the route reaches it through.
@@ -125,36 +123,16 @@ describe("HostSessionExchange", () => {
     ).rejects.toMatchObject({ outcome: "unavailable" });
   });
 
-  it("pairs a Private route without any Account involvement", async () => {
+  it("leaves a Private route without pairing exchange while still allowing session probe", async () => {
     const fixture = exchangeFixture();
     const connection = remoteConnection("private", 11);
 
-    await fixture.exchange.establish(resolve(connection), { pairingCode });
-
-    expect(fixture.account.deploymentGrantCalls).toEqual([]);
-    expect(fixture.account.personalGrantCalls).toEqual([]);
-    expect(JSON.parse(String(fixture.requests[0]?.init.body))).toEqual({
-      credential: {
-        code: pairingCode,
-        expectedRoute: connection.personalAccessRoute!.document,
-        kind: "personal-pairing-code",
-      },
-      credentialDelivery: "cookie",
-      schemaVersion: 2,
-    });
-  });
-
-  it("never invents a pairing code the operator did not supply", async () => {
-    const fixture = exchangeFixture();
-
-    await expect(
-      fixture.exchange.establish(resolve(remoteConnection("private", 11))),
-    ).rejects.toMatchObject(
-      expect.objectContaining<Partial<HostSessionExchangeError>>({
-        outcome: "pairing-required",
-      }),
+    expect(fixture.exchange.supports(resolve(connection))).toBe(false);
+    await expect(fixture.exchange.probe(resolve(connection))).resolves.toBe("authenticated");
+    await expect(fixture.exchange.establish(resolve(connection))).rejects.toThrow(
+      /does not open a session/u,
     );
-    expect(fixture.requests).toHaveLength(0);
+    expect(fixture.account.personalGrantCalls).toEqual([]);
   });
 
   it("leaves an attachment with no exchangeable credential to its own authorization", async () => {
@@ -209,16 +187,6 @@ describe("HostSessionExchange", () => {
       account.exchange.establish(resolve(remoteConnection("connect", 7))),
     ).rejects.toMatchObject(
       expect.objectContaining<Partial<HostSessionExchangeError>>({ outcome: "blocked" }),
-    );
-
-    const pairing = exchangeFixture();
-    pairing.exchangeStatus.current = 403;
-    await expect(
-      pairing.exchange.establish(resolve(remoteConnection("private", 11)), { pairingCode }),
-    ).rejects.toMatchObject(
-      expect.objectContaining<Partial<HostSessionExchangeError>>({
-        outcome: "pairing-required",
-      }),
     );
 
     const offline = exchangeFixture();

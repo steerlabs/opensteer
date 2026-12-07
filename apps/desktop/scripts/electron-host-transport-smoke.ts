@@ -316,14 +316,14 @@ async function run(): Promise<void> {
         authority: authority.document,
         documentVersion: 2,
         purpose: "opensteer-personal-access-route",
-        route: { generation: 1, kind: "private", origin: sessionOrigin },
+        route: { generation: 1, kind: "connect", origin: sessionOrigin },
       },
       keys,
     );
     const personal = DeploymentConnectionSchema.parse({
       ...connection,
       authority,
-      bootstrapMethods: ["pairing-code"],
+      bootstrapMethods: ["connect-grant"],
       endpoints: [{ kind: "direct", origin: sessionOrigin, verifiedAt: now }],
       kind: "personal",
       personalAccessRoute: route,
@@ -341,16 +341,21 @@ async function run(): Promise<void> {
     const sessionExchange = new HostSessionExchange({
       application: "desktop",
       account: {
-        issuePersonalHostSessionGrant: async () => {
-          throw new Error("Private pairing must not request an Account grant.");
-        },
+        issuePersonalHostSessionGrant: async () => ({
+          response: {
+            expiresAt: now,
+            grant: `osg_${"g".repeat(43)}`,
+            schemaVersion: 1,
+          },
+          signal: new AbortController().signal,
+        }),
       },
       fetch: (id, input, init) => network.partitionFetch(id, input, init),
       requestTimeoutMs: 250,
     });
     const sessionBegan = Date.now();
     await assert.rejects(
-      sessionExchange.establish(resolved, { pairingCode: `osp_${"p".repeat(43)}` }),
+      sessionExchange.establish(resolved),
       (error: unknown) => error instanceof Error && /in time/u.test(error.message),
     );
     await waitUntil(() => !pending.has("/v1/auth/session-exchange"));
@@ -361,10 +366,7 @@ async function run(): Promise<void> {
       connectionReleased: true,
     });
     sessionStatus = 403;
-    await assert.rejects(
-      sessionExchange.establish(resolved, { pairingCode: `osp_${"p".repeat(43)}` }),
-      { outcome: "pairing-required" },
-    );
+    await assert.rejects(sessionExchange.establish(resolved), { outcome: "blocked" });
     await waitUntil(() => !pending.has("/v1/auth/session-exchange"));
     assert.equal(
       await sessionExchange.probe({ ...resolved, key: `${resolved.key}-probe` }),

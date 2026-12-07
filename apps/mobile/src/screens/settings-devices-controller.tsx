@@ -320,6 +320,10 @@ export function DevicesSettingsController(): ReactNode {
                 deploymentName,
               portalOrigin:
                 selection.hostClient?.getSnapshot().identityConfig?.portalOrigin ?? null,
+              publicOrigin:
+                selection.hostClient?.getSnapshot().identityConfig?.exposure === "networked"
+                  ? (selection.hostClient?.getSnapshot().identityConfig?.publicOrigin ?? null)
+                  : null,
               onShareLink: shareMacLink,
             },
             onConnectSomethingElse: () => {

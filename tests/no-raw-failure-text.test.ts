@@ -166,10 +166,6 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason: reasons.presenter,
   },
   "apps/web/src/components/devices/add-iphone-dialog.tsx": { count: 1, reason: reasons.desktop },
-  "apps/web/src/components/first-run/private-phone-setup.ts": {
-    count: 1,
-    reason: reasons.remoteAccess,
-  },
   "apps/web/src/components/image-actions.tsx": { count: 1, reason: reasons.local },
   "apps/web/src/components/plugins/plugins-area.tsx": { count: 2, reason: reasons.pluginBuild },
   // Shows a DisplayEditingRefusal's message, and keeps it to take that same message back.

@@ -452,7 +452,7 @@ export class HostSession implements HostSessionRecovery {
       );
     }
 
-    if (this.#exchange.supports(resolved)) {
+    if (this.#exchange.supports(resolved) || resolved.access === "private") {
       try {
         const probe = await this.#exchange.probe(resolved);
         if (probe === "authenticated") return observation(resolved, "ready");
@@ -461,6 +461,13 @@ export class HostSession implements HostSessionRecovery {
             resolved,
             "blocked",
             "This deployment no longer admits this connection.",
+          );
+        }
+        if (!this.#exchange.supports(resolved)) {
+          return observation(
+            resolved,
+            "needs-sign-in",
+            "Sign in to your Opensteer account to reconnect.",
           );
         }
         await this.#assertAuthorization(resolved.deploymentId, epoch);
@@ -538,9 +545,6 @@ export class HostSession implements HostSessionRecovery {
 
   #establishmentFailure(resolved: ResolvedConnection, error: unknown): HostSessionObservation {
     const failure = recoveryFailure(error);
-    if (failure === "pairing-required") {
-      return observation(resolved, "needs-sign-in", "Enter a new pairing code from that computer.");
-    }
     if (failure === "account-required") {
       void Promise.resolve(this.#accountCredentialRejected()).catch(() => undefined);
       return observation(
@@ -651,9 +655,6 @@ function observationFromRecovery(
   if (outcome === "blocked") {
     return observation(resolved, "blocked", "This connection was refused.");
   }
-  if (outcome === "pairing-required") {
-    return observation(resolved, "needs-sign-in", "Enter a new pairing code from that computer.");
-  }
   if (outcome === "account-required") {
     return observation(
       resolved,
@@ -689,17 +690,11 @@ function accountConnectGrantSession(connection: DeploymentConnection): boolean {
 }
 
 function recoveryFromObservation(
-  resolved: ResolvedConnection,
+  _resolved: ResolvedConnection,
   observation: HostSessionObservation,
 ): HostSessionRecoveryOutcome {
   if (observation.outcome === "ready") return "recovered";
   if (observation.outcome === "blocked") return "blocked";
-  if (
-    observation.outcome === "needs-sign-in" &&
-    credentialKindFor(resolved.access, resolved.bootstrapMethods) === "personal-pairing-code"
-  ) {
-    return "pairing-required";
-  }
   return observation.outcome === "authorizing" || observation.outcome === "needs-sign-in"
     ? "account-required"
     : "unavailable";

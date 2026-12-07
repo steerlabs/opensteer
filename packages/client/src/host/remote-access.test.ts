@@ -192,8 +192,8 @@ describe("remoteAccessView", () => {
       expected: {
         state: "on-private",
         address: "https://studio.tailnet.test",
-        primary: { id: "add-device", label: "Add a device" },
-        secondary: [{ id: "turn-off" }],
+        primary: { id: "turn-off" },
+        secondary: [],
         // Switching straight to the Account signs devices out, so it asks first.
         advanced: [
           { id: "use-account", confirm: expect.any(String) },
@@ -211,21 +211,6 @@ describe("remoteAccessView", () => {
         ),
       }),
       expected: { state: "on-private", advanced: [], privateNetwork: true },
-    },
-    {
-      name: "Add a device that failed says so and offers it again, while status stays readable",
-      facts: facts({
-        pairingError: "Pairing isn’t available right now.",
-        status: status({ mode: "private", route: route("https://studio.tailnet.test") }),
-      }),
-      expected: {
-        state: "add-device-failed",
-        tone: "attention",
-        sentence: "Pairing isn’t available right now.",
-        address: "https://studio.tailnet.test",
-        primary: { id: "add-device", label: "Try again" },
-        secondary: [{ id: "turn-off" }],
-      },
     },
     {
       name: "off and linked: removing the link is under Advanced",

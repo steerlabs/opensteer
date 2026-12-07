@@ -12,8 +12,8 @@ import { classifyClientFailure, ClientOperationError } from "./operation-error.j
 
 /**
  * A personal Home someone runs on their own server: reached at its own HTTPS
- * canonical origin, with no Remote access route and no pairing code. A Mac's
- * Home keeps a loopback canonical origin and is reached remotely only by route.
+ * canonical origin. A Mac's Home keeps a loopback canonical origin and is
+ * reached from other devices through the Opensteer account.
  */
 export function isNetworkedHome(
   document: Pick<HostDiscoveryDocument, "canonicalOrigin" | "deploymentShape">,
@@ -38,8 +38,8 @@ export interface VerifiedDeploymentAddress extends VerifiedHostEndpoint {
 
 /**
  * Step one of adding a Home by its address. Verifies the signed discovery at
- * the canonical origin and sends no credential. A Mac Home reached by Remote access is the
- * pairing door instead, so its loopback authority is refused here.
+ * the canonical origin and sends no credential. A Mac Home is reached through
+ * the Opensteer account, so its loopback authority is refused here.
  */
 export async function verifyDeploymentAddress(options: {
   readonly fetch: typeof globalThis.fetch;
@@ -85,7 +85,7 @@ async function homeNeedsOwner(
 const addressRefusals = {
   "address-needs-https": "That address needs https.",
   "address-needs-pairing":
-    "That address belongs to a computer reached by Remote access. Pair it with a pairing code from that computer.",
+    "That address belongs to a Mac. Sign in with your Opensteer account to open it.",
   "address-needs-owner":
     "This Opensteer has no owner yet. Open the setup link from your server to claim it.",
 } as const;

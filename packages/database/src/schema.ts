@@ -284,16 +284,6 @@ interface PersonalRemoteAccountLinkTable {
   updatedAt: Timestamp;
 }
 
-interface PersonalRemotePairingCodeTable {
-  credentialHash: string;
-  expiresAt: Timestamp;
-  generation: ColumnType<string, number | string, number | string>;
-  id: string;
-  issuedBySessionId: AuthSessionId;
-  consumedAt: NullableTimestamp;
-  createdAt: Timestamp;
-}
-
 interface PersonalRemoteSessionGrantUseTable {
   grantId: string;
   generation: ColumnType<string, number | string, number | string>;
@@ -2264,7 +2254,6 @@ export interface DatabaseSchema {
     privateKey: string;
     expiresAt: Timestamp;
   };
-  personalRemotePairingCodes: PersonalRemotePairingCodeTable;
   personalDesktopUpdate: {
     position: Generated<string>;
     id: string;
