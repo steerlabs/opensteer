@@ -91,6 +91,9 @@ import { testRpcData } from "../server/test-host-api-request.js";
 
 // Chromium supplies this API inside Playwright's extension worker callbacks.
 declare const chrome: {
+  readonly alarms: {
+    create(name: string, info: { when: number; periodInMinutes: number }): Promise<void>;
+  };
   readonly notifications: { getAll(): Promise<Record<string, boolean>> };
   readonly storage: {
     readonly local: { get(key: "connections"): Promise<{ readonly connections?: unknown }> };
@@ -926,6 +929,20 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
       await openPopup();
       await popup.getByText("Disconnected by Opensteer").waitFor();
       await shoot(popup, "08-popup-disconnected-by-opensteer", "body");
+      if (usesNativeMessaging) {
+        // The Home's end holds: the extension's next reconnect pass does not ask the app for a
+        // new connection, even with the app ready to give one.
+        nativeConnectAllowed = true;
+        const calls = nativeConnectCalls;
+        await everyday.worker.evaluate(() =>
+          chrome.alarms.create("reconnect", { when: Date.now(), periodInMinutes: 1 }),
+        );
+        // oxlint-disable-next-line opensteer/no-real-time-wait-in-tests -- Proves an absence inside a real Chrome service worker, whose reconnect pass itself waits up to 4s of real time; no event or fake clock reaches it.
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        expect(nativeConnectCalls).toBe(calls);
+        expect((await rpc.sources()).sources.filter((item) => item.connected)).toEqual([]);
+        nativeConnectAllowed = false;
+      }
       const result = await rpc.command({
         sessionId: sessionOne,
         sourceId: null,
