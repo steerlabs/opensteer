@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { grantOffersTool } from "@opensteer/agent-tools";
 import {
   agentGrantAllows,
   agentGrantAllowsTasks,
@@ -444,6 +445,7 @@ export class AppBridgeService {
 
     if (caller) {
       const tasks = agentGrantAllowsTasks(caller.grant);
+      const tabs = grantOffersTool(caller.grant, "tab_list", caller.accessMode);
       unsubs.push(
         this.#realtime.observeScopes(
           ["shell", "requests", "thread:*", "tab:*", "automation:*"],
@@ -460,8 +462,9 @@ export class AppBridgeService {
                 if (subscribed("tasks") && scopes.has("shell")) scoped.tasks.add(id);
                 if (subscribed("requests") && scopes.has("requests")) scoped.requests.add(id);
               }
-              if (type === "tab" && subscribed("tabs")) scoped.tabs.add(id);
-              if (type === "automation" && subscribed("automations")) scoped.automations.add(id);
+              if (type === "tab" && tabs && subscribed("tabs")) scoped.tabs.add(id);
+              if (type === "automation" && tasks && subscribed("automations"))
+                scoped.automations.add(id);
             }
             if (Object.values(scoped).some((ids) => ids.size)) schedule();
           },

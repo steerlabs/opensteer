@@ -231,7 +231,7 @@ describe("the plugin page bridge", () => {
       ],
     });
     f.enable();
-    const { write, end, sessionId } = await f.openEvents("apps");
+    const { write, end, sessionId } = await f.openEvents("apps,tabs,automations");
     const change = (owner: typeof userId, id: string, view = false) => {
       f.realtime.sendToUsers([owner], {
         type: "host.plugins-changed",
@@ -241,6 +241,8 @@ describe("the plugin page bridge", () => {
     };
     change(userId, "other");
     change(createId("user"), appId);
+    f.realtime.wake("1", new Set(["tab:ungranted"]));
+    f.realtime.publishTriggersChanged(createId("trigger"));
     await f.rpc("kv.set", { key: "draft", value: "ignored" });
     await vi.advanceTimersByTimeAsync(100);
     expect(write.mock.calls).toEqual([[": connected\n\n"]]);
