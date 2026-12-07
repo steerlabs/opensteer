@@ -1,0 +1,409 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { PluginHostingStore } from "@opensteer/database";
+import { expect, it, type TestContext } from "vitest";
+import { z } from "zod";
+import { connectAgent } from "../runtime/connected-agent.test-support.js";
+import { pluginFixture, runnerHome, stdio } from "./parts/server-runner.test-support.js";
+
+/** A sandbox whose one tool answers, so a call proves the version that is active. */
+const sandboxSource = (answer: number) => `
+import { defineApp, object, query, router } from "apps";
+const count = query({ input: object({}) }, async () => ${answer});
+export default defineApp({}, { tools: router({ count }) });`;
+
+/** The server part's `ping`, a read answered on the real Runner: the tool's own result, no receipt. */
+const pinged = { result: { content: [{ type: "text", text: "from the real Runner" }] } };
+/** The sandbox's `count`, answered by the engine. */
+const counted = (value: number) => ({
+  result: { status: "completed", execution: { ok: true, value: { ok: true, value } } },
+});
+
+type Home = Awaited<ReturnType<typeof publishingHome>>;
+type Parts = { sandbox?: "plain" | "paged"; pages?: true; server?: "start" | "paged" | "launch" };
+type PageSource = "sandbox" | "pages" | "server";
+
+/** A Home with a real Runner, the plugin engine, and one folder in Agent home for each part. */
+async function publishingHome(test: TestContext) {
+  const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
+  const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
+  test.onTestFinished(() => registry.close());
+  const home = await runnerHome(test, {
+    pluginEngine: {
+      npmRegistry: registry.origin,
+      catalogUrl: `${registry.origin}/catalog`,
+      selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
+    },
+  });
+  const write = async (folder: string, files: readonly { path: string; content: string }[]) => {
+    for (const { path, content } of files) {
+      const file = join(home.host.agentHome.path, folder, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }
+  };
+  const base = pluginFixtureFiles(1).filter((file) => file.path !== "index.ts");
+  await write("plain", [...base, { path: "index.ts", content: sandboxSource(7) }]);
+  await write("paged", [
+    ...base,
+    { path: "index.ts", content: sandboxSource(8) },
+    { path: "ui/index.html", content: "<h1>The sandbox's own page</h1>" },
+  ]);
+  await write("site", [{ path: "index.html", content: "<h1>Static page</h1>" }]);
+  const { host, device, db } = home;
+  const parts = (chosen: Parts) => ({
+    ...(chosen.sandbox ? { sandbox: { path: chosen.sandbox } } : {}),
+    ...(chosen.pages ? { pages: { path: "site" } } : {}),
+    ...(chosen.server === "launch"
+      ? {
+          server: {
+            kind: "launch" as const,
+            targetDeviceId: device.id,
+            launch: { command: "node", args: ["-e", stdio] },
+          },
+        }
+      : chosen.server
+        ? {
+            server: {
+              kind: "start" as const,
+              source: "source",
+              start: "node plugin.cjs",
+              page: chosen.server === "paged",
+              mcpPath: "/mcp",
+              targetDeviceId: device.id,
+            },
+          }
+        : {}),
+  });
+  const publish = (
+    name: string,
+    chosen: Parts,
+    more: { pluginId?: string; pageSource?: PageSource } = {},
+  ) =>
+    host.api["commands.dispatch"]({
+      type: "plugins.publish",
+      name,
+      idempotencyKey: randomUUID(),
+      parts: parts(chosen),
+      ...more,
+    });
+  const published = async (...args: Parameters<typeof publish>) => {
+    const result = await publish(...args);
+    if (!result.ok) throw new Error(result.error.message);
+    return z.object({ pluginId: z.string(), version: z.number() }).parse(result.data);
+  };
+  const rows = (name: string) =>
+    db.selectFrom("plugins").select(["id", "activeVersion"]).where("name", "=", name).execute();
+  const versions = async (pluginId: string) =>
+    (
+      await db
+        .selectFrom("pluginVersions")
+        .select(["version", "sandbox", "pages", "server", "pageSource"])
+        .where("pluginId", "=", pluginId)
+        .orderBy("version")
+        .execute()
+    ).map(({ version, sandbox, pages, server, pageSource }) => ({
+      version,
+      sandbox: sandbox !== null,
+      pages: pages !== null,
+      server: server?.kind ?? null,
+      pageSource,
+    }));
+  const call = async (pluginId: string, tool: string) => {
+    const result = await host.api["plugins.call"]({
+      pluginId,
+      tool,
+      input: {},
+      idempotencyKey: randomUUID(),
+    });
+    return result.ok ? result.data : result.error;
+  };
+  const page = async (pluginId: string) => {
+    const view = await host.api["plugins.page.view"]({ pluginId, theme: "dark" });
+    if (!view.ok) return view.error.code;
+    const response = await fetch(new URL(view.data.path, host.origin), {
+      headers: host.ownerHeaders,
+    });
+    return `${response.status} ${await response.text()}`;
+  };
+  return { ...home, parts, publish, published, rows, versions, call, page };
+}
+
+/** While `work` runs, how many `plugins` rows of that name any moment showed. */
+async function mostRows<T>(home: Home, name: string, work: () => Promise<T>) {
+  let most = 0;
+  let done = false;
+  const watching = (async () => {
+    while (!done) {
+      most = Math.max(most, (await home.rows(name)).length);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  })();
+  try {
+    return { result: await work(), most: () => most };
+  } finally {
+    done = true;
+    await watching;
+  }
+}
+
+it("publishes each of the seven part combinations onto a new plugin, one row and one version each", async (test) => {
+  const home = await publishingHome(test);
+  const combinations: readonly {
+    name: string;
+    parts: Parts;
+    choose?: PageSource;
+    pageSource: PageSource | null;
+    page?: string;
+  }[] = [
+    { name: "Sandbox", parts: { sandbox: "paged" }, pageSource: "sandbox" },
+    { name: "Pages", parts: { pages: true }, pageSource: "pages", page: "Static page" },
+    {
+      name: "Server",
+      parts: { server: "paged" },
+      pageSource: "server",
+      page: "From the Runner page",
+    },
+    {
+      name: "Sandbox pages",
+      parts: { sandbox: "plain", pages: true },
+      pageSource: "pages",
+      page: "Static page",
+    },
+    { name: "Sandbox server", parts: { sandbox: "plain", server: "start" }, pageSource: null },
+    {
+      name: "Pages server",
+      parts: { pages: true, server: "paged" },
+      choose: "pages",
+      pageSource: "pages",
+      page: "Static page",
+    },
+    {
+      name: "All three",
+      parts: { sandbox: "paged", pages: true, server: "paged" },
+      choose: "server",
+      pageSource: "server",
+      page: "From the Runner page",
+    },
+  ];
+  for (const entry of combinations) {
+    const { result, most } = await mostRows(home, entry.name, () =>
+      home.published(entry.name, entry.parts, entry.choose ? { pageSource: entry.choose } : {}),
+    );
+    expect(result.version, entry.name).toBe(1);
+    expect(most(), entry.name).toBe(1);
+    expect(await home.rows(entry.name), entry.name).toEqual([
+      { id: result.pluginId, activeVersion: 1 },
+    ]);
+    expect(await home.versions(result.pluginId), entry.name).toEqual([
+      {
+        version: 1,
+        sandbox: entry.parts.sandbox !== undefined,
+        pages: entry.parts.pages === true,
+        server: entry.parts.server ? "start" : null,
+        pageSource: entry.pageSource,
+      },
+    ]);
+    // Each part answers: the sandbox's tool, the server's tool, and the page its source serves.
+    if (entry.parts.sandbox)
+      expect(await home.call(result.pluginId, "count"), entry.name).toMatchObject(
+        counted(entry.parts.sandbox === "paged" ? 8 : 7),
+      );
+    if (entry.parts.server) {
+      expect(await home.call(result.pluginId, "ping"), entry.name).toMatchObject(pinged);
+      expect(
+        await home.db
+          .selectFrom("pluginServers")
+          .select(["computerId", "staged", "desiredState"])
+          .where("pluginId", "=", result.pluginId)
+          .execute(),
+        entry.name,
+      ).toEqual([{ computerId: home.device.runnerId, staged: null, desiredState: "running" }]);
+    }
+    if (entry.page) expect(await home.page(result.pluginId), entry.name).toContain(entry.page);
+  }
+
+  // Two parts that each serve a page need the choice said: refused before anything is kept.
+  const before = await home.db.selectFrom("plugins").select("id").execute();
+  const unchosen = await home.publish("Unchosen", { pages: true, server: "paged" });
+  expect(unchosen).toMatchObject({
+    ok: false,
+    error: { message: "Choose pageSource when more than one part serves a page." },
+  });
+  expect(await home.rows("Unchosen")).toEqual([]);
+  expect(await home.db.selectFrom("plugins").select("id").execute()).toEqual(before);
+}, 480_000);
+
+it("publishes new parts onto an existing plugin: the same ID, its data and share kept, versions in order", async (test) => {
+  const home = await publishingHome(test);
+  const { host, db } = home;
+  const kv = new PluginHostingStore(db);
+  const kept = async (pluginId: string) => (await kv.kvGet(host.ownerId, pluginId, "kept"))?.value;
+  /** Publishes the next version onto `pluginId`, watching that no second row ever appears. */
+  const next = async (
+    name: string,
+    pluginId: string,
+    parts: Parts,
+    more: { pageSource?: PageSource } = {},
+  ) => {
+    const { result, most } = await mostRows(home, name, () =>
+      home.published(name, parts, { pluginId, ...more }),
+    );
+    expect(result.pluginId, name).toBe(pluginId);
+    expect(most(), name).toBe(1);
+    return result;
+  };
+
+  // Pages, then a sandbox beside them: the page, its data and its share entry stay.
+  const pages = await home.published("Grows a sandbox", { pages: true });
+  await kv.kvSet(host.ownerId, pages.pluginId, "kept", { from: "version 1" });
+  const shared = await host.api["commands.dispatch"]({
+    type: "plugins.share.grant",
+    pluginId: pages.pluginId,
+    kind: "link",
+    idempotencyKey: randomUUID(),
+  });
+  const access = () =>
+    db
+      .selectFrom("pluginAccess")
+      .select(["id", "revokedAt"])
+      .where("pluginId", "=", pages.pluginId)
+      .execute();
+  const shares = shared.ok ? await access() : [];
+  expect(
+    (await next("Grows a sandbox", pages.pluginId, { sandbox: "plain", pages: true })).version,
+  ).toBe(2);
+  expect(await home.versions(pages.pluginId)).toEqual([
+    { version: 1, sandbox: false, pages: true, server: null, pageSource: "pages" },
+    { version: 2, sandbox: true, pages: true, server: null, pageSource: "pages" },
+  ]);
+  expect(await home.call(pages.pluginId, "count")).toMatchObject(counted(7));
+  expect(await home.page(pages.pluginId)).toContain("Static page");
+  expect(await kept(pages.pluginId)).toEqual({ from: "version 1" });
+  if (shared.ok) expect(await access()).toEqual(shares);
+
+  // A sandbox, then a start server beside it.
+  const sandbox = await home.published("Grows a server", { sandbox: "plain" });
+  await kv.kvSet(host.ownerId, sandbox.pluginId, "kept", { from: "version 1" });
+  expect(
+    (await next("Grows a server", sandbox.pluginId, { sandbox: "plain", server: "start" })).version,
+  ).toBe(2);
+  expect(await home.versions(sandbox.pluginId)).toEqual([
+    { version: 1, sandbox: true, pages: false, server: null, pageSource: null },
+    { version: 2, sandbox: true, pages: false, server: "start", pageSource: null },
+  ]);
+  expect(await home.call(sandbox.pluginId, "count")).toMatchObject(counted(7));
+  expect(await home.call(sandbox.pluginId, "ping")).toMatchObject(pinged);
+  expect(await kept(sandbox.pluginId)).toEqual({ from: "version 1" });
+
+  // A plugin with a sandbox keeps one: dropping it is refused, and nothing changes.
+  const dropped = await home.publish(
+    "Grows a server",
+    { pages: true },
+    { pluginId: sandbox.pluginId },
+  );
+  expect(dropped).toMatchObject({
+    ok: false,
+    error: {
+      message:
+        "This plugin has a sandbox. Publish it with one, or remove the plugin and publish a new one.",
+    },
+  });
+  expect(await home.rows("Grows a server")).toEqual([{ id: sandbox.pluginId, activeVersion: 2 }]);
+  expect(await home.versions(sandbox.pluginId)).toHaveLength(2);
+  expect(await home.call(sandbox.pluginId, "ping")).toMatchObject(pinged);
+
+  // A start server, then a launch server in its place: one server row, the new kind.
+  const server = await home.published("Changes its server", { server: "paged" });
+  await kv.kvSet(host.ownerId, server.pluginId, "kept", { from: "version 1" });
+  expect((await next("Changes its server", server.pluginId, { server: "launch" })).version).toBe(2);
+  expect(await home.versions(server.pluginId)).toEqual([
+    { version: 1, sandbox: false, pages: false, server: "start", pageSource: "server" },
+    { version: 2, sandbox: false, pages: false, server: "launch", pageSource: null },
+  ]);
+  expect(await home.call(server.pluginId, "ping")).toMatchObject(pinged);
+  expect(
+    await db
+      .selectFrom("pluginServers")
+      .select(["staged", "desiredState"])
+      .where("pluginId", "=", server.pluginId)
+      .execute(),
+  ).toEqual([{ staged: null, desiredState: "running" }]);
+  expect(await kept(server.pluginId)).toEqual({ from: "version 1" });
+}, 480_000);
+
+it("makes a new plugin for a name another plugin has, and never refuses by a plugin the caller cannot see", async (test) => {
+  const home = await publishingHome(test);
+  const { host, db, device } = home;
+  // The person's own plugin, which a connection granted nothing of it cannot see.
+  const hidden = await home.published("Notes", { sandbox: "plain" });
+  const named = (ids: readonly string[]) =>
+    db
+      .selectFrom("plugins")
+      .select(["id", "name", "namespace", "originConnectionId"])
+      .where("id", "in", ids)
+      .orderBy("createdAt")
+      .execute();
+  const [theirs] = await named([hidden.pluginId]);
+  expect(theirs).toMatchObject({ name: "Notes", namespace: "notes", originConnectionId: null });
+  const publishAs = (
+    agent: Awaited<ReturnType<typeof connectAgent>>,
+    name: string,
+    chosen: Parts,
+    idempotencyKey: string,
+  ) =>
+    agent.call("opensteer_command", {
+      command: { type: "plugins.publish", name, idempotencyKey, parts: home.parts(chosen) },
+    });
+  const made = (result: Awaited<ReturnType<typeof publishAs>>) => {
+    expect(result.structuredContent, JSON.stringify(result.structuredContent)).toMatchObject({
+      status: "done",
+    });
+    return z
+      .object({ pluginId: z.string(), version: z.literal(1) })
+      .parse(result.structuredContent?.result);
+  };
+
+  // A connection granted one computer and no plugin publishes the part it can: a server there.
+  const agent = await connectAgent(host, {
+    scope: "selected",
+    tasks: true,
+    resources: [{ kind: "device", deviceId: device.id }],
+  });
+  test.onTestFinished(() => agent.close());
+  const answered = await publishAs(agent, "Notes", { server: "launch" }, "namesake");
+  const mine = made(answered);
+  expect(mine.pluginId).not.toBe(hidden.pluginId);
+  // The answer names its own plugin only: nothing of the hidden one.
+  expect(JSON.stringify(answered)).not.toContain(hidden.pluginId);
+  expect((await named([mine.pluginId]))[0]).toMatchObject({
+    name: "Notes",
+    namespace: null,
+    originConnectionId: agent.id,
+  });
+  // A sandbox is read from Agent home on the Home's own computer, which no selected grant holds.
+  // Its refusal is the one not found, the same whether or not the name is another plugin's.
+  const taken = await publishAs(agent, "Notes", { sandbox: "plain" }, "taken");
+  const free = await publishAs(agent, "A name nothing has", { sandbox: "plain" }, "free");
+  expect(taken.structuredContent).toEqual({
+    error: { code: "not_found", message: "That item is unavailable.", next: null },
+  });
+  expect(free).toEqual(taken);
+
+  // An agent with the whole Home publishing the name again gets a new plugin under the next free
+  // name and address, never a refusal.
+  const whole = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => whole.close());
+  const again = made(await publishAs(whole, "Notes", { sandbox: "plain" }, "again"));
+  expect((await named([again.pluginId]))[0]).toMatchObject({
+    name: "Notes 2",
+    namespace: "notes-2",
+    originConnectionId: whole.id,
+  });
+  expect(new Set([hidden.pluginId, mine.pluginId, again.pluginId]).size).toBe(3);
+  // The first plugin is as it was.
+  expect(await named([hidden.pluginId])).toEqual([theirs]);
+  expect(await home.versions(hidden.pluginId)).toHaveLength(1);
+  expect(await home.call(hidden.pluginId, "count")).toMatchObject(counted(7));
+}, 240_000);
