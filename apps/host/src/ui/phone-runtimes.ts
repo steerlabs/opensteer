@@ -21,13 +21,20 @@ export class PhoneRuntimes {
   readonly #path: string;
   readonly #directory: string;
   readonly #now: () => Date;
+  readonly #appeared: ((platform: MobileUiPlatform, runtimeVersion: string) => void) | undefined;
   #cached: Promise<UiPhoneRuntimeVersions> | undefined;
   #writes: Promise<void> = Promise.resolve();
 
-  constructor(directory: string, now: () => Date = () => new Date()) {
+  constructor(
+    directory: string,
+    now: () => Date = () => new Date(),
+    /** A runtime this Home had not seen on that platform was recorded: the app was updated. */
+    appeared?: (platform: MobileUiPlatform, runtimeVersion: string) => void,
+  ) {
     this.#directory = directory;
     this.#path = join(directory, "phone-runtime-versions.json");
     this.#now = now;
+    this.#appeared = appeared;
   }
 
   /** What phones reported, including a report a moment ago. */
@@ -92,5 +99,6 @@ export class PhoneRuntimes {
     }
     // Only what reached the file: a failed write leaves what was read before.
     this.#cached = Promise.resolve(next);
+    if (!seen) this.#appeared?.(platform, runtimeVersion);
   }
 }

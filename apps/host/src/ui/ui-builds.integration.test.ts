@@ -1,162 +1,27 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  cp,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rm,
-  symlink,
-  truncate,
-  writeFile,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { cp, mkdir, readFile, readdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createId } from "@opensteer/core";
 import { unwrapRpcResult } from "@opensteer/client/host";
-import {
-  cloneTestDatabase,
-  ownTestDatabaseProducer,
-} from "@opensteer/database/test-support/database";
 import { apiVersionHeaders, minimumHostApiVersion } from "@opensteer/deployment-authority";
 import {
-  personalWebBuildId,
   UiBuildManifestSchema,
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
   uiSafeModeCookie,
-  type UiPlatform,
 } from "@opensteer/protocol";
 import { expect, it } from "vitest";
-import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import {
-  startPersonalRuntime,
-  type PersonalRuntime,
-} from "../runtime/personal-startup.test-support.js";
-
-const stockAsset = "assets/stock-12345678.js";
-const oldAsset = "assets/old-12345678.js";
-const stockExtension = "stock extension";
-
-async function withHome(
-  run: (host: PersonalRuntime, home: string) => Promise<void>,
-  stockDist?: string,
-) {
-  const database = await cloneTestDatabase("host");
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-ui-test-")));
-  const home = join(directory, "agent-home");
-  const stock = join(directory, "stock");
-  let runtime: PersonalRuntime | undefined;
-  try {
-    if (stockDist) {
-      await cp(stockDist, stock, { recursive: true });
-    } else {
-      await mkdir(join(stock, "assets"), { recursive: true });
-      await writeFile(
-        join(stock, "index.html"),
-        "<!doctype html><title>Standard Opensteer</title>",
-      );
-      await writeFile(
-        join(stock, stockAsset),
-        `globalThis.build=${JSON.stringify(personalWebBuildId)}`,
-      );
-      await writeFile(join(stock, "browser-extension.zip"), stockExtension);
-    }
-    await writeWebDistributionManifest({
-      buildId: personalWebBuildId,
-      directory: stock,
-      hostVersion: "1.0.0",
-    });
-    const owned = await ownTestDatabaseProducer(database.url, async () => {
-      const runtime = await startPersonalRuntime({
-        databaseUrl: database.url,
-        agentHome: { computerId: createId("runner"), path: home },
-        webDistribution: {
-          directory: stock,
-          expectedHostVersion: "1.0.0",
-          manifestPath: join(stock, "opensteer-web.json"),
-        },
-      });
-      return { runtime, close: () => runtime.close() };
-    });
-    runtime = owned.runtime;
-    await run(runtime, home);
-  } finally {
-    try {
-      await runtime?.close();
-    } finally {
-      await database.drop();
-      await rm(directory, { force: true, recursive: true });
-    }
-  }
-}
-
-async function publish(host: PersonalRuntime, path: string, activate = true) {
-  const result = unwrapRpcResult(
-    await host.api["commands.dispatch"]({
-      type: "ui.publish",
-      platform: "web",
-      path,
-      activate,
-      idempotencyKey: randomUUID(),
-    }),
-  );
-  if (result.type !== "ui.publish") throw new Error("Expected a publication receipt");
-  return result.build;
-}
-
-async function activate(
-  host: PersonalRuntime,
-  buildId: string | null,
-  platform: UiPlatform = "web",
-) {
-  const result = unwrapRpcResult(
-    await host.api["commands.dispatch"]({
-      type: "ui.activate",
-      platform,
-      buildId,
-      idempotencyKey: randomUUID(),
-    }),
-  );
-  if (result.type !== "ui.activate") throw new Error("Expected an activation receipt");
-  return result.active;
-}
-
-function page(host: PersonalRuntime, path = "/", headers?: Record<string, string>) {
-  return fetch(new URL(path, host.hostOrigin), headers ? { headers } : undefined);
-}
-
-/** What the phone's updater is told to load: the active mobile build, or null for the stock one. */
-async function phoneBuild(host: PersonalRuntime, runtimeVersion: string) {
-  const response = await host.host.app.inject({
-    method: "GET",
-    url: "/v1/ui/mobile/expo/credential",
-    headers: {
-      cookie: host.sessionCookie,
-      "expo-platform": "ios",
-      "expo-runtime-version": runtimeVersion,
-    },
-  });
-  expect(response.statusCode).toBe(200);
-  return response.json<{ buildId: string | null }>().buildId;
-}
-
-/** An `expo export` folder for iOS, as the agent would publish it. */
-async function writeMobileExport(folder: string) {
-  await mkdir(folder, { recursive: true });
-  await writeFile(join(folder, "ios.hbc"), "a custom ios bundle");
-  await writeFile(
-    join(folder, "metadata.json"),
-    JSON.stringify({
-      version: 0,
-      bundler: "metro",
-      fileMetadata: { ios: { bundle: "ios.hbc", assets: [] } },
-    }),
-  );
-  await writeFile(join(folder, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
-}
+  activate,
+  oldAsset,
+  page,
+  phoneBuild,
+  publish,
+  stockAsset,
+  stockExtension,
+  withHome,
+  writeMobileExport,
+} from "./ui-builds.test-support.js";
 
 function digest(text: string) {
   return createHash("sha256").update(text).digest("hex");
@@ -512,25 +377,28 @@ const realWeb = process.env.OPENSTEER_TEST_PUBLISHED_UI_DIST;
 it.runIf(realWeb)(
   "serves a modified production web build on a source Home and can escape it",
   async () => {
-    await withHome(async (host, home) => {
-      const stock = await (await page(host)).text();
-      const build = join(home, "web-dist");
-      await cp(realWeb!, build, { recursive: true });
-      await publish(host, "web-dist");
-      expect(await (await page(host)).text()).toBe(stock);
-      const index = join(build, "index.html");
-      const modified = (await readFile(index, "utf8")).replace(
-        /<title>[^<]*<\/title>/u,
-        "<title>My Opensteer Workspace</title>",
-      );
-      expect(modified).toContain("<title>My Opensteer Workspace</title>");
-      await writeFile(index, modified);
-      await publish(host, "web-dist");
-      expect(await (await page(host)).text()).toBe(modified);
-      expect(await (await page(host, "/?safe-mode=1")).text()).toBe(stock);
-      expect(await activate(host, null)).toBeNull();
-      expect(await (await page(host)).text()).toBe(stock);
-    }, realWeb);
+    await withHome(
+      async (host, home) => {
+        const stock = await (await page(host)).text();
+        const build = join(home, "web-dist");
+        await cp(realWeb!, build, { recursive: true });
+        await publish(host, "web-dist");
+        expect(await (await page(host)).text()).toBe(stock);
+        const index = join(build, "index.html");
+        const modified = (await readFile(index, "utf8")).replace(
+          /<title>[^<]*<\/title>/u,
+          "<title>My Opensteer Workspace</title>",
+        );
+        expect(modified).toContain("<title>My Opensteer Workspace</title>");
+        await writeFile(index, modified);
+        await publish(host, "web-dist");
+        expect(await (await page(host)).text()).toBe(modified);
+        expect(await (await page(host, "/?safe-mode=1")).text()).toBe(stock);
+        expect(await activate(host, null)).toBeNull();
+        expect(await (await page(host)).text()).toBe(stock);
+      },
+      { stockDist: realWeb },
+    );
   },
 );
 

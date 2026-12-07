@@ -112,3 +112,33 @@ it("forgets the least recently seen runtime past eight on a platform", async () 
   );
   expect(JSON.parse(await readFile(file(), "utf8")).android).toEqual(android);
 });
+
+it("says once when a phone reports a runtime the Home had not seen, after it is recorded", async () => {
+  const appeared: string[] = [];
+  let now = start;
+  const runtimes = new PhoneRuntimes(
+    directory,
+    () => new Date(now),
+    (platform, runtimeVersion) => appeared.push(`${platform}:${runtimeVersion}`),
+  );
+  runtimes.saw("ios", "ios-a");
+  await runtimes.read();
+  expect(appeared).toEqual(["ios:ios-a"]);
+  // The same runtime again, a day later, or after another: nothing new.
+  now += minute;
+  runtimes.saw("ios", "ios-b");
+  now += 24 * 60 * minute;
+  runtimes.saw("ios", "ios-a");
+  runtimes.saw("android", "ios-a");
+  await runtimes.read();
+  expect(appeared).toEqual(["ios:ios-a", "ios:ios-b", "android:ios-a"]);
+  // One that could not be recorded is not news yet: the next report is.
+  await chmod(directory, 0o500);
+  runtimes.saw("ios", "ios-c");
+  await runtimes.read();
+  expect(appeared).toHaveLength(3);
+  await chmod(directory, 0o700);
+  runtimes.saw("ios", "ios-c");
+  await runtimes.read();
+  expect(appeared.at(-1)).toBe("ios:ios-c");
+});

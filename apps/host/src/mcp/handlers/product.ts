@@ -70,7 +70,6 @@ import {
   agentDelegationMaxDepth,
   causalChainMaxDelegations,
   causalChainMaxAutonomousRuns,
-  catalogDefaultCandidate,
   catalogDefaultModelSelection,
   isPlaceContentPart,
   personQuestionRecord,
@@ -100,7 +99,6 @@ import {
   type Message,
   type ThreadId,
   type Thread,
-  excludedBackgroundAccounts,
 } from "@opensteer/core";
 import type {
   BrowserUsageCredit,
@@ -120,6 +118,7 @@ import type { ComputerUseService } from "../../computer-use/computer-use-service
 
 import type { MachineFullDiskAccessService } from "../../shell/machine-full-disk-access-service.js";
 import { delegationPlacement } from "../../agents/delegation-placement.js";
+import { automaticTaskDefault } from "../../agents/new-task-selection.js";
 import { aiAccountDiscovery } from "../ai-accounts.js";
 
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
@@ -2122,7 +2121,9 @@ export class ProductToolHandlers {
     const preferences = await this.#store.getExecutionPreferences(caller.userId);
     const preferred = preferences.history.find((entry) => entry.environmentId === environmentId);
     const named = existing?.harnessInstanceId ?? input.aiAccountId ?? preferred?.harnessInstanceId;
-    const automatic = named ? null : await this.#automaticDefault(caller.userId, environmentId);
+    const automatic = named
+      ? null
+      : await automaticTaskDefault(this.#store, caller.userId, environmentId);
     const harnessInstanceId = named ?? automatic?.harnessInstanceId;
     if (!harnessInstanceId)
       throw badRequest(
@@ -2147,34 +2148,6 @@ export class ProductToolHandlers {
       harnessRevision: undefined,
       modelSelection,
     };
-  }
-  async #automaticDefault(userId: UserId, environmentId: EnvironmentId) {
-    const [{ settings }, harnesses, catalogs] = await Promise.all([
-      this.#store.getAgentHomeSettings(userId),
-      this.#store.listHarnessInstances({ environmentIds: [environmentId] }),
-      this.#store.listHarnessCatalogs([environmentId]),
-    ]);
-    const chosen = catalogDefaultCandidate({
-      accounts: harnesses.map((harness) => ({
-        harnessInstanceId: harness.id,
-        isDefault: harness.isDefault,
-        sourceId: harness.sourceId,
-        enabled: harness.enabled,
-        removed: harness.removedAt !== null,
-        // A new task waits for its computer like any other.
-        available: true,
-        catalog:
-          catalogs.find((record) => record.harnessInstanceId === harness.id)?.catalog ?? null,
-      })),
-      excludedAccounts: excludedBackgroundAccounts(settings),
-      canRun: () => ({ ok: true }),
-    });
-    return chosen
-      ? {
-          harnessInstanceId: chosen.account.harnessInstanceId,
-          modelSelection: chosen.modelSelection,
-        }
-      : null;
   }
   async opensteer_task_configure({
     caller,

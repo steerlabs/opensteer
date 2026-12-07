@@ -2,17 +2,29 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { appBundleMaxBytes, OpensteerError, raisedBeforeEffect } from "@opensteer/core";
+import {
+  appBundleMaxBytes,
+  OpensteerError,
+  raisedBeforeEffect,
+  type ThreadId,
+} from "@opensteer/core";
 import {
   administrationCommand,
+  holdStandingConnections,
+  personalDeploymentOwner,
   replayAdministrationCommand,
   requirePersonalOwner,
   subjectAgentConnectionId,
+  type AuthoritySubject,
   type CommandIdentity,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
-import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-authority";
+import {
+  hostApiVersion,
+  minimumHostApiVersion,
+  minimumUiBuildApiVersion,
+} from "@opensteer/deployment-authority";
 import {
   UiBuildFileSchema,
   UiBuildIdSchema,
@@ -42,13 +54,31 @@ import { staticContentType } from "../server/static-distribution.js";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
 import { PhoneRuntimes } from "./phone-runtimes.js";
 import { hostSourceRevision } from "./source-revision.js";
+import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import {
+  causeKey,
+  servedFrom,
+  subjectTask,
+  updateTaskMessage,
+  updateTaskTitle,
+  type StartUiUpdateTask,
+  type UiUpdateCause,
+  type UiUpdateRow,
+  type UiVersions,
+} from "./ui-updates.js";
 
-export type UiCommand = Command<"ui.publish" | "ui.activate">;
+export type UiCommand = Command<"ui.publish" | "ui.activate" | "ui.update">;
 type BuildRow = Selectable<DatabaseSchema["uiBuilds"]>;
 /** A build as staged, before the transaction that records it knows the connection behind it. */
 type StagedBuild = Omit<BuildRow, "publisherConnectionId" | "activatorConnectionId">;
 type WebBuild = { readonly files: ReadonlyMap<string, UiBuildFile> };
 type StoredManifest = { manifest: UiBuildManifest; byPath: ReadonlyMap<string, UiBuildFile> };
+/** The connections a build an update task publishes keeps: those of the build it replaces. */
+type Carried = Pick<UiUpdateRow, "publisherConnectionId" | "activatorConnectionId">;
+/** The connection behind a command (null: the person's own), and those an update carries. */
+type BuildConnections = (
+  tx: Kysely<DatabaseSchema>,
+) => Promise<{ own: string | null; carried: Carried | null }>;
 
 const retainedBuilds = 10;
 /** As for an app bundle: a minute to list the files, and a minute per app bundle's worth of bytes. */
@@ -60,6 +90,13 @@ const mobileExportFiles = ["metadata.json", "expoConfig.json"];
 const invalid = (message: string) => new OpensteerError({ code: "bad_request", message });
 const notFound = () =>
   new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+const shippedVersions: UiVersions = {
+  current: hostApiVersion,
+  minimumHost: minimumHostApiVersion,
+  minimumUi: minimumUiBuildApiVersion,
+};
+/** What leaves an update waiting for the Home (no AI account, its computer not connected yet). */
+const waitingCodes = new Set(["conflict", "folder_unavailable", "forbidden", "not_found"]);
 
 export class UiBuildService {
   readonly #database: Kysely<DatabaseSchema>;
@@ -73,33 +110,72 @@ export class UiBuildService {
   #web: Promise<{ active: WebBuild | null; kept: WebBuild[] }> | undefined;
   #mobile: Promise<ActiveMobileUiBuild | null> | undefined;
   readonly #phones: PhoneRuntimes;
+  readonly #versions: UiVersions;
+  readonly #servedFrom: number;
+  readonly #startTask: StartUiUpdateTask | undefined;
+  readonly #updates: DeadlineDrain;
+  /** An update is recorded but could not start yet: the next wake tries it again. */
+  #waiting = false;
 
   constructor(options: {
     database: Kysely<DatabaseSchema>;
     dataDirectory: string;
     files: Pick<AgentHomeFiles, "list" | "download">;
+    /** Starts an update's task; without it, updates are recorded and wait. */
+    startTask?: StartUiUpdateTask;
+    onError?: (error: unknown) => void;
+    /** The shipped versions unless a test names others. */
+    versions?: UiVersions;
   }) {
     this.#database = options.database;
     this.#directory = join(options.dataDirectory, "ui-builds");
     this.#files = options.files;
-    this.#phones = new PhoneRuntimes(this.#directory);
+    this.#versions = options.versions ?? shippedVersions;
+    this.#servedFrom = servedFrom(this.#versions);
+    this.#startTask = options.startTask;
+    this.#phones = new PhoneRuntimes(this.#directory, undefined, (platform, runtimeVersion) =>
+      this.#phoneRuntimeAppeared(platform, runtimeVersion),
+    );
+    const onError = options.onError ?? ((error) => console.warn("Interface update failed", error));
+    this.#updates = new DeadlineDrain({
+      drain: async () => ((await this.#reconcileUpdates(onError)) ? retryWithBackoff : null),
+      onError,
+    });
   }
 
   async get(owner: Actor["userId"]): Promise<UiState> {
     await requirePersonalOwner(this.#database, owner);
-    const rows = await this.#builds();
+    const [rows, tasks] = await Promise.all([
+      this.#builds(),
+      // The latest update task of each active build that is still listed.
+      this.#database
+        .selectFrom("uiUpdates")
+        .innerJoin("uiBuilds", "uiBuilds.buildId", "uiUpdates.buildId")
+        .innerJoin("threads", "threads.id", "uiUpdates.threadId")
+        .select(["uiUpdates.platform", "uiUpdates.threadId"])
+        .where("uiBuilds.active", "=", true)
+        .where("threads.removedAt", "is", null)
+        .orderBy("uiUpdates.createdAt", "desc")
+        .execute(),
+    ]);
     const platforms: UiState["platforms"] = {
       web: { active: null, builds: [] },
       mobile: { active: null, builds: [] },
     };
     for (const row of rows) {
-      const build = buildView(row);
+      const build = this.#view(row);
       platforms[row.platform].builds.push(build);
       if (row.active) platforms[row.platform].active = build;
     }
+    for (const task of tasks.toReversed())
+      if (task.threadId) platforms[task.platform].updateTaskId = task.threadId;
     const phones = await this.#phones.read();
     if (phones.ios || phones.android) platforms.mobile.phoneRuntimeVersions = phones;
-    return { sourceRevision: this.#sourceRevision, hostApiVersion, platforms };
+    return {
+      sourceRevision: this.#sourceRevision,
+      hostApiVersion: this.#versions.current,
+      platforms,
+    };
   }
 
   web() {
@@ -108,7 +184,7 @@ export class UiBuildService {
         const kept: WebBuild[] = [];
         let active: WebBuild | null = null;
         for (const row of rows) {
-          if (row.hostApiVersion < minimumHostApiVersion) continue;
+          if (row.hostApiVersion < this.#servedFrom) continue;
           const build = { files: new Map(row.files.map((file) => [file.path, file])) };
           kept.push(build);
           if (row.active) active = build;
@@ -170,7 +246,7 @@ export class UiBuildService {
           .where("active", "=", true)
           .executeTakeFirst()
           .then((row) => {
-            if (!row || row.hostApiVersion < minimumHostApiVersion) return null;
+            if (!row || row.hostApiVersion < this.#servedFrom) return null;
             const { ios, android } = row.runtimeVersions ?? {};
             return {
               buildId: row.buildId,
@@ -212,22 +288,77 @@ export class UiBuildService {
     // agent whose ask the person approved. Read after admission, in the same transaction.
     const subject =
       authority?.subject ?? (actor.kind === "person" ? actor.proposal?.subject : undefined);
-    const connection = (tx: Kysely<DatabaseSchema>) =>
-      subject ? subjectAgentConnectionId(tx, subject) : Promise.resolve(null);
+    if (command.type === "ui.update") return this.#requestUpdate(actor, command, identity);
+    const { held, admit } = this.#carry(actor.userId, subject, command.platform, identity);
+    const connection: BuildConnections = async (tx) => ({
+      own: subject ? await subjectAgentConnectionId(tx, subject) : null,
+      carried: held(),
+    });
     if (command.type === "ui.activate")
-      return this.#mutations.run(() => this.#activate(actor, command, identity, connection));
-    return this.#publish(actor, command, identity, connection, signal);
+      return this.#mutations.run(() => this.#activate(actor, command, admit, connection));
+    return this.#publish(actor, command, admit, connection, signal);
+  }
+
+  /**
+   * A build the person's update task publishes or activates keeps the connections of the build it
+   * replaces: an update never makes an agent's interface the person's, and that agent's Disconnect
+   * still reverts it. Their rows are held as the command is admitted, before the Run's own, and an
+   * ended one refuses: its Disconnect already put the stock interface back.
+   */
+  #carry(
+    owner: Actor["userId"],
+    subject: AuthoritySubject | undefined,
+    platform: UiPlatform,
+    identity: CommandIdentity,
+  ) {
+    let carried: Carried | null = null;
+    // Only a Run can be an update task: anyone else's command is admitted as it was.
+    if (subject?.kind !== "binding" || !subject.bindingId.startsWith("run:"))
+      return { held: () => null, admit: identity };
+    const admit: CommandIdentity = {
+      ...identity,
+      admit: async (tx) => {
+        carried = null;
+        const task = await subjectTask(tx, subject);
+        const update = task
+          ? await tx
+              .selectFrom("uiUpdates")
+              .select(["publisherConnectionId", "activatorConnectionId"])
+              .where("threadId", "=", task)
+              .where("platform", "=", platform)
+              .executeTakeFirst()
+          : undefined;
+        if (update) {
+          const ids = [update.publisherConnectionId, update.activatorConnectionId].filter(
+            (id): id is string => id !== null,
+          );
+          if (!(await holdStandingConnections(tx, owner, ids)))
+            throw raisedBeforeEffect(
+              new OpensteerError({
+                code: "conflict",
+                reason: "interface-connection-ended",
+                message:
+                  "The agent behind the interface this task updates was disconnected, so its interface is not updated.",
+              }),
+            );
+          carried = update;
+        }
+        await identity.admit?.(tx);
+      },
+    };
+    return { held: () => carried as Carried | null, admit };
   }
 
   async #activate(
     actor: Actor,
     command: Command<"ui.activate">,
     identity: CommandIdentity,
-    connection: (tx: Kysely<DatabaseSchema>) => Promise<string | null>,
+    connection: BuildConnections,
   ) {
     const result = await this.#commit(identity, async (tx) => {
       await requirePersonalOwner(tx, actor.userId);
-      const activator = await connection(tx);
+      const { own, carried } = await connection(tx);
+      const activator = carried ? carried.activatorConnectionId : own;
       const { platform, buildId } = command;
       await this.#lockPlatform(tx, platform);
       const row =
@@ -240,11 +371,11 @@ export class UiBuildService {
               .where("buildId", "=", buildId)
               .executeTakeFirst();
       if (row === undefined) throw notFound();
-      if (row && row.hostApiVersion < minimumHostApiVersion)
+      if (row && row.hostApiVersion < this.#servedFrom)
         throw invalid("That build was made for an older Home. Rebuild it and publish it again.");
       await this.#setActive(tx, platform, buildId, activator);
       await this.#prune(tx, platform);
-      return { type: command.type, platform, active: row ? buildView(row) : null };
+      return { type: command.type, platform, active: row ? this.#view(row) : null };
     });
     this.#invalidate();
     await this.#cleanBlobs();
@@ -260,7 +391,7 @@ export class UiBuildService {
     actor: Actor,
     command: Command<"ui.publish">,
     identity: CommandIdentity,
-    connection: (tx: Kysely<DatabaseSchema>) => Promise<string | null>,
+    connection: BuildConnections,
     signal: AbortSignal | undefined,
   ) {
     const prior = await replayAdministrationCommand(this.#database, identity);
@@ -283,20 +414,25 @@ export class UiBuildService {
           await syncDirectory(this.#directory);
           const result = await this.#commit(identity, async (tx) => {
             await requirePersonalOwner(tx, actor.userId);
-            const publisher = await connection(tx);
+            const { own, carried } = await connection(tx);
             await this.#lockPlatform(tx, row.platform);
             await tx
               .insertInto("uiBuilds")
               .values({
                 ...row,
                 files: sql<UiBuildFile[]>`${JSON.stringify(row.files)}::jsonb`,
-                publisherConnectionId: publisher,
+                publisherConnectionId: carried ? carried.publisherConnectionId : own,
               })
               .execute();
             if (command.activate !== false)
-              await this.#setActive(tx, row.platform, row.buildId, publisher);
+              await this.#setActive(
+                tx,
+                row.platform,
+                row.buildId,
+                carried ? carried.activatorConnectionId : own,
+              );
             await this.#prune(tx, row.platform);
-            return { type: command.type, build: buildView(row) };
+            return { type: command.type, build: this.#view(row) };
           });
           this.#invalidate();
           return result;
@@ -308,6 +444,244 @@ export class UiBuildService {
       for (const partial of staged.keys()) await rm(partial, { force: true });
       for (const partial of created) this.#staging.delete(partial);
     }
+  }
+
+  /**
+   * `ui.update`: an update of the platform's active build, started now. While an update of that
+   * build is still at work (its task running or asking), that task is the answer.
+   */
+  async #requestUpdate(actor: Actor, command: Command<"ui.update">, identity: CommandIdentity) {
+    const { platform } = command;
+    const { updateId } = await this.#commit(identity, async (tx) => {
+      await requirePersonalOwner(tx, actor.userId);
+      await this.#lockPlatform(tx, platform);
+      const active = await this.#activeRow(tx, platform);
+      if (!active)
+        throw invalid("The standard interface is active, so there is nothing to update.");
+      const working = await tx
+        .selectFrom("uiUpdates")
+        .leftJoin("threads", "threads.id", "uiUpdates.threadId")
+        .select("uiUpdates.id")
+        .where("uiUpdates.platform", "=", platform)
+        .where("uiUpdates.buildId", "=", active.buildId)
+        .where((eb) =>
+          eb.or([
+            eb("uiUpdates.threadId", "is", null),
+            eb.and([
+              eb("threads.removedAt", "is", null),
+              eb("threads.doneAt", "is", null),
+              eb("threads.status", "in", ["running", "waiting"]),
+            ]),
+          ]),
+        )
+        .orderBy("uiUpdates.createdAt", "desc")
+        .executeTakeFirst();
+      return { updateId: working?.id ?? (await this.#recordUpdate(tx, active, null))! };
+    });
+    const update = await this.#database
+      .selectFrom("uiUpdates")
+      .selectAll()
+      .where("id", "=", updateId)
+      .executeTakeFirst();
+    const taskId =
+      update &&
+      (await this.#startUpdate(update).catch((error: unknown) => {
+        // It stays recorded, like an update the Home starts, and starts once it can.
+        this.#updates.wake();
+        throw error instanceof OpensteerError && waitingCodes.has(error.code)
+          ? new OpensteerError({
+              code: error.code,
+              message: `${error.message} The update starts by itself once it can.`,
+            })
+          : error;
+      }));
+    if (!taskId) throw invalid("The interface to update is no longer active.");
+    return { type: command.type, platform, taskId };
+  }
+
+  /** Looks for updates to start: at startup, and when something they wait for arrives. */
+  wakeUpdates(): void {
+    this.#updates.wake();
+  }
+
+  /** Wakes the updates only while one waits for the Home: what a Runner or a finished Run brings. */
+  updatesMayProceed(): void {
+    if (this.#waiting) this.#updates.wake();
+  }
+
+  async updatesIdle(): Promise<void> {
+    await this.#updates.settled();
+  }
+
+  close(): Promise<void> {
+    return this.#updates.close();
+  }
+
+  /**
+   * Records the update a cause needs and starts every recorded update that has no task yet. True
+   * owes a retry; an update that waits for the Home (no AI account, its computer not connected)
+   * is tried again when it may proceed.
+   */
+  async #reconcileUpdates(onError: (error: unknown) => void): Promise<boolean> {
+    const owner = await personalDeploymentOwner(this.#database);
+    if (!owner) return false;
+    // A build the Home stopped serving because a minimum rose past it.
+    for (const platform of ["web", "mobile"] as const)
+      await this.#recordCause(
+        platform,
+        { kind: "minimum", minimum: this.#servedFrom },
+        (active) => active.hostApiVersion < this.#servedFrom,
+      );
+    const pending = await this.#database
+      .selectFrom("uiUpdates")
+      .selectAll()
+      .where("threadId", "is", null)
+      .orderBy("createdAt")
+      .execute();
+    let retry = false;
+    let waiting = false;
+    for (const update of pending) {
+      try {
+        await this.#startUpdate(update);
+      } catch (error) {
+        if (error instanceof OpensteerError && waitingCodes.has(error.code)) waiting = true;
+        else {
+          onError(error);
+          retry = true;
+        }
+      }
+    }
+    this.#waiting = waiting;
+    return retry;
+  }
+
+  /** A phone reported a runtime this Home had not seen: a store update, when the build names another. */
+  #phoneRuntimeAppeared(platform: "ios" | "android", runtimeVersion: string) {
+    void this.#recordCause(
+      "mobile",
+      { kind: "runtime", platform, runtimeVersion },
+      (active) =>
+        active.hostApiVersion >= this.#servedFrom &&
+        active.runtimeVersions?.[platform] !== undefined &&
+        active.runtimeVersions[platform] !== runtimeVersion,
+    ).then(
+      (recorded) => recorded && this.#updates.wake(),
+      (error: unknown) => console.warn("Could not record an interface update", error),
+    );
+  }
+
+  /** Records the platform's update for a cause, once, when its active build needs it. */
+  #recordCause(
+    platform: UiPlatform,
+    cause: UiUpdateCause,
+    needs: (active: BuildRow) => boolean,
+  ): Promise<boolean> {
+    return this.#mutations.run(() =>
+      commitPersonalMutation(this.#database, async (tx) => {
+        await this.#lockPlatform(tx, platform);
+        const active = await this.#activeRow(tx, platform);
+        if (!active || !needs(active)) return false;
+        return (await this.#recordUpdate(tx, active, causeKey(cause))) !== null;
+      }),
+    );
+  }
+
+  /** The update of `active` for `cause` (null: asked for), as a new row; null when the cause has one. */
+  async #recordUpdate(
+    tx: Kysely<DatabaseSchema>,
+    active: BuildRow,
+    cause: string | null,
+  ): Promise<string | null> {
+    const id = `uiu_${randomUUID()}`;
+    const inserted = await tx
+      .insertInto("uiUpdates")
+      .values({
+        id,
+        platform: active.platform,
+        cause,
+        buildId: active.buildId,
+        publisherConnectionId: active.publisherConnectionId,
+        activatorConnectionId: active.activatorConnectionId,
+        threadId: null,
+        createdAt: new Date(),
+      })
+      .onConflict((conflict) =>
+        conflict.columns(["platform", "cause"]).where("cause", "is not", null).doNothing(),
+      )
+      .returning("id")
+      .executeTakeFirst();
+    return inserted?.id ?? null;
+  }
+
+  /**
+   * Starts an update's task, once. A recorded update whose build is no longer the active one is
+   * dropped instead, and null: the person chose another interface, or a Disconnect put the stock
+   * one back.
+   */
+  async #startUpdate(update: UiUpdateRow): Promise<ThreadId | null> {
+    if (update.threadId) return update.threadId;
+    const owner = await personalDeploymentOwner(this.#database);
+    const build = await this.#activeRow(this.#database, update.platform);
+    if (!owner || build?.buildId !== update.buildId) {
+      await this.#database
+        .deleteFrom("uiUpdates")
+        .where("id", "=", update.id)
+        .where("threadId", "is", null)
+        .execute();
+      return null;
+    }
+    if (!this.#startTask)
+      throw new OpensteerError({ code: "conflict", message: "Updates cannot start here." });
+    const cause = parseCause(update.cause);
+    const view = this.#view(build);
+    const threadId = await this.#startTask({
+      ownerId: owner,
+      updateId: update.id,
+      title: updateTaskTitle(update.platform),
+      message: updateTaskMessage({
+        platform: update.platform,
+        cause,
+        build: view,
+        served: view.compatible,
+        sourceRevision: this.#sourceRevision,
+        hostApiVersion: this.#versions.current,
+      }),
+    });
+    await commitPersonalMutation(this.#database, async (tx, mutation) => {
+      await tx
+        .updateTable("uiUpdates")
+        .set({ threadId })
+        .where("id", "=", update.id)
+        .where("threadId", "is", null)
+        .execute();
+      // Settings shows the task updating the interface.
+      mutation.bumpResource("settings");
+    });
+    return threadId;
+  }
+
+  #activeRow(tx: Kysely<DatabaseSchema>, platform: UiPlatform) {
+    return tx
+      .selectFrom("uiBuilds")
+      .selectAll()
+      .where("platform", "=", platform)
+      .where("active", "=", true)
+      .executeTakeFirst();
+  }
+
+  #view(row: StagedBuild): UiBuild {
+    return {
+      buildId: row.buildId,
+      platform: row.platform,
+      createdAt: row.createdAt.toISOString(),
+      hostApiVersion: row.hostApiVersion,
+      compatible: row.hostApiVersion >= this.#servedFrom,
+      behind: row.hostApiVersion < this.#versions.current,
+      fileCount: row.files.length,
+      sizeBytes: row.sizeBytes,
+      author: row.author,
+      ...(row.runtimeVersions ? { runtimeVersions: row.runtimeVersions } : {}),
+    };
   }
 
   /** One administration command that also tells open clients the Home's settings moved. */
@@ -412,7 +786,7 @@ export class UiBuildService {
       active: false,
       platform,
       createdAt: new Date(),
-      hostApiVersion,
+      hostApiVersion: this.#versions.current,
       files: manifest,
       sizeBytes,
       author,
@@ -551,18 +925,18 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
-function buildView(row: StagedBuild): UiBuild {
-  return {
-    buildId: row.buildId,
-    platform: row.platform,
-    createdAt: row.createdAt.toISOString(),
-    hostApiVersion: row.hostApiVersion,
-    compatible: row.hostApiVersion >= minimumHostApiVersion,
-    fileCount: row.files.length,
-    sizeBytes: row.sizeBytes,
-    author: row.author,
-    ...(row.runtimeVersions ? { runtimeVersions: row.runtimeVersions } : {}),
-  };
+/** The cause a recorded update names, as its task is told it; null when it was asked for. */
+function parseCause(key: string | null): UiUpdateCause | null {
+  const minimum = key?.match(/^minimum:(\d+)$/u);
+  if (minimum) return { kind: "minimum", minimum: Number(minimum[1]) };
+  const runtime = key?.match(/^runtime:(ios|android):(.+)$/u);
+  if (runtime)
+    return {
+      kind: "runtime",
+      platform: runtime[1] as "ios" | "android",
+      runtimeVersion: runtime[2]!,
+    };
+  return null;
 }
 
 function author(actor: Actor): UiBuild["author"] {

@@ -309,6 +309,8 @@ import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { CommandRequestStore } from "@opensteer/database";
 import { UiBuildService } from "../ui/ui-build-service.js";
+import { uiUpdateCause, type StartUiUpdateTask } from "../ui/ui-updates.js";
+import { newTaskSelection } from "../agents/new-task-selection.js";
 import { HostStaticDistribution } from "../server/static-distribution.js";
 import { machineAccessNotifier, notifyComputerPresence } from "../shell/machine-access-events.js";
 import { MachineFullDiskAccessService } from "../shell/machine-full-disk-access-service.js";
@@ -516,6 +518,8 @@ export interface HostRuntimeOptions {
   ) => Promise<void>;
   readonly onPersonalReaction?: (reaction: PersonalCommitReaction) => void;
   readonly executionClock?: import("@opensteer/shared/clock").Clock;
+  /** The API versions interface builds are judged by; tests raise a minimum to start an update. */
+  readonly uiVersions?: import("../ui/ui-updates.js").UiVersions;
   /** Controls notification grace/backoff independently of Account transport. */
   readonly notificationTiming?: Pick<
     import("../notifications/notification-dispatcher.js").NotificationDispatcherOptions,
@@ -620,6 +624,8 @@ export async function createHostRuntime(
   let connectionMaintenance: DeadlineDrain | undefined;
   let assignmentReturns: DeadlineDrain | undefined;
   let reconcileMemoryPasses: (() => void) | undefined;
+  /** Starts an interface update's task, once tasks can be created. */
+  let startUiUpdateTask: StartUiUpdateTask | undefined;
   let wakeTriggerSchedules: (() => void) | undefined;
   let catalogConvergence: ReturnType<typeof createHarnessCatalogConvergence> | undefined;
   let taskQuestions: TaskQuestionNotices | undefined;
@@ -2177,7 +2183,18 @@ export async function createHostRuntime(
           ),
       },
     });
-    const ui = new UiBuildService({ database, dataDirectory, files });
+    const ui = new UiBuildService({
+      database,
+      dataDirectory,
+      files,
+      startTask: (task) => {
+        if (!startUiUpdateTask)
+          throw new OpensteerError({ code: "conflict", message: "Tasks are not ready yet." });
+        return startUiUpdateTask(task);
+      },
+      onError: (error) => console.warn("Interface update failed", error),
+      ...(options.uiVersions ? { versions: options.uiVersions } : {}),
+    });
     uiBuilds = ui;
     await ui.cleanup();
     let harnessAuthenticationCoordinator: HarnessAuthenticationCoordinator | undefined;
@@ -2475,6 +2492,7 @@ export async function createHostRuntime(
             ).catch(() => undefined);
           }
           reconcileMemoryPasses?.();
+          uiBuilds?.updatesMayProceed();
           notificationDispatcher?.dispatch(reaction);
           void toolActivity
             .finalize(reaction.runId)
@@ -3456,6 +3474,7 @@ export async function createHostRuntime(
               watchService?.runnerRegistered(identity);
               catalogConvergence?.wake();
               reconcileMemoryPasses?.();
+              uiBuilds?.updatesMayProceed();
             }
           },
         ),
@@ -3663,6 +3682,8 @@ export async function createHostRuntime(
             .catch(reportMutationFailure);
         }
       }
+      // An interface update waiting for an AI account may start once one is ready.
+      if (catalogs.some((catalog) => catalog.status === "ready")) uiBuilds?.updatesMayProceed();
       if (
         !options.onRunnerCatalogsCommitted ||
         runners.identityForEnvironment(environmentId)?.connectionId !== identity.connectionId
@@ -4029,6 +4050,52 @@ export async function createHostRuntime(
       browser,
       onIntegrationContinuation: notifyIntegrationContinuations,
     });
+    // An interface update is an ordinary task of the person's: on the Home's computer, in Agent
+    // home, with the mode and model their new tasks get. Its first message is the Home's own.
+    startUiUpdateTask = async ({ ownerId, updateId, title, message }) => {
+      const environmentId = await execution.homeEnvironmentFor(ownerId);
+      const creation = `ui-update:${updateId}`;
+      // A start that stopped after creating the task finds it again, whatever the defaults are now.
+      const created = await database
+        .selectFrom("commands")
+        .select("threadId")
+        .where("requestedBy", "=", ownerId)
+        .where("idempotencyKey", "=", creation)
+        .where("type", "=", "thread.create")
+        .executeTakeFirst();
+      let threadId = created?.threadId ?? null;
+      if (!threadId) {
+        const selection = await newTaskSelection(store, ownerId, environmentId);
+        if (!selection)
+          throw new OpensteerError({
+            code: "conflict",
+            message: "No AI account can run a task on the Home's computer yet.",
+          });
+        ({
+          thread: { id: threadId },
+        } = await threadService.create(
+          { kind: "person", userId: ownerId },
+          {
+            type: "thread.create",
+            idempotencyKey: creation,
+            environmentId,
+            harnessInstanceId: selection.harnessInstanceId,
+            modelSelection: selection.modelSelection,
+            accessMode: selection.accessMode,
+            title,
+          },
+        ));
+      }
+      await commands.enqueueThreadInput({
+        threadId,
+        requestedBy: ownerId,
+        content: [{ type: "text", text: message }],
+        policy: "queue",
+        idempotencyKey: `ui-update:${updateId}:start`,
+        source: { kind: "platform", cause: uiUpdateCause, referenceId: updateId },
+      });
+      return threadId;
+    };
     const memoryPasses = new MemoryPassService({
       store,
       runners,
@@ -4941,6 +5008,10 @@ export async function createHostRuntime(
       : undefined;
     memoryPasses.wake();
     await memoryPasses.idle();
+    // A Home update may have raised a minimum past the active interface: its update is recorded
+    // before the Home answers anyone, and its task starts once the Home's computer can run it.
+    ui.wakeUpdates();
+    await ui.updatesIdle();
     reconcileMemoryPasses = () => {
       if (!memoryPasses.settled) memoryPasses.wake();
     };
@@ -5125,6 +5196,7 @@ export async function createHostRuntime(
         await step("Run finishes", () => finishLoop?.close());
         await step("task result returns", () => assignmentReturns?.close());
         await step("memory passes", () => memoryPasses.close());
+        await step("interface updates", () => ui.close());
         await step("Request deadlines", () => deadlines?.close());
         removeMutationHooks?.();
         await step("plugin change notices", () => notices.close());

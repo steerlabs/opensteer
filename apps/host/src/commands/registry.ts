@@ -145,7 +145,7 @@ export function uiCommandHandler(
   type: CommandType,
   ui: Pick<UiBuildService, "command"> | undefined,
 ): ActorCommandHandler<CommandType> | undefined {
-  if (type !== "ui.publish" && type !== "ui.activate") return;
+  if (type !== "ui.publish" && type !== "ui.activate" && type !== "ui.update") return;
   return {
     accepts: "any",
     run(actor, command, { authority, context }) {
