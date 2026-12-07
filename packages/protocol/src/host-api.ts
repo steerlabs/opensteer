@@ -440,6 +440,8 @@ export const IphoneScreenAttachCommandSchema = z.strictObject({
     .optional(),
   target: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("new"), name: z.string().trim().min(1).max(120) }),
+    /** This iPhone's own device (the app signed in on it): the screen becomes one of its slots. */
+    z.strictObject({ kind: z.literal("phone"), deviceId: DeviceIdSchema }),
     z.strictObject({
       kind: z.literal("existing"),
       deviceId: DeviceIdSchema,

@@ -1,3 +1,4 @@
+import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
@@ -190,6 +191,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         deviceUseSwitchMigrationName,
         removePersonalPairingCodesMigrationName,
         dropAccountDirectoryMigrationName,
+        iphoneDeviceKindMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

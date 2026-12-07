@@ -2,11 +2,11 @@ import {
   hasReportedDeviceFacts,
   isPhoneDisplayDefinitionId,
   runnerRunsItsDeployment,
-  sameStringSet,
   type DeviceFacts,
 } from "@opensteer/core";
 import {
   RunnerModuleNameSchema,
+  deviceKind,
   deviceAccess,
   AndroidPhoneNavigationSchema,
   runnerIntegrationsCompatibilityReason,
@@ -418,20 +418,11 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
                 ? false
                 : null)),
       id: runner.id,
-      kind: personalMain
-        ? "home"
-        : sameStringSet(runner.allowedModules, ["browser", "integrations"]) &&
-            runner.device?.form === "phone"
-          ? runner.device.app === "opensteer"
-            ? "phone"
-            : runner.device.platform === "android"
-              ? "agent-phone"
-              : "unknown"
-          : runner.device?.app === "opensteer"
-            ? "computer"
-            : runner.device?.form === "server"
-              ? "server"
-              : "unknown",
+      kind: deviceKind({
+        main: personalMain,
+        allowedModules: runner.allowedModules,
+        device: runner.device,
+      }),
       lastSeenAt: isoOrNull(runner.lastSeenAt),
       modules: projectModules(runner),
       name: runner.name,

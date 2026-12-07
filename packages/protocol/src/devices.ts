@@ -7,7 +7,34 @@ import {
   DeviceDriverGenerationSchema,
   PhoneDisplayDefinitionIdSchema,
   RunnerIdSchema,
+  sameStringSet,
+  type DeviceKind,
 } from "@opensteer/core";
+import type { RunnerDevice, RunnerModuleName } from "./runner-identity.js";
+
+/**
+ * What a device is, from what it reports about itself: the one rule the Home's device list and
+ * its inventory both read. The main computer is the Home's; a phone is an iPhone (the Opensteer
+ * app) or a phone that says it is Opensteer, and an Android phone with the phone grant is an
+ * Agent Phone; a computer running the Opensteer app is a computer, one that says it is a server a
+ * server. Only what reports nothing recognisable stays unknown.
+ */
+export function deviceKind(input: {
+  readonly main: boolean;
+  readonly allowedModules: readonly RunnerModuleName[];
+  readonly device: Pick<RunnerDevice, "app" | "form" | "platform"> | null;
+}): DeviceKind {
+  const device = input.device;
+  if (input.main) return "home";
+  if (device?.form === "phone") {
+    if (device.app === "opensteer" || device.platform === "ios") return "phone";
+    return device.platform === "android" &&
+      sameStringSet(input.allowedModules, ["browser", "integrations"])
+      ? "agent-phone"
+      : "unknown";
+  }
+  return device?.app === "opensteer" ? "computer" : device?.form === "server" ? "server" : "unknown";
+}
 
 /**
  * A capability a device reports, by an open id ("browser", "apps", "files", "commands", "agents",
