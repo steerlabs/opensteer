@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { OpensteerError, type UserId } from "@opensteer/core";
 import type {
+  PluginAgentStore,
   PluginInventoryItem,
   PluginPlacement,
   PluginRecord,
@@ -9,8 +10,12 @@ import type {
 import { localMcpLaunchSecrets } from "@opensteer/integration-core";
 import {
   pluginDetailPreview,
+  pluginLocalToolsMax,
+  pluginReads,
+  pluginToolsMax,
   pluginsInstalledPageMax,
   type InstalledPluginView,
+  type PluginLocalToolView,
   type PluginServerSummaryView,
   type PluginServerView,
   type PluginSummaryView,
@@ -18,9 +23,13 @@ import {
   type PluginsInstalledFilter,
 } from "@opensteer/protocol";
 import { z } from "zod";
+import { PluginServiceError, type PluginCaller } from "./engine-protocol.js";
 import { keysetPage } from "./keyset-page.js";
+import { hostError } from "./parts/sandbox-part.js";
+import { pluginSettings, sandboxScreen, sandboxSummary } from "./parts/sandbox-screens.js";
 import type { ServerPart } from "./parts/server-part.js";
 import type { PluginHosting } from "./plugin-hosting.js";
+import type { PluginService } from "./plugin-service.js";
 
 export interface PluginCatalogueOptions {
   readonly plugins: Pick<PluginStore, "inventoryPage" | "get" | "versions">;
@@ -57,7 +66,7 @@ const versionKey = (version: PluginVersionView) => String(version.version).padSt
  * an agent's plugin list, and a page's list of the apps beside it. One query reads a page of the
  * inventory with each plugin's parts, placement, access and cloud copy; a server's live state is
  * what its computer last reported. The engine's account status is not read here: a list never
- * waits for the engine and never wakes it.
+ * waits for the engine and never wakes it. The person's screens lay it over a page below.
  */
 export class PluginCatalogue {
   readonly #options: PluginCatalogueOptions;
@@ -271,4 +280,218 @@ function readCursor(cursor: string, scope: string) {
       message: "This list changed. Open it again.",
     });
   return { name: parsed.data.name, id: parsed.data.id };
+}
+
+/** A device data app or a server's tools as the device stack lists them, before the switch. */
+export type LocalTool = Omit<PluginLocalToolView, "access" | "toolCount" | "readOnlyToolCount">;
+
+/** What the person's screens read beside the inventory: the engine, their switches, their devices. */
+export interface PluginScreenSources {
+  readonly service: Pick<PluginService, "state" | "installed" | "detail" | "accounts">;
+  readonly catalogue: Pick<PluginCatalogue, "list" | "detail">;
+  readonly settings: Pick<PluginAgentStore, "settings" | "versionAuthors">;
+  /** The owner's device data apps and servers in the plugin namespace, read live. */
+  readonly localTools?: (owner: UserId, id?: string) => Promise<readonly LocalTool[]>;
+  readonly webhooks?: { readonly origin: () => Promise<string | undefined> };
+  /** Present when this Host serves plugin pages. */
+  readonly pages?: object;
+}
+
+const personal: PluginCaller = { caller: "personal", mode: "automatic" };
+const notFound = () =>
+  new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+
+/** One page of installed plugins, with the engine's account status for this page's rows. */
+export async function installedPage(
+  sources: PluginScreenSources,
+  userId: UserId,
+  filter: PluginsInstalledFilter,
+  cursor?: string,
+  signal?: AbortSignal,
+): Promise<{ plugins: PluginSummaryView[]; cursor: string | null }> {
+  const page = await sources.catalogue.list(userId, filter, cursor);
+  const sandboxed = page.items.filter((row) => row.sandbox).map((row) => row.summary.id);
+  const engine =
+    sandboxed.length && sources.service.state().status === "ready"
+      ? await sources.service
+          .installed({ plugins: sandboxed }, personal, signal)
+          .catch((error: unknown) => {
+            if (error instanceof PluginServiceError && error.code === "unavailable") return [];
+            return hostError(error);
+          })
+      : [];
+  const settings = engine.length
+    ? await pluginSettings(
+        sources.settings,
+        userId,
+        engine.map(({ plugin }) => ({ pluginId: plugin.id, version: plugin.activeVersion })),
+      )
+    : [];
+  return {
+    plugins: page.items.map((row) => {
+      const installed = engine.find(({ plugin }) => plugin.id === row.summary.id);
+      return installed
+        ? {
+            ...row.summary,
+            ...sandboxSummary(
+              installed.plugin,
+              installed,
+              settings.find((entry) => entry.pluginId === row.summary.id),
+            ),
+          }
+        : row.summary;
+    }),
+    cursor: page.cursor,
+  };
+}
+
+/**
+ * The first screen of Plugins, or of Apps with `hasPage`: one page of the inventory by name.
+ * A sandbox plugin's account status comes from the engine when the engine is running; a list
+ * never waits for the engine and never starts it. Local tools come from the device stack.
+ */
+export async function installedList(
+  sources: PluginScreenSources,
+  userId: UserId,
+  filter: PluginsInstalledFilter = {},
+  signal?: AbortSignal,
+) {
+  const [page, settings, local] = await Promise.all([
+    installedPage(sources, userId, filter, undefined, signal),
+    pluginSettings(sources.settings, userId),
+    sources.localTools?.(userId) ?? [],
+  ]);
+  const access = (id: string) => settings.find((row) => row.pluginId === id)?.access ?? "all";
+  return {
+    plugins: page.plugins,
+    cursor: page.cursor,
+    local: local
+      .slice(0, pluginLocalToolsMax)
+      .map(({ tools, ...tool }) => ({
+        ...tool,
+        toolCount: tools.length,
+        readOnlyToolCount: tools.filter(({ readOnly }) => readOnly).length,
+        access: access(tool.pluginId ?? tool.id),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}
+
+/** One device data app with its tools and the person's switch, as its screen shows it. */
+export async function deviceDataTool(sources: PluginScreenSources, userId: UserId, id: string) {
+  const [local, settings] = await Promise.all([
+    id.startsWith("app_device_") ? (sources.localTools?.(userId, id) ?? []) : [],
+    pluginSettings(sources.settings, userId),
+  ]);
+  const tool = local.find((entry) => entry.id === id && entry.kind === "device-app");
+  if (!tool)
+    throw new OpensteerError({
+      code: "not_found",
+      message: "This isn't available to agents anymore. It may have been removed on its device.",
+    });
+  return {
+    ...tool,
+    tools: tool.tools.slice(0, pluginToolsMax),
+    toolCount: tool.tools.length,
+    readOnlyToolCount: tool.tools.filter(({ readOnly }) => readOnly).length,
+    access: settings.find((row) => row.pluginId === tool.id)?.access ?? "all",
+  };
+}
+
+/**
+ * Every plugin an agent may see, as its list shows it: the inventory cut to what `visible`
+ * holds, each with where its server runs. A server that serves a page carries the local URL its
+ * computer calls it at, and every server the provider its tools list under.
+ */
+export async function agentInventory(
+  catalogue: Pick<PluginCatalogue, "list">,
+  userId: UserId,
+  visible: (pluginId: string, provider: string | null) => boolean,
+  filter: PluginsInstalledFilter = {},
+) {
+  const { items } = await catalogue.list(userId, filter, undefined, 500);
+  return items.flatMap((row) => {
+    const { summary: plugin, provider } = row;
+    if (!visible(plugin.id, provider)) return [];
+    return [
+      {
+        id: plugin.id,
+        name: plugin.name,
+        namespace: row.namespace,
+        sandbox: row.sandbox,
+        version: plugin.version,
+        hasPage: plugin.hasPage,
+        provider,
+        server: plugin.server && {
+          ...plugin.server,
+          ...(row.localUrl ? { localUrl: row.localUrl } : {}),
+        },
+      },
+    ];
+  });
+}
+
+/**
+ * One plugin with everything its screen shows: its accounts, tools and background work when it
+ * has a sandbox, its server part, who it is shared with and its cloud copy. Outside the owner's
+ * plugins it reads as not found.
+ */
+export async function pluginScreen(
+  sources: PluginScreenSources,
+  userId: UserId,
+  pluginId: string,
+  signal?: AbortSignal,
+) {
+  const detail = await sources.catalogue.detail(userId, pluginId, { refreshCloud: true });
+  if (!detail) throw notFound();
+  const { row, plugin: _plugin, ...parts } = detail;
+  const page = (access: "all" | "off") =>
+    row.summary.hasPage
+      ? {
+          reference: { kind: "plugin" as const, pluginId },
+          unavailable:
+            access === "off"
+              ? "Turn this plugin on to open its page."
+              : sources.pages
+                ? null
+                : "Plugin pages are unavailable on this Host.",
+        }
+      : null;
+  if (row.sandbox) {
+    const sandbox = await sandboxScreen(
+      { service: sources.service, settings: sources.settings, origin: sources.webhooks?.origin },
+      userId,
+      pluginId,
+      signal,
+    );
+    return pluginReads["plugins.get"].output.parse({
+      plugin: { ...row.summary, ...sandbox.summary },
+      ...sandbox.view,
+      ...parts,
+      page: page(sandbox.access),
+    } satisfies InstalledPluginView);
+  }
+  const [settings, local] = await Promise.all([
+    pluginSettings(sources.settings, userId),
+    row.provider ? sources.localTools?.(userId, row.provider) : undefined,
+  ]);
+  const tools = local?.[0]?.tools;
+  return pluginReads["plugins.get"].output.parse({
+    plugin: row.summary,
+    requirements: [],
+    tools:
+      tools
+        ?.slice(0, pluginDetailPreview.tools)
+        .map(({ name, readOnly }) => ({ name, description: "", readOnly })) ?? null,
+    toolCount: tools?.length ?? 0,
+    skills: null,
+    skillCount: 0,
+    schedules: [],
+    workflows: null,
+    webhooks: [],
+    webhookUnavailable: null,
+    backgroundUnavailable: null,
+    page: page(settings.find((entry) => entry.pluginId === pluginId)?.access ?? "all"),
+    ...parts,
+  } satisfies InstalledPluginView);
 }

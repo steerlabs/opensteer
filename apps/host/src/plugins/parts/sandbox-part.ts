@@ -181,3 +181,20 @@ export function buildErrorMessage(error: Readonly<Record<string, unknown>>, fall
 export function invalidPublication(message: string) {
   return raisedBeforeEffect(new OpensteerError({ code: "bad_request", message }));
 }
+
+/**
+ * What an install that did not build tells the person. The detailed diagnostic can quote source
+ * text: it goes in the approved receipt, and the log gets the engine's known stage and a fixed
+ * sentence.
+ */
+export function installFailure(error: Readonly<Record<string, unknown>>): string {
+  const stage = z
+    .enum(["source", "dependencies", "compile", "declaration", "retain", "migrate"])
+    .safeParse(error.stage).data;
+  const imported = error.code === "invalid-openapi";
+  console.warn("Plugin install failed", {
+    stage: imported ? "openapi-import" : (stage ?? "build"),
+    message: imported ? "The OpenAPI document did not compile." : "The plugin did not build.",
+  });
+  return buildErrorMessage(error, "The plugin did not build.").slice(0, 4_000);
+}

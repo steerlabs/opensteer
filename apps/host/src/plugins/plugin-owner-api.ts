@@ -2,24 +2,11 @@ import type { Command } from "@opensteer/protocol/command-table";
 import { createHash } from "node:crypto";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
-import { pluginIconRefOf } from "./plugin-icons.js";
-import {
-  ownerManagementResults,
-  EngineScheduledRunSchema,
-  EngineScheduledApprovalSchema,
-  EngineWorkflowRunSchema,
-  EngineWorkflowRunPageSchema,
-  EngineWebhookSetupSchema,
-  EngineWebhookSchema,
-} from "./engine-feature-schemas.js";
+import { ownerManagementResults, EngineWorkflowRunSchema } from "./engine-feature-schemas.js";
 import { OpensteerError, type UserId } from "@opensteer/core";
 import {
   pluginDetailPageMax,
-  pluginDetailPreview,
-  pluginLocalToolsMax,
   pluginReads,
-  pluginRunsMax,
-  pluginToolsMax,
   rpcSuccess,
   type HostApiHandlers,
   type HostApiServerContext,
@@ -30,11 +17,6 @@ import {
   type PluginCommand,
   type PluginCommandResult,
   type PluginEngineStateView,
-  type PluginLocalToolView,
-  type InstalledPluginView,
-  type PluginRequirementView,
-  type PluginSummaryView,
-  type PluginToolView,
 } from "@opensteer/protocol";
 import type {
   AgentConnectionStore,
@@ -45,41 +27,40 @@ import type {
 } from "@opensteer/database";
 import { requireSession } from "../server/rpc-context.js";
 import {
-  PluginServiceError,
   ConsentSchema,
-  type EngineAccountMetadata,
   type PluginCaller,
   type PluginConsent,
   type PluginJson,
 } from "./engine-protocol.js";
 import type { PluginService, PluginServiceState } from "./plugin-service.js";
-import { keysetPage } from "./keyset-page.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import type { CommandProposal } from "../commands/actor.js";
-import { hostError } from "./parts/sandbox-part.js";
+import { hostError, installFailure } from "./parts/sandbox-part.js";
+import {
+  accountReview,
+  catalogEntry,
+  catalogPage,
+  detailPage,
+  savedAccounts,
+  scheduleRuns,
+  webhookSetup,
+  workflowRuns,
+} from "./parts/sandbox-screens.js";
 import type { ServerPart } from "./parts/server-part.js";
-import type { CatalogueRow, PluginCatalogue } from "./plugin-catalogue.js";
+import {
+  agentInventory,
+  deviceDataTool,
+  installedList,
+  installedPage,
+  pluginScreen,
+  type LocalTool,
+  type PluginCatalogue,
+} from "./plugin-catalogue.js";
 import type { PluginHosting } from "./plugin-hosting.js";
 import type { PluginPageGateway, PluginPages } from "./plugin-page-gateway.js";
 import type { PluginPublisher, PublisherContext } from "./plugin-publisher.js";
 
-type ServerCommand = Extract<
-  PluginCommand,
-  { type: "plugins.server.start" | "plugins.server.stop" }
->;
-type PublishCommand = Extract<PluginCommand, { type: "plugins.publish" }>;
 type ConnectionCommand = Extract<PluginCommand, { type: "plugins.connection.set" }>;
-type PlaceCommand = Extract<PluginCommand, { type: "plugins.server.place" }>;
-type HostedCommand = Extract<
-  PluginCommand,
-  { type: "plugins.hosted.deploy" | "plugins.hosted.cancel" | "plugins.hosted.remove" }
->;
-type ShareCommand = Extract<
-  PluginCommand,
-  { type: "plugins.share.grant" | "plugins.share.revoke" }
->;
-type RemoveCommand = Extract<PluginCommand, { type: "plugins.remove" }>;
-type ActivateCommand = Extract<PluginCommand, { type: "plugins.version.activate" }>;
 /**
  * The person's own authority over their plugins. Every call acts as the
  * personal owner; no caller context ever comes from a client.
@@ -87,7 +68,8 @@ type ActivateCommand = Extract<PluginCommand, { type: "plugins.version.activate"
 const owner: PluginCaller = { caller: "personal", mode: "automatic" };
 /** The plugin's record and its served page changed: its open tabs and views reload. */
 const pageChange = (pluginId: string) => ({ pluginIds: [pluginId], viewPluginIds: [pluginId] });
-type LocalTool = Omit<PluginLocalToolView, "access" | "toolCount" | "readOnlyToolCount">;
+const notFound = () =>
+  new OpensteerError({ code: "not_found", message: "That item is unavailable." });
 
 type Service = Pick<
   PluginService,
@@ -164,14 +146,6 @@ export interface PluginOwnerApiOptions {
   ) => Promise<void>;
 }
 
-const settingsRow = z.object({
-  pluginId: z.string(),
-  access: z.enum(["all", "off"]),
-  author: z.enum(["catalog", "agent"]),
-  versionAuthors: z.record(z.string(), z.enum(["catalog", "agent"])),
-});
-type Settings = z.infer<typeof settingsRow>;
-
 export function pluginEngineStateView(state: PluginServiceState): PluginEngineStateView {
   const status =
     state.status === "ready"
@@ -188,125 +162,11 @@ export function pluginEngineStateView(state: PluginServiceState): PluginEngineSt
   };
 }
 
-const requirementSchema = z.object({
-  scope: z.enum(["app", "user"]),
-  provider: z.string(),
-  cardinality: z.enum(["one", "many"]),
-  definition: z.object({ name: z.string().min(1) }).passthrough(),
-});
-function requirements(plugin: { requirements: { accounts: Record<string, unknown> } }) {
-  return Object.entries(plugin.requirements.accounts).flatMap(([name, value]) => {
-    return [[name, requirementSchema.parse(value)] as const];
-  });
-}
-
-function authorOf(row: Settings | undefined, version: string | null) {
-  return (version ? row?.versionAuthors[version] : undefined) ?? row?.author ?? "agent";
-}
-
-function summary(
-  plugin: {
-    id: string;
-    name: string;
-    slug: string;
-    activeVersion: string | null;
-    requirements: { accounts: Record<string, unknown>; icons?: unknown };
-  },
-  { links, readiness }: EngineAccountMetadata,
-  row: Settings | undefined,
-): Omit<PluginSummaryView, "version" | "hasPage" | "taskId" | "server" | "updatedAt"> {
-  const required = requirements(plugin);
-  const linked = required.filter(([name, r]) =>
-    links.some((link) => link.requirement === name && link.scope === r.scope),
-  );
-  const states = Object.values(readiness).map(({ state }) => state);
-  const accountReadiness = states.includes("consent-needs-review")
-    ? "consent-needs-review"
-    : states.includes("required-but-missing")
-      ? "required-but-missing"
-      : "usable";
-  return {
-    id: plugin.id,
-    name: plugin.name.slice(0, 240),
-    slug: plugin.slug.slice(0, 240),
-    icon: null,
-    iconRef: pluginIconRefOf(plugin.requirements.icons, "plugin"),
-    author: authorOf(row, plugin.activeVersion),
-    access: row?.access ?? "all",
-    activeVersion: plugin.activeVersion,
-    status:
-      plugin.activeVersion === null
-        ? "not-built"
-        : accountReadiness === "usable"
-          ? "ready"
-          : "needs-account",
-    accountReadiness,
-    accounts: { required: required.length, linked: linked.length },
-  };
-}
-
-function each<T>(values: unknown[], schema: z.ZodType<T>, max: number): T[] {
-  const result: T[] = [];
-  for (const value of values) {
-    if (result.length >= max) break;
-    result.push(schema.parse(value));
-  }
-  return result;
-}
-const iso = (value: unknown) => {
-  if (typeof value !== "string" && !(value instanceof Date)) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? null : date.toISOString();
-};
-const clip = (value: unknown, max: number) =>
-  typeof value === "string" ? value.slice(0, max) : "";
-
-const nameKey = (item: { name: string }) => item.name;
-const notFound = () =>
-  new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-/** A provider no installed plugin names any more still reads as a word, not an identifier. */
-function providerTitle(provider: string) {
-  const words = provider.replace(/[-_]+/gu, " ").trim();
-  return words ? `${words[0]!.toLocaleUpperCase()}${words.slice(1)}` : provider;
-}
-
-const webhookView = (w: z.infer<typeof EngineWebhookSchema>) => ({
-  id: w.id,
-  name: w.name.slice(0, 240),
-  status: w.status,
-  failure: w.failure,
-  account: w.sourceAccount,
-  createdAt: w.createdAt,
-});
-
-type EngineDetail = Awaited<ReturnType<Service["detail"]>>;
-/** A plugin's tools, skills and versions whole, in the shapes the detail and its pages send. */
-function sections(detail: EngineDetail) {
-  const tools: PluginToolView[] | null = detail.tools
-    ? each(
-        detail.tools.items,
-        z.object({
-          name: z.string().min(1),
-          description: z.string().optional(),
-          readOnly: z.boolean().optional(),
-        }),
-        detail.tools.items.length,
-      ).map((tool) => ({
-        name: tool.name.slice(0, 240),
-        description: (tool.description ?? "").slice(0, 2_000),
-        readOnly: tool.readOnly === true,
-      }))
-    : null;
-  const skills =
-    detail.skills === null
-      ? null
-      : detail.skills.skills.map((skill) => ({
-          name: skill.name.slice(0, 240),
-          description: (skill.description ?? "").slice(0, 2_000),
-        }));
-  return { tools, skills };
-}
-
+/**
+ * The person's plugin reads and every plugin command, routed: a read to the catalogue or the
+ * sandbox's screens, a command to the publisher, a part, hosting or the engine. Nothing is decided
+ * here but who the command acts as and which plugin's queue it waits in.
+ */
 export class PluginOwnerApi {
   engineState(): PluginEngineStateView {
     return pluginEngineStateView(this.#options.service.state());
@@ -332,143 +192,17 @@ export class PluginOwnerApi {
     await this.#options.assertOwner(session.user.id);
     return session;
   }
-  /** Access for every plugin, and authors for only the versions named. */
-  async #settings(
-    userId: UserId,
-    versions: readonly { pluginId: string; version: string | null }[] = [],
-  ) {
-    const named = versions.flatMap(({ pluginId, version }) =>
-      version ? [{ pluginId, version }] : [],
-    );
-    const [rows, authors] = await Promise.all([
-      this.#options.settings.settings(userId),
-      this.#options.settings.versionAuthors(userId, named),
-    ]);
-    return z.array(settingsRow).parse(
-      rows.map((row) => ({
-        ...row,
-        versionAuthors: Object.fromEntries(
-          named.flatMap(({ pluginId, version }) => {
-            const author = authors.get(`${pluginId}\u0000${version}`);
-            return pluginId === row.pluginId && author ? [[version, author]] : [];
-          }),
-        ),
-      })),
-    );
-  }
   #call<T>(promise: Promise<T>): Promise<T> {
     return promise.catch(hostError);
   }
 
-  async #webhookIssue(urls: readonly string[]) {
-    const origin = await this.webhooks?.origin();
-    if (!origin)
-      return "No public callback address is currently available. Webhooks cannot be received; enable Connect or use a public Host address.";
-    return urls.some((url) => new URL(url).origin !== origin)
-      ? "This webhook uses a previous public address. Remove it and reconnect its source to register the current address."
-      : null;
-  }
-
-  /**
-   * The first screen of Plugins, or of Apps with `hasPage`: one page of the inventory by name.
-   * A sandbox plugin's account status comes from the engine when the engine is running; a list
-   * never waits for the engine and never starts it. Local tools come from the device stack.
-   */
-  async installed(userId: UserId, filter: PluginsInstalledFilter = {}, signal?: AbortSignal) {
-    const [page, settings, local] = await Promise.all([
-      this.#page(userId, filter, undefined, signal),
-      this.#settings(userId),
-      this.#options.localTools?.(userId) ?? [],
-    ]);
-    const access = (id: string) => settings.find((row) => row.pluginId === id)?.access ?? "all";
-    return {
-      engine: this.engineState(),
-      plugins: page.plugins,
-      cursor: page.cursor,
-      local: local
-        .slice(0, pluginLocalToolsMax)
-        .map(({ tools, ...tool }) => ({
-          ...tool,
-          toolCount: tools.length,
-          readOnlyToolCount: tools.filter(({ readOnly }) => readOnly).length,
-          access: access(tool.pluginId ?? tool.id),
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    };
-  }
-
-  /** One page of installed plugins, with the engine's account status for this page's rows. */
-  async #page(
-    userId: UserId,
-    filter: PluginsInstalledFilter,
-    cursor?: string,
-    signal?: AbortSignal,
-  ): Promise<{ plugins: PluginSummaryView[]; cursor: string | null }> {
-    const page = await this.#options.catalogue.list(userId, filter, cursor);
-    const sandboxed = page.items.filter((row) => row.sandbox).map((row) => row.summary.id);
-    const engine =
-      sandboxed.length && this.#options.service.state().status === "ready"
-        ? await this.#options.service
-            .installed({ plugins: sandboxed }, owner, signal)
-            .catch((error: unknown) => {
-              if (error instanceof PluginServiceError && error.code === "unavailable") return [];
-              return hostError(error);
-            })
-        : [];
-    const settings = engine.length
-      ? await this.#settings(
-          userId,
-          engine.map(({ plugin }) => ({ pluginId: plugin.id, version: plugin.activeVersion })),
-        )
-      : [];
-    return {
-      plugins: page.items.map((row) => {
-        const installed = engine.find(({ plugin }) => plugin.id === row.summary.id);
-        return installed
-          ? {
-              ...row.summary,
-              ...summary(
-                installed.plugin,
-                installed,
-                settings.find((entry) => entry.pluginId === row.summary.id),
-              ),
-            }
-          : row.summary;
-      }),
-      cursor: page.cursor,
-    };
-  }
-
-  /**
-   * Every plugin an agent may see, as its list shows it: the inventory cut to what `visible`
-   * holds, each with where its server runs. A server that serves a page carries the local URL its
-   * computer calls it at, and every server the provider its tools list under.
-   */
-  async agentInventory(
+  /** Every plugin an agent may see, as its list shows it: the inventory cut to `visible`. */
+  agentInventory(
     userId: UserId,
     visible: (pluginId: string, provider: string | null) => boolean,
     filter: PluginsInstalledFilter = {},
   ) {
-    const { items } = await this.#options.catalogue.list(userId, filter, undefined, 500);
-    return items.flatMap((row) => {
-      const { summary: plugin, provider } = row;
-      if (!visible(plugin.id, provider)) return [];
-      return [
-        {
-          id: plugin.id,
-          name: plugin.name,
-          namespace: row.namespace,
-          sandbox: row.sandbox,
-          version: plugin.version,
-          hasPage: plugin.hasPage,
-          provider,
-          server: plugin.server && {
-            ...plugin.server,
-            ...(row.localUrl ? { localUrl: row.localUrl } : {}),
-          },
-        },
-      ];
-    });
+    return agentInventory(this.#options.catalogue, userId, visible, filter);
   }
 
   /** The engine's version ID of a plugin's numbered version, when it has a sandbox. */
@@ -483,291 +217,28 @@ export class PluginOwnerApi {
     return items.map(({ version, active }) => ({ version, active }));
   }
 
-  /**
-   * One plugin with everything its screen shows: its accounts, tools and background work when it
-   * has a sandbox, its server part, who it is shared with and its cloud copy. Outside the owner's
-   * plugins it reads as not found.
-   */
-  async detail(userId: UserId, pluginId: string, signal?: AbortSignal) {
-    const detail = await this.#options.catalogue.detail(userId, pluginId, { refreshCloud: true });
-    if (!detail) throw notFound();
-    const { row, plugin: _plugin, ...parts } = detail;
-    if (row.sandbox) return this.#engineDetail(userId, row, parts, signal);
-    const [settings, local] = await Promise.all([
-      this.#settings(userId),
-      row.provider ? this.#options.localTools?.(userId, row.provider) : undefined,
-    ]);
-    const tools = local?.[0]?.tools;
-    return pluginReads["plugins.get"].output.parse({
-      plugin: row.summary,
-      requirements: [],
-      tools:
-        tools
-          ?.slice(0, pluginDetailPreview.tools)
-          .map(({ name, readOnly }) => ({ name, description: "", readOnly })) ?? null,
-      toolCount: tools?.length ?? 0,
-      skills: null,
-      skillCount: 0,
-      schedules: [],
-      workflows: null,
-      webhooks: [],
-      webhookUnavailable: null,
-      backgroundUnavailable: null,
-      page: row.summary.hasPage
-        ? this.#pageView(
-            pluginId,
-            settings.find((entry) => entry.pluginId === pluginId),
-          )
-        : null,
-      ...parts,
-    } satisfies InstalledPluginView);
+  /** One plugin with everything its screen shows; outside the owner's plugins, not found. */
+  detail(userId: UserId, pluginId: string, signal?: AbortSignal) {
+    return pluginScreen(this.#options, userId, pluginId, signal);
   }
 
-  async #engineDetail(
-    userId: UserId,
-    row: CatalogueRow,
-    parts: Pick<InstalledPluginView, "versions" | "versionCount" | "server" | "share" | "hosted">,
-    signal?: AbortSignal,
-  ) {
-    const pluginId = row.summary.id;
-    const service = this.#options.service;
-    const [detail, accounts] = await Promise.all([
-      this.#call(service.detail({ plugin: pluginId }, owner, signal)),
-      this.#call(service.accounts({}, owner, signal)),
-    ]);
-    const settings = await this.#settings(userId, [
-      { pluginId, version: detail.plugin.activeVersion },
-    ]);
-    const settingsOf = settings.find((entry) => entry.pluginId === pluginId);
-    const plugin = detail.plugin;
-    const requirementViews: PluginRequirementView[] = requirements(plugin)
-      .slice(0, 50)
-      .map(([name, r]) => {
-        const readiness = detail.readiness[name]!;
-        return {
-          name,
-          scope: r.scope,
-          provider: r.provider,
-          providerName: r.definition.name.slice(0, 240),
-          cardinality: r.cardinality,
-          readiness: readiness.state,
-          consent: readiness.consent,
-          links: detail.links
-            .filter((link) => link.requirement === name && link.scope === r.scope)
-            .slice(0, 50)
-            .map((link) => {
-              const account = accounts.find((entry) => entry.id === link.account);
-              return {
-                account: {
-                  id: link.account,
-                  provider: r.provider,
-                  label: (account?.label || link.account).slice(0, 240),
-                },
-                current: link.current,
-              };
-            }),
-        };
-      });
-    const { tools, skills } = sections(detail);
-    const view: InstalledPluginView = {
-      plugin: { ...row.summary, ...summary(plugin, detail, settingsOf) },
-      requirements: requirementViews,
-      ...(detail.importWarnings ? { importWarnings: detail.importWarnings } : {}),
-      tools:
-        tools && keysetPage(tools, nameKey, { scope: "", max: pluginDetailPreview.tools }).items,
-      toolCount: detail.toolCount,
-      skills:
-        skills && keysetPage(skills, nameKey, { scope: "", max: pluginDetailPreview.skills }).items,
-      skillCount: detail.skillCount,
-      ...parts,
-      schedules: detail.schedules.slice(0, 50).map((schedule) => ({
-        name: schedule.name.slice(0, 240),
-        tool: schedule.tool.slice(0, 240),
-        timing:
-          schedule.timing.kind === "interval"
-            ? schedule.timing
-            : {
-                kind: "cron" as const,
-                expression: schedule.timing.calendar.expression.slice(0, 200),
-                timezone: schedule.timing.calendar.timezone.slice(0, 100),
-              },
-        settings: schedule.settings
-          ? {
-              id: schedule.settings.id,
-              enabled: schedule.settings.enabled,
-              nextAt: iso(schedule.settings.nextAt),
-              running: schedule.settings.activeRun !== null,
-              accountRequired: schedule.settings.accountRequired?.slice(0, 240) ?? null,
-            }
-          : null,
-      })),
-      workflows:
-        detail.workflows === null
-          ? null
-          : detail.workflows.slice(0, 50).map((workflow) => ({
-              name: workflow.name.slice(0, 240),
-              description: workflow.description?.slice(0, 2_000) ?? null,
-              inputSchema: workflow.inputSchema,
-            })),
-      webhooks: detail.webhooks.slice(0, 50).map(webhookView),
-      backgroundUnavailable:
-        settingsOf?.access === "off"
-          ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
-          : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
-            ? "Review and link the changed account declaration before this plugin can run."
-            : null,
-      webhookUnavailable: await this.#webhookIssue(
-        detail.webhooks.map((webhook) => webhook.callbackUrl),
-      ),
-      page: row.summary.hasPage ? this.#pageView(pluginId, settingsOf) : null,
-    };
-    return pluginReads["plugins.get"].output.parse(view);
-  }
-
-  #pageView(pluginId: string, row: Settings | undefined) {
-    return {
-      reference: { kind: "plugin" as const, pluginId },
-      unavailable:
-        row?.access === "off"
-          ? "Turn this plugin on to open its page."
-          : this.pages
-            ? null
-            : "Plugin pages are unavailable on this Host.",
-    };
-  }
-
-  async review(
+  review(
     input: { pluginId: string; requirement: string; scope: "app" | "user" },
     userId: UserId,
     signal?: AbortSignal,
   ) {
-    const service = this.#options.service;
-    const target = { plugin: input.pluginId, requirement: input.requirement, scope: input.scope };
-    const [[detail], accounts] = await Promise.all([
-      this.#call(service.installed({ plugins: [input.pluginId] }, owner, signal)),
-      this.#call(service.accounts({}, owner, signal)),
-    ]);
-    const requirement =
-      detail &&
-      requirements(detail.plugin).find(
-        ([name, r]) => name === input.requirement && r.scope === input.scope,
-      )?.[1];
-    if (!detail || !requirement)
-      throw new OpensteerError({
-        code: "conflict",
-        reason: "plugin-consent-changed",
-        message: "This plugin no longer asks for that account.",
-      });
-    const consent =
-      detail.readiness[input.requirement]?.consent ??
-      (await this.#call(service.reviewAccountLink(target, owner, signal)));
-    const settings = await this.#settings(userId, [
-      { pluginId: input.pluginId, version: detail.plugin.activeVersion },
-    ]);
-    const fieldSchema = z.object({
-      type: z.enum(["string", "number", "integer", "boolean"]),
-      title: z.string().optional(),
-      description: z.string().optional(),
-      enum: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
-    });
-    const nullable = z.object({
-      anyOf: z.array(z.unknown()),
-      title: z.string().optional(),
-      description: z.string().optional(),
-    });
-    const methods = Object.entries(
-      z.record(z.string(), z.unknown()).catch({}).parse(requirement.definition.auth),
-    )
-      .flatMap(([method, value]) => {
-        const declared = z
-          .object({
-            type: z.literal("secrets"),
-            label: z.string(),
-            fields: z.object({
-              properties: z.record(z.string(), z.unknown()),
-              required: z.array(z.string()).optional(),
-            }),
-            plain: z.array(z.string()).optional(),
-          })
-          .safeParse(value);
-        if (!declared.success) return [];
-        const fields = Object.entries(declared.data.fields.properties).flatMap(([name, raw]) => {
-          let field = fieldSchema.safeParse(raw).data;
-          if (!field) {
-            const wrapped = nullable.safeParse(raw).data;
-            const inner = wrapped?.anyOf
-              .map((option) => fieldSchema.safeParse(option).data)
-              .find((option) => option !== undefined);
-            if (inner && wrapped)
-              field = {
-                ...inner,
-                ...(wrapped.title ? { title: wrapped.title } : {}),
-                ...(wrapped.description ? { description: wrapped.description } : {}),
-              };
-          }
-          if (!field) return [];
-          return [
-            {
-              name: name.slice(0, 240),
-              title: (field.title ?? name).slice(0, 240),
-              description: field.description?.slice(0, 1_000) ?? null,
-              type: field.type,
-              choices: field.enum?.slice(0, 100) ?? null,
-              required: declared.data.fields.required?.includes(name) ?? false,
-              plain: declared.data.plain?.includes(name) ?? false,
-            },
-          ];
-        });
-        return [{ method, label: declared.data.label.slice(0, 240) || method, fields }];
-      })
-      .slice(0, 8);
-    const row = settings.find((entry) => entry.pluginId === input.pluginId);
-    return pluginReads["plugins.account.review"].output.parse({
-      plugin: {
-        id: detail.plugin.id,
-        name: detail.plugin.name.slice(0, 240),
-        author: authorOf(row, detail.plugin.activeVersion),
-      },
-      requirement: {
-        name: input.requirement,
-        scope: input.scope,
-        provider: requirement.provider,
-        providerName: requirement.definition.name.slice(0, 240),
-        cardinality: requirement.cardinality,
-      },
-      consent,
-      methods,
-      signIn: Object.values(
-        z.record(z.string(), z.unknown()).catch({}).parse(requirement.definition.auth),
-      ).some((value) => z.object({ type: z.literal("oauth2") }).safeParse(value).success),
-      accounts: accounts
-        .filter((account) => account.provider === requirement.provider)
-        .slice(0, 100)
-        .map((account) => ({
-          id: account.id,
-          provider: account.provider,
-          label: account.label.slice(0, 240),
-        })),
-      linked: each(
-        detail.links,
-        z.object({ requirement: z.string(), scope: z.string(), account: z.string() }),
-        500,
-      )
-        .filter((link) => link.requirement === input.requirement && link.scope === input.scope)
-        .map((link) => link.account)
-        .slice(0, 50),
-    });
+    return accountReview(this.#options, input, userId, signal);
   }
 
   async callTool(...args: Parameters<NonNullable<PluginOwnerApiOptions["call"]>>) {
-    if (!this.#options.call)
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    if (!this.#options.call) throw notFound();
     return this.#options.call(...args);
   }
 
   /** The reads, registered on a personal Host only. */
   reads(): Pick<HostApiHandlers, keyof typeof pluginReads> {
-    const service = this.#options.service;
+    const { service, catalogue } = this.#options;
+    const origin = this.webhooks?.origin;
     return {
       "plugins.call": async (input, context) => {
         const session = await this.#owner(context);
@@ -790,35 +261,18 @@ export class PluginOwnerApi {
       },
       "plugins.installed.list": async (input, context) => {
         const session = await this.#owner(context);
-        return rpcSuccess(await this.installed(session.user.id, input, context.signal));
+        const list = await installedList(this.#options, session.user.id, input, context.signal);
+        return rpcSuccess({ engine: this.engineState(), ...list });
       },
       "plugins.installed.page": async ({ cursor, ...filter }, context) => {
         const session = await this.#owner(context);
-        return rpcSuccess(await this.#page(session.user.id, filter, cursor, context.signal));
+        return rpcSuccess(
+          await installedPage(this.#options, session.user.id, filter, cursor, context.signal),
+        );
       },
       "devices.data-tools.get": async (input, context) => {
         const session = await this.#owner(context);
-        const [local, settings] = await Promise.all([
-          input.id.startsWith("app_device_")
-            ? (this.#options.localTools?.(session.user.id, input.id) ?? [])
-            : [],
-          this.#settings(session.user.id),
-        ]);
-        const tool = local.find((entry) => entry.id === input.id && entry.kind === "device-app");
-        if (!tool)
-          throw new OpensteerError({
-            code: "not_found",
-            message:
-              "This isn't available to agents anymore. It may have been removed on its device.",
-          });
-        const tools = tool.tools.slice(0, pluginToolsMax);
-        return rpcSuccess({
-          ...tool,
-          tools,
-          toolCount: tool.tools.length,
-          readOnlyToolCount: tool.tools.filter(({ readOnly }) => readOnly).length,
-          access: settings.find((row) => row.pluginId === tool.id)?.access ?? "all",
-        });
+        return rpcSuccess(await deviceDataTool(this.#options, session.user.id, input.id));
       },
       "plugins.hosted.logs": async (input, context) => {
         const session = await this.#owner(context);
@@ -837,16 +291,7 @@ export class PluginOwnerApi {
       },
       "plugins.tools.list": async (input, context) => {
         await this.#owner(context);
-        const page = await this.#call(
-          service.detailSection(
-            {
-              plugin: input.pluginId,
-              section: "tools",
-              ...(input.cursor ? { cursor: input.cursor } : {}),
-            },
-            owner,
-          ),
-        );
+        const page = await detailPage(service, input.pluginId, "tools", input.cursor);
         return rpcSuccess({
           tools: z
             .array(z.object({ name: z.string(), description: z.string(), readOnly: z.boolean() }))
@@ -856,16 +301,7 @@ export class PluginOwnerApi {
       },
       "plugins.skills.list": async (input, context) => {
         await this.#owner(context);
-        const page = await this.#call(
-          service.detailSection(
-            {
-              plugin: input.pluginId,
-              section: "skills",
-              ...(input.cursor ? { cursor: input.cursor } : {}),
-            },
-            owner,
-          ),
-        );
+        const page = await detailPage(service, input.pluginId, "skills", input.cursor);
         return rpcSuccess({
           skills: z
             .array(z.object({ name: z.string(), description: z.string() }))
@@ -875,7 +311,7 @@ export class PluginOwnerApi {
       },
       "plugins.versions.list": async (input, context) => {
         const session = await this.#owner(context);
-        const page = await this.#options.catalogue.versions(session.user.id, input.pluginId, {
+        const page = await catalogue.versions(session.user.id, input.pluginId, {
           max: pluginDetailPageMax,
           ...(input.cursor ? { cursor: input.cursor } : {}),
         });
@@ -884,22 +320,7 @@ export class PluginOwnerApi {
       },
       "plugins.catalog.list": async (input, context) => {
         await this.#owner(context);
-        const page = await this.#call(
-          service.catalogList(
-            {
-              ...(input.search?.trim() ? { search: input.search.trim() } : {}),
-              ...(input.cursor ? { cursor: input.cursor } : {}),
-              limit: input.limit ?? 30,
-            },
-            owner,
-          ),
-        );
-        return rpcSuccess({
-          items: page.items.map(catalogEntry),
-          cursor: page.cursor && page.cursor.length <= 2_048 ? page.cursor : null,
-          // The engine lists an unread feed as empty; the person must not read that as no plugins.
-          catalog: page.feed.status === "listed" ? ("listed" as const) : ("unavailable" as const),
-        });
+        return rpcSuccess(await catalogPage(service, input));
       },
       "plugins.catalog.get": async (input, context) => {
         await this.#owner(context);
@@ -913,41 +334,7 @@ export class PluginOwnerApi {
       },
       "plugins.accounts.list": async (_input, context) => {
         await this.#owner(context);
-        const [accounts, installed] = await Promise.all([
-          this.#call(service.accounts({}, owner)),
-          this.#call(service.installed({}, owner)),
-        ]);
-        const providerNames = new Map<string, string>();
-        const linked = new Map<string, Map<string, string>>();
-        for (const { plugin, links } of installed) {
-          for (const [, requirement] of requirements(plugin))
-            providerNames.set(requirement.provider, requirement.definition.name);
-          for (const { account } of links)
-            linked.set(
-              account,
-              (linked.get(account) ?? new Map()).set(plugin.id, plugin.name.slice(0, 240)),
-            );
-        }
-        return rpcSuccess({
-          accounts: accounts
-            .slice(0, 500)
-            .map((account) => ({
-              id: account.id,
-              provider: account.provider,
-              providerName: (
-                providerNames.get(account.provider) ?? providerTitle(account.provider)
-              ).slice(0, 240),
-              label: account.label.slice(0, 240),
-              links: [...(linked.get(account.id) ?? [])]
-                .map(([pluginId, pluginName]) => ({ pluginId, pluginName }))
-                .sort((a, b) => a.pluginName.localeCompare(b.pluginName))
-                .slice(0, 50),
-            }))
-            .sort(
-              (a, b) =>
-                a.providerName.localeCompare(b.providerName) || a.label.localeCompare(b.label),
-            ),
-        });
+        return rpcSuccess(await savedAccounts(service));
       },
       "plugins.account.review": async (input, context) => {
         const session = await this.#owner(context);
@@ -955,137 +342,19 @@ export class PluginOwnerApi {
       },
       "plugins.schedule.runs": async (input, context) => {
         await this.#owner(context);
-        const [pending, history] = await Promise.all([
-          this.#call(
-            service.scheduleApprovals(
-              {
-                plugin: input.pluginId,
-                ...(input.cursor ? { cursor: input.cursor } : {}),
-              },
-              owner,
-            ),
-          ),
-          input.cursor
-            ? []
-            : this.#call(
-                service.manage(
-                  {
-                    operation: "schedules.runs",
-                    input: {
-                      app: input.pluginId,
-                      limit: pluginRunsMax,
-                      ...(input.pending ? { pending: true } : {}),
-                    },
-                  },
-                  owner,
-                ),
-              ),
-        ]);
-        const recent = z.array(EngineScheduledRunSchema).parse(history).slice(0, pluginRunsMax);
-        const invocations = new Map(
-          await Promise.all(
-            pending.runs.map(async ({ id }) => {
-              const raw = await this.#call(
-                service
-                  .manage(
-                    {
-                      operation: "schedules.approval",
-                      input: { run: id },
-                    },
-                    owner,
-                  )
-                  .catch((error: unknown) => {
-                    if (error instanceof PluginServiceError && error.tag === "ScheduleNotFound")
-                      return null;
-                    throw error;
-                  }),
-              );
-              if (raw === null) return [id, null] as const;
-              const { invocation } = EngineScheduledApprovalSchema.parse(raw);
-              return [id, { tool: invocation.tool, arguments: invocation.input }] as const;
-            }),
-          ),
-        );
-        const view = (run: z.infer<typeof EngineScheduledRunSchema>) => ({
-          id: run.id,
-          schedule: run.name.slice(0, 240) || run.id,
-          status: run.status,
-          scheduledAt: iso(run.scheduledAt),
-          expiresAt: iso(run.expiresAt),
-          failure: run.failure?.slice(0, 1_000) ?? null,
-          approval: invocations.get(run.id) ?? null,
-        });
-        return rpcSuccess({
-          cursor: pending.next,
-          pending: pending.runs.filter(({ id }) => invocations.get(id)).map(view),
-          runs: recent.map(view),
-        });
+        return rpcSuccess(await scheduleRuns(service, input));
       },
       "plugins.workflow.runs": async (input, context) => {
         const session = await this.#owner(context);
         // Workflows run only in a sandbox: a plugin without one truthfully has none.
-        const row = await this.#options.catalogue.row(session.user.id, input.pluginId);
+        const row = await catalogue.row(session.user.id, input.pluginId);
         if (!row) throw notFound();
         if (!row.sandbox) return rpcSuccess({ runs: [], cursor: null });
-        const page = EngineWorkflowRunPageSchema.parse(
-          await this.#call(
-            service.manage(
-              {
-                operation: "workflowRuns.list",
-                input: {
-                  app: input.pluginId,
-                  limit: String(pluginRunsMax),
-                  live: true,
-                  ...(input.workflow ? { workflow: input.workflow } : {}),
-                  ...(input.runIds ? { runIds: input.runIds } : {}),
-                  ...(input.cursor ? { cursor: input.cursor } : {}),
-                },
-              },
-              owner,
-            ),
-          ),
-        );
-        return rpcSuccess({
-          runs: page.items.slice(0, pluginRunsMax).map((run) => ({
-            id: run.id,
-            workflow: run.workflow.slice(0, 240),
-            status: run.status,
-            createdAt: run.createdAt.slice(0, 64),
-            failure:
-              (run.status === "errored" ? (run.failure?.message ?? run.error) : null)?.slice(
-                0,
-                1_000,
-              ) ?? null,
-          })),
-          cursor: page.next && page.next.length <= 512 ? page.next : null,
-        });
+        return rpcSuccess(await workflowRuns(service, input));
       },
       "plugins.webhook.setup.get": async (input, context) => {
         await this.#owner(context);
-        const setup = EngineWebhookSetupSchema.parse(
-          await this.#call(
-            service.manage(
-              {
-                operation: "webhookSetup.read",
-                input: { app: input.pluginId, subscription: input.webhookId },
-              },
-              owner,
-            ),
-          ),
-        );
-        return rpcSuccess({
-          unavailable: await this.#webhookIssue([setup.subscription.callbackUrl]),
-          step: setup.step,
-          webhook: webhookView(setup.subscription),
-          callbackUrl: setup.subscription.callbackUrl.slice(0, 2_048),
-          instructions: setup.step !== "done" ? setup.instructions.slice(0, 8_000) : null,
-          revision: setup.step === "configure" ? setup.revision.slice(0, 200) : null,
-          stateSchema: setup.step === "configure" ? setup.stateSchema : null,
-          signingSecret:
-            setup.step === "configure" && "value" in setup.signingSecret
-              ? setup.signingSecret.value.slice(0, 1_000)
-              : null,
-        });
+        return rpcSuccess(await webhookSetup({ service, origin }, input));
       },
     };
   }
@@ -1096,36 +365,11 @@ export class PluginOwnerApi {
     const key = `${session.user.id}:${command.type}:${command.idempotencyKey}`;
     const existing = this.#recent.get(key);
     if (existing) return existing;
-    const run = async () => {
-      // An agent's start the person approved runs under that agent, as one the door ran now.
-      if (command.type === "plugins.workflow.start" && proposal?.subject)
-        await this.#options.recordWorkflowStart?.(
-          session.user.id,
-          proposal.subject,
-          command.pluginId,
-          workflowStartKey(session.user.id, command),
-        );
-      return this.#run(command, session.user.id, session.id, proposal);
-    };
-    const versioned =
-      command.type === "plugins.publish" ||
-      command.type === "plugins.connection.set" ||
-      command.type === "plugins.version.activate" ||
-      command.type === "plugins.server.start" ||
-      command.type === "plugins.server.stop" ||
-      command.type === "plugins.server.place" ||
-      command.type === "plugins.hosted.deploy" ||
-      command.type === "plugins.hosted.cancel" ||
-      command.type === "plugins.hosted.remove" ||
-      command.type === "plugins.share.grant" ||
-      command.type === "plugins.share.revoke" ||
-      command.type === "plugins.rename" ||
-      command.type === "plugins.server.secrets.set" ||
-      command.type === "plugins.remove";
+    const run = () => this.#run(command, session.user.id, session.id, proposal);
     // One change at a time per plugin; a new plugin's publish is alone under its own key.
     const queueKey =
-      versioned &&
-      (command.pluginId ??
+      queuedForPerson.has(command.type) &&
+      (("pluginId" in command && command.pluginId) ||
         (command.type === "plugins.publish" && `new:${session.user.id}:${command.idempotencyKey}`));
     const result = queueKey ? this.#versions.run(queueKey, run) : run();
     this.#recent.set(key, result);
@@ -1140,41 +384,7 @@ export class PluginOwnerApi {
    * on; any other acts as the owner, its attempt recorded by the door under that admission.
    */
   async agentCommand(command: PluginCommand, authority: CommandAuthority) {
-    const userId = authority.caller.userId;
-    const run = async (): Promise<PluginCommandResult> => {
-      if (command.type === "plugins.publish") return this.#publish(command, userId, authority);
-      if (command.type === "plugins.remove") return this.#remove(command, userId, authority);
-      if (command.type === "plugins.version.activate")
-        return this.#activate(command, userId, authority);
-      if (command.type === "plugins.share.grant" || command.type === "plugins.share.revoke")
-        return this.#share(command, userId, authority);
-      if (command.type === "plugins.schedule.configure")
-        return this.#configureSchedule(
-          command,
-          authority.subject,
-          JSON.stringify([authority.caller.key, command.idempotencyKey]),
-          userId,
-        );
-      if (command.type === "plugins.connection.set")
-        return this.#setConnection(userId, command, authority.subject, authority.identity);
-      if (command.type === "plugins.server.place") return this.#place(command, userId, authority);
-      if (
-        command.type === "plugins.hosted.deploy" ||
-        command.type === "plugins.hosted.cancel" ||
-        command.type === "plugins.hosted.remove"
-      )
-        return this.#hosted(command, userId, authority);
-      if (command.type === "plugins.server.start" || command.type === "plugins.server.stop")
-        return this.#serverState(userId, command, authority);
-      if (command.type === "plugins.workflow.start")
-        await this.#options.recordWorkflowStart?.(
-          userId,
-          authority.subject,
-          command.pluginId,
-          workflowStartKey(userId, command),
-        );
-      return this.#run(command, userId, null);
-    };
+    const run = () => this.#run(command, authority.caller.userId, null, undefined, authority);
     const queueKey =
       ("pluginId" in command && command.pluginId) ||
       (command.type === "plugins.publish" &&
@@ -1196,53 +406,6 @@ export class PluginOwnerApi {
     };
   }
 
-  /** A plugin's cloud copy: the page source of its active version is what ships. */
-  async #hosted(
-    command: HostedCommand,
-    userId: UserId,
-    authority?: CommandAuthority,
-  ): Promise<PluginCommandResult> {
-    const { hosting } = this.#options;
-    const actor = authority
-      ? ({ kind: "agent", authority } as const)
-      : ({ kind: "person", ownerId: userId } as const);
-    let result: PluginCommandResult;
-    if (command.type === "plugins.hosted.deploy")
-      result = { type: command.type, ...(await hosting.deploy(actor, command)) };
-    else {
-      await (command.type === "plugins.hosted.cancel"
-        ? hosting.cancel(actor, command)
-        : hosting.remove(actor, command));
-      result = { type: command.type };
-    }
-    this.#options.changed(userId, { pluginIds: [command.pluginId] });
-    return result;
-  }
-
-  /** Who other than the person may open a plugin's page: stored pages and a server's page. */
-  async #share(
-    command: ShareCommand,
-    userId: UserId,
-    authority?: CommandAuthority,
-  ): Promise<PluginCommandResult> {
-    const { hosting } = this.#options;
-    const actor = authority
-      ? ({ kind: "agent", authority } as const)
-      : ({ kind: "person", ownerId: userId } as const);
-    const result: PluginCommandResult =
-      command.type === "plugins.share.grant"
-        ? {
-            type: command.type,
-            pluginId: command.pluginId,
-            shared: true,
-            next: appShareNext,
-            ...(await hosting.grantAccess(actor, command)),
-          }
-        : { type: command.type, ...(await hosting.revokeAccess(actor, command)) };
-    this.#options.changed(userId, { pluginIds: [command.pluginId] });
-    return result;
-  }
-
   async #setConnection(
     userId: UserId,
     command: ConnectionCommand,
@@ -1261,82 +424,6 @@ export class PluginOwnerApi {
     this.#options.bindingChanged?.(userId);
     this.#options.changed(userId);
     return { type: command.type } as const;
-  }
-
-  /** Starts or stops the server part; the part announces its own change. */
-  async #serverState(
-    userId: UserId,
-    command: ServerCommand,
-    authority?: CommandAuthority,
-    proposal?: CommandProposal,
-  ) {
-    const input = {
-      ...this.#context(userId, authority, proposal),
-      command,
-      pluginId: command.pluginId,
-    };
-    await (command.type === "plugins.server.start"
-      ? this.#options.server.start(input)
-      : this.#options.server.stop(input));
-    return { type: command.type } as const;
-  }
-
-  async #publish(
-    command: PublishCommand,
-    userId: UserId,
-    authority?: CommandAuthority,
-    proposal?: CommandProposal,
-  ) {
-    const published = await this.#options.publisher.publish(
-      this.#context(userId, authority, proposal),
-      command,
-    );
-    this.#options.bindingChanged?.(userId);
-    const { pagePublished } = this.#options;
-    // Counting is never part of the publication: a failed read only goes uncounted.
-    if (pagePublished)
-      void this.#options.catalogue
-        .row(userId, published.pluginId)
-        .then((row) => row?.summary.hasPage && pagePublished())
-        .catch(() => {});
-    return { type: command.type, ...published };
-  }
-
-  async #activate(
-    command: ActivateCommand,
-    userId: UserId,
-    authority?: CommandAuthority,
-    proposal?: CommandProposal,
-  ): Promise<PluginCommandResult> {
-    await this.#options.publisher
-      .activate(this.#context(userId, authority, proposal), command)
-      .catch(hostError);
-    return { type: command.type };
-  }
-
-  async #remove(
-    command: RemoveCommand,
-    userId: UserId,
-    authority?: CommandAuthority,
-    proposal?: CommandProposal,
-  ): Promise<PluginCommandResult> {
-    await this.#options.publisher
-      .remove(this.#context(userId, authority, proposal), command)
-      .catch(hostError);
-    return { type: command.type };
-  }
-
-  async #place(
-    command: PlaceCommand,
-    userId: UserId,
-    authority?: CommandAuthority,
-    proposal?: CommandProposal,
-  ) {
-    const placed = await this.#options.publisher.place(
-      this.#context(userId, authority, proposal),
-      command,
-    );
-    return { type: command.type, ...placed };
   }
 
   async #configureSchedule(
@@ -1364,14 +451,27 @@ export class PluginOwnerApi {
     return { type: command.type } as const;
   }
 
+  /**
+   * One plugin command. `authority` is an agent the door admitted; without it the person asked,
+   * with `proposal` when they approved an agent's Request. A command in
+   * `pluginCommandsAdmittedAtEffect` carries the agent to where it writes; any other acts as the
+   * owner.
+   */
   async #run(
     command: PluginCommand,
     userId: UserId,
     /** The person's session; null for an agent the door admitted, which links no account. */
     sessionId: string | null,
     proposal?: CommandProposal,
+    authority?: CommandAuthority,
   ): Promise<PluginCommandResult> {
-    const { service, settings } = this.#options;
+    const { service, settings, publisher, hosting, server } = this.#options;
+    const context = this.#context(userId, authority, proposal);
+    const asOwner = this.#context(userId, undefined, proposal);
+    const actor = authority
+      ? ({ kind: "agent", authority } as const)
+      : ({ kind: "person", ownerId: userId } as const);
+    const subject = authority?.subject ?? proposal?.subject;
     const creationKey = JSON.stringify([userId, command.type, command.idempotencyKey]);
     const changed = () => this.#options.changed(userId);
     const resourceChanged = (pluginId: string, ...categories: PluginResourceCategory[]) =>
@@ -1383,67 +483,76 @@ export class PluginOwnerApi {
         ),
       );
     switch (command.type) {
-      case "plugins.publish":
-        return this.#publish(command, userId, undefined, proposal);
+      case "plugins.publish": {
+        const published = await publisher.publish(context, command);
+        this.#options.bindingChanged?.(userId);
+        const { pagePublished } = this.#options;
+        // Counting is never part of the publication: a failed read only goes uncounted.
+        if (pagePublished)
+          void this.#options.catalogue
+            .row(userId, published.pluginId)
+            .then((row) => row?.summary.hasPage && pagePublished())
+            .catch(() => {});
+        return { type: command.type, ...published };
+      }
       case "plugins.connection.set":
-        return this.#setConnection(userId, command, proposal?.subject ?? { kind: "person" }, {
-          type: command.type,
-          requestedBy: userId,
-          idempotencyKey: command.idempotencyKey,
-          request: { pluginId: command.pluginId, connection: command.connection },
-          authoritySource: { kind: "person" },
-          ...(proposal?.readmit ? { admit: proposal.readmit } : {}),
-        });
-      case "plugins.install": {
-        const result = await this.#options.publisher
-          .install(this.#context(userId, undefined, proposal), command)
-          .catch(hostError);
-        if (result.status === "build-error") {
-          const stage = z
-            .enum(["source", "dependencies", "compile", "declaration", "retain", "migrate"])
-            .safeParse(result.error.stage).data;
-          const imported = result.error.code === "invalid-openapi";
-          // The detailed diagnostic can quote source text. Keep it in the approved receipt,
-          // and log only the engine's known stage and a fixed sentence.
-          console.warn("Plugin install failed", {
-            stage: imported ? "openapi-import" : (stage ?? "build"),
-            message: imported
-              ? "The OpenAPI document did not compile."
-              : "The plugin did not build.",
-          });
-          const message = z.object({ message: z.string() }).safeParse(result.error).data?.message;
-          return {
+        return this.#setConnection(
+          userId,
+          command,
+          subject ?? { kind: "person" },
+          authority?.identity ?? {
             type: command.type,
-            result: {
-              status: "build-error",
-              message: (message ?? "The plugin did not build.").slice(0, 4_000),
-            },
-          };
-        }
+            requestedBy: userId,
+            idempotencyKey: command.idempotencyKey,
+            request: { pluginId: command.pluginId, connection: command.connection },
+            authoritySource: { kind: "person" },
+            ...(proposal?.readmit ? { admit: proposal.readmit } : {}),
+          },
+        );
+      case "plugins.install": {
+        const result = await publisher.install(asOwner, command).catch(hostError);
         return {
           type: command.type,
-          result: {
-            status: "installed",
-            pluginId: result.pluginId,
-            ...(result.warnings ? { warnings: [...result.warnings] } : {}),
-          },
+          result:
+            result.status === "build-error"
+              ? { status: "build-error", message: installFailure(result.error) }
+              : {
+                  status: "installed",
+                  pluginId: result.pluginId,
+                  ...(result.warnings ? { warnings: [...result.warnings] } : {}),
+                },
         };
       }
       case "plugins.version.activate":
-        return this.#activate(command, userId, undefined, proposal);
+        await publisher.activate(context, command).catch(hostError);
+        return { type: command.type };
       case "plugins.remove":
-        return this.#remove(command, userId, undefined, proposal);
+        await publisher.remove(context, command).catch(hostError);
+        return { type: command.type };
       case "plugins.rename":
         // The name is the plugin's own record; its tab's title follows in the same transaction.
         await this.#options.plugins.rename(userId, command.pluginId, command.name);
         this.#options.changed(userId, pageChange(command.pluginId));
         return { type: command.type };
       case "plugins.share.grant":
-      case "plugins.share.revoke":
-        return this.#share(command, userId);
+      case "plugins.share.revoke": {
+        // Who other than the person may open a plugin's page: stored pages and a server's page.
+        const result: PluginCommandResult =
+          command.type === "plugins.share.grant"
+            ? {
+                type: command.type,
+                pluginId: command.pluginId,
+                shared: true,
+                next: appShareNext,
+                ...(await hosting.grantAccess(actor, command)),
+              }
+            : { type: command.type, ...(await hosting.revokeAccess(actor, command)) };
+        this.#options.changed(userId, { pluginIds: [command.pluginId] });
+        return result;
+      }
       case "plugins.server.secrets.set":
-        await this.#options.server.secrets.set({
-          ...this.#context(userId, undefined, proposal),
+        await server.secrets.set({
+          ...asOwner,
           command,
           pluginId: command.pluginId,
           secrets: command.secrets,
@@ -1451,14 +560,30 @@ export class PluginOwnerApi {
         this.#options.changed(userId, { pluginIds: [command.pluginId] });
         return { type: command.type };
       case "plugins.server.start":
-      case "plugins.server.stop":
-        return this.#serverState(userId, command, undefined, proposal);
+      case "plugins.server.stop": {
+        // The part announces its own change.
+        const input = { ...context, command, pluginId: command.pluginId };
+        await (command.type === "plugins.server.start" ? server.start(input) : server.stop(input));
+        return { type: command.type };
+      }
       case "plugins.server.place":
-        return this.#place(command, userId, undefined, proposal);
+        return { type: command.type, ...(await publisher.place(context, command)) };
       case "plugins.hosted.deploy":
       case "plugins.hosted.cancel":
-      case "plugins.hosted.remove":
-        return this.#hosted(command, userId);
+      case "plugins.hosted.remove": {
+        // A plugin's cloud copy: the page source of its active version is what ships.
+        let result: PluginCommandResult;
+        if (command.type === "plugins.hosted.deploy")
+          result = { type: command.type, ...(await hosting.deploy(actor, command)) };
+        else {
+          await (command.type === "plugins.hosted.cancel"
+            ? hosting.cancel(actor, command)
+            : hosting.remove(actor, command));
+          result = { type: command.type };
+        }
+        this.#options.changed(userId, { pluginIds: [command.pluginId] });
+        return result;
+      }
       case "plugins.access.set": {
         // A server's tools list under its provider name; access is the plugin's.
         const pluginId = command.pluginId.startsWith("app_server_")
@@ -1534,8 +659,8 @@ export class PluginOwnerApi {
       case "plugins.schedule.configure":
         return this.#configureSchedule(
           command,
-          proposal?.subject ?? { kind: "person" },
-          creationKey,
+          subject ?? { kind: "person" },
+          authority ? JSON.stringify([authority.caller.key, command.idempotencyKey]) : creationKey,
           userId,
         );
       case "plugins.schedule.run":
@@ -1557,12 +682,16 @@ export class PluginOwnerApi {
         resourceChanged(command.pluginId, "schedules", "scheduledRuns");
         return { type: command.type };
       case "plugins.workflow.start": {
+        const key = workflowStartKey(userId, command);
+        // An agent's start, admitted now or approved by the person, runs under that agent.
+        if (subject)
+          await this.#options.recordWorkflowStart?.(userId, subject, command.pluginId, key);
         const run = EngineWorkflowRunSchema.parse(
           await manage("workflowRuns.start", {
             app: command.pluginId,
             workflow: command.workflow,
             input: command.input,
-            key: workflowStartKey(userId, command),
+            key,
           }),
         );
         resourceChanged(command.pluginId, "workflowRuns");
@@ -1666,32 +795,20 @@ export function isPluginCommand(command: { type: string }): command is PluginCom
   return command.type.startsWith("plugins.");
 }
 
-function catalogEntry(entry: {
-  id: string;
-  name: string;
-  description: string;
-  category?: string | undefined;
-  icons: unknown;
-  auth: unknown[];
-}) {
-  return {
-    id: entry.id.slice(0, 240),
-    name: entry.name.slice(0, 240),
-    description: clip(entry.description, 1_000),
-    icon: null,
-    iconRef: pluginIconRefOf(entry.icons, "catalog"),
-    auth: each(
-      entry.auth,
-      z.object({
-        method: z.string().min(1),
-        kind: z.enum(["secrets", "oauth2"]),
-        label: z.string().optional(),
-      }),
-      8,
-    ).map((auth) => ({
-      method: auth.method.slice(0, 240),
-      kind: auth.kind,
-      label: (auth.label || (auth.kind === "secrets" ? "API key" : "Sign in")).slice(0, 240),
-    })),
-  };
-}
+/** The person's commands that wait their turn on the plugin they change. */
+const queuedForPerson: ReadonlySet<string> = new Set([
+  "plugins.publish",
+  "plugins.connection.set",
+  "plugins.version.activate",
+  "plugins.server.start",
+  "plugins.server.stop",
+  "plugins.server.place",
+  "plugins.hosted.deploy",
+  "plugins.hosted.cancel",
+  "plugins.hosted.remove",
+  "plugins.share.grant",
+  "plugins.share.revoke",
+  "plugins.rename",
+  "plugins.server.secrets.set",
+  "plugins.remove",
+]);
