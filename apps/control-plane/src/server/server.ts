@@ -62,6 +62,10 @@ import {
 } from "../telemetry/telemetry-routes.js";
 import type { TelemetryForwarder } from "../telemetry/posthog-forwarder.js";
 import {
+  registerMainComputerRoutes,
+  type MainComputerRouteDependencies,
+} from "../main-computer/routes.js";
+import {
   registerHostedAppPublishTokenRoute,
   type HostedAppsPublishingBridge,
 } from "../hosted-apps/publish-token.js";
@@ -96,6 +100,7 @@ export async function createControlPlaneServer(
     readonly connectLifecycle: ConnectLifecycleService;
     readonly hostedOAuthBroker?: HostedOAuthBrokerService;
     readonly cloudComputers?: CloudComputerRouteOptions;
+    readonly mainComputer?: MainComputerRouteDependencies;
     readonly agentDirectory?: AgentDirectoryReader;
     readonly desktopDownloadUrl?: string;
     readonly iosAppUrl?: string;
@@ -244,6 +249,8 @@ export async function createControlPlaneServer(
     ...(dependencies.hostedAppsBridge ? { bridge: dependencies.hostedAppsBridge } : {}),
   });
   registerNotificationRoutes(app, dependencies);
+  if (dependencies.mainComputer)
+    registerMainComputerRoutes(app, dependencies.mainComputer, dependencies.authenticator);
   if (dependencies.telemetry) {
     registerTelemetryRoutes(app, {
       store: dependencies.telemetry.store,

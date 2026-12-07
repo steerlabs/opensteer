@@ -1,0 +1,178 @@
+import {
+  HostLeaseRequestSchema,
+  HostLeaseResponseSchema,
+  hostLeaseClockMarginMilliseconds,
+  hostLeaseLifetimeMilliseconds,
+  type HostLeaseRequest,
+  type HostLeaseResponse,
+  type TransferView,
+} from "@opensteer/control-plane-protocol/main-computer";
+import type { DeploymentId } from "@opensteer/core";
+import type { Kysely, Transaction } from "kysely";
+import { hashCredential } from "../auth/credentials.js";
+import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { ControlPlaneError } from "../server/errors.js";
+
+type Executor = Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>;
+
+/** How long the Account holds a granted lease: its lifetime plus the clock margin. */
+export const hostLeaseAccountMilliseconds =
+  hostLeaseLifetimeMilliseconds + hostLeaseClockMarginMilliseconds;
+export const hostLeaseSeconds = hostLeaseLifetimeMilliseconds / 1_000;
+
+/**
+ * The one answer to "may this Deployment be taken over without its current main computer?":
+ * only once the lease the Account recorded for it is over. `leaseEndsAt` is that moment.
+ */
+export async function deploymentTakeover(
+  database: Executor,
+  deploymentId: DeploymentId,
+  now: Date,
+): Promise<{ readonly allowed: boolean; readonly leaseEndsAt: Date } | undefined> {
+  const row = await database
+    .selectFrom("deployments")
+    .select("leaseExpiresAt")
+    .where("id", "=", deploymentId)
+    .executeTakeFirst();
+  return row && { allowed: leaseRunOut(row.leaseExpiresAt, now), leaseEndsAt: row.leaseExpiresAt };
+}
+
+export function leaseRunOut(leaseExpiresAt: Date, now: Date): boolean {
+  return leaseExpiresAt.getTime() <= now.getTime();
+}
+
+/** The hash of a presented Host credential, or a refusal for anything that is not one. */
+export function presentedHostCredentialHash(authorization: string | undefined): string {
+  if (!authorization?.startsWith("Bearer osc_"))
+    throw new ControlPlaneError("unauthorized", "A Host credential is required");
+  const raw = authorization.slice("Bearer ".length);
+  if (!/^osc_[A-Za-z0-9_-]{43}$/u.test(raw))
+    throw new ControlPlaneError("unauthorized", "Host credential is invalid");
+  return hashCredential(raw);
+}
+
+/** What the lease tells the current main computer about a transfer from its epoch. */
+export type LeaseTransferLookup = (
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  deploymentId: DeploymentId,
+  epoch: number,
+) => Promise<{ readonly view: TransferView | null; readonly restoreOpen: boolean }>;
+
+export class MainComputerLeaseStore {
+  readonly #database: Kysely<ControlPlaneDatabaseSchema>;
+  readonly #now: () => Date;
+  readonly #openTransfer: LeaseTransferLookup;
+
+  constructor(
+    database: Kysely<ControlPlaneDatabaseSchema>,
+    options: {
+      readonly now?: () => Date;
+      readonly openTransfer?: LeaseTransferLookup;
+    } = {},
+  ) {
+    this.#database = database;
+    this.#now = options.now ?? (() => new Date());
+    this.#openTransfer = options.openTransfer ?? (async () => ({ view: null, restoreOpen: false }));
+  }
+
+  /**
+   * Renews the lease of the current instance at the current epoch. A Host instance this
+   * Deployment moved away from is answered `superseded`, by the credential it held then; that is
+   * the only thing its old credential still does. Anything else is refused.
+   */
+  async renew(
+    authorization: string | undefined,
+    requestInput: HostLeaseRequest,
+  ): Promise<HostLeaseResponse> {
+    const credentialHash = presentedHostCredentialHash(authorization);
+    const request = HostLeaseRequestSchema.parse(requestInput);
+    return this.#database.transaction().execute(async (transaction) => {
+      const current = await transaction
+        .selectFrom("deploymentCredentials")
+        .innerJoin("deployments", "deployments.id", "deploymentCredentials.deploymentId")
+        .select("deployments.id as id")
+        .where("deploymentCredentials.tokenHash", "=", credentialHash)
+        .executeTakeFirst();
+      if (!current) return this.#superseded(transaction, credentialHash, request);
+      const deployment = await transaction
+        .selectFrom("deployments")
+        .innerJoin("deploymentCredentials", "deploymentCredentials.deploymentId", "deployments.id")
+        .select([
+          "deployments.id as id",
+          "deployments.activeHostInstanceId as activeHostInstanceId",
+          "deployments.epoch as epoch",
+          "deployments.lifecycle as lifecycle",
+          "deploymentCredentials.tokenHash as tokenHash",
+        ])
+        .where("deployments.id", "=", current.id)
+        .forNoKeyUpdate("deployments")
+        .executeTakeFirstOrThrow();
+      if (
+        deployment.tokenHash !== credentialHash ||
+        deployment.lifecycle !== "active" ||
+        deployment.id !== request.deploymentId ||
+        deployment.activeHostInstanceId !== request.hostInstanceId
+      )
+        throw new ControlPlaneError("forbidden", "Host authority fence is stale");
+      if (deployment.epoch !== request.epoch)
+        throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
+          reason: "main-computer-epoch-moved",
+        });
+      const transfer = await this.#openTransfer(transaction, deployment.id, deployment.epoch);
+      // An open restore means the lease already ran out and another computer may adopt now.
+      if (transfer.restoreOpen)
+        throw new ControlPlaneError("conflict", "A restore of this Opensteer is open", {
+          reason: "main-computer-restore-open",
+        });
+      const now = this.#now();
+      await transaction
+        .updateTable("deployments")
+        .set({
+          leaseExpiresAt: new Date(now.getTime() + hostLeaseAccountMilliseconds),
+          mainComputerKind: request.mainComputer.kind,
+          mainComputerName: request.mainComputer.name,
+          mainComputerSeenAt: now,
+        })
+        .where("id", "=", deployment.id)
+        .executeTakeFirstOrThrow();
+      return HostLeaseResponseSchema.parse({
+        status: "current",
+        epoch: deployment.epoch,
+        leaseSeconds: hostLeaseSeconds,
+        transfer: transfer.view,
+      });
+    });
+  }
+
+  async #superseded(
+    transaction: Transaction<ControlPlaneDatabaseSchema>,
+    credentialHash: string,
+    request: HostLeaseRequest,
+  ): Promise<HostLeaseResponse> {
+    const former = await transaction
+      .selectFrom("deploymentFormerInstances")
+      .innerJoin("deployments", "deployments.id", "deploymentFormerInstances.deploymentId")
+      .select([
+        "deploymentFormerInstances.deploymentId as deploymentId",
+        "deploymentFormerInstances.hostInstanceId as hostInstanceId",
+        "deployments.epoch as epoch",
+      ])
+      .where("deploymentFormerInstances.credentialHash", "=", credentialHash)
+      .executeTakeFirst();
+    if (
+      !former ||
+      former.deploymentId !== request.deploymentId ||
+      former.hostInstanceId !== request.hostInstanceId
+    )
+      throw new ControlPlaneError("unauthorized", "Host credential is invalid");
+    return HostLeaseResponseSchema.parse({ status: "superseded", epoch: former.epoch });
+  }
+}
+
+/** The lease a flip hands the new main computer, from the moment the Account flipped. */
+export function freshLease(now: Date) {
+  return {
+    leaseExpiresAt: new Date(now.getTime() + hostLeaseAccountMilliseconds),
+    mainComputerSeenAt: now,
+  };
+}

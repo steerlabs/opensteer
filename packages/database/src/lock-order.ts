@@ -311,6 +311,11 @@ export const databaseLockOrder = [
   "control-plane:deployment_connect_operations",
   "control-plane:deployment_credentials",
   "control-plane:deployment_connect",
+  // Moving a Deployment between computers: taken under its row, before any Cloud Computer.
+  "control-plane:deployment_transfers",
+  "control-plane:deployment_backups",
+  "control-plane:deployment_backup_purges",
+  "control-plane:deployment_former_instances",
   // OAuth client identity precedes cloud operation projection and token cleanup.
   "control-plane:oauth_clients",
   "control-plane:cloud_computer_checkouts",
