@@ -7,7 +7,7 @@ import { fulfillDeviceAccessRequestsInTransaction } from "./request-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { type CommandRow, type DatabaseSchema, type DeploymentRow } from "./schema.js";
 import { liveConnection } from "./connection-liveness.js";
-import { lineageEndedMessage } from "./resource-access.js";
+import { deviceSwitchAdmits, lineageEndedMessage } from "./resource-access.js";
 import {
   idempotencyConflict,
   principalIdForUser,
@@ -736,6 +736,8 @@ export async function listReachableMachines(
     const shell = row.moduleDescriptors.shell;
     // The filter above reads the raw descriptor; this is the parsed one.
     if (!shell) return [];
+    // Files, as the one rule reads it: "Let agents use this device" off reaches nothing there.
+    if (!deviceSwitchAdmits(row.accessPolicy, "files")) return [];
     return [
       {
         commands: row.accessPolicy.commands,
