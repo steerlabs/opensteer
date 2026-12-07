@@ -87,6 +87,8 @@ export interface TransferCloudComputers {
   placement(
     tx: Tx,
     computerId: string,
+    deploymentId: DeploymentId,
+    claimantHash: string | null,
   ): Promise<{ readonly canonicalOrigin: string; readonly oidcClientId: string } | undefined>;
   /**
    * The Cloud Computer the Deployment ran on, if any, is let go, and the adopting computer (when
@@ -97,6 +99,7 @@ export interface TransferCloudComputers {
     deployment: {
       readonly id: DeploymentId;
       readonly onto: string | null;
+      readonly claimantHash: string | null;
       readonly fingerprint: string;
       readonly now: Date;
     },
@@ -576,7 +579,12 @@ export class DeploymentTransferService {
       const epoch = transfer.fromEpoch + 1;
       const onCloudComputer = transfer.claimerKind === "cloud-computer";
       const placement = onCloudComputer
-        ? await this.#requireCloudComputers().placement(tx, transfer.claimerComputerId!)
+        ? await this.#requireCloudComputers().placement(
+            tx,
+            transfer.claimerComputerId!,
+            deploymentId,
+            transfer.claimantHash,
+          )
         : undefined;
       if (onCloudComputer && !placement)
         throw refusal(
@@ -667,6 +675,7 @@ export class DeploymentTransferService {
         await this.#cloudComputers?.flip(tx, {
           id: deploymentId,
           onto: onCloudComputer ? transfer.claimerComputerId! : null,
+          claimantHash: onCloudComputer ? transfer.claimantHash : null,
           fingerprint,
           now,
         })

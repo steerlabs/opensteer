@@ -119,16 +119,19 @@ export async function startControlPlane(
       },
     );
     const cloud = config.cloudComputers;
+    const cloudCipher = cloud
+      ? new CloudComputerSecretCipher(config.adoptionOperationKey)
+      : undefined;
     const stripe = cloud
       ? new CloudComputerStripe({ key: cloud.stripeKey, returnUrl: config.publicOrigin })
       : undefined;
     const cloudComputers =
-      cloud && stripe
+      cloud && stripe && cloudCipher
         ? new CloudComputerStore(database, {
             config: cloud,
             accountOrigin: config.publicOrigin,
             portalOrigin: config.portalOrigin,
-            cipher: new CloudComputerSecretCipher(config.adoptionOperationKey),
+            cipher: cloudCipher,
             stripe,
             returnUrl: new URL(cloudComputerPortalPath, config.portalOrigin),
             onBillingAttention: (message) =>
@@ -215,7 +218,9 @@ export async function startControlPlane(
           backups: deploymentBackups,
           operationKey: config.adoptionOperationKey,
           issuer: config.publicOrigin,
-          ...(cloudComputers ? { cloudComputers: cloudComputerTransfers(() => runBilling()) } : {}),
+          ...(cloudComputers && cloudCipher
+            ? { cloudComputers: cloudComputerTransfers(() => runBilling(), cloudCipher) }
+            : {}),
           settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
         })
       : undefined;

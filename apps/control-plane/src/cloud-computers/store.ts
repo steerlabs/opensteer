@@ -921,6 +921,16 @@ export class CloudComputerStore {
    * has its subscription cancelled whatever else is open: a checkout keeps its own path.
    */
   async #refreshSubscription(tx: TransactionDb, id: string) {
+    const candidate = await tx
+      .selectFrom("cloudComputers")
+      .select(["id", "adoptDeploymentId"])
+      .where("stripeSubscriptionId", "=", id)
+      .executeTakeFirst();
+    if (!candidate) return;
+    const adoptingDeploymentId = candidate.adoptDeploymentId;
+    const adoptingTransfers = adoptingDeploymentId
+      ? await lockAdoptingTransfers(tx, adoptingDeploymentId)
+      : [];
     const row = await tx
       .selectFrom("cloudComputers")
       .selectAll()
@@ -934,8 +944,11 @@ export class CloudComputerStore {
     }
     const billing = billingStatus(subscription);
     if (row.deletionRequestedAt) {
+      if (row.adoptDeploymentId && row.adoptDeploymentId !== adoptingDeploymentId)
+        throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
       if (billing !== "canceled") await this.#options.stripe.cancel(id);
       const now = this.#now();
+      if (row.adoptDeploymentId) await cancelComputerTransfers(tx, row.id, adoptingTransfers, now);
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", row.id)
@@ -959,6 +972,12 @@ export class CloudComputerStore {
         : billing;
     const renewsAt = subscriptionRenewal(subscription, status);
     const now = this.#now();
+    const nextState = desiredState(row, status);
+    if (nextState !== "active" && row.adoptDeploymentId) {
+      if (row.adoptDeploymentId !== adoptingDeploymentId)
+        throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
+      await cancelComputerTransfers(tx, row.id, adoptingTransfers, now);
+    }
     const billingLapsedAt =
       status === "active"
         ? null
@@ -978,7 +997,7 @@ export class CloudComputerStore {
         billingStatus: status,
         billingLapsedAt,
         renewsAt,
-        ...transition(row, desiredState(row, status), now, this.#stableMs),
+        ...transition(row, nextState, now, this.#stableMs),
         updatedAt: now,
       })
       .executeTakeFirst();
@@ -2245,7 +2264,9 @@ export class CloudComputerStore {
       if (
         !equalSecretDigests(digestSecret(credentials.data.clientSecret), expected) ||
         row?.deletionRequestedAt ||
+        row?.tombstonedAt ||
         row?.state !== "active" ||
+        row.billingStatus !== "active" ||
         row.oidcClientId !== credentials.data.clientId ||
         !row.accountId
       )
@@ -2255,9 +2276,7 @@ export class CloudComputerStore {
         deploymentId: row.adoptDeploymentId
           ? DeploymentIdSchema.parse(row.adoptDeploymentId)
           : null,
-        claimantKey: createHash("sha256")
-          .update(`opensteer-cloud-computer-claimant-v1\0${credentials.data.clientSecret}`)
-          .digest("base64url"),
+        claimantKey: cloudComputerClaimantKey(row.generation, credentials.data.clientSecret),
       };
     });
   }
@@ -2878,15 +2897,15 @@ export class CloudComputerStore {
     reason?: string,
   ) {
     const subscription = await this.#db.transaction().execute(async (tx) => {
-      let adoptingTransfers: readonly { id: string; target: unknown }[] = [];
+      let adoptingTransfers: readonly OpenTransferRow[] = [];
       let adoptingDeploymentId: string | null = null;
-      if (action === "delete") {
+      if (action === "delete" || action === "suspend" || action === "operator-suspend") {
         const target = await tx
           .selectFrom("cloudComputers")
           .select(["accountId", "adoptDeploymentId"])
           .where("id", "=", id)
           .executeTakeFirst();
-        if (target?.accountId)
+        if (action === "delete" && target?.accountId)
           await tx
             .selectFrom("users")
             .select("id")
@@ -2895,20 +2914,7 @@ export class CloudComputerStore {
             .executeTakeFirst();
         if (target?.adoptDeploymentId) {
           adoptingDeploymentId = target.adoptDeploymentId;
-          await tx
-            .selectFrom("deployments")
-            .select("id")
-            .where("id", "=", target.adoptDeploymentId as never)
-            .forNoKeyUpdate()
-            .executeTakeFirst();
-          adoptingTransfers = await tx
-            .selectFrom("deploymentTransfers")
-            .select(["id", "target"])
-            .where("deploymentId", "=", target.adoptDeploymentId as never)
-            .where("state", "in", ["preparing", "ready"])
-            .orderBy("id")
-            .forNoKeyUpdate()
-            .execute();
+          adoptingTransfers = await lockAdoptingTransfers(tx, target.adoptDeploymentId);
         }
       }
       const forgotten =
@@ -2929,20 +2935,10 @@ export class CloudComputerStore {
       if (action === "delete") {
         // Cancelling an adopting Cloud Computer also cancels any open move targeting it so the
         // Mac learns on its next lease renewal and unseals back to normal.
-        if (row.adoptDeploymentId && row.adoptDeploymentId === adoptingDeploymentId) {
-          for (const transfer of adoptingTransfers) {
-            const target =
-              transfer.target && typeof transfer.target === "object"
-                ? (transfer.target as { kind?: unknown; computerId?: unknown })
-                : null;
-            if (target?.kind === "cloud-computer" && target.computerId === id) {
-              await tx
-                .updateTable("deploymentTransfers")
-                .set({ state: "cancelled", cancelledAt: now })
-                .where("id", "=", transfer.id)
-                .execute();
-            }
-          }
+        if (row.adoptDeploymentId) {
+          if (row.adoptDeploymentId !== adoptingDeploymentId)
+            throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
+          await cancelComputerTransfers(tx, id, adoptingTransfers, now);
         }
         await tx
           .updateTable("cloudComputers")
@@ -3107,15 +3103,19 @@ export class CloudComputerStore {
             : action === "operator-unsuspend"
               ? null
               : row.operatorSuspension;
+        const nextState = desiredState(
+          { ...row, operatorSuspension, ownerSuspended },
+          row.billingStatus,
+        );
+        if (nextState !== "active" && row.adoptDeploymentId) {
+          if (row.adoptDeploymentId !== adoptingDeploymentId)
+            throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
+          await cancelComputerTransfers(tx, id, adoptingTransfers, now);
+        }
         changes = {
           ownerSuspended,
           operatorSuspension,
-          ...transition(
-            row,
-            desiredState({ ...row, operatorSuspension, ownerSuspended }, row.billingStatus),
-            now,
-            this.#stableMs,
-          ),
+          ...transition(row, nextState, now, this.#stableMs),
         };
       }
       await tx
@@ -3657,6 +3657,64 @@ export function managedHomeLinkGeneration(job: Pick<CloudComputerClaimJob, "id" 
   return createHash("sha256")
     .update(`opensteer-managed-home-link\0${job.id}\0${job.generation}`)
     .digest("base64url");
+}
+
+/** Stable transfer claimant key bound to one Cloud Computer generation and its OIDC secret. */
+export function cloudComputerClaimantKey(generation: number, clientSecret: string): string {
+  return createHash("sha256")
+    .update(`opensteer-cloud-computer-claimant-v1\0${generation}\0${clientSecret}`)
+    .digest("base64url");
+}
+
+interface OpenTransferRow {
+  readonly id: string;
+  readonly target: unknown;
+  readonly claimerKind: "mac" | "cloud-computer" | null;
+  readonly claimerComputerId: string | null;
+}
+
+async function lockAdoptingTransfers(
+  tx: TransactionDb,
+  adoptDeploymentId: string,
+): Promise<readonly OpenTransferRow[]> {
+  await tx
+    .selectFrom("deployments")
+    .select("id")
+    .where("id", "=", adoptDeploymentId as never)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  return tx
+    .selectFrom("deploymentTransfers")
+    .select(["id", "target", "claimerKind", "claimerComputerId"])
+    .where("deploymentId", "=", adoptDeploymentId as never)
+    .where("state", "in", ["preparing", "ready"])
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+}
+
+async function cancelComputerTransfers(
+  tx: TransactionDb,
+  computerId: CloudComputerId,
+  transfers: readonly OpenTransferRow[],
+  now: Date,
+): Promise<void> {
+  for (const transfer of transfers) {
+    const target =
+      transfer.target && typeof transfer.target === "object"
+        ? (transfer.target as { kind?: unknown; computerId?: unknown })
+        : null;
+    if (
+      (target?.kind === "cloud-computer" && target.computerId === computerId) ||
+      (transfer.claimerKind === "cloud-computer" && transfer.claimerComputerId === computerId)
+    ) {
+      await tx
+        .updateTable("deploymentTransfers")
+        .set({ state: "cancelled", cancelledAt: now })
+        .where("id", "=", transfer.id)
+        .execute();
+    }
+  }
 }
 
 async function lockHomeReferences(tx: TransactionDb, id: CloudComputerId) {

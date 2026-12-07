@@ -1,17 +1,61 @@
+import { timingSafeEqual } from "node:crypto";
 import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import type { DeploymentId } from "@opensteer/core";
+import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { Transaction } from "kysely";
+import type { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
+import { cloudComputerClaimantKey } from "../cloud-computers/store.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { ControlPlaneError } from "../server/errors.js";
 import type { TransferCloudComputers } from "./transfers.js";
 
 type Tx = Transaction<ControlPlaneDatabaseSchema>;
+
+function matchesAdoptingTarget(
+  cipher: CloudComputerSecretCipher,
+  row: {
+    readonly id: string;
+    readonly adoptDeploymentId: string | null;
+    readonly state: string;
+    readonly billingStatus: string;
+    readonly deletionRequestedAt: Date | null;
+    readonly tombstonedAt: Date | null;
+    readonly oidcClientId: string | null;
+    readonly sealedOidcClientSecret: string | null;
+    readonly generation: number;
+  },
+  deploymentId: DeploymentId,
+  claimantHash: string | null,
+): boolean {
+  if (
+    row.adoptDeploymentId !== deploymentId ||
+    row.state !== "active" ||
+    row.billingStatus !== "active" ||
+    row.deletionRequestedAt !== null ||
+    row.tombstonedAt !== null ||
+    !row.oidcClientId ||
+    !row.sealedOidcClientSecret ||
+    !claimantHash
+  )
+    return false;
+  const secret = cipher.open(`oidc:${row.id}`, row.generation, row.sealedOidcClientSecret);
+  const expected = sha256Base64Url(
+    `cloud-computer\0${cloudComputerClaimantKey(row.generation, secret)}`,
+  );
+  const a = Buffer.from(expected);
+  const b = Buffer.from(claimantHash);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 /**
  * What a move changes for Cloud Computers. Onto one: the computer waiting to adopt becomes the
  * Deployment's computer in every listing, as if it had been claimed. Away from one: that computer
  * is let go and deleted the way any deleted Cloud Computer is.
  */
-export function cloudComputerTransfers(afterFlip: () => void): TransferCloudComputers {
+export function cloudComputerTransfers(
+  afterFlip: () => void,
+  cipher: CloudComputerSecretCipher,
+): TransferCloudComputers {
   return {
     async isAdoptingTarget(
       tx: Tx,
@@ -26,32 +70,57 @@ export function cloudComputerTransfers(afterFlip: () => void): TransferCloudComp
         .where("accountId", "=", accountId)
         .where("adoptDeploymentId", "=", deploymentId)
         .where("state", "=", "active")
+        .where("billingStatus", "=", "active")
         .where("deletionRequestedAt", "is", null)
         .where("tombstonedAt", "is", null)
         .executeTakeFirst();
       return row !== undefined;
     },
 
-    async placement(tx: Tx, computerId: string) {
+    async placement(
+      tx: Tx,
+      computerId: string,
+      deploymentId: DeploymentId,
+      claimantHash: string | null,
+    ) {
       const row = await tx
         .selectFrom("cloudComputers")
-        .select(["hostname", "oidcClientId"])
+        .select([
+          "id",
+          "hostname",
+          "oidcClientId",
+          "sealedOidcClientSecret",
+          "generation",
+          "adoptDeploymentId",
+          "state",
+          "billingStatus",
+          "deletionRequestedAt",
+          "tombstonedAt",
+        ])
         .where("id", "=", computerId as never)
-        .where("adoptDeploymentId", "is not", null)
-        .where("deletionRequestedAt", "is", null)
-        .where("tombstonedAt", "is", null)
         .executeTakeFirst();
-      return row?.oidcClientId
-        ? { canonicalOrigin: `https://${row.hostname}`, oidcClientId: row.oidcClientId }
-        : undefined;
+      if (!row || !matchesAdoptingTarget(cipher, row, deploymentId, claimantHash)) return undefined;
+      return { canonicalOrigin: `https://${row.hostname}`, oidcClientId: row.oidcClientId! };
     },
 
     async flip(tx: Tx, deployment) {
-      const { id: deploymentId, onto, fingerprint, now } = deployment;
+      const { id: deploymentId, onto, claimantHash, fingerprint, now } = deployment;
       // Both computers in id order, the way every writer of `cloud_computers` locks them.
       const rows = await tx
         .selectFrom("cloudComputers")
-        .select(["id", "deploymentId", "bootCompletedAt", "deletionRequestedAt"])
+        .select([
+          "id",
+          "deploymentId",
+          "adoptDeploymentId",
+          "state",
+          "billingStatus",
+          "tombstonedAt",
+          "oidcClientId",
+          "sealedOidcClientSecret",
+          "generation",
+          "bootCompletedAt",
+          "deletionRequestedAt",
+        ])
         .where((eb) =>
           eb.or([
             eb.and([eb("deploymentId", "=", deploymentId), eb("tombstonedAt", "is", null)]),
@@ -61,6 +130,13 @@ export function cloudComputerTransfers(afterFlip: () => void): TransferCloudComp
         .orderBy("id")
         .forNoKeyUpdate()
         .execute();
+      const target = onto ? rows.find((row) => row.id === onto) : undefined;
+      if (onto && (!target || !matchesAdoptingTarget(cipher, target, deploymentId, claimantHash)))
+        throw new ControlPlaneError(
+          "conflict",
+          "That Cloud Computer can no longer take this Opensteer",
+          { reason: "main-computer-target-unavailable" },
+        );
       const former = rows.find((row) => row.deploymentId === deploymentId && row.id !== onto);
       if (former)
         await tx
@@ -73,8 +149,6 @@ export function cloudComputerTransfers(afterFlip: () => void): TransferCloudComp
           })
           .where("id", "=", former.id)
           .execute();
-      const target = onto ? rows.find((row) => row.id === onto) : undefined;
-      if (onto && !target) throw new Error("The adopting Cloud Computer is gone");
       if (target)
         await tx
           .updateTable("cloudComputers")

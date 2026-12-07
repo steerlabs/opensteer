@@ -430,7 +430,7 @@ integration("Cloud Computer Account service", () => {
       operationKey: Buffer.alloc(32, 9).toString("base64url"),
       issuer: publicOrigin,
       now: () => now,
-      cloudComputers: cloudComputerTransfers(() => kickBilling()),
+      cloudComputers: cloudComputerTransfers(() => kickBilling(), cipher),
       settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
     });
     app = await createControlPlaneServer(
@@ -4387,6 +4387,198 @@ integration("Cloud Computer Account service", () => {
       const afterCancel = await renew();
       expect(afterCancel.transfer).toMatchObject({ transferId, state: "cancelled" });
       expect(afterCancel.waitingCloudComputer).toBeUndefined();
+    });
+
+    it("cancels an open move when Stripe suspends the target Cloud Computer and refuses completion onto a suspended or stale-generation VM", async () => {
+      const account = await createAccount();
+      const { host: macHost, credential: macCredential } = await insertMacDeployment(
+        database,
+        account.id,
+      );
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const bought = await database
+        .selectFrom("cloudComputers")
+        .select(["id", "hostname", "stripeSubscriptionId"])
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      const desired = (await getDesired(bought.id))!;
+      const booted = await bootable(desired);
+      const oidcAuth = `Basic ${Buffer.from(
+        `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
+      ).toString("base64")}`;
+
+      // Mac opens a move, uploads a quiesced backup, attaches it, and the VM claims it.
+      const beginReadyMove = async () => {
+        const begun = await http({
+          method: "POST",
+          url: hostTransfersPath,
+          headers: { authorization: bearer(macCredential) },
+          payload: {
+            deploymentId: macHost.deploymentId,
+            hostInstanceId: macHost.hostInstanceId,
+            epoch: 1,
+            target: { kind: "cloud-computer", computerId: bought.id },
+          },
+        });
+        expect(begun.statusCode).toBe(200);
+        const { transferId } = begun.json() as { transferId: string };
+        now = new Date(now.getTime() + 1_000);
+        const archiveId = randomUUID();
+        const backupBegun = await http({
+          method: "POST",
+          url: hostBackupsPath,
+          headers: { authorization: bearer(macCredential) },
+          payload: {
+            deploymentId: macHost.deploymentId,
+            hostInstanceId: macHost.hostInstanceId,
+            epoch: 1,
+            archiveId,
+            quiesced: true,
+          },
+        });
+        expect(backupBegun.statusCode).toBe(200);
+        const { backupId } = backupBegun.json() as { backupId: string };
+        const partResp = await http({
+          method: "POST",
+          url: hostBackupPartsPath(backupId),
+          headers: { authorization: bearer(macCredential) },
+          payload: { partNumber: 1 },
+        });
+        const bytes = randomBytes(48);
+        const etag = backupStorage.put((partResp.json() as { url: string }).url, bytes);
+        expect(
+          (
+            await http({
+              method: "POST",
+              url: hostBackupCompletePath(backupId),
+              headers: { authorization: bearer(macCredential) },
+              payload: {
+                parts: [{ partNumber: 1, etag }],
+                sizeBytes: bytes.byteLength,
+                manifest: {
+                  archiveId,
+                  createdAt: now.toISOString(),
+                  quiesced: true,
+                  sourceEpoch: 1,
+                  hostVersion: "1.0.0",
+                  postgresMajor: 17,
+                  latestMigration: "0001_baseline",
+                },
+              },
+            })
+          ).statusCode,
+        ).toBe(200);
+        expect(
+          (
+            await http({
+              method: "POST",
+              url: hostTransferArchivePath(transferId),
+              headers: { authorization: bearer(macCredential) },
+              payload: { backupId },
+            })
+          ).statusCode,
+        ).toBe(200);
+        const claimedResp = await http({
+          method: "POST",
+          url: cloudComputerTransferClaimPath(bought.id),
+          headers: { authorization: oidcAuth },
+        });
+        expect(claimedResp.statusCode).toBe(200);
+        const { claim } = claimedResp.json() as {
+          claim: Parameters<typeof completionRequest>[0];
+        };
+        expect(claim).toMatchObject({ transferId });
+        return { transferId, claim };
+      };
+
+      const first = await beginReadyMove();
+      // Stripe cancels the subscription before completion arrives: the move is cancelled so the Mac
+      // unseals, and completion is refused.
+      subscriptions.set(bought.stripeSubscriptionId, {
+        ...subscriptions.get(bought.stripeSubscriptionId)!,
+        status: "canceled",
+      });
+      await cloud.reconcileBilling((error) => {
+        throw error;
+      });
+      expect(
+        await database
+          .selectFrom("deploymentTransfers")
+          .select(["state", "cancelledAt"])
+          .where("id", "=", first.transferId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ state: "cancelled", cancelledAt: expect.any(Date) });
+      const cloudHost = testHost(macHost.deploymentId, `https://${bought.hostname}`);
+      const refusedCancelled = await http({
+        method: "POST",
+        url: hostTransferCompletePath(first.transferId),
+        payload: {
+          ...completionRequest(first.claim, cloudHost, { issuedAt: now }),
+          mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
+        },
+      });
+      expect(refusedCancelled.statusCode).toBe(409);
+
+      // Even if a completion somehow races a suspension (transfer still ready), placement/flip under
+      // the target row lock refuses a suspended/unpaid VM and leaves the Mac as main computer.
+      await database
+        .updateTable("deploymentTransfers")
+        .set({ state: "ready", cancelledAt: null })
+        .where("id", "=", first.transferId)
+        .execute();
+      const refusedSuspended = await http({
+        method: "POST",
+        url: hostTransferCompletePath(first.transferId),
+        payload: {
+          ...completionRequest(first.claim, cloudHost, { issuedAt: now }),
+          mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
+        },
+      });
+      expect(refusedSuspended.statusCode).toBe(409);
+      expect(refusedSuspended.json()).toMatchObject({
+        error: { reason: "main-computer-target-unavailable" },
+      });
+
+      // Re-activate billing and bump the Cloud Computer to generation 2: a stale generation-1
+      // completion token must still be refused under the target row lock.
+      subscriptions.set(bought.stripeSubscriptionId, {
+        ...subscriptions.get(bought.stripeSubscriptionId)!,
+        status: "active",
+      });
+      await cloud.reconcileBilling((error) => {
+        throw error;
+      });
+      await cloud.mutate(bought.id, "reissue");
+      await bootable((await getDesired(bought.id))!);
+      const refusedStaleGen = await http({
+        method: "POST",
+        url: hostTransferCompletePath(first.transferId),
+        payload: {
+          ...completionRequest(first.claim, cloudHost, { issuedAt: now }),
+          mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
+        },
+      });
+      expect(refusedStaleGen.statusCode).toBe(409);
+      expect(refusedStaleGen.json()).toMatchObject({
+        error: { reason: "main-computer-target-unavailable" },
+      });
+
+      // The Mac is still epoch 1 main computer throughout.
+      const lease = await http({
+        method: "POST",
+        url: hostLeasePath,
+        headers: { authorization: bearer(macCredential) },
+        payload: {
+          deploymentId: macHost.deploymentId,
+          hostInstanceId: macHost.hostInstanceId,
+          epoch: 1,
+          mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
+        },
+      });
+      expect(lease.statusCode).toBe(200);
+      expect(lease.json()).toMatchObject({ status: "active", epoch: 1 });
     });
 
     it("keeps a billing-lapsed Cloud Computer for 30 days, then deletes it while preserving Deployment backups for restore", async () => {
