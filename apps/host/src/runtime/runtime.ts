@@ -296,9 +296,9 @@ import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import { MainComputerAccountClient } from "../main-computer/main-computer-account-client.js";
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
 import { MainComputerSeal } from "../main-computer/seal.js";
-import { BackupScheduler, writeBackup } from "../main-computer/backups.js";
+import { BackupScheduler, FilePendingBackupStore, writeBackup } from "../main-computer/backups.js";
 import { MainComputerChange } from "../main-computer/main-computer-change.js";
-import { exportDeployment, newArchiveId } from "../transfer/deployment-transfer.js";
+import { exportDeployment } from "../transfer/deployment-transfer.js";
 import { CommandRequestService } from "../commands/requests.js";
 import { agentCommandRegistry } from "../commands/agent-door.js";
 import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
@@ -4846,17 +4846,21 @@ export async function createHostRuntime(
     // Backups to the Opensteer account, and moving Opensteer to another computer.
     const reportMainComputerError = (message: string) => (error: unknown) =>
       app.log.warn({ err: error }, message);
+    const pendingBackups = new FilePendingBackupStore(dataDirectory);
     mainComputerBackups = mainComputerKind
       ? new BackupScheduler({
           state: mainComputerState,
-          write: async ({ quiesced, onProgress, signal }) =>
+          pending: pendingBackups,
+          write: async ({ quiesced, scope, onProgress, signal }) =>
             writeBackup({
               account: mainComputerAccount,
               deploymentId: deployment.id,
               hostInstanceId: deployment.activeHostInstanceId,
               epoch: await mainComputerState.epoch(),
-              archiveId: newArchiveId(),
               quiesced,
+              pending: pendingBackups,
+              scope,
+              clearPendingOnComplete: false,
               exportArchive: (output, exportOptions) =>
                 exportDeployment(config, output, {
                   ...exportOptions,
