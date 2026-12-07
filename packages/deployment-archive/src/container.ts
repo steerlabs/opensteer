@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import { copyFile, lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import { Header, Pax } from "tar";
 import {
@@ -281,7 +282,26 @@ export async function unpackArchive(
   source: Readable,
   targets: ArchiveUnpackTargets,
 ): Promise<ArchiveManifest> {
-  const reader = new BlockReader(source.pipe(createGunzip()));
+  const gunzip = createGunzip();
+  const stop = new AbortController();
+  // One pipeline: a failure anywhere upstream fails the read, and the read finishes only once the
+  // source has ended and gzip has checked its own end.
+  const flowing = pipeline(source, gunzip, { signal: stop.signal });
+  flowing.catch(() => undefined);
+  try {
+    const manifest = await unpackEntries(new BlockReader(gunzip), targets);
+    await flowing;
+    return manifest;
+  } catch (error) {
+    stop.abort();
+    throw error;
+  }
+}
+
+async function unpackEntries(
+  reader: BlockReader,
+  targets: ArchiveUnpackTargets,
+): Promise<ArchiveManifest> {
   let stage: "manifest" | "database" | "trees" | "end" = "manifest";
   let manifest: ArchiveManifest | undefined;
   const created = new Set<string>();
@@ -339,6 +359,9 @@ export async function unpackArchive(
   }
   if (!manifest || stage !== "end")
     throw new ArchiveFormatError("The archive ended before its credential key");
+  // Nothing may follow the end marker, not even a further gzip member.
+  if ((await reader.readOrEnd(1)) !== null)
+    throw new ArchiveFormatError("The archive continues past its end marker");
   return manifest;
 }
 

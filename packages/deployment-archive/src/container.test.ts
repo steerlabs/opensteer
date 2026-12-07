@@ -169,6 +169,50 @@ describe("the plaintext container", () => {
     ).rejects.toThrow(ArchiveFormatError);
   });
 
+  describe("reads to a clean end of the compressed stream", () => {
+    const plain = async () =>
+      buffer(
+        Readable.from([await sourceArchive()]).pipe((await import("node:zlib")).createGunzip()),
+      );
+    it.each([
+      [
+        "data after the end marker",
+        async () => gzipSync(Buffer.concat([await plain(), Buffer.alloc(512, 1)])),
+      ],
+      [
+        "zero padding after the end marker",
+        async () => gzipSync(Buffer.concat([await plain(), Buffer.alloc(512)])),
+      ],
+      [
+        "a second gzip member",
+        async () => Buffer.concat([gzipSync(await plain()), gzipSync(Buffer.from("more"))]),
+      ],
+      [
+        "bytes after the gzip stream",
+        async () => Buffer.concat([gzipSync(await plain()), Buffer.from("trailing")]),
+      ],
+      ["a missing gzip footer", async () => gzipSync(await plain()).subarray(0, -8)],
+    ])("refuses %s", async (_name, make) => {
+      const archive = await make();
+      await expect(
+        unpackArchive(Readable.from([archive]), targetsUnder(join(root, "out"))),
+      ).rejects.toThrow();
+    });
+
+    it("fails when the source fails after the end marker", async () => {
+      const archive = await sourceArchive();
+      const failing = Readable.from(
+        (async function* () {
+          yield archive;
+          throw new Error("the source broke");
+        })(),
+      );
+      await expect(unpackArchive(failing, targetsUnder(join(root, "out")))).rejects.toThrow(
+        "the source broke",
+      );
+    });
+  });
+
   describe("refuses unsafe entries", () => {
     const entry = (
       path: string,
