@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
 import { mkdir, open, readdir, rename, rm, unlink } from "node:fs/promises";
+import { archivedTreeDeletions } from "../transfer/archived-tree-deletions.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { TabId, UserId } from "@opensteer/core";
@@ -88,11 +89,15 @@ export class DiskTabPreviewBlobStore implements TabPreviewBlobStore {
   }
 
   async delete(ownerId: UserId, tabId: TabId, ref: string): Promise<void> {
-    await unlink(this.#filePath(ownerId, tabId, ref)).catch(() => undefined);
+    await archivedTreeDeletions
+      .delete(() => unlink(this.#filePath(ownerId, tabId, ref)))
+      .catch(() => undefined);
   }
 
   async deleteOwner(ownerId: UserId): Promise<void> {
-    await rm(this.#ownerDir(ownerId), { recursive: true, force: true }).catch(() => undefined);
+    await archivedTreeDeletions
+      .delete(() => rm(this.#ownerDir(ownerId), { recursive: true, force: true }))
+      .catch(() => undefined);
   }
 
   async sweep(validKeys: ReadonlySet<string>): Promise<number> {
@@ -113,7 +118,9 @@ export class DiskTabPreviewBlobStore implements TabPreviewBlobStore {
         const stem = file.name.slice(0, -5);
         const key = `${ownerEntry.name}/${stem}`;
         if (!validKeys.has(key)) {
-          await unlink(path.join(previewDir, file.name)).catch(() => undefined);
+          await archivedTreeDeletions
+            .delete(() => unlink(path.join(previewDir, file.name)))
+            .catch(() => undefined);
           removed++;
         }
       }

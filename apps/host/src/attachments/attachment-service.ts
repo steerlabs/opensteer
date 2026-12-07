@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, readdir, rm, stat, unlink } from "node:fs/promises";
+import { archivedTreeDeletions } from "../transfer/archived-tree-deletions.js";
 import { join } from "node:path";
 import {
   AttachmentIdSchema,
@@ -182,9 +183,7 @@ export class AttachmentService {
       attachmentId: id,
       uploaderId: userId,
     });
-    await rm(this.#path(id), {
-      force: true,
-    });
+    await archivedTreeDeletions.delete(() => rm(this.#path(id), { force: true }));
     await this.#store.removeDeleting(id);
   }
   async recoverDeleting(): Promise<void> {
@@ -192,9 +191,7 @@ export class AttachmentService {
       const rows = await this.#store.listDeleting(100);
       if (rows.length === 0) break;
       for (const row of rows) {
-        await rm(this.#path(row.id), {
-          force: true,
-        });
+        await archivedTreeDeletions.delete(() => rm(this.#path(row.id), { force: true }));
         await this.#store.removeDeleting(row.id);
       }
     }
@@ -228,9 +225,7 @@ export class AttachmentService {
       const file = await stat(path).catch(() => null);
       if (!file?.isFile() || Date.now() - file.mtimeMs <= attachmentUploadLifetimeMs) continue;
       if (!(await this.#store.get(name)))
-        await rm(path, {
-          force: true,
-        });
+        await archivedTreeDeletions.delete(() => rm(path, { force: true }));
     }
   }
   async contentForUser(

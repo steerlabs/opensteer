@@ -54,6 +54,7 @@ import { z } from "zod";
 import { CredentialService, loadCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { archivedTreeDirectories } from "./archived-trees.js";
 
 /**
@@ -140,6 +141,7 @@ export async function exportDeployment(
   });
   const work = await mkdtemp(join(tmpdir(), "opensteer-export-"));
   const database = openDatabase(config);
+  let releaseDeletions: (() => void) | undefined;
   try {
     if (await deploymentAdoptionUnfinished(database))
       throw new Error("This Home's database is an unfinished move; it cannot be exported");
@@ -186,6 +188,8 @@ export async function exportDeployment(
       },
     };
     const dumpPath = join(work, "database.dump");
+    // From before the snapshot until the last tree is read, no file a row in it refers to goes.
+    releaseDeletions = archivedTreeDeletions.hold();
     await dumpDatabase({
       binDirectory,
       connection: postgresConnection(config.databaseUrl),
@@ -206,6 +210,7 @@ export async function exportDeployment(
     );
     return { manifest, report };
   } finally {
+    releaseDeletions?.();
     await database.destroy();
     await rm(work, { recursive: true, force: true });
   }

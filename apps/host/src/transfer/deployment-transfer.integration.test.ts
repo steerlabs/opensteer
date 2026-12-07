@@ -40,6 +40,7 @@ import { createStoreFixture, enrollTestRunner } from "@opensteer/database/test-s
 import { packArchive, sealArchive, type ArchiveManifest } from "@opensteer/deployment-archive";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
 import { privateMachineHostConfig } from "../runtime/private-machine-host.test-support.js";
 import {
@@ -173,10 +174,30 @@ it(
       const bin = await postgresTools(scratch);
       const { run, occurrence, source, credentialKey, hostKeys } = await seedSource(bin, "change");
       const archivePath = join(scratch, "home.osarchive");
+      // Deletions in the trees wait while the export runs, and go on once it has finished.
+      const hold = archivedTreeDeletions.hold.bind(archivedTreeDeletions);
+      let deleted = false;
+      let deletedWhileHeld: boolean | undefined;
+      let deleting: Promise<void> | undefined;
+      const spy = vi.spyOn(archivedTreeDeletions, "hold").mockImplementation(() => {
+        const release = hold();
+        deleting = archivedTreeDeletions.delete(async () => {
+          deleted = true;
+        });
+        return () => {
+          deletedWhileHeld = deleted;
+          release();
+        };
+      });
       const exported = await exportSealed(source.config, archivePath, run.deploymentId, {
         quiesced: true,
         agentHome: source.config.personal!.agentHome,
       });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(deletedWhileHeld).toBe(false);
+      await deleting;
+      expect(deleted).toBe(true);
+      spy.mockRestore();
       expect(exported.manifest).toMatchObject({
         deploymentId: run.deploymentId,
         quiesced: true,
