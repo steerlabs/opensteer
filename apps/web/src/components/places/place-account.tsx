@@ -43,8 +43,8 @@ export function PlaceSignInCard({
       </p>
       <p className="place-card__body">
         {again
-          ? "You were signed out on this computer. Sign in again to see your other computers and servers. They keep running."
-          : "Open your other computers and servers from here."}
+          ? "You were signed out on this computer. Sign in again to see your other computers. They keep running."
+          : "Open your other computers from here."}
       </p>
       <button
         className="btn btn--small btn--primary"
@@ -95,8 +95,7 @@ function useAccountLeaves(
     if (!bridge || typeof bridge.accountSignOutPreview !== "function") {
       setResult({
         state: "error",
-        message:
-          "This app cannot read this Mac’s device memberships. Update it before signing out.",
+        message: "Update Opensteer before signing out on this Mac.",
       });
       return;
     }
@@ -108,7 +107,8 @@ function useAccountLeaves(
         if (live)
           setResult({
             state: "error",
-            message: "This Mac’s device memberships could not be read.",
+            message:
+              "Opensteer couldn’t check what signing out changes on this Mac. Close this and try again.",
           });
       },
     );
@@ -187,24 +187,32 @@ export function SignOutDialog({
       labelledBy={titleId}
       onClose={onClose}
       title={
-        <span id={titleId}>{email ? `Sign out of ${email}?` : "Sign out on this computer?"}</span>
+        <span id={titleId}>
+          {email ? (
+            <>
+              Sign out of <span className="onboarding__address">{email}</span>?
+            </>
+          ) : (
+            "Sign out on this computer?"
+          )}
+        </span>
       }
     >
       {inventory.state === "loading" ? (
-        <p role="status">Checking this Mac’s device memberships…</p>
+        <p role="status">Checking what signing out changes…</p>
       ) : inventory.state === "error" ? (
         <ErrorNotice message={inventory.message} />
       ) : (
         <>
           {hosts ? (
             <p>
-              Opensteer stops on this Mac, so agents, automations and your other devices stop until
-              someone signs in again; nothing is deleted.
+              Opensteer stops on this Mac. Agents, automations and your other devices wait until you
+              sign in again. Nothing is deleted.
             </p>
           ) : null}
           {leaves && leaves.length > 0 ? (
             <p>
-              This Mac is removed from {namesInWords(leaves)}, and browser profiles kept on this Mac
+              This Mac is removed from {namesInWords(leaves)}, and the browser profiles kept here
               for {leaves.length === 1 ? "it" : "them"} are deleted.
             </p>
           ) : null}

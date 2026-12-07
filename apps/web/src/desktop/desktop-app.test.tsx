@@ -449,10 +449,10 @@ describe("the front door", () => {
     expect(app.container.textContent).toContain(
       "It keeps your tasks, automations, browser profiles and apps. Your phone and other devices open it from anywhere.",
     );
-    expect(app.button("An Opensteer Cloud Computer").textContent).toContain(
+    expect(app.button("A Cloud Computer").textContent).toContain(
       "$20.00 a month. Always on. This Mac can be one of its devices.",
     );
-    await act(async () => app.button("An Opensteer Cloud Computer").click());
+    await act(async () => app.button("A Cloud Computer").click());
     expect(app.bridge.openExternalUrl).toHaveBeenCalledWith({
       url: "https://app.opensteer.example/cloud-computer/checkout",
     });
@@ -489,15 +489,15 @@ describe("the front door", () => {
         status: "signed-in",
       },
     });
-    await vi.waitFor(() => expect(app.button("An Opensteer Cloud Computer")).toBeTruthy());
-    await act(async () => app.button("An Opensteer Cloud Computer").click());
+    await vi.waitFor(() => expect(app.button("A Cloud Computer")).toBeTruthy());
+    await act(async () => app.button("A Cloud Computer").click());
     await vi.waitFor(() =>
       expect(app.container.textContent).toContain("Finish checkout in your browser"),
     );
     await act(async () => app.button("Choose something else").click());
     expect(app.container.textContent).not.toContain("Finish checkout in your browser");
     expect(app.button("This Mac")).toBeTruthy();
-    expect(app.button("An Opensteer Cloud Computer")).toBeTruthy();
+    expect(app.button("A Cloud Computer")).toBeTruthy();
     const reads = app.bridge.cloudComputerRead.mock.calls.length;
     await act(async () => undefined);
     expect(app.bridge.cloudComputerRead.mock.calls.length).toBe(reads);
@@ -516,8 +516,8 @@ describe("the front door", () => {
         subject: "acct_a",
       } as never;
       const app = await door({ account: accountA });
-      await vi.waitFor(() => expect(app.button("An Opensteer Cloud Computer")).toBeTruthy());
-      await act(async () => app.button("An Opensteer Cloud Computer").click());
+      await vi.waitFor(() => expect(app.button("A Cloud Computer")).toBeTruthy());
+      await act(async () => app.button("A Cloud Computer").click());
       await vi.waitFor(() =>
         expect(app.container.textContent).toContain("Finish checkout in your browser"),
       );
@@ -551,7 +551,7 @@ describe("the front door", () => {
       );
       await vi.waitFor(() => expect(app.button("This Mac")).toBeTruthy());
       expect(app.container.textContent).not.toContain("Finish checkout in your browser");
-      expect(app.button("An Opensteer Cloud Computer")).toBeTruthy();
+      expect(app.button("A Cloud Computer")).toBeTruthy();
       // Nothing keeps reading for A's checkout.
       const reads = app.bridge.cloudComputerRead.mock.calls.length;
       await act(async () => vi.advanceTimersByTimeAsync(60_000));
@@ -571,8 +571,8 @@ describe("the front door", () => {
       },
     });
     app.bridge.openExternalUrl.mockRejectedValueOnce(new Error("External links must use HTTPS"));
-    await vi.waitFor(() => expect(app.button("An Opensteer Cloud Computer")).toBeTruthy());
-    await act(async () => app.button("An Opensteer Cloud Computer").click());
+    await vi.waitFor(() => expect(app.button("A Cloud Computer")).toBeTruthy());
+    await act(async () => app.button("A Cloud Computer").click());
     await vi.waitFor(() =>
       expect(app.container.textContent).toContain(
         "Your browser couldn’t open the Opensteer website. Try again.",
@@ -593,9 +593,9 @@ describe("the front door", () => {
       cloud: "not-for-sale",
     });
     await vi.waitFor(() =>
-      expect(app.button("An Opensteer Cloud Computer").textContent).toContain("Not available yet"),
+      expect(app.button("A Cloud Computer").textContent).toContain("Not available yet"),
     );
-    expect(app.button("An Opensteer Cloud Computer").disabled).toBe(true);
+    expect(app.button("A Cloud Computer").disabled).toBe(true);
     expect(app.container.textContent).not.toContain("$20.00");
     await app.close();
   });
@@ -1354,9 +1354,12 @@ describe("the main computer's entry screens", () => {
       }),
     );
     expect(mac.text()).toContain("Add this Mac to Opensteer");
+    // The account's list names the Opensteer, not the computer it runs on: without the
+    // computer's own name the screen says "another computer", never the Opensteer's name.
     expect(mac.text()).toContain(
-      "Opensteer runs on Cloud Computer. This Mac becomes one of its devices.",
+      "Your account already has Opensteer on another computer. This Mac becomes one of its devices.",
     );
+    expect(mac.text()).not.toContain("runs on Cloud Computer");
     const toggle = mac.container.querySelector<HTMLInputElement>('input[role="switch"]')!;
     expect(toggle.checked).toBe(false);
     expect(mac.text()).toContain("Let agents use this Mac");
@@ -1389,13 +1392,13 @@ describe("the main computer's entry screens", () => {
       }),
     );
     expect(mac.text()).toContain(
-      "Your account already has Opensteer. It runs on Cloud Computer, and this Mac can be one of its devices.",
+      "Your account already has Opensteer on another computer. This Mac becomes one of its devices.",
     );
-    expect(mac.text()).toContain("The Opensteer that was on this Mac, Studio Mac");
+    expect(mac.text()).toContain("Nothing on this Mac is deleted");
     expect(mac.text()).toContain(
-      "Its tasks and files stay on this Mac’s disk, but Opensteer won’t show them anymore. Nothing is deleted.",
+      "Tasks and files from Studio Mac stay on this Mac’s disk, but Opensteer won’t show them anymore.",
     );
-    expect(mac.button("Add this Mac to Opensteer").className).toContain("btn--primary");
+    expect(mac.button("Add this Mac").className).toContain("btn--primary");
     await act(async () => mac.button("Use a different account").click());
     expect(mac.bridge.signOut).toHaveBeenCalledTimes(1);
     expect(mac.bridge.addThisMac).not.toHaveBeenCalled();
@@ -1413,7 +1416,8 @@ describe("the main computer's entry screens", () => {
     await act(async () => mac.button("Add this Mac").click());
     await mac.emit(snapshot({ ...first, revision: 3 }));
     expect(mac.text()).toContain("This Mac is added to Opensteer");
-    expect(mac.text()).toContain("Cloud Computer isn’t reachable right now");
+    expect(mac.text()).toContain("Your main computer isn’t reachable right now");
+    expect(mac.text()).toContain("It connects by itself when your main computer is back.");
     expect(mac.text()).toContain("Cloud Computer is asleep.");
     expect(mac.text()).not.toContain("another");
     expect(mac.bridge.select).not.toHaveBeenCalled();
@@ -1437,8 +1441,13 @@ describe("the main computer's entry screens", () => {
         }),
       }),
     );
-    expect(mac.text()).toContain("This Mac has ada@example.test’s Opensteer");
-    expect(mac.text()).toContain("Erase it from this Mac to continue as bea@example.test?");
+    expect(mac.text()).toContain("This Mac has another account’s Opensteer");
+    expect(mac.text()).toContain("It belongs to ada@example.test.");
+    expect(mac.text()).toContain("Signed in as bea@example.test");
+    // Signing in as its owner is the one primary action; erasing is there, but never looks it.
+    expect(mac.button("Sign in as ada@example.test").className).toContain("btn--primary");
+    expect(mac.button("Erase from this Mac…").className).not.toContain("btn--primary");
+    expect(mac.button("Erase from this Mac…").className).not.toContain("btn--danger");
     await act(async () => mac.button("Erase from this Mac…").click());
     await vi.waitFor(() => expect(mac.bridge.personalDataReset.prepareErase).toHaveBeenCalled());
     expect(mac.text()).toContain("Erase ada@example.test’s Opensteer from this Mac?");

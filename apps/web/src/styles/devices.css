@@ -5,6 +5,84 @@
 
 /* ---- Settings › Devices ---- */
 
+/* Which computer is the main one: a single summary line under the page title. It is quieter
+   than the cards below it (no rim, no lift) so it reads as a fact about the list, not a row of
+   it; its computer is listed again under Computers, tagged Main. */
+.devices-main {
+  margin: 0;
+}
+
+.devices-main__inner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-md);
+  background: var(--fill-match);
+  color: inherit;
+  text-decoration: none;
+}
+
+a.devices-main__inner:hover {
+  background: var(--fill-quiet);
+}
+
+a.devices-main__inner:focus-visible {
+  outline: 2px solid var(--ember);
+  outline-offset: 2px;
+}
+
+.devices-main__glyph {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.devices-main__glyph .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* One line when it fits; the status drops under the name when it doesn't. */
+.devices-main__text {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-12);
+  min-width: 0;
+}
+
+.devices-main__heading {
+  min-width: 0;
+  font-size: var(--text-2xl);
+  overflow-wrap: anywhere;
+}
+
+.devices-main__label {
+  color: var(--muted);
+}
+
+.devices-main__name {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+.devices-main__status {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-6);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+
+.devices-main__chevron {
+  flex: none;
+  color: var(--muted);
+}
+
 .devices-list,
 .settings-content__inner > .devices-list {
   margin: 0;
@@ -89,8 +167,14 @@ a.devices-row:focus-visible {
 
 .devices-row__status {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-6);
+}
+
+/* A status that wraps keeps its dot on the first line, not halfway down. */
+.devices-row__status > .status-dot,
+.devices-main__status > .status-dot {
+  margin-top: calc((1lh - 7px) / 2);
 }
 
 .devices-row__chevron {
@@ -121,6 +205,38 @@ a.devices-row:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--space-12);
+}
+
+/* Advanced, in a dialog: the same quiet label settings pages use, with the app's chevron in place
+   of the text glyph, turned a quarter when open. */
+.add-device__advanced > .add-device__advanced-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: var(--control-height);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  list-style: none;
+  cursor: pointer;
+}
+
+.add-device__advanced > .add-device__advanced-summary::before {
+  content: none;
+}
+
+.add-device__advanced > .add-device__advanced-summary:hover {
+  color: var(--text-soft);
+}
+
+.add-device__advanced-chevron {
+  width: 14px;
+  height: 14px;
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.add-device__advanced[open] .add-device__advanced-chevron {
+  transform: rotate(90deg);
 }
 
 .add-device__advanced > .add-device__choices {

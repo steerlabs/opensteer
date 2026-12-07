@@ -193,13 +193,13 @@ it("desktop keeps the five places; the switcher and Sign out live on the Account
   expect(readFacts).not.toHaveBeenCalled();
   await openMenu();
   expect(menuLabels()).toEqual(fiveItems);
-  expect(document.querySelector('.popover [aria-label="Your Opensteers"]')).toBeNull();
+  expect(document.querySelector('.popover [aria-label="Computers you can open"]')).toBeNull();
   expect(document.querySelector(".popover")!.textContent).not.toContain("alex@example.test");
   await click(menuItem("Account…"));
   expect(history.at(-1)!.path).toBe("/account");
   // The Desktop's Account email, under the Home's owner name.
   expect(element(".account-person__email").textContent).toBe("alex@example.test");
-  const computers = element('[aria-label="Your Opensteers"]');
+  const computers = element('[aria-label="Computers you can open"]');
   expect([...computers.querySelectorAll(".place-row__name")].map((row) => row.textContent)).toEqual(
     ["Home Mac", "Lab Mac"],
   );
@@ -225,7 +225,7 @@ it("the Account page shows no switcher while there is only one Opensteer", async
   await mount("/account");
   expect(element(".account-person__name").textContent).toBe("Alex");
   expect(document.querySelector(".account-switcher")).toBeNull();
-  expect(document.querySelector('[aria-label="Your Opensteers"]')).toBeNull();
+  expect(document.querySelector('[aria-label="Computers you can open"]')).toBeNull();
 });
 it("signs out from the Account page exactly as the footer did", async () => {
   const fixture = desktop();
@@ -248,6 +248,26 @@ it("signs out from the Account page exactly as the footer did", async () => {
   await vi.waitFor(() => expect(signOut).toHaveBeenCalledOnce());
   await vi.waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
   expect(fixture.select).not.toHaveBeenCalled();
+});
+it("in a browser, the Account page signs this browser out with the Devices confirmation", async () => {
+  await mount("/account");
+  const assign = vi.spyOn(window.location, "assign").mockImplementation(() => undefined);
+  const open = await vi.waitFor(() => {
+    const button = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Sign out this browser"]',
+    );
+    expect(button).not.toBeNull();
+    return button!;
+  });
+  await click(open);
+  expect(element(".dialog__title").textContent).toBe("Sign out this device?");
+  expect(element(".dialog").textContent).toContain("This browser window loses access.");
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>(".dialog button")].find(
+    (button) => button.textContent === "Sign out",
+  )!;
+  await click(confirm);
+  await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
+  assign.mockRestore();
 });
 it("with nobody signed in, it shows Opensteer and its last row signs in", async () => {
   const fixture = desktop(false, true, "signed-out");

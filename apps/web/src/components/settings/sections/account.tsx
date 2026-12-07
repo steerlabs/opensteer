@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Route, Routes } from "react-router";
+import { Link, Route, Routes } from "react-router";
 import type {
   DeploymentAccessSnapshot,
   DesktopAccountAuthStatus,
@@ -8,7 +8,6 @@ import { accountPortalHref } from "../../../portal/account-portal.js";
 import { outcomeWords, runAction } from "../../use-action.js";
 import { useShell } from "../../app-shell.js";
 import { deploymentMutationsBlockedReason } from "../../deployment-operation.js";
-import { SignOutDialog } from "../../places/place-account.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { OwnerNameRow } from "./owner-name.js";
 import { HomeAccountLinkCard } from "./home-account-link-card.js";
@@ -71,8 +70,8 @@ function AccountHome() {
 }
 
 /**
- * The Account row on Desktop. Signing out ends this app's Account session and
- * leaves every Deployment running exactly where it was.
+ * The Account row on Desktop: who is signed in, and signing in when nobody is. Signing out lives
+ * on the Account page alone, so this row points there instead of offering it a second time.
  */
 function AccountSessionRow({
   account,
@@ -82,18 +81,12 @@ function AccountSessionRow({
   const { deploymentAccess, desktopBridge } = useShell();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [signingOut, setSigningOut] = useState(false);
   const blockedReason = deploymentMutationsBlockedReason(deploymentAccess);
   const action =
-    account?.status === "signed-in" ? "sign-out" : account?.available ? "sign-in" : null;
+    account?.status === "signed-in" ? "account" : account?.available ? "sign-in" : null;
 
   function act() {
-    if (!desktopBridge || !action || pending) return;
-    // Signing out hides things, so it says what it hides before it does.
-    if (action === "sign-out") {
-      setSigningOut(true);
-      return;
-    }
+    if (!desktopBridge || action !== "sign-in" || pending) return;
     setPending(true);
     setError(null);
     void runAction(null, {
@@ -115,7 +108,11 @@ function AccountSessionRow({
     <>
       <SettingsRow
         action={
-          action ? (
+          action === "account" ? (
+            <Link className="btn" to="/account">
+              Open
+            </Link>
+          ) : action === "sign-in" ? (
             <button
               className="btn"
               disabled={pending || blockedReason !== null}
@@ -123,7 +120,7 @@ function AccountSessionRow({
               title={blockedReason ?? undefined}
               type="button"
             >
-              {action === "sign-out" ? "Sign out" : pending ? "Signing in…" : "Sign in"}
+              {pending ? "Signing in…" : "Sign in"}
             </button>
           ) : undefined
         }
@@ -131,14 +128,6 @@ function AccountSessionRow({
         title={account?.status === "signed-in" ? (account.email ?? copy.title) : copy.title}
       />
       <SettingsError message={error} />
-      {signingOut && desktopBridge ? (
-        <SignOutDialog
-          bridge={desktopBridge}
-          onClose={() => setSigningOut(false)}
-          onConfirm={() => desktopBridge.signOut()}
-          snapshot={deploymentAccess}
-        />
-      ) : null}
     </>
   );
 }
@@ -175,7 +164,7 @@ const accountStateCopy: Readonly<
     title: "Signed out",
     detail: "Sign in again. Opensteer keeps running meanwhile.",
   },
-  "signed-in": { title: "Opensteer account", detail: "Opensteer account" },
+  "signed-in": { title: "Opensteer account", detail: "Signed in. Sign out from Account." },
   "signed-out": {
     title: "Not signed in",
     detail: "Sign in to use Opensteer.",

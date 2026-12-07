@@ -638,7 +638,7 @@ export function phoneUseState(machine: MachineSummary): PhoneUseState {
         detail:
           machine.detail ??
           (machine.status === "updating"
-            ? `Updating Agent Phone on ${machine.name}…`
+            ? `Updating Opensteer on ${machine.name}…`
             : `Tap Update on ${machine.name}.`),
       };
     return {
@@ -677,7 +677,7 @@ export function phoneUseState(machine: MachineSummary): PhoneUseState {
 export function phoneUseStatusLine(view: PhoneUseView, phoneName: string): string {
   switch (view.state.kind) {
     case "needs-update":
-      return view.state.detail ?? `Update Agent Phone on ${phoneName}.`;
+      return view.state.detail ?? `Update Opensteer on ${phoneName}.`;
     case "offline":
       return `${phoneName} is offline.`;
     case "unavailable":
@@ -729,7 +729,7 @@ function phoneUseMachineLine(machine: MachineSummary): string {
   const state = phoneUseState(machine);
   switch (state.kind) {
     case "needs-update":
-      return state.detail ?? `Update Agent Phone on ${machine.name}.`;
+      return state.detail ?? `Update Opensteer on ${machine.name}.`;
     case "offline":
       return "Offline";
     case "unavailable":

@@ -139,7 +139,7 @@ export function DevicesSection() {
             </button>
           </span>
         }
-        lead={view.lead}
+        lead={deviceWords("devices.intro")}
         title={view.title}
       />
       {/* With devices held they stay, with their controls, under the error. */}
@@ -150,14 +150,10 @@ export function DevicesSection() {
         <SettingsUnreadable label="your devices" onRetry={machinesRead.retry} />
       ) : (
         <>
-          <section aria-labelledby="devices-main-title" className="settings-group">
-            <h2 className="settings-group__title" id="devices-main-title">
-              {deviceWords("devices.section.main")}
-            </h2>
-            <ul className="card devices-list">
-              <MainComputerRow here={view.main.machineId === hereId} row={view.main} />
-            </ul>
-          </section>
+          <MainComputerSummary
+            glyph={view.computers.find((row) => row.main)?.machine ?? null}
+            main={view.main}
+          />
           {view.computers.length > 0 ? (
             <section aria-labelledby="devices-computers-title" className="settings-group">
               <h2 className="settings-group__title" id="devices-computers-title">
@@ -248,39 +244,52 @@ const toneDots: Readonly<Record<DeviceRowTone, string>> = {
   offline: "muted",
 };
 
-function MainComputerRow({
-  here,
-  row,
+/**
+ * The one line that says which computer is the main one. It names the same computer its row under
+ * Computers names, and opens the same page; it is a summary, so it never looks like a list row.
+ */
+function MainComputerSummary({
+  glyph,
+  main,
 }: {
-  readonly here: boolean;
-  readonly row: MainComputerView;
+  /** Its machine, when listed: the summary then draws the same picture as its row. */
+  readonly glyph: DeviceScreenRow["machine"] | null;
+  readonly main: MainComputerView;
 }) {
-  const detail = [row.detail, row.backedUp].filter(Boolean).join(" · ");
   const body = (
     <>
-      <span aria-hidden className="devices-row__glyph">
-        <Icon name={homeIcons[row.symbol]} />
+      <span aria-hidden className="devices-main__glyph">
+        <Icon
+          name={
+            glyph && main.symbol === "laptop"
+              ? computerIcon(computerGlyph(glyph))
+              : homeIcons[main.symbol]
+          }
+        />
       </span>
-      <span className="card__row-body">
-        <span className="card__row-title devices-row__title">
-          <span className="devices-row__name">{row.title}</span>
-          {here ? <HerePin /> : null}
+      <span className="devices-main__text">
+        <span className="devices-main__heading" id="devices-main-title">
+          <span className="devices-main__label">{deviceWords("devices.section.main")}:</span>{" "}
+          <span className="devices-main__name">{main.name}</span>
         </span>
-        <span className="card__row-detail devices-row__status">{detail}</span>
+        <span className="devices-main__status">
+          <span aria-hidden className={`status-dot status-dot--${toneDots[main.tone]}`} />
+          {main.summary}
+        </span>
       </span>
     </>
   );
   return (
-    <li className="devices-list__item">
-      {row.machineId ? (
-        <Link className="card__row devices-row" to={deviceRoute(row.machineId)}>
+    <section aria-labelledby="devices-main-title" className="devices-main">
+      {main.machineId ? (
+        <Link className="devices-main__inner" to={deviceRoute(main.machineId)}>
           {body}
-          <Icon className="devices-row__chevron" name="chevron-right" />
+          <Icon className="devices-main__chevron" name="chevron-right" />
         </Link>
       ) : (
-        <span className="card__row devices-row">{body}</span>
+        <div className="devices-main__inner">{body}</div>
       )}
-    </li>
+    </section>
   );
 }
 

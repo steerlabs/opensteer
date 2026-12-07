@@ -7,6 +7,7 @@ export const devicesCopy = {
   "devices.title": "Devices",
   "devices.lead": "Opensteer runs on {home}. Agents reach your other devices through it.",
   "devices.lead.cloud": "your Cloud Computer",
+  "devices.intro": "Agents reach your other devices through your main computer.",
   "devices.section.main": "Main computer",
   "devices.section.computers": "Computers",
   "devices.section.phones": "Phones",

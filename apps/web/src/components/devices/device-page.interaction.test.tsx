@@ -166,8 +166,8 @@ it("lists paired Macs and disconnects one Mac while keeping the remaining Mac ac
   });
 
   await vi.waitFor(() => {
-    if (!document.body.textContent?.includes("Paired Macs"))
-      throw new Error("Paired Macs section never appeared");
+    if (!document.body.textContent?.includes("Macs it connects through"))
+      throw new Error("Macs it connects through section never appeared");
   });
   expect(document.body.textContent).toContain("Alex’s MacBook Pro");
   expect(document.body.textContent).toContain(secondMac.name);

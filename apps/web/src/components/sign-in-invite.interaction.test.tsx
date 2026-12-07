@@ -108,7 +108,7 @@ it("invites an Opensteer with no account to sign in, once, and signs in only whe
   await mount();
   expect(container.textContent).toContain("Use Opensteer from anywhere");
   expect(container.textContent).toContain(
-    "Sign in with your Opensteer account to add Studio Mac to it and turn on Remote access, so your phone and connected agents can reach it. You can turn Remote access off in Settings.",
+    "Sign in with your Opensteer account so your phone and connected agents can reach Studio Mac from anywhere.",
   );
   // Showing it calls nothing.
   expect(bridge.signIn).not.toHaveBeenCalled();

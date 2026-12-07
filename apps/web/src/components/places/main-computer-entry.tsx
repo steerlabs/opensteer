@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type {
   DeploymentAccessSnapshot,
   DesktopMainComputerStanding,
@@ -84,6 +84,27 @@ function useRun() {
       .finally(() => setPending(false));
   };
   return { error, pending, run, setError };
+}
+
+/**
+ * "Signed in as" above a title. The eyebrow is set in capitals, so the address inside it keeps its
+ * own case and breaks anywhere rather than running past a narrow window.
+ */
+export function SignedInAs({ email }: { readonly email: string }) {
+  return (
+    <>
+      Signed in as <span className="eyebrow__value">{email}</span>
+    </>
+  );
+}
+
+/**
+ * The name of the computer the account's Opensteer runs on, when this app already heard it from
+ * that Opensteer; null otherwise. Reads what is known and asks nothing new.
+ */
+function useComputerName(places: DesktopPlaces, deploymentId: string | null): string | null {
+  const facts = useSyncExternalStore(places.facts.subscribe, places.facts.getSnapshot);
+  return deploymentId ? (facts.get(deploymentId)?.homeName ?? null) : null;
 }
 
 /**
@@ -221,6 +242,9 @@ export function AddThisMacScreen({
     : undefined;
   const reachable = row !== undefined && row.statusInfo.status !== "offline";
   const target = elsewhere.deploymentId;
+  // The account's Opensteer is named after a person; what runs it is a computer. Say the
+  // computer's name when it is known, and otherwise say "another computer", never the Opensteer.
+  const computer = useComputerName(places, target);
 
   // Added while its computer was asleep or away: it opens by itself once that computer answers.
   const opening = useRef(false);
@@ -269,15 +293,19 @@ export function AddThisMacScreen({
     return (
       <OnboardingCard
         bare
-        description={`Opensteer runs on ${elsewhere.name}. This Mac is added and connects by itself when ${elsewhere.name} is back.`}
+        description={`It connects by itself when ${computer ?? "your main computer"} is back.`}
         live
         title="This Mac is added to Opensteer"
       >
         <div aria-live="polite" className="place-card" role="status">
-          <p className="place-card__title">{elsewhere.name} isn’t reachable right now</p>
+          <p className="place-card__title">
+            {computer ?? "Your main computer"} isn’t reachable right now
+          </p>
           <p className="place-card__body">
             {row?.statusInfo.reason ??
-              `${elsewhere.name} is asleep, or Opensteer isn’t open on it.`}
+              (computer
+                ? `${computer} is asleep, or Opensteer isn’t open on it.`
+                : "It may be asleep, or Opensteer isn’t open on it.")}
           </p>
           <button
             className="btn btn--small btn--ghost"
@@ -297,24 +325,21 @@ export function AddThisMacScreen({
     <OnboardingCard
       bare
       description={
-        replacing
-          ? `Your account already has Opensteer. It runs on ${elsewhere.name}, and this Mac can be one of its devices.`
-          : `Opensteer runs on ${elsewhere.name}. This Mac becomes one of its devices.`
+        computer
+          ? `Opensteer runs on ${computer}. This Mac becomes one of its devices.`
+          : "Your account already has Opensteer on another computer. This Mac becomes one of its devices."
       }
-      eyebrow={account.email ? `Signed in as ${account.email}` : undefined}
+      eyebrow={account.email ? <SignedInAs email={account.email} /> : undefined}
       live
       title="Add this Mac to Opensteer"
     >
       {replacing ? (
         <div className="place-card place-card--attention">
-          <p className="place-card__title">
-            {main.hereName
-              ? `The Opensteer that was on this Mac, ${main.hereName}`
-              : "The Opensteer that was on this Mac"}
-          </p>
+          <p className="place-card__title">Nothing on this Mac is deleted</p>
           <p className="place-card__body">
-            Its tasks and files stay on this Mac’s disk, but Opensteer won’t show them anymore.
-            Nothing is deleted.
+            {main.hereName
+              ? `Tasks and files from ${main.hereName} stay on this Mac’s disk, but Opensteer won’t show them anymore.`
+              : "Tasks and files from the Opensteer already on this Mac stay on its disk, but Opensteer won’t show them anymore."}
           </p>
         </div>
       ) : null}
@@ -348,7 +373,7 @@ export function AddThisMacScreen({
         onClick={add}
         type="button"
       >
-        {pending ? "Adding…" : replacing ? "Add this Mac to Opensteer" : "Add this Mac"}
+        {pending ? "Adding…" : "Add this Mac"}
       </button>
       {useAnotherAccount}
     </OnboardingCard>
@@ -366,26 +391,27 @@ export function OtherAccountScreen({ places }: { readonly places: DesktopPlaces 
   const email = snapshot.account.email ?? null;
   const [confirming, setConfirming] = useState(false);
   const { error, pending, run } = useRun();
+  // The other account comes first: signing in as it is the safe way on. Erasing is offered,
+  // quietly, for someone who means to replace that Opensteer with their own.
   return (
     <OnboardingCard
       bare
-      description={`Erase it from this Mac to continue${email ? ` as ${email}` : ""}?`}
-      live
-      title={
-        owner ? `This Mac has ${owner}’s Opensteer` : "This Mac has another account’s Opensteer"
+      description={
+        owner ? (
+          <>
+            It belongs to <span className="onboarding__address">{owner}</span>.
+          </>
+        ) : (
+          "It belongs to a different account."
+        )
       }
+      eyebrow={email ? <SignedInAs email={email} /> : undefined}
+      live
+      title="This Mac has another account’s Opensteer"
     >
       <ErrorNotice message={error} />
       <button
-        className="btn btn--danger onboarding__primary"
-        disabled={pending}
-        onClick={() => setConfirming(true)}
-        type="button"
-      >
-        Erase from this Mac…
-      </button>
-      <button
-        className="btn btn--ghost onboarding__back"
+        className="btn btn--primary onboarding__primary"
         disabled={pending}
         onClick={() =>
           run(async () => {
@@ -395,7 +421,19 @@ export function OtherAccountScreen({ places }: { readonly places: DesktopPlaces 
         }
         type="button"
       >
-        {owner ? `Sign in as ${owner}` : "Sign in with the other account"}
+        {owner ? (
+          <span className="onboarding__address">Sign in as {owner}</span>
+        ) : (
+          "Sign in with the other account"
+        )}
+      </button>
+      <button
+        className="btn btn--ghost onboarding__back onboarding__danger"
+        disabled={pending}
+        onClick={() => setConfirming(true)}
+        type="button"
+      >
+        Erase from this Mac…
       </button>
       {confirming ? (
         <EraseDialog bridge={bridge} onClose={() => setConfirming(false)} owner={owner} />
@@ -462,9 +500,13 @@ function EraseDialog({
       onClose={working ? () => undefined : onClose}
       title={
         <span id={titleId}>
-          {owner
-            ? `Erase ${owner}’s Opensteer from this Mac?`
-            : "Erase this Opensteer from this Mac?"}
+          {owner ? (
+            <>
+              Erase <span className="onboarding__address">{owner}</span>’s Opensteer from this Mac?
+            </>
+          ) : (
+            "Erase this Opensteer from this Mac?"
+          )}
         </span>
       }
     >

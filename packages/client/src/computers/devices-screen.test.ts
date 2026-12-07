@@ -197,6 +197,61 @@ describe("the Devices screen", () => {
     ).toBeNull();
   });
 
+  it("names the main computer in its summary as its row under Computers names it", () => {
+    const mac = screen({ kind: "mac", from: "exposure" });
+    expect(mac.main).toMatchObject({ name: "Studio Mac", summary: "Online", tone: "online" });
+    expect(mac.computers.find((row) => row.main)?.title).toBe(mac.main.name);
+
+    // A Cloud Computer's machine keeps its own name; the line says what kind of computer it is.
+    const cloudHome = machine("k7q2", { kind: "home", ownership: "deployment" });
+    const cloud = screen({ kind: "cloud", from: "account" }, [cloudHome], {
+      lastBackupAt: "2026-11-20T10:00:00.000Z",
+    });
+    expect(cloud.main.name).toBe("k7q2");
+    expect(cloud.computers.find((row) => row.main)?.title).toBe("k7q2");
+    expect(cloud.main.summary).toBe("Cloud Computer · Always on · Backed up 2h ago");
+
+    // When the name already says Cloud Computer, the line doesn't say it again.
+    const named = machine("Opensteer Cloud Computer", { kind: "home", ownership: "deployment" });
+    expect(screen({ kind: "cloud", from: "account" }, [named]).main).toMatchObject({
+      name: "Opensteer Cloud Computer",
+      summary: "Always on",
+    });
+
+    // Before the Home lists its machine, the summary falls back to the card's title.
+    expect(screen({ kind: "cloud", from: "account" }, []).main).toMatchObject({
+      name: "Cloud Computer",
+      summary: "Always on",
+    });
+  });
+
+  it("gives the main computer's summary the dot its status calls for", () => {
+    const asleepHome = machine("Studio Mac", {
+      kind: "home",
+      ownership: "deployment",
+      status: "offline",
+      asleepSince: "2026-11-20T10:00:00.000Z",
+      lastSeenAt: "2026-11-20T10:00:00.000Z",
+    });
+    expect(screen({ kind: "mac", from: "exposure" }, [asleepHome]).main).toMatchObject({
+      summary: "Asleep · seen 2h",
+      tone: "asleep",
+    });
+    const offlineHome = machine("Studio Mac", {
+      kind: "home",
+      ownership: "deployment",
+      status: "offline",
+      lastSeenAt: null,
+    });
+    expect(screen({ kind: "server", from: "exposure" }, [offlineHome]).main.tone).toBe("offline");
+    const stale = machine("Studio Mac", {
+      kind: "home",
+      ownership: "deployment",
+      status: "needs-update",
+    });
+    expect(screen({ kind: "mac", from: "exposure" }, [stale]).main.tone).toBe("attention");
+  });
+
   it("groups Computers (with Main first) and Phones, including server, unknown, phone, agent-phone and phoneDisplay", () => {
     const iPhone = machine("Alex’s iPhone", { kind: "phone" });
     const agentPhone = machine("Spare Pixel", { kind: "agent-phone" });
