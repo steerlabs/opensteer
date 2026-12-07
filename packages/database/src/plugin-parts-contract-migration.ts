@@ -137,6 +137,39 @@ update plugins plugin set source = (source - 'kind' - 'serverPreparation' - 'ins
     ) then 'catalog' else 'files' end
     else 'files' end);
 
+-- A package switch used the package ID for every retained installation of that package.
+-- Carry it to each canonical plugin. If both keys exist, keep the narrower switch.
+with mapped as (
+  select distinct setting.owner_user_id, setting.target_key, plugin.id
+  from plugin_owner_settings setting
+  join plugins plugin on plugin.owner_id = setting.owner_user_id
+    and plugin.source->>'packageId' = setting.target->>'pluginId'
+  where setting.target->>'kind' = 'plugin'
+    and not exists (
+      select 1 from plugins canonical where canonical.owner_id = setting.owner_user_id
+        and canonical.id = setting.target->>'pluginId'
+    )
+    and exists (
+      select 1 from plugin_versions version where version.plugin_id = plugin.id
+        and version.package_manifest is not null
+    )
+), old_keys as (
+  select distinct owner_user_id, target_key from mapped
+), previous as (
+  delete from plugin_owner_settings setting using old_keys
+  where (setting.owner_user_id, setting.target_key) = (old_keys.owner_user_id, old_keys.target_key)
+  returning setting.*
+)
+insert into plugin_owner_settings (owner_user_id, target_key, target, enabled, revision)
+select previous.owner_user_id, '["plugin",' || to_json(mapped.id)::text || ']',
+  jsonb_set(previous.target, '{pluginId}', to_jsonb(mapped.id)),
+  previous.enabled, previous.revision
+from previous join mapped using (owner_user_id, target_key)
+order by previous.owner_user_id, mapped.id
+on conflict (owner_user_id, target_key) do update set
+  enabled = plugin_owner_settings.enabled and excluded.enabled,
+  revision = greatest(plugin_owner_settings.revision, excluded.revision);
+
 -- Existing author maps use engine deployment IDs. Keep the old entries alongside catalogue
 -- version numbers so activating a retained version restores the author it had when published.
 with author_map as (
@@ -181,48 +214,88 @@ create index plugin_server_attempts_open_plugin on plugin_server_attempts (resou
 
 create trigger plugin_servers_authority_update
   after update of generation, desired_state, retired, computer_id, version on plugin_servers
-  for each statement execute function opensteer_bump_all_integration_authority();
+  for each statement when (current_setting('opensteer.plugin_placement_check', true) is distinct from 'flushing')
+  execute function opensteer_bump_all_integration_authority();
 
-create or replace function plugin_recheck_runner_placement() returns trigger
+-- Queue placement checks with the existing authority flush. One ordered update fences
+-- all invalid placements before the flush locks any authority generation rows.
+drop trigger plugin_recheck_runner_placement on runners;
+drop trigger plugin_recheck_runner_placement on devices;
+drop trigger plugin_recheck_runner_placement on device_drivers;
+drop function plugin_recheck_runner_placement();
+
+create function opensteer_queue_plugin_placement_check() returns trigger
 language plpgsql set search_path = public, pg_catalog as $$
-declare
-  runner_key text;
-  device_key text;
-  placement_row record;
 begin
-  if tg_table_name = 'runners' then
-    runner_key := new.id;
-  elsif tg_table_name = 'devices' then
-    device_key := new.id;
-  else
+  if tg_table_name = 'device_drivers' then
     if old.role <> 'self' then return null; end if;
-    runner_key := old.runner_id;
   end if;
+  if current_setting('opensteer.plugin_placement_check', true) = 'pending' then return null; end if;
+  perform set_config('opensteer.plugin_placement_check', 'pending', true);
+  insert into integration_authority_pending(transaction_id, owner_user_id)
+    select pg_current_xact_id(), id from users on conflict do nothing;
+  return null;
+end $$;
+create trigger plugin_placement_check after update of revoked_at on runners
+  for each row when (old.revoked_at is distinct from new.revoked_at)
+  execute function opensteer_queue_plugin_placement_check();
+create trigger plugin_placement_check after update of removed_at, owner_kind, owner_user_id on devices
+  for each row when ((old.removed_at, old.owner_kind, old.owner_user_id) is distinct from
+    (new.removed_at, new.owner_kind, new.owner_user_id))
+  execute function opensteer_queue_plugin_placement_check();
+create trigger plugin_placement_check after delete or update of detached_at, runner_id, role, device_id on device_drivers
+  for each row execute function opensteer_queue_plugin_placement_check();
 
-  for placement_row in
-    select placement.plugin_id,
-      bool_or(target.kind = 'active') as retire_active, bool_or(target.kind = 'staged') as fence_stage
+create function opensteer_flush_plugin_placement_checks() returns void
+language plpgsql set search_path = public, pg_catalog as $$
+begin
+  if current_setting('opensteer.plugin_placement_check', true) is distinct from 'pending' then
+    return;
+  end if;
+  perform set_config('opensteer.plugin_placement_check', 'flushing', true);
+  with locked as materialized (
+    select placement.plugin_id, affected.retire_active, affected.fence_stage
     from plugin_servers placement join plugins plugin on plugin.id = placement.plugin_id
-    cross join lateral (values ('active', case when not placement.retired then placement.computer_id end),
-      ('staged', placement.staged->>'computerId')) target(kind, computer_id)
-    where (target.computer_id = runner_key or (device_key is not null and exists (
-      select 1 from device_drivers driver where driver.runner_id = target.computer_id
-        and driver.device_id = device_key and driver.role = 'self'
-    ))) and not exists (
-      select 1 from runners runner join device_drivers driver on driver.runner_id = runner.id
-      join devices device on device.id = driver.device_id
-      where runner.id = target.computer_id and runner.revoked_at is null and driver.role = 'self'
-        and driver.detached_at is null and device.removed_at is null
-        and (device.owner_kind = 'deployment' or device.owner_user_id = plugin.owner_id)
-    )
-    group by placement.plugin_id order by placement.plugin_id
-  loop
-    update plugin_servers set
-      desired_state = case when placement_row.retire_active then 'stopped' else desired_state end,
-      retired = retired or placement_row.retire_active,
-      staged = case when placement_row.fence_stage then staged || '{"fenced":true}'::jsonb else staged end
-    where plugin_id = placement_row.plugin_id;
+    cross join lateral (
+      select bool_or(target.kind = 'active') as retire_active,
+        bool_or(target.kind = 'staged') as fence_stage
+      from (values ('active', case when not placement.retired then placement.computer_id end),
+        ('staged', case when not coalesce((placement.staged->>'fenced')::boolean, false)
+          then placement.staged->>'computerId' end)) target(kind, computer_id)
+      where target.computer_id is not null and not exists (
+        select 1 from runners runner join device_drivers driver on driver.runner_id = runner.id
+        join devices device on device.id = driver.device_id
+        where runner.id = target.computer_id and runner.revoked_at is null and driver.role = 'self'
+          and driver.detached_at is null and device.removed_at is null
+          and (device.owner_kind = 'deployment' or device.owner_user_id = plugin.owner_id)
+      )
+    ) affected
+    where affected.retire_active or affected.fence_stage
+    order by placement.plugin_id for no key update of placement
+  )
+  update plugin_servers placement set
+    desired_state = case when locked.retire_active then 'stopped' else placement.desired_state end,
+    retired = placement.retired or coalesce(locked.retire_active, false),
+    staged = case when locked.fence_stage then placement.staged || '{"fenced":true}'::jsonb
+      else placement.staged end
+  from locked where placement.plugin_id = locked.plugin_id;
+  perform set_config('opensteer.plugin_placement_check', '', true);
+end $$;
+
+create or replace function opensteer_flush_integration_authority() returns trigger
+language plpgsql set search_path = public, pg_catalog as $$
+declare authority_owner_id text;
+begin
+  perform opensteer_flush_plugin_placement_checks();
+  for authority_owner_id in
+    select owner_user_id from integration_authority_pending
+    where transaction_id = pg_current_xact_id() order by owner_user_id loop
+    insert into integration_authority_generations(owner_user_id, generation, updated_at)
+      select authority_owner_id, 1, now() where exists(select 1 from users where id = authority_owner_id)
+      on conflict(owner_user_id) do update
+      set generation = integration_authority_generations.generation + 1, updated_at = excluded.updated_at;
   end loop;
+  delete from integration_authority_pending where transaction_id = pg_current_xact_id();
   return null;
 end $$;
 `;

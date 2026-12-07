@@ -652,6 +652,22 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
       if (procedure === "opensteer_flush_integration_authority") {
         if (!/order\s+by\s+owner_user_id\s+loop/iu.test(byName.get(procedure) ?? ""))
           throw new Error("Authority generation flush no longer orders owner rows");
+        if (byName.has("opensteer_flush_plugin_placement_checks")) {
+          const flush = byName.get(procedure) ?? "";
+          const placements = byName.get("opensteer_flush_plugin_placement_checks") ?? "";
+          if (
+            !/perform opensteer_flush_plugin_placement_checks\(\);\s*for authority_owner_id in/u.test(
+              flush,
+            ) ||
+            !/order by placement\.plugin_id for no key update of placement\s*\)\s*update plugin_servers placement[\s\S]*?from locked where placement\.plugin_id = locked\.plugin_id;/u.test(
+              placements,
+            )
+          )
+            throw new Error(
+              "Authority flush no longer locks placement rows before owner generations",
+            );
+          orderedDeferredTables.add("plugin_servers");
+        }
         orderedDeferredTables.add("integration_authority_generations");
         if (byName.has("opensteer_flush_plugin_settings_revisions")) {
           if (

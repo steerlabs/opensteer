@@ -1496,9 +1496,10 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
       name: string;
       threadId: string | null;
       runId: string | null;
-    }>`select plugin.id, plugin.owner_id, coalesce(placement.computer_id, plugin.source->>'computerId') as computer_id,
+    }>`select plugin.id, plugin.owner_id, coalesce(placement.computer_id, home.agent_home_computer_id) as computer_id,
       plugin.name, plugin.thread_id, plugin.run_id from plugins plugin
-      left join plugin_servers placement on placement.plugin_id = plugin.id order by plugin.id`.execute(
+      left join plugin_servers placement on placement.plugin_id = plugin.id
+      join personal_settings home on home.owner_id = plugin.owner_id order by plugin.id`.execute(
       database,
     )
   ).rows;

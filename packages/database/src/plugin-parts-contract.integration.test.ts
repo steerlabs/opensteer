@@ -1,3 +1,4 @@
+import { historicalPluginParts } from "./migration-replay.test-support.js";
 import { AppHostedDeploymentIdSchema, createId } from "@opensteer/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
@@ -18,6 +19,7 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
 import { PluginHostingStore } from "./plugin-hosting-store.js";
 import { PluginServerStore, type PluginServerDescriptor } from "./plugin-server-store.js";
+import { PluginSettingsStore, pluginTargetKey } from "./plugin-settings-store.js";
 import { PluginStore, type PluginParts } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -155,7 +157,7 @@ async function oldEstate() {
               installationId: source.installation.id,
               snapshotDigest: digest,
             };
-    await database
+    await historicalPluginParts(database)
       .insertInto("pluginVersions")
       .values({
         pluginId: id,
@@ -185,7 +187,7 @@ async function oldEstate() {
       .where("id", "=", id)
       .execute();
     if (server) {
-      await database
+      await historicalPluginParts(database)
         .insertInto("pluginServers")
         .values({
           pluginId: id,
@@ -369,7 +371,7 @@ it.each([
     }
       where plugin_id = ${stdio}`.execute(database);
   } else if (defect === "owner") {
-    await database
+    await historicalPluginParts(database)
       .updateTable("pluginServers")
       .set({ runtimeOwnerAttemptId: "missing-attempt" })
       .where("pluginId", "=", stdio)
@@ -795,6 +797,48 @@ it("rolls the deletion mark back with the outer engine transaction and lists pen
   expect(await store.deleting(owner)).toEqual([pluginId]);
   expect(await store.remove(owner, pluginId)).toBe(true);
   expect(await store.deleting(owner)).toEqual([]);
+});
+
+it("moves a package skill switch to the canonical plugin ID and keeps its disabled revision", async () => {
+  const { estate } = await oldEstate();
+  const [pluginId] = [...estate].find(([, entry]) => entry.kind === "package")!;
+  const owner = home.userId;
+  const packageId = createIntegrationId("installation");
+  const previous = { kind: "plugin", pluginId: packageId } as const;
+  const target = { kind: "plugin", pluginId } as const;
+  await sql`update plugins set source = source || jsonb_build_object('packageId', ${packageId}::text)
+    where id = ${pluginId}`.execute(database);
+  await database
+    .insertInto("pluginOwnerSettings")
+    .values({
+      ownerUserId: owner,
+      targetKey: pluginTargetKey(previous),
+      target: previous,
+      enabled: false,
+      revision: 4,
+    })
+    .execute();
+
+  await migrateToLatest(database);
+  expect((await migrateToLatest(database)).results).toEqual([]);
+  const settings = new PluginSettingsStore(database);
+  const pluginStore = new PluginStore(database);
+  expect(await settings.row(owner, target)).toMatchObject({
+    target,
+    placement: { enabled: false, revision: 4 },
+  });
+  expect(await pluginStore.packages(owner)).toEqual([]);
+  expect(await database.selectFrom("pluginOwnerSettings").selectAll().execute()).toEqual([
+    { ownerUserId: owner, targetKey: pluginTargetKey(target), target, enabled: false, revision: 4 },
+  ]);
+  await settings.setEnabled(owner, {
+    type: "settings.plugin.enabled.set",
+    enabled: true,
+    target,
+    expectedRevision: 4,
+    idempotencyKey: "enable-migrated-skills",
+  });
+  expect(await pluginStore.packages(owner)).toEqual([{ id: pluginId, name: pluginId, digest }]);
 });
 
 it("pins a migrated package by its plugin ID while its manifest is active and enabled", async () => {

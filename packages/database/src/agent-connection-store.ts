@@ -70,7 +70,6 @@ import {
   grantCoverage,
   type AuthoritySubject,
 } from "./resource-access.js";
-import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { closeObsoleteAgentOperationRequests } from "./agent-session-store.js";
 import {
   activePluginBinding,
@@ -136,6 +135,16 @@ export interface PluginBindingRequest {
     | undefined;
 }
 
+function pluginBindingRecord(database: Kysely<DatabaseSchema>, owner: UserId, pluginId: string) {
+  return database
+    .selectFrom("plugins")
+    .select(["id", "activeVersion", "activationGeneration", "originConnectionId", "name"])
+    .where("ownerId", "=", owner)
+    .where("id", "=", pluginId)
+    .where("deleting", "=", false)
+    .executeTakeFirst();
+}
+
 export class AgentConnectionStore {
   readonly database: Kysely<DatabaseSchema>;
   readonly now: () => Date;
@@ -176,8 +185,9 @@ export class AgentConnectionStore {
       subject: input.subject,
     });
     const originConnectionId = execution.agentConnection?.agentConnectionId ?? null;
-    const registry = new PluginRegistryStore(this.database);
-    const plugin = input.pluginId ? await registry.get(input.userId, input.pluginId) : undefined;
+    const plugin = input.pluginId
+      ? await pluginBindingRecord(this.database, input.userId, input.pluginId)
+      : undefined;
     if (
       input.connection &&
       plugin &&
@@ -203,7 +213,7 @@ export class AgentConnectionStore {
   }): Promise<void> {
     await commitPersonalMutation(this.database, (tx) =>
       administrationCommand(tx, input.identity, async () => {
-        const plugin = await new PluginRegistryStore(tx).get(input.userId, input.pluginId);
+        const plugin = await pluginBindingRecord(tx, input.userId, input.pluginId);
         if (!plugin?.activeVersion)
           throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
         const execution = await admitExecution(tx, {
@@ -219,9 +229,8 @@ export class AgentConnectionStore {
 
   /** Lock the publisher and previous binding before the backend mutates its version. */
   async preparePluginBindingCommit(tx: PersonalMutationTransaction, input: PluginBindingRequest) {
-    const registry = new PluginRegistryStore(tx);
     const discovered = input.pluginId
-      ? await registry.get(input.userId, input.pluginId)
+      ? await pluginBindingRecord(tx, input.userId, input.pluginId)
       : undefined;
     if (input.connection === undefined && !discovered?.activeVersion) return;
     const bindings = tx
@@ -249,7 +258,9 @@ export class AgentConnectionStore {
     // Use fresh snapshots after a parent lock wait. Locking the old child in that
     // same statement can retain its row lock even when the recheck drops the row.
     // The personal mutation fence serializes handovers without a parent.
-    const before = input.pluginId ? await registry.get(input.userId, input.pluginId) : undefined;
+    const before = input.pluginId
+      ? await pluginBindingRecord(tx, input.userId, input.pluginId)
+      : undefined;
     const existing = input.pluginId
       ? await bindings.selectAll().orderBy("id").forNoKeyUpdate().execute()
       : [];
@@ -260,7 +271,7 @@ export class AgentConnectionStore {
     );
     if (input.connection === undefined && !previous) return;
     return async (pluginId: string, version: number) => {
-      const plugin = await registry.get(input.userId, pluginId);
+      const plugin = await pluginBindingRecord(tx, input.userId, pluginId);
       if (!plugin || plugin.activeVersion !== version)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
       const now = this.now();

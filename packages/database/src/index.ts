@@ -2,7 +2,6 @@ export * from "./thread-output-images.js";
 export * from "./account-directory-store.js";
 export * from "./run-tool-admission.js";
 export * from "./attachment-store.js";
-export * from "./app-store.js";
 export * from "./automation-failure-store.js";
 export * from "./browser-source-store.js";
 export * from "./channel-store.js";
@@ -40,7 +39,6 @@ export {
 } from "./operation-budget.js";
 
 export * from "./resource-access.js";
-export { placedRunnerPlugins } from "./local-mcp-server-store.js";
 export * from "./run-personal-context.js";
 export * from "./command-attempts.js";
 export * from "./plugin-server-attempts.js";
@@ -125,13 +123,7 @@ export { systemPrincipalId } from "./store-primitives.js";
 
 export * from "./device-store.js";
 
-export type {
-  DatabaseSchema,
-  PersonalTabTable,
-  TabLayoutTable,
-  AppTable,
-  AppServerTable,
-} from "./schema.js";
+export type { DatabaseSchema, PersonalTabTable, TabLayoutTable } from "./schema.js";
 export * from "./plugin-agent-store.js";
 export * from "./plugin-schedule-store.js";
 export * from "./plugin-workflow-authority-store.js";
@@ -168,7 +160,6 @@ export * from "./browser-pool-store.js";
 export * from "./command-request-store.js";
 export * from "./command-proposal-reach.js";
 export * from "./home-problems.js";
-export * from "./plugin-registry-store.js";
 export { PluginStore, pluginListLimit } from "./plugin-store.js";
 export type {
   PluginActivateInput,

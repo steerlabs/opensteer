@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { KyselyPlugin } from "kysely";
 import { expect } from "vitest";
-import { PluginPackageStore } from "./plugin-store.js";
+import { PluginStore } from "./plugin-store.js";
 import { PluginSettingsStore } from "./plugin-settings-store.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { publishTestPlugin, seedRetainedPackage } from "./plugin-publication.test-support.js";
 import { describeStore } from "./store.integration.test-support.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
 import { jsonValue } from "./store-primitives.js";
@@ -165,21 +167,18 @@ describeStore("personal plugin packages", (test) => {
     expect(JSON.stringify(await f.store.requests.get(waiting))).not.toContain(canary);
   });
 
-  test("updates package versions without changing the owner's Off setting", async ({
+  test("keeps the owner's skill package switch across active version changes", async ({
     storeFixture: f,
   }) => {
     const owner = await f.createRunFixture("plugin-update");
-    const plugins = new PluginPackageStore(f.database),
-      settings = new PluginSettingsStore(f.database);
+    const plugins = new PluginStore(f.database);
+    const settings = new PluginSettingsStore(f.database);
     const pluginId = randomUUID();
-    await plugins.install({
+    await seedRetainedPackage(f.database, {
       id: pluginId,
+      ownerId: owner.userId,
       name: "mine",
-      actorUserId: owner.userId,
-      source: {},
       digest: "old",
-      packageFormat: "test",
-      manifest: { name: "mine" },
     });
     await settings.setEnabled(owner.userId, {
       type: "settings.plugin.enabled.set",
@@ -188,53 +187,53 @@ describeStore("personal plugin packages", (test) => {
       expectedRevision: 0,
       idempotencyKey: "off",
     });
-    await plugins.update({
+    await publishTestPlugin(f.database, {
+      ownerId: owner.userId,
       pluginId,
-      digest: "new",
-      packageFormat: "test",
-      manifest: { name: "mine" },
+      name: "mine",
+      publishKey: "add-page",
+      pageSource: "pages",
+      pages: { sha256: "a".repeat(64), sizeBytes: 5 },
     });
-    expect((await plugins.list())[0]!.versions).toHaveLength(2);
-    expect(await plugins.current(owner.userId)).toEqual([]);
-    await expect(
-      plugins.update({
+    expect(await plugins.versions(owner.userId, pluginId)).toHaveLength(2);
+    await commitPersonalMutation(f.database, (tx) =>
+      plugins.activateVersion(tx, {
+        ownerId: owner.userId,
         pluginId,
-        digest: "renamed",
-        packageFormat: "test",
-        manifest: { name: "changed" },
+        version: 1,
+        expectedVersion: 2,
       }),
-    ).rejects.toThrow("keep its name");
-    expect((await plugins.list())[0]!.versions).toHaveLength(2);
+    );
+    expect(await plugins.packages(owner.userId)).toEqual([]);
+    expect(await settings.row(owner.userId, { kind: "plugin", pluginId })).toMatchObject({
+      placement: { enabled: false, revision: 1 },
+    });
   });
 
-  test("keeps one plugin per person and name, however many first registrations race", async ({
+  test("reserves only one plugin for concurrent first publications using the same key", async ({
     storeFixture: f,
   }) => {
-    const owner = await f.createRunFixture("plugin-one-name");
-    const plugins = new PluginPackageStore(f.database);
-    const install = () =>
-      plugins.install({
-        id: randomUUID(),
+    const owner = await f.createRunFixture("plugin-one-key");
+    const plugins = new PluginStore(f.database);
+    const publish = () =>
+      publishTestPlugin(f.database, {
+        ownerId: owner.userId,
         name: "office-light",
-        actorUserId: owner.userId,
-        source: {},
-        digest: "first",
-        packageFormat: "test",
-        manifest: { name: "office-light" },
+        publishKey: "office-light",
+        pageSource: "pages",
+        pages: { sha256: "a".repeat(64), sizeBytes: 6 },
       });
-    const settled = await Promise.allSettled([install(), install(), install()]);
-    expect(settled.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
-    for (const result of settled.filter(({ status }) => status === "rejected"))
-      expect((result as PromiseRejectedResult).reason).toMatchObject({
-        code: "conflict",
-        message: "office-light was registered by another call at the same time.",
-      });
-    expect((await plugins.list()).filter(({ name }) => name === "office-light")).toHaveLength(1);
-    await expect(install()).rejects.toMatchObject({ code: "conflict" });
+    const first = await Promise.all([publish(), publish(), publish()]);
+    expect(first).toEqual([first[0], first[0], first[0]]);
+    expect((await plugins.inventoryPage(owner.userId, { limit: 500 })).items).toHaveLength(1);
+    expect(await publish()).toEqual(first[0]);
   });
 
-  test("reads growing inventories with a fixed number of queries", async ({ storeFixture: f }) => {
+  test("reads growing package inventories with one statement and restricts them to the owner", async ({
+    storeFixture: f,
+  }) => {
     const owner = await f.createRunFixture("plugin-query-count");
+    const outsider = await f.store.createUser("Other person");
     let queries = 0;
     const counter: KyselyPlugin = {
       transformQuery({ node }) {
@@ -245,45 +244,42 @@ describeStore("personal plugin packages", (test) => {
         return result;
       },
     };
-    const plugins = new PluginPackageStore(f.database.withPlugin(counter));
-    const install = (name: string) =>
-      plugins.install({
+    const plugins = new PluginStore(f.database.withPlugin(counter));
+    const insert = (name: string) =>
+      seedRetainedPackage(f.database, {
         id: randomUUID(),
         name,
-        actorUserId: owner.userId,
-        source: {},
         digest: name,
-        packageFormat: "test",
-        manifest: { name },
+        ownerId: owner.userId,
       });
-    await install("first");
+    await insert("first");
+    expect(await plugins.packages(owner.userId)).toHaveLength(1);
+    expect(queries).toBe(1);
+    for (let i = 0; i < 12; i++) await insert(`package-${i}`);
     queries = 0;
-    expect(await plugins.list()).toHaveLength(1);
-    const baseline = queries;
-    for (let i = 0; i < 12; i++) await install(`package-${i}`);
-    queries = 0;
-    expect(await plugins.list()).toHaveLength(13);
-    expect(queries).toBe(baseline);
+    expect(await plugins.packages(owner.userId)).toHaveLength(13);
+    expect(queries).toBe(1);
+    expect(await plugins.packages(outsider)).toEqual([]);
   });
 
-  test("reserves Opensteer's name and requires the personal owner", async ({ storeFixture: f }) => {
+  test("requires the personal owner to reserve a plugin without adding integration grants", async ({
+    storeFixture: f,
+  }) => {
     const owner = await f.createRunFixture("plugin-owner");
-    const plugins = new PluginPackageStore(f.database);
     const outsider = await f.store.createUser("Other person");
-    const install = (name: string, actorUserId = owner.userId) =>
-      plugins.install({
-        id: randomUUID(),
-        name,
-        actorUserId,
-        source: {},
-        digest: name,
-        packageFormat: "test",
-        manifest: { name },
+    const publish = (ownerId = owner.userId) =>
+      publishTestPlugin(f.database, {
+        ownerId,
+        name: "private",
+        publishKey: "private",
+        pageSource: "pages",
+        pages: { sha256: "a".repeat(64), sizeBytes: 6 },
       });
-    await expect(install("opensteer")).rejects.toThrow("reserved");
-    await expect(install("private", outsider)).rejects.toMatchObject({ code: "forbidden" });
-    await install("example");
+    await expect(publish(outsider)).rejects.toMatchObject({ code: "forbidden" });
+    await publish();
     expect(await f.database.selectFrom("integrationGrants").selectAll().execute()).toEqual([]);
-    await expect(plugins.listForUser(outsider)).rejects.toMatchObject({ code: "forbidden" });
+    expect(
+      (await new PluginStore(f.database).inventoryPage(outsider, { limit: 500 })).items,
+    ).toEqual([]);
   });
 });

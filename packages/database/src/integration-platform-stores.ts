@@ -1,9 +1,7 @@
+import { isRecord } from "@opensteer/shared/isRecord";
 import { createHash } from "node:crypto";
 import { lockRequestThreads } from "./request-persistence.js";
 import { outsideName } from "@opensteer/shared/outsideName";
-import { replaceRunnerPluginTools } from "./plugin-server-store.js";
-import { cleanPluginDeviceName, packagePluginId, packagePlugins } from "./plugin-store.js";
-import { findPersonalSettings } from "./personal-settings-store.js";
 import { liveConnection } from "./connection-liveness.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import {
@@ -23,12 +21,6 @@ import {
   administrationCommand,
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
-import {
-  placedRunnerPlugins,
-  replaceRunnerSecrets,
-  type LocalMcpSecretsUpdate,
-} from "./local-mcp-server-store.js";
-import { isRecord } from "@opensteer/shared/isRecord";
 import {
   connectionStandsAsAdmitted,
   grantedDeviceApprovals,
@@ -332,30 +324,28 @@ export abstract class IntegrationPlatformStoreBase {
   }
 }
 
+/** Keep a manifest's display label clean without changing its package or server keys. */
+function cleanPluginDeviceName(manifest: Readonly<Record<string, unknown>>) {
+  const extensions = manifest.extensions;
+  if (!isRecord(extensions)) return manifest;
+  const opensteer = extensions["com.opensteer"];
+  if (!isRecord(opensteer)) return manifest;
+  const device = opensteer.device;
+  if (!isRecord(device) || typeof device.name !== "string") return manifest;
+  return {
+    ...manifest,
+    extensions: {
+      ...extensions,
+      "com.opensteer": {
+        ...opensteer,
+        device: { ...device, name: outsideName(device.name, 80) || "Device" },
+      },
+    },
+  };
+}
+
 export interface InstallIntegrationInput {
   readonly administration?: AdministrationCommandIdentity | undefined;
-  readonly startRunnerServers?: true;
-  readonly runnerStart?: {
-    readonly attemptId: () => string | null;
-    readonly record: (
-      transaction: Transaction<DatabaseSchema>,
-      serverId: IntegrationServerId,
-      generation: number,
-    ) => Promise<unknown>;
-  };
-  /**
-   * For each server an install keeps on a computer: the secrets it keeps for
-   * the new launch. Approval never carries: it names one launch, by digest.
-   */
-  readonly retainedServer?: (
-    existing: {
-      id: IntegrationServerId;
-      status: string;
-      approvedLaunchDigest: string | null;
-      transport: IntegrationServer["transport"];
-    },
-    discovered: DiscoveredIntegrationServer,
-  ) => { secrets: LocalMcpSecretsUpdate } | null;
   readonly beforeInstall?: (transaction: Transaction<DatabaseSchema>) => Promise<void>;
   readonly settlementSessionId?: string | undefined;
   readonly actorUserId: UserId | null;
@@ -371,34 +361,6 @@ export interface InstallIntegrationInput {
 
 export interface InstallIntegrationMutation {
   readonly installation: IntegrationInstallation;
-  readonly retiredSessions: readonly RetiredRunnerSession[];
-}
-
-interface RetiredRunnerSession {
-  readonly id: IntegrationServerId;
-  readonly runnerId: RunnerId;
-  readonly toolGeneration: number;
-}
-
-function retiredRunnerSessions(
-  servers: readonly {
-    id: IntegrationServerId;
-    transport: unknown;
-    toolGeneration: number;
-  }[],
-): RetiredRunnerSession[] {
-  return servers.flatMap((server) => {
-    const runnerId = runnerOf(server.transport);
-    return runnerId
-      ? [
-          {
-            id: server.id,
-            runnerId: runnerId as RunnerId,
-            toolGeneration: server.toolGeneration,
-          },
-        ]
-      : [];
-  });
 }
 
 export interface UninstallIntegrationInput {
@@ -414,7 +376,6 @@ export interface UninstallIntegrationMutation {
   readonly removedConnectionIds: readonly IntegrationConnectionId[];
   readonly removedApps: readonly RemovedComputerApp[];
   readonly removedServerIds: readonly IntegrationServerId[];
-  readonly retiredSessions: readonly RetiredRunnerSession[];
 }
 
 export type RevokeComputerConnectionSelector =
@@ -688,7 +649,8 @@ export async function uninstallIntegrationInTransaction(
     .selectAll()
     .where("id", "=", input.installationId)
     .executeTakeFirst();
-  if (!existing) return uninstallRunnerIntegration(transaction, input);
+  if (!existing)
+    throw new OpensteerError({ code: "not_found", message: "Integration installation not found" });
   // The shared prefix in ./lock-order.ts serializes competing operations on
   // this installation identity before either materializes its resources.
   await lockIntegrationInstallationIdentityInTransaction(transaction, {
@@ -710,29 +672,13 @@ export async function uninstallIntegrationInTransaction(
   const now = new Date();
   const removedServers = await transaction
     .selectFrom("integrationServers")
-    .select(["id", "transport", "toolGeneration"])
+    .select("id")
     .where("installationId", "=", installation.id)
     .orderBy("id", "asc")
     // FOR UPDATE: Uninstall deletes these integration servers.
     .forUpdate()
     .execute();
   const serverIds = removedServers.map(({ id }) => id);
-  const pluginId = installation.pluginId;
-  if (pluginId && serverIds.length > 0) {
-    const runnerIds = [
-      ...new Set(
-        removedServers.flatMap(({ transport }) =>
-          typeof transport.runnerId === "string" ? [transport.runnerId as RunnerId] : [],
-        ),
-      ),
-    ];
-    if (runnerIds.length > 0)
-      await transaction
-        .insertInto("runnerPluginDataRemovals")
-        .values(runnerIds.map((runnerId) => ({ runnerId, pluginId })))
-        .onConflict((oc) => oc.columns(["runnerId", "pluginId"]).doNothing())
-        .execute();
-  }
   const requestThreads = await transaction
     .selectFrom("requests")
     .innerJoin("integrationRequestDetails", "integrationRequestDetails.requestId", "requests.id")
@@ -891,7 +837,6 @@ export async function uninstallIntegrationInTransaction(
     removedConnectionIds,
     removedApps: revokedComputerConnections.removedApps,
     removedServerIds: serverIds,
-    retiredSessions: retiredRunnerSessions(removedServers),
   };
 }
 
@@ -949,18 +894,8 @@ export async function installIntegrationInTransaction(
   input: InstallIntegrationInput,
 ): Promise<InstallIntegrationMutation> {
   validateInstallation(input);
-  if (
-    input.servers.some((server) => server.transport.type === "runner") ||
-    (input.installation.sourceKind === "plugin" &&
-      input.servers.length === 0 &&
-      input.installation.pluginId &&
-      (await packagePlugins(transaction, input.installation.pluginId)
-        .select("plugin.id")
-        .limit(1)
-        .executeTakeFirst()))
-  ) {
-    return installRunnerIntegration(transaction, input);
-  }
+  if (input.servers.some(({ transport }) => transport.type === "runner"))
+    throw invalidAdapterInstallation("Publish Runner servers through plugins");
   await lockIntegrationInstallationIdentityInTransaction(transaction, input.installation);
   const current = await transaction
     .selectFrom("integrationInstallations")
@@ -1182,360 +1117,6 @@ export async function installIntegrationInTransaction(
     .executeTakeFirstOrThrow();
   return {
     installation: installationFromRow(installation),
-    retiredSessions: retiredRunnerSessions(existingServers),
-  };
-}
-
-async function uninstallRunnerIntegration(
-  tx: Transaction<DatabaseSchema>,
-  input: UninstallIntegrationInput,
-): Promise<UninstallIntegrationMutation> {
-  const plugins = await runnerInstallationQuery(tx)
-    .select("plugin.id")
-    .where(sql<boolean>`plugin.source->'installation'->>'id' = ${input.installationId}`)
-    .where("plugin.ownerId", "=", input.actorUserId)
-    .orderBy("plugin.id")
-    // FOR UPDATE: Package removal may delete these plugins in the same transaction.
-    .forUpdate("plugin")
-    .execute();
-  if (!plugins[0])
-    throw new OpensteerError({ code: "not_found", message: "Integration installation not found" });
-  const installation = IntegrationInstallationSchema.parse(plugins[0].installation);
-  const ids = plugins.map(({ id }) => id);
-  const placements = await tx
-    .selectFrom("pluginServers")
-    .select(["pluginId", "desiredState"])
-    .where("pluginId", "in", ids)
-    .orderBy("pluginId")
-    // FOR UPDATE: Uninstall deletes the locked placements and their secrets.
-    .forUpdate()
-    .execute();
-  if (placements.some(({ desiredState }) => desiredState === "running"))
-    throw new OpensteerError({ code: "conflict", message: "The server must stop before removal." });
-  const servers = await tx
-    .selectFrom(placedRunnerPlugins(tx).as("server"))
-    .select(["runnerId", "id", "toolGeneration"])
-    .where("pluginId", "in", ids)
-    .orderBy("pluginId")
-    .execute();
-  if (installation.pluginId && servers.length)
-    await tx
-      .insertInto("runnerPluginDataRemovals")
-      .values(
-        [...new Set(servers.map(({ runnerId }) => runnerId))].map((runnerId) => ({
-          runnerId,
-          pluginId: installation.pluginId!,
-        })),
-      )
-      .onConflict((conflict) => conflict.columns(["runnerId", "pluginId"]).doNothing())
-      .execute();
-  await tx
-    .updateTable("plugins")
-    .set(({ ref }) => ({
-      source: sql`${ref("source")} - 'installation'`,
-    }))
-    .where("id", "in", ids)
-    .execute();
-  await tx.deleteFrom("pluginServers").where("pluginId", "in", ids).execute();
-  await tx
-    .selectFrom("pluginServerSecrets")
-    .select(["pluginId", "computerId"])
-    .where("pluginId", "in", ids)
-    .orderBy("pluginId")
-    .orderBy("computerId")
-    // FOR UPDATE: Uninstall deletes the secrets attached to these plugins.
-    .forUpdate()
-    .execute();
-  await tx.deleteFrom("pluginServerSecrets").where("pluginId", "in", ids).execute();
-  await tx
-    .insertInto("securityAudit")
-    .values({
-      action: "integration.installation.removed",
-      actorSessionId: null,
-      actorUserId: input.actorUserId,
-      id: createId("securityAudit"),
-      requestId: input.requestId,
-      targetId: installation.id,
-      targetType: "integration-installation",
-      metadata: jsonValue({ name: installation.name, sourceKind: installation.sourceKind }),
-    })
-    .execute();
-  return {
-    installation,
-    cancelledRequestIds: [],
-    removedConnectionIds: [],
-    removedApps: [],
-    removedServerIds: servers.map(({ id }) => id),
-    retiredSessions: servers.map(({ id, runnerId, toolGeneration }) => ({
-      id,
-      runnerId,
-      toolGeneration,
-    })),
-  };
-}
-
-function runnerInstallationQuery(database: Kysely<DatabaseSchema>) {
-  return database
-    .selectFrom("plugins as plugin")
-    .select(sql<unknown>`plugin.source->'installation'`.as("installation"))
-    .where(sql<boolean>`plugin.source ? 'installation'`)
-    .where("plugin.deleting", "=", false);
-}
-
-async function installRunnerIntegration(
-  tx: Transaction<DatabaseSchema>,
-  input: InstallIntegrationInput,
-): Promise<InstallIntegrationMutation> {
-  const owner = input.actorUserId ?? (await findPersonalSettings(tx))?.ownerId;
-  if (!owner) throw forbidden("The Home owner is unavailable.");
-  const previous = await tx
-    .selectFrom(placedRunnerPlugins(tx).as("server"))
-    .selectAll()
-    .where("server.installationId", "=", input.installation.id)
-    .orderBy("server.pluginId")
-    .execute();
-  const packageId = input.installation.pluginId;
-  const packageRows = packageId
-    ? await packagePlugins(tx, packageId)
-        .selectAll("plugin")
-        .where("plugin.ownerId", "=", owner)
-        .orderBy("plugin.id")
-        .forNoKeyUpdate("plugin")
-        .execute()
-    : [];
-  const primary = packageRows[0];
-  const previousInstallation = IntegrationInstallationSchema.safeParse(
-    primary?.source.installation ?? previous[0]?.source.installation,
-  ).data;
-  const now = new Date();
-  const installation = IntegrationInstallationSchema.parse({
-    ...input.installation,
-    title: outsideName(input.installation.title, 160) || "Plugin",
-    manifest: cleanPluginDeviceName(input.installation.manifest),
-    createdAt: previousInstallation?.createdAt ?? now.toISOString(),
-    updatedAt: now.toISOString(),
-    revision: (previousInstallation?.revision ?? 0) + 1,
-  });
-  const retainedIds = new Set<string>();
-  for (const [index, discovered] of input.servers.entries()) {
-    if (discovered.transport.type !== "runner")
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Use a separate installation for servers on different transports.",
-      });
-    const { runnerId, launch } = discovered.transport;
-    if (!runnerId)
-      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    const existing = previous.find((server) => server.name === discovered.name);
-    const id = existing?.id ?? discovered.id;
-    const pluginId =
-      existing?.pluginId ??
-      (index === 0 ? primary?.id : undefined) ??
-      packagePluginId(id, "server");
-    const plugin = await tx
-      .selectFrom("plugins")
-      .selectAll()
-      .where("id", "=", pluginId)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
-    const reuse =
-      plugin?.activeVersion !== null &&
-      plugin?.activeVersion !== undefined &&
-      (!existing || plugin.activeVersion !== existing.version);
-    const version = reuse ? plugin.activeVersion! : (plugin?.latestVersion ?? 0) + 1;
-    const intent = input.startRunnerServers === true && discovered.status !== "disabled";
-    const generation = (existing?.toolGeneration ?? 0) + 1;
-    const ownerAttempt = intent ? (input.runnerStart?.attemptId() ?? null) : null;
-    const source = {
-      kind: "package",
-      ...plugin?.source,
-      installation,
-      ...(packageId ? { packageId } : {}),
-    };
-    const server = {
-      kind: launch.type === "stdio" ? "stdio" : "attach",
-      source: "package",
-      page: false,
-      launch,
-      dataKey: (launch.type === "stdio" ? launch.pluginId : null) ?? packageId ?? null,
-      computerId: runnerId,
-      backendServerId: id,
-      serverName: discovered.name,
-      installationId: installation.id,
-      snapshotDigest:
-        typeof installation.provenance.snapshotDigest === "string"
-          ? installation.provenance.snapshotDigest
-          : null,
-      connectionRequirement: discovered.connectionRequirement,
-    } as const;
-    if (plugin) {
-      await tx
-        .updateTable("plugins")
-        .set({
-          name: installation.title,
-          description: installation.description,
-          activeVersion: version,
-          latestVersion: version,
-          source: jsonValue(source),
-          updatedAt: now,
-        })
-        .where("id", "=", pluginId)
-        .execute();
-    } else {
-      await tx
-        .insertInto("plugins")
-        .values({
-          id: pluginId,
-          ownerId: owner,
-          name: installation.title,
-          namespace: null,
-          description: installation.description,
-          source: jsonValue(source),
-          threadId: primary?.threadId ?? null,
-          runId: null,
-          creationKey: null,
-          originConnectionId: primary?.originConnectionId ?? null,
-          activeVersion: version,
-          activeVersionBase: null,
-          latestVersion: version,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .execute();
-    }
-    if (reuse) {
-      await tx
-        .updateTable("pluginVersions")
-        .set({ server: jsonValue(server) })
-        .where("pluginId", "=", pluginId)
-        .where("version", "=", version)
-        .execute();
-    } else {
-      const retained = await tx
-        .selectFrom("pluginVersions")
-        .selectAll()
-        .where("pluginId", "=", primary?.id ?? pluginId)
-        .where("version", "=", primary?.activeVersion ?? existing?.version ?? 0)
-        .executeTakeFirst();
-      await tx
-        .insertInto("pluginVersions")
-        .values({
-          pluginId,
-          version,
-          sandbox: null,
-          pages: retained?.pages ? jsonValue(retained.pages) : null,
-          server: jsonValue(server),
-          pageSource: retained?.pageSource ?? null,
-          packageDigest: retained?.packageDigest ?? server.snapshotDigest,
-          packageFormat: retained?.packageFormat ?? null,
-          packageManifest: jsonValue(retained?.packageManifest ?? installation.manifest),
-          createdByRun: retained?.createdByRun ?? null,
-          publishKey: null,
-          publishCallerKey: null,
-          createdAt: now,
-          prunedAt: null,
-        })
-        .execute();
-    }
-    const placed = {
-      version,
-      computerId: runnerId,
-      generation,
-      desiredState: intent ? ("running" as const) : ("stopped" as const),
-      retired: false,
-      runtimeRequested: intent,
-      runtimeFailed: false,
-      runtimeStartKey: null,
-      runtimeOwnerAttemptId: ownerAttempt,
-      status: discovered.status,
-      lastError: discovered.statusDetail,
-      approvedLaunchDigest:
-        existing?.runnerId === runnerId && existing.status !== "disabled"
-          ? existing.approvedLaunchDigest
-          : null,
-      updatedAt: now,
-    };
-    await tx
-      .insertInto("pluginServers")
-      .values({ ...placed, pluginId, port: null })
-      .onConflict((conflict) => conflict.column("pluginId").doUpdateSet(placed))
-      .execute();
-    if (existing && packageId && existing.runnerId !== runnerId)
-      await tx
-        .insertInto("runnerPluginDataRemovals")
-        .values({ runnerId: existing.runnerId, pluginId: packageId })
-        .onConflict((conflict) => conflict.columns(["runnerId", "pluginId"]).doNothing())
-        .execute();
-    const retention =
-      existing &&
-      input.retainedServer?.(
-        {
-          ...existing,
-          transport: { type: "runner", runnerId: existing.runnerId, launch: existing.launch },
-        },
-        discovered,
-      );
-    if (retention) await replaceRunnerSecrets(tx, pluginId, id, runnerId, retention.secrets, now);
-    if (discovered.catalog)
-      await replaceRunnerPluginTools(tx, {
-        pluginId,
-        version,
-        generation,
-        serverId: id,
-        catalog: discovered.catalog,
-        now,
-      });
-    if (intent) await input.runnerStart?.record(tx, id, generation);
-    retainedIds.add(pluginId);
-  }
-  for (const server of previous) {
-    if (retainedIds.has(server.pluginId)) continue;
-    await tx
-      .updateTable("pluginServers")
-      .set({
-        desiredState: "stopped",
-        status: "disabled",
-        runtimeRequested: false,
-        runtimeFailed: false,
-        runtimeStartKey: null,
-        runtimeOwnerAttemptId: null,
-        updatedAt: now,
-      })
-      .where("pluginId", "=", server.pluginId)
-      .execute();
-  }
-  if (!input.servers.length && primary)
-    await tx
-      .updateTable("plugins")
-      .set({ source: jsonValue({ ...primary.source, installation }) })
-      .where("id", "=", primary.id)
-      .execute();
-  await tx
-    .insertInto("securityAudit")
-    .values({
-      action: previousInstallation
-        ? "integration.installation.updated"
-        : "integration.installation.created",
-      actorSessionId: null,
-      actorUserId: input.actorUserId,
-      id: createId("securityAudit"),
-      requestId: input.requestId,
-      targetId: installation.id,
-      targetType: "integration-installation",
-      metadata: jsonValue({
-        name: installation.name,
-        revision: installation.revision,
-        sourceKind: installation.sourceKind,
-      }),
-    })
-    .execute();
-  return {
-    installation,
-    retiredSessions: previous.map(({ id, runnerId, toolGeneration }) => ({
-      id,
-      runnerId,
-      toolGeneration,
-    })),
   };
 }
 
@@ -2874,14 +2455,6 @@ export function toolIdentity(tool: {
 }
 
 /** The computer that runs a server, or null for one the Host reaches itself. */
-function runnerOf(transport: unknown): string | null {
-  return isRecord(transport) &&
-    transport.type === "runner" &&
-    typeof transport.runnerId === "string"
-    ? transport.runnerId
-    : null;
-}
-
 export function forbidden(message: string): OpensteerError {
   return new OpensteerError({ code: "forbidden", message });
 }

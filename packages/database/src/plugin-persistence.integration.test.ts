@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { AppIdSchema, OpensteerError, type AppHostedDeploymentId } from "@opensteer/core";
-import { createIntegrationId } from "@opensteer/integration-core/ids";
+import { AppIdSchema, type AppHostedDeploymentId } from "@opensteer/core";
 import { sql, type Kysely, type Selectable } from "kysely";
 import { beforeEach, expect, it } from "vitest";
-import { AppStore, appVersionRetentionLimit, type AppHostedRecord } from "./app-store.js";
+import { PluginHostingStore, type PluginHostedRecord } from "./plugin-hosting-store.js";
+import { PluginStore } from "./plugin-store.js";
+import { publishTestPlugin } from "./plugin-publication.test-support.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
 import { createDatabase } from "./connection.js";
 import { migrateToLatest } from "./migrations.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
-import { PluginRegistryStore } from "./plugin-registry-store.js";
-import { PluginPackageStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
@@ -20,8 +20,8 @@ const otherSha = "b".repeat(64);
 
 let database: Kysely<DatabaseSchema>;
 let p: Awaited<ReturnType<typeof seedPrivatePublisher>>;
-let store: AppStore;
-let registry: PluginRegistryStore;
+let store: PluginStore;
+let hosting: PluginHostingStore;
 let scope: {
   threadId: typeof p.threadId;
   runId: typeof p.runId;
@@ -49,8 +49,8 @@ beforeEach(async (context) => {
     }
   });
   p = await seedPrivatePublisher(seed);
-  store = new AppStore(database);
-  registry = new PluginRegistryStore(database);
+  store = new PluginStore(database);
+  hosting = new PluginHostingStore(database);
   scope = {
     threadId: p.threadId,
     runId: p.runId,
@@ -74,16 +74,20 @@ async function expectStored(
   appId: string,
   expectedKv?: readonly Selectable<DatabaseSchema["pluginKv"]>[],
 ) {
-  const item = await registry.get(p.userId, appId);
+  const item = await database
+    .selectFrom("plugins")
+    .selectAll()
+    .where("id", "=", appId)
+    .executeTakeFirst();
+  const plugin = await store.get(p.userId, appId);
   if (!item) {
-    await expect(store.get(p.userId, appId)).rejects.toBeInstanceOf(OpensteerError);
+    expect(plugin).toBeNull();
     return;
   }
-  const app = await store.get(p.userId, appId);
-  expect(item).toMatchObject({
-    name: app.name,
-    latestVersion: app.latestVersion,
-    activeVersion: app.version.version,
+  expect(plugin).toMatchObject({
+    name: item.name,
+    latestVersion: item.latestVersion,
+    version: { version: item.activeVersion },
   });
   if (expectedKv) {
     expect(
@@ -115,18 +119,20 @@ async function registrySnapshot() {
 }
 
 const html = (publishKey: string, appId?: string, hash = sha) =>
-  store.commit({
-    scope,
-    ...(appId ? { appId: appId as never } : {}),
+  publishTestPlugin(database, {
+    ...scope,
+    ownerId: p.userId,
+    ...(appId ? { pluginId: appId } : {}),
     name: "Notes",
     publishKey,
-    html: { sha256: hash, sizeBytes: 10 },
+    pageSource: "pages",
+    pages: { sha256: hash, sizeBytes: 10 },
   });
 
 /** A link is shared only through the hosted service: publish the page there, then grant. */
 async function share(appId: string) {
   const at = new Date("2026-11-01T00:00:00Z");
-  await store.upsertHostedDeployment(p.userId, appId as never, {
+  await hosting.upsertHostedDeployment(p.userId, appId as never, {
     deploymentId: `had_${randomUUID()}` as AppHostedDeploymentId,
     kind: "static",
     status: "live",
@@ -141,9 +147,9 @@ async function share(appId: string) {
     archivedAt: null,
     updatedAt: at,
   });
-  return store.grantAccess({
+  return hosting.grantAccess({
     ownerId: p.userId,
-    appId,
+    pluginId: appId,
     kind: "link",
     expiresAt: null,
     identity: identity("app.access.grant"),
@@ -151,10 +157,10 @@ async function share(appId: string) {
   });
 }
 
-it("stores publications with pruning, rollback, access, KV, hosted state and delete through AppStore", async () => {
-  const { appId } = await html("first");
+it("stores publications with pruning, rollback, access, KV, hosted state and delete through the parts stores", async () => {
+  const { pluginId: appId } = await html("first");
   await expectStored(appId);
-  for (let index = 2; index <= appVersionRetentionLimit + 2; index += 1)
+  for (let index = 2; index <= 22; index += 1)
     await html(`publish-${index}`, appId, index % 2 ? sha : otherSha);
   // The oldest versions lost their payloads and stay as pruned replay receipts.
   expect(
@@ -171,14 +177,21 @@ it("stores publications with pruning, rollback, access, KV, hosted state and del
   ]);
   await expectStored(appId);
 
-  await store.rollback(p.userId, appId, 5);
-  expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: 5 });
+  await commitPersonalMutation(database, (tx) =>
+    store.activateVersion(tx, {
+      ownerId: p.userId,
+      pluginId: appId,
+      version: 5,
+      expectedVersion: 22,
+    }),
+  );
+  expect(await store.get(p.userId, appId)).toMatchObject({ activeVersion: 5 });
   await expectStored(appId);
 
-  await store.kvSet(p.userId, appId, "counter", { value: 1 });
-  const counter = await store.kvSet(p.userId, appId, "counter", { value: 2 });
-  await store.kvSet(p.userId, appId, "other", "x");
-  await store.kvDelete(p.userId, appId, "other");
+  await hosting.kvSet(p.userId, appId, "counter", { value: 1 });
+  const counter = await hosting.kvSet(p.userId, appId, "counter", { value: 2 });
+  await hosting.kvSet(p.userId, appId, "other", "x");
+  await hosting.kvDelete(p.userId, appId, "other");
   const expectedKv = [
     {
       pluginId: appId,
@@ -192,7 +205,7 @@ it("stores publications with pruning, rollback, access, KV, hosted state and del
 
   // A link is shared only through the hosted service, so the page is published there first.
   const publishedAt = new Date("2026-11-01T00:00:00Z");
-  const page: AppHostedRecord = {
+  const page: PluginHostedRecord = {
     deploymentId: `had_${randomUUID()}` as AppHostedDeploymentId,
     kind: "static",
     status: "live",
@@ -207,20 +220,20 @@ it("stores publications with pruning, rollback, access, KV, hosted state and del
     archivedAt: null,
     updatedAt: publishedAt,
   };
-  await store.upsertHostedDeployment(p.userId, appId, page);
+  await hosting.upsertHostedDeployment(p.userId, appId, page);
   await expectStored(appId, expectedKv);
-  const granted = await store.grantAccess({
+  const granted = await hosting.grantAccess({
     ownerId: p.userId,
-    appId,
+    pluginId: appId,
     kind: "link",
     expiresAt: null,
     identity: identity("app.access.grant"),
     externalLink: "https://page.example.invalid/share/link",
   });
   await expectStored(appId, expectedKv);
-  await store.revokeAccess({
+  await hosting.revokeAccess({
     ownerId: p.userId,
-    appId,
+    pluginId: appId,
     accessId: granted.accessId,
     identity: identity("app.access.revoke"),
   });
@@ -234,7 +247,7 @@ it("stores publications with pruning, rollback, access, KV, hosted state and del
   await expectStored(appId, expectedKv);
   // Unsharing while a newer upload is being cancelled, then archiving, each project.
   const unsharedAt = new Date("2026-11-02T00:00:00Z");
-  const unshared: AppHostedRecord = {
+  const unshared: PluginHostedRecord = {
     ...page,
     status: "unshared",
     operation: { stage: "uploading", sourceVersion: 6, startedAt: unsharedAt, cancelling: true },
@@ -242,7 +255,7 @@ it("stores publications with pruning, rollback, access, KV, hosted state and del
     cleanupAt: unsharedAt,
     updatedAt: unsharedAt,
   };
-  expect(await store.updateHostedDeployment(p.userId, appId, unshared)).toBe("updated");
+  expect(await hosting.updateHostedDeployment(p.userId, appId, unshared)).toBe("updated");
   await expectStored(appId, expectedKv);
   expect(
     await database
@@ -260,7 +273,7 @@ it("stores publications with pruning, rollback, access, KV, hosted state and del
   });
   const archivedAt = new Date("2026-11-03T00:00:00Z");
   expect(
-    await store.updateHostedDeployment(p.userId, appId, {
+    await hosting.updateHostedDeployment(p.userId, appId, {
       ...unshared,
       status: "archived",
       live: null,
@@ -272,29 +285,27 @@ it("stores publications with pruning, rollback, access, KV, hosted state and del
   await expectStored(appId, expectedKv);
 
   // Hosted state belongs to a server app.
-  const reservation = await store.reserve({
-    scope,
-    creationKey: `${p.runId}:hosted`,
-    name: "Hosted",
-    computerId: p.agentHome.computerId,
-  });
-  const server = await store.commit({
-    scope,
-    appId: reservation.appId,
+  const server = await publishTestPlugin(database, {
+    ...scope,
+    ownerId: p.userId,
     name: "Hosted",
     publishKey: "server",
-    server: { folder: { ...p.agentHome, path: `${p.agentHome.path}/app` }, command: "node s.js" },
-    serverGeneration: reservation.generation,
+    pageSource: "server",
+    computerId: p.agentHome.computerId,
+    server: {
+      kind: "start",
+      spec: { folder: { ...p.agentHome, path: `${p.agentHome.path}/app` }, command: "node s.js" },
+    },
   });
   expect(
     await database
       .selectFrom("pluginServers")
       .selectAll()
-      .where("pluginId", "=", server.appId)
+      .where("pluginId", "=", server.pluginId)
       .execute(),
-  ).toMatchObject([{ version: 1, desiredState: "running", port: reservation.port }]);
+  ).toMatchObject([{ version: 1, desiredState: "running", port: expect.any(Number) }]);
   const deployedAt = new Date("2026-11-01T00:00:00Z");
-  const hosted: AppHostedRecord = {
+  const hosted: PluginHostedRecord = {
     deploymentId: `had_${randomUUID()}` as AppHostedDeploymentId,
     kind: "server",
     status: "live",
@@ -309,41 +320,43 @@ it("stores publications with pruning, rollback, access, KV, hosted state and del
     archivedAt: null,
     updatedAt: deployedAt,
   };
-  await store.upsertHostedDeployment(p.userId, server.appId, hosted);
-  await expectStored(server.appId);
+  await hosting.upsertHostedDeployment(p.userId, server.pluginId, hosted);
+  await expectStored(server.pluginId);
   expect(
-    await store.updateHostedDeployment(p.userId, server.appId, { ...hosted, operation: null }),
+    await hosting.updateHostedDeployment(p.userId, server.pluginId, { ...hosted, operation: null }),
   ).toBe("updated");
-  await expectStored(server.appId);
+  await expectStored(server.pluginId);
 
   // Removing an app with a cloud copy queues its cloud removal, kept after the app is gone.
-  await store.remove(appId, async () => []);
+  await store.markDeleting(p.userId, appId);
+  expect(await store.remove(p.userId, appId)).toBe(true);
   await expectStored(appId);
   expect(await database.selectFrom("pluginKv").selectAll().execute()).toEqual([]);
-  await expectStored(server.appId);
-  await store.remove(server.appId, async () => []);
-  await expectStored(server.appId);
+  await expectStored(server.pluginId);
+  await store.markDeleting(p.userId, server.pluginId);
+  expect(await store.remove(p.userId, server.pluginId)).toBe(true);
+  await expectStored(server.pluginId);
   expect(
     await database
       .selectFrom("pluginHostedCleanupQueue")
       .select("pluginId")
       .orderBy("pluginId")
       .execute(),
-  ).toEqual([appId, server.appId].sort().map((pluginId) => ({ pluginId })));
+  ).toEqual([appId, server.pluginId].sort().map((pluginId) => ({ pluginId })));
   const marks = {
-    app: await store.pendingHostedCleanup(appId),
-    server: await store.pendingHostedCleanup(server.appId),
+    app: await hosting.pendingHostedCleanup(appId),
+    server: await hosting.pendingHostedCleanup(server.pluginId),
   };
   // Queued again after its removal began: the removal leaves it owed.
-  await store.queueHostedCleanup(server.appId);
-  await store.completePendingHostedCleanup(appId, marks.app);
-  await store.completePendingHostedCleanup(server.appId, marks.server);
+  await hosting.queueHostedCleanup(server.pluginId);
+  await hosting.completePendingHostedCleanup(appId, marks.app);
+  await hosting.completePendingHostedCleanup(server.pluginId, marks.server);
   expect(
     await database.selectFrom("pluginHostedCleanupQueue").select("pluginId").execute(),
-  ).toEqual([{ pluginId: server.appId }]);
-  await store.completePendingHostedCleanup(
-    server.appId,
-    await store.pendingHostedCleanup(server.appId),
+  ).toEqual([{ pluginId: server.pluginId }]);
+  await hosting.completePendingHostedCleanup(
+    server.pluginId,
+    await hosting.pendingHostedCleanup(server.pluginId),
   );
   expect(await database.selectFrom("pluginHostedCleanupQueue").selectAll().execute()).toEqual([]);
 });
@@ -367,7 +380,7 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
         name: "One transaction",
         createdAt: new Date(),
         updatedAt: new Date(),
-        creationKey: appId,
+        creationKey: JSON.stringify([p.runId, "two"]),
         latestVersion: 1,
         activeVersion: 1,
       })
@@ -423,7 +436,7 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
       .execute();
   });
   await expectStored(appId);
-  expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: 1 });
+  expect(await store.get(p.userId, appId)).toMatchObject({ activeVersion: 1 });
   // The hosted row names a version of its own plugin, checked when the writer commits.
   expect(
     await database
@@ -457,13 +470,13 @@ it("keeps a pruned receipt and an inactive pointer until an app version is publi
       originConnectionId: null,
       threadId: null,
       runId: null,
-      creationKey: appId,
+      creationKey: JSON.stringify([p.runId, "two"]),
       latestVersion: 1,
       activeVersion: null,
       activeVersionBase: null,
     })
     .execute();
-  expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: null });
+  expect(await store.get(p.userId, appId)).toBeNull();
   await database
     .insertInto("pluginVersions")
     .values({
@@ -483,8 +496,20 @@ it("keeps a pruned receipt and an inactive pointer until an app version is publi
       prunedAt: new Date(),
     })
     .execute();
-  await html("two", appId);
-  expect(await registry.get(p.userId, appId)).toMatchObject({ latestVersion: 2, activeVersion: 2 });
+  await commitPersonalMutation(database, (tx) =>
+    store.commitVersion(tx, {
+      ...scope,
+      ownerId: p.userId,
+      pluginId: appId,
+      callerKey: p.runId,
+      nextVersion: 2,
+      publishKey: "two",
+      name: "Notes",
+      pageSource: "pages",
+      pages: { sha256: sha, sizeBytes: 10 },
+    }),
+  );
+  expect(await store.get(p.userId, appId)).toMatchObject({ latestVersion: 2, activeVersion: 2 });
   expect(
     await database
       .selectFrom("pluginVersions")
@@ -499,9 +524,9 @@ it("keeps a pruned receipt and an inactive pointer until an app version is publi
 });
 
 it("keeps canonical rows unchanged on an idempotent publication", async () => {
-  const { appId } = await html("first");
+  const { pluginId: appId } = await html("first");
   await share(appId);
-  await store.kvSet(p.userId, appId, "counter", { value: 1 });
+  await hosting.kvSet(p.userId, appId, "counter", { value: 1 });
   for (let index = 2; index <= 4; index += 1) await html(`publish-${index}`, appId);
   const before = await registrySnapshot();
   await html("publish-4", appId);
@@ -519,7 +544,7 @@ it("keeps canonical rows unchanged on an idempotent publication", async () => {
 });
 
 it("keeps registry state across migration reruns with no mirror writers installed", async () => {
-  const { appId } = await html("first");
+  const { pluginId: appId } = await html("first");
   await html("second", appId);
   await share(appId);
   const before = await registrySnapshot();
@@ -531,46 +556,4 @@ it("keeps registry state across migration reruns with no mirror writers installe
     to_regprocedure('install_engine_plugin_registry_adapter()') as engine`.execute(database)
     ).rows,
   ).toEqual([{ app: null, engine: null }]);
-});
-
-it("stores local package register and update through PluginPackageStore", async () => {
-  const id = createIntegrationId("installation");
-  const plugins = new PluginPackageStore(database);
-  await plugins.install({
-    id,
-    name: "notes-package",
-    source: { directory: "packages/notes" },
-    actorUserId: p.userId,
-    digest: sha,
-    packageFormat: "opensteer.plugin-package/2",
-    manifest: { name: "notes-package", version: "1.0.0" },
-  });
-  const canonical = async () =>
-    (
-      await database
-        .selectFrom("plugins")
-        .select("id")
-        .where(sql<boolean>`source->>'packageId' = ${id}`)
-        .executeTakeFirstOrThrow()
-    ).id;
-  const pluginId = await canonical();
-  const versions = () =>
-    database
-      .selectFrom("pluginVersions")
-      .selectAll()
-      .where("pluginId", "=", pluginId)
-      .orderBy("version", "desc")
-      .execute();
-  expect(await versions()).toMatchObject([{ version: 1, packageDigest: sha }]);
-  await plugins.update({
-    pluginId: id,
-    digest: otherSha,
-    packageFormat: "opensteer.plugin-package/2",
-    manifest: { name: "notes-package", version: "2.0.0" },
-  });
-  expect(await canonical()).toBe(pluginId);
-  expect(await versions()).toMatchObject([
-    { version: 2, packageDigest: otherSha },
-    { version: 1, packageDigest: sha },
-  ]);
 });
