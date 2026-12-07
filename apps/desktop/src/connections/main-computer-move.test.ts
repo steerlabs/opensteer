@@ -1,0 +1,489 @@
+import { describe, expect, it } from "vitest";
+import type { TransferClaim } from "@opensteer/control-plane-protocol/main-computer-completion";
+import {
+  MainComputerMove,
+  MoveUpdateRequiredError,
+  classifyAccountFailure,
+  type ListedOpensteer,
+  type MoveAdoptInput,
+  type MoveRecord,
+} from "./main-computer-move.js";
+
+const deploymentId = "dep_one";
+const dataKey = Buffer.alloc(32, 7).toString("base64");
+
+class AccountError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string | null = null,
+    readonly reason: string | null = null,
+  ) {
+    super(`account ${status}`);
+  }
+}
+
+/**
+ * One Opensteer, its Account, this Mac's files and Homes, all in memory. `steps` records what
+ * happened in order; `crashAfter` makes the named effect happen and then lose its answer, the way
+ * a quit or a sleep in the middle would.
+ */
+function world() {
+  const state = {
+    activeHostInstanceId: "hin_old",
+    transfer: null as null | {
+      transferId: string;
+      kind: "change" | "restore";
+      state: "ready" | "cancelled";
+      target: { kind: "device"; deviceId: string; name: string } | null;
+    },
+    leaseEndsAt: null as string | null,
+    backup: true,
+    claims: 0,
+    claimants: new Set<string>(),
+    tokens: [] as string[],
+    unreachable: false,
+    notFresh: false,
+    /** The started Host completes at the Account on the next read. */
+    hostCompletes: true,
+    hostSuperseded: false,
+    record: null as MoveRecord | null,
+    secrets: new Map<string, { text: string; mode: number }>(),
+    archives: new Map<string, number>(),
+    adopted: [] as MoveAdoptInput[],
+    homes: [{ hostInstanceId: "hin_older", setAside: false }] as {
+      hostInstanceId: string;
+      setAside: boolean;
+    }[],
+    started: new Set<string>(),
+    discarded: [] as string[],
+    opened: [] as string[],
+    crashAfter: null as null | "claim" | "download" | "adopt" | "start",
+    updateRequired: false,
+    steps: [] as string[],
+  };
+  const crash = (step: NonNullable<typeof state.crashAfter>) => {
+    if (state.crashAfter === step) {
+      state.crashAfter = null;
+      throw new Error(`lost the answer after ${step}`);
+    }
+  };
+  const listed = (): ListedOpensteer => ({
+    deploymentId,
+    name: "Tim’s Opensteer",
+    epoch: 3,
+    activeHostInstanceId: state.activeHostInstanceId,
+    mainComputer: { name: "Studio Mac", lastSeenAt: "2026-12-01T10:00:00.000Z" },
+    leaseExpired: state.leaseEndsAt === null,
+    lastBackupAt: state.backup ? "2026-12-01T09:00:00.000Z" : null,
+    transfer:
+      state.transfer && state.transfer.state === "ready"
+        ? {
+            transferId: state.transfer.transferId,
+            kind: state.transfer.kind,
+            state: "ready",
+            target: state.transfer.target,
+          }
+        : null,
+  });
+  let timers: (() => void)[] = [];
+  const move = new MainComputerMove({
+    account: {
+      async read() {
+        if (state.unreachable) throw new TypeError("fetch failed");
+        // A started Host completes as soon as it can reach the Account.
+        const adopted = state.adopted.at(-1);
+        if (
+          adopted &&
+          state.started.has(adopted.hostInstanceId) &&
+          state.hostCompletes &&
+          state.transfer?.state === "ready" &&
+          state.tokens.at(-1) === state.secrets.get(`${adopted.transferId}/completion-token`)?.text
+        ) {
+          state.activeHostInstanceId = adopted.hostInstanceId;
+          state.transfer = null;
+        }
+        return listed();
+      },
+      async claim(transferId, body) {
+        if (state.unreachable) throw new TypeError("fetch failed");
+        if (state.notFresh) throw new AccountError(403, "recent_sign_in_required");
+        if (state.transfer?.transferId !== transferId || state.transfer.state !== "ready")
+          throw new AccountError(409, "conflict", "main-computer-transfer-not-ready");
+        if (state.transfer.target && state.transfer.target.deviceId !== body.deviceId)
+          throw new AccountError(409, "conflict", "main-computer-target-unavailable");
+        state.claims += 1;
+        state.claimants.add(body.claimantKey);
+        const token = `otc_${String(state.claims).padStart(43, "x")}`;
+        state.tokens.push(token);
+        state.steps.push("claim");
+        const claim: TransferClaim = {
+          transferId,
+          deploymentId,
+          kind: state.transfer.kind,
+          fromEpoch: 3,
+          archive: {
+            backupId: "bak_1",
+            sizeBytes: 1_000,
+            manifest: {
+              archiveId: "arc_1",
+              createdAt: "2026-12-01T09:00:00.000Z",
+              quiesced: true,
+              sourceEpoch: 3,
+              hostVersion: "1.0.0",
+              postgresMajor: 18,
+              latestMigration: "0165_x",
+            },
+            dataKey,
+            url: `https://storage.example/${state.claims}`,
+            urlExpiresAt: "2026-12-07T12:00:00.000Z",
+          },
+          completionToken: token,
+          claimExpiresAt: "2026-12-07T12:30:00.000Z",
+        };
+        crash("claim");
+        return claim;
+      },
+      async restore() {
+        if (state.unreachable) throw new TypeError("fetch failed");
+        if (state.leaseEndsAt) return { status: "lease-active", leaseEndsAt: state.leaseEndsAt };
+        state.transfer ??= {
+          transferId: "dtr_restore",
+          kind: "restore",
+          state: "ready",
+          target: null,
+        };
+        return {
+          status: "opened",
+          transfer: { ...listed().transfer!, kind: "restore" },
+          backup: {
+            backupId: "bak_1",
+            completedAt: "2026-12-01T09:00:00.000Z",
+            sizeBytes: 1_000,
+          },
+        };
+      },
+      async abandon() {
+        if (state.leaseEndsAt) return { status: "lease-active", leaseEndsAt: state.leaseEndsAt };
+        return { status: "abandoned" };
+      },
+    },
+    files: {
+      async readRecord() {
+        return state.record;
+      },
+      async writeRecord(record) {
+        state.record = record;
+        state.steps.push(`record:${record?.step ?? "none"}`);
+      },
+      path: (transferId, name) => `/private/move/${transferId}/${name}`,
+      async writeSecret(transferId, name, text) {
+        state.secrets.set(`${transferId}/${name}`, { text, mode: 0o600 });
+      },
+      async download(transferId, _url, sizeBytes) {
+        if (state.unreachable) throw new TypeError("fetch failed");
+        state.archives.set(transferId, sizeBytes);
+        state.steps.push("download");
+        crash("download");
+      },
+      async removeAttempt(transferId) {
+        for (const key of [...state.secrets.keys()])
+          if (key.startsWith(`${transferId}/`)) state.secrets.delete(key);
+        state.archives.delete(transferId);
+        state.steps.push("remove-attempt");
+      },
+    },
+    home: {
+      async adopt(input) {
+        if (state.updateRequired) throw new MoveUpdateRequiredError();
+        for (const home of state.homes) home.setAside = true;
+        state.adopted.push(input);
+        state.steps.push("adopt");
+        crash("adopt");
+      },
+      async start(hostInstanceId) {
+        state.started.add(hostInstanceId);
+        state.steps.push("start");
+        crash("start");
+      },
+      async hostState() {
+        return state.hostSuperseded ? "superseded" : "running";
+      },
+      async discard(hostInstanceId) {
+        state.discarded.push(hostInstanceId);
+        state.started.delete(hostInstanceId);
+        for (const home of state.homes) home.setAside = false;
+      },
+    },
+    device: { runnerFor: async () => "run_this_mac" },
+    opened: (id) => state.opened.push(id),
+    setTimer: (run) => {
+      timers.push(run);
+      return () => {
+        timers = timers.filter((timer) => timer !== run);
+      };
+    },
+  });
+  /** Fires every timer due, as time passing would, until nothing more is scheduled. */
+  const settle = async (rounds = 12) => {
+    for (let round = 0; round < rounds; round += 1) {
+      await move.nudge();
+      const due = timers;
+      timers = [];
+      if (due.length === 0) return;
+      for (const run of due) run();
+    }
+    await move.nudge();
+  };
+  /** The app quits now and starts again with what is on disk. */
+  const relaunch = () => {
+    move.dispose();
+    const next = world();
+    Object.assign(next.state, state, { steps: state.steps });
+    return next;
+  };
+  const changeHere = () => {
+    state.transfer = {
+      transferId: "dtr_change",
+      kind: "change",
+      state: "ready",
+      target: { kind: "device", deviceId: "run_this_mac", name: "This Mac" },
+    };
+  };
+  return { move, state, settle, relaunch, changeHere, listed };
+}
+
+describe("a Change aimed at this Mac", () => {
+  it("claims, downloads, adopts with --promote-runner, starts, and opens once the Account names it", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    move.observe(listed());
+    await settle();
+    expect(state.steps).toEqual([
+      "record:fetching",
+      "claim",
+      "download",
+      "record:adopting",
+      "adopt",
+      "record:starting",
+      "start",
+      "remove-attempt",
+      "record:none",
+    ]);
+    expect(state.adopted[0]).toMatchObject({
+      kind: "change",
+      deploymentId,
+      transferId: "dtr_change",
+      promoteRunnerId: "run_this_mac",
+      archivePath: "/private/move/dtr_change/archive",
+      dataKeyPath: "/private/move/dtr_change/data-key",
+      completionTokenPath: "/private/move/dtr_change/completion-token",
+    });
+    expect(state.activeHostInstanceId).toBe(state.adopted[0]!.hostInstanceId);
+    expect(state.opened).toEqual([deploymentId]);
+    expect(state.secrets.size).toBe(0);
+    expect(state.archives.size).toBe(0);
+    expect(move.view()).toBeNull();
+    expect(move.notice()).toBeNull();
+  });
+
+  it("writes the data key and the completion token only as owner-only files", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.hostCompletes = false;
+    move.observe(listed());
+    await settle(3);
+    const token = state.secrets.get("dtr_change/completion-token")!;
+    const key = state.secrets.get("dtr_change/data-key")!;
+    expect(token).toEqual({ text: state.tokens.at(-1), mode: 0o600 });
+    expect(key.mode).toBe(0o600);
+    expect(Buffer.from(key.text, "base64url")).toEqual(Buffer.from(dataKey, "base64"));
+  });
+
+  it("ignores a Change aimed at another computer", async () => {
+    const { move, state, settle, listed } = world();
+    state.transfer = {
+      transferId: "dtr_change",
+      kind: "change",
+      state: "ready",
+      target: { kind: "device", deviceId: "run_other", name: "Other" },
+    };
+    move.observe(listed());
+    await settle();
+    expect(state.steps).toEqual([]);
+    expect(move.view()).toBeNull();
+  });
+
+  for (const step of ["claim", "download", "adopt", "start"] as const) {
+    it(`resumes after a quit right after ${step}, with the same claimant, and never claims after adopting`, async () => {
+      const first = world();
+      first.changeHere();
+      first.state.crashAfter = step;
+      first.move.observe(first.listed());
+      // The answer is lost; the app quits before its retry.
+      await first.move.nudge();
+      const second = first.relaunch();
+      await second.move.resume();
+      await second.settle();
+      const { state } = second;
+      expect(state.opened).toEqual([deploymentId]);
+      expect(state.claimants.size).toBe(1);
+      const adoptAt = state.steps.indexOf("adopt");
+      expect(state.steps.slice(adoptAt).includes("claim")).toBe(false);
+      // The token the Host completed with is the last one the Account issued.
+      expect(state.record).toBeNull();
+      expect(state.secrets.size).toBe(0);
+      expect(state.discarded).toEqual([]);
+    });
+  }
+
+  for (const step of ["fetching", "adopting", "starting"] as const) {
+    it(`stops when the Change is cancelled while ${step}, removing only this attempt's Home`, async () => {
+      const { move, state, settle, changeHere, listed } = world();
+      changeHere();
+      state.hostCompletes = false;
+      if (step === "fetching") state.crashAfter = "download";
+      if (step === "adopting") state.crashAfter = "adopt";
+      move.observe(listed());
+      if (step === "starting") await settle(3);
+      else await move.nudge();
+      expect(state.record?.step).toBe(step);
+      state.transfer!.state = "cancelled";
+      await settle();
+      expect(state.record).toBeNull();
+      expect(move.notice()).toEqual({ kind: "move-stopped" });
+      expect(state.secrets.size).toBe(0);
+      expect(state.archives.size).toBe(0);
+      if (step === "fetching") expect(state.discarded).toEqual([]);
+      else expect(state.discarded).toEqual([state.adopted[0]!.hostInstanceId]);
+      // The older Home on this Mac is put back, never deleted.
+      expect(state.homes).toEqual([{ hostInstanceId: "hin_older", setAside: false }]);
+      expect(state.opened).toEqual([]);
+    });
+  }
+
+  it("stops when the started Host hears from the Account that the move isn't its", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.hostCompletes = false;
+    state.hostSuperseded = true;
+    move.observe(listed());
+    await settle();
+    expect(state.record).toBeNull();
+    expect(state.discarded).toHaveLength(1);
+    expect(move.notice()).toEqual({ kind: "move-stopped" });
+  });
+
+  it("keeps trying while the Account can't be reached, and never decides the move failed", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    move.observe(listed());
+    state.unreachable = true;
+    await settle(5);
+    expect(state.record?.step).toBe("fetching");
+    expect(move.view()).toMatchObject({ problem: "retrying" });
+    expect(move.notice()).toBeNull();
+    state.unreachable = false;
+    await settle();
+    expect(state.opened).toEqual([deploymentId]);
+  });
+
+  it("asks for a fresh sign-in and carries on after it", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.notFresh = true;
+    move.observe(listed());
+    await settle();
+    expect(move.view()).toMatchObject({ step: "fetching", problem: "sign-in" });
+    state.notFresh = false;
+    move.signedIn();
+    await settle();
+    expect(state.opened).toEqual([deploymentId]);
+  });
+
+  it("waits for an update when the archive needs a newer Opensteer, keeping the attempt", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.updateRequired = true;
+    move.observe(listed());
+    await settle();
+    expect(move.view()).toMatchObject({ step: "adopting", problem: "update" });
+    expect(state.secrets.size).toBe(2);
+    // After the update the app starts again and carries on.
+    const {
+      state: after,
+      move: next,
+      settle: settleNext,
+    } = (() => {
+      state.updateRequired = false;
+      const w = world();
+      Object.assign(w.state, state);
+      return w;
+    })();
+    await next.resume();
+    await settleNext();
+    expect(after.opened).toEqual([deploymentId]);
+  });
+});
+
+describe("Restore here", () => {
+  it("says when the lease ends, then continues by itself to a restore", async () => {
+    const { move, state, settle } = world();
+    state.leaseEndsAt = "2026-12-07T15:42:00.000Z";
+    await move.restore(deploymentId);
+    expect(move.view()).toEqual({
+      kind: "restore",
+      step: "waiting",
+      until: "2026-12-07T15:42:00.000Z",
+      problem: null,
+    });
+    state.leaseEndsAt = null;
+    await settle();
+    expect(state.adopted[0]).toMatchObject({ kind: "restore", promoteRunnerId: null });
+    expect(state.opened).toEqual([deploymentId]);
+  });
+
+  it("is the same resumable machinery as a Change", async () => {
+    const first = world();
+    first.state.crashAfter = "adopt";
+    await first.move.restore(deploymentId).catch(() => undefined);
+    const second = first.relaunch();
+    await second.move.resume();
+    await second.settle();
+    expect(second.state.opened).toEqual([deploymentId]);
+    expect(second.state.adopted.map(({ kind }) => kind)).toEqual(["restore", "restore"]);
+  });
+
+  it("says the restore stopped when the person cancelled it elsewhere", async () => {
+    const { move, state, settle } = world();
+    state.crashAfter = "download";
+    await move.restore(deploymentId);
+    state.transfer!.state = "cancelled";
+    await settle();
+    expect(move.notice()).toEqual({ kind: "restore-stopped" });
+    expect(state.homes[0]!.setAside).toBe(false);
+  });
+
+  it("starts new only when the Account abandons it", async () => {
+    const { move, state } = world();
+    state.leaseEndsAt = "2026-12-07T15:42:00.000Z";
+    await expect(move.startNew(deploymentId)).resolves.toEqual({
+      status: "lease-active",
+      leaseEndsAt: "2026-12-07T15:42:00.000Z",
+    });
+    state.leaseEndsAt = null;
+    await expect(move.startNew(deploymentId)).resolves.toEqual({ status: "abandoned" });
+  });
+});
+
+describe("the Account's refusals", () => {
+  it("are read from its error codes", () => {
+    expect(classifyAccountFailure(new AccountError(403, "recent_sign_in_required"))).toBe(
+      "sign-in",
+    );
+    expect(
+      classifyAccountFailure(new AccountError(409, "conflict", "main-computer-transfer-claimed")),
+    ).toBe("refused");
+    expect(classifyAccountFailure(new AccountError(503))).toBe("unknown");
+    expect(classifyAccountFailure(new TypeError("fetch failed"))).toBe("unknown");
+  });
+});
