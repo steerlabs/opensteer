@@ -1,4 +1,9 @@
 import { CloudComputerReasonCodeSchema } from "./cloud-computers.js";
+import { TransferViewSchema } from "./main-computer.js";
+import {
+  MainComputerRefusalReasonSchema,
+  MainComputerViewSchema,
+} from "./main-computer-completion.js";
 import {
   AccountSignInProviderSchema,
   AuthSessionIdSchema,
@@ -43,6 +48,8 @@ export * from "./cloud-computer-deletion.js";
 export * from "./cloud-computer-copy.js";
 export * from "./home-kind-copy.js";
 export * from "./hosted-apps.js";
+export * from "./main-computer.js";
+export * from "./main-computer-completion.js";
 export * from "./notifications.js";
 export * from "./oauth-broker.js";
 export * from "./telemetry.js";
@@ -260,7 +267,22 @@ export const AccountDeploymentDirectoryAuthoritySchema = z.object({
   hostKeyFingerprint: HostKeyFingerprintSchema,
 });
 
+/**
+ * Where this Opensteer runs and how it can move. `epoch` rises by one each time the Account moves
+ * it to another computer; `mainComputer` is null until the main computer first renews its lease;
+ * `leaseExpired` is the Account's answer to "may it be restored elsewhere without the old main
+ * computer" (the 2-minute `lastSeenAt` of a routed Mac is only about reaching it now).
+ */
+const AccountDeploymentDirectoryMainComputerFields = {
+  epoch: z.number().int().min(1),
+  mainComputer: MainComputerViewSchema.nullable(),
+  leaseExpired: z.boolean(),
+  lastBackupAt: IsoDateTimeSchema.nullable(),
+  transfer: TransferViewSchema.nullable(),
+};
+
 const AccountDeploymentDirectoryCanonicalSchema = AccountDeploymentBaseSchema.extend({
+  ...AccountDeploymentDirectoryMainComputerFields,
   authority: AccountDeploymentDirectoryAuthoritySchema,
   // These are bounded JSON artifacts because their document versions belong
   // to the publishing Host. Exact schemas are applied per entry at the live
@@ -272,6 +294,7 @@ const AccountDeploymentDirectoryCanonicalSchema = AccountDeploymentBaseSchema.ex
 });
 
 const AccountDeploymentDirectoryRoutedSchema = AccountDeploymentBaseSchema.extend({
+  ...AccountDeploymentDirectoryMainComputerFields,
   accountLink: AccountDeploymentAccountLinkSchema,
   authority: AccountDeploymentDirectoryAuthoritySchema,
   authorityEnvelope: z.json(),
@@ -1138,6 +1161,7 @@ export const ControlPlaneErrorReasonSchema = z.enum([
   "device-limit",
   "account-deletion-in-progress",
   ...CloudComputerReasonCodeSchema.options,
+  ...MainComputerRefusalReasonSchema.options,
 ]);
 export type ControlPlaneErrorReason = z.infer<typeof ControlPlaneErrorReasonSchema>;
 

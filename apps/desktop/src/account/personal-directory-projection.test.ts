@@ -109,6 +109,11 @@ function routedDeployment(): AccountDeploymentDirectoryEntry {
     connectResourceState: "ready",
     connectRoute: connectRoute(),
     generation: 1,
+    epoch: 1,
+    lastBackupAt: null,
+    leaseExpired: false,
+    mainComputer: null,
+    transfer: null,
     id: deploymentId,
     lastSeenAt: {
       expiresAt: "2099-08-11T20:02:00.000Z",

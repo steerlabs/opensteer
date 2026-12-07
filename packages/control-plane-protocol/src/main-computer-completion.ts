@@ -1,50 +1,215 @@
-import { HostInstanceIdSchema } from "@opensteer/core";
-import { HostDiscoveryEnvelopeSchema } from "@opensteer/deployment-authority";
-import { PersonalHostAccountAuthoritySchema } from "@opensteer/deployment-authority/personal-access-route";
+import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import { z } from "zod";
-import { MainComputerKindSchema, hostTransfersPath } from "./main-computer.js";
+import {
+  BackupIdSchema,
+  BackupManifestSummarySchema,
+  HostLeaseRequestSchema,
+  HostTransferBeginResponseSchema,
+  MainComputerKindSchema,
+  TransferIdSchema,
+  TransferKindSchema,
+  TransferStateSchema,
+  TransferViewSchema,
+  hostTransferPath,
+} from "./main-computer.js";
+
+const Base64KeySchema = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "A 32-byte key in base64");
+
+/** The archive is attached; the transfer is `ready`. Attaching the same backup again is a no-op. */
+export const HostTransferArchiveResponseSchema = HostTransferBeginResponseSchema;
+export type HostTransferArchiveResponse = z.infer<typeof HostTransferArchiveResponseSchema>;
+
+/** Cancelling before the flip, from the source (`DELETE hostTransferPath`) or the owner. */
+export const TransferCancelResponseSchema = z.strictObject({
+  transferId: TransferIdSchema,
+  state: TransferStateSchema,
+});
+export type TransferCancelResponse = z.infer<typeof TransferCancelResponseSchema>;
+
+/** Why the Account refused a lease, backup or transfer step; the HTTP status says the rest. */
+export const MainComputerRefusalReasonSchema = z.enum([
+  /** Another transfer is already open for this Opensteer. */
+  "main-computer-transfer-open",
+  /** A restore is open, so the old main computer may not take a new lease until it is cancelled. */
+  "main-computer-restore-open",
+  /** There is no completed backup to restore from. */
+  "main-computer-no-backup",
+  /** The transfer is not `ready` (still preparing, already completed, or cancelled). */
+  "main-computer-transfer-not-ready",
+  /** Someone else holds a live claim on this transfer. */
+  "main-computer-transfer-claimed",
+  /** The Opensteer moved on from the epoch this step was made for. */
+  "main-computer-epoch-moved",
+  /** The named Cloud Computer is not this account's, or is not waiting to adopt this Opensteer. */
+  "main-computer-target-unavailable",
+]);
+export type MainComputerRefusalReason = z.infer<typeof MainComputerRefusalReasonSchema>;
 
 /**
- * Completing a move on the target computer.
- *
- * After adopting an archive (`deployment-transfer adopt`), the target Host starts with a new Host
- * instance id, new Ed25519 keys, and no Account credential. Before it may start any work, it posts
- * the one-time completion token (handed to the adopt step) and its signed Host discovery envelope
- * here. The Account flips the Deployment's epoch to this Host and answers with its new active
- * credential and first lease. Retrying this request is safe; a definitive refusal (cancelled
- * transfer or moved epoch) means this Home must never start work.
+ * Restore, asked from an app with a recent sign-in, onto the computer the person is on. The
+ * Account opens a `restore` transfer pointing at the newest completed backup only once the old main
+ * computer's lease has run out; until then it answers when that will be, so the app can say so.
+ */
+export const accountDeploymentRestorePath = (deploymentId: string) =>
+  `/v1/account/deployments/${encodeURIComponent(deploymentId)}/restore`;
+export const AccountDeploymentRestoreResponseSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("opened"),
+    transfer: TransferViewSchema,
+    backup: z.strictObject({
+      backupId: BackupIdSchema,
+      completedAt: z.iso.datetime({ offset: true }),
+      sizeBytes: z.number().int().min(1),
+    }),
+  }),
+  z.strictObject({
+    status: z.literal("lease-active"),
+    /** When the old main computer's lease runs out, as the Account counts it. */
+    leaseEndsAt: z.iso.datetime({ offset: true }),
+  }),
+]);
+export type AccountDeploymentRestoreResponse = z.infer<
+  typeof AccountDeploymentRestoreResponseSchema
+>;
+
+/** The owner's own view of one transfer; `DELETE` cancels it before the flip. */
+export const accountTransferPath = (transferId: string) =>
+  `/v1/account/transfers/${encodeURIComponent(transferId)}`;
+/** A Mac claims a `ready` transfer it will adopt, with a recent sign-in. */
+export const accountTransferClaimPath = (transferId: string) =>
+  `${accountTransferPath(transferId)}/claim`;
+
+/**
+ * A random 32-byte value the claiming computer makes once per transfer and keeps until it
+ * completes, so its retries after a crash are recognised as the same claimer.
+ */
+export const TransferClaimantKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+export const AccountTransferClaimRequestSchema = z.strictObject({
+  claimantKey: TransferClaimantKeySchema,
+  /** The Home's id for this Mac; required when the transfer names a device target. */
+  deviceId: z.string().min(1).max(255).optional(),
+});
+export type AccountTransferClaimRequest = z.infer<typeof AccountTransferClaimRequestSchema>;
+
+export const TransferCompletionTokenSchema = z.string().regex(/^otc_[A-Za-z0-9_-]{43}$/u);
+
+/** What a claim hands the target: the archive to adopt and the one token that completes it. */
+export const TransferClaimSchema = z.strictObject({
+  transferId: TransferIdSchema,
+  deploymentId: DeploymentIdSchema,
+  kind: TransferKindSchema,
+  fromEpoch: z.number().int().min(1),
+  archive: z.strictObject({
+    backupId: BackupIdSchema,
+    sizeBytes: z.number().int().min(1),
+    manifest: BackupManifestSummarySchema,
+    /** The key the archive was sealed with. */
+    dataKey: Base64KeySchema,
+    url: z.url(),
+    urlExpiresAt: z.iso.datetime({ offset: true }),
+  }),
+  /** Single use; a later claim by the same claimer replaces it. */
+  completionToken: TransferCompletionTokenSchema,
+  /** Until then nobody else may claim; the same claimer may claim again at any time. */
+  claimExpiresAt: z.iso.datetime({ offset: true }),
+});
+export type TransferClaim = z.infer<typeof TransferClaimSchema>;
+
+/**
+ * A Cloud Computer waiting to adopt this account's Opensteer asks here, with its managed Home's
+ * OIDC client credentials (HTTP Basic, as its other `/v1/cloud-computers/:id/*` calls), whether a
+ * transfer is ready for it, and claims it when one is. `claim` is null while none is ready.
+ */
+export const cloudComputerTransferClaimPath = (computerId: string) =>
+  `/v1/cloud-computers/${encodeURIComponent(computerId)}/transfer/claim`;
+export const CloudComputerTransferClaimResponseSchema = z.strictObject({
+  claim: TransferClaimSchema.nullable(),
+});
+export type CloudComputerTransferClaimResponse = z.infer<
+  typeof CloudComputerTransferClaimResponseSchema
+>;
+
+/**
+ * Completion, by the adopted Host on the target, before it has any credential: it proves the new
+ * Host key with a signed discovery document (as when a personal Host is first linked) and a
+ * signature over this document, made with the same key.
  */
 export const hostTransferCompletePath = (transferId: string) =>
-  `${hostTransfersPath}/${encodeURIComponent(transferId)}/complete`;
+  `${hostTransferPath(transferId)}/complete`;
 
-/**
- * The signed Host discovery envelope this new main computer presents to prove its new Host
- * instance identity and Ed25519 key, the same envelope a Personal Host presents when first linked.
- */
-export const HostTransferCompletionProofSchema = HostDiscoveryEnvelopeSchema.refine(
-  (envelope) => PersonalHostAccountAuthoritySchema.safeParse(envelope.document).success,
-  { message: "Transfer completion requires a Personal Host discovery envelope" },
-);
-export type HostTransferCompletionProof = z.infer<typeof HostTransferCompletionProofSchema>;
+export const MainComputerTransferProofDocumentSchema = z.strictObject({
+  purpose: z.literal("opensteer-main-computer-transfer"),
+  transferId: TransferIdSchema,
+  deploymentId: DeploymentIdSchema,
+  fromEpoch: z.number().int().min(1),
+  hostInstanceId: HostInstanceIdSchema,
+  /** base64url SHA-256 of the completion token's UTF-8 bytes. */
+  completionTokenSha256: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+  issuedAt: z.iso.datetime({ offset: true }),
+  /** At most five minutes after `issuedAt`. */
+  expiresAt: z.iso.datetime({ offset: true }),
+});
+export type MainComputerTransferProofDocument = z.infer<
+  typeof MainComputerTransferProofDocumentSchema
+>;
+
+/** The exact bytes the new Host signs with its Ed25519 key. */
+export function mainComputerTransferProofSigningBytes(
+  documentInput: MainComputerTransferProofDocument,
+): Uint8Array {
+  const document = MainComputerTransferProofDocumentSchema.parse(documentInput);
+  return new TextEncoder().encode(
+    `opensteer-main-computer-transfer-v1\0${JSON.stringify([
+      document.purpose,
+      document.transferId,
+      document.deploymentId,
+      document.fromEpoch,
+      document.hostInstanceId,
+      document.completionTokenSha256,
+      document.issuedAt,
+      document.expiresAt,
+    ])}`,
+  );
+}
 
 export const HostTransferCompleteRequestSchema = z.strictObject({
-  completionToken: z.string().min(1).max(4096),
-  hostInstanceId: HostInstanceIdSchema,
-  /** The adopted epoch (= source epoch + 1). */
-  epoch: z.number().int().min(2),
-  proof: HostTransferCompletionProofSchema,
-  mainComputer: z.strictObject({
-    kind: MainComputerKindSchema,
-    name: z.string().trim().min(1).max(120),
+  completionToken: TransferCompletionTokenSchema,
+  /** The new Host's signed discovery envelope (`HostDiscoveryEnvelope`), checked by the Account. */
+  authorityEnvelope: z.json(),
+  proof: z.strictObject({
+    document: MainComputerTransferProofDocumentSchema,
+    signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/u),
   }),
+  mainComputer: HostLeaseRequestSchema.shape.mainComputer,
 });
 export type HostTransferCompleteRequest = z.infer<typeof HostTransferCompleteRequestSchema>;
 
+/** The same token and Host instance completing again get this same answer. */
 export const HostTransferCompleteResponseSchema = z.strictObject({
-  /** The new active Host credential for this Deployment (`personal_remote_account_link`). */
-  deploymentCredential: z.string().min(1).max(4096),
+  /** The Deployment's new credential for every `/v1/host/*` call; the old one stopped at the flip. */
+  deploymentCredential: z.string().regex(/^osc_[A-Za-z0-9_-]{43}$/u),
   epoch: z.number().int().min(2),
-  /** Counted by the Host from the moment it sent the request, never from when the answer came. */
+  /** The lease this instance now holds, counted from when it sent the request. */
   leaseSeconds: z.number().int().min(1),
 });
 export type HostTransferCompleteResponse = z.infer<typeof HostTransferCompleteResponseSchema>;
+
+/** What the account directory says about the main computer of each Deployment it lists. */
+export const MainComputerViewSchema = z.strictObject({
+  kind: MainComputerKindSchema,
+  name: z.string().trim().min(1).max(120),
+  /** When it last renewed its lease. */
+  lastSeenAt: z.iso.datetime({ offset: true }),
+});
+export type MainComputerView = z.infer<typeof MainComputerViewSchema>;
+
+/** What the Account tells an app before deleting the account, so it can offer Export first. */
+export const accountDeletionPath = "/v1/account/deletion";
+export const AccountDeletionViewSchema = z.strictObject({
+  /** True when the account's Opensteer has a main computer whose lease has not run out. */
+  mainComputerCurrent: z.boolean(),
+  mainComputer: MainComputerViewSchema.nullable(),
+  /** When that lease runs out, or null when no main computer is current. */
+  leaseEndsAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type AccountDeletionView = z.infer<typeof AccountDeletionViewSchema>;

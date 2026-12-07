@@ -120,7 +120,13 @@ export async function accountOpensteerSlots(
             .selectFrom("deployments as listed")
             .select("listed.id")
             .where("listed.ownerAccountId", "=", accountId)
-            .where(sql<boolean>`${sql.ref("listed.id")} = ${sql.ref("computer.deploymentId")}`),
+            .$if(deploymentId !== undefined, (query) =>
+              query.where("listed.id", "!=", deploymentId!),
+            )
+            // Holding the listed Opensteer, or bought to take it over: the same one slot.
+            .where(
+              sql<boolean>`${sql.ref("listed.id")} in (${sql.ref("computer.deploymentId")}, ${sql.ref("computer.adoptDeploymentId")})`,
+            ),
         ),
       ),
     );
@@ -140,6 +146,18 @@ export async function accountOpensteerSlots(
     .where("status", "=", "open")
     .where("targetComputerId", "is", null);
   if (checkoutRequestId) purchases = purchases.where("requestId", "!=", checkoutRequestId);
+  // A purchase while the account owns its Opensteer is moving that one there, not a second.
+  purchases = purchases.where((expression) =>
+    expression.not(
+      expression.exists(
+        expression
+          .selectFrom("deployments as held")
+          .select("held.id")
+          .where("held.ownerAccountId", "=", accountId)
+          .$if(deploymentId !== undefined, (query) => query.where("held.id", "!=", deploymentId!)),
+      ),
+    ),
+  );
   const counts = await transaction
     .selectNoFrom([
       owned.as("owned"),

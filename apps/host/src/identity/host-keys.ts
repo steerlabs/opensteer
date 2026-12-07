@@ -1,6 +1,7 @@
 import { setPrivateFileMode } from "@opensteer/shared/privateFiles";
 import { isNodeError } from "@opensteer/shared/nodeError";
 import {
+  createHash,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
@@ -37,6 +38,11 @@ import {
   type PersonalHostAccountLinkProofDocument,
   type PersonalHostAccountLinkProofEnvelope,
 } from "@opensteer/control-plane-protocol";
+import {
+  MainComputerTransferProofDocumentSchema,
+  mainComputerTransferProofSigningBytes,
+  type HostTransferCompleteRequest,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
 import { z } from "zod";
 
 const TOKEN_HEADER = Buffer.from(JSON.stringify({ alg: "EdDSA", typ: "JWT", v: 1 })).toString(
@@ -66,6 +72,45 @@ export function signHostDiscovery(
     publicKey: { algorithm: "Ed25519", spki },
     signature,
   });
+}
+
+/** How long a transfer completion proof lasts; the Account accepts at most five minutes. */
+const transferProofLifetimeMilliseconds = 4 * 60_000;
+
+/**
+ * The adopted Host's proof that it holds the key its discovery envelope names, bound to one
+ * transfer, the epoch it moves on from, and the completion token (by hash, never the token).
+ */
+export function signMainComputerTransferProof(
+  keys: Pick<HostKeyPair, "privateKey">,
+  input: {
+    readonly transferId: string;
+    readonly deploymentId: DeploymentId;
+    readonly fromEpoch: number;
+    readonly hostInstanceId: HostInstanceId;
+    readonly completionToken: string;
+    readonly now?: Date;
+  },
+): HostTransferCompleteRequest["proof"] {
+  const issuedAt = input.now ?? new Date();
+  const document = MainComputerTransferProofDocumentSchema.parse({
+    purpose: "opensteer-main-computer-transfer",
+    transferId: input.transferId,
+    deploymentId: input.deploymentId,
+    fromEpoch: input.fromEpoch,
+    hostInstanceId: input.hostInstanceId,
+    completionTokenSha256: createHash("sha256")
+      .update(input.completionToken, "utf8")
+      .digest("base64url"),
+    issuedAt: issuedAt.toISOString(),
+    expiresAt: new Date(issuedAt.getTime() + transferProofLifetimeMilliseconds).toISOString(),
+  });
+  return {
+    document,
+    signature: sign(null, mainComputerTransferProofSigningBytes(document), keys.privateKey).toString(
+      "base64url",
+    ),
+  };
 }
 
 export function signPersonalHostAccessRoute(

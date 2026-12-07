@@ -66,7 +66,9 @@ interface BegunRevokeOperation {
 
 type ConnectCallerAuthority =
   | { readonly kind: "account-owner"; readonly ownerAccountId: ControlPlaneAccountId }
-  | { readonly authority: HostAuthority; readonly kind: "host" };
+  | { readonly authority: HostAuthority; readonly kind: "host" }
+  /** The Account itself, owing the revoke a move to another computer recorded on the resource. */
+  | { readonly kind: "handoff" };
 
 /**
  * Serializes durable Connect intent around Cloudflare calls. Connector tokens
@@ -116,6 +118,7 @@ export class ConnectLifecycleService {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     const request = ProvisionConnectRequestSchema.parse(requestInput);
     return this.#withDeploymentLock(deploymentId, async (database) => {
+      await this.#settleHandoffLocked(database, deploymentId);
       const begun = await this.#beginProvision(database, ownerAccountId, deploymentId, request);
       let provisioned;
       try {
@@ -176,6 +179,7 @@ export class ConnectLifecycleService {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     const request = RotateConnectCredentialRequestSchema.parse(requestInput);
     return this.#withDeploymentLock(deploymentId, async (database) => {
+      await this.#settleHandoffLocked(database, deploymentId);
       const begun = await this.#beginCredentialRotation(
         database,
         ownerAccountId,
@@ -242,32 +246,96 @@ export class ConnectLifecycleService {
     requestInput: RevokeConnectRequest,
   ): Promise<RevokeConnectResponse> {
     const request = RevokeConnectRequestSchema.parse(requestInput);
-    return this.#withDeploymentLock(deploymentId, async (database) => {
-      const begun = await this.#beginRevoke(database, authority, deploymentId, request);
-      if (begun.alreadyRevoked) {
-        return RevokeConnectResponseSchema.parse({
-          generation: begun.generation,
-          revoked: true,
-        });
-      }
-      try {
-        if (!begun.hostname) throw new Error("Connect deletion identity is missing");
-        await this.#provider.delete({
-          deploymentId,
-          ...(begun.resource ? { expected: begun.resource } : {}),
-          hostname: begun.hostname,
-          ...(begun.legacyHostname ? { legacyHostname: begun.legacyHostname } : {}),
-        });
-        const generation = await this.#completeRevoke(database, deploymentId, request.operationId);
-        return RevokeConnectResponseSchema.parse({ generation, revoked: true });
-      } catch (error) {
-        await this.#markFailed(database, deploymentId, request.operationId, "revoke");
-        if (error instanceof ControlPlaneError) throw error;
-        throw new ControlPlaneError("internal", "Opensteer Connect could not be revoked", {
-          cause: error,
-        });
-      }
+    return this.#withDeploymentLock(deploymentId, (database) =>
+      this.#revokeLocked(database, authority, deploymentId, request),
+    );
+  }
+
+  /**
+   * Revokes the tunnel of a main computer this Deployment moved away from, when the move left
+   * that owed: the former instance must not keep reaching the Deployment through Connect, and the
+   * new one provisions its own. Safe to repeat; provisioning and rotation settle it first.
+   */
+  async settleHandoff(deploymentIdInput: DeploymentId): Promise<void> {
+    const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
+    await this.#withDeploymentLock(deploymentId, (database) =>
+      this.#settleHandoffLocked(database, deploymentId),
+    );
+  }
+
+  /** Settles every handoff a move left owed; one failure does not stop the rest. */
+  async sweepHandoffs(
+    onError: (deploymentId: DeploymentId, error: unknown) => void,
+  ): Promise<void> {
+    const owed = await this.#database
+      .selectFrom("deploymentConnectResources")
+      .select("deploymentId")
+      .where("handoffOperationId", "is not", null)
+      .orderBy("deploymentId")
+      .limit(100)
+      .execute();
+    for (const { deploymentId } of owed)
+      await this.settleHandoff(deploymentId).catch((error: unknown) =>
+        onError(deploymentId, error),
+      );
+  }
+
+  async #settleHandoffLocked(
+    database: Kysely<ControlPlaneDatabaseSchema>,
+    deploymentId: DeploymentId,
+  ): Promise<void> {
+    const owed = await database
+      .selectFrom("deploymentConnectResources")
+      .innerJoin("deployments", "deployments.id", "deploymentConnectResources.deploymentId")
+      .select([
+        "deploymentConnectResources.handoffOperationId as operationId",
+        "deployments.activeHostInstanceId as hostInstanceId",
+      ])
+      .where("deploymentConnectResources.deploymentId", "=", deploymentId)
+      .executeTakeFirst();
+    if (!owed?.operationId) return;
+    await this.#revokeLocked(database, { kind: "handoff" }, deploymentId, {
+      hostInstanceId: owed.hostInstanceId,
+      operationId: owed.operationId,
     });
+    await database
+      .updateTable("deploymentConnectResources")
+      .set({ handoffOperationId: null })
+      .where("deploymentId", "=", deploymentId)
+      .where("handoffOperationId", "=", owed.operationId)
+      .execute();
+  }
+
+  async #revokeLocked(
+    database: Kysely<ControlPlaneDatabaseSchema>,
+    authority: ConnectCallerAuthority,
+    deploymentId: DeploymentId,
+    request: RevokeConnectRequest,
+  ): Promise<RevokeConnectResponse> {
+    const begun = await this.#beginRevoke(database, authority, deploymentId, request);
+    if (begun.alreadyRevoked) {
+      return RevokeConnectResponseSchema.parse({
+        generation: begun.generation,
+        revoked: true,
+      });
+    }
+    try {
+      if (!begun.hostname) throw new Error("Connect deletion identity is missing");
+      await this.#provider.delete({
+        deploymentId,
+        ...(begun.resource ? { expected: begun.resource } : {}),
+        hostname: begun.hostname,
+        ...(begun.legacyHostname ? { legacyHostname: begun.legacyHostname } : {}),
+      });
+      const generation = await this.#completeRevoke(database, deploymentId, request.operationId);
+      return RevokeConnectResponseSchema.parse({ generation, revoked: true });
+    } catch (error) {
+      await this.#markFailed(database, deploymentId, request.operationId, "revoke");
+      if (error instanceof ControlPlaneError) throw error;
+      throw new ControlPlaneError("internal", "Opensteer Connect could not be revoked", {
+        cause: error,
+      });
+    }
   }
 
   async #withDeploymentLock<T>(
@@ -864,6 +932,17 @@ async function requireConnectCallerAuthority(
 ): Promise<DeploymentRow> {
   if (principal.kind === "account-owner") {
     return requireManagedAuthority(transaction, principal.ownerAccountId, deploymentId, fence);
+  }
+  if (principal.kind === "handoff") {
+    // Only reached for a revoke the flip recorded; it narrows authority, so any reachability.
+    const deployment = await transaction
+      .selectFrom("deployments")
+      .selectAll()
+      .where("id", "=", deploymentId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!deployment) throw new ControlPlaneError("not_found", "Deployment was not found");
+    return deployment;
   }
 
   const authority = principal.authority;

@@ -232,10 +232,15 @@ export function deleteAccountBody(input: {
   readonly servers: readonly string[];
   /** The person has their own Cloud Computer, which is deleted with the Account. */
   readonly cloudComputer?: boolean;
+  /** True when a main computer still holds a live lease, so the person can export from it first. */
+  readonly mainComputerCurrent?: boolean;
 }): string {
   const list = (items: readonly string[]) =>
     `<ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
   const head = `${brandMark()}<h1 class="title">Delete your Opensteer account?</h1>`;
+  const exportHint = input.mainComputerCurrent
+    ? `<p class="lead">Your main computer is still current. If you want to keep a copy of your data, export from it before deleting your account; deleting your account also removes its Opensteer backups.</p>`
+    : "";
   const cloud = input.cloudComputer
     ? `<p class="lead">Your Cloud Computer is deleted with it. ${escapeHtml(cloudWords("cloud.delete.billing"))} Opensteer destroys the computer and its disk, including its browser profiles and tasks, deletes its backups, and deletes the payment details kept with Stripe for its subscription; Stripe keeps its own records of past payments. Your account itself is deleted at once.</p>`
     : "";
@@ -250,7 +255,7 @@ export function deleteAccountBody(input: {
     : "";
   return card({
     head,
-    content: `<p class="lead">This permanently deletes ${escapeHtml(input.email)}. It can’t be undone.</p>${failed}${cloud}${computers}${servers}
+    content: `<p class="lead">This permanently deletes ${escapeHtml(input.email)}. It can’t be undone.</p>${failed}${exportHint}${cloud}${computers}${servers}
       <form method="post" action="${escapeHtml(input.action)}"><div class="actions"><a class="btn" href="/">Keep account</a><button class="btn btn--danger" type="submit">Delete account</button></div></form>`,
   });
 }

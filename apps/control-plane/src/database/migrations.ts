@@ -31,6 +31,22 @@ import {
   oneOpensteerPerAccountMigration,
   oneOpensteerPerAccountMigrationName,
 } from "./one-opensteer-migration.js";
+import {
+  mainComputerLeaseMigration,
+  mainComputerLeaseMigrationName,
+} from "../main-computer/migration.js";
+import {
+  deploymentBackupsMigration,
+  deploymentBackupsMigrationName,
+} from "../main-computer/backup-migration.js";
+import {
+  deploymentTransfersMigration,
+  deploymentTransfersMigrationName,
+} from "../main-computer/transfer-migration.js";
+import {
+  cloudComputerAdoptionMigration,
+  cloudComputerAdoptionMigrationName,
+} from "../main-computer/adoption-migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -560,7 +576,11 @@ const migrationProvider = {
       [dropDeploymentDirectoryMigrationName]: dropDeploymentDirectoryMigration,
       [oneOpensteerPerAccountMigrationName]: oneOpensteerPerAccountMigration,
       "0048_auth_session_sign_in_provider": authSessionSignInProviderMigration,
-      "0049_device_connected_notifications": deviceConnectedNotificationsMigration,
+      [mainComputerLeaseMigrationName]: mainComputerLeaseMigration,
+      [deploymentBackupsMigrationName]: deploymentBackupsMigration,
+      [deploymentTransfersMigrationName]: deploymentTransfersMigration,
+      [cloudComputerAdoptionMigrationName]: cloudComputerAdoptionMigration,
+      "0053_device_connected_notifications": deviceConnectedNotificationsMigration,
     };
   },
 };

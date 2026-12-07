@@ -471,6 +471,11 @@ function directoryDeployment(deployment: AccountDeployment): AccountDeploymentDi
   const authority = deployment.authorityEnvelope.document;
   return AccountDeploymentDirectoryEntrySchema.parse({
     ...deployment,
+    epoch: 1,
+    lastBackupAt: null,
+    leaseExpired: false,
+    mainComputer: null,
+    transfer: null,
     authority: {
       canonicalOrigin: authority.canonicalOrigin,
       deploymentId: authority.deploymentId,

@@ -1284,6 +1284,11 @@ function accountDeployment(connection: DeploymentConnectionInput): AccountDeploy
     connection.reachability === "routed" ? (connection.personalAccessRoute ?? null) : null;
   const common = {
     generation: 1,
+    epoch: 1,
+    lastBackupAt: null,
+    leaseExpired: false,
+    mainComputer: null,
+    transfer: null,
     id: connection.authority.document.deploymentId,
     name: connection.name,
     updatedAt: "2026-08-11T09:00:00.000Z",

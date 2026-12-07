@@ -1,5 +1,6 @@
 import type { AccountDeletionService } from "../account/account-deletion.js";
 import {
+  AccountDeletionViewSchema,
   AcknowledgeHostAccountAdoptionRequestSchema,
   AcknowledgeHostAccountAdoptionResponseSchema,
   AdoptExistingDeploymentRequestSchema,
@@ -10,6 +11,7 @@ import {
   IssueAccountHostSessionGrantResponseSchema,
   HostAccountAdoptionProofIdSchema,
   ListAccountDeploymentsResponseSchema,
+  accountDeletionPath,
   accountDirectoryUnderstandsParameter,
   canonicalPersonalHomeUnderstanding,
   isCanonicalPersonalHome,
@@ -409,6 +411,15 @@ export function registerControlPlaneRoutes(
     await dependencies.store.revokeAccountSessions(principal.accountId);
     void reply.header("cache-control", "no-store");
     return RevokeAccountSessionsResponseSchema.parse({ revoked: true });
+  });
+
+  app.get(accountDeletionPath, async (request, reply) => {
+    const principal = await dependencies.authenticator.authenticate(toWebHeaders(request.headers), {
+      scope: "deployments:read",
+    });
+    const view = await dependencies.store.accountDeletionView(principal.accountId);
+    void reply.header("cache-control", "no-store");
+    return AccountDeletionViewSchema.parse(view);
   });
 
   app.delete("/v1/account", async (request, reply) => {

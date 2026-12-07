@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  AccountDeletionViewSchema,
   AccountDeploymentDirectoryEntrySchema,
   AccountDeploymentSchema,
   AdoptExistingDeploymentResponseSchema,
@@ -15,6 +16,7 @@ import {
   controlPlaneOAuthScopes,
   hostOidcCallbackPath,
   adoptedHostProvisioningBundle,
+  type AccountDeletionView,
   type AccountDeployment,
   type AccountDeploymentDirectoryEntry,
   type AdoptExistingDeploymentRequest,
@@ -82,6 +84,9 @@ import {
   personalReachability,
   verifyPersonalHostAccessRoute,
 } from "../account/personal-host-proof.js";
+import type { TransferView } from "@opensteer/control-plane-protocol/main-computer";
+import { leaseRunOut } from "../main-computer/lease.js";
+import { openTransferViews } from "../main-computer/transfers.js";
 
 const hostOidcScopes = ["openid", "profile", "email"] as const;
 const adoptionResultLifetimeMilliseconds = 24 * 60 * 60 * 1_000;
@@ -877,7 +882,31 @@ export class ControlPlaneStore {
       .where("deployments.authorityEnvelope", "is not", null)
       .orderBy("deployments.updatedAt", "desc")
       .execute();
-    return rows.map(accountDeploymentDirectoryEntry);
+    const now = new Date();
+    const backups = rows.length
+      ? await this.#database
+          .selectFrom("deploymentBackups")
+          .select(["deploymentId", (eb) => eb.fn.max("completedAt").as("completedAt")])
+          .where(
+            "deploymentId",
+            "in",
+            rows.map((row) => row.id),
+          )
+          .where("state", "=", "completed")
+          .groupBy("deploymentId")
+          .execute()
+      : [];
+    const lastBackup = new Map(backups.map((row) => [row.deploymentId, row.completedAt]));
+    const transfers = await openTransferViews(
+      this.#database,
+      rows.map((row) => row.id),
+    );
+    return rows.map((row) =>
+      accountDeploymentDirectoryEntry(row, now, {
+        lastBackupAt: lastBackup.get(row.id) ?? null,
+        transfer: transfers.get(row.id) ?? null,
+      }),
+    );
   }
 
   /** Reads the Account's own current-protocol Deployment. */
@@ -1325,6 +1354,38 @@ export class ControlPlaneStore {
     }));
   }
 
+  /** Whether this Account's main computer still holds its lease, so an app can offer Export first. */
+  async accountDeletionView(
+    accountId: ControlPlaneAccountId,
+    now: Date = new Date(),
+  ): Promise<AccountDeletionView> {
+    const rows = await this.#database
+      .selectFrom("deployments")
+      .select(["leaseExpiresAt", "mainComputerKind", "mainComputerName", "mainComputerSeenAt"])
+      .where("ownerAccountId", "=", accountId)
+      .where("lifecycle", "=", "active")
+      .orderBy("leaseExpiresAt", "desc")
+      .execute();
+    const current = rows.find((row) => !leaseRunOut(row.leaseExpiresAt, now));
+    const chosen = current ?? rows[0];
+    const mainComputer =
+      chosen &&
+      chosen.mainComputerKind !== null &&
+      chosen.mainComputerName !== null &&
+      chosen.mainComputerSeenAt !== null
+        ? {
+            kind: chosen.mainComputerKind,
+            name: chosen.mainComputerName,
+            lastSeenAt: chosen.mainComputerSeenAt.toISOString(),
+          }
+        : null;
+    return AccountDeletionViewSchema.parse({
+      mainComputerCurrent: current !== undefined,
+      mainComputer,
+      leaseEndsAt: current ? current.leaseExpiresAt.toISOString() : null,
+    });
+  }
+
   async oauthRefreshToken(
     accountId: ControlPlaneAccountId,
     providerId: string,
@@ -1499,6 +1560,11 @@ const deploymentSelection = [
   "deploymentConnect.observedAt as connectObservedAt",
   "deploymentConnect.accessRoute as connectAccessRoute",
   "deploymentConnectResources.state as connectResourceState",
+  "deployments.epoch as epoch",
+  "deployments.leaseExpiresAt as leaseExpiresAt",
+  "deployments.mainComputerKind as mainComputerKind",
+  "deployments.mainComputerName as mainComputerName",
+  "deployments.mainComputerSeenAt as mainComputerSeenAt",
 ] as const;
 
 interface DeploymentSelection {
@@ -1519,6 +1585,11 @@ interface DeploymentSelection {
   readonly connectObservedAt: Date | null;
   readonly connectAccessRoute: unknown | null;
   readonly connectResourceState: import("./schema.js").ConnectResourceState | null;
+  readonly epoch: number;
+  readonly leaseExpiresAt: Date;
+  readonly mainComputerKind: "mac" | "cloud-computer" | null;
+  readonly mainComputerName: string | null;
+  readonly mainComputerSeenAt: Date | null;
 }
 
 function accountDeployment(row: DeploymentSelection): AccountDeployment {
@@ -1557,13 +1628,33 @@ function accountDeployment(row: DeploymentSelection): AccountDeployment {
   });
 }
 
+/** What the directory says of a Deployment beyond its own row. */
+interface DirectoryMainComputerFacts {
+  readonly lastBackupAt: Date | null;
+  readonly transfer: TransferView | null;
+}
+
 function accountDeploymentDirectoryEntry(
   row: DeploymentSelection,
+  now: Date,
+  facts: DirectoryMainComputerFacts,
 ): AccountDeploymentDirectoryEntry {
   if (row.authorityEnvelope === null) throw new Error("Host authority is not published");
   const connectRoute = row.connectAccessRoute;
   const observedAt = row.connectObservedAt?.toISOString() ?? null;
   return AccountDeploymentDirectoryEntrySchema.parse({
+    epoch: row.epoch,
+    mainComputer:
+      row.mainComputerKind && row.mainComputerName && row.mainComputerSeenAt
+        ? {
+            kind: row.mainComputerKind,
+            name: row.mainComputerName,
+            lastSeenAt: row.mainComputerSeenAt.toISOString(),
+          }
+        : null,
+    leaseExpired: leaseRunOut(row.leaseExpiresAt, now),
+    lastBackupAt: facts.lastBackupAt?.toISOString() ?? null,
+    transfer: facts.transfer,
     authority: {
       canonicalOrigin: row.canonicalOrigin,
       deploymentId: row.id,

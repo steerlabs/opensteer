@@ -1,0 +1,427 @@
+import { randomBytes } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
+import type { HostBackupCompleteRequest } from "@opensteer/control-plane-protocol/main-computer";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
+import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
+import { createControlPlaneDatabase } from "../database/database.js";
+import { migrateControlPlaneToLatest } from "../database/migrations.js";
+import { ControlPlaneStore } from "../database/store.js";
+import { MemoryBackupStorage } from "./backup-storage.js";
+import { DeploymentBackupService, keptBackups } from "./backups.js";
+import { LocalBackupKeyring } from "./keyring.js";
+import { MainComputerLeaseStore } from "./lease.js";
+import {
+  bearer,
+  completionRequest,
+  endLease,
+  insertAccount,
+  insertMacDeployment,
+  resetDatabase,
+  testHost,
+  testIssuer,
+  type TestHost,
+} from "./main-computer.test-support.js";
+import { DeploymentTransferService, leaseTransfer, transferProtectedBackups } from "./transfers.js";
+
+const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
+// The focused integration launcher supplies a disposable Account database.
+const integration = databaseUrl ? describe : describe.skip;
+
+integration("moving an Opensteer to another computer", () => {
+  const database = createControlPlaneDatabase({
+    connectionString: databaseUrl ?? "postgresql://unconfigured",
+    maxConnections: 4,
+  });
+  let clock = new Date();
+  const now = () => clock;
+  const storage = new MemoryBackupStorage();
+  const provider = new MemoryConnectProvider();
+  const connect = new ConnectLifecycleService(database, provider, {
+    managedConnectDomain: "connect.main-computer.test.invalid",
+  });
+  const backups = new DeploymentBackupService(database, {
+    keyring: new LocalBackupKeyring(randomBytes(32).toString("base64url")),
+    storage,
+    prefix: "deployment-backups",
+    now,
+    protectedBackups: transferProtectedBackups,
+  });
+  const transfers = new DeploymentTransferService(database, {
+    backups,
+    operationKey: randomBytes(32).toString("base64url"),
+    issuer: testIssuer,
+    now,
+    settleConnectHandoff: (deploymentId) => connect.settleHandoff(deploymentId),
+  });
+  const lease = new MainComputerLeaseStore(database, { now, openTransfer: leaseTransfer });
+  const store = new ControlPlaneStore(database, testIssuer, {
+    portalOrigin: new URL("https://portal.main-computer.test.invalid"),
+  });
+
+  beforeAll(async () => {
+    await migrateControlPlaneToLatest(database);
+  });
+  beforeEach(async () => {
+    clock = new Date();
+    await resetDatabase(database);
+  });
+  afterAll(async () => {
+    await database.destroy();
+  });
+
+  const fence = (host: TestHost, epoch = 1) => ({
+    deploymentId: host.deploymentId,
+    hostInstanceId: host.hostInstanceId,
+    epoch,
+  });
+  const device = { kind: "device" as const, deviceId: "device-studio-mac", name: "Studio Mac" };
+  const claimant = () => randomBytes(32).toString("base64url");
+
+  async function backup(credential: string, host: TestHost, quiesced: boolean, epoch = 1) {
+    const archiveId = crypto.randomUUID();
+    const started = await backups.begin(bearer(credential), {
+      ...fence(host, epoch),
+      archiveId,
+      quiesced,
+    });
+    const part = await backups.signPart(bearer(credential), started.backupId, { partNumber: 1 });
+    const bytes = randomBytes(32);
+    const etag = storage.put(part.url, bytes);
+    const manifest: HostBackupCompleteRequest["manifest"] = {
+      archiveId,
+      createdAt: clock.toISOString(),
+      quiesced,
+      sourceEpoch: epoch,
+      hostVersion: "1.0.0",
+      postgresMajor: 17,
+      latestMigration: "0001_baseline",
+    };
+    await backups.complete(bearer(credential), started.backupId, {
+      parts: [{ partNumber: 1, etag }],
+      sizeBytes: bytes.byteLength,
+      manifest,
+    });
+    return { ...started, bytes };
+  }
+
+  /** A Mac main computer that sealed, backed up and attached a change to another Mac. */
+  async function readyChange() {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const begun = await transfers.begin(bearer(credential), { ...fence(host), target: device });
+    const archive = await backup(credential, host, true);
+    await transfers.attachArchive(bearer(credential), begun.transferId, {
+      backupId: archive.backupId,
+    });
+    return { owner, host, credential, transferId: begun.transferId, archive };
+  }
+
+  it("flips a change onto another Mac in one step, and the former Mac keeps only `superseded`", async () => {
+    const { owner, host, credential, transferId, archive } = await readyChange();
+    // The source learns of its own change through the lease.
+    await expect(lease.renew(bearer(credential), leaseRequest(host))).resolves.toMatchObject({
+      status: "current",
+      transfer: { transferId, kind: "change", state: "ready", target: device },
+    });
+    expect((await store.listDeployments(owner))[0]?.transfer).toEqual({
+      transferId,
+      kind: "change",
+      state: "ready",
+      target: device,
+    });
+
+    const key = claimant();
+    const claim = await transfers.claimForMac(owner, transferId, {
+      claimantKey: key,
+      deviceId: device.deviceId,
+    });
+    expect(claim).toMatchObject({
+      transferId,
+      deploymentId: host.deploymentId,
+      kind: "change",
+      fromEpoch: 1,
+      archive: { backupId: archive.backupId, sizeBytes: 32, dataKey: archive.dataKey },
+    });
+    expect(storage.get(claim.archive.url)).toEqual(archive.bytes);
+
+    const target = testHost(host.deploymentId);
+    const completed = await transfers.complete(transferId, completionRequest(claim, target));
+    expect(completed).toMatchObject({ epoch: 2 });
+    expect(completed.deploymentCredential).toMatch(/^osc_/u);
+    // The same token and instance get the same answer.
+    await expect(transfers.complete(transferId, completionRequest(claim, target))).resolves.toEqual(
+      completed,
+    );
+
+    // The former instance: superseded, and nothing else.
+    await expect(lease.renew(bearer(credential), leaseRequest(host))).resolves.toEqual({
+      status: "superseded",
+      epoch: 2,
+    });
+    await expect(
+      backups.begin(bearer(credential), { ...fence(host), archiveId: "x", quiesced: false }),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(
+      transfers.begin(bearer(credential), { ...fence(host), target: device }),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(store.authenticateHostCredential(bearer(credential))).rejects.toMatchObject({
+      code: "unauthorized",
+    });
+
+    // The new instance holds the lease at epoch 2.
+    await expect(
+      lease.renew(bearer(completed.deploymentCredential), leaseRequest(target, 2)),
+    ).resolves.toMatchObject({ status: "current", epoch: 2, transfer: null });
+    const [listed] = await store.listDeployments(owner);
+    expect(listed).toMatchObject({
+      epoch: 2,
+      transfer: null,
+      leaseExpired: false,
+      authority: { hostInstanceId: target.hostInstanceId, hostKeyFingerprint: target.fingerprint },
+    });
+  });
+
+  it("revokes the former Mac's Connect tunnel at the flip, and the new Mac provisions its own", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const former = await store.authenticateHostCredential(bearer(credential));
+    await connect.provision(former, host.deploymentId, {
+      hostInstanceId: host.hostInstanceId,
+      localOrigin: "http://127.0.0.1:4310",
+      operationId: `cop_${crypto.randomUUID()}` as never,
+    });
+    const begun = await transfers.begin(bearer(credential), { ...fence(host), target: device });
+    const archive = await backup(credential, host, true);
+    await transfers.attachArchive(bearer(credential), begun.transferId, {
+      backupId: archive.backupId,
+    });
+    const claim = await transfers.claimForMac(owner, begun.transferId, {
+      claimantKey: claimant(),
+      deviceId: device.deviceId,
+    });
+    const target = testHost(host.deploymentId);
+    const completed = await transfers.complete(begun.transferId, completionRequest(claim, target));
+
+    const resource = await database
+      .selectFrom("deploymentConnectResources")
+      .select(["state", "handoffOperationId"])
+      .where("deploymentId", "=", host.deploymentId)
+      .executeTakeFirstOrThrow();
+    expect(resource).toEqual({ state: "revoked", handoffOperationId: null });
+    expect(provider.calls.at(-1)).toMatchObject({ call: "delete" });
+    await expect(
+      connect.provision(former, host.deploymentId, {
+        hostInstanceId: host.hostInstanceId,
+        localOrigin: "http://127.0.0.1:4310",
+        operationId: `cop_${crypto.randomUUID()}` as never,
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    const current = await store.authenticateHostCredential(bearer(completed.deploymentCredential));
+    await expect(
+      connect.provision(current, host.deploymentId, {
+        hostInstanceId: target.hostInstanceId,
+        localOrigin: "http://127.0.0.1:4310",
+        operationId: `cop_${crypto.randomUUID()}` as never,
+      }),
+    ).resolves.toMatchObject({ hostInstanceId: target.hostInstanceId });
+  });
+
+  it("holds a claim for its claimer, and refuses a bad completion", async () => {
+    const { owner, host, transferId } = await readyChange();
+    const key = claimant();
+    const first = await transfers.claimForMac(owner, transferId, {
+      claimantKey: key,
+      deviceId: device.deviceId,
+    });
+    await expect(
+      transfers.claimForMac(owner, transferId, {
+        claimantKey: claimant(),
+        deviceId: device.deviceId,
+      }),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-transfer-claimed" });
+    await expect(
+      transfers.claimForMac(owner, transferId, { claimantKey: key, deviceId: "another-mac" }),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-target-unavailable" });
+    // Claiming again replaces the token; the first stops working.
+    const second = await transfers.claimForMac(owner, transferId, {
+      claimantKey: key,
+      deviceId: device.deviceId,
+    });
+    expect(second.completionToken).not.toBe(first.completionToken);
+    const target = testHost(host.deploymentId);
+    await expect(
+      transfers.complete(transferId, completionRequest(first, target)),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      transfers.complete(
+        transferId,
+        completionRequest(second, target, { signer: generateKeyPairSync("ed25519").privateKey }),
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      transfers.complete(
+        transferId,
+        completionRequest(second, target, { issuedAt: new Date(Date.now() - 10 * 60_000) }),
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      transfers.complete(transferId, completionRequest(second, testHost())),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    // After a claim lapses, another claimer may take over.
+    clock = new Date(clock.getTime() + 31 * 60_000);
+    await expect(
+      transfers.claimForMac(owner, transferId, {
+        claimantKey: claimant(),
+        deviceId: device.deviceId,
+      }),
+    ).resolves.toMatchObject({ transferId });
+  });
+
+  it("keeps one open change, sealed by a quiesced backup made after it began", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    const early = await backup(credential, host, true);
+    clock = new Date(clock.getTime() + 1_000);
+    const begun = await transfers.begin(bearer(credential), { ...fence(host), target: device });
+    await expect(
+      transfers.begin(bearer(credential), { ...fence(host), target: device }),
+    ).resolves.toEqual(begun);
+    await expect(
+      transfers.begin(bearer(credential), { ...fence(host), target: { ...device, deviceId: "b" } }),
+    ).rejects.toMatchObject({ reason: "main-computer-transfer-open" });
+    await expect(
+      transfers.begin(bearer(credential), {
+        ...fence(host),
+        target: { kind: "cloud-computer", computerId: "cc_unknown" },
+      }),
+    ).rejects.toMatchObject({ reason: "main-computer-transfer-open" });
+    await expect(
+      transfers.attachArchive(bearer(credential), begun.transferId, { backupId: early.backupId }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    const live = await backup(credential, host, false);
+    await expect(
+      transfers.attachArchive(bearer(credential), begun.transferId, { backupId: live.backupId }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    await expect(
+      transfers.claimForMac(owner, begun.transferId, {
+        claimantKey: claimant(),
+        deviceId: device.deviceId,
+      }),
+    ).rejects.toMatchObject({ reason: "main-computer-transfer-not-ready" });
+
+    const sealed = await backup(credential, host, true);
+    await transfers.attachArchive(bearer(credential), begun.transferId, {
+      backupId: sealed.backupId,
+    });
+    // Retention keeps the attached backup however many come after it.
+    for (let index = 0; index < keptBackups + 1; index += 1) {
+      clock = new Date(clock.getTime() + 1_000);
+      await backup(credential, host, false);
+    }
+    expect(
+      await database
+        .selectFrom("deploymentBackups")
+        .select("id")
+        .where("id", "=", sealed.backupId)
+        .executeTakeFirst(),
+    ).toBeDefined();
+
+    // The source cancels and carries on; the lease tells it so.
+    await expect(transfers.cancelBySource(bearer(credential), begun.transferId)).resolves.toEqual({
+      transferId: begun.transferId,
+      state: "cancelled",
+    });
+    await expect(lease.renew(bearer(credential), leaseRequest(host))).resolves.toMatchObject({
+      status: "current",
+      epoch: 1,
+      transfer: { transferId: begun.transferId, state: "cancelled" },
+    });
+  });
+
+  it("restores only after the lease ran out, from the newest backup, and the old Mac cannot return", async () => {
+    const owner = await insertAccount(database);
+    const { host, credential } = await insertMacDeployment(database, owner);
+    await expect(transfers.restore(owner, host.deploymentId)).resolves.toMatchObject({
+      status: "lease-active",
+    });
+    await endLease(database, host.deploymentId, clock);
+    await expect(transfers.restore(owner, host.deploymentId)).rejects.toMatchObject({
+      reason: "main-computer-no-backup",
+    });
+    // Written while the Mac still held its lease, before it went silent.
+    await database
+      .updateTable("deployments")
+      .set({ leaseExpiresAt: new Date(Date.now() + 60_000) })
+      .where("id", "=", host.deploymentId)
+      .execute();
+    await backup(credential, host, false);
+    clock = new Date(clock.getTime() + 1_000);
+    const newest = await backup(credential, host, false);
+    await endLease(database, host.deploymentId, clock);
+
+    const opened = await transfers.restore(owner, host.deploymentId);
+    expect(opened).toMatchObject({
+      status: "opened",
+      transfer: { kind: "restore", state: "ready", target: null },
+      backup: { backupId: newest.backupId },
+    });
+    await expect(transfers.restore(owner, host.deploymentId)).resolves.toEqual(opened);
+    // The old Mac comes back: it is refused rather than made current again.
+    await expect(lease.renew(bearer(credential), leaseRequest(host))).rejects.toMatchObject({
+      reason: "main-computer-restore-open",
+    });
+
+    const transferId = opened.status === "opened" ? opened.transfer.transferId : "";
+    const claim = await transfers.claimForMac(owner, transferId, { claimantKey: claimant() });
+    expect(claim.archive.backupId).toBe(newest.backupId);
+    const target = testHost(host.deploymentId);
+    const completed = await transfers.complete(transferId, completionRequest(claim, target));
+    expect(completed.epoch).toBe(2);
+    await expect(lease.renew(bearer(credential), leaseRequest(host))).resolves.toEqual({
+      status: "superseded",
+      epoch: 2,
+    });
+  });
+
+  it("lets the owner cancel, and a ready transfer nobody completed lapses after a day", async () => {
+    const first = await readyChange();
+    await expect(transfers.cancelByOwner(first.owner, first.transferId)).resolves.toEqual({
+      transferId: first.transferId,
+      state: "cancelled",
+    });
+    const second = await readyChange();
+    clock = new Date(clock.getTime() + 24 * 60 * 60 * 1_000 + 1);
+    await transfers.sweep();
+    expect(
+      (
+        await database
+          .selectFrom("deploymentTransfers")
+          .select("state")
+          .where("id", "=", second.transferId)
+          .executeTakeFirstOrThrow()
+      ).state,
+    ).toBe("cancelled");
+  });
+
+  it("answers another account as if the transfer or Deployment did not exist", async () => {
+    const { host, transferId } = await readyChange();
+    const stranger = await insertAccount(database);
+    await expect(transfers.cancelByOwner(stranger, transferId)).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(
+      transfers.claimForMac(stranger, transferId, { claimantKey: claimant(), deviceId: "d" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(transfers.restore(stranger, host.deploymentId)).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+
+  function leaseRequest(host: TestHost, epoch = 1) {
+    return {
+      ...fence(host, epoch),
+      mainComputer: { kind: "mac" as const, name: "Mac" },
+    };
+  }
+});

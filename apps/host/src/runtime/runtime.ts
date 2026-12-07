@@ -279,6 +279,7 @@ import {
   loadOrCreateHostKeys,
   SignedTokenService,
   signHostDiscovery,
+  signMainComputerTransferProof,
 } from "../identity/host-keys.js";
 import { DefaultIntegrationAuthAttemptLifecycle } from "../access/integration-auth-attempt-service.js";
 import { PersonalTelemetryRelay, emitRunFinishedTelemetry } from "../access/personal-telemetry.js";
@@ -4898,7 +4899,14 @@ export async function createHostRuntime(
           hostInstanceId: deployment.activeHostInstanceId,
           kind: mainComputerKind,
           fallbackName: () => hostname(),
-          completionProof: () => discoveryEnvelope,
+          completionProof: (transfer) => ({
+            authorityEnvelope: discoveryEnvelope,
+            proof: signMainComputerTransferProof(keys, {
+              ...transfer,
+              deploymentId: deployment.id,
+              hostInstanceId: deployment.activeHostInstanceId,
+            }),
+          }),
           completionIssuer: mainComputerAccountIssuer,
           onTransferCompleted: () => {
             void ownerProfile.refresh().catch(reportOwnerProfileError);

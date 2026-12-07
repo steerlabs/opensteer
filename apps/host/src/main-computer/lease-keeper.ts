@@ -6,7 +6,7 @@ import {
   type MainComputerKind,
   type TransferView,
 } from "@opensteer/control-plane-protocol/main-computer";
-import type { HostTransferCompletionProof } from "@opensteer/control-plane-protocol/main-computer-completion";
+import type { HostTransferCompleteRequest } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
 import { mainComputerStanding, type MainComputerStanding } from "@opensteer/database";
 import { AccountRequestError } from "../access/account-directory-client.js";
@@ -36,8 +36,15 @@ export interface LeaseKeeperOptions {
   readonly kind: MainComputerKind;
   /** This computer's name when no device of the Home names it yet (the host name). */
   readonly fallbackName: () => string;
-  /** Signed Host discovery envelope presented when completing an adopted move at the Account. */
-  readonly completionProof?: () => HostTransferCompletionProof;
+  /**
+   * What this Host signs to complete an adopted move at the Account: its discovery envelope and a
+   * short-lived proof bound to the transfer, the epoch it came from and the completion token.
+   */
+  readonly completionProof?: (input: {
+    readonly transferId: string;
+    readonly completionToken: string;
+    readonly fromEpoch: number;
+  }) => Pick<HostTransferCompleteRequest, "authorityEnvelope" | "proof">;
   /** Account issuer fallback when storing the credential from a completed transfer. */
   readonly completionIssuer?: () => Promise<string | null>;
   /** Fired once an adopted target completes its transfer and installs its Account credential. */
@@ -211,9 +218,7 @@ export class MainComputerLeaseKeeper {
     try {
       answer = await this.#options.account.completeTransfer(transferId, {
         completionToken,
-        hostInstanceId: this.#options.hostInstanceId,
-        epoch,
-        proof: this.#options.completionProof(),
+        ...this.#options.completionProof({ transferId, completionToken, fromEpoch: epoch - 1 }),
         mainComputer: { kind: this.#options.kind, name: name || "Main computer" },
       });
     } catch (error) {

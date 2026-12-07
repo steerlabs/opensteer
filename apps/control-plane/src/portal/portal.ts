@@ -251,9 +251,10 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     failed: boolean,
   ): Promise<string> {
     const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
-    const [owned, computers] = await Promise.all([
+    const [owned, computers, deletionView] = await Promise.all([
       dependencies.store.ownedDeployments(accountId),
       dependencies.cloudComputers?.listForAccount(accountId) ?? [],
+      dependencies.store.accountDeletionView(accountId),
     ]);
     const live = computers.filter((computer) => computer.status !== "deleted");
     const cloudDeployments = new Set(computers.flatMap(({ deploymentId }) => deploymentId ?? []));
@@ -265,6 +266,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           .map((deployment) => deployment.name),
         email: session.email,
         failed,
+        mainComputerCurrent: deletionView.mainComputerCurrent,
         // A Cloud Computer is said for itself, never as a server that stops signing people in.
         servers: owned
           .filter(

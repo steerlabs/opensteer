@@ -447,6 +447,11 @@ export const CloudComputerBootResponseSchema = z.strictObject({
   browserPoolNetwork: CloudComputerBrowserPoolNetworkSchema.optional(),
   ipv6Enabled: z.boolean(),
   restoreSnapshot: CloudComputerSnapshotSchema.optional(),
+  /**
+   * Set when this computer was bought to move the account's existing Opensteer onto it: it runs no
+   * Home of its own and waits for a transfer (`cloudComputerTransferClaimPath`), then adopts it.
+   */
+  adoptsDeploymentId: DeploymentIdSchema.optional(),
   backup: z.strictObject({
     endpoint: httpsUrl.refine((value) => new URL(value).origin === value),
     bucket: z
@@ -529,6 +534,10 @@ const cloudComputerViewFields = {
   renewsAt: z.iso.datetime().optional(),
   lastBackupAt: z.iso.datetime().optional(),
   deletion: CloudComputerDeletionSchema.optional(),
+  /** Bought to take over this Opensteer; it runs no Home until a transfer to it completes. */
+  adoptsDeploymentId: DeploymentIdSchema.optional(),
+  /** Suspended for billing: deleted on this date unless billing recovers first. */
+  lapseDeletesAt: z.iso.datetime().optional(),
 };
 const cloudComputerReasonFields = {
   reason: z.string().min(1).max(1000),
@@ -539,6 +548,11 @@ export const CloudComputerViewSchema = z.discriminatedUnion("status", [
     ...cloudComputerViewFields,
     status: z.literal("preparing"),
     steps: z.array(CloudComputerPreparationStepSchema).optional(),
+  }),
+  z.object({
+    ...cloudComputerViewFields,
+    status: z.literal("waiting-for-opensteer"),
+    adoptsDeploymentId: DeploymentIdSchema,
   }),
   z.object({ ...cloudComputerViewFields, status: z.literal("ready"), address: httpsUrl }),
   z.object({

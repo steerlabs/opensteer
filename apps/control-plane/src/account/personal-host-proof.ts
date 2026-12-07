@@ -48,7 +48,7 @@ export function personalHostAccountLinkProofSha256(
   return sha256Base64Url(JSON.stringify(envelope));
 }
 
-function verifyHostEnvelope(
+export function verifyHostEnvelope(
   encodedSpki: string,
   encodedSignature: string,
   signingBytes: Uint8Array,

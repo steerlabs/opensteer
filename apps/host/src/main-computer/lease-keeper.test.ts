@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import {
   hostLeaseClockMarginMilliseconds,
   hostLeaseRenewIntervalMilliseconds,
@@ -6,11 +6,12 @@ import {
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import { mainComputerStanding } from "@opensteer/database";
 import {
-  HostDiscoveryDocumentSchema,
-  hostDiscoverySigningBytes,
-} from "@opensteer/deployment-authority";
+  MainComputerTransferProofDocumentSchema,
+  mainComputerTransferProofSigningBytes,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
+import { signHostDiscovery, signMainComputerTransferProof } from "../identity/host-keys.js";
 import { MainComputerLeaseKeeper } from "./lease-keeper.js";
 import {
   FakeMainComputerAccount,
@@ -20,24 +21,18 @@ import {
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
+const completionToken = `otc_${"m".repeat(43)}`;
 
 function makeProof() {
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const document = HostDiscoveryDocumentSchema.parse({
+  const keys = generateKeyPairSync("ed25519");
+  const authorityEnvelope = signHostDiscovery(keys, {
     canonicalOrigin: "http://127.0.0.1:4310",
     deploymentId,
     hostInstanceId,
     hostKey: { algorithm: "Ed25519" },
     deploymentShape: { kind: "personal" },
   });
-  return {
-    document,
-    publicKey: {
-      algorithm: "Ed25519" as const,
-      spki: publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
-    },
-    signature: sign(null, hostDiscoverySigningBytes(document), privateKey).toString("base64url"),
-  };
+  return { keys, authorityEnvelope };
 }
 
 function keeper(
@@ -61,7 +56,15 @@ function keeper(
     hostInstanceId,
     kind: "mac",
     fallbackName: () => "host.local",
-    completionProof: () => proof,
+    completionProof: (transfer) => ({
+      authorityEnvelope: proof.authorityEnvelope,
+      proof: signMainComputerTransferProof(proof.keys, {
+        ...transfer,
+        deploymentId,
+        hostInstanceId,
+        now: new Date(clock.wall()),
+      }),
+    }),
     completionIssuer: async () => "https://account.example",
     onTransferCompleted: () => events.push("transfer-completed"),
     linked: async () => input.linked ?? true,
@@ -198,7 +201,7 @@ describe("MainComputerLeaseKeeper", () => {
     state.deploymentEpoch = 2;
     await state.ensure();
     state.row!.pendingCompletionTransferId = "trf_move";
-    state.row!.pendingCompletionToken = "tok_secret_move";
+    state.row!.pendingCompletionToken = completionToken;
     const account = new FakeMainComputerAccount();
     account.epoch = 2;
     const {
@@ -215,18 +218,35 @@ describe("MainComputerLeaseKeeper", () => {
     expect(await standing()).toBe("waiting-to-confirm");
     const sent = clock.wall();
     await lease.start();
+    const document = MainComputerTransferProofDocumentSchema.parse({
+      purpose: "opensteer-main-computer-transfer",
+      transferId: "trf_move",
+      deploymentId,
+      fromEpoch: 1,
+      hostInstanceId,
+      completionTokenSha256: createHash("sha256").update(completionToken).digest("base64url"),
+      issuedAt: new Date(sent).toISOString(),
+      expiresAt: new Date(sent + 4 * 60_000).toISOString(),
+    });
     expect(account.completions).toEqual([
       {
         transferId: "trf_move",
         request: {
-          completionToken: "tok_secret_move",
-          hostInstanceId,
-          epoch: 2,
-          proof,
+          completionToken,
+          authorityEnvelope: proof.authorityEnvelope,
+          proof: { document, signature: expect.stringMatching(/^[A-Za-z0-9_-]{86}$/u) },
           mainComputer: { kind: "mac", name: "Tim's MacBook Pro" },
         },
       },
     ]);
+    expect(
+      verify(
+        null,
+        mainComputerTransferProofSigningBytes(document),
+        proof.keys.publicKey,
+        Buffer.from(account.completions[0]!.request.proof.signature, "base64url"),
+      ),
+    ).toBe(true);
     expect(state.credential).toBe("cred_trf_move");
     expect(state.row!.pendingCompletionTransferId).toBeNull();
     expect(state.row!.pendingCompletionToken).toBeNull();

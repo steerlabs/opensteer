@@ -55,6 +55,13 @@ describe("control-plane protocol", () => {
       "device-limit",
       "account-deletion-in-progress",
       ...CloudComputerReasonCodeSchema.options,
+      "main-computer-transfer-open",
+      "main-computer-restore-open",
+      "main-computer-no-backup",
+      "main-computer-transfer-not-ready",
+      "main-computer-transfer-claimed",
+      "main-computer-epoch-moved",
+      "main-computer-target-unavailable",
     ]);
     expect(
       ControlPlaneErrorResponseSchema.safeParse({
@@ -150,6 +157,11 @@ describe("control-plane protocol", () => {
   it("bounds Account catalogs", () => {
     const deployment = {
       generation: 1,
+      epoch: 1,
+      lastBackupAt: null,
+      leaseExpired: false,
+      mainComputer: null,
+      transfer: null,
       reachability: "canonical" as const,
       id: createId("deployment"),
       lifecycle: "provisioning" as const,
@@ -187,6 +199,11 @@ describe("control-plane protocol", () => {
           },
           canonicalOrigin: "https://historical.example",
           generation: 1,
+          epoch: 1,
+          lastBackupAt: null,
+          leaseExpired: false,
+          mainComputer: null,
+          transfer: null,
           reachability: "canonical",
           id: deploymentId,
           lifecycle: "active",
@@ -401,6 +418,11 @@ describe("control-plane protocol", () => {
     } as const;
     const common = {
       generation: 1,
+      epoch: 1,
+      lastBackupAt: null,
+      leaseExpired: false,
+      mainComputer: null,
+      transfer: null,
       reachability: "routed",
       id: deploymentId,
       name: "Studio Mac",

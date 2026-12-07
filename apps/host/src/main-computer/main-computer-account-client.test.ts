@@ -1,10 +1,7 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
-import {
-  HostDiscoveryDocumentSchema,
-  hostDiscoverySigningBytes,
-} from "@opensteer/deployment-authority";
 import { describe, expect, it } from "vitest";
+import { signHostDiscovery, signMainComputerTransferProof } from "../identity/host-keys.js";
 import {
   MainComputerAccountClient,
   MainComputerAccountUnreachable,
@@ -14,6 +11,7 @@ import {
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
 const hostCredential = `osc_${"a".repeat(43)}`;
+const deploymentCredential = `osc_${"b".repeat(43)}`;
 
 function client(answer: (url: URL, init: RequestInit) => Response) {
   const requests: { url: string; method: string; auth: string | null; body: unknown }[] = [];
@@ -129,45 +127,37 @@ describe("MainComputerAccountClient", () => {
           auth: headers.get("authorization"),
           body: typeof init.body === "string" ? JSON.parse(init.body) : null,
         });
-        return json({ deploymentCredential: "cred_target", epoch: 2, leaseSeconds: 3600 });
+        return json({ deploymentCredential, epoch: 2, leaseSeconds: 3600 });
       }) as typeof globalThis.fetch,
     });
-    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-    const document = HostDiscoveryDocumentSchema.parse({
-      canonicalOrigin: "http://127.0.0.1:4310",
-      deploymentId,
-      hostInstanceId,
-      hostKey: { algorithm: "Ed25519" },
-      deploymentShape: { kind: "personal" },
-    });
-    const proof = {
-      document,
-      publicKey: {
-        algorithm: "Ed25519" as const,
-        spki: publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
-      },
-      signature: sign(null, hostDiscoverySigningBytes(document), privateKey).toString("base64url"),
+    const keys = generateKeyPairSync("ed25519");
+    const completionToken = `otc_${"t".repeat(43)}`;
+    const request = {
+      completionToken,
+      authorityEnvelope: signHostDiscovery(keys, {
+        canonicalOrigin: "http://127.0.0.1:4310",
+        deploymentId,
+        hostInstanceId,
+        hostKey: { algorithm: "Ed25519" },
+        deploymentShape: { kind: "personal" },
+      }),
+      proof: signMainComputerTransferProof(keys, {
+        transferId: "trf/9",
+        deploymentId,
+        fromEpoch: 1,
+        hostInstanceId,
+        completionToken,
+      }),
+      mainComputer: { kind: "mac" as const, name: "Studio Mac" },
     };
-    const answer = await account.completeTransfer("trf/9", {
-      completionToken: "tok_secret",
-      hostInstanceId,
-      epoch: 2,
-      proof,
-      mainComputer: { kind: "mac", name: "Studio Mac" },
-    });
-    expect(answer).toEqual({ deploymentCredential: "cred_target", epoch: 2, leaseSeconds: 3600 });
+    const answer = await account.completeTransfer("trf/9", request);
+    expect(answer).toEqual({ deploymentCredential, epoch: 2, leaseSeconds: 3600 });
     expect(requests).toEqual([
       {
         url: "https://account.example/v1/host/transfers/trf%2F9/complete",
         method: "POST",
         auth: null,
-        body: {
-          completionToken: "tok_secret",
-          hostInstanceId,
-          epoch: 2,
-          proof,
-          mainComputer: { kind: "mac", name: "Studio Mac" },
-        },
+        body: request,
       },
     ]);
   });

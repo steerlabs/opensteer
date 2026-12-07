@@ -62,6 +62,10 @@ import {
 } from "../telemetry/telemetry-routes.js";
 import type { TelemetryForwarder } from "../telemetry/posthog-forwarder.js";
 import {
+  registerMainComputerRoutes,
+  type MainComputerRouteDependencies,
+} from "../main-computer/routes.js";
+import {
   registerHostedAppPublishTokenRoute,
   type HostedAppsPublishingBridge,
 } from "../hosted-apps/publish-token.js";
@@ -96,6 +100,7 @@ export async function createControlPlaneServer(
     readonly connectLifecycle: ConnectLifecycleService;
     readonly hostedOAuthBroker?: HostedOAuthBrokerService;
     readonly cloudComputers?: CloudComputerRouteOptions;
+    readonly mainComputer?: MainComputerRouteDependencies;
     readonly agentDirectory?: AgentDirectoryReader;
     readonly desktopDownloadUrl?: string;
     readonly iosAppUrl?: string;
@@ -194,10 +199,15 @@ export async function createControlPlaneServer(
   // Which one answered a request is decided by its Host header, before any
   // request is rewritten onto the Account public origin. The machine API under
   // /v1 and /healthz belongs to neither browser vhost and stays host-agnostic.
+  const afterDelete =
+    dependencies.cloudComputers?.kickBilling || dependencies.mainComputer?.kickBackupSweep
+      ? () => {
+          dependencies.cloudComputers?.kickBilling?.();
+          dependencies.mainComputer?.kickBackupSweep?.();
+        }
+      : undefined;
   const accountDeletion = new AccountDeletionService({
-    ...(dependencies.cloudComputers?.kickBilling
-      ? { afterDelete: dependencies.cloudComputers.kickBilling }
-      : {}),
+    ...(afterDelete ? { afterDelete } : {}),
     ...(dependencies.appleSignIn ? { appleSignIn: dependencies.appleSignIn } : {}),
     auth: dependencies.auth,
     connectLifecycle: dependencies.connectLifecycle,
@@ -244,6 +254,8 @@ export async function createControlPlaneServer(
     ...(dependencies.hostedAppsBridge ? { bridge: dependencies.hostedAppsBridge } : {}),
   });
   registerNotificationRoutes(app, dependencies);
+  if (dependencies.mainComputer)
+    registerMainComputerRoutes(app, dependencies.mainComputer, dependencies.authenticator);
   if (dependencies.telemetry) {
     registerTelemetryRoutes(app, {
       store: dependencies.telemetry.store,
@@ -260,6 +272,9 @@ export async function createControlPlaneServer(
   if (dependencies.cloudComputers) {
     registerCloudComputerRoutes(app, {
       ...dependencies.cloudComputers,
+      ...(dependencies.mainComputer?.transfers
+        ? { transfers: dependencies.mainComputer.transfers }
+        : {}),
       authenticator: dependencies.authenticator,
       authenticateHostCredential: (authorization) =>
         dependencies.store.authenticateHostCredential(authorization),

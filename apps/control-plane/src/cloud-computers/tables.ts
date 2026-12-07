@@ -44,6 +44,10 @@ export interface CloudComputerTable {
   ipv4: string | null;
   ipv6: string | null;
   deploymentId: string | null;
+  /** The account's Opensteer this computer was bought to take over; set until a move completes. */
+  adoptDeploymentId: Generated<string | null>;
+  /** When billing stopped being active; a lapse kept 30 days is deleted. */
+  billingLapsedAt: Generated<Date | null>;
   hostKeyFingerprint: string | null;
   lastError: CloudComputerReport["lastError"];
   operatorSuspension: string | null;
@@ -112,6 +116,7 @@ export interface CloudComputerCheckoutTable {
   createdAt: Timestamp;
   lastStripeAttemptAt: NullableTimestamp;
   targetComputerId: CloudComputerId | null;
+  adoptDeploymentId: Generated<string | null>;
   paidAt: Generated<Date | null>;
   returnUrl: Generated<string | null>;
   stripeSessionId: string | null;

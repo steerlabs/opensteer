@@ -47,6 +47,7 @@ import {
   cloudComputerOfferPath,
   CloudComputerReportResponseSchema,
   CloudComputerReportSchema,
+  CloudComputerTransferClaimResponseSchema,
   cloudComputerStripeWebhookPath,
   cloudComputersDesiredPath,
   CloudComputerViewSchema,
@@ -66,9 +67,11 @@ import { ControlPlaneError } from "../server/errors.js";
 import { PoolSlotEgressRateLimitedError } from "./pool-store.js";
 import type { CloudComputerStore } from "./store.js";
 import { decodeStripeEvent, verifyStripeSignature } from "./stripe.js";
+import type { DeploymentTransferService } from "../main-computer/transfers.js";
 
 export interface CloudComputerRouteOptions {
   readonly store: CloudComputerStore;
+  readonly transfers?: DeploymentTransferService;
   readonly verifyProvisioner: (authorization: string | undefined) => Promise<void>;
   readonly stripeWebhookSecret: string;
   readonly kickBootstrap?: () => void;
@@ -281,6 +284,35 @@ export function registerCloudComputerRoutes(
       CloudComputerBackupReportSchema.parse(request.body),
     );
     return reply.code(204).send();
+  });
+
+  // A Cloud Computer waiting to adopt this account's Opensteer asks whether a move is ready for it.
+  const transferClaimLimit = new BootRateLimit();
+  app.post(`${provisionerPath}/transfer/claim`, { bodyLimit: 1024 }, async (request, reply) => {
+    privateResponse(reply);
+    const { id } = params.parse(request.params);
+    if (!transferClaimLimit.allow(id, request.ip))
+      return reply
+        .code(429)
+        .header("retry-after", "60")
+        .send({
+          error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
+        });
+    const adopting = await store.adoptingHome(id, request.headers.authorization);
+    if (!adopting.deploymentId)
+      return CloudComputerTransferClaimResponseSchema.parse({ claim: null });
+    if (!options.transfers)
+      throw new ControlPlaneError(
+        "unavailable",
+        "Moving Opensteer is not available on this Account",
+      );
+    const claim = await options.transfers.claimForCloudComputer(
+      id,
+      adopting.accountId,
+      adopting.deploymentId,
+      adopting.claimantKey,
+    );
+    return CloudComputerTransferClaimResponseSchema.parse({ claim });
   });
 
   // A Cloud Computer's health report, with the credentials of its backup report: the latest one

@@ -240,7 +240,7 @@ export class FakeMainComputerAccount implements MainComputerAccount {
     return (
       this.completeResponse ?? {
         deploymentCredential: `cred_${transferId}`,
-        epoch: request.epoch,
+        epoch: request.proof.document.fromEpoch + 1,
         leaseSeconds: this.leaseSeconds,
       }
     );
