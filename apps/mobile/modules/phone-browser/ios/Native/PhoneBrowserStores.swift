@@ -50,13 +50,21 @@ import WebKit
 
   private func save() throws {
     guard var url = manifestURL else { throw BrowserRefusal.notActionable }
-    try JSONEncoder().encode(manifest).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-    let handle = try FileHandle(forWritingTo: url)
-    defer { try? handle.close() }
-    try handle.synchronize()
-    var values = URLResourceValues()
-    values.isExcludedFromBackup = true
-    try url.setResourceValues(values)
+    let data = try JSONEncoder().encode(manifest)
+    var wrote = false
+    do {
+      try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      wrote = true
+      let handle = try FileHandle(forWritingTo: url)
+      defer { try? handle.close() }
+      try handle.synchronize()
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try url.setResourceValues(values)
+    } catch {
+      if wrote { throw BrowserRefusal.outcomeUnknown }
+      throw error
+    }
   }
 
   func ensure(_ input: BrowserProfileInput, gate: EpochGate) async throws -> [String: Any] {
@@ -129,8 +137,16 @@ import WebKit
   }
 
   func tombstone(_ binding: ProfileBinding, deletionId: UUID) throws {
-    try manifest.beginErasure(binding, deletionId: deletionId)
-    try save()
+    let previous = manifest
+    do {
+      try manifest.beginErasure(binding, deletionId: deletionId)
+      try save()
+    } catch {
+      if error as? BrowserRefusal != .outcomeUnknown {
+        manifest = previous
+      }
+      throw error
+    }
     for handle in handles(binding) { held.removeValue(forKey: handle) }
   }
 

@@ -146,9 +146,4 @@ internal class BrowserDownloads(private val context: Context, private val pool: 
   fun close() { stop(); worker.shutdownNow() }
 }
 
-internal fun validateBrowserUrl(url: String): String {
-  if (url.length > 8192) throw BrowserFailure("too-large")
-  val uri = try { URI(url) } catch (_: Exception) { throw BrowserFailure("invalid-url") }
-  if (uri.scheme?.lowercase() !in setOf("https", "http") || uri.host.isNullOrBlank() || uri.rawUserInfo != null) throw BrowserFailure("unsupported-operation")
-  return url
-}
+internal fun validateBrowserUrl(url: String): String = BrowserUrlPolicy.validateHttpUrl(url)

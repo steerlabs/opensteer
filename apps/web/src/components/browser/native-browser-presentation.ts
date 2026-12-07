@@ -162,15 +162,19 @@ export function useNativeBrowserPresentation({
       else if (event.type === "fullscreen") setFullscreen(event.active);
       else if (event.type === "ended") {
         finishPending();
+        // A released view can mount again when the browser watcher supplies a
+        // fresh admission. Layout changes alone must not retry a closed socket.
         blockedGeneration = showingGeneration;
         target.current = null;
         setPlacement(null);
         nativeBrowserPresented(null);
-        if (showingGeneration === desired.current.generation && event.reason !== "released") {
+        if (showingGeneration === desired.current.generation) {
           setError(
             event.reason === "access-ended"
               ? "Access to this tab ended."
-              : "This tab can’t be shown.",
+              : event.reason === "released"
+                ? null
+                : "This tab can’t be shown.",
           );
         }
         schedule.current();

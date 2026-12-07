@@ -1,18 +1,37 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
+import type { PhoneLifecyclePhase } from "../phone-browser/native-port.js";
+import { getNativeLifecyclePhase, subscribeNativeLifecycle } from "../phone-browser/state.js";
 
-/**
- * Whether the app is in front of the person: `AppState` is `active`. A picture
- * reads only while it is, so the system's switcher or a slid-down
- * notification pauses nothing it should not, and backgrounding stops it.
- */
-export function useAppForeground(): boolean {
-  const [foreground, setForeground] = useState(AppState.currentState === "active");
+export { publishNativeLifecycle, resetNativeLifecycle } from "../phone-browser/state.js";
+
+function appPhase(state: typeof AppState.currentState): PhoneLifecyclePhase {
+  if (state === "active") return "active";
+  if (state === "inactive") return "interrupted";
+  return "background";
+}
+
+export function useAppLifecyclePhase(): PhoneLifecyclePhase {
+  const [fallback, setFallback] = useState(() => appPhase(AppState.currentState));
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) =>
-      setForeground(state === "active"),
+      setFallback(appPhase(state)),
     );
+    setFallback(appPhase(AppState.currentState));
     return () => subscription.remove();
   }, []);
-  return foreground;
+  const native = useSyncExternalStore(
+    subscribeNativeLifecycle,
+    getNativeLifecyclePhase,
+    getNativeLifecyclePhase,
+  );
+  return native ?? fallback;
+}
+
+export function useAppForeground(): boolean {
+  return useAppLifecyclePhase() === "active";
+}
+
+export function useAppNotBackground(): boolean {
+  return useAppLifecyclePhase() !== "background";
 }

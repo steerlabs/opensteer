@@ -186,6 +186,7 @@ import WebKit
       stage = "complete"
     } catch { failure = (error as? BrowserRefusal)?.rawValue ?? (error as? BrowserHelperRefusal)?.code ?? "conformance-failed" }
     return ["platform": "ios", "runtimeId": runtimeId, "storageInstanceId": stores.storageInstanceId,
+      "epoch": gate.current,
       "browser": failure == nil, "sharedControl": failure == nil, "agentActions": failure == nil && agentFailure == nil,
       "cdpBoundary": false, "fileStaging": failure == nil && fileStaging,
       "checks": checks, "failure": failure as Any? ?? NSNull(), "agentFailure": agentFailure as Any? ?? NSNull(), "stage": stage]

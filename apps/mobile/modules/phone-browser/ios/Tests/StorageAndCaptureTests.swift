@@ -43,4 +43,38 @@ final class StorageAndCaptureTests: XCTestCase {
     XCTAssertEqual(ScrollAnchor.clamped(target: -40, content: 200, viewport: 400, leadingInset: 12), -12)
     XCTAssertEqual(ScrollAnchor.clamped(target: .nan, content: 1000, viewport: 400, leadingInset: 0), 0)
   }
+
+  func testPreviewCapturePolicyValidatesExactExpectedGenerationAndDocumentId() {
+    // Exact match passes.
+    XCTAssertTrue(PreviewCapturePolicy.matches(
+      actualGeneration: 4, actualDocumentId: "doc-a",
+      expectedGeneration: 4, expectedDocumentId: "doc-a"
+    ))
+    // Optional expectations omitted still require a non-empty documentId.
+    XCTAssertTrue(PreviewCapturePolicy.matches(
+      actualGeneration: 4, actualDocumentId: "doc-a",
+      expectedGeneration: nil, expectedDocumentId: nil
+    ))
+    XCTAssertFalse(PreviewCapturePolicy.matches(
+      actualGeneration: 4, actualDocumentId: "",
+      expectedGeneration: 4, expectedDocumentId: nil
+    ))
+    // Mismatched generation or documentId MUST fail (both before snapshot and after encode).
+    XCTAssertFalse(PreviewCapturePolicy.matches(
+      actualGeneration: 5, actualDocumentId: "doc-a",
+      expectedGeneration: 4, expectedDocumentId: "doc-a"
+    ))
+    XCTAssertFalse(PreviewCapturePolicy.matches(
+      actualGeneration: 4, actualDocumentId: "doc-b",
+      expectedGeneration: 4, expectedDocumentId: "doc-a"
+    ))
+    XCTAssertFalse(PreviewCapturePolicy.matches(
+      actualGeneration: 4, actualDocumentId: "doc-b",
+      expectedGeneration: nil, expectedDocumentId: "doc-a"
+    ))
+    XCTAssertFalse(PreviewCapturePolicy.matches(
+      actualGeneration: 5, actualDocumentId: "doc-a",
+      expectedGeneration: 4, expectedDocumentId: nil
+    ))
+  }
 }

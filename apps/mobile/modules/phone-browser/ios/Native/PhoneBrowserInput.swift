@@ -23,7 +23,11 @@ import WebKit
     guard !tab.inputBusy else { throw BrowserRefusal.notActionable }
     tab.inputBusy = true
     tab.inputEpoch = input.epoch
-    defer { tab.inputBusy = false }
+    tab.interactionOrigin.beginRemoteAction(at: ProcessInfo.processInfo.systemUptime)
+    defer {
+      tab.interactionOrigin.endRemoteAction(at: ProcessInfo.processInfo.systemUptime)
+      tab.inputBusy = false
+    }
     let action = input.action
     if action.kind == "text.mark" {
       guard action.selectionStart >= 0, action.selectionStart <= action.text.utf16.count,

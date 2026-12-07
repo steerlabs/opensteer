@@ -71,6 +71,8 @@ import {
   useWindowDimensions,
   View,
   type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle,
 } from "react-native";
 import {
   ReservedRegionsProvider,
@@ -121,7 +123,7 @@ import { ConversationLinksProvider } from "../thread/conversation-links.js";
 import type { NativeMenuOption, NativeMenuSection } from "../thread/composer-menu.js";
 import { ThreadPane, type ThreadHeaderState } from "../thread/thread-pane.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
-import { InsetView, Pane, useContentInsets } from "../ui/pane.js";
+import { Pane, useContentInsets } from "../ui/pane.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { useConnectionReady } from "../ui/connection-live.js";
@@ -398,12 +400,29 @@ function ViewedTab(
     last.current = null;
     retry();
   }, [retry]);
+  // A page keeps its last viewer while it is asked for again, and while a calm wait lasts: the
+  // page on this phone keeps working, and a remote one keeps its last picture.
+  const phoneManager = usePhoneBrowserManager();
+  const held =
+    props.tab.kind === "page"
+      ? (phoneManager?.localPresentation(props.route.deploymentId, props.tab.tabId) ?? null)
+      : null;
+  // A page of this phone's own browser, whether or not it holds the page right now.
+  const onThisPhone =
+    props.tab.kind === "page" &&
+    phoneManager !== null &&
+    props.tab.computer.computerId === phoneManager.runnerId;
   const viewer: TabViewer | null =
     state.status === "ready"
       ? state.viewer
-      : state.status === "activating" && props.tab.kind === "page" && last.current?.kind === "page"
+      : (state.status === "activating" || state.status === "waiting") &&
+          props.tab.kind === "page" &&
+          last.current?.kind === "page"
         ? { ...last.current, surfaceId: props.tab.tabId }
-        : null;
+        : state.status === "waiting" && held !== null
+          ? // A page this phone holds is browsed here while the Host is away; it rejoins on return.
+            ({ kind: "page", sessionId: held.sessionId, surfaceId: props.tab.tabId } as TabViewer)
+          : null;
   last.current = viewer ?? last.current;
   if (!available && reconnect.state !== "reconnecting" && reconnect.state !== "timed-out")
     return (
@@ -416,6 +435,18 @@ function ViewedTab(
       <Screen>
         {state.status === "failed" ? (
           <TabStatus action={{ label: "Try again", onPress: reactivate }} title={state.error} />
+        ) : state.status === "waiting" ? (
+          // Only away for now: said calmly, asked again on its own, with Try again for the impatient.
+          <TabStatus
+            action={{ label: "Try again", onPress: reactivate }}
+            detail={
+              onThisPhone
+                ? "This tab opens as soon as this phone is ready."
+                : "This tab opens as soon as its computer is back."
+            }
+            title={onThisPhone ? "Waiting for this phone…" : "Reconnecting…"}
+            waiting
+          />
         ) : props.tab.kind === "page" && props.tab.state === "asleep" ? (
           // V10: a sleeping tab says it is waking, with its address.
           <TabStatus
@@ -646,6 +677,12 @@ function Focused(
   // Closing only takes the tab off the list: an app's server and an agent's work go on.
   const closing = useTabClose(hostClient, tab.tabId);
   const appId = viewer.kind === "app" ? viewer.appId : null;
+  // A page this phone draws itself runs edge to edge, as Safari's does: under the status bar and
+  // the home indicator, with its own bar keeping clear of them.
+  const phoneManager = usePhoneBrowserManager();
+  usePhoneTabPresentation(phoneManager, tab.tabId);
+  const localPage =
+    viewer.kind === "page" && phoneManager?.localPresentation(deploymentId, tab.tabId) != null;
   const appReload = useRef<(() => void) | null>(null);
   const reloadApp = useCallback(() => appReload.current?.(), []);
   const openAppThread = useCallback(() => {
@@ -902,7 +939,7 @@ function Focused(
         verticalBar={verticalBar}
       />
       <PagePairSurface
-        bleed={appId !== null}
+        bleed={appId !== null ? "app" : localPage ? "page" : null}
         body={body}
         companion={second}
         // Only Android's app bar is in the room's way: on iOS an app runs under a
@@ -1012,15 +1049,23 @@ function BrowserTab(props: {
 }): ReactNode {
   const { hostClient, snapshot, tabId } = props;
   const phoneManager = usePhoneBrowserManager();
-  usePhoneTabPresentation(phoneManager, tabId);
+  const localStanding = usePhoneTabPresentation(phoneManager, tabId);
   const local = phoneManager?.localPresentation(props.deploymentId, tabId) ?? null;
   const navigation = useNavigation();
   const sessionId = local?.sessionId ?? props.sessionId;
-  const pageKey = `${sessionId}:${tabId}`;
 
   const session = snapshot.browserSessions.find(({ id }) => id === sessionId) ?? null;
   const listed = useTab(hostClient, tabId);
   const live = session !== null && browserShowsPage(snapshot, listed, sessionId);
+  // Paused after a long time offline: this phone's own view is gone, but the page keeps its place
+  // with the calm cover that says so and Try again, rather than falling back to Opening…. A live
+  // session the Host still streams (an agent's tab) is shown instead of the cover; a session the
+  // Host listed before it went away streams nothing, so the cover stays.
+  const localExpired =
+    phoneManager !== null &&
+    local === null &&
+    !(live && props.connected) &&
+    localStanding?.offlineStanding === "offline-expired";
   const elsewhere =
     session === null
       ? null
@@ -1120,63 +1165,47 @@ function BrowserTab(props: {
   if (notReady)
     return <TabStatus detail={notReady.detail} title={notReady.title} waiting={notReady.waiting} />;
 
-  if ((live || local) && session !== null)
-    return (
-      <BrowserPage
-        nativeContent={
-          local && phoneManager ? (
-            <Suspense fallback={<TabStatus title="Opening…" waiting />}>
-              <LocalPhoneTab
-                presence={props.presence}
-                available={snapshot.browserPlacements.some(
-                  (placement) =>
-                    placement.runnerId === phoneManager.runnerId && placement.available,
-                )}
-                deploymentId={props.deploymentId}
-                liveSession={
-                  session.state === "ready" && phoneManager.hasLiveSession(local.sessionId)
-                }
-                hostClient={hostClient}
-                manager={phoneManager}
-                admission={local}
-                status={(message) => <TabStatus title={message} />}
-              />
-            </Suspense>
-          ) : undefined
-        }
-        presence={props.presence}
-        arrival={shown.current.arrival}
-        connected={props.connected}
-        device={device}
-        hostClient={hostClient}
-        key={pageKey}
-        editAddress={props.editAddress}
-        onOpenTab={props.onOpenTab}
-        onSwitchTab={props.onSwitchTab}
-        pair={props.pair}
-        onTyping={props.onTyping}
-        onViewing={props.onViewing}
-        session={session}
-        tabId={tabId}
-      />
-    );
+  // One page per tab: a new session under the same tab (the Host restoring it, a reconnect) is
+  // followed in place, so the page, its address and this phone's own view never remount.
+  const page = (nativeContent: ReactNode, expired = false) => (
+    <BrowserPage
+      localExpired={expired}
+      nativeContent={nativeContent}
+      presence={props.presence}
+      arrival={shown.current.arrival}
+      connected={props.connected}
+      device={device}
+      hostClient={hostClient}
+      key={tabId}
+      editAddress={props.editAddress}
+      onOpenTab={props.onOpenTab}
+      onSwitchTab={props.onSwitchTab}
+      pair={props.pair}
+      onTyping={props.onTyping}
+      onViewing={props.onViewing}
+      phoneManager={phoneManager}
+      session={session}
+      sessionId={sessionId}
+      tabId={tabId}
+    />
+  );
+  // A page this phone holds keeps its whole bar while the Host is away or catching up: its
+  // address, Back, Forward, Reload, Tabs and its dialogs are all answered here.
   if (local && phoneManager)
-    return (
+    return page(
       <Suspense fallback={<TabStatus title="Opening…" waiting />}>
         <LocalPhoneTab
           presence={props.presence}
-          available={snapshot.browserPlacements.some(
-            (placement) => placement.runnerId === phoneManager.runnerId && placement.available,
-          )}
           deploymentId={props.deploymentId}
-          liveSession={false}
           hostClient={hostClient}
           manager={phoneManager}
           admission={local}
           status={(message) => <TabStatus title={message} />}
         />
-      </Suspense>
+      </Suspense>,
     );
+  if (localExpired) return page(null, true);
+  if (live && session !== null) return page(undefined);
   if (session?.state === "closed" || session?.state === "failed")
     return (
       <TabStatus
@@ -1398,8 +1427,11 @@ interface PairCompanion {
  * half rather than leave the composer no room.
  */
 function PagePairSurface(props: {
-  /** The page places itself in its insets, running under its chrome, as an app does. */
-  readonly bleed: boolean;
+  /**
+   * The page places itself in its insets, running under its chrome: an app as an app does, and
+   * a page on this phone as Safari's does. Null keeps the page to the pane's insets.
+   */
+  readonly bleed: "app" | "page" | null;
   readonly body: ReactNode;
   readonly companion: PairCompanion | null;
   readonly keyboardVerticalOffset: number;
@@ -1513,18 +1545,24 @@ function PagePair(
         testID="page-slot"
       >
         <Pane clearance={pageClearance} geometry={`${geometry}:page`} style={styles.fill}>
-          {props.bleed ? (
+          {props.bleed === "app" ? (
             <View style={styles.fill} testID="page-content">
               {props.body}
               <NoticesOver>{props.notices}</NoticesOver>
             </View>
           ) : (
-            // The page's own controls and picture keep to the pane's insets: its
-            // address, its dialogs and the remote picture a tap is mapped into.
-            <InsetView style={styles.fill} testID="page-content">
-              {props.notices}
+            // The page's own controls and picture keep to the pane's insets: its address, its
+            // dialogs and the remote picture a tap is mapped into. A page on this phone runs
+            // under them instead and keeps its own bar clear; the view is the same either way,
+            // so the page never remounts as it starts or stops being drawn here.
+            <PageInsetView bled={props.bleed === "page"} style={styles.fill} testID="page-content">
+              {props.bleed === "page" ? (
+                <NoticesAbove>{props.notices}</NoticesAbove>
+              ) : (
+                props.notices
+              )}
               {props.body}
-            </InsetView>
+            </PageInsetView>
           )}
         </Pane>
       </KeyboardAvoidingView>
@@ -1583,6 +1621,48 @@ function NoticesOver(props: { readonly children: ReactNode }): ReactNode {
         styles.overApp,
         { bottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right },
       ]}
+    >
+      {props.children}
+    </View>
+  );
+}
+
+/** The pane's insets as padding, or none for a page that keeps clear of them itself. */
+function PageInsetView(props: {
+  readonly bled: boolean;
+  readonly children: ReactNode;
+  readonly style?: StyleProp<ViewStyle>;
+  readonly testID?: string;
+}): ReactNode {
+  const insets = useContentInsets();
+  return (
+    <View
+      style={[
+        props.style,
+        props.bled
+          ? null
+          : {
+              paddingBottom: insets.bottom,
+              paddingLeft: insets.left,
+              paddingRight: insets.right,
+              paddingTop: insets.top,
+            },
+      ]}
+      testID={props.testID}
+    >
+      {props.children}
+    </View>
+  );
+}
+
+/** Lines over a page that runs under the status bar: kept clear of it, and of the notch beside. */
+function NoticesAbove(props: { readonly children: ReactNode }): ReactNode {
+  const insets = useContentInsets();
+  if (props.children === null || props.children === undefined) return null;
+  return (
+    <View
+      style={{ paddingLeft: insets.left, paddingRight: insets.right, paddingTop: insets.top }}
+      testID="page-notices"
     >
       {props.children}
     </View>

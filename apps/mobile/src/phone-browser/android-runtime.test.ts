@@ -13,56 +13,54 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
 
-test("the shared runtime fences Android on background and disposes it before enrollment removal", async () => {
+test("Android waits for native activation and keeps the runtime through background and resume", async () => {
   const native = new FakePhoneBrowserNative("android");
-  Object.defineProperty(native, "listProfiles", {
-    value: native.listProfiles.bind(native),
-    enumerable: true,
-  });
+  await native.transition("background");
   const port = composeAndroidBrowserPort(native, native);
   const { startPhoneBrowserRuntime } = await import("./runtime.js");
   let enrolled = true;
   let changed = () => {};
+  const load = vi.fn(async () => port);
   startPhoneBrowserRuntime({
     getEnrollment: () => (enrolled ? { deploymentId: "deployment", runnerId: "runner" } : null),
     subscribeEnrollment: (listener) => {
       changed = listener;
       return () => {};
     },
-    loadNativePort: async () => port,
+    loadNativePort: load,
     subscribeErasure: () => () => {},
     retryErasure: async () => {},
   });
   try {
     await vi.waitFor(() =>
-      expect(native.calls).toContainEqual({
-        method: "setForeground",
-        input: { epoch: native.epoch, active: true },
-      }),
+      expect(native.calls).toContainEqual({ method: "fence", input: "initialize" }),
     );
+    const calls = (name: string) => native.calls.filter(({ method }) => method === name);
+    expect(calls("initialize")).toHaveLength(0);
+    await native.transition("active");
+    await vi.waitFor(() => expect(calls("listProfiles")).toHaveLength(1));
+    await new Promise((resolve) => setImmediate(resolve));
+
     const initializedEpoch = native.epoch;
+    lifecycle.change("inactive");
+    expect(native.epoch).toBe(initializedEpoch);
+    await native.transition("interrupted");
+    await native.transition("background");
     lifecycle.change("background");
     expect(native.epoch).toBeGreaterThan(initializedEpoch);
-    await vi.waitFor(() =>
-      expect(native.calls).toContainEqual({
-        method: "setForeground",
-        input: { epoch: native.epoch, active: false },
-      }),
-    );
+    expect(native.calls).not.toContainEqual({ method: "fence", input: "disposed" });
+
     const backgroundEpoch = native.epoch;
+    await native.transition("active");
     lifecycle.change("active");
-    await vi.waitFor(() =>
-      expect(native.calls).toContainEqual({
-        method: "setForeground",
-        input: { epoch: native.epoch, active: true },
-      }),
-    );
+    await new Promise((resolve) => setImmediate(resolve));
     expect(native.epoch).toBe(backgroundEpoch);
+    expect(load).toHaveBeenCalledOnce();
+    expect(calls("initialize")).toHaveLength(2);
+    expect(calls("setForeground")).toEqual([]);
   } finally {
     enrolled = false;
     changed();
-    await vi.waitFor(() =>
-      expect(native.calls).toContainEqual({ method: "fence", input: "disposed" }),
-    );
+    expect(native.calls).toContainEqual({ method: "fence", input: "disposed" });
   }
 });

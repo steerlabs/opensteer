@@ -16,11 +16,48 @@ test("Android qualifies the views before reading connection evidence and uses on
   expect(viewFence).not.toHaveBeenCalled();
   views.epoch = epoch;
   const identity = { epoch, deploymentId: "enrolled-deployment", runnerId: "runner" };
-  expect(await port.initialize(identity)).toEqual(connection.qualification);
+  expect(await port.initialize(identity)).toEqual({ ...connection.qualification, epoch });
+  expect(port.currentEpoch?.()).toBe(epoch);
   expect(probed.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]!);
   await port.setForeground({ epoch, active: true });
   await port.setForeground({ epoch, active: false });
   expect(connection.calls.map(({ method }) => method)).toContain("setForeground");
+});
+
+test("Android initialize forwards an epoch advanced before connection initialization and returns the latest epoch", async () => {
+  const views = new FakePhoneBrowserNative("android");
+  const connection = new FakePhoneBrowserNative("android");
+  views.epoch = 3;
+  connection.epoch = 3;
+  const origViewsInit = views.initialize.bind(views);
+  vi.spyOn(views, "initialize").mockImplementation(async (input) => {
+    const res = await origViewsInit(input);
+    views.epoch = 4;
+    connection.epoch = 4;
+    return res;
+  });
+  const connInit = vi.spyOn(connection, "initialize");
+  const port = composeAndroidBrowserPort(views, connection);
+  const result = await port.initialize({
+    epoch: 3,
+    deploymentId: "enrolled-deployment",
+    runnerId: "runner",
+  });
+  expect(connInit).toHaveBeenCalledWith({
+    epoch: 4,
+    deploymentId: "enrolled-deployment",
+    runnerId: "runner",
+  });
+  expect(result.epoch).toBe(4);
+});
+
+test("Android reads the current lifecycle directly from the native WebView port", async () => {
+  const views = new FakePhoneBrowserNative("android");
+  const port = composeAndroidBrowserPort(views, new FakePhoneBrowserNative("android"));
+  expect(port.currentLifecycle?.()).toEqual({ phase: "active", seq: 1 });
+
+  await views.transition("interrupted");
+  expect(port.currentLifecycle?.()).toEqual({ phase: "interrupted", seq: 2 });
 });
 
 test("native popup and viewer input refusals retain their typed reason", async () => {
@@ -102,4 +139,197 @@ test("CDP dialogs, answers and cancellation interrupt unfinished relay work in i
     blocked.resolve();
     stop();
   }
+});
+
+test.each([
+  ["ambiguous-target", "ambiguous", "ambiguous"],
+  ["browser-unavailable", "unsupported-operation", "target-suspended"],
+  ["cancelled", "forbidden", "not-actionable"],
+  ["capture-busy", "not-actionable", "not-actionable"],
+  ["capture-failed", "forbidden", "not-actionable"],
+  ["cdp-command-failed", "unsupported-operation", "not-actionable"],
+  ["debugging-still-accessible", "forbidden", "unsupported-operation"],
+  ["dialog-open", "dialog-open", "dialog-open"],
+  ["download-failed", "forbidden", "not-actionable"],
+  ["epoch-exhausted", "forbidden", "forbidden"],
+  ["file-cleanup-failed", "forbidden", "outcome-unknown"],
+  ["file-not-ready", "timeout", "not-actionable"],
+  ["forbidden", "forbidden", "forbidden"],
+  ["foreground-required", "forbidden", "target-suspended"],
+  ["host-not-ready", "forbidden", "not-actionable"],
+  ["invalid-file", "forbidden", "not-actionable"],
+  ["invalid-offset", "forbidden", "not-actionable"],
+  ["invalid-url", "forbidden", "not-actionable"],
+  ["invalid-viewport", "not-actionable", "not-actionable"],
+  ["native-failure", "forbidden", "outcome-unknown"],
+  ["navigation-failed", "not-actionable", "not-actionable"],
+  ["not-actionable", "not-actionable", "not-actionable"],
+  ["not-found", "not-found", "not-found"],
+  ["outcome-unknown", "outcome-unknown", "outcome-unknown"],
+  ["picker-busy", "forbidden", "not-actionable"],
+  ["probe-failed", "forbidden", "unsupported-operation"],
+  ["profile-clear-failed", "forbidden", "outcome-unknown"],
+  ["profile-erasing", "forbidden", "forbidden"],
+  ["profile-erasure-failed", "forbidden", "outcome-unknown"],
+  ["profile-manifest-corrupt", "forbidden", "forbidden"],
+  ["profile-manifest-full", "forbidden", "too-large"],
+  ["profile-manifest-missing", "forbidden", "forbidden"],
+  ["profile-manifest-write-failed", "forbidden", "outcome-unknown"],
+  ["profile-missing", "forbidden", "forbidden"],
+  ["profile-unavailable", "forbidden", "forbidden"],
+  ["stale-dialog", "stale-dialog", "stale-dialog"],
+  ["stale-document", "stale-document", "stale-document"],
+  ["stale-epoch", "forbidden", "target-suspended"],
+  ["stale-frame", "stale-document", "stale-document"],
+  ["stale-geometry", "stale-geometry", "stale-geometry"],
+  ["stale-input", "stale-document", "stale-document"],
+  ["stale-presentation", "stale-document", "stale-document"],
+  ["tab-exists", "forbidden", "not-actionable"],
+  ["target-closed", "target-closed", "target-closed"],
+  ["target-not-ready", "timeout", "not-actionable"],
+  ["target-suspended", "target-suspended", "target-suspended"],
+  ["timeout", "timeout", "timeout"],
+  ["too-large", "too-large", "too-large"],
+  ["unsupported-operation", "unsupported-operation", "unsupported-operation"],
+] as const)(
+  "maps Android native reason %s with or without code translation",
+  async (reason, translated, code) => {
+    const views = new FakePhoneBrowserNative("android");
+    const port = composeAndroidBrowserPort(views, new FakePhoneBrowserNative("android"));
+    const create = vi.spyOn(views, "createTab");
+    for (const nativeCode of new Set([translated, reason])) {
+      create.mockRejectedValue({ code: nativeCode, message: reason });
+      await expect(port.createTab(undefined as never)).rejects.toMatchObject({
+        name: "PhoneBrowserError",
+        code,
+        message: expect.stringMatching(/\.$/u),
+      });
+    }
+  },
+);
+
+test("keeps a safe diagnostic for Android profile and transport errors", async () => {
+  const views = new FakePhoneBrowserNative("android");
+  const connection = new FakePhoneBrowserNative("android");
+  const port = composeAndroidBrowserPort(views, connection);
+  vi.spyOn(views, "ensureProfile").mockRejectedValue({
+    code: "forbidden",
+    message: "profile-missing",
+  });
+  await expect(port.ensureProfile(undefined as never)).rejects.toEqual(
+    new PhoneBrowserError("forbidden", "The browser profile is missing from this phone."),
+  );
+  vi.spyOn(connection, "sendRelay").mockRejectedValue({
+    code: "retired-stream",
+    message: "This phone cannot do that now.",
+  });
+  await expect(port.sendRelay(undefined as never)).rejects.toEqual(
+    new PhoneBrowserError("target-suspended", "The phone's browser stream has changed."),
+  );
+  vi.spyOn(views, "sendCdp").mockRejectedValue({
+    code: "cdp-command-failed",
+    message: "Raw error from a page containing private text",
+  });
+  await expect(port.sendCdp(undefined as never)).rejects.toEqual(
+    new PhoneBrowserError("not-actionable", "The browser could not complete the CDP command."),
+  );
+});
+
+test.each([
+  "initialize",
+  "setForeground",
+  "ensureProfile",
+  "listProfiles",
+  "eraseProfile",
+  "eraseDeployment",
+  "createTab",
+  "destroyTab",
+  "suspendTab",
+  "resumeTab",
+  "mountTab",
+  "unmountTab",
+  "resizeTab",
+  "navigate",
+  "respondDialog",
+  "respondUpload",
+  "performAction",
+  "applyViewerInput",
+  "startMedia",
+  "stopMedia",
+  "captureOnce",
+  "capturePreview",
+  "stageChunk",
+  "finishSessionFiles",
+  "cancelDownload",
+  "attachAgent",
+  "detachAgent",
+  "authorizeCdp",
+  "openCdpPipe",
+  "sendCdp",
+  "closeCdpPipe",
+  "releaseCdp",
+] as const)("wraps rejection from Android views.%s", async (method) => {
+  const views = Object.assign(new FakePhoneBrowserNative("android"), {
+    capturePreview: async () => null,
+  });
+  vi.spyOn(views, method).mockRejectedValue({ code: "forbidden", message: "stale-epoch" });
+  const port = composeAndroidBrowserPort(views, new FakePhoneBrowserNative("android"));
+  await expect(port[method]!({ epoch: 0, active: true } as never)).rejects.toMatchObject({
+    name: "PhoneBrowserError",
+    code: "target-suspended",
+  });
+});
+
+test.each([
+  "initialize",
+  "setForeground",
+  "verifyAttach",
+  "commitAttach",
+  "sendRelay",
+  "closeChannel",
+] as const)("wraps rejection from Android connection.%s", async (method) => {
+  const connection = new FakePhoneBrowserNative("android");
+  const port = composeAndroidBrowserPort(new FakePhoneBrowserNative("android"), connection);
+  vi.spyOn(connection, method).mockRejectedValue({ code: "not-prepared" });
+  await expect(port[method]({ epoch: 0, active: false } as never)).rejects.toMatchObject({
+    name: "PhoneBrowserError",
+    code: "target-suspended",
+  });
+});
+
+test.each([
+  ["channel-gone", "target-closed"],
+  ["erasure-pending", "forbidden"],
+  ["erasure-unavailable", "forbidden"],
+  ["failed", "outcome-unknown"],
+  ["forbidden", "forbidden"],
+  ["host-unreachable", "target-suspended"],
+  ["identity-unavailable", "forbidden"],
+  ["invalid-key", "forbidden"],
+  ["invalid-target", "forbidden"],
+  ["invalid-ticket", "forbidden"],
+  ["invalid-wire", "not-actionable"],
+  ["lease-expired", "target-suspended"],
+  ["not-prepared", "target-suspended"],
+  ["protocol-error", "not-actionable"],
+  ["retired-capability", "forbidden"],
+  ["retired-capture", "forbidden"],
+  ["retired-permit", "forbidden"],
+  ["retired-stream", "target-suspended"],
+  ["retired-ticket", "forbidden"],
+  ["unavailable", "target-suspended"],
+  ["unsupported", "unsupported-operation"],
+  ["unverified-ticket", "forbidden"],
+] as const)("maps Android connection refusal %s", async (nativeCode, code) => {
+  const connection = new FakePhoneBrowserNative("android");
+  const port = composeAndroidBrowserPort(new FakePhoneBrowserNative("android"), connection);
+  vi.spyOn(connection, "verifyAttach").mockRejectedValue({
+    code: nativeCode,
+    message: "This phone cannot do that now.",
+  });
+  await expect(port.verifyAttach(undefined as never)).rejects.toMatchObject({
+    name: "PhoneBrowserError",
+    code,
+    message: expect.not.stringContaining("This phone cannot do that now."),
+  });
 });

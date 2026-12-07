@@ -53,7 +53,7 @@ describe("BrowserAttachTicketSigner", () => {
     expect(claimsOf("agent")).toMatchObject({ creationOrigin: "person", actor: "agent" });
     expect(claimsOf()).not.toHaveProperty("actor");
   });
-  it("carries this Home's addresses only beside the actor claim, read from memory at issue", () => {
+  it("carries the current Home addresses when the runtime supports them, independently of actor", () => {
     const keys = generateKeyPairSync("ed25519");
     let home = { origins: ["https://home.example.com"], loopbackPorts: [4310] };
     const supplier = vi.fn(() => home);
@@ -62,14 +62,15 @@ describe("BrowserAttachTicketSigner", () => {
       privateKey: keys.privateKey,
       homeAddresses: supplier,
     });
-    const claimsOf = (actor?: "agent" | "person") =>
+    const claimsOf = (actor: "agent" | "person", homeAddresses = false) =>
       BrowserAttachTicketClaimsSchema.parse(
         JSON.parse(
           Buffer.from(
             signer
               .issue({
                 creationOrigin: "agent",
-                ...(actor ? { actor } : {}),
+                actor,
+                homeAddresses,
                 access: "read-write",
                 identity: { kind: "fresh" },
                 runtimeId: "browser",
@@ -81,18 +82,16 @@ describe("BrowserAttachTicketSigner", () => {
           ).toString(),
         ),
       );
-    expect(claimsOf("agent").homeAddresses).toEqual(home);
-    expect(claimsOf("person").homeAddresses).toEqual(home);
-    // A phone browser reads neither the actor claim nor this one, and refuses a claim it does not
-    // know: it is never given it.
-    expect(claimsOf()).not.toHaveProperty("homeAddresses");
-    // A ticket without the actor claim never asks for the set (B4).
+    expect(claimsOf("agent", true).homeAddresses).toEqual(home);
+    expect(claimsOf("person", true).homeAddresses).toEqual(home);
     supplier.mockClear();
-    claimsOf();
+    const phone = claimsOf("person");
+    expect(phone.actor).toBe("person");
+    expect(phone).not.toHaveProperty("homeAddresses");
     expect(supplier).not.toHaveBeenCalled();
     // The set as it is when the ticket is issued.
     home = { origins: ["https://home.example.com", "https://route.test"], loopbackPorts: [4310] };
-    expect(claimsOf("agent").homeAddresses).toEqual(home);
+    expect(claimsOf("agent", true).homeAddresses).toEqual(home);
   });
   it("binds initial navigation to the signed ticket", () => {
     const keys = generateKeyPairSync("ed25519");

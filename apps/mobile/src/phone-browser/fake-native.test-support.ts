@@ -17,6 +17,8 @@ import {
   type NativeTabRef,
   type PhoneBrowserNativeEvent,
   type PhoneBrowserNativePort,
+  type PhoneLifecyclePhase,
+  type PhoneLifecycleState,
 } from "./native-port.js";
 import type { PhoneBrowserClock } from "./manager.js";
 
@@ -24,6 +26,9 @@ export class FakeClock implements PhoneBrowserClock {
   #now = Date.parse("2026-11-09T12:00:00.000Z");
   readonly #scheduled = new Map<() => void, number>();
   now = () => this.#now;
+  get pendingTimers(): number {
+    return this.#scheduled.size;
+  }
   schedule = (deadline: number, callback: () => void) => {
     this.#scheduled.set(callback, deadline);
     return () => {
@@ -40,14 +45,14 @@ export class FakeClock implements PhoneBrowserClock {
   }
 }
 
-type Input<Method extends keyof PhoneBrowserNativePort> = PhoneBrowserNativePort[Method] extends (
-  input: infer Parameter,
-) => unknown
-  ? Parameter
-  : never;
+type Input<Method extends keyof PhoneBrowserNativePort> =
+  NonNullable<PhoneBrowserNativePort[Method]> extends (input: infer Parameter) => unknown
+    ? Parameter
+    : never;
 type FakeTab = {
   sessionId: string;
   presentationGeneration: number;
+  mounted: boolean;
   state: "live" | "retained" | "discarded";
   metadata: NativeTabMetadata;
   loads: number;
@@ -79,10 +84,8 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   #pendingPicture: { channelId: string; tabId: string } | null = null;
   replay: ReplayLedgerState = { version: 1, highWaterAt: 0, entries: [] };
   actionGate: (() => Promise<void>) | null = null;
-  /** Holds native activation open, as the main thread can before it reaches it. */
-  foregroundGate: (() => Promise<void>) | null = null;
-  /** The views' own foreground, which native restores a retained tab only in. */
-  foreground = false;
+  #lifecycle: PhoneLifecycleState = { phase: "active", seq: 1 };
+  foreground = true;
   actionError: PhoneBrowserError | null = null;
   erasure: "deleted" | "pending-restart" = "deleted";
   mountError: PhoneBrowserError | null = null;
@@ -104,6 +107,22 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
       cdpBoundary: platform === "android",
       fileStaging: platform === "android",
     };
+  }
+
+  currentEpoch(): number {
+    return this.epoch;
+  }
+
+  currentLifecycle(): PhoneLifecycleState {
+    return this.#lifecycle;
+  }
+
+  async transition(phase: PhoneLifecyclePhase): Promise<void> {
+    if (phase === this.#lifecycle.phase) return;
+    this.#lifecycle = { phase, seq: this.#lifecycle.seq + 1 };
+    this.foreground = phase === "active";
+    if (phase !== "active") this.fence(phase);
+    await this.emit({ type: "lifecycle", ...this.#lifecycle });
   }
 
   async emit(event: PhoneBrowserNativeEvent): Promise<void> {
@@ -136,7 +155,12 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   fence(reason: string): number {
     this.epoch++;
     this.calls.push({ method: "fence", input: reason });
-    for (const tab of this.tabs.values()) if (tab.state === "live") tab.state = "retained";
+    for (const tab of this.tabs.values()) {
+      if (tab.state === "live" && (!tab.mounted || reason === "background")) {
+        tab.state = "retained";
+        tab.mounted = false;
+      }
+    }
     this.#covered = null;
     this.pipes.clear();
     this.authorizations.clear();
@@ -176,7 +200,6 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     return this.qualification;
   }
   async setForeground(input: Input<"setForeground">) {
-    if (this.foregroundGate) await this.foregroundGate();
     this.#check(input, "setForeground");
     this.foreground = input.active;
   }
@@ -287,11 +310,16 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
         throw new PhoneBrowserError("forbidden", "Native views are not in the foreground.");
       if (
         !retained ||
-        retained.state === "live" ||
+        (retained.state === "live" && (!input.adoptLive || input.storeHandle === null)) ||
         retained.sessionId !== input.restoreFrom.sessionId ||
         retained.metadata.generation !== input.restoreFrom.generation
       )
         throw new PhoneBrowserError("target-closed", "The retained tab changed.");
+      if (retained.state === "live") {
+        retained.state = "retained";
+        retained.mounted = false;
+        if (this.#covered === input.tabId) this.#covered = null;
+      }
       retained.sessionId = input.sessionId;
       retained.metadata = { ...retained.metadata, generation: ++this.#next };
       return retained.metadata;
@@ -315,6 +343,7 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     this.tabs.set(input.tabId, {
       sessionId: input.sessionId,
       presentationGeneration: 0,
+      mounted: false,
       metadata,
       state: input.state,
       loads: 1,
@@ -361,11 +390,12 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     if (input.presentationGeneration < tab.presentationGeneration)
       throw new PhoneBrowserError("not-actionable", "The presentation was superseded.");
     tab.presentationGeneration = input.presentationGeneration;
+    tab.mounted = input.interactive;
     if (this.#covered === input.tabId) this.#covered = null;
     return this.#activate(tab);
   }
   async unmountTab(input: Input<"unmountTab">) {
-    this.#tab(input, "unmountTab");
+    this.#tab(input, "unmountTab").mounted = false;
   }
   async resizeTab(input: Input<"resizeTab">) {
     const tab = this.#document(input, "resizeTab");
@@ -380,11 +410,13 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   }
   async navigate(input: Input<"navigate">) {
     this.#document(input, "navigate");
+    if (input.channelId && this.#channelClaims.get(input.channelId)?.sessionId !== input.sessionId)
+      throw new PhoneBrowserError("forbidden", "The channel no longer holds this browser session.");
   }
   async respondDialog(input: Input<"respondDialog">) {
     this.#document(input, "respondDialog");
-    if (this.dialogsAnswered.includes(input.dialogId))
-      throw new PhoneBrowserError("stale-dialog", "Already answered.");
+    if (input.channelId && this.#channelClaims.get(input.channelId)?.sessionId !== input.sessionId)
+      throw new PhoneBrowserError("forbidden", "The channel no longer holds this browser session.");
     this.dialogsAnswered.push(input.dialogId);
   }
   async respondUpload(input: Input<"respondUpload">) {
@@ -474,6 +506,20 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   drainTransport(): void {
     this.transportQueueBytes = 0;
     this.#pendingPicture = null;
+  }
+  async capturePreview(input: Input<"capturePreview">) {
+    this.#check(input, "capturePreview");
+    const tab = this.tabs.get(input.surfaceId);
+    if (
+      !tab ||
+      tab.state !== "live" ||
+      (input.expectedGeneration !== undefined &&
+        input.expectedGeneration !== tab.metadata.generation) ||
+      (input.expectedDocumentId !== undefined &&
+        input.expectedDocumentId !== tab.metadata.documentId)
+    )
+      return null;
+    return { base64: "AQ==", width: 32, height: 16 };
   }
   async captureOnce(input: Input<"captureOnce">) {
     this.#document(input, "captureOnce");

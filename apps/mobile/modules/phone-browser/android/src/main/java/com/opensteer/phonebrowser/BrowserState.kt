@@ -17,13 +17,11 @@ internal class BrowserFailure(val reason: String, message: String = reason) : Ru
 internal class EpochGate {
   private val value = AtomicInteger()
   val epoch: Int get() = value.get()
-  fun adopt(epoch: Int) {
+  @Synchronized fun adopt(epoch: Int) {
     if (epoch < 0) throw BrowserFailure("stale-epoch")
-    while (true) {
-      val previous = value.get()
-      if (epoch < previous) throw BrowserFailure("stale-epoch")
-      if (value.compareAndSet(previous, epoch)) return
-    }
+    val previous = value.get()
+    if (epoch < previous) throw BrowserFailure("stale-epoch")
+    value.set(epoch)
   }
   @Synchronized fun advance(): Int {
     if (value.get() == Int.MAX_VALUE) throw BrowserFailure("epoch-exhausted")
@@ -40,9 +38,28 @@ internal enum class TabState { LIVE, RETAINED, DISCARDED }
 
 internal object RetainedTabAdoption {
   fun require(epoch: Int, allocationEpoch: Int, state: TabState, session: String, generation: Int,
-    previousSession: String, previousGeneration: Int, store: String, requestedStore: String?, guestOwner: String?) {
-    if (epoch <= allocationEpoch || state == TabState.LIVE || session != previousSession || generation != previousGeneration ||
+    previousSession: String, previousGeneration: Int, store: String, requestedStore: String?, guestOwner: String?,
+    adoptLive: Boolean = false) {
+    val allowLive = adoptLive && requestedStore != null && guestOwner == null
+    val validEpoch = if (allowLive) epoch >= allocationEpoch else epoch > allocationEpoch
+    if (!validEpoch || (state == TabState.LIVE && !allowLive) || session != previousSession || generation != previousGeneration ||
       (if (requestedStore == null) guestOwner != previousSession else requestedStore != store || guestOwner != null)) throw BrowserFailure("forbidden")
+  }
+}
+
+internal object BrowserUrlPolicy {
+  fun validateHttpUrl(url: String): String {
+    if (url.length > 8192) throw BrowserFailure("too-large")
+    val uri = try { java.net.URI(url) } catch (_: Exception) { throw BrowserFailure("invalid-url") }
+    if (uri.scheme?.lowercase() !in setOf("https", "http") || uri.host.isNullOrBlank() || uri.rawUserInfo != null) {
+      throw BrowserFailure("unsupported-operation")
+    }
+    return url
+  }
+
+  fun validateNavigationTarget(url: String): String {
+    if (url == "about:blank") return url
+    return validateHttpUrl(url)
   }
 }
 
@@ -56,6 +73,12 @@ internal data class BrowserQualification(val browser: Boolean, val sharedControl
     }
   }
 }
+
+internal data class PoolFencePlan(
+  val suspended: List<String>,
+  val discarded: List<String>,
+  val exempted: String?,
+)
 
 internal class PoolLedger(private val liveLimit: Int = 2, private val retainedLimit: Int = 4) {
   private val states = linkedMapOf<String, TabState>()
@@ -90,6 +113,21 @@ internal class PoolLedger(private val liveLimit: Int = 2, private val retainedLi
   fun discard(tabId: String) { state(tabId); retained.remove(tabId); states[tabId] = TabState.DISCARDED }
   fun destroy(tabId: String) { states.remove(tabId); retained.remove(tabId) }
   fun retainedIds() = retained.toList()
+  fun applyFence(exemptTabId: String? = null): PoolFencePlan {
+    val liveIds = states.entries.filter { it.value == TabState.LIVE }.map { it.key }
+    val suspended = mutableListOf<String>()
+    val discarded = mutableListOf<String>()
+    var exempted: String? = null
+    for (id in liveIds) {
+      if (exemptTabId != null && id == exemptTabId) {
+        exempted = id
+        continue
+      }
+      suspended.add(id)
+      discarded.addAll(retain(id))
+    }
+    return PoolFencePlan(suspended, discarded, exempted)
+  }
 }
 
 internal object AnchorMath {

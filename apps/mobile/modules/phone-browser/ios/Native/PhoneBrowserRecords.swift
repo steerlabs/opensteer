@@ -79,6 +79,7 @@ struct BrowserNavigationInput: Record {
   @Field var url: String?
   @Field var ignoreCache: Bool = false
   @Field var navigationId: String?
+  @Field var channelId: String?
   @Field var sessionId: String = ""
   @Field var generation: Int = -1
 }

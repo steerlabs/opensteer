@@ -10,6 +10,7 @@ interface PhoneBrowserAuthority {
   fun requireAttachment(epoch: Int, attachmentId: String, sessionId: String, tabId: String)
   fun <Result> withAttachment(epoch: Int, attachmentId: String, sessionId: String, operation: () -> Result): Result
   fun requireViewer(epoch: Int, channelId: String, sessionId: String, control: Boolean = false)
+  fun <Result> withViewer(epoch: Int, channelId: String, sessionId: String, control: Boolean = false, operation: () -> Result): Result
   /** Whether an agent's capture result could be written to its channel now. */
   fun captureWritable(epoch: Int, channelId: String): Boolean
 }

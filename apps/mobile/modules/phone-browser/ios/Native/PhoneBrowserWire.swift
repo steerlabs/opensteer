@@ -24,6 +24,8 @@ struct BrowserHelperRefusal: CodedError {
 
   func wireAction(_ input: BrowserWireInput) async throws -> [String: Any] {
     let tab = try authorize(input, viewer: false)
+    tab.interactionOrigin.beginRemoteAction(at: ProcessInfo.processInfo.systemUptime)
+    defer { tab.interactionOrigin.endRemoteAction(at: ProcessInfo.processInfo.systemUptime) }
     let request = input.request
     guard request["sessionId"] as? String == tab.sessionId, request["surfaceId"] as? String == tab.id,
       request["documentId"] as? String == tab.documentId,
@@ -73,6 +75,7 @@ struct BrowserHelperRefusal: CodedError {
     case "page.navigate", "page.history":
       let navigation = BrowserNavigationInput()
       navigation.epoch = input.epoch; navigation.tabId = tab.id
+      navigation.channelId = input.channelId; navigation.sessionId = tab.sessionId
       navigation.kind = type == "page.navigate" ? "go" : action["direction"] as? String ?? ""
       navigation.url = action["url"] as? String
       _ = try navigate(navigation)
@@ -240,6 +243,8 @@ struct BrowserHelperRefusal: CodedError {
 
   func wireViewer(_ input: BrowserWireInput) async throws {
     let tab = try authorize(input, viewer: true)
+    tab.interactionOrigin.beginRemoteAction(at: ProcessInfo.processInfo.systemUptime)
+    defer { tab.interactionOrigin.endRemoteAction(at: ProcessInfo.processInfo.systemUptime) }
     let message = input.message
     guard let type = message["type"] as? String,
       type == "clipboard.part" || type == "input.cancel" || message["surfaceId"] as? String == tab.id else { throw BrowserRefusal.invalidArgument }
