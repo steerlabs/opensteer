@@ -38,7 +38,7 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason: "The published content type selects static files or a server runtime and its recovery.",
   },
   "apps/host/src/plugins/plugin-hosting.ts": {
-    counts: { "pinned.source.kind": 1, "record.pageSource": 1, "plugin.pageSource": 1, source: 1 },
+    counts: { "pinned.source.kind": 1, "record.pageSource": 1 },
     reason:
       "A plugin's page source says which part serves its page (stored pages or its server), and a pinned hosted source's kind distinguishes HTML bundles from server apps; neither is Deployment policy.",
   },

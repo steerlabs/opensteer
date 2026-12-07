@@ -422,6 +422,7 @@
     "apps/host/src/plugins/oauth-review.ts",
     "apps/host/src/plugins/parts/pages-part.ts",
     "apps/host/src/plugins/parts/sandbox-part.ts",
+    "apps/host/src/plugins/parts/sandbox-screens.ts",
     "apps/host/src/plugins/parts/server-mcp.ts",
     "apps/host/src/plugins/parts/server-part.ts",
     "apps/host/src/plugins/parts/server-secrets.ts",
