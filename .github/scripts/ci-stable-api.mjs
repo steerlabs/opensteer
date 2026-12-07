@@ -18,7 +18,8 @@ function version(source, name, { optional = false } = {}) {
  * Macs must keep working as apps update. The following cutovers were decided outright and
  * are the only exceptions: scoped personal sync (65), removing the team server
  * (66), whose wire left every team declaration at once, and running tasks on
- * every computer (67), and removing Chrome tab sharing (68).
+ * every computer (67), removing Chrome tab sharing (68), and one switch per device with its
+ * capabilities as a list (69).
  */
 export function checkStableApi(root = process.cwd()) {
   const git = (...args) =>
@@ -55,13 +56,16 @@ export function checkStableApi(root = process.cwd()) {
   const everyComputerCutover =
     personal?.minimum === 67 && version(current, "hostApiVersion") === 67;
   const removeChromeTabs = personal?.minimum === 68 && version(current, "hostApiVersion") === 68;
+  const deviceCapabilityList =
+    personal?.minimum === 69 && version(current, "hostApiVersion") === 69;
   if (
     personal &&
     personal.minimum > personal.published &&
     !scopedPersonalCutover &&
     !teamRemovalCutover &&
     !everyComputerCutover &&
-    !removeChromeTabs
+    !removeChromeTabs &&
+    !deviceCapabilityList
   )
     throw new Error(
       `minimumHostApiVersion ${personal.minimum} excludes ${tag} (hostApiVersion ${personal.published}). Keep Stable Macs reachable.`,

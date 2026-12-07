@@ -20,7 +20,7 @@ import {
 } from "@opensteer/core";
 import {
   MachineAccessPolicySchema,
-  machineAccessPolicyDefault,
+  newDeviceAccessPolicy,
   type MachineAccessPolicy,
   type RunnerDevice,
   type RunnerModuleName,
@@ -235,7 +235,7 @@ export function classifySelfDevice(input: {
 export async function upsertSelfDeviceInTransaction(
   transaction: Kysely<DatabaseSchema>,
   runnerId: RunnerId,
-  initialPolicy: MachineAccessPolicy = machineAccessPolicyDefault,
+  initialPolicy: MachineAccessPolicy = newDeviceAccessPolicy,
   helloFacts?: DeviceFacts,
 ): Promise<void> {
   const deployment = await transaction

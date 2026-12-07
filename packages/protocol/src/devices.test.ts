@@ -83,17 +83,16 @@ describe("Device projection and commands", () => {
       allowedModules: [],
       selfRunnerId: null,
       drivers: [phone.driver],
-      capabilities: {
-        browser: unsupported,
-        files: unsupported,
-        apps: {
-          supported: true,
-          enabled: false,
-          configurable: true,
-          state: "disabled",
-          reason: { kind: "access-off" },
+      capabilities: [
+        {
+          id: "apps",
+          name: "Screen",
+          allowed: false,
+          revocable: false,
+          state: "disabled" as const,
+          reason: { kind: "access-off" as const },
         },
-      },
+      ],
       phoneDisplay: phone,
     };
     expect(DeviceMachineSummarySchema.parse(device)).toEqual(device);

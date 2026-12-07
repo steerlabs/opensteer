@@ -59,10 +59,15 @@ void test("the personal minimum admits the latest published Stable, selected num
     // Running tasks on every computer is the third.
     write([67, 67]);
     assert.deepEqual(checkStableApi(root).personal, { published: 59, minimum: 67 });
+    // Removing Chrome tab sharing, then one switch per device, are the fourth and fifth.
     write([68, 68]);
+    assert.deepEqual(checkStableApi(root).personal, { published: 59, minimum: 68 });
+    write([69, 69]);
+    assert.deepEqual(checkStableApi(root).personal, { published: 59, minimum: 69 });
+    write([70, 70]);
     assert.throws(
       () => checkStableApi(root),
-      /minimumHostApiVersion 68.*desktop-v0.1.11.*hostApiVersion 59/s,
+      /minimumHostApiVersion 70.*desktop-v0.1.11.*hostApiVersion 59/s,
     );
     writeFileSync(authority, "export const minimumHostApiVersion = unknown;\n");
     assert.throws(() => checkStableApi(root), /Cannot read/);

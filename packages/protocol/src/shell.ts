@@ -332,12 +332,17 @@ export function deviceAccess(
 }
 
 export const machineAccessPolicyDefault: MachineAccessPolicy = Object.freeze({
-  use: false,
   reach: "nobody",
   commands: false,
   forwarding: false,
 
   shares: [],
+});
+
+/** A device the Home has just met: agents may not use it until the person turns it on. */
+export const newDeviceAccessPolicy: MachineAccessPolicy = Object.freeze({
+  ...machineAccessPolicyDefault,
+  use: false,
 });
 
 /** Who the target is serving, so its audit and its refusals can say so. */

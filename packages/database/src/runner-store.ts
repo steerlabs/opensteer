@@ -58,6 +58,7 @@ import {
   type RunnerModules,
   advertisedRunnerModules,
   machineAccessPolicyDefault,
+  newDeviceAccessPolicy,
   runnerDescriptorProfileRefusal,
   runnerEnvironmentIds,
 } from "@opensteer/protocol";
@@ -345,7 +346,7 @@ async function activateRunnerConnection(
   await upsertSelfDeviceInTransaction(
     transaction,
     descriptor.runnerId,
-    machineAccessPolicyDefault,
+    newDeviceAccessPolicy,
     descriptor.deviceFacts
       ? {
           ...descriptor.deviceFacts,
@@ -870,7 +871,7 @@ export async function listRunners(
     const device = devices.find((device) => device.runnerId === row.id);
     return {
       ...row,
-      accessPolicy: device?.accessPolicy ?? machineAccessPolicyDefault,
+      accessPolicy: device?.accessPolicy ?? newDeviceAccessPolicy,
       accessPolicyRevision: device?.accessPolicyRevision ?? 1,
       facts: DeviceFactsSchema.safeParse(device?.facts).data ?? emptyDeviceFacts,
       factsReportedAt: device?.factsReportedAt ?? null,
@@ -2272,7 +2273,7 @@ export async function enrollRunnerConnection(
             commands: enrollment.initialAccess.commands ?? enrollment.initialAccess.files,
             forwarding: true,
           }
-        : machineAccessPolicyDefault,
+        : newDeviceAccessPolicy,
     );
     await bindRunnerEnvironments(transaction, input.descriptor, enrollment.name);
     const connection = await activateRunnerConnection(transaction, input.descriptor);

@@ -8,7 +8,7 @@ import {
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import { machineAccessPolicyDefault } from "@opensteer/protocol";
+import { newDeviceAccessPolicy } from "@opensteer/protocol";
 import { type Kysely, type Transaction } from "kysely";
 import {
   administrationCommand,
@@ -226,7 +226,7 @@ export async function attachIphoneScreen(
               platform: "ios",
               form: "phone",
               accessPolicy: jsonValue({
-                ...machineAccessPolicyDefault,
+                ...newDeviceAccessPolicy,
                 browser: false,
                 apps: false,
                 reach: "nobody",
