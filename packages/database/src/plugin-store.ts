@@ -824,6 +824,25 @@ function versionsQuery(db: Kysely<DatabaseSchema>) {
     ]);
 }
 
+function activeEnabledVersions(db: Kysely<DatabaseSchema>, owner: UserId) {
+  return db
+    .selectFrom("plugins as plugin")
+    .innerJoin("pluginVersions as version", (join) =>
+      join
+        .onRef("version.pluginId", "=", "plugin.id")
+        .onRef("version.version", "=", "plugin.activeVersion"),
+    )
+    .leftJoin("pluginAgentSettings as settings", (join) =>
+      join
+        .onRef("settings.ownerUserId", "=", "plugin.ownerId")
+        .onRef("settings.pluginId", "=", "plugin.id"),
+    )
+    .where("plugin.ownerId", "=", owner)
+    .where("plugin.deleting", "=", false)
+    .where("version.prunedAt", "is", null)
+    .where("settings.access", "is distinct from", "off");
+}
+
 const shared = sql<boolean>`exists (
   select 1 from plugin_access access where access.plugin_id = plugin.id
     and access.revoked_at is null and (access.expires_at is null or access.expires_at > now())
@@ -1502,6 +1521,30 @@ export class PluginStore {
       .where("plugin.activeVersion", "is not", null)
       .orderBy("version.version", "desc")
       .execute();
+  }
+
+  async packages(owner: UserId): Promise<readonly { id: string; name: string; digest: string }[]> {
+    return activeEnabledVersions(this.database, owner)
+      .select(["plugin.id", "plugin.name", "version.packageDigest as digest"])
+      .where("version.packageDigest", "is not", null)
+      .where("version.packageManifest", "is not", null)
+      .orderBy("plugin.id")
+      .$narrowType<{ digest: NotNull }>()
+      .execute();
+  }
+
+  async activeSandbox(
+    owner: UserId,
+    pluginId: string,
+  ): Promise<{ version: number; deploymentId: string } | null> {
+    const deploymentId = sql<string | null>`version.sandbox->>'deploymentId'`;
+    const sandbox = await activeEnabledVersions(this.database, owner)
+      .select(["version.version", deploymentId.as("deploymentId")])
+      .where("plugin.id", "=", pluginId)
+      .where(deploymentId, "is not", null)
+      .$narrowType<{ deploymentId: NotNull }>()
+      .executeTakeFirst();
+    return sandbox ?? null;
   }
 
   async rename(

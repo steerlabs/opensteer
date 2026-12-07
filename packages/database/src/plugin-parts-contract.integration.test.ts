@@ -1,4 +1,4 @@
-import { AppHostedDeploymentIdSchema } from "@opensteer/core";
+import { AppHostedDeploymentIdSchema, createId } from "@opensteer/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql, type Kysely, type KyselyPlugin } from "kysely";
@@ -750,6 +750,136 @@ it("rolls the deletion mark back with the outer engine transaction and lists pen
   expect(await store.deleting(owner)).toEqual([pluginId]);
   expect(await store.remove(owner, pluginId)).toBe(true);
   expect(await store.deleting(owner)).toEqual([]);
+});
+
+it("pins a migrated package by its plugin ID while its manifest is active and enabled", async () => {
+  const { estate } = await oldEstate();
+  const [pluginId] = [...estate].find(([, entry]) => entry.kind === "package")!;
+  await migrateToLatest(database, withParts);
+  const store = new PluginStore(database);
+  const owner = home.userId;
+  const expected = [{ id: pluginId, name: "Pinned skills", digest }];
+  await database
+    .updateTable("plugins")
+    .set({ name: "Pinned skills", source: jsonValue({ origin: "package" }) })
+    .where("id", "=", pluginId)
+    .execute();
+
+  expect(await store.packages(owner)).toEqual(expected);
+  expect(await store.packages(createId("user"))).toEqual([]);
+
+  const version = database.updateTable("pluginVersions").where("pluginId", "=", pluginId);
+  await version.set({ packageManifest: null }).execute();
+  expect(await store.packages(owner)).toEqual([]);
+  await version
+    .set({
+      packageManifest: jsonValue({ name: "skills", skills: ["sample"] }),
+      prunedAt: new Date(),
+    })
+    .execute();
+  expect(await store.packages(owner)).toEqual([]);
+  await version.set({ prunedAt: null }).execute();
+
+  const replacement = await publication(
+    "replace-skills",
+    "Pinned skills",
+    { pages, pageSource: "pages" },
+    pluginId,
+  );
+  await version
+    .set({ packageManifest: jsonValue({ name: "skills", skills: ["sample"] }) })
+    .where("version", "=", replacement.version)
+    .execute();
+  expect(await store.packages(owner)).toEqual([]);
+  await commitPersonalMutation(database, (tx) =>
+    store.activateVersion(tx, {
+      ownerId: owner,
+      pluginId,
+      version: 1,
+      expectedVersion: replacement.version,
+    }),
+  );
+  expect(await store.packages(owner)).toEqual(expected);
+
+  await database
+    .updateTable("pluginAgentSettings")
+    .set({ access: "off" })
+    .where("ownerUserId", "=", owner)
+    .where("pluginId", "=", pluginId)
+    .execute();
+  expect(await store.packages(owner)).toEqual([]);
+  await database
+    .updateTable("pluginAgentSettings")
+    .set({ access: "all" })
+    .where("ownerUserId", "=", owner)
+    .where("pluginId", "=", pluginId)
+    .execute();
+  await store.markDeleting(owner, pluginId);
+  expect(await store.packages(owner)).toEqual([]);
+});
+
+it("reads only the owner's active enabled sandbox deployment in one SQL statement", async () => {
+  await migrateToLatest(database, withParts);
+  const owner = home.userId;
+  const key = "active-sandbox";
+  const { pluginId, version } = await publication(key, "Sandbox", {
+    sandbox,
+    pageSource: "sandbox",
+  });
+  let statements = 0;
+  const counter: KyselyPlugin = {
+    transformQuery({ node }) {
+      statements++;
+      return node;
+    },
+    async transformResult({ result }) {
+      return result;
+    },
+  };
+  const store = new PluginStore(database.withPlugin(counter));
+  const read = async (user = owner, id = pluginId) => {
+    statements = 0;
+    const result = await store.activeSandbox(user, id);
+    expect(statements).toBe(1);
+    return result;
+  };
+  const expected = { version, deploymentId: sandboxFor(key).deploymentId };
+
+  expect(await read()).toEqual(expected);
+  expect(await read(createId("user"))).toBeNull();
+  expect(await read(owner, appId())).toBeNull();
+  await database
+    .updateTable("pluginAgentSettings")
+    .set({ access: "off" })
+    .where("ownerUserId", "=", owner)
+    .where("pluginId", "=", pluginId)
+    .execute();
+  expect(await read()).toBeNull();
+  await database
+    .updateTable("pluginAgentSettings")
+    .set({ access: "all" })
+    .where("ownerUserId", "=", owner)
+    .where("pluginId", "=", pluginId)
+    .execute();
+  const replacement = await publication(
+    "replace-sandbox",
+    "Sandbox",
+    { pages, pageSource: "pages" },
+    pluginId,
+  );
+  expect(await read()).toBeNull();
+  const plugins = new PluginStore(database);
+  await commitPersonalMutation(database, (tx) =>
+    plugins.activateVersion(tx, {
+      ownerId: owner,
+      pluginId,
+      version,
+      expectedVersion: replacement.version,
+    }),
+  );
+  expect(await read()).toEqual(expected);
+  await plugins.markDeleting(owner, pluginId);
+  expect(await read()).toBeNull();
 });
 
 it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps the complete owner's inventory", async () => {
