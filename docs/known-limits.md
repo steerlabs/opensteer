@@ -65,6 +65,37 @@
   Run uses the latest reported Agent home `AGENTS.md` snapshot. A missing file or a Home that
   has yet to report a snapshot supplies no instructions. An unusable file report fails the Run.
 
+## Chrome sign-ins
+
+- **A Chrome connection belongs to the Mac it was connected on.** The Home takes that Mac from
+  the sign-in that asked (bound to its device by the device's key), or, for a sign-in bound to
+  none, the main computer when the request came over the loopback address of a Home on that same
+  Mac. Anything else is refused: an already-released extension connected from a plain browser
+  works only on the main computer's own Mac. Removing the Mac ends its connections, and its
+  "Let agents use this device" switch decides whether an agent gets its sign-ins (the person's
+  own sign-in does not ask the switch). Connections made before this rule had no Mac and were
+  ended; Chrome connects again through the app on its Mac by itself.
+- **The Chrome helper trusts only its own app and a browser it knows.** It relays nothing unless
+  the process that started it is the main executable of a supported Chromium browser signed with
+  a Developer ID (Google's and Microsoft's team pinned), and the process serving the desktop
+  socket runs as this macOS user, is the main executable of the very app the helper ships in,
+  and, for a signed helper, is signed by the same team. The desktop answers only that helper,
+  which runs only for the Opensteer extension. An unsigned or ad hoc signed Chromium cannot
+  connect through the app's helper. A development helper (unsigned, outside an app) checks only
+  the socket's user and accepts any validly signed supported browser, ad hoc included.
+- **None of this stops a process running as the same macOS user.** It can drive Chrome itself
+  (load its own extension, or read Chrome's own cookie store with the person's keychain consent),
+  debug or inject into Opensteer, read files Opensteer keeps for that user, or write its own
+  native messaging manifest. The checks keep a process from simply impersonating Opensteer or
+  Chrome over the socket; they are not a boundary against code that already runs as the person.
+- **Disconnect holds until Connect.** Disconnecting in Chrome, Disconnect in Opensteer, or
+  removing the Mac stops Chrome from connecting again by itself, across restarts, until the person
+  chooses Connect. The extension cannot know which Opensteer the app would connect before asking,
+  so one held Disconnect withholds every automatic connection in that Chrome profile.
+- **Native messaging manifests outlive the app.** macOS has no uninstall hook; the app rewrites
+  them at each launch (so an update or a move is picked up then) and removes them when its helper
+  is missing or unusable. A deleted app leaves a manifest naming a helper that no longer exists.
+
 ## Confirming it's you
 
 - **Presence is a device key and a local prompt**, not a hardware-bound biometric. The Home checks
