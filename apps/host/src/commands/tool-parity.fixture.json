@@ -355,5 +355,33 @@
   "everything": "allowed",
   "selected-covering": "not_found",
   "selected-not": "not_found"
+ },
+ "thread.icon.set (opensteer_command)": {
+  "own-full": "allowed",
+  "own-supervised": "allowed",
+  "everything": "allowed",
+  "selected-covering": "allowed",
+  "selected-not": "not_found"
+ },
+ "thread.rename (opensteer_command)": {
+  "own-full": "allowed",
+  "own-supervised": "allowed",
+  "everything": "allowed",
+  "selected-covering": "allowed",
+  "selected-not": "not_found"
+ },
+ "plugins.rename (opensteer_command)": {
+  "own-full": "allowed",
+  "own-supervised": "asked",
+  "everything": "allowed",
+  "selected-covering": "not_found",
+  "selected-not": "not_found"
+ },
+ "tab.group.delete (opensteer_command)": {
+  "own-full": "allowed",
+  "own-supervised": "asked",
+  "everything": "allowed",
+  "selected-covering": "not_found",
+  "selected-not": "not_found"
  }
 }

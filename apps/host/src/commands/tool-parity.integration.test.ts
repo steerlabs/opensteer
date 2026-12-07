@@ -258,8 +258,6 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugins.account.unlink":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
-  "plugins.rename":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugins.webhook.removal.confirm":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugins.webhook.setup.complete":
@@ -274,13 +272,9 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "tab.group.close":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
-  "tab.group.delete":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "tab.reopen":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "thread.access.update":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
-  "thread.icon.set":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "browser.profile.create":
     "no tool makes a profile: browser_profile_request opens a browser.access Request for the person (and holds the Run's call for their answer); the door's own answers are held below",
@@ -1586,6 +1580,60 @@ export default defineApp({}, { tools: router({ tick }),
           command: { type: "plugins.share.revoke", pluginId: await page(c) },
         }),
         command: (c) => ({ type: "plugins.share.revoke", pluginId: pages[c] }),
+      },
+      // The handlers the step column waited on, through the one tool that sends any command: the
+      // owner's own code, a task as the agent, a plugin command, and a tab command.
+      {
+        name: "thread.icon.set (opensteer_command)",
+        tool: "opensteer_command",
+        before: askAtOnce,
+        after: () => settleAsks("thread.icon.set"),
+        args: (c) => ({
+          command: { type: "thread.icon.set", threadId: callers[c].task, icon: "calendar" },
+        }),
+        command: (c) => ({ type: "thread.icon.set", threadId: callers[c].task, icon: "calendar" }),
+      },
+      {
+        name: "thread.rename (opensteer_command)",
+        tool: "opensteer_command",
+        before: askAtOnce,
+        after: () => settleAsks("thread.rename"),
+        args: (c) => ({
+          command: {
+            type: "thread.rename",
+            threadId: callers[c].task,
+            title: "Renamed at the door",
+          },
+        }),
+        command: (c) => ({
+          type: "thread.rename",
+          threadId: callers[c].task,
+          title: "Renamed at the door",
+        }),
+      },
+      {
+        name: "plugins.rename (opensteer_command)",
+        tool: "opensteer_command",
+        before: askAtOnce,
+        after: () => settleAsks("plugins.rename"),
+        args: () => ({
+          command: { type: "plugins.rename", pluginId: featured.pluginId, name: "Parity features" },
+        }),
+        command: () => ({
+          type: "plugins.rename",
+          pluginId: featured.pluginId,
+          name: "Parity features",
+        }),
+      },
+      {
+        name: "tab.group.delete (opensteer_command)",
+        tool: "opensteer_command",
+        before: askAtOnce,
+        after: () => settleAsks("tab.group.delete"),
+        args: async (c) => ({
+          command: { type: "tab.group.delete", groupId: await personGroup(c) },
+        }),
+        command: (c) => ({ type: "tab.group.delete", groupId: personGroups[c] }),
       },
     );
 
