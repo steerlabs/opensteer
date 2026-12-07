@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createId,
+  type AgentSessionId,
   type AppId,
   type AuthSessionId,
   type Message,
@@ -11,10 +12,12 @@ import {
   type TabId,
   type Thread,
   type ThreadId,
+  type UserId,
 } from "@opensteer/core";
 import type { AppApiStatus, AppKvEntry } from "@opensteer/database";
 import { RealtimeHub } from "@opensteer/orchestration";
 import { AppBridgeService, type AppBridgeServiceOptions } from "./app-bridge.js";
+import { connectionNotFound, type AppConnectionReads } from "./app-connections.js";
 
 function makeFixture(
   overrides: {
@@ -32,6 +35,11 @@ function makeFixture(
   const approvalThreadId = createId("thread");
   const fullAccessThreadId = createId("thread");
   const unlistedThreadId = createId("thread");
+  // A connected agent's direct-work session task: listed like a task, but `worker` external.
+  const sessionThreadId = createId("thread");
+  const agentSessionId = createId("agentSession");
+  const connectionId = `mcn_${crypto.randomUUID()}`;
+  const sessionRequestId = createId("request");
   const tabId = `tab_${crypto.randomUUID()}` as TabId;
   const createdAt = "2026-12-03T12:00:00.000Z";
 
@@ -81,7 +89,16 @@ function makeFixture(
       unlistedThreadId,
       makeThread(unlistedThreadId, "Internal pass", "full-access", { listed: false }),
     ],
+    [
+      sessionThreadId,
+      makeThread(sessionThreadId, "Claude Code: inbox", "approval-required", {
+        startedByOther: true,
+      }),
+    ],
   ]);
+  const externalThreads = new Set<ThreadId>([sessionThreadId]);
+  const native = (nativeOnly: boolean | undefined) => (thread: Thread) =>
+    !nativeOnly || !externalThreads.has(thread.id);
 
   let currentAccess: "none" | "read" | "read-write" = overrides.access ?? "read-write";
   let currentStale = overrides.stale ?? false;
@@ -153,6 +170,32 @@ function makeFixture(
     groups: [],
   }));
 
+  const connections: AppConnectionReads = {
+    list: vi.fn(async () => [
+      {
+        id: connectionId,
+        name: "Claude Code",
+        client: "Claude Code",
+        verified: false,
+        state: "active",
+        connectedAt: createdAt,
+        lastOperationAt: createdAt,
+      },
+    ]),
+    activity: vi.fn(async (_user, id: string) => {
+      if (id !== connectionId) throw connectionNotFound();
+      return { operations: [], nextBefore: null };
+    }),
+    connectionsOfSessions: vi.fn(
+      async (_user: UserId, ids: readonly AgentSessionId[]) =>
+        new Map(
+          ids
+            .filter((id) => id === agentSessionId)
+            .map((id): [AgentSessionId, string] => [id, connectionId]),
+        ),
+    ),
+  };
+
   const options: AppBridgeServiceOptions = {
     apps: {
       checkApiAccess: vi.fn(async (): Promise<AppApiStatus> => ({
@@ -196,8 +239,13 @@ function makeFixture(
       },
     },
     store: {
-      listThreadsForOwner: vi.fn(async () => [...threadsMap.values()]),
-      getThreadForOwner: vi.fn(async (id) => threadsMap.get(id) ?? null),
+      listThreadsForOwner: vi.fn(async (_owner, _limit, options) =>
+        [...threadsMap.values()].filter(native(options?.nativeOnly)),
+      ),
+      getThreadForOwner: vi.fn(async (id, _owner, _lineage, nativeOnly) => {
+        const thread = threadsMap.get(id);
+        return thread && native(nativeOnly)(thread) ? thread : null;
+      }),
       threadMessagePageForOwner: vi.fn(async (input) => {
         if (!threadsMap.has(input.threadId)) return null;
         return {
@@ -263,9 +311,23 @@ function makeFixture(
                   assignments: [],
                   subagent: null,
                 },
+                {
+                  request: {
+                    id: sessionRequestId,
+                    originatingThreadId: sessionThreadId,
+                    originatingAgentSessionId: agentSessionId,
+                    kind: "form",
+                    status: "pending",
+                    presentation: { title: "Allow Claude Code to open LinkedIn?" },
+                    createdAt,
+                  } as unknown as PendingRequest,
+                  presentation: null,
+                  assignments: [],
+                  subagent: null,
+                },
               ],
               reviewedRevisions: {},
-              window: { hasMore: false, nextBefore: null, totalCount: 1 },
+              window: { hasMore: false, nextBefore: null, totalCount: 2 },
               pendingRequestsRevision: "1",
             }) as never,
         ),
@@ -316,6 +378,7 @@ function makeFixture(
       ]),
     },
     realtime,
+    connections,
     activeRunIdForThread: vi.fn(async () => overrides.activeRunId ?? null),
     ...(overrides.now ? { now: overrides.now } : {}),
   };
@@ -330,6 +393,10 @@ function makeFixture(
     approvalThreadId,
     fullAccessThreadId,
     unlistedThreadId,
+    sessionThreadId,
+    connectionId,
+    connections,
+    sessionRequestId,
     tabId,
     realtime,
     threadCreate,
@@ -702,6 +769,177 @@ describe("AppBridgeService", () => {
       ).rejects.toMatchObject({
         code: "not_found",
       });
+    }
+  });
+
+  it("reads a connected agent's session task exactly as a missing task in every tasks.* method", async () => {
+    const fixture = makeFixture({ access: "read-write", activeRunId: createId("run") });
+    const listed = (await fixture.service.rpc(fixture.userId, fixture.appId, {
+      method: "tasks.list",
+      params: { includeDone: true, query: "Claude" },
+    })) as { tasks: { id: string }[] };
+    expect(listed.tasks).toEqual([]);
+    const missingId = createId("thread");
+    const refusal = async (method: string, params: Record<string, unknown>) => {
+      try {
+        await fixture.service.rpc(fixture.userId, fixture.appId, { method, params });
+      } catch (error) {
+        const { code, message, reason, next } = error as Record<string, unknown>;
+        return { code, message, reason, next };
+      }
+      throw new Error(`${method} was not refused`);
+    };
+    for (const [method, params] of [
+      ["tasks.get", {}],
+      ["tasks.send", { text: "hi" }],
+      ["tasks.update", { title: "Renamed" }],
+      ["tasks.interrupt", {}],
+    ] as const) {
+      const session = await refusal(method, { ...params, taskId: fixture.sessionThreadId });
+      expect(session).toMatchObject({ code: "not_found", message: "Task not found." });
+      expect(session).toEqual(await refusal(method, { ...params, taskId: missingId }));
+    }
+    expect(fixture.threadSend).not.toHaveBeenCalled();
+    expect(fixture.threadInterrupt).not.toHaveBeenCalled();
+    expect(fixture.renameThread).not.toHaveBeenCalled();
+  });
+
+  it("names the asking connection, never its session task, in requests.list", async () => {
+    const fixture = makeFixture({ access: "read" });
+    const { requests } = (await fixture.service.rpc(fixture.userId, fixture.appId, {
+      method: "requests.list",
+    })) as { requests: Record<string, unknown>[] };
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({ threadId: fixture.approvalThreadId });
+    expect(requests[0]).not.toHaveProperty("connectionId");
+    expect(requests[1]).toEqual({
+      id: fixture.sessionRequestId,
+      threadId: null,
+      connectionId: fixture.connectionId,
+      kind: "form",
+      status: "pending",
+      title: "Allow Claude Code to open LinkedIn?",
+      createdAt: expect.any(String),
+    });
+    expect(JSON.stringify(requests)).not.toContain(fixture.sessionThreadId);
+    expect(fixture.connections.connectionsOfSessions).toHaveBeenCalledTimes(1);
+    // Filtering by the hidden task finds nothing, as for any task that does not exist.
+    const filtered = (await fixture.service.rpc(fixture.userId, fixture.appId, {
+      method: "requests.list",
+      params: { taskId: fixture.sessionThreadId },
+    })) as { requests: unknown[] };
+    expect(filtered.requests).toEqual([]);
+  });
+
+  it("serves connections.list and connections.activity at read tier, read-only", async () => {
+    const none = makeFixture({ access: "none" });
+    for (const method of ["connections.list", "connections.activity"]) {
+      await expect(
+        none.service.rpc(none.userId, none.appId, {
+          method,
+          params: method === "connections.activity" ? { connectionId: none.connectionId } : {},
+        }),
+      ).rejects.toMatchObject({ code: "forbidden", reason: "app-api-not-granted" });
+    }
+    expect(none.connections.list).not.toHaveBeenCalled();
+
+    const fixture = makeFixture({ access: "read" });
+    expect(
+      await fixture.service.rpc(fixture.userId, fixture.appId, { method: "connections.list" }),
+    ).toEqual({
+      connections: [
+        {
+          id: fixture.connectionId,
+          name: "Claude Code",
+          client: "Claude Code",
+          verified: false,
+          state: "active",
+          connectedAt: expect.any(String),
+          lastOperationAt: expect.any(String),
+        },
+      ],
+    });
+    expect(fixture.connections.list).toHaveBeenCalledWith(fixture.userId);
+    expect(
+      await fixture.service.rpc(fixture.userId, fixture.appId, {
+        method: "connections.activity",
+        params: { connectionId: fixture.connectionId, before: "cursor" },
+      }),
+    ).toEqual({ operations: [], nextBefore: null });
+    expect(fixture.connections.activity).toHaveBeenCalledWith(
+      fixture.userId,
+      fixture.connectionId,
+      "cursor",
+    );
+    await expect(
+      fixture.service.rpc(fixture.userId, fixture.appId, {
+        method: "connections.activity",
+        params: { connectionId: "mcn_someone-else" },
+      }),
+    ).rejects.toMatchObject({ code: "not_found", message: "Connection not found." });
+    await expect(
+      fixture.service.rpc(fixture.userId, fixture.appId, {
+        method: "connections.list",
+        params: { includeRevoked: true },
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    for (const method of [
+      "connections.revoke",
+      "connections.disconnect",
+      "connections.stop",
+      "requests.respond",
+      "requests.answer",
+    ]) {
+      await expect(
+        fixture.service.rpc(fixture.userId, fixture.appId, { method, params: {} }),
+      ).rejects.toMatchObject({ code: "bad_request", reason: "unknown-method" });
+    }
+  });
+
+  it("emits connections on connection notices and task wakes, only with API access", async () => {
+    vi.useFakeTimers();
+    try {
+      const open = async (fixture: ReturnType<typeof makeFixture>) => {
+        const chunks: string[] = [];
+        const abort = new AbortController();
+        await fixture.service.openEvents({
+          userId: fixture.userId,
+          appId: fixture.appId,
+          sessionId: fixture.sessionId,
+          signal: abort.signal,
+          write: (chunk) => chunks.push(chunk),
+          end: () => undefined,
+        });
+        const events = () =>
+          chunks
+            .filter((chunk) => chunk.startsWith("event: changed"))
+            .map((chunk) => (JSON.parse(chunk.split("data: ")[1]!) as { kinds: string[] }).kinds);
+        return { abort, events };
+      };
+
+      const none = makeFixture({ access: "none" });
+      const noneStream = await open(none);
+      none.realtime.publishConnectionsChanged(none.userId);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(noneStream.events()).toEqual([]);
+      noneStream.abort.abort();
+
+      const fixture = makeFixture({ access: "read" });
+      const stream = await open(fixture);
+      fixture.realtime.publishConnectionsChanged(fixture.userId);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(stream.events()).toEqual([["connections"]]);
+      fixture.realtime.sendToUsers([fixture.userId], {
+        type: "host.agent-working-in",
+      } as never);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(stream.events().at(-1)).toEqual(["connections"]);
+      fixture.realtime.wake("3", new Set(["shell"]));
+      await vi.advanceTimersByTimeAsync(150);
+      expect(stream.events().at(-1)).toEqual(["tasks", "requests", "connections"]);
+      stream.abort.abort();
+    } finally {
+      vi.useRealTimers();
     }
   });
 

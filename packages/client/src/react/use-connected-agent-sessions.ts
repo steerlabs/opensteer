@@ -3,11 +3,11 @@ import { shownTarget } from "../host/approved-app-names.js";
 import { useApprovedAppNames } from "./use-approved-app-names.js";
 import type { ChatScreenHost } from "../host/chat-screen-host.js";
 import type { HostSnapshot, ThreadSummary, WaitingRequestView } from "../host/client.js";
-import { connectedAgentsNow, connectedAgentsSidebar } from "../host/connected-agents-now.js";
+import { connectedAgentsNow } from "../host/connected-agents-now.js";
 import { threadInDirectory } from "../host/host-snapshot-selectors.js";
 import type { HostSnapshotSource } from "../host/host-snapshot-store.js";
 import { useHostSelector } from "./use-host-snapshot.js";
-import type { AgentLiveWork, AgentOperationView, ConnectedAgentActivity } from "@opensteer/core";
+import type { AgentLiveWork, AgentOperationView } from "@opensteer/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 function selectTasks(snapshot: HostSnapshot, connectionId: string | undefined) {
@@ -199,60 +199,4 @@ export function useConnectedAgentWork(
     [liveWork, names, profiles, tasks, waitingRequests],
   );
   return { view, tasks, activity, refresh };
-}
-
-type ConnectedActivityByConnection = Readonly<Record<string, ConnectedAgentActivity>>;
-const noConnectedActivity: ConnectedActivityByConnection = {};
-
-function sameConnectedActivity(a: ConnectedActivityByConnection, b: ConnectedActivityByConnection) {
-  if (a === b) return true;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
-}
-
-/**
- * Unified connected-agents sidebar state: combines live direct-work sessions, pending requests,
- * and witnessed MCP activity across all tools with zero extra RPC reads while idle.
- */
-export function useConnectedAgentsSidebar(
-  hostClient: HostSnapshotSource & {
-    readonly rpc: Pick<
-      ChatScreenHost["rpc"],
-      "threads.activity" | "integration.computer.apps.approved"
-    >;
-  },
-  dismissedBefore?: Readonly<Record<string, string>>,
-) {
-  const work = useConnectedAgentWork(hostClient, undefined, false);
-  const connectedActivity = useHostSelector(
-    hostClient,
-    (snapshot) => snapshot.connectedAgentActivity ?? noConnectedActivity,
-    sameConnectedActivity,
-  );
-  const hasCalmRecent = useMemo(
-    () =>
-      Object.values(connectedActivity).some(
-        (notice) => !notice.cleared && notice.items.some((item) => !item.inFlight),
-      ),
-    [connectedActivity],
-  );
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!hasCalmRecent) return;
-    const timer = setInterval(() => setTick((value) => value + 1), 30_000);
-    return () => clearInterval(timer);
-  }, [hasCalmRecent]);
-  const sidebar = useMemo(
-    () =>
-      connectedAgentsSidebar({
-        work: work.view,
-        activity: connectedActivity,
-        dismissedBefore,
-        now: new Date(),
-      }),
-    // `tick` intentionally refreshes relative timestamps ("just now" -> "1m") while calm rows dwell.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [work.view, connectedActivity, dismissedBefore, tick],
-  );
-  return { sidebar, work: work.view, connectedActivity };
 }

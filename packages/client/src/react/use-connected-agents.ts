@@ -38,7 +38,7 @@ const empty: ConnectedAgentsSnapshot = {
 const detachedSubscribe = () => () => {};
 const detachedSnapshot = () => empty;
 
-/** Mounted only by Settings; construction and normal Host attachment perform no reads. */
+/** Mounted by Settings and the Agents door while open; construction and Host attachment read nothing. */
 export function useConnectedAgents(client: HostClient | null) {
   const resource = useMemo(() => (client ? connectedAgentsClient(client) : null), [client]);
   useEffect(() => resource?.start(), [resource]);
@@ -218,21 +218,22 @@ export function useConnectedAgentActivity(
 ): ConnectedAgentActivity | undefined {
   const [result, setResult] = useState<{
     client: HostClient;
-    key: string;
+    connectionId: string;
     page: Parameters<typeof connectedAgentActivity>[0] | null;
   }>();
-  const key = `${connectionId}:${revision ?? ""}`;
   useEffect(() => {
     const controller = new AbortController();
     const receive = (page: Parameters<typeof connectedAgentActivity>[0] | null) => {
-      if (!controller.signal.aborted) setResult({ client, key, page });
+      if (!controller.signal.aborted) setResult({ client, connectionId, page });
     };
     void client.rpc["connections.activity"]({ connectionId }, { signal: controller.signal })
       .then(unwrapRpcResult)
       .then(receive, () => receive(null));
     return () => controller.abort();
-  }, [client, connectionId, key]);
-  const current = result?.client === client && result.key === key ? result : undefined;
+  }, [client, connectionId, revision]);
+  // Read again, the last page stays until the new one lands: what it did never blanks.
+  const current =
+    result?.client === client && result.connectionId === connectionId ? result : undefined;
   // The person reads Recent activity: a Mac app there goes by the name they approved.
   const names = useApprovedAppNames(
     client,

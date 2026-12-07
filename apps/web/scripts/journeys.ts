@@ -20,7 +20,6 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "browser-navigation", seconds: 2 },
   { name: "browser-sleep", seconds: 65 },
   { name: "computer-windows", seconds: 2 },
-  { name: "connected-agents-now", seconds: 14 },
   { name: "connection-consent-scroll", seconds: 8 },
   { name: "large-transcript", seconds: 5 },
   { name: "long-thread", seconds: 52 },

@@ -21,7 +21,6 @@ import { RequestHold } from "./request-hold.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 import { operationArgumentDigest } from "../agent-sessions/agent-session-service.js";
 import { ProductToolHandlers } from "./handlers/product.js";
-import { ConnectedAgentActivityTracker } from "./connected-agent-activity.js";
 import { connectionCredentialPrefix } from "./connections/connection-authenticator.js";
 import { mcpLegacyResourcePath, mcpResourcePath } from "./connections/connection-oauth.js";
 import { registerConnectionRoutes } from "./connections/connection-routes.js";
@@ -893,7 +892,6 @@ describe("Opensteer MCP spine", () => {
       // Frames that follow no change to a connection's row re-check nothing: what an agent is
       // doing, its own task create, Requests, notices, and what a device holds.
       for (const type of [
-        "host.connected-agent-activity",
         "host.agent-working-in",
         "host.tasks-changed",
         "host.requests-changed",
@@ -2065,57 +2063,6 @@ describe("stateless connected-agent calls", () => {
       await Promise.all([...pending, ...seventhCalls]);
     } finally {
       held.release();
-      await f.service.close();
-    }
-  });
-
-  it("tells activity a failed call tried, never that it did, and a refused call nothing at all", async () => {
-    const f = fixture();
-    const notices: import("@opensteer/core").ConnectedAgentActivity[] = [];
-    const tracker = new ConnectedAgentActivityTracker((_owner, notice) => notices.push(notice), {
-      coalesceMs: 0,
-    });
-    const service = new OpensteerMcpService({ ...f.options, connectedAgentActivity: tracker });
-    const caller = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
-    const owner = caller.userId;
-    const summary = () =>
-      tracker.current(owner)[0]?.items.find(({ key }) => key === `task:${f.thread.id}`);
-    try {
-      f.handlers.opensteer_task_wait = async () => {
-        throw new OpensteerError({ code: "conflict", message: "Not now" });
-      };
-      const failed = await service.callToolResult(
-        "connection",
-        "opensteer_task_wait",
-        { taskId: f.thread.id },
-        { operationKey: "failed" },
-      );
-      expect(failed).toMatchObject({ isError: true });
-      expect(summary()).toMatchObject({ inFlight: false, summary: "Tried to check a task" });
-
-      f.handlers.opensteer_task_wait = async () =>
-        ({ status: "running", items: [], hasMore: false }) as never;
-      await service.callToolResult(
-        "connection",
-        "opensteer_task_wait",
-        { taskId: f.thread.id },
-        { operationKey: "done" },
-      );
-      expect(summary()).toMatchObject({ inFlight: false, summary: "Checked a task" });
-
-      // Refused before it ran (a task outside what the store gives this owner): never begun.
-      tracker.clear();
-      const outside = createId("thread");
-      await service.callToolResult(
-        "connection",
-        "opensteer_task_wait",
-        { taskId: outside },
-        { operationKey: "outside" },
-      );
-      expect(tracker.current(owner)).toEqual([]);
-    } finally {
-      tracker.clear();
-      await service.close();
       await f.service.close();
     }
   });

@@ -27,7 +27,7 @@ const slotLabels: Record<AppUiSlot, string> = {
 function accessDescription(access: AppApiAccess): string {
   switch (access) {
     case "read":
-      return "Can read your tasks, messages, pending requests, open tabs, apps, and automations. Data it reads may leave the app. Versions share browser storage.";
+      return "Can read your tasks, messages, pending requests, open tabs, apps, automations, and connected agents with what each did and where. Data it reads may leave the app. Versions share browser storage.";
     case "read-write":
       return "Can read the above, organize tasks and tabs, and start or message approval-required tasks. Data it reads may leave the app. Versions share browser storage.";
     default:

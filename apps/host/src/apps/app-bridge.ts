@@ -35,9 +35,11 @@ import { z } from "zod";
 import type { TabService } from "../tabs/tab-service.js";
 import type { ThreadService } from "../threads/thread-service.js";
 import type { TriggerService } from "../triggers/trigger-service.js";
+import { appConnectionReads, type AppConnectionReads } from "./app-connections.js";
 import type { AppService } from "./app-service.js";
 
-export type AppBridgeEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv";
+export type AppBridgeEventKind =
+  "tasks" | "tabs" | "requests" | "apps" | "automations" | "connections" | "kv";
 
 export interface AppBridgeInfo {
   readonly available: true;
@@ -79,6 +81,8 @@ export interface AppBridgeServiceOptions {
     "observe" | "observeScopes" | "observeResources" | "onSessionClosed"
   >;
   readonly runners?: Pick<RunnerRegistry, "isAvailable" | "canRunHarness">;
+  /** The owner's connected agents as apps read them; built on `store.database` when absent. */
+  readonly connections?: AppConnectionReads;
   readonly activeRunIdForThread?: (threadId: ThreadId) => Promise<RunId | null>;
   readonly now?: () => number;
 }
@@ -141,6 +145,13 @@ const requestsListParamsSchema = z.strictObject({
   status: z.enum(["pending"]).optional(),
   taskId: ThreadIdSchema.optional(),
   limit: z.number().int().min(1).max(100).optional(),
+});
+
+const connectionsListParamsSchema = z.strictObject({});
+
+const connectionsActivityParamsSchema = z.strictObject({
+  connectionId: z.string().min(1).max(255),
+  before: z.string().min(1).max(200).optional(),
 });
 
 const tabsListParamsSchema = z.strictObject({
@@ -211,6 +222,8 @@ const methodMetadata: Readonly<Record<string, { tier: MethodTier; write: boolean
   "tasks.list": { tier: "read", write: false },
   "tasks.get": { tier: "read", write: false },
   "requests.list": { tier: "read", write: false },
+  "connections.list": { tier: "read", write: false },
+  "connections.activity": { tier: "read", write: false },
   "tabs.list": { tier: "read", write: false },
   "apps.list": { tier: "read", write: false },
   "automations.list": { tier: "read", write: false },
@@ -303,7 +316,15 @@ function mapResourceKinds(kinds: ReadonlySet<PersonalResourceKind>): AppBridgeEv
 function mapRealtimeNotice(notice: HostToClientMessage): AppBridgeEventKind[] {
   if (notice.type === "host.apps.changed") return ["apps"];
   if (notice.type === "host.triggers-changed") return ["automations"];
+  // A connection was approved, changed or ended; or one of its operations started or stopped
+  // running. Both are what Settings' connected agents list rereads on.
+  if (notice.type === "host.connections-changed" || notice.type === "host.agent-working-in")
+    return ["connections"];
   return [];
+}
+
+function taskNotFound(): OpensteerError {
+  return new OpensteerError({ code: "not_found", message: "Task not found." });
 }
 
 export class AppBridgeService {
@@ -315,6 +336,7 @@ export class AppBridgeService {
   readonly #triggers: AppBridgeServiceOptions["triggers"];
   readonly #realtime: AppBridgeServiceOptions["realtime"];
   readonly #runners: AppBridgeServiceOptions["runners"];
+  readonly #connections: AppConnectionReads | null;
   readonly #activeRunIdForThread: NonNullable<AppBridgeServiceOptions["activeRunIdForThread"]>;
   readonly #now: () => number;
 
@@ -333,6 +355,9 @@ export class AppBridgeService {
     this.#triggers = options.triggers;
     this.#realtime = options.realtime;
     this.#runners = options.runners;
+    this.#connections =
+      options.connections ??
+      (options.store.database ? appConnectionReads(options.store.database) : null);
     this.#now = options.now ?? (() => Date.now());
     this.#activeRunIdForThread =
       options.activeRunIdForThread ??
@@ -543,8 +568,10 @@ export class AppBridgeService {
     // Only subscribe to Host-wide data invalidations when API access is granted (prevents timing side-channels).
     if (status.access !== "none") {
       unsubs.push(
+        // A connected agent's operation is admitted and settled through its session's task, so
+        // its activity changes with the same wake as tasks and requests.
         this.#realtime.observeScopes(["shell", "deployment"], () => {
-          emit(["tasks", "requests"]);
+          emit(["tasks", "requests", "connections"]);
         }),
       );
       unsubs.push(
@@ -575,6 +602,25 @@ export class AppBridgeService {
       }
     }, sseHeartbeatMs);
     heartbeatTimer.unref();
+  }
+
+  /**
+   * A task as an app may see it: one of the owner's listed tasks, never a connected agent's
+   * session task (`nativeOnly`), which reads exactly as a task that does not exist.
+   */
+  async #task(userId: UserId, taskId: ThreadId): Promise<Thread> {
+    const thread = await this.#store.getThreadForOwner(taskId, userId, undefined, true);
+    if (!thread || !thread.listed) throw taskNotFound();
+    return thread;
+  }
+
+  #connectionReads(): AppConnectionReads {
+    if (!this.#connections)
+      throw new OpensteerError({
+        code: "internal",
+        message: "Connected agents are not available on this Home.",
+      });
+    return this.#connections;
   }
 
   #notifyKv(appId: AppId): void {
@@ -715,7 +761,7 @@ export class AppBridgeService {
         } = parseOrBadRequest(tasksListParamsSchema, rawParams);
         const needle = query?.trim().toLowerCase();
         const normalizedFolder = folder ? normalizeThreadFolder(folder) : null;
-        const threads = await this.#store.listThreadsForOwner(userId, 500);
+        const threads = await this.#store.listThreadsForOwner(userId, 500, { nativeOnly: true });
         const filtered = threads
           .filter((thread) => thread.listed)
           .filter((thread) => includeDone || thread.doneAt === null)
@@ -730,17 +776,13 @@ export class AppBridgeService {
       }
       case "tasks.get": {
         const { taskId, limit = 50 } = parseOrBadRequest(tasksGetParamsSchema, rawParams);
-        const [thread, page] = await Promise.all([
-          this.#store.getThreadForOwner(taskId, userId),
-          this.#store.threadMessagePageForOwner({
-            threadId: taskId,
-            ownerId: userId,
-            maxItems: limit,
-          }),
-        ]);
-        if (!thread || !thread.listed || !page) {
-          throw new OpensteerError({ code: "not_found", message: "Task not found." });
-        }
+        const thread = await this.#task(userId, taskId);
+        const page = await this.#store.threadMessagePageForOwner({
+          threadId: taskId,
+          ownerId: userId,
+          maxItems: limit,
+        });
+        if (!page) throw taskNotFound();
         return {
           task: summarizeTask(thread),
           messages: page.messages.map(summarizeMessage),
@@ -749,22 +791,51 @@ export class AppBridgeService {
       case "requests.list": {
         const { taskId, limit = 50 } = parseOrBadRequest(requestsListParamsSchema, rawParams);
         const page = await this.#store.requests.waitingOnUserPage({ userId, limit });
-        const filtered = page.requests.filter(
-          (item) =>
-            !taskId ||
-            item.request.originatingThreadId === taskId ||
-            item.presentation?.threadId === taskId,
+        // A connected agent's direct ask names the connection that asked, never its session's
+        // hidden task; only the owner's own tasks are named by id.
+        const sessionIds = page.requests.flatMap(({ request }) =>
+          request.originatingAgentSessionId ? [request.originatingAgentSessionId] : [],
         );
+        const sessionConnections =
+          sessionIds.length && this.#connections
+            ? await this.#connections.connectionsOfSessions(userId, sessionIds)
+            : new Map<string, string>();
+        const summaries = page.requests.map((item) => {
+          const sessionId = item.request.originatingAgentSessionId;
+          const connectionId = sessionId ? sessionConnections.get(sessionId) : undefined;
+          return {
+            matches: (id: ThreadId) =>
+              !sessionId &&
+              (item.request.originatingThreadId === id || item.presentation?.threadId === id),
+            summary: {
+              id: item.request.id,
+              threadId: sessionId
+                ? null
+                : (item.presentation?.threadId ?? item.request.originatingThreadId),
+              ...(connectionId ? { connectionId } : {}),
+              kind: item.request.kind,
+              status: item.request.status,
+              title: summarizeRequestTitle(item.request),
+              createdAt: item.request.createdAt,
+            },
+          };
+        });
         return {
-          requests: filtered.map((item) => ({
-            id: item.request.id,
-            threadId: item.presentation?.threadId ?? item.request.originatingThreadId,
-            kind: item.request.kind,
-            status: item.request.status,
-            title: summarizeRequestTitle(item.request),
-            createdAt: item.request.createdAt,
-          })),
+          requests: summaries
+            .filter(({ matches }) => !taskId || matches(taskId))
+            .map(({ summary }) => summary),
         };
+      }
+      case "connections.list": {
+        parseOrBadRequest(connectionsListParamsSchema, rawParams);
+        return { connections: await this.#connectionReads().list(userId) };
+      }
+      case "connections.activity": {
+        const { connectionId, before } = parseOrBadRequest(
+          connectionsActivityParamsSchema,
+          rawParams,
+        );
+        return await this.#connectionReads().activity(userId, connectionId, before);
       }
       case "tabs.list": {
         const { kind } = parseOrBadRequest(tabsListParamsSchema, rawParams);
@@ -844,10 +915,7 @@ export class AppBridgeService {
       }
       case "tasks.send": {
         const { taskId, text } = parseOrBadRequest(tasksSendParamsSchema, rawParams);
-        const thread = await this.#store.getThreadForOwner(taskId, userId);
-        if (!thread || !thread.listed) {
-          throw new OpensteerError({ code: "not_found", message: "Task not found." });
-        }
+        const thread = await this.#task(userId, taskId);
         // Security invariant: prevent prompt injection into higher-privilege tasks.
         if (thread.accessMode !== "approval-required") {
           throw new OpensteerError({
@@ -874,10 +942,7 @@ export class AppBridgeService {
       }
       case "tasks.update": {
         const { taskId, title, done, icon } = parseOrBadRequest(tasksUpdateParamsSchema, rawParams);
-        let thread = await this.#store.getThreadForOwner(taskId, userId);
-        if (!thread || !thread.listed) {
-          throw new OpensteerError({ code: "not_found", message: "Task not found." });
-        }
+        let thread = await this.#task(userId, taskId);
         if (title !== undefined) {
           thread = (
             await this.#commands.renameThread({
@@ -912,10 +977,7 @@ export class AppBridgeService {
       }
       case "tasks.interrupt": {
         const { taskId } = parseOrBadRequest(tasksInterruptParamsSchema, rawParams);
-        const thread = await this.#store.getThreadForOwner(taskId, userId);
-        if (!thread || !thread.listed) {
-          throw new OpensteerError({ code: "not_found", message: "Task not found." });
-        }
+        await this.#task(userId, taskId);
         const runId = await this.#activeRunIdForThread(taskId);
         if (!runId) return { interrupted: false };
         await this.#threads.interrupt(

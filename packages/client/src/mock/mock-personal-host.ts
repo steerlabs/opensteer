@@ -69,9 +69,6 @@ interface SocketState {
   attached?: boolean;
 }
 type LiveWorkByTask = Readonly<Record<string, AgentLiveWork>>;
-type ConnectedActivityByConnection = Readonly<
-  Record<string, import("@opensteer/core").ConnectedAgentActivity>
->;
 
 /** The live-work notices that take a socket from `before` to `after`, as the Home sends them. */
 function tellLiveWork(socket: MockPersonalSocket, before: LiveWorkByTask, after: LiveWorkByTask) {
@@ -92,25 +89,6 @@ function tellLiveWork(socket: MockPersonalSocket, before: LiveWorkByTask, after:
       });
 }
 
-function tellConnectedActivity(
-  socket: MockPersonalSocket,
-  before: ConnectedActivityByConnection,
-  after: ConnectedActivityByConnection,
-) {
-  for (const [connectionId, notice] of Object.entries(after))
-    if (before[connectionId] !== notice)
-      socket.deliver({ type: "host.connected-agent-activity", ...notice });
-  for (const [connectionId, notice] of Object.entries(before))
-    if (!after[connectionId])
-      socket.deliver({
-        type: "host.connected-agent-activity",
-        connectionId,
-        agent: notice.agent,
-        items: [],
-        cleared: true,
-      });
-}
-
 export class MockPersonalHost {
   readonly client: MockHostClient;
   readonly sockets = new Set<MockPersonalSocket>();
@@ -119,13 +97,11 @@ export class MockPersonalHost {
   #through = "0";
   /** What each session is doing now, as last told to every attached socket. */
   #liveWork: LiveWorkByTask;
-  #connectedActivity: ConnectedActivityByConnection;
 
   constructor(client = new MockHostClient({ latencyMs: 0 })) {
     this.client = client;
     this.#through = String(client.getSnapshot().revision);
     this.#liveWork = client.getSnapshot().agentLiveWork ?? {};
-    this.#connectedActivity = client.getSnapshot().connectedAgentActivity ?? {};
     this.#release = client.subscribe(() => {
       // As the Home: each session's whole state to every attached socket when it changes.
       const live = client.getSnapshot().agentLiveWork ?? {};
@@ -134,13 +110,6 @@ export class MockPersonalHost {
         this.#liveWork = live;
         for (const [socket, state] of this.#states)
           if (state.attached) tellLiveWork(socket, before, live);
-      }
-      const activity = client.getSnapshot().connectedAgentActivity ?? {};
-      if (activity !== this.#connectedActivity) {
-        const before = this.#connectedActivity;
-        this.#connectedActivity = activity;
-        for (const [socket, state] of this.#states)
-          if (state.attached) tellConnectedActivity(socket, before, activity);
       }
       const revision = String(client.getSnapshot().revision);
       if (BigInt(revision) <= BigInt(this.#through)) return;
@@ -284,7 +253,6 @@ export class MockPersonalHost {
         // As the Home: each session's state again on this socket as it attaches.
         state.attached = true;
         tellLiveWork(socket, {}, this.#liveWork);
-        tellConnectedActivity(socket, {}, this.#connectedActivity);
         break;
       }
       case "client.subscribe":

@@ -644,15 +644,21 @@ export class AgentConnectionStore {
   }
   async list(
     userId: UserId,
-    options: { readonly includeRevoked?: boolean } = {},
+    options: {
+      readonly includeRevoked?: boolean;
+      /** Only these connections, when named: one row's standing without reading every row. */
+      readonly ids?: readonly string[];
+    } = {},
   ): Promise<AgentConnection[]> {
     await requirePersonalOwner(this.database, userId);
+    if (options.ids?.length === 0) return [];
     const now = this.now();
     const rows = await this.database
       .selectFrom("agentConnections")
       .selectAll()
       .select(connectionState(now).as("connectionState"))
       .where("userId", "=", userId)
+      .$if(options.ids !== undefined, (query) => query.where("id", "in", options.ids!))
       // An approval the agent never finished is not a connection: it is never listed.
       .where((eb) =>
         eb.or([eb("bridgeAccountId", "is not", null), eb("connectedAt", "is not", null)]),

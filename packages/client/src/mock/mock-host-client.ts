@@ -2238,7 +2238,10 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     "needsYou.get": async (input) =>
       rpcSuccess(mockNeedsYou(client.getSnapshot(), input.before, input.limit)),
     "connections.activity": async (input) =>
-      rpcSuccess({ ...client.agentActivity({ connectionId: input.connectionId }), commands: [] }),
+      rpcSuccess({
+        ...client.agentActivity({ connectionId: input.connectionId, before: input.before }),
+        commands: [],
+      }),
     "threads.activity": async (input) =>
       rpcSuccess({ ...client.agentActivity({ threadId: input.threadId }), commands: [] }),
     "connections.list": async (input) => {
@@ -5186,6 +5189,9 @@ export class MockHostClient implements HostClient {
       snapshot: this.#state.publishedSnapshot(),
       apps: this.#state.apps,
       nowIso: new Date().toISOString(),
+      connections: () => this.#state.listConnections(),
+      connectionActivity: (connectionId, before) =>
+        this.#state.agentActivity({ connectionId, before }),
     });
   }
 
@@ -5555,13 +5561,6 @@ export class MockHostClient implements HostClient {
     this.#state.mockAgentWork(options);
   }
 
-  /** Publishes witnessed MCP activity for connected agents, matching `host.connected-agent-activity`. */
-  mockConnectedAgentActivity(
-    notices: readonly import("@opensteer/core").ConnectedAgentActivity[],
-  ): void {
-    this.#state.mockConnectedAgentActivity(notices);
-  }
-
   /** For tests and journeys: the task's work takes this tab up now. */
   mockAgentTakesTab(tabId: string, threadId: string): void {
     this.#state.mockAgentTakesTab(tabId, threadId);
@@ -5634,7 +5633,11 @@ export class MockHostClient implements HostClient {
   }
 
   /** The preview's direct operations, newest first, as the Home's activity reads page them. */
-  agentActivity(filter: { readonly threadId?: string; readonly connectionId?: string }) {
+  agentActivity(filter: {
+    readonly threadId?: string;
+    readonly connectionId?: string;
+    readonly before?: string | undefined;
+  }) {
     return this.#state.agentActivity(filter);
   }
 
@@ -7132,16 +7135,27 @@ class MockHostState {
   }
 
   /** The preview's direct operations, newest first, as the Home's activity reads page them. */
-  agentActivity(filter: { readonly threadId?: string; readonly connectionId?: string }) {
+  /** Newest first, 50 a page; `before` is the `nextBefore` of the page above, as the Home pages. */
+  agentActivity(filter: {
+    readonly threadId?: string;
+    readonly connectionId?: string;
+    readonly before?: string | undefined;
+  }) {
+    const key = (operation: AgentOperationView) => `${operation.createdAt}|${operation.id}`;
     const operations = this.#agentOperations
       .filter(
         ({ operation, connectionId }) =>
           (filter.threadId === undefined || operation.taskId === filter.threadId) &&
-          (filter.connectionId === undefined || connectionId === filter.connectionId),
+          (filter.connectionId === undefined || connectionId === filter.connectionId) &&
+          (filter.before === undefined || key(operation) < filter.before),
       )
       .map(({ operation }) => operation)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-    return { operations: operations.slice(0, 50), nextBefore: null };
+    const page = operations.slice(0, 50);
+    return {
+      operations: page,
+      nextBefore: operations.length > page.length ? key(page.at(-1)!) : null,
+    };
   }
   listConnections(includeRevoked = false) {
     return this.connections
@@ -9071,18 +9085,6 @@ class MockHostState {
       agentLiveWork,
       ...(pooled ? { browserPools: pooled } : {}),
     });
-  }
-
-  /** Publishes witnessed MCP activity for connected agents, matching `host.connected-agent-activity`. */
-  mockConnectedAgentActivity(
-    notices: readonly import("@opensteer/core").ConnectedAgentActivity[],
-  ): void {
-    const next = { ...this.snapshot.connectedAgentActivity };
-    for (const notice of notices) {
-      if (notice.cleared || !notice.items.length) delete next[notice.connectionId];
-      else next[notice.connectionId] = notice;
-    }
-    this.update({ ...this.snapshot, connectedAgentActivity: next });
   }
 
   /** The task's work takes this tab up now, as the Home publishes it: held, acting, since now. */

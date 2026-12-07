@@ -14,7 +14,6 @@ import { PluginChangeSchema, PluginEngineStateViewSchema } from "./plugins.js";
 
 import {
   AgentLiveWorkSchema,
-  ConnectedAgentActivitySchema,
   DeploymentIdSchema,
   DeploymentResumeCursorSchema,
 } from "@opensteer/core";
@@ -374,13 +373,6 @@ export const HostToClientMessageSchema = z.discriminatedUnion("type", [
     ...clientMessageBase,
     ...AgentLiveWorkSchema.shape,
     type: z.literal("host.agent-working-in"),
-  }),
-  // Witnessed MCP activity across all connected-agent tools (tasks, commands, discovery, direct
-  // work), for the Home's owner only: each notice is the connection's whole recent activity.
-  z.object({
-    ...clientMessageBase,
-    ...ConnectedAgentActivitySchema.shape,
-    type: z.literal("host.connected-agent-activity"),
   }),
   // The computers list changed — a Runner connected or disconnected, a computer
   // was added, renamed, or removed, or an access policy was written. It names

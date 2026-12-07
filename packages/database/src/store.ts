@@ -1411,8 +1411,12 @@ export class OpensteerStore {
     return countPlacedThreads(this.#database, environmentIds);
   }
 
-  async listThreadsForOwner(ownerId: UserId, limit = 10_000): Promise<readonly Thread[]> {
-    return threadStore.listThreadsForOwner(this.#database, ownerId, limit);
+  async listThreadsForOwner(
+    ownerId: UserId,
+    limit = 10_000,
+    options?: { readonly nativeOnly?: boolean },
+  ): Promise<readonly Thread[]> {
+    return threadStore.listThreadsForOwner(this.#database, ownerId, limit, options);
   }
   async ownerThreadPageForOwner(input: {
     readonly before?: string;

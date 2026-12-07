@@ -470,7 +470,7 @@ describe("focus never lands on the body", () => {
   });
 });
 
-describe("the Needs you pill", () => {
+describe("the Needs you strip", () => {
   it("opens the Needs you list, loads older requests, and opens one in the task it waits in", async () => {
     let askTask = "";
     await mount((source) => {
@@ -505,8 +505,7 @@ describe("the Needs you pill", () => {
     });
     const place = pageTab();
     const before = history.length;
-    const pill = element<HTMLButtonElement>(".side-needs");
-    await click(pill);
+    await click(element<HTMLButtonElement>(".side-needs-strip"));
     expect(history.length).toBe(before);
     expect(element('[role="dialog"]').textContent).toContain("Needs you");
     const earlier = [...document.querySelectorAll<HTMLButtonElement>("button")].find(

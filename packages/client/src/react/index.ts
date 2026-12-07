@@ -27,7 +27,6 @@ export * from "./use-personal-remote-access.js";
 export * from "./use-remote-access.js";
 export * from "./use-app-view.js";
 export * from "./use-connected-agent-history.js";
-export * from "./use-connected-agent-row-distinctions.js";
 export * from "./use-connected-agent-sessions.js";
 export * from "./use-session-stop.js";
 export * from "./use-connected-agents.js";
