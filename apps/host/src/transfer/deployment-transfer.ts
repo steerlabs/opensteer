@@ -22,6 +22,7 @@ import {
   type ArchiveWriteReport,
 } from "@opensteer/deployment-archive";
 import {
+  acquireDeploymentAuthorityLease,
   beginDeploymentAdoption,
   completeDeploymentAdoption,
   createDatabase,
@@ -34,6 +35,7 @@ import {
   OpensteerStore,
   type DatabaseSchema,
   type DeploymentAdoptionReport,
+  type DeploymentAuthorityLease,
 } from "@opensteer/database";
 import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
@@ -80,7 +82,8 @@ function openDatabase(config: HostConfig) {
   return createDatabase({
     applicationName: "opensteer-deployment-transfer",
     connectionString: config.databaseUrl,
-    maxConnections: 2,
+    // One more than the work needs: adoption keeps the authority lock on its own connection.
+    maxConnections: 3,
   });
 }
 
@@ -286,7 +289,11 @@ export async function adoptDeployment(
   );
   const database = openDatabase(config);
   let staged: { readonly work: string; readonly trees: readonly string[] } | undefined;
+  let authority: DeploymentAuthorityLease | undefined;
   try {
+    // The lock a Host takes to start, held on its own connection from the first check until the
+    // adoption completes: no Host migrates or starts this database while it is being adopted.
+    authority = await acquireDeploymentAuthorityLease(database);
     if (!(await databaseIsEmpty(database)))
       throw new OpensteerError({
         code: "conflict",
@@ -402,6 +409,7 @@ export async function adoptDeployment(
     if (staged)
       for (const path of [staged.work, ...staged.trees])
         await rm(path, { recursive: true, force: true });
+    await authority?.close().catch(() => undefined);
     await database.destroy();
   }
 }

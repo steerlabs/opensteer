@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { sql, type Kysely } from "kysely";
@@ -19,6 +20,7 @@ import { expect, it } from "vitest";
 import { createId, type DeploymentId, type EnvironmentId } from "@opensteer/core";
 import type { HostConfig } from "@opensteer/config";
 import {
+  acquireDeploymentAuthorityLease,
   beginDeploymentAdoption,
   databaseIsEmpty,
   deploymentAdoptionUnfinished,
@@ -711,6 +713,55 @@ it("refuses a live backup as a move, writing nothing", async () => {
       ),
     ).rejects.toThrow(/can only be restored/u);
     expect(await databaseIsEmpty(target.database)).toBe(true);
+    await destination.close();
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+it("holds the lock a Host takes to start, from its first check until it ends", async () => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-authority-")));
+  try {
+    const target = await emptyDatabase();
+    const destination = await computer("authority", target.url, scratch);
+    // A Host already owns this database: adoption refuses before it checks anything.
+    const host = await acquireDeploymentAuthorityLease(target.database);
+    await expect(
+      adoptDeployment(
+        destination.config,
+        { unauthenticatedPlain: Readable.from([]) },
+        { kind: "restore" },
+      ),
+    ).rejects.toThrow(/Another Host process already owns/u);
+    await host.close();
+
+    // While an adoption is reading its archive, a Host cannot start on the database.
+    const archive = new PassThrough();
+    // The adoption may not be reading yet when the archive stops; its own refusal is asserted.
+    archive.on("error", () => undefined);
+    const adopting = adoptDeployment(
+      destination.config,
+      { unauthenticatedPlain: archive },
+      { kind: "restore" },
+    ).catch((error: unknown) => error);
+    let refused = false;
+    for (let attempt = 0; attempt < 200 && !refused; attempt += 1) {
+      const lease = await acquireDeploymentAuthorityLease(target.database).catch(
+        (error: unknown) => error,
+      );
+      if (lease instanceof Error) {
+        expect(lease.message).toMatch(/Another Host process already owns/u);
+        refused = true;
+      } else {
+        await (lease as Awaited<ReturnType<typeof acquireDeploymentAuthorityLease>>).close();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+    expect(refused).toBe(true);
+    archive.destroy(new Error("the archive stopped"));
+    expect(await adopting).toBeInstanceOf(Error);
+    // Once the adoption ends, the lock is free again.
+    await (await acquireDeploymentAuthorityLease(target.database)).close();
     await destination.close();
   } finally {
     await rm(scratch, { recursive: true, force: true });
