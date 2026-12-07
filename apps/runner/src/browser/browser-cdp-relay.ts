@@ -1,30 +1,29 @@
-import { request as httpsRequest } from "node:https";
 import { randomBytes } from "node:crypto";
 import {
   createServer,
-  request as httpRequest,
   type IncomingMessage,
   type ServerResponse,
   type Server as HttpServer,
 } from "node:http";
 import { once } from "node:events";
-import type { RunnerConfig } from "@opensteer/config";
-import { allowsPlaintextRunnerTransport, RunnerIdSchema } from "@opensteer/core";
-import { BrowserSessionIdSchema, HostApiErrorSchema } from "@opensteer/protocol";
+import { RunnerIdSchema } from "@opensteer/core";
+import {
+  BrowserSessionIdSchema,
+  HostApiErrorSchema,
+  hostInternalRoutePaths,
+  hostRoute,
+} from "@opensteer/protocol";
+import { HostTransportError, type HostTransport } from "@opensteer/runner-client";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { z } from "zod";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 import { closeHttpServerNow, refuseConnection } from "@opensteer/shared/httpServer";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import {
-  browserAgentHostRoutePrefix,
   browserAgentRequestMaxBytes,
   browserAgentResponseMaxBytes,
 } from "@opensteer/protocol/browser-agent";
-import {
-  agentToolHostRoutePath,
-  AgentToolRelayRequestSchema,
-} from "@opensteer/protocol/agent-tool-relay";
+import { AgentToolRelayRequestSchema } from "@opensteer/protocol/agent-tool-relay";
 import { BrowserAgentBackendSchema } from "@opensteer/protocol/browser-actions";
 
 const maximumFrameBytes = 1_024 * 1_024;
@@ -49,7 +48,8 @@ export class BrowserCdpRelay {
   readonly #http: HttpServer;
   readonly #path: string;
   readonly #upstreamToken: () => string | Promise<string>;
-  readonly #upstreamUrl: URL;
+  readonly #hostTransport: HostTransport;
+  readonly #mode: "run" | "trigger" | "watch";
   readonly #websockets = new WebSocketServer({
     maxPayload: maximumFrameBytes,
     noServer: true,
@@ -63,21 +63,22 @@ export class BrowserCdpRelay {
   #suspended = false;
 
   constructor(options: {
-    readonly url: string;
+    readonly hostTransport: HostTransport;
+    readonly mode: "run" | "trigger" | "watch";
     /** The Host token current when each connection opens. */
     readonly token: () => string | Promise<string>;
-    readonly transport: Pick<RunnerConfig, "mode">;
   }) {
     this.#path = `/devtools/browser/${randomBytes(24).toString("base64url")}`;
     this.#upstreamToken = options.token;
-    this.#upstreamUrl = validateUpstream(new URL(options.url), options.transport);
+    this.#hostTransport = options.hostTransport;
+    this.#mode = options.mode;
     this.#http = createServer((request, response) => {
       const pathname = safePathname(request.url);
       const agentPath = pathname?.startsWith(`${this.#path}/agent/`)
         ? pathname.slice(`${this.#path}/agent/`.length)
         : undefined;
       const tools = pathname === `${this.#path}/tools/call`;
-      if (tools || agentPath === "pages/bind") {
+      if (this.#mode === "run" && (tools || agentPath === "pages/bind")) {
         if (request.method !== "POST") {
           response.writeHead(405).end();
           return;
@@ -88,7 +89,7 @@ export class BrowserCdpRelay {
         return;
       }
       const sessionId = this.#sessionIdFromPath(pathname, "backend");
-      if (request.method !== "GET" || !sessionId) {
+      if (this.#mode !== "run" || request.method !== "GET" || !sessionId) {
         response.writeHead(404).end();
         return;
       }
@@ -131,7 +132,9 @@ export class BrowserCdpRelay {
             );
             return;
           }
-          const backend = BrowserAgentBackendSchema.parse(await upstream.json());
+          const backend = BrowserAgentBackendSchema.parse(
+            await readBoundedJson(upstream, { maximumBytes: 16_384 }),
+          );
           if (controller.signal.aborted || this.#suspended || this.#closed) {
             response.writeHead(403).end();
             return;
@@ -150,9 +153,8 @@ export class BrowserCdpRelay {
     });
     this.#http.on("upgrade", (request, socket, head) => {
       const pathname = safePathname(request.url);
-      const actionsSessionId = this.#sessionIdFromPath(pathname, "actions");
-      const sessionId = actionsSessionId ?? this.#sessionIdFromPath(pathname);
-      if (!sessionId) {
+      const path = this.#webSocketPath(pathname);
+      if (!path) {
         refuseConnection(socket, 404, "Not Found");
         return;
       }
@@ -165,7 +167,7 @@ export class BrowserCdpRelay {
         return;
       }
       this.#websockets.handleUpgrade(request, socket, head, (downstream) => {
-        this.#attach(downstream, sessionId, actionsSessionId ? "actions" : "cdp");
+        this.#attach(downstream, path);
       });
     });
   }
@@ -241,6 +243,14 @@ export class BrowserCdpRelay {
     const fenced = () => this.#closed || this.#suspended || generation !== this.#generation;
     this.#negotiations.add(controller);
     response.once("close", () => controller.abort());
+    const replyToolOutcomeUnknown = (message: string) => {
+      response.writeHead(502, {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      });
+      response.end(JSON.stringify({ code: "outcome_unknown", error: message }));
+    };
+    let forwardedUpstream = false;
     try {
       const token = await this.#upstreamToken();
       if (fenced()) {
@@ -280,12 +290,13 @@ export class BrowserCdpRelay {
       });
       signal.throwIfAborted();
       if (tools) AgentToolRelayRequestSchema.parse(JSON.parse(body.toString("utf8")));
-      const url = new URL(this.#upstreamUrl);
-      url.protocol = url.protocol === "wss:" ? "https:" : "http:";
-      url.pathname = tools ? agentToolHostRoutePath : `${browserAgentHostRoutePrefix}/${path}`;
-      url.search = new URL(request.url ?? "", "http://relay.invalid").search;
-      const send = tools ? postTool : fetch;
-      const upstream = await send(url, {
+      const route = tools
+        ? hostInternalRoutePaths.agentTools
+        : hostInternalRoutePaths.browserAgentPages;
+      const search = new URL(request.url ?? "", "http://relay.invalid").search;
+      forwardedUpstream = true;
+      const upstream = await this.#hostTransport.fetch(route + search, {
+        expect: "any",
         method: request.method ?? "GET",
         headers: {
           authorization: `Bearer ${token}`,
@@ -293,9 +304,46 @@ export class BrowserCdpRelay {
           ...(deadlineAt === undefined ? {} : { "x-opensteer-deadline": String(deadlineAt) }),
         },
         ...(request.method === "POST" ? { body: body.toString("utf8") } : {}),
-        redirect: "error",
+        redirect: tools ? "manual" : "error",
         signal,
       });
+      if (upstream.status === 421) {
+        await upstream.body?.cancel();
+        if (tools) {
+          replyToolOutcomeUnknown(
+            "The Host returned HTTP 421 Misdirected Request; the action may have already taken effect.",
+          );
+          return;
+        }
+        if (fenced()) {
+          response.writeHead(403).end();
+          return;
+        }
+        response.writeHead(502, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
+        response.end(
+          JSON.stringify({
+            error: { message: "The Host returned HTTP 421 Misdirected Request." },
+          }),
+        );
+        return;
+      }
+      if (tools && upstream.status >= 300 && upstream.status < 400) {
+        await upstream.body?.cancel();
+        replyToolOutcomeUnknown(
+          "The Host returned an unexpected redirect before the reply finished; the action may have already taken effect.",
+        );
+        return;
+      }
+      if (tools && [502, 503, 504, 530].includes(upstream.status)) {
+        await upstream.body?.cancel();
+        replyToolOutcomeUnknown(
+          "The Host gateway failed before the reply finished; the action may have already taken effect.",
+        );
+        return;
+      }
       const result = await readBoundedJson(upstream, {
         maximumBytes: tools ? maximumBufferedBytes : browserAgentResponseMaxBytes,
         signal,
@@ -304,7 +352,13 @@ export class BrowserCdpRelay {
         return undefined;
       });
       if (fenced()) {
-        response.writeHead(403).end();
+        if (tools) {
+          replyToolOutcomeUnknown(
+            "This Run's tool access ended before the Host reply finished; the action may have already taken effect.",
+          );
+        } else {
+          response.writeHead(403).end();
+        }
         return;
       }
       if (tools) {
@@ -341,9 +395,22 @@ export class BrowserCdpRelay {
               },
         ),
       );
-    } catch {
-      if (!response.destroyed && !response.writableEnded)
-        response.writeHead(fenced() ? 403 : 502).end();
+    } catch (error) {
+      if (!response.destroyed && !response.writableEnded) {
+        if (
+          tools &&
+          forwardedUpstream &&
+          !(error instanceof HostTransportError && error.kind === "unreachable")
+        ) {
+          replyToolOutcomeUnknown(
+            fenced()
+              ? "This Run's tool access ended before the Host reply finished; the action may have already taken effect."
+              : "The Host connection was lost before the reply finished; the action may have already taken effect.",
+          );
+        } else {
+          response.writeHead(fenced() ? 403 : 502).end();
+        }
+      }
     } finally {
       this.#negotiations.delete(controller);
     }
@@ -368,36 +435,41 @@ export class BrowserCdpRelay {
     return BrowserSessionIdSchema.safeParse(segment).success ? segment : null;
   }
 
-  #endpoint(kind: "backend" | "actions" | "cdp", sessionId: string): URL {
-    const url = new URL(this.#upstreamUrl);
-    url.pathname = `${url.pathname.replace(/\/$/u, "").replace(/browser-cdp$/u, `browser-${kind}`)}/${sessionId}`;
-    return url;
+  #webSocketPath(pathname: string | null): string | null {
+    if (this.#mode !== "run") {
+      if (pathname !== this.#path) return null;
+      return this.#mode === "trigger"
+        ? hostInternalRoutePaths.triggerCdp
+        : hostInternalRoutePaths.watchCdp;
+    }
+    const actionsSessionId = this.#sessionIdFromPath(pathname, "actions");
+    const sessionId = actionsSessionId ?? this.#sessionIdFromPath(pathname);
+    if (!sessionId) return null;
+    return hostRoute(
+      actionsSessionId
+        ? hostInternalRoutePaths.browserSessionActions
+        : hostInternalRoutePaths.browserSessionCdp,
+      { sessionId },
+    );
   }
 
   async #backendResponse(sessionId: string, signal: AbortSignal): Promise<Response> {
-    const url = this.#endpoint("backend", sessionId);
-    url.protocol = url.protocol === "wss:" ? "https:" : "http:";
-    const discovery = await fetch(new URL("/.well-known/opensteer", url), {
-      redirect: "error",
-      signal,
-    });
-    if (!discovery.ok) throw new Error("Host discovery failed");
-    const { capabilities } = z
-      .object({ capabilities: z.array(z.string()) })
-      .parse(await readBoundedJson(discovery, { maximumBytes: 65_536 }));
-    if (!capabilities.includes("browser-backend-v1"))
-      return Response.json({ sessionId, backend: "cdp", version: 1 });
-    return fetch(url, {
-      headers: { authorization: `Bearer ${await this.#upstreamToken()}` },
-      redirect: "error",
-      signal,
-    });
+    return this.#hostTransport.fetch(
+      hostRoute(hostInternalRoutePaths.browserSessionBackend, { sessionId }),
+      {
+        expect: "any",
+        headers: { authorization: `Bearer ${await this.#upstreamToken()}` },
+        signal,
+      },
+    );
   }
 
-  #attach(downstream: WebSocket, sessionId: string, kind: "actions" | "cdp"): void {
+  #attach(downstream: WebSocket, path: string): void {
     const generation = this.#generation;
-    void Promise.resolve(this.#upstreamToken())
+    void Promise.resolve()
+      .then(this.#upstreamToken)
       .then((token) => {
+        if (!token) throw new Error("Browser access has ended");
         if (
           this.#closed ||
           this.#suspended ||
@@ -408,14 +480,11 @@ export class BrowserCdpRelay {
           downstream.terminate();
           return;
         }
-        const upstreamUrl = this.#endpoint(kind, sessionId);
         const connection = new RelayedConnection(
           downstream,
-          new WebSocket(upstreamUrl, {
-            followRedirects: false,
+          this.#hostTransport.webSocket(path, {
             headers: { authorization: `Bearer ${token}` },
             maxPayload: maximumFrameBytes,
-            perMessageDeflate: false,
           }),
           () => this.#connections.delete(connection),
         );
@@ -525,18 +594,6 @@ class RelayedConnection {
   }
 }
 
-function validateUpstream(url: URL, transport: Pick<RunnerConfig, "mode">): URL {
-  if (url.username || url.password || url.hash || url.search) {
-    throw new Error("Browser CDP URL cannot contain credentials, a query, or a fragment");
-  }
-  if (url.protocol === "https:") url.protocol = "wss:";
-  else if (url.protocol === "http:") url.protocol = "ws:";
-  if (url.protocol !== "wss:" && !allowsPlaintextRunnerTransport(transport.mode, url)) {
-    throw new Error("Browser CDP transport must use WSS outside an allowed loopback placement");
-  }
-  return url;
-}
-
 function sendBounded(
   socket: WebSocket,
   data: Buffer,
@@ -576,42 +633,4 @@ function safePathname(value: string | undefined): string | null {
   } catch {
     return null;
   }
-}
-
-/** Long Request holds use the caller/Run lifetime, without fetch's implicit header timeout. */
-function postTool(url: URL, options: RequestInit): Promise<Response> {
-  return new Promise((resolve, reject) => {
-    const send = url.protocol === "https:" ? httpsRequest : httpRequest;
-    const request = send(
-      url,
-      {
-        method: "POST",
-        headers: Object.fromEntries(new Headers(options.headers)),
-        ...(options.signal ? { signal: options.signal } : {}),
-      },
-      (response) => {
-        const chunks: Buffer[] = [];
-        let bytes = 0;
-        response.on("data", (chunk: Buffer) => {
-          bytes += chunk.byteLength;
-          if (bytes > maximumBufferedBytes) {
-            const error = new Error("Tool result exceeds the bounded tool transport");
-            request.destroy(error);
-            response.destroy(error);
-            reject(error);
-          } else chunks.push(chunk);
-        });
-        response.once("error", reject);
-        response.once("end", () =>
-          resolve(
-            new Response(Buffer.concat(chunks).toString("utf8"), {
-              status: response.statusCode ?? 502,
-            }),
-          ),
-        );
-      },
-    );
-    request.once("error", reject);
-    request.end(options.body);
-  });
 }

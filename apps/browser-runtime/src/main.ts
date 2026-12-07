@@ -142,7 +142,6 @@ async function start(config: ReturnType<typeof readBrowserRuntimeConfig>): Promi
       return config.relay
         ? await startBrowserRelay({
             bridgeToken: config.relay.bridgeToken,
-            controlCaPath: config.relay.controlCaPath,
             dataDirectory: config.relay.dataDirectory,
             enrollmentToken: config.relay.enrollmentToken,
             hostUrl: config.relay.hostUrl,
@@ -227,7 +226,6 @@ async function start(config: ReturnType<typeof readBrowserRuntimeConfig>): Promi
  */
 async function startBrowserRelay(options: {
   readonly bridgeToken: string;
-  readonly controlCaPath: string | undefined;
   readonly dataDirectory: string;
   readonly enrollmentToken: string | undefined;
   readonly hostUrl: URL;
@@ -259,7 +257,6 @@ async function startBrowserRelay(options: {
     transport: {
       hostOrigin: options.hostUrl,
       mode: options.mode,
-      ...(options.controlCaPath ? { controlCaPath: options.controlCaPath } : {}),
     },
     requestTicket: () => module.requestMediaUplinkTicket(),
     onLog: (message, fields) =>
@@ -275,7 +272,6 @@ async function startBrowserRelay(options: {
   const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
   const connection = new RunnerModuleConnection({
     bootId,
-    ...(options.controlCaPath ? { controlCaPath: options.controlCaPath } : {}),
     descriptor: (current): RunnerDescriptor => ({
       bootId,
       capabilities: [],

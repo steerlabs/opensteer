@@ -9,7 +9,7 @@ import {
   shippedHarnessCatalogEntry,
 } from "../packages/core/src/harness-catalog.js";
 import { describe, expect, it } from "vitest";
-import { hostInternalRoutePatterns } from "../apps/host/src/server/internal-routes.js";
+import { hostInternalRoutePatterns } from "../packages/protocol/src/host-routes.js";
 
 describe("container build context", () => {
   it("keeps every relative import the web build checks inside the web-assets stage's sources", async () => {
@@ -358,6 +358,7 @@ describe("container build context", () => {
     expect(caddy).toMatch(/@host_api path [^\n]* \/oauth\/mcp\/\*/u);
     expect(caddy).not.toContain("/internal/v1/channel-runtime");
     expect(caddy).not.toContain("/internal/v1/devices/connect");
+    expect(caddy).not.toContain("/internal/v1/egress");
   });
 });
 

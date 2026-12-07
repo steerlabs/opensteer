@@ -14,8 +14,11 @@ import {
   type RunnerConnectionFence,
 } from "@opensteer/protocol";
 import { WebSocketServer, type WebSocket } from "ws";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { consumeRunnerConfig, machineAccessRuntimeOptions, runRunnerDaemon } from "./main.js";
+import { ReconnectingHostConnection } from "./host/host-connection.js";
+import { RunnerRuntime } from "./runtime/runtime.js";
+import { PluginSyncManager } from "./skills/plugin-sync.js";
 import { harnessLaunchValidationHook } from "./shell/machine-access-setup.js";
 
 const canonicalHostKey =
@@ -39,20 +42,41 @@ describe("Runner machine access wiring", () => {
   // Runner started without the hook would silently omit access on every
   // sandboxed harness — the documented Claude cloud path.
   it("supplies the setup validation hook for every Runner kind", () => {
-    const runners = [
-      { controlCaPath: undefined, hostUrl: new URL("https://opensteer.example") },
-      { controlCaPath: "/etc/opensteer/control-ca.pem", hostUrl: new URL("http://127.0.0.1:4400") },
-    ] as const;
+    const options = machineAccessRuntimeOptions("/opt/opensteer/opensteer-native-fs");
 
-    for (const config of runners) {
-      const options = machineAccessRuntimeOptions(config, "/opt/opensteer/opensteer-native-fs");
-
-      expect(options.validationHook).toBe(harnessLaunchValidationHook);
-      expect(options.helperBinary).toBe("/opt/opensteer/opensteer-native-fs");
-      expect(options.hostUrl).toBe(config.hostUrl);
-      expect(options.controlCaPath).toBe(config.controlCaPath);
-    }
+    expect(options.validationHook).toBe(harnessLaunchValidationHook);
+    expect(options.helperBinary).toBe("/opt/opensteer/opensteer-native-fs");
   });
+});
+
+it("contains the Runner, reports shutdown proof, and releases the lock when plugin cleanup fails", async () => {
+  const directory = await temporaryDirectory();
+  const error = new Error("Plugin cache lock could not be acquired");
+  const closePlugins = vi.spyOn(PluginSyncManager.prototype, "close").mockRejectedValueOnce(error);
+  const closeRuntime = vi.spyOn(RunnerRuntime.prototype, "close");
+  const connect = vi.spyOn(ReconnectingHostConnection.prototype, "run").mockResolvedValueOnce();
+  const onShutdown = vi.fn();
+  await expect(
+    runRunnerDaemon(
+      {
+        ...configEnvironment(),
+        OPENSTEER_COMPUTER_USE_BRIDGE_URL: undefined,
+        OPENSTEER_NODE_EXECUTABLE: process.execPath,
+        OPENSTEER_RUNNER_DATA_DIR: directory,
+        OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
+        OPENSTEER_RUNNER_MODULES: "agents",
+      },
+      undefined,
+      { onShutdown },
+    ),
+  ).rejects.toBe(error);
+  expect(connect).toHaveBeenCalledTimes(1);
+  expect(closePlugins).toHaveBeenCalledTimes(1);
+  expect(closeRuntime).toHaveBeenCalledExactlyOnceWith(true);
+  expect(onShutdown).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ termination: "proven" }),
+  );
+  expect(await readdir(directory)).not.toContain(".runner.lock");
 });
 
 describe("Runner configuration", () => {
@@ -447,8 +471,6 @@ describe("reach-only Runner startup", () => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     },
-    // Startup launches native subprocesses alongside the full suite.
-    15_000,
   );
 });
 

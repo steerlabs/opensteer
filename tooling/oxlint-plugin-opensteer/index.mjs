@@ -6,6 +6,19 @@ import { defaultTestExclude, realBrowserTests } from "../../.github/scripts/ci-t
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const baseline = JSON.parse(readFileSync(new URL("./baseline.json", import.meta.url), "utf8"));
+const httpModules = ["node:http", "node:https", "http", "https"];
+const isUndiciModule = (specifier) =>
+  typeof specifier === "string" && (specifier === "undici" || specifier.startsWith("undici/"));
+export const runnerRawNetworkAllowlist = new Set([
+  "apps/runner/src/runtime/desktop-control.ts",
+  "apps/runner/src/computer-apps/computer-use-bridge-client.ts",
+  "apps/runner/src/computer-apps/computer-use-handler.ts",
+]);
+export const isRunnerRawNetworkCheckedPath = (file) =>
+  file.startsWith("apps/runner/src/") &&
+  !/\.test(?:-support)?\.tsx?$/.test(file) &&
+  !/(?:^|\/)test-fixtures\//.test(file) &&
+  !runnerRawNetworkAllowlist.has(file);
 const testFile = (file) =>
   /\.test(?:-support)?\.tsx?$/.test(file) || /^tests\/.*\.[cm]?[jt]sx?$/.test(file);
 const name = (node) => node?.name ?? node?.value;
@@ -362,5 +375,121 @@ const rules = {
       },
     };
   }),
+  "no-raw-host-network": rule(
+    "no-raw-host-network",
+    (source, report, file) => {
+      if (!isRunnerRawNetworkCheckedPath(file)) return {};
+      const message =
+        "Use HostTransport from @opensteer/runner-client instead of raw fetch, WebSocket, http(s).request, or undici in apps/runner/src.";
+      const isGlobalObject = (node) =>
+        node?.type === "Identifier" &&
+        (node.name === "globalThis" || node.name === "global") &&
+        !binding(source, node);
+      const isWsDefaultImport = (node) => {
+        if (node?.type !== "Identifier") return false;
+        const def = binding(source, node);
+        return (
+          def?.type === "ImportBinding" &&
+          def.parent.source.value === "ws" &&
+          def.node.type === "ImportDefaultSpecifier"
+        );
+      };
+      return {
+        CallExpression(node) {
+          if (
+            node.callee.type === "Identifier" &&
+            node.callee.name === "fetch" &&
+            !binding(source, node.callee)
+          ) {
+            report(node, message);
+            return;
+          }
+          if (
+            node.callee.type === "Identifier" &&
+            node.callee.name === "require" &&
+            !binding(source, node.callee) &&
+            node.arguments[0]?.type === "Literal" &&
+            isUndiciModule(node.arguments[0].value)
+          ) {
+            report(node, message);
+          }
+        },
+        MemberExpression(node) {
+          if (member(node) === "fetch" && isGlobalObject(node.object)) {
+            report(node, message);
+            return;
+          }
+          if (member(node) === "request" && node.object.type === "Identifier") {
+            const def = binding(source, node.object);
+            if (
+              def?.type === "ImportBinding" &&
+              httpModules.includes(def.parent.source.value) &&
+              (def.node.type === "ImportDefaultSpecifier" ||
+                def.node.type === "ImportNamespaceSpecifier")
+            ) {
+              report(node, message);
+            }
+          }
+        },
+        NewExpression(node) {
+          const callee = node.callee;
+          if (
+            (callee.type === "Identifier" &&
+              callee.name === "WebSocket" &&
+              !binding(source, callee)) ||
+            (callee.type === "MemberExpression" &&
+              member(callee) === "WebSocket" &&
+              isGlobalObject(callee.object)) ||
+            isWsDefaultImport(callee) ||
+            imported(source, callee, "WebSocket", ["ws"])
+          ) {
+            report(node, message);
+          }
+        },
+        ImportDeclaration(node) {
+          const specifier = node.source?.value;
+          if (isUndiciModule(specifier)) {
+            report(node, message);
+            return;
+          }
+          if (node.importKind === "type" || !httpModules.includes(specifier)) return;
+          for (const item of node.specifiers) {
+            if (
+              item.type === "ImportSpecifier" &&
+              item.importKind !== "type" &&
+              name(item.imported) === "request"
+            ) {
+              report(item, message);
+            }
+          }
+        },
+        ImportExpression(node) {
+          if (node.source?.type === "Literal" && isUndiciModule(node.source.value)) {
+            report(node, message);
+          }
+        },
+        ExportNamedDeclaration(node) {
+          const specifier = node.source?.value;
+          if (!specifier) return;
+          if (isUndiciModule(specifier)) {
+            report(node, message);
+            return;
+          }
+          if (node.exportKind === "type" || !httpModules.includes(specifier)) return;
+          for (const item of node.specifiers) {
+            if (item.exportKind !== "type" && name(item.local) === "request") {
+              report(item, message);
+            }
+          }
+        },
+        ExportAllDeclaration(node) {
+          if (isUndiciModule(node.source?.value)) {
+            report(node, message);
+          }
+        },
+      };
+    },
+    "all",
+  ),
 };
 export default { meta: { name: "opensteer" }, rules };

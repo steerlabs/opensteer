@@ -27,19 +27,14 @@
  * the interleavings only an isolated relay can stage, and the rest once each.
  */
 import { createId } from "@opensteer/core";
-import { runnerWebSocketTransport } from "@opensteer/runner-client";
+import { createHostTransport } from "@opensteer/runner-client";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { createConnection, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import { ShellRelay } from "./shell-relay.js";
-
-vi.mock("@opensteer/runner-client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@opensteer/runner-client")>();
-  return { ...actual, runnerWebSocketTransport: vi.fn(actual.runnerWebSocketTransport) };
-});
 
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -61,7 +56,7 @@ describe("shell relay lifecycle", () => {
     expect(host.authorizations()).toEqual(["Bearer token-a"]);
   });
 
-  it("never opens a Host connection for a request read under a Run that has let go", async () => {
+  it("never opens a Host connection for a request accepted under a Run that has let go", async () => {
     const host = await fakeHost();
     const target = createId("runner");
     const relay = await startRelay(host.url);
@@ -69,20 +64,16 @@ describe("shell relay lifecycle", () => {
     // The next Run, and the same Run bound a second time.
     for (const next of [binding("token-b", [target]), first]) {
       relay.relay.bind(first);
-      const held = holdNextTransport();
-      const client = connectClient(relay.socketPath, target);
-      await held.reached;
+      const client = connectClient(relay.socketPath, target, { deferSend: true });
+      await client.connected;
       // The Run lets go and the next takes the relay while the request is
-      // between reading its line and opening its Host connection, and the
-      // wait outlasts everything the suspend closed.
+      // still waiting to finish its request line.
       const suspended = relay.relay.suspend();
       relay.relay.bind(next);
       await suspended;
+      client.send();
       expect(await client.result).not.toMatchObject({ ok: true });
-      held.release();
-      // Long enough for a Host connection the relay wrongly opened to arrive.
-      await held.returned;
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await client.ended;
       expect(host.upgrades()).toBe(0);
       await relay.relay.suspend();
     }
@@ -148,7 +139,7 @@ async function startRelay(hostUrl: URL, validationTarget?: string) {
   const socketPath = join(directory, "relay.sock");
   const relay = new ShellRelay({
     socketPath,
-    transport: { controlCaPath: undefined, hostUrl, mode: "development" },
+    hostTransport: createHostTransport({ hostOrigin: hostUrl, mode: "development" }),
     validationTarget,
   });
   await relay.start();
@@ -157,26 +148,6 @@ async function startRelay(hostUrl: URL, validationTarget?: string) {
     await rm(directory, { force: true, recursive: true });
   });
   return { relay, socketPath };
-}
-
-/** The next relay connection waits after reading its line until released. */
-function holdNextTransport() {
-  let reached!: () => void;
-  let release!: () => void;
-  let returned!: () => void;
-  const reachedPromise = new Promise<void>((resolve) => (reached = resolve));
-  const released = new Promise<void>((resolve) => (release = resolve));
-  const returnedPromise = new Promise<void>((resolve) => (returned = resolve));
-  const original = vi.mocked(runnerWebSocketTransport).getMockImplementation();
-  vi.mocked(runnerWebSocketTransport).mockImplementationOnce(async (policy, path) => {
-    reached();
-    await released;
-    if (!original) throw new Error("The transport has no implementation");
-    const transport = await original(policy, path);
-    returned();
-    return transport;
-  });
-  return { reached: reachedPromise, release, returned: returnedPromise };
 }
 
 /** A Host shell endpoint that records who connected and echoes bytes. */
@@ -237,12 +208,22 @@ async function fakeHost(options: { readonly holdUpgrades?: boolean } = {}) {
 }
 
 /** One relay connection: its first response line, or why there was none. */
-function connectClient(socketPath: string, target: string) {
+function connectClient(
+  socketPath: string,
+  target: string,
+  options?: { readonly deferSend?: boolean },
+) {
   const socket = createConnection(socketPath);
   let output = "";
+  const connected = new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+  const send = () => {
+    if (!socket.destroyed && !socket.writableEnded) {
+      socket.write(`${JSON.stringify({ target })}\n`);
+    }
+  };
   const ended = new Promise<void>((resolve) => socket.once("close", () => resolve()));
   const result = new Promise<unknown>((resolve) => {
-    socket.once("connect", () => socket.write(`${JSON.stringify({ target })}\n`));
+    if (!options?.deferSend) socket.once("connect", send);
     socket.on("data", (chunk: Buffer) => {
       output += chunk.toString("utf8");
       const newline = output.indexOf("\n");
@@ -254,7 +235,7 @@ function connectClient(socketPath: string, target: string) {
   cleanups.push(async () => {
     socket.destroy();
   });
-  return { ended, result };
+  return { connected, ended, result, send };
 }
 
 async function exchange(socketPath: string, target: string): Promise<unknown> {

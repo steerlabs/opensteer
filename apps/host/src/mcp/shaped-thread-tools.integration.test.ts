@@ -2221,7 +2221,6 @@ describeStore("shaped agent task tools", (it) => {
         opensteer_task_queue: (call) => s.product.opensteer_task_queue(call),
       },
       store: storeFixture.store,
-      publicUrl: new URL("https://host.test"),
     });
     try {
       const options = { operationKey: randomUUID() };

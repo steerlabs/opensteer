@@ -75,7 +75,6 @@ export function hostServerTestDependencies(
     credentials: inert(),
     discovery: inert(),
     resourceRevisions: new ResourceRevisions(() => undefined),
-    egress: inert(),
     execution: inert(),
     harnessAuthenticationCoordinator: new HarnessAuthenticationCoordinator({
       harnesses: { getHarnessInstance: async () => null },
@@ -117,18 +116,24 @@ export function hostServerTestDependencies(
       service: inert(),
     },
     ...overrides,
-    agentTools: Object.assign(
-      {
-        options: {
-          callers: {
-            authenticate: async () => {
-              throw new Error("Unexpected agent call");
+    agentTools:
+      overrides.agentTools &&
+      typeof overrides.agentTools.handle === "function" &&
+      "options" in overrides.agentTools &&
+      overrides.agentTools.options !== undefined
+        ? overrides.agentTools
+        : (Object.assign(
+            {
+              options: {
+                callers: {
+                  authenticate: async () => {
+                    throw new Error("Unexpected agent call");
+                  },
+                },
+              },
             },
-          },
-        },
-      },
-      overrides.agentTools,
-    ) as HostServerDependencies["agentTools"],
+            overrides.agentTools,
+          ) as HostServerDependencies["agentTools"]),
     realtime:
       overrides.realtime instanceof RealtimeHub
         ? overrides.realtime

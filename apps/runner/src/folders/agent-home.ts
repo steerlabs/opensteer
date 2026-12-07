@@ -51,6 +51,12 @@ export interface AgentInstructions {
   readonly text: string;
 }
 
+export function agentInstructionsErrorMessage(error: unknown): string {
+  return error instanceof Error && error.message
+    ? error.message.slice(0, 500)
+    : "Agent home instructions could not be read";
+}
+
 /**
  * The one read of Agent home's AGENTS.md, made on the Agent home computer for a Run there and,
  * at the Host's request, for a Run away from it and the memory passes: Agent home still where it

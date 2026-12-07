@@ -16,6 +16,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { HostAuthenticator } from "../identity/auth.js";
 import { normalizeHostError } from "../server/http-errors.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
+import { canonicalRequestPathname } from "../server/runner-ingress.js";
 import {
   installWebSocketLiveness,
   scheduleWebSocketExpiration,
@@ -171,10 +172,8 @@ export function registerComputerUseDisplayRoutes(
   if (!inherited.length) throw new Error("Display routes need WebSocket upgrade handling");
   app.server.removeAllListeners("upgrade");
   app.server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-    let path: string;
-    try {
-      path = new URL(request.url ?? "", "http://host.invalid").pathname;
-    } catch {
+    const path = canonicalRequestPathname(request.url);
+    if (path === undefined) {
       socket.destroy();
       return;
     }

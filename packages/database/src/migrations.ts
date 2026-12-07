@@ -54,6 +54,10 @@ import {
   retiredHarnessConfigMigrationName,
 } from "./retired-harness-config-migration.js";
 export { retiredHarnessConfigMigrationName } from "./retired-harness-config-migration.js";
+import {
+  agentHomeInstructionsMigrationName,
+  applyAgentHomeInstructions,
+} from "./agent-home-instructions-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 export { tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import { createId, localMachineOwnerEmail } from "@opensteer/core";
@@ -1342,6 +1346,7 @@ export function migrationProvider(options?: {
                   await sql.raw(RETIRED_HARNESS_CONFIG_SQL).execute(database);
                 },
               },
+              [agentHomeInstructionsMigrationName]: { up: applyAgentHomeInstructions },
             }
           : {}),
       };

@@ -1,3 +1,5 @@
+import { createHostTransport } from "@opensteer/runner-client";
+import { hostInternalRoutePaths } from "@opensteer/protocol";
 import { readCodexCaptures } from "../agents/codex-capture.test-support.js";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { startHoldingHop, type HoldingHop } from "./machine-access-hop.test-support.js";
@@ -751,6 +753,7 @@ async function startRig(
       );
     }
     const hop = await startHoldingHop();
+    const shellTransport = createHostTransport({ hostOrigin: hop.url, mode: "development" });
     closers.push(() => hop.close());
     const probes: Probe[] = [];
     const Driver = options.warm === false ? ColdCodexHarnessDriver : CodexHarnessDriver;
@@ -801,9 +804,16 @@ async function startRig(
       },
       machineAccess: {
         helperBinary: nativeFsHelperBinary,
-        hostUrl: hop.url,
         validationHook: recordingHook(probes),
       },
+      wrapHostTransport: (transport) => ({
+        ...transport,
+        webSocket: (path, options) =>
+          (path.split("?", 1)[0] === hostInternalRoutePaths.shellConnect
+            ? shellTransport
+            : transport
+          ).webSocket(path, options),
+      }),
       ...(options.runCapabilityLifetimeSeconds
         ? { runCapabilityLifetimeSeconds: options.runCapabilityLifetimeSeconds }
         : {}),

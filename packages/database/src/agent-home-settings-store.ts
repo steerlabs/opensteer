@@ -4,13 +4,16 @@ import {
   UiThemeErrorSchema,
   UiThemeSummarySchema,
   type AgentHomeSettings,
+  type EnvironmentId,
   type UiThemeState,
   type UserId,
 } from "@opensteer/core";
 import {
   RunnerSettingsReportSchema,
+  sameRunnerConnectionFence,
   type AgentHomeSettingsFileView,
   type RunnerSettingsReport,
+  type RunnerConnectionFence,
 } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
@@ -18,15 +21,32 @@ import type { DatabaseSchema } from "./schema.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { assertPersonalOwner } from "./private-resource-owner.js";
 
-type Fence = Pick<
-  RunnerSettingsReport,
-  | "bootId"
-  | "connectionGeneration"
-  | "connectionId"
-  | "connectionLeaseId"
-  | "environmentId"
-  | "runnerId"
->;
+type Fence = RunnerConnectionFence & { readonly environmentId: EnvironmentId };
+
+/** Locks the authenticated Agent home source against Runner replacement during a report. */
+export async function lockAgentHomeReportSource(
+  transaction: Kysely<DatabaseSchema>,
+  authenticated: Fence,
+): Promise<UserId | null> {
+  const owner = await transaction
+    .selectFrom("personalSettings")
+    .select("ownerId")
+    .executeTakeFirst();
+  if (!owner) return null;
+  const personal = await assertPersonalOwner(transaction, owner.ownerId);
+  if (authenticated.runnerId !== personal.hostingComputerId) return null;
+  const live = await transaction
+    .selectFrom("runners")
+    .innerJoin("executionEnvironments", "executionEnvironments.runnerId", "runners.id")
+    .select("runners.id")
+    .where("runners.id", "=", authenticated.runnerId)
+    .where("runners.revokedAt", "is", null)
+    .where("runners.connectionGeneration", "=", String(authenticated.connectionGeneration))
+    .where("executionEnvironments.id", "=", authenticated.environmentId)
+    .forShare(["runners", "executionEnvironments"])
+    .executeTakeFirst();
+  return live ? owner.ownerId : null;
+}
 /** The last valid settings.json, its file status, and resolved UI theme state. */
 export interface AgentHomeSettingsState {
   readonly settings: AgentHomeSettings;
@@ -46,27 +66,14 @@ export async function reportAgentHomeSettings(
   input: RunnerSettingsReport,
 ): Promise<UserId | null> {
   const report = RunnerSettingsReportSchema.parse(input);
-  if (Object.entries(authenticated).some(([key, value]) => report[key as keyof Fence] !== value))
+  if (
+    !sameRunnerConnectionFence(authenticated, report) ||
+    authenticated.environmentId !== report.environmentId
+  )
     return null;
   return commitPersonalMutation(database, async (transaction, mutation) => {
-    const owner = await transaction
-      .selectFrom("personalSettings")
-      .select("ownerId")
-      .executeTakeFirst();
+    const owner = await lockAgentHomeReportSource(transaction, authenticated);
     if (!owner) return null;
-    const personal = await assertPersonalOwner(transaction, owner.ownerId);
-    if (authenticated.runnerId !== personal.hostingComputerId) return null;
-    const live = await transaction
-      .selectFrom("runners")
-      .innerJoin("executionEnvironments", "executionEnvironments.runnerId", "runners.id")
-      .select("runners.id")
-      .where("runners.id", "=", authenticated.runnerId)
-      .where("runners.revokedAt", "is", null)
-      .where("runners.connectionGeneration", "=", String(authenticated.connectionGeneration))
-      .where("executionEnvironments.id", "=", authenticated.environmentId)
-      .forShare(["runners", "executionEnvironments"])
-      .executeTakeFirst();
-    if (!live) return null;
     const before = await transaction
       .selectFrom("agentHomeSettings")
       .select(["fileStatus", "fileError", "settings", "uiTheme", "uiThemeError", "availableThemes"])
@@ -111,7 +118,7 @@ export async function reportAgentHomeSettings(
     if (!after || (before && isDeepStrictEqual(before, after))) return null;
     mutation.bumpResource("settings");
     mutation.bumpResource("harness");
-    return owner.ownerId;
+    return owner;
   });
 }
 

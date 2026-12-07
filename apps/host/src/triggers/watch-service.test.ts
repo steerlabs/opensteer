@@ -363,14 +363,12 @@ function options(
     browser: {
       hasBrowserProfiles: async () => false,
     },
-    browserCdpUrl: "wss://host.test/internal/v1/watch-cdp",
     controlTokens: {
       issue: () => ({
         expiresAt,
         token: "control-token",
       }),
     },
-    mcpUrl: "https://host.test/mcp",
     onChanged: overrides.onChanged ?? (() => undefined),
     onError: overrides.onError ?? (() => undefined),
     runners: {

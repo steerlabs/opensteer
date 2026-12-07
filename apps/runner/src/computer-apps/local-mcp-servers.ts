@@ -18,6 +18,8 @@ import {
   computerAppFrameFits,
   computerMcpLastOutputLabel,
   computerMcpMaxSessions,
+  hostInternalRoutePaths,
+  hostRoute,
   type HostIntegrationsMcpClose,
   type HostIntegrationsMcpMessage,
   type HostIntegrationsMcpOpen,
@@ -26,6 +28,7 @@ import {
   type RunnerIntegrationsMcpMessage,
   type RunnerIntegrationsMcpOpened,
 } from "@opensteer/protocol";
+import type { HostTransport } from "@opensteer/runner-client";
 
 export type LocalMcpFrame =
   | { readonly type: "runner.integrations.plugin-data.removed"; readonly pluginId: string }
@@ -71,24 +74,34 @@ interface Session {
  */
 export class LocalMcpServers {
   readonly #stateDirectory: string | undefined;
+  readonly #hostTransport: HostTransport | undefined;
   readonly #sessions = new Map<string, Session>();
   readonly #closing = new Map<Session, Promise<void>>();
   /** Bumped by every attach and detach; work begun under another one stops. */
   #generation = 0;
   #send: ((frame: LocalMcpFrame) => Promise<void>) | undefined;
+  #attachedHostTransport: HostTransport | undefined;
 
-  constructor(options: { readonly stateDirectory?: string } = {}) {
+  constructor(
+    options: {
+      readonly stateDirectory?: string;
+      readonly hostTransport?: HostTransport;
+    } = {},
+  ) {
     this.#stateDirectory = options.stateDirectory;
+    this.#hostTransport = options.hostTransport;
   }
-  attach(send: (frame: LocalMcpFrame) => Promise<void>): void {
+  attach(send: (frame: LocalMcpFrame) => Promise<void>, hostTransport?: HostTransport): void {
     this.detach();
     this.#send = send;
+    this.#attachedHostTransport = hostTransport;
   }
 
   /** The stream ended: every session ends with it, and every program it started. */
   detach(): void {
     this.#generation += 1;
     this.#send = undefined;
+    this.#attachedHostTransport = undefined;
     for (const [sessionId, session] of this.#sessions) {
       this.#sessions.delete(sessionId);
       session.closing = true;
@@ -109,17 +122,21 @@ export class LocalMcpServers {
       try {
         if (!this.#stateDirectory || !launch.pluginId)
           throw new Error("Plugin cache is unavailable");
+        const hostTransport = this.#hostTransport ?? this.#attachedHostTransport;
+        const packageDigest = launch.packageDigest;
         const copy = await launchPluginPackage({
           stateDirectory: this.#stateDirectory,
-          digest: launch.packageDigest,
+          digest: packageDigest,
           fetchSnapshot: async () => {
             if (!frame.packageSource) throw new Error("Package source is unavailable");
-            const response = await fetch(frame.packageSource.url, {
-              headers: { authorization: `Bearer ${frame.packageSource.token}` },
-              redirect: "error",
-              signal: AbortSignal.timeout(30_000),
-            });
-            if (!response.ok) throw new Error(`Plugin package fetch failed: ${response.status}`);
+            if (!hostTransport) throw new Error("Host transport is unavailable");
+            const response = await hostTransport.fetch(
+              hostRoute(hostInternalRoutePaths.computerPluginPackages, { digest: packageDigest }),
+              {
+                headers: { authorization: `Bearer ${frame.packageSource.token}` },
+                signal: AbortSignal.timeout(30_000),
+              },
+            );
             return JSON.parse(
               Buffer.from(
                 await readBoundedResponse(response, {

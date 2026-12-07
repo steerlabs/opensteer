@@ -1,35 +1,23 @@
 import { once } from "node:events";
 import { connect } from "node:net";
 import { pipeline } from "node:stream";
-import WebSocket, { createWebSocketStream } from "ws";
-import { runnerWebSocketTransport } from "@opensteer/runner-client";
-import { appTunnelMaxFrameBytes } from "@opensteer/protocol";
-import type { RunnerConfig } from "@opensteer/config";
+import { createWebSocketStream } from "ws";
+import type { HostTransport } from "@opensteer/runner-client";
+import { appTunnelMaxFrameBytes, hostInternalRoutePaths } from "@opensteer/protocol";
 
 /** One HTTP exchange; HTTP framing, rather than upload EOF, ends the response. */
 export async function openAppTunnel(
-  config: Pick<RunnerConfig, "hostUrl" | "mode" | "controlCaPath">,
+  hostTransport: HostTransport,
   ticket: string,
   port: number,
   signal: AbortSignal,
   setupSignal: AbortSignal,
 ): Promise<{ readonly done: Promise<void> }> {
-  const transport = await runnerWebSocketTransport(
-    {
-      hostOrigin: config.hostUrl,
-      mode: config.mode,
-      ...(config.controlCaPath ? { controlCaPath: config.controlCaPath } : {}),
-    },
-    "/internal/v1/apps/tunnel",
-  );
   signal.throwIfAborted();
-  transport.url.searchParams.set("ticket", ticket);
-  const ws = new WebSocket(transport.url, {
-    ...(transport.ca ? { ca: transport.ca } : {}),
-    perMessageDeflate: false,
+  const path = `${hostInternalRoutePaths.appTunnel}?ticket=${encodeURIComponent(ticket)}`;
+  const ws = hostTransport.webSocket(path, {
     maxPayload: appTunnelMaxFrameBytes,
     handshakeTimeout: 30_000,
-    followRedirects: false,
   });
   const abort = () => ws.terminate();
   signal.addEventListener("abort", abort, { once: true });

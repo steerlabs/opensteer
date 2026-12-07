@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import { mkdtemp, readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,8 +74,13 @@ export async function launchFixture(extra: { path: string; mode: number; bytes: 
   const fetchSnapshot: Mock<() => Promise<Response>> = vi.fn(
     async () => new Response(JSON.stringify(delivered.snapshot)),
   );
-  vi.stubGlobal("fetch", fetchSnapshot);
-  const mcp = new LocalMcpServers({ stateDirectory: f.stateDirectory });
+  const mcp = new LocalMcpServers({
+    stateDirectory: f.stateDirectory,
+    hostTransport: {
+      ...createHostTransport({ mode: "development", hostOrigin: new URL("https://host.example") }),
+      fetch: fetchSnapshot,
+    },
+  });
   const frames: { type: string; error?: { message: string } }[] = [];
   mcp.attach(async (frame) => {
     frames.push(frame as (typeof frames)[number]);
@@ -101,7 +107,7 @@ export async function launchFixture(extra: { path: string; mode: number; bytes: 
         env: {},
         ...changed,
       },
-      packageSource: { url: "https://host/package", token: "test" },
+      packageSource: { token: "test" },
     } as Parameters<typeof mcp.open>[0]);
   const data = join(f.stateDirectory, "plugin-data/test");
   const observed = () =>

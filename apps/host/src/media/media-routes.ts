@@ -14,6 +14,7 @@ import { MEDIA_MAX_MESSAGE_BYTES } from "@opensteer/media";
 import { WebSocketServer, type WebSocket } from "ws";
 import { normalizeHostError } from "../server/http-errors.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
+import { canonicalRequestPathname } from "../server/runner-ingress.js";
 import { scheduleWebSocketExpiration } from "../server/websocket-liveness.js";
 import { mediaCloseCodes, type MediaHub } from "./media-hub.js";
 
@@ -54,10 +55,8 @@ export function registerMediaRoutes(
   const inherited = app.server.listeners("upgrade") as UpgradeListener[];
   app.server.removeAllListeners("upgrade");
   app.server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-    let pathname: string;
-    try {
-      pathname = new URL(request.url ?? "", "http://host.invalid").pathname;
-    } catch {
+    const pathname = canonicalRequestPathname(request.url);
+    if (pathname === undefined) {
       socket.destroy();
       return;
     }

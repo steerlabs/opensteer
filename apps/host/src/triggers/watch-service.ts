@@ -32,9 +32,7 @@ type WatchStore = Pick<
 >;
 export interface WatchServiceOptions {
   readonly browser: Pick<BrowserService, "hasBrowserProfiles">;
-  readonly browserCdpUrl: string;
   readonly controlTokens: Pick<WatchControlTokenService, "issue">;
-  readonly mcpUrl: string;
   readonly onChanged: () => void;
   readonly onError: (error: unknown, environmentId: EnvironmentId) => void;
   readonly runners: Pick<RunnerRegistry, "identityForEnvironment" | "reconcileWatches">;
@@ -44,9 +42,7 @@ export interface WatchServiceOptions {
 }
 export class WatchService {
   readonly #browser: WatchServiceOptions["browser"];
-  readonly #browserCdpUrl: string;
   readonly #controlTokens: WatchServiceOptions["controlTokens"];
-  readonly #mcpUrl: string;
   readonly #onChanged: WatchServiceOptions["onChanged"];
   readonly #onError: WatchServiceOptions["onError"];
   readonly #runners: WatchServiceOptions["runners"];
@@ -64,9 +60,7 @@ export class WatchService {
   #closed = false;
   constructor(options: WatchServiceOptions) {
     this.#browser = options.browser;
-    this.#browserCdpUrl = options.browserCdpUrl;
     this.#controlTokens = options.controlTokens;
-    this.#mcpUrl = options.mcpUrl;
     this.#onChanged = options.onChanged;
     this.#onError = options.onError;
     this.#runners = options.runners;
@@ -210,16 +204,8 @@ export class WatchService {
         activationId: context.activation.id,
         anchorThreadId: context.activation.anchorThreadId,
         capabilities: {
-          browserCdp: browserCdp
-            ? {
-                ...browserCdp,
-                url: this.#browserCdpUrl,
-              }
-            : null,
-          mcp: {
-            ...mcp,
-            url: this.#mcpUrl,
-          },
+          browserCdp,
+          mcp,
         },
         executionGeneration: context.activation.executionGeneration,
         revisionId: context.activation.revisionId,

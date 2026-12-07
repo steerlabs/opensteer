@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import { localNamespace } from "../plugins/provider-names.js";
 import { sign } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -106,7 +107,10 @@ integration("files between a Run and an app on another computer", () => {
       new RunFiles({
         dataDirectory: join(root, name),
         helperBinary: process.execPath,
-        transport: { hostOrigin: new URL(host.origin), mode: "development" },
+        hostTransport: createHostTransport({
+          hostOrigin: new URL(host.origin),
+          mode: "development",
+        }),
       });
     const caller = await connectCallerMachine(host, {
       name: "Caller",

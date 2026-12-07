@@ -17,10 +17,7 @@ import {
 import { TranscriptFileOpenSchema, TranscriptFileContentSchema } from "@opensteer/protocol";
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
-import {
-  AttachmentService,
-  RunAttachmentsTokenService,
-} from "../attachments/attachment-service.js";
+import { AttachmentService } from "../attachments/attachment-service.js";
 import { AgentHomeFiles } from "./agent-home-files.js";
 import { HostOutputImageStore } from "./host-output-images.js";
 import {
@@ -52,7 +49,11 @@ async function fixture() {
     const attachments = new AttachmentService({
       dataDirectory: root,
       store: new AttachmentStore(f.database),
-      runTokens: new RunAttachmentsTokenService({ authorizer: f.store, tokens: {} as never }),
+      runTokens: {
+        authenticate: async () => {
+          throw new Error("Run tokens are unused in transcript-files tests");
+        },
+      },
     });
     const outputImageStore = new HostOutputImageStore(root);
     const access = new TranscriptFileAccess({

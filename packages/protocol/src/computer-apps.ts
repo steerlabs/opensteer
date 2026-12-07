@@ -454,7 +454,7 @@ export const computerMcpLastOutputLabel = "Its last output: ";
 const McpSessionIdSchema = z.uuid();
 
 export const HostIntegrationsMcpOpenSchema = z.strictObject({
-  packageSource: z.strictObject({ url: z.url(), token: z.string().max(4096) }).optional(),
+  packageSource: z.strictObject({ token: z.string().max(4096) }).optional(),
   ...integrationsFrameBase,
   launch: LocalMcpLaunchSchema,
   serverId: IntegrationServerIdSchema,

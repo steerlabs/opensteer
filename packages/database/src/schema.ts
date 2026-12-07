@@ -2208,6 +2208,19 @@ export interface DatabaseSchema {
     availableThemes: JsonColumn<import("@opensteer/core").UiThemeSummary[]> | null;
     uiThemeApprovedCssRevision: string | null;
   };
+  agentHomeInstructions: {
+    computerId: RunnerId;
+    environmentId: EnvironmentId;
+    bootId: string;
+    connectionGeneration: number;
+    connectionId: string;
+    connectionLeaseId: string;
+    readSequence: number;
+    readAt: Timestamp;
+    fileStatus: "present" | "missing" | "unusable";
+    fileText: Buffer | null;
+    fileError: Buffer | null;
+  };
 
   personalSettings: PersonalSettingsTable;
   clientSyncState: ClientSyncStateTable;

@@ -74,6 +74,7 @@ import {
   RunnerBootIdSchema,
   RunnerConnectionIdSchema,
   RunnerConnectionLeaseIdSchema,
+  runExecuteRequiredCapabilities,
 } from "@opensteer/protocol";
 import { OpensteerError } from "@opensteer/core";
 import type { WebSocketFrame } from "@opensteer/shared/webSocketFrame";
@@ -368,10 +369,17 @@ describe("Slack on bridges, end to end", () => {
     const run = await nextRun(teamBridge.id);
     // What the Run is actually sent, through the real dispatcher: no personal context, and of
     // the person's plugins only the one this chat holds.
-    const { sent, issued } = await dispatchRun(run.id);
+    const sent = await dispatchRun(run.id);
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ type: "run.execute", context: { personalContext: false } });
-    expect(issued).toEqual([[teamPluginDigest]]);
+    expect(sent[0]).toMatchObject({
+      type: "run.execute",
+      context: {
+        personalContext: false,
+        plugins: {
+          versions: [{ pluginId: teamPlugin.target.pluginId, digest: teamPluginDigest }],
+        },
+      },
+    });
     expect(await lineagePersonalContext(storeFixture.database, teamBridge.id)).toBe(false);
     expect(await sessionsOf(run.threadId)).toEqual([{ personalContext: false }]);
     const admitted = await admitExecution(storeFixture.database, {
@@ -599,7 +607,6 @@ describe("Slack on bridges, end to end", () => {
   /** The Run's command through the real dispatcher, to a Runner that takes it. */
   async function dispatchRun(runId: string) {
     const sent: RunnerCommand[] = [];
-    const issued: (readonly string[])[] = [];
     const command = await storeFixture.database
       .selectFrom("commands")
       .select("id")
@@ -611,13 +618,7 @@ describe("Slack on bridges, end to end", () => {
     started.add(runId);
     const identity = {
       bootId: "journey-dispatch-boot",
-      capabilities: [
-        "native-session-continuation-v1",
-        "assignments-v1",
-        "thread-state-v1",
-        "execution-plane-v2",
-        "agent-tools-plan-v1",
-      ],
+      capabilities: runExecuteRequiredCapabilities,
       modules: { agents: { computerTool: 1 } },
       name: "Journey computer",
       runnerId: personal.runnerId,
@@ -627,23 +628,14 @@ describe("Slack on bridges, end to end", () => {
       store,
       triggers: new TriggerStore(store.database),
       executionLeaseMs: 90_000,
-      publicUrl: new URL("https://journey.invalid"),
       requestResponseVault: {} as never,
       runToolTokens: { issue: () => "tools" } as never,
-      attachmentRunTokens: { issue: () => "attachments" } as never,
       attachments: { listForRun: async () => [] },
       browser: { hasBrowserProfiles: async () => false },
-      egress: { issue: () => ({ allowedHosts: [], token: "egress" }) } as never,
       pluginVersions: async () => [
         { pluginId: teamPlugin.target.pluginId, name: "team notes", digest: teamPluginDigest },
         { pluginId: "plugin_private", name: "private", digest: "b".repeat(64) },
       ],
-      pluginsTokens: {
-        issue: (claims: { readonly pluginDigests: readonly string[] }) => {
-          issued.push(claims.pluginDigests);
-          return "plugins";
-        },
-      } as never,
       triggerControlTokens: { issue: () => "control" } as never,
       runners: {
         identityForEnvironment: (environmentId: string) => ({ ...identity, environmentId }),
@@ -663,7 +655,7 @@ describe("Slack on bridges, end to end", () => {
         },
       } as unknown as RunnerRegistry,
     }).dispatch(claimed.command, new AbortController().signal);
-    return { sent, issued };
+    return sent;
   }
 
   function dm(key: string, text: string, second: number) {

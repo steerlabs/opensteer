@@ -1,3 +1,4 @@
+import { createHostTransport } from "@opensteer/runner-client";
 import { execFile } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -24,7 +25,11 @@ import {
   type HarnessSession,
   type HarnessSessionContext,
 } from "@opensteer/harness";
-import { RunnerBootIdSchema, type RunnerCommand } from "@opensteer/protocol";
+import {
+  RunnerBootIdSchema,
+  type RunnerAgentInstructionsReport,
+  type RunnerCommand,
+} from "@opensteer/protocol";
 import {
   AgentHomeManager,
   ExecutionContainment,
@@ -310,11 +315,10 @@ it("runs a task on another computer in its own home with the Home's AGENTS.md re
 /**
  * One read of AGENTS.md, one set of rules: the Home's Runner reads it for a Run on the laptop with
  * the read a Run on the Home makes. A symlink inside Agent home gives both the same text; a file a
- * Run on the Home refuses fails the laptop's Run once, in the Home Run's words, never held and
- * retried. A Home Runner that is offline holds the laptop's Run, and when it is back the Run
- * starts at once, not at its dispatch backoff.
+ * Run on the Home refuses fails the laptop's Run with the same cause. While the Home Runner
+ * is offline, the laptop starts with the last reported file or fails with its reported error.
  */
-it("reads AGENTS.md for a Run on another computer exactly as a Run on the Home does", async () => {
+it("reads AGENTS.md live and falls back to the last report while the Home is offline", async () => {
   const database = await cloneTestDatabase("host");
   const root = await realpath(await mkdtemp(join(tmpdir(), "away-instructions-")));
   const runners: StartedRunner[] = [];
@@ -380,7 +384,7 @@ it("reads AGENTS.md for a Run on another computer exactly as a Run on the Home d
     expect(body(away.context.instructions)).toBe("# Migrated rules\n");
     expect(body(atHome.context.instructions)).toBe(body(away.context.instructions));
 
-    // A file a Run on the Home refuses fails the laptop's Run once, in the Home Run's words.
+    // A file a Run on the Home refuses also fails the laptop's Run before it starts.
     const outside = join(root, "outside.md");
     await writeFile(outside, "outside Agent home");
     for (const [name, prepare] of [
@@ -395,52 +399,69 @@ it("reads AGENTS.md for a Run on another computer exactly as a Run on the Home d
       const awayFailure = await failedTurn(host, awayTask, name);
       const homeFailure = await failedTurn(host, homeTask, `${name} at home`);
       expect(awayFailure.message, name).toBeTruthy();
-      expect(awayFailure.message, name).toBe(homeFailure.message);
+      expect(awayFailure.message, name).toBe(
+        homeFailure.message?.replace(/^Preparing workspace: /u, ""),
+      );
       // Failed before anything started on the laptop, and once: its command is not pending.
       expect(laptop.contexts).toHaveLength(started);
       expect(awayFailure.commandStatus, name).not.toBe("pending");
     }
-    await rm(agentsFile, { force: true, recursive: true });
-    await writeFile(agentsFile, "# Home rules\n");
+    const activeHost = host;
+    const waitForSnapshot = (snapshot: RunnerAgentInstructionsReport["result"]) =>
+      vi.waitFor(
+        async () => {
+          expect(
+            await activeHost.store.getAgentHomeInstructions(
+              activeHost.ownerId,
+              activeHost.hostingComputerId,
+            ),
+          ).toEqual(snapshot);
+        },
+        { timeout: 10_000 },
+      );
+    const stopHome = async () => {
+      await home.stop();
+      runners.splice(runners.indexOf(home), 1);
+      await vi.waitFor(
+        async () => {
+          const machines = await activeHost.api["machines.list"]({});
+          expect(
+            machines.ok &&
+              machines.data.machines.find(
+                (machine) => machine.selfRunnerId === activeHost.hostingComputerId,
+              )?.status,
+          ).toBe("offline");
+        },
+        { timeout: 10_000 },
+      );
+    };
+    const restartHome = async () => {
+      home = await startRunner(activeHost, homeRunner);
+      runners.push(home);
+    };
 
-    // The Home's Runner goes away: the laptop's Run is held, not failed, and not started without
-    // the Home's AGENTS.md.
-    await home.stop();
-    runners.splice(runners.indexOf(home), 1);
-    const held = await send(host, awayTask, "While the Home is away");
-    // Each refused dispatch puts its command back to pending with the reason; five of them (after
-    // 0, 1, 3, 7 and 15 s) leave the next try about 16 s away.
-    const retries = new Set<number>();
-    await vi.waitFor(
-      async () => {
-        const command = await host!.store.database
-          .selectFrom("commands")
-          .select(["status", "lastError", "updatedAt"])
-          .where("runId", "=", held)
-          .executeTakeFirstOrThrow();
-        if (command.status === "pending" && command.lastError)
-          retries.add(command.updatedAt.getTime());
-        expect(command.status).not.toBe("failed");
-        expect(JSON.stringify(command.lastError)).toContain("could not be read from the Home");
-        expect(retries.size).toBeGreaterThanOrEqual(5);
-      },
-      { interval: 50, timeout: 30_000 },
-    );
-    expect((await runRow(host, held)).status).not.toBe("failed");
-    expect((await runRow(host, held)).status).not.toBe("completed");
-    // The Home's Runner is back: the held Run starts at once, not at its backoff.
-    home = await startRunner(host, homeRunner);
-    runners.push(home);
-    const back = Date.now();
-    // Without the backoff cleared, its next try would be about 11 s after the Home is back.
-    await vi.waitFor(async () => expect((await runRow(host!, held)).status).toBe("completed"), {
-      interval: 50,
-      timeout: 8_000,
+    await waitForSnapshot({
+      status: "unusable",
+      message: "Agent home instructions file is too large",
     });
-    expect(Date.now() - back).toBeLessThan(8_000);
-    expect(laptop.contexts.at(-1)?.instructions).toBe(
-      "Instructions from AGENTS.md in Agent home on the Home computer:\n# Home rules\n",
-    );
+    await stopHome();
+    await writeFile(agentsFile, "# Home rules\n");
+    const failure = await failedTurn(host, awayTask, "Offline with an unusable snapshot");
+    expect(failure.message).toBe("Agent home instructions file is too large");
+    expect(failure.commandStatus).not.toBe("pending");
+
+    await restartHome();
+    await waitForSnapshot({ status: "present", text: "# Home rules\n" });
+    await stopHome();
+    await writeFile(agentsFile, "# Changed while offline\n");
+    const offline = await turn(host, laptop, awayTask, "While the Home is offline");
+    expect(offline.command.workspace).toEqual({ kind: "away", instructions: "# Home rules\n" });
+    expect(body(offline.context.instructions)).toBe("# Home rules\n");
+
+    await restartHome();
+    await waitForSnapshot({ status: "present", text: "# Changed while offline\n" });
+    const online = await turn(host, laptop, awayTask, "After the Home reconnects");
+    expect(body(online.context.instructions)).toBe("# Changed while offline\n");
   } finally {
     for (const runner of runners.reverse()) await runner.stop();
     await host?.close().catch(() => undefined);
@@ -490,11 +511,11 @@ async function startRunner(
     deploymentShape: { kind: "personal" },
     environmentId: input.environmentId,
     harnesses,
+    hostTransport: createHostTransport({ hostOrigin: host.origin, mode: "development" }),
     ...(input.machineAccess
       ? {
           machineAccess: {
             helperBinary: nativeFsHelperBinary,
-            hostUrl: host.origin,
           },
         }
       : {}),
@@ -502,12 +523,6 @@ async function startRunner(
     mode: "development",
     nativeFsHelperBinary,
     nodeExecutable: process.execPath,
-    plugins: async () => ({
-      cleanup: async () => undefined,
-      digest: "none",
-      directories: [],
-      skills: [],
-    }),
     privateStateDirectory: join(input.dataDirectory, "private", "harness-state"),
     projectContinuationIdentity: providerContinuationIdentityProjector(
       generateKeyPairSync("ed25519").privateKey,

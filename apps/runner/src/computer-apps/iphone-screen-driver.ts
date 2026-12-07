@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { runnerWebSocketTransport } from "@opensteer/runner-client";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import { WebSocket } from "ws";
 import {
@@ -12,6 +11,7 @@ import {
   displayMaxEnvelopeBytes,
   displayMaxHeaderBytes,
   displaySourceKey,
+  hostInternalRoutePaths,
   type DisplaySource,
   type DisplayStreamId,
   type DisplayStreamReason,
@@ -1214,7 +1214,10 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
     const signal = entry.abort.signal;
     await this.#sync;
     if (signal.aborted) return;
-    if (!this.#options.transport || !capabilitySupported(phone.target?.capabilities, "liveVideo")) {
+    if (
+      !this.#options.hostTransport ||
+      !capabilitySupported(phone.target?.capabilities, "liveVideo")
+    ) {
       this.#failDisplay(entry, "target-unavailable");
       return;
     }
@@ -1232,17 +1235,8 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
     const started = await entry.starting;
     if (signal.aborted || entry.terminal) return;
     entry.demandActive = started.demandActive === true;
-    const transport = await runnerWebSocketTransport(
-      this.#options.transport,
-      "/internal/v1/computer-use/display",
-    );
-    if (signal.aborted || entry.terminal) return;
-    const data = new WebSocket(transport.url, {
+    const data = this.#options.hostTransport.webSocket(hostInternalRoutePaths.computerUseDisplay, {
       headers: { authorization: `Bearer ${frame.dataTicket}` },
-      ...(transport.ca ? { ca: transport.ca } : {}),
-      rejectUnauthorized: true,
-      perMessageDeflate: false,
-      followRedirects: false,
       maxPayload: displayMaxHeaderBytes,
     });
     entry.data = data;

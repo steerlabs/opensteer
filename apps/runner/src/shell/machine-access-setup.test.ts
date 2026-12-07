@@ -27,6 +27,7 @@ import { createConnection } from "node:net";
 import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHostTransport } from "@opensteer/runner-client";
 import { WebSocketServer } from "ws";
 import {
   formatLiveMachineFacts,
@@ -140,11 +141,10 @@ describe("machine access launch setup", () => {
         machineAccess: machineContext(),
         platform: process.platform === "linux" ? "linux" : "darwin",
         privateStateRoot: privateRoot,
-        transport: {
-          controlCaPath: undefined,
-          hostUrl: new URL("http://127.0.0.1:1"),
+        hostTransport: createHostTransport({
+          hostOrigin: new URL("http://127.0.0.1:1"),
           mode: "development",
-        },
+        }),
         validationHook: { execute },
       }),
     );
@@ -181,11 +181,10 @@ describe("machine access launch setup", () => {
         platform: process.platform === "linux" ? "linux" : "darwin",
         privateStateRoot: join(root, "private"),
         temporaryDirectory: root,
-        transport: {
-          controlCaPath: undefined,
-          hostUrl: new URL("http://127.0.0.1:1"),
+        hostTransport: createHostTransport({
+          hostOrigin: new URL("http://127.0.0.1:1"),
           mode: "development",
-        },
+        }),
         validationHook: { execute: executeValidationCommand },
         workspacePath: workspace,
       }),
@@ -210,11 +209,10 @@ describe("machine access launch setup", () => {
         // Nothing injects a hook, and setup must still prove its own launch
         // surface rather than omit access.
         temporaryDirectory: root,
-        transport: {
-          controlCaPath: undefined,
-          hostUrl: new URL("http://127.0.0.1:1"),
+        hostTransport: createHostTransport({
+          hostOrigin: new URL("http://127.0.0.1:1"),
           mode: "development",
-        },
+        }),
         workspacePath: workspace,
       }),
     );
@@ -248,11 +246,10 @@ describe("machine access launch setup", () => {
           platform: process.platform === "linux" ? "linux" : "darwin",
           privateStateRoot: join(root, "private"),
           temporaryDirectory: root,
-          transport: {
-            controlCaPath: undefined,
-            hostUrl: new URL("http://127.0.0.1:1"),
+          hostTransport: createHostTransport({
+            hostOrigin: new URL("http://127.0.0.1:1"),
             mode: "development",
-          },
+          }),
           validationHook: { execute },
           // The harness's own command sandbox wraps first, the Runner's
           // launch seam around it, exactly as a model command would be launched.
@@ -297,11 +294,10 @@ describe("machine access launch setup", () => {
         platform: process.platform === "linux" ? "linux" : "darwin",
         privateStateRoot: join(root, "private"),
         temporaryDirectory: root,
-        transport: {
-          controlCaPath: undefined,
-          hostUrl: new URL("http://127.0.0.1:1"),
+        hostTransport: createHostTransport({
+          hostOrigin: new URL("http://127.0.0.1:1"),
           mode: "development",
-        },
+        }),
         // The real probe, against a launch directory whose shim this Runner
         // cannot execute — what a hostile mount or a lost bit looks like.
         validationHook: {
@@ -347,11 +343,10 @@ describe("machine access launch setup", () => {
             platform: process.platform === "linux" ? "linux" : "darwin",
             privateStateRoot: join(root, "private"),
             temporaryDirectory: root,
-            transport: {
-              controlCaPath: undefined,
-              hostUrl: new URL("http://127.0.0.1:1"),
+            hostTransport: createHostTransport({
+              hostOrigin: new URL("http://127.0.0.1:1"),
               mode: "development",
-            },
+            }),
             workspacePath: workspace,
           }),
         );
@@ -377,11 +372,10 @@ describe("machine access launch setup", () => {
         platform: process.platform === "linux" ? "linux" : "darwin",
         privateStateRoot: join(root, "private"),
         temporaryDirectory: root,
-        transport: {
-          controlCaPath: undefined,
-          hostUrl: new URL("http://127.0.0.1:1"),
+        hostTransport: createHostTransport({
+          hostOrigin: new URL("http://127.0.0.1:1"),
           mode: "development",
-        },
+        }),
         validationHook: { execute },
         workspacePath: workspace,
       }),
@@ -411,11 +405,10 @@ describe("machine access launch setup", () => {
         platform: process.platform === "linux" ? "linux" : "darwin",
         privateStateRoot: join(root, "private"),
         temporaryDirectory: root,
-        transport: {
-          controlCaPath: undefined,
-          hostUrl: new URL("http://127.0.0.1:1"),
+        hostTransport: createHostTransport({
+          hostOrigin: new URL("http://127.0.0.1:1"),
           mode: "development",
-        },
+        }),
         validationHook: { execute: executeValidationCommand },
       }),
     );
@@ -440,11 +433,10 @@ describe("machine access launch setup", () => {
       platform: process.platform === "linux" ? "linux" : "darwin",
       privateStateRoot: join(root, "private"),
       temporaryDirectory: root,
-      transport: {
-        controlCaPath: undefined,
-        hostUrl: new URL("http://127.0.0.1:1"),
+      hostTransport: createHostTransport({
+        hostOrigin: new URL("http://127.0.0.1:1"),
         mode: "development",
-      },
+      }),
       validationHook: {
         execute: async () => {
           throw new Error("sandbox refused the relay socket");
@@ -472,11 +464,10 @@ describe("machine access launch setup", () => {
       platform: "darwin",
       privateStateRoot: join(root, "private"),
       temporaryDirectory: longBase,
-      transport: {
-        controlCaPath: undefined,
-        hostUrl: new URL("http://127.0.0.1:1"),
+      hostTransport: createHostTransport({
+        hostOrigin: new URL("http://127.0.0.1:1"),
         mode: "development",
-      },
+      }),
     });
     expect(setup).toEqual({ reason: "probe-failed" });
     expect(await stat(longBase).then(() => true)).toBe(true);
@@ -492,11 +483,10 @@ describe("machine access launch setup", () => {
         machineAccess: machineContext(),
         platform: "linux",
         privateStateRoot: join(root, "private"),
-        transport: {
-          controlCaPath: undefined,
-          hostUrl: new URL("http://127.0.0.1:1"),
+        hostTransport: createHostTransport({
+          hostOrigin: new URL("http://127.0.0.1:1"),
           mode: "development",
-        },
+        }),
       }),
     ).toEqual({ reason: "no-ssh" });
   });
@@ -514,11 +504,10 @@ describe("machine access launch setup", () => {
       platform: "linux",
       privateStateRoot: join(root, "private"),
       requiresFullAccess: true,
-      transport: {
-        controlCaPath: undefined,
-        hostUrl: new URL("http://127.0.0.1:1"),
+      hostTransport: createHostTransport({
+        hostOrigin: new URL("http://127.0.0.1:1"),
         mode: "development",
-      },
+      }),
       validationHook: { execute },
     });
 
@@ -1296,7 +1285,7 @@ async function createSetup(context: MachineAccessRunContext, hostUrl: URL) {
       machineAccess: context,
       platform: process.platform === "linux" ? "linux" : "darwin",
       privateStateRoot: join(tmpdir(), "opensteer-private-test"),
-      transport: { controlCaPath: undefined, hostUrl, mode: "development" },
+      hostTransport: createHostTransport({ hostOrigin: hostUrl, mode: "development" }),
     }),
   );
   setup.relay.bind({

@@ -576,7 +576,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
         .executeTakeFirst();
       return run?.status === "running" ? message : undefined;
     });
-    const parentRun = { token: parentMessage.command.context.agentTools.token };
+    const parentRun = { token: parentMessage.command.context.runToken };
     const signIn = async (sessionId: string, target: string) => {
       const response = await callMcpTool(hostOrigin, parentRun.token, "chrome_cookies_request", {
         reason: "The account page shows the user signed out.",

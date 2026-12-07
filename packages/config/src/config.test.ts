@@ -59,7 +59,6 @@ describe("configuration", () => {
     expect(config.personal).toMatchObject({
       environmentId: "env_00000000-0000-4000-8000-000000000001",
     });
-    expect(config.runtimeOrigin).toEqual(config.canonicalOrigin);
     expect(config.browserRuntime).toEqual({ attachKeyId: "host-v1" });
     expect(config.identity.signupPolicy).toBe("invite-only");
     expect(config.identity.localPasswordEnabled).toBe(true);
@@ -81,7 +80,6 @@ describe("configuration", () => {
       OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: "personal-owner-claim".padEnd(32, "x"),
       OPENSTEER_HOSTING_ENVIRONMENT_ID: createId("environment"),
       OPENSTEER_MODE: "production",
-      OPENSTEER_RUNTIME_ORIGIN: "http://localhost:4310",
     } as const;
 
     let missingDistribution: unknown;
@@ -140,7 +138,6 @@ describe("configuration", () => {
         ...personal,
         OPENSTEER_BIND_ADDRESS: "0.0.0.0",
         OPENSTEER_CANONICAL_ORIGIN: "http://opensteer.internal:4310",
-        OPENSTEER_RUNTIME_ORIGIN: "http://opensteer.internal:4310",
       }),
     ).toThrow(/must use HTTPS in production/u);
   });
@@ -528,7 +525,7 @@ describe("configuration", () => {
     ).toThrow(/HTTP\(S\) origin/u);
   });
 
-  it("accepts self-host production axes with the private HTTPS gateway origin", () => {
+  it("accepts self-host production axes", () => {
     const config = parseHostConfig({
       ...networkedHostEnvironment,
       OPENSTEER_CREDENTIAL_KEY_PATH: "/run/secrets/credential.key",
@@ -537,12 +534,13 @@ describe("configuration", () => {
       OPENSTEER_HOST_RELEASE_VERSION: "1.2.3",
       OPENSTEER_HOSTING_ENVIRONMENT_ID: createId("environment"),
       OPENSTEER_MODE: "production",
-      OPENSTEER_RUNTIME_ORIGIN: "https://gateway:8443",
       OPENSTEER_WEB_DISTRIBUTION_DIRECTORY: "/release/web",
       OPENSTEER_WEB_DISTRIBUTION_MANIFEST: "/release/web/opensteer-web.json",
     });
 
-    expect(config.runtimeOrigin).toEqual(new URL("https://gateway:8443"));
+    expect(config.canonicalOrigin).toEqual(
+      new URL(networkedHostEnvironment.OPENSTEER_CANONICAL_ORIGIN),
+    );
     expect(config.deploymentShape).toEqual({
       kind: "personal" as const,
     });
@@ -721,10 +719,10 @@ describe("configuration", () => {
       ).toThrow(/OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS/u);
   });
 
-  it("requires normalized HTTP origins for canonical and runtime identity", () => {
+  it("requires normalized HTTP origins for canonical identity", () => {
     for (const [name, value] of [
       ["OPENSTEER_CANONICAL_ORIGIN", "https://host.example/path"],
-      ["OPENSTEER_RUNTIME_ORIGIN", "https://user:password@host.example"],
+      ["OPENSTEER_CANONICAL_ORIGIN", "https://user:password@host.example"],
     ] as const) {
       expect(() => parseHostConfig({ ...hostEnvironment, [name]: value })).toThrow(/origin/i);
     }
@@ -905,13 +903,6 @@ describe("networked Personal Home", () => {
     expect(() =>
       parseHostConfig({ ...production, OPENSTEER_CANONICAL_ORIGIN: "http://home.example.com" }),
     ).toThrow(/OPENSTEER_CANONICAL_ORIGIN must use HTTPS in production/u);
-    expect(() =>
-      parseHostConfig({
-        ...production,
-        OPENSTEER_CANONICAL_ORIGIN: "https://home.example.com",
-        OPENSTEER_RUNTIME_ORIGIN: "http://home.example.com",
-      }),
-    ).toThrow(/OPENSTEER_RUNTIME_ORIGIN must use HTTPS in production/u);
     expect(() => parseHostConfig({ ...home, OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: token })).toThrow(
       /allowed only for an unmanaged loopback Personal Host/u,
     );

@@ -29,7 +29,8 @@
     "opensteer/no-unreasoned-skip-or-retry": "error",
     "opensteer/require-suppression-reason": "error",
     "opensteer/no-unit-test-timeout": "error",
-    "opensteer/no-unbounded-created-promise": "error"
+    "opensteer/no-unbounded-created-promise": "error",
+    "opensteer/no-raw-host-network": "error"
   },
   "overrides": [
     {

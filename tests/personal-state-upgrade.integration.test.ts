@@ -309,6 +309,7 @@ test("carries a person's work from a database the released Home last migrated th
       appUnifiedHostedPublishingMigrationName,
       "0148_tab_previews",
       "0149_strip_retired_harness_config_keys",
+      "0150_agent_home_instructions",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

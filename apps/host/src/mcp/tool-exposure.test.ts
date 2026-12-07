@@ -233,7 +233,6 @@ describe("OpensteerMcpService deferred-proxy exposure", () => {
     });
     const caller = makeRunCaller({ toolExposure: "deferred-proxy" });
     const service = new OpensteerMcpService({
-      publicUrl: new URL("http://localhost"),
       callers: { authenticate: async () => caller },
       handlers: {
         opensteer_automation_list: listAutomations,
@@ -357,7 +356,6 @@ describe("OpensteerMcpService deferred-proxy exposure", () => {
       personalContext: false,
     });
     const service = new OpensteerMcpService({
-      publicUrl: new URL("http://localhost"),
       callers: { authenticate: async () => caller },
       handlers: {} as never,
       store: {} as never,
@@ -393,7 +391,6 @@ describe("OpensteerMcpService deferred-proxy exposure", () => {
   it("keeps ordinary Run callers on the full tool list without tool_search or tool_call", async () => {
     const caller = makeRunCaller();
     const service = new OpensteerMcpService({
-      publicUrl: new URL("http://localhost"),
       callers: { authenticate: async () => caller },
       handlers: {} as never,
       store: {} as never,

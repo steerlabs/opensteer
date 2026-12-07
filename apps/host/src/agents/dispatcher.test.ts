@@ -1,10 +1,13 @@
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { ModelSelectionSchema, OpensteerError, createId, type Message } from "@opensteer/core";
-import type { CommandRow, OpensteerStore } from "@opensteer/database";
+import type { AttachmentRow, CommandRow, OpensteerStore } from "@opensteer/database";
 import { CommandDispatchError } from "@opensteer/orchestration";
 import {
   HarnessModelDescriptorSchema,
   RunExecutionContextSchema,
+  RunnerCommandSchema,
+  runExecuteRequiredCapabilities,
+  type RunPluginsPlan,
   type RunnerCommand,
 } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
@@ -56,19 +59,13 @@ describe("HostCommandDispatcher Request responses", () => {
     const dispatcher = new HostCommandDispatcher({
       readAgentInstructions: async () => null,
       executionLeaseMs: 90_000,
-      attachmentRunTokens: {
-        issue: () => "attachment-token",
-      } as never,
       attachments: {
         listForRun: async () => [],
       },
       requestResponseVault: vault,
       runToolTokens: {} as never,
       browser: {} as never,
-      egress: {} as never,
       pluginVersions: async () => [],
-      pluginsTokens: {} as never,
-      publicUrl: new URL("https://host.example"),
       runners: {
         identityForEnvironment: () => ({ connectionGeneration: 7 }),
         dispatch: runnersDispatch,
@@ -164,15 +161,11 @@ describe("HostCommandDispatcher Request responses", () => {
     const dispatcher = new HostCommandDispatcher({
       readAgentInstructions: async () => null,
       executionLeaseMs: 90_000,
-      attachmentRunTokens: { issue: () => "attachment-token" } as never,
       attachments: { listForRun: async () => [] },
       requestResponseVault: {} as never,
       runToolTokens: {} as never,
       browser: { hasBrowserProfiles: async () => false } as never,
-      egress: {} as never,
       pluginVersions: async () => [],
-      pluginsTokens: {} as never,
-      publicUrl: new URL("https://host.example"),
       runners: {
         dispatch: vi.fn(async () => {
           throw runnerRefusal;
@@ -218,9 +211,6 @@ describe("HostCommandDispatcher Request responses", () => {
     const dispatcher = new HostCommandDispatcher({
       readAgentInstructions: async () => null,
       executionLeaseMs: 90_000,
-      attachmentRunTokens: {
-        issue: () => "attachment-token",
-      } as never,
       attachments: {
         listForRun: async () => [],
       },
@@ -231,10 +221,7 @@ describe("HostCommandDispatcher Request responses", () => {
       } as never,
       runToolTokens: {} as never,
       browser: {} as never,
-      egress: {} as never,
       pluginVersions: async () => [],
-      pluginsTokens: {} as never,
-      publicUrl: new URL("https://host.example"),
       runners: {
         dispatch: runnersDispatch,
       } as never,
@@ -580,7 +567,7 @@ describe("HostCommandDispatcher model selection", () => {
       }),
     );
   });
-  it("issues a scoped attachment plan even for a text-only continuation on a capable Runner", async () => {
+  it("sends an empty complete inventory for a capable Runner with no attachments", async () => {
     const { dispatch, run } = dispatchRun({
       supportsAttachments: true,
       models: [
@@ -603,7 +590,8 @@ describe("HostCommandDispatcher model selection", () => {
       expect.objectContaining({
         context: expect.objectContaining({
           attachments: {
-            token: "attachment-token",
+            complete: true,
+            inventory: [],
           },
         }),
       }),
@@ -612,6 +600,60 @@ describe("HostCommandDispatcher model selection", () => {
         connectionGeneration: 7,
       }),
     );
+  });
+  it("keeps referenced input and report attachments ahead of older attachments", async () => {
+    const rows = Array.from({ length: 103 }, (_, index) => readyAttachmentRow(index));
+    const input = rows[102]!;
+    const report = rows[101]!;
+    const listForRun = vi.fn<import("@opensteer/database").AttachmentStore["listForRun"]>(
+      async ({ after, limit }) =>
+        rows.filter(({ id }) => after === null || id > after).slice(0, limit),
+    );
+    const { dispatch, run } = dispatchRun({
+      models: [gpt5],
+      modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+      supportsAttachments: true,
+      inputs: [attachmentMessage([input])],
+      reports: [attachmentMessage([report, input])],
+      listForRun,
+    });
+    await run();
+    const command = dispatch.mock.calls[0]?.[0];
+    if (command?.type !== "run.execute") throw new Error("Expected run.execute");
+    expect(command.context.attachments?.complete).toBe(false);
+    expect(command.context.attachments?.inventory.map(({ id }) => id)).toEqual([
+      input.id,
+      report.id,
+      ...rows.slice(0, 98).map(({ id }) => id),
+    ]);
+    expect(listForRun).toHaveBeenCalledTimes(2);
+  });
+  it("dispatches a Run with more referenced attachments than its inline inventory holds", async () => {
+    const rows = Array.from({ length: 112 }, (_, index) => readyAttachmentRow(index));
+    const references = rows.slice(2);
+    const inputs = Array.from({ length: 11 }, (_, index) =>
+      attachmentMessage(references.slice(index * 10, (index + 1) * 10)),
+    );
+    const listForRun = vi.fn<import("@opensteer/database").AttachmentStore["listForRun"]>(
+      async ({ after, limit }) =>
+        rows.filter(({ id }) => after === null || id > after).slice(0, limit),
+    );
+    const { run, dispatch } = dispatchRun({
+      models: [gpt5],
+      modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+      supportsAttachments: true,
+      inputs,
+      listForRun,
+    });
+    await run();
+    const command = dispatch.mock.calls[0]?.[0];
+    if (command?.type !== "run.execute") throw new Error("Expected run.execute");
+    expect(command.context.attachments?.complete).toBe(false);
+    expect(command.context.attachments?.inventory).toHaveLength(100);
+    expect(command.context.attachments?.inventory.map(({ id }) => id)).toEqual(
+      references.slice(0, 100).map(({ id }) => id),
+    );
+    expect(listForRun).toHaveBeenCalledTimes(2);
   });
   it("keeps text-only commands compatible with Runners without attachment support", async () => {
     const { dispatch, run } = dispatchRun({
@@ -659,137 +701,48 @@ describe("HostCommandDispatcher model selection", () => {
     });
     expect(dispatch).not.toHaveBeenCalled();
   });
-  it.each([true, false])(
-    "hands a person's message origin only to a Runner that reads it (%s)",
-    async (reads) => {
-      const origin = { app: "ios", device: "phone", timeZone: "Europe/Paris" } as const;
-      const message = {
-        author: { kind: "human", displayName: "Alex", principalId: "principal-alex" },
-        content: [{ type: "text", text: "Remind me at 9" }],
-        createdAt: "2026-10-08T18:13:00.000Z",
-        id: createId("message"),
-        kind: "input",
-      };
+  it("hands the person's message origin to the Runner", async () => {
+    const origin = { app: "ios", device: "phone", timeZone: "Europe/Paris" } as const;
+    const message = {
+      author: { kind: "human", displayName: "Alex", principalId: "principal-alex" },
+      content: [{ type: "text", text: "Remind me at 9" }],
+      createdAt: "2026-10-08T18:13:00.000Z",
+      id: createId("message"),
+      kind: "input",
+    };
+    const { dispatch, run } = dispatchRun({
+      inputs: [message],
+      inputOrigins: new Map([[message.id, origin]]),
+      models: [gpt5],
+      modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+    });
+    await run();
+    const sent = dispatch.mock.calls.at(-1)![0] as Extract<RunnerCommand, { type: "run.execute" }>;
+    expect(sent.inputs[0]!.origin).toEqual(origin);
+    expect(sent.context).not.toHaveProperty("requesterTimeZone");
+  });
+  it.each(runExecuteRequiredCapabilities)(
+    "requires the baseline Run capability %s",
+    async (capability) => {
       const { dispatch, run } = dispatchRun({
-        capabilities: [...readerCapabilities, ...(reads ? ["message-origin-v1"] : [])],
-        inputs: [message],
-        inputOrigins: new Map([[message.id, origin]]),
+        capabilities: runExecuteRequiredCapabilities.filter((value) => value !== capability),
         models: [gpt5],
         modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
       });
-      await run();
-      const sent = dispatch.mock.calls.at(-1)![0] as Extract<
-        RunnerCommand,
-        { type: "run.execute" }
-      >;
-      expect(sent.inputs[0]!.origin).toEqual(reads ? origin : undefined);
-      expect(sent.context).not.toHaveProperty("requesterTimeZone");
+      await expect(run()).rejects.toMatchObject({
+        disposition: "failed",
+        message: "Update this Runner.",
+      });
+      expect(dispatch).not.toHaveBeenCalled();
     },
   );
-  it("refuses the new tool plan on an old Runner with a visible update reason", async () => {
-    const { dispatch, run } = dispatchRun({
-      capabilities: [
-        "native-session-continuation-v1",
-        "assignments-v1",
-        "thread-state-v1",
-        "requester-time-zone-v1",
-        "execution-plane-v2",
-      ],
-      models: [gpt5],
-      modelSelection: {
-        modelId: "gpt-5",
-        options: {},
-        providerId: "openai",
-      },
-    });
-    await expect(run()).rejects.toMatchObject({
-      disposition: "failed",
-      message: "Update this computer to use Opensteer tools.",
-    });
-    expect(dispatch).not.toHaveBeenCalled();
-  });
-  it("asks a Runner that may leave a message steered into a conversation unanswered to update", async () => {
-    const older = [
-      "native-session-continuation-v1",
-      "assignments-v1",
-      "thread-state-v1",
-      "requester-time-zone-v1",
-      "execution-plane-v2",
-      "agent-tools-plan-v1",
-    ];
-    const conversation = dispatchRun({
-      capabilities: older,
-      models: [gpt5],
-      modelSelection: {
-        modelId: "gpt-5",
-        options: {},
-        providerId: "openai",
-      },
-      purpose: "voice",
-    });
-    await expect(conversation.run()).rejects.toMatchObject({
-      disposition: "failed",
-      message: "Update this Runner so messages sent while Opensteer replies are answered.",
-    });
-    expect(conversation.dispatch).not.toHaveBeenCalled();
-
-    // A work Thread never hands a message over on its own, so it still runs there.
-    const work = dispatchRun({
-      capabilities: older,
-      models: [gpt5],
-      modelSelection: {
-        modelId: "gpt-5",
-        options: {},
-        providerId: "openai",
-      },
-      purpose: "task",
-    });
-    await work.run();
-    expect(work.dispatch).toHaveBeenCalledOnce();
-    const current = dispatchRun({
-      capabilities: [...older, "steer-answer-v1"],
-      models: [gpt5],
-      modelSelection: {
-        modelId: "gpt-5",
-        options: {},
-        providerId: "openai",
-      },
-      purpose: "voice",
-    });
-    await current.run();
-    expect(current.dispatch).toHaveBeenCalledOnce();
-  });
-  it("refuses policy-bearing Runs on an older Runner and sends policy to a capable Runner", async () => {
+  it("sends skill policy to the Runner", async () => {
     const input = {
       models: [gpt5],
-      modelSelection: {
-        modelId: "gpt-5",
-        options: {},
-        providerId: "openai",
-      },
-      skillPolicy: {
-        revision: 3,
-        disabledFullNames: ["release"],
-      },
+      modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+      skillPolicy: { revision: 3, disabledFullNames: ["release"] },
     };
-    const older = dispatchRun(input);
-    await expect(older.run()).rejects.toMatchObject({
-      disposition: "failed",
-      message: "Update this Runner to enforce skill settings.",
-    });
-    expect(older.dispatch).not.toHaveBeenCalled();
-    const current = dispatchRun({
-      ...input,
-      capabilities: [
-        "settings-plugin-policy-v1",
-        "agent-tools-plan-v1",
-        "native-session-continuation-v1",
-        "assignments-v1",
-        "thread-state-v1",
-        "requester-time-zone-v1",
-        "execution-plane-v2",
-      ],
-    });
+    const current = dispatchRun(input);
     await current.run();
     expect(current.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -802,6 +755,30 @@ describe("HostCommandDispatcher model selection", () => {
       expect.any(AbortSignal),
       expect.any(Object),
     );
+  });
+  it("requires a separate capability for a Claude compaction Run", async () => {
+    const { dispatch, run } = dispatchRun({
+      maintenance: true,
+      models: [gpt5],
+      modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+    });
+    await expect(run()).rejects.toMatchObject({
+      disposition: "failed",
+      message: "Update this Runner to support Claude compaction.",
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+  it("requires a separate capability for a voice call", async () => {
+    const { dispatch, run } = dispatchRun({
+      voiceCall: true,
+      models: [gpt5],
+      modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+    });
+    await expect(run()).rejects.toMatchObject({
+      code: "conflict",
+      reason: "voice-runner-unsupported",
+    });
+    expect(dispatch).not.toHaveBeenCalled();
   });
   it("dispatches through the Runner wire schema", async () => {
     const { dispatch, run } = dispatchRun({
@@ -899,20 +876,37 @@ describe("HostCommandDispatcher model selection", () => {
       expect(readAgentInstructions).not.toHaveBeenCalled();
     });
 
-    it("short-circuits an away personal Run before catalog inspection when Home Runner is disconnected", async () => {
-      const readAgentInstructions = vi.fn(async () => "should not be read");
-      const { acquireExecutionBinding, dispatch, inspectHarnesses, run } = dispatchRun({
+    it.each([
+      [{ status: "present", text: "Last reported rules" }, "Last reported rules"],
+      [{ status: "missing" }, null],
+      [null, null],
+    ] as const)("uses the reported instructions offline (%j)", async (snapshot, instructions) => {
+      const readAgentInstructions = vi.fn(async () => "live rules");
+      const { dispatch, run, getAgentHomeInstructions, agentHome } = dispatchRun({
         ...plan,
         away: true,
         homeConnected: false,
+        instructionsSnapshot: snapshot,
         readAgentInstructions,
       });
-      const failure = await run().catch((error: unknown) => error);
-      expect(failure).toBeInstanceOf(CommandDispatchError);
-      expect(failure).toMatchObject({ disposition: "retry" });
-      expect((failure as Error).message).toContain("could not be read from the Home");
-      expect(inspectHarnesses).not.toHaveBeenCalled();
+      await run();
+      expect(sent(dispatch).workspace).toEqual({ kind: "away", instructions });
+      expect(getAgentHomeInstructions).toHaveBeenCalledWith(
+        expect.any(String),
+        agentHome.computerId,
+      );
       expect(readAgentInstructions).not.toHaveBeenCalled();
+    });
+
+    it("fails an offline away Run when the stored instructions were unusable", async () => {
+      const message = "Agent home instructions file is too large";
+      const { acquireExecutionBinding, dispatch, run } = dispatchRun({
+        ...plan,
+        away: true,
+        homeConnected: false,
+        instructionsSnapshot: { status: "unusable", message },
+      });
+      await expect(run()).rejects.toMatchObject({ disposition: "failed", message });
       expect(acquireExecutionBinding).not.toHaveBeenCalled();
       expect(dispatch).not.toHaveBeenCalled();
     });
@@ -969,23 +963,45 @@ describe("HostCommandDispatcher model selection", () => {
         expect(dispatch).not.toHaveBeenCalled();
       }
     });
+    it("dispatches a Run selecting more than 128 pinned plugins without failing validation", async () => {
+      const largeInventory = Array.from({ length: 131 }, (_, index) => ({
+        pluginId: `plugin-${index}`,
+        name: `plugin-${index}`,
+        digest: index.toString(16).padStart(64, "a"),
+      }));
+      const { dispatch, run } = dispatchRun({
+        ...plan,
+        inputs: [
+          {
+            author: { kind: "human", displayName: "Alex", principalId: "principal-alex" },
+            content: [{ text: "Use the installed plugins", type: "text" }],
+            createdAt: "2026-04-01T00:00:00.000Z",
+            id: createId("message"),
+            kind: "input",
+          },
+        ],
+        pluginVersions: largeInventory,
+      });
+      await run();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const command = RunnerCommandSchema.parse(dispatch.mock.calls[0]?.[0]);
+      if (command.type !== "run.execute") throw new Error("Expected run.execute");
+      expect(command.context.plugins.versions).toEqual(largeInventory);
+    });
   });
-  const readerCapabilities = [
-    "native-session-continuation-v1",
-    "assignments-v1",
-    "thread-state-v1",
-    "execution-plane-v2",
-    "agent-tools-plan-v1",
-  ];
   function dispatchRun(input: {
     readonly capabilities?: readonly string[];
-    readonly skillPolicy?: import("@opensteer/protocol").RunPluginsPlan["skillPolicy"];
-    readonly purpose?: "task" | "voice";
+    readonly skillPolicy?: RunPluginsPlan["skillPolicy"];
+    readonly pluginVersions?: RunPluginsPlan["versions"];
+    readonly maintenance?: boolean;
+    readonly voiceCall?: boolean;
     readonly supportsAttachments?: boolean;
     readonly hasHistoricalAttachments?: boolean;
     readonly models: readonly unknown[];
     readonly modelSelection: unknown;
     readonly inputs?: readonly unknown[];
+    readonly reports?: readonly Message[];
+    readonly listForRun?: import("@opensteer/database").AttachmentStore["listForRun"];
     readonly inputOrigins?: ReadonlyMap<string, unknown>;
     readonly lineage?: {
       readonly fromChat: boolean;
@@ -996,6 +1012,7 @@ describe("HostCommandDispatcher model selection", () => {
     /** The Run's computer is not the Agent home computer. */
     readonly away?: boolean;
     readonly homeConnected?: boolean;
+    readonly instructionsSnapshot?: Awaited<ReturnType<OpensteerStore["getAgentHomeInstructions"]>>;
     readonly personalContext?: boolean;
     readonly readAgentInstructions?: ConstructorParameters<
       typeof HostCommandDispatcher
@@ -1035,14 +1052,14 @@ describe("HostCommandDispatcher model selection", () => {
         await options?.beforeSend?.();
       },
     );
+    const getAgentHomeInstructions = vi.fn(async () => input.instructionsSnapshot ?? null);
     const dispatcher = new HostCommandDispatcher({
       readAgentInstructions: input.readAgentInstructions ?? (async () => null),
       executionLeaseMs: 90_000,
-      attachmentRunTokens: {
-        issue: () => "attachment-token",
-      } as never,
       attachments: {
-        listForRun: async () => (input.hasHistoricalAttachments ? [{}] : []),
+        listForRun:
+          input.listForRun ??
+          (async () => (input.hasHistoricalAttachments ? [readyAttachmentRow(0)] : [])),
       } as never,
       requestResponseVault: {} as never,
       runToolTokens: {
@@ -1050,22 +1067,11 @@ describe("HostCommandDispatcher model selection", () => {
         issue: () => "agent-token",
       } as never,
       browser: {} as never,
-      egress: {
-        issue: () => ({
-          relayToken: "egress-token",
-          relayUrl: "https://host.example/internal/v1/egress",
-          maxRequestBytes: 1024,
-          maxResponseBytes: 1024,
-        }),
-      } as never,
       skillPolicy: async () => input.skillPolicy,
-      pluginVersions: async () => [],
-      pluginsTokens: {
-        issue: () => "skills-token",
-      } as never,
-      publicUrl: new URL("https://host.example"),
+      pluginVersions: async () => input.pluginVersions ?? [],
       runners: {
         supportsMessageAttachments: () => input.supportsAttachments ?? false,
+        attachmentInputFailure: () => null,
         canRunHarness: () => true,
         dispatch,
         connectionGenerationFor: () => 7,
@@ -1074,7 +1080,7 @@ describe("HostCommandDispatcher model selection", () => {
         identityForEnvironment: () => ({
           bootId: "boot-run",
           connectionGeneration: 7,
-          capabilities: input.capabilities ?? readerCapabilities,
+          capabilities: input.capabilities ?? runExecuteRequiredCapabilities,
           name: "Run computer",
           runnerId: computerId,
           modules: { agents: {} },
@@ -1117,6 +1123,7 @@ describe("HostCommandDispatcher model selection", () => {
           previousAssignment: null,
           previousRun: null,
         }),
+        getAgentHomeInstructions,
         getAgentHomeSettings: async () => ({ settings: {}, file: { status: "missing" } }),
         loadRunDispatchContext: async () => ({
           lineage: input.lineage ?? {
@@ -1137,21 +1144,23 @@ describe("HostCommandDispatcher model selection", () => {
           inputs: input.inputs ?? [],
           inputOrigins: input.inputOrigins ?? new Map(),
           reports: {
-            messages: [],
+            messages: input.reports ?? [],
             omittedCount: 0,
             throughSequence: null,
           },
+          voiceCall: input.voiceCall,
           run: {
             accessMode: "full-access",
             environmentId,
             harnessInstanceId,
             id: runId,
+            maintenance: input.maintenance,
             modelSelection,
             requestedBy,
           },
           thread: {
             id: threadId,
-            purpose: input.purpose ?? "task",
+            purpose: input.voiceCall ? "voice" : "task",
             accessMode: "full-access",
           },
         }),
@@ -1174,6 +1183,7 @@ describe("HostCommandDispatcher model selection", () => {
     };
     return {
       acquireExecutionBinding,
+      getAgentHomeInstructions,
       agentHome,
       dispatch,
       inspectHarnesses,
@@ -1194,14 +1204,7 @@ describe("HostCommandDispatcher run planning", () => {
       const identity = {
         bootId: "boot-run",
         connectionGeneration: 7,
-        capabilities: [
-          "native-session-continuation-v1",
-          "assignments-v1",
-          "thread-state-v1",
-          "requester-time-zone-v1",
-          "execution-plane-v2",
-          "agent-tools-plan-v1",
-        ],
+        capabilities: runExecuteRequiredCapabilities,
         name: "Run computer",
         modules: { agents: { computerTool: 1 } },
         runnerId: createId("runner"),
@@ -1222,9 +1225,6 @@ describe("HostCommandDispatcher run planning", () => {
       const dispatcher = new HostCommandDispatcher({
         readAgentInstructions: async () => null,
         executionLeaseMs: 90_000,
-        attachmentRunTokens: {
-          issue: () => "attachment-token",
-        } as never,
         attachments: {
           listForRun: async () => [],
         },
@@ -1234,19 +1234,7 @@ describe("HostCommandDispatcher run planning", () => {
           issue: () => "agent-token",
         } as never,
         browser: {} as never,
-        egress: {
-          issue: () => ({
-            relayToken: "egress-token",
-            relayUrl: "https://host.example/internal/v1/egress",
-            maxRequestBytes: 1024,
-            maxResponseBytes: 1024,
-          }),
-        } as never,
         pluginVersions: async () => [],
-        pluginsTokens: {
-          issue: () => "skills-token",
-        } as never,
-        publicUrl: new URL("https://host.example"),
         runners: {
           supportsMessageAttachments: () => false,
           canRunHarness: () => true,
@@ -1380,13 +1368,7 @@ describe("HostCommandDispatcher run planning", () => {
               itemCount: providerSessionReference ? 1 : 0,
               hasEarlier: false,
             },
-            // One Host credential: the tool plan's.
-            agentTools: expect.objectContaining({
-              token: "agent-token",
-            }),
-            browserCdp: {
-              url: "https://host.example/internal/v1/browser-cdp",
-            },
+            runToken: "agent-token",
           }),
           type: "run.execute",
           workspace: { kind: "agent-home", folder: agentHome },
@@ -1451,13 +1433,7 @@ describe("HostCommandDispatcher run planning", () => {
       const identity = {
         bootId: "boot-run",
         connectionGeneration: 7,
-        capabilities: [
-          "agent-tools-plan-v1",
-          "assignments-v1",
-          "execution-plane-v2",
-          "native-session-continuation-v1",
-          "thread-state-v1",
-        ],
+        capabilities: runExecuteRequiredCapabilities,
         name: "Run computer",
         runnerId: computerId,
         modules: { agents: {} },
@@ -1465,22 +1441,11 @@ describe("HostCommandDispatcher run planning", () => {
       const dispatcher = new HostCommandDispatcher({
         readAgentInstructions: async () => null,
         executionLeaseMs: 90_000,
-        attachmentRunTokens: { issue: () => "attachment-token" } as never,
         attachments: { listForRun: async () => [] },
         requestResponseVault: {} as never,
         runToolTokens: { lifetimeSeconds: 120, issue: () => "agent-token" } as never,
         browser: {} as never,
-        egress: {
-          issue: () => ({
-            relayToken: "egress-token",
-            relayUrl: "https://host.example/internal/v1/egress",
-            maxRequestBytes: 1024,
-            maxResponseBytes: 1024,
-          }),
-        } as never,
         pluginVersions: async () => [],
-        pluginsTokens: { issue: () => "skills-token" } as never,
-        publicUrl: new URL("https://host.example"),
         runners: {
           supportsMessageAttachments: () => false,
           canRunHarness: () => true,
@@ -1583,27 +1548,19 @@ describe("HostCommandDispatcher run planning", () => {
     const threadId = createId("thread");
     const dispatcher = new HostCommandDispatcher({
       executionLeaseMs: 90_000,
-      attachmentRunTokens: { issue: () => "attachment-token" } as never,
       attachments: { listForRun: async () => [] },
       requestResponseVault: {} as never,
       runToolTokens: { lifetimeSeconds: 120, issue: () => "agent-token" } as never,
       browser: {} as never,
-      egress: {} as never,
       pluginVersions: async () => [],
-      pluginsTokens: {} as never,
-      publicUrl: new URL("https://host.example"),
       readAgentInstructions: async () => null,
       runners: {
         identityForEnvironment: () => ({
           bootId: "boot-old",
           connectionGeneration: 1,
-          capabilities: [
-            "agent-tools-plan-v1",
-            "assignments-v1",
-            "execution-plane-v2",
-            "native-session-continuation-v1",
-            "thread-state-v1",
-          ],
+          capabilities: runExecuteRequiredCapabilities.filter(
+            (value) => value !== "thread-folders-v1",
+          ),
           name: "Older computer",
           runnerId: computerId,
           modules: { agents: {} },
@@ -1656,7 +1613,7 @@ describe("HostCommandDispatcher run planning", () => {
         } as unknown as CommandRow,
         new AbortController().signal,
       ),
-    ).rejects.toThrow(/Update this Runner to run tasks in a custom folder/iu);
+    ).rejects.toThrow("Update this Runner.");
   });
 });
 function steerDispatcher(input: {
@@ -1667,19 +1624,13 @@ function steerDispatcher(input: {
   return new HostCommandDispatcher({
     readAgentInstructions: async () => null,
     executionLeaseMs: 90_000,
-    attachmentRunTokens: {
-      issue: () => "attachment-token",
-    } as never,
     attachments: {
       listForRun: async () => [],
     },
     requestResponseVault: {} as never,
     runToolTokens: {} as never,
     browser: {} as never,
-    egress: {} as never,
     pluginVersions: async () => [],
-    pluginsTokens: {} as never,
-    publicUrl: new URL("https://host.example"),
     runners: {
       dispatch: input.runnersDispatch,
     } as never,
@@ -1747,6 +1698,38 @@ function steerMessage(): Message {
     runId: null,
     sequence: "1" as Message["sequence"],
     threadId: createId("thread"),
+  };
+}
+function readyAttachmentRow(index: number): AttachmentRow {
+  const createdAt = new Date();
+  return {
+    id: `att_00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    uploaderId: createId("user"),
+    mediaType: "text/plain",
+    name: `file-${index}.txt`,
+    kind: "file",
+    sizeBytes: 1,
+    sha256: "a".repeat(64),
+    width: null,
+    height: null,
+    state: "ready",
+    idempotencyKey: String(index),
+    requestFingerprint: "fixture",
+    messageId: null,
+    threadId: null,
+    createdAt,
+    expiresAt: new Date(createdAt.getTime() + 60_000),
+  };
+}
+function attachmentMessage(rows: readonly AttachmentRow[]): Message {
+  return {
+    ...steerMessage(),
+    content: rows.map(({ id, name, mediaType }) => ({
+      type: "artifact",
+      artifactId: id,
+      name,
+      mediaType,
+    })),
   };
 }
 function requestCommand(input: {

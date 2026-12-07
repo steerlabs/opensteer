@@ -20,9 +20,8 @@ import {
   type RunFileTransfer,
   type HostIntegrationsInvoke,
 } from "@opensteer/protocol";
-import type { RunnerTransportPolicy } from "@opensteer/runner-client";
+import type { HostTransport } from "@opensteer/runner-client";
 import { attachmentFileName } from "./attachment-cache.js";
-import { runnerFileRequest } from "./host-http.js";
 import {
   ComputerAppError,
   type ComputerAppInvocation,
@@ -56,7 +55,7 @@ const within = (root: string, path: string): boolean => {
 interface RunFilesOptions {
   readonly dataDirectory: string;
   readonly helperBinary: string;
-  readonly transport: RunnerTransportPolicy;
+  readonly hostTransport: HostTransport;
   readonly port?: RunFilePort;
   readonly proof?: (id: string, method: "GET" | "PUT") => string | undefined;
 }
@@ -126,12 +125,10 @@ export class RunFiles {
     };
   }
   async download(transfer: RunFileTransfer, signal: AbortSignal) {
-    const response = await runnerFileRequest(
-      this.options.transport,
-      runFileTransferPath(transfer.id),
-      this.#authorization(transfer, "GET"),
+    const response = await this.options.hostTransport.request(runFileTransferPath(transfer.id), {
+      headers: this.#authorization(transfer, "GET"),
       signal,
-    );
+    });
     try {
       if (response.statusCode !== 200)
         throw new RunFileError("File transfer expired; retry the app request.");
@@ -152,18 +149,17 @@ export class RunFiles {
     file: { body: AsyncIterable<Uint8Array>; size: number; name: string },
     signal: AbortSignal,
   ) {
-    const response = await runnerFileRequest(
-      this.options.transport,
-      runFileTransferPath(transfer.id),
-      {
+    const response = await this.options.hostTransport.request(runFileTransferPath(transfer.id), {
+      method: "PUT",
+      headers: {
         ...this.#authorization(transfer, "PUT"),
         "content-type": runFileTransferContentType,
         "content-length": String(file.size),
         [runFileNameHeader]: encodeURIComponent(file.name),
       },
       signal,
-      bounded(file.body, file.size, signal),
-    );
+      upload: bounded(file.body, file.size, signal),
+    });
     response.resume();
     if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300)
       throw new RunFileError("File transfer failed; retry the app request.");

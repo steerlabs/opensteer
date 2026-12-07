@@ -3,7 +3,7 @@ import { harnessMinimumVersion } from "@opensteer/core";
 import type { RunnerHarnessDriver } from "@opensteer/protocol";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -51,7 +51,6 @@ import {
   CausallyOrderedRunnerSink,
   WebSocketMessageSink,
   ReconnectingHostConnection,
-  runnerWebSocketUrl,
   waitForRunnerReconnect,
 } from "./host-connection.js";
 import { LocalMcpServers } from "../computer-apps/local-mcp-servers.js";
@@ -59,6 +58,7 @@ import { RunnerRuntime } from "../runtime/runtime.js";
 import { AgentHomeManager } from "../folders/agent-home.js";
 import type { MachineFactsSource } from "../machine-facts.js";
 import {
+  createHostTransport,
   providerContinuationIdentityProjector,
   RunnerConnectionFenceLedger,
 } from "@opensteer/runner-client";
@@ -87,12 +87,6 @@ const testAgentSkills = {
   },
   rootPath: "/runner/agent-skills",
 } as const;
-const noPlugins = async () => ({
-  cleanup: async () => undefined,
-  digest: "none",
-  directories: [],
-  skills: [],
-});
 const projectContinuationIdentity = providerContinuationIdentityProjector(
   generateKeyPairSync("ed25519").privateKey,
 );
@@ -170,11 +164,10 @@ describe("AgentsWorkSession", () => {
       };
       const work = new AgentsWorkSession({
         agents: { runtime },
-        appTransport: {
-          controlCaPath: undefined,
-          hostUrl: new URL("http://localhost"),
+        hostTransport: createHostTransport({
+          hostOrigin: new URL("http://localhost"),
           mode: "development",
-        },
+        }),
         environmentId: () => ids.environmentId,
         fail,
         fence: new RunnerConnectionFenceLedger(),
@@ -546,31 +539,7 @@ describe("WebSocketMessageSink", () => {
   });
 });
 
-describe("runnerWebSocketUrl", () => {
-  it("rejects plaintext production connections", () => {
-    expect(() =>
-      runnerWebSocketUrl({
-        hostUrl: new URL("http://host.example"),
-        mode: "production",
-      }),
-    ).toThrow("HTTPS");
-  });
-
-  it("accepts plaintext production connections only on loopback", () => {
-    expect(
-      runnerWebSocketUrl({
-        hostUrl: new URL("http://127.0.0.1:4310"),
-        mode: "production",
-      }).href,
-    ).toBe("ws://127.0.0.1:4310/internal/v1/runners");
-    expect(() =>
-      runnerWebSocketUrl({
-        hostUrl: new URL("http://personal.example"),
-        mode: "production",
-      }),
-    ).toThrow("HTTPS");
-  });
-
+describe("ReconnectingHostConnection reconnect timers", () => {
   it("keeps the daemon alive while waiting to reconnect", async () => {
     const nativeSetTimeout = globalThis.setTimeout;
     let reconnectTimer: NodeJS.Timeout | undefined;
@@ -689,7 +658,6 @@ describe("runnerWebSocketUrl", () => {
       bootId,
       config: {
         browserBridge: undefined,
-        controlCaPath: undefined,
         dataDirectory: "/tmp/opensteer-full-access-test",
         deploymentShape: { kind: "personal" },
         enrollmentToken: "f".repeat(32),
@@ -807,11 +775,15 @@ describe("runnerWebSocketUrl", () => {
       OPENSTEER_BROWSER_RUNTIME_ID: runtimeId,
       OPENSTEER_BROWSER_SIGN_IN: "1",
     });
+    const hostTransport = createHostTransport({
+      hostOrigin: config.hostUrl,
+      mode: "development",
+    });
     const runtime = new RunnerRuntime({
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
+      hostTransport,
       bootId,
       deploymentShape: serverDeploymentShape,
       environmentId,
@@ -1003,7 +975,10 @@ describe("runnerWebSocketUrl", () => {
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
+      hostTransport: createHostTransport({
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+        mode: "development",
+      }),
       bootId,
       deploymentShape: serverDeploymentShape,
       environmentId,
@@ -1038,7 +1013,6 @@ describe("runnerWebSocketUrl", () => {
     });
     const config: RunnerConfig = {
       browserBridge: undefined,
-      controlCaPath: undefined,
       dataDirectory: "/tmp/opensteer-runner-connection-test",
       deploymentShape: serverDeploymentShape,
       enrollmentToken: "x".repeat(32),
@@ -1291,7 +1265,6 @@ describe("runnerWebSocketUrl", () => {
       bootId,
       config: {
         browserBridge: undefined,
-        controlCaPath: undefined,
         dataDirectory: "/tmp/opensteer-reach-only-test",
         deploymentShape: { kind: "personal" },
         enrollmentToken: "r".repeat(32),
@@ -1530,7 +1503,6 @@ describe("runnerWebSocketUrl", () => {
       bootId,
       config: {
         browserBridge: undefined,
-        controlCaPath: undefined,
         dataDirectory: "/tmp/opensteer-integrations-reconnect-test",
         deploymentShape: { kind: "personal" },
         enrollmentToken: "i".repeat(32),
@@ -1737,7 +1709,6 @@ describe("runnerWebSocketUrl", () => {
       bootId,
       config: {
         browserBridge: undefined,
-        controlCaPath: undefined,
         dataDirectory: "/tmp/opensteer-lease-expiry-test",
         deploymentShape: { kind: "personal" },
         enrollmentToken: "r".repeat(32),
@@ -1890,7 +1861,6 @@ describe("runnerWebSocketUrl", () => {
       bootId,
       config: {
         browserBridge: undefined,
-        controlCaPath: undefined,
         dataDirectory: "/tmp/opensteer-revoked-test",
         deploymentShape: { kind: "personal" },
         enrollmentToken: "v".repeat(32),
@@ -1988,7 +1958,10 @@ describe("runnerWebSocketUrl", () => {
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
+      hostTransport: createHostTransport({
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+        mode: "development",
+      }),
       bootId,
       deploymentShape: serverDeploymentShape,
       environmentId,
@@ -2015,7 +1988,6 @@ describe("runnerWebSocketUrl", () => {
       bootId,
       config: {
         browserBridge: undefined,
-        controlCaPath: undefined,
         dataDirectory: join(agentHome, ".runner"),
         deploymentShape: serverDeploymentShape,
         enrollmentToken: "s".repeat(32),
@@ -2129,7 +2101,10 @@ describe("runnerWebSocketUrl", () => {
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
+      hostTransport: createHostTransport({
+        hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+        mode: "development",
+      }),
       bootId,
       deploymentShape: serverDeploymentShape,
       environmentId,
@@ -2162,7 +2137,6 @@ describe("runnerWebSocketUrl", () => {
       bootId,
       config: {
         browserBridge: undefined,
-        controlCaPath: undefined,
         dataDirectory: "/tmp/opensteer-runner-reenroll-test",
         deploymentShape: serverDeploymentShape,
         enrollmentToken: "y".repeat(32),
@@ -2450,6 +2424,126 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     },
   );
 
+  it("sends fenced Agent home instructions before attach and reports changes across reconnects", async () => {
+    const homeDir = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-report-")));
+    const file = join(homeDir, "AGENTS.md");
+    await writeFile(file, "# Initial rules\n");
+    const host = await fakeAgentsHost({ agentHome: homeDir });
+    let installed = false;
+    const runner = engineRecheckRunner(host.url, () => installed, homeDir);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.firstAttach;
+      const first = host.instructionsReports[0]!;
+      expect(first).toMatchObject({
+        environmentId: runner.environmentId,
+        connectionGeneration: 1,
+        readSequence: 1,
+        result: { status: "present", text: "# Initial rules\n" },
+      });
+      await rm(file);
+      await host.until(
+        () => host.instructionsReports.at(-1)?.result.status === "missing",
+        "the file removal report",
+      );
+      expect(host.instructionsReports.at(-1)).toMatchObject({
+        bootId: first.bootId,
+        connectionId: first.connectionId,
+        connectionLeaseId: first.connectionLeaseId,
+        runnerId: first.runnerId,
+        environmentId: first.environmentId,
+        readSequence: expect.any(Number),
+        result: { status: "missing" },
+      });
+      expect(host.instructionsReports.at(-1)!.readSequence).toBeGreaterThan(first.readSequence);
+
+      await writeFile(file, "# Reconnected rules\n");
+      installed = true;
+      runner.connection.recheckEngines();
+      await host.until(() => host.attaches.length === 2, "the reconnected Runner's attach");
+      const reconnected = host.instructionsReports.find(
+        (report) => report.connectionGeneration === 2,
+      );
+      expect(reconnected).toMatchObject({
+        bootId: first.bootId,
+        environmentId: runner.environmentId,
+        readSequence: 1,
+        result: { status: "present", text: "# Reconnected rules\n" },
+      });
+      expect(reconnected?.connectionId).not.toBe(first.connectionId);
+      expect(reconnected?.connectionLeaseId).not.toBe(first.connectionLeaseId);
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+      await rm(homeDir, { force: true, recursive: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "reports an established Agent home as unusable on reconnect and observes it after recovery",
+    async () => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-retry-")));
+      const homeDir = join(root, "home");
+      const moved = join(root, "moved");
+      await mkdir(homeDir);
+      await writeFile(join(homeDir, "AGENTS.md"), "# Prior rules\n");
+      const host = await fakeAgentsHost({ agentHome: homeDir });
+      let installed = false;
+      const runner = engineRecheckRunner(host.url, () => installed, root);
+      const abort = new AbortController();
+      const running = runner.connection.run(abort.signal);
+      try {
+        await host.firstAttach;
+        expect(host.instructionsReports[0]?.result).toEqual({
+          status: "present",
+          text: "# Prior rules\n",
+        });
+        await rename(homeDir, moved);
+        await symlink(moved, homeDir, "dir");
+        installed = true;
+        runner.connection.recheckEngines();
+        await host.until(() => host.attaches.length === 2, "the reconnected Runner's attach");
+        const failure = host.instructionsReports.find(
+          (report) => report.connectionGeneration === 2,
+        );
+        expect(failure).toMatchObject({
+          bootId: host.instructionsReports[0]?.bootId,
+          connectionId: expect.any(String),
+          connectionLeaseId: expect.any(String),
+          environmentId: runner.environmentId,
+          readSequence: 1,
+          result: {
+            status: "unusable",
+            message: "Agent home could not be prepared on this computer.",
+          },
+        });
+
+        await rm(homeDir);
+        await rename(moved, homeDir);
+        await writeFile(join(homeDir, "AGENTS.md"), "# Recovered rules\n");
+        await host.until(
+          () => host.instructionsReports.at(-1)?.result.status === "present",
+          "the recovered instructions report",
+        );
+        expect(host.instructionsReports.at(-1)).toMatchObject({
+          connectionGeneration: 2,
+          connectionId: failure?.connectionId,
+          readSequence: 2,
+          result: { status: "present", text: "# Recovered rules\n" },
+        });
+      } finally {
+        abort.abort();
+        await running;
+        await runner.runtime.close();
+        await host.close();
+        await rm(root, { force: true, recursive: true });
+      }
+    },
+  );
+
   it("never reconnects while its engines are unchanged, and re-advertises one installed since its hello with its Runs held", async () => {
     // Only the heartbeat's interval is faked, so each heartbeat is one the test sends.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -2496,6 +2590,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       await host.until(() => host.heartbeats(2) === 1, "a heartbeat on the second connection");
       expect(host.hellos).toHaveLength(2);
       expect(runner.errors).toEqual([]);
+      expect(host.instructionsReports).toEqual([]);
     } finally {
       abort.abort(new Error("test complete"));
       await running;
@@ -2867,7 +2962,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
-      plugins: noPlugins,
+      hostTransport: createHostTransport({ hostOrigin: hostUrl, mode: "development" }),
       bootId,
       deploymentShape: serverDeploymentShape,
       environmentId,
@@ -2904,7 +2999,6 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       bootId,
       config: {
         browserBridge: undefined,
-        controlCaPath: undefined,
         dataDirectory: "/tmp/opensteer-engine-recheck-test",
         deploymentShape: serverDeploymentShape,
         enrollmentToken: "e".repeat(32),
@@ -2971,6 +3065,10 @@ async function fakeAgentsHost(
   const agentsModules: unknown[] = [];
   const catalogs: Extract<RunnerToHostMessage, { type: "runner.harness-catalog" }>[] = [];
   const settingsReports: Extract<RunnerToHostMessage, { type: "runner.settings.report" }>[] = [];
+  const instructionsReports: Extract<
+    RunnerToHostMessage,
+    { type: "runner.agent-instructions.report" }
+  >[] = [];
   const attaches: unknown[] = [];
   const heartbeats = new Map<number, number>();
   const machines: (RunnerMachineFacts | undefined)[] = [];
@@ -3049,6 +3147,8 @@ async function fakeAgentsHost(
         catalogs.push(message);
       } else if (message.type === "runner.settings.report") {
         settingsReports.push(message);
+      } else if (message.type === "runner.agent-instructions.report") {
+        instructionsReports.push(message);
       }
       observed();
     });
@@ -3059,6 +3159,7 @@ async function fakeAgentsHost(
     agentsModules,
     catalogs,
     settingsReports,
+    instructionsReports,
     attaches,
     heartbeats: (generation: number) => heartbeats.get(generation) ?? 0,
     /** The machine facts each heartbeat carried, in order. */
@@ -3169,4 +3270,175 @@ it("advertises compaction only for a qualifying installed Claude CLI", () => {
   expect(runnerCapabilities([driver(harnessMinimumVersion("claude"))])).toContain(
     "claude-compaction-v1",
   );
+  expect(runnerCapabilities()).toContain("plugin-sync-v1");
+  expect(runnerCapabilities()).not.toContain("network-egress");
+});
+
+it("routes host.plugins.sync to pluginSync and sends fenced runner.plugins.sync-request when connected", async () => {
+  const server = createServer();
+  const webSockets = new WebSocketServer({ server, path: "/internal/v1/runners" });
+  const receivedSyncRequests: RunnerToHostMessage[] = [];
+  const appliedSyncs: unknown[] = [];
+  const syncReceived = Promise.withResolvers<void>();
+  const syncRequestReceived = Promise.withResolvers<void>();
+  const runnerId = createId("runner");
+  const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+  const pair = generateKeyPairSync("ed25519");
+  const identity = {
+    createdAt: new Date().toISOString(),
+    environmentId: null,
+    lastConnectionGeneration: 0,
+    privateKey: pair.privateKey,
+    publicKey: pair.publicKey,
+    publicKeyPem: pair.publicKey.export({ format: "pem", type: "spki" }).toString(),
+    runnerId,
+    version: 3 as const,
+  };
+  let fence!: {
+    bootId: string;
+    connectionGeneration: number;
+    connectionId: string;
+    connectionLeaseId: string;
+    runnerId: string;
+  };
+  webSockets.on("connection", (socket) => {
+    socket.send(
+      JSON.stringify({
+        challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        hostSessionId: randomUUID(),
+        nonce: "n".repeat(32),
+        proofFormatVersion: 2,
+        runEventsVersion: 2,
+        type: "host.challenge",
+      }),
+    );
+    socket.on("message", (raw) => {
+      const message = RunnerToHostMessageSchema.parse(JSON.parse(raw.toString()));
+      if (message.type === "runner.enroll" || message.type === "runner.authenticate") {
+        fence = {
+          bootId: message.descriptor.bootId,
+          connectionGeneration: 1,
+          connectionId: `rcn_${randomUUID()}`,
+          connectionLeaseId: `rls_${randomUUID()}`,
+          runnerId: message.descriptor.runnerId,
+        };
+        socket.send(
+          JSON.stringify({
+            ...fence,
+            allowedModules: ["integrations"],
+            connectionLeaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+            environmentIds: runnerEnvironmentIds(message.descriptor),
+            heartbeatIntervalMs: 60_000,
+            runnerId: message.descriptor.runnerId,
+            serverTime: new Date().toISOString(),
+            type: "host.welcome",
+          }),
+        );
+        socket.send(
+          JSON.stringify({
+            ...fence,
+            chunkCount: 1,
+            chunkIndex: 0,
+            manifestId: "manifest-1",
+            token: "sync-token-1",
+            tokenExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+            type: "host.plugins.sync",
+            versions: [
+              {
+                digest: "a".repeat(64),
+                name: "demo-plugin",
+                pluginId: "plugin-1",
+              },
+            ],
+          }),
+        );
+      } else if (message.type === "runner.plugins.sync-request") {
+        receivedSyncRequests.push(message);
+        syncRequestReceived.resolve();
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const hostUrl = new URL(`http://127.0.0.1:${address.port}`);
+  const abort = new AbortController();
+  const connected = Promise.withResolvers<void>();
+  const connection = new ReconnectingHostConnection({
+    bootId,
+    config: {
+      browserBridge: undefined,
+      dataDirectory: "/tmp/opensteer-plugin-sync-test",
+      deploymentShape: serverDeploymentShape,
+      enrollmentToken: "e".repeat(32),
+      hostUrl,
+      maxConcurrentTriggerPrograms: 4,
+      mode: "development",
+      modules: ["integrations"],
+      name: "Plugin sync test",
+      nodeExecutable: process.execPath,
+      runnerId,
+      runnerKind: "local",
+    } as unknown as RunnerConfig,
+    hostTransport: createHostTransport({ hostOrigin: hostUrl, mode: "development" }),
+    identity,
+    identityStore: {
+      acceptHostConnection: async ({ connectionGeneration }) => ({
+        ...identity,
+        lastConnectionGeneration: connectionGeneration,
+      }),
+    },
+    integrationsModule: {
+      descriptor: { platform: "darwin" },
+      localMcp: new LocalMcpServers(),
+      providers: [],
+    },
+    logger: { info: () => {}, error: () => {} },
+    onConnected: () => connected.resolve(),
+    pluginSync: {
+      apply: (message) => {
+        appliedSyncs.push(message);
+        syncReceived.resolve();
+      },
+      close: async () => undefined,
+      ensure: () => undefined,
+    },
+    runtimeVersion: "test",
+  });
+  // Calling before connecting is a safe no-op.
+  connection.requestPluginSync();
+  const running = connection.run(abort.signal);
+  try {
+    await withTimeout(connected.promise, 3_000, {
+      timeoutError: () => new Error("Runner did not connect"),
+    });
+    await withTimeout(syncReceived.promise, 3_000, {
+      timeoutError: () => new Error("Runner did not dispatch host.plugins.sync"),
+    });
+    expect(appliedSyncs).toHaveLength(1);
+    expect(appliedSyncs[0]).toMatchObject({
+      chunkCount: 1,
+      chunkIndex: 0,
+      manifestId: "manifest-1",
+      token: "sync-token-1",
+      type: "host.plugins.sync",
+    });
+    connection.requestPluginSync();
+    await withTimeout(syncRequestReceived.promise, 3_000, {
+      timeoutError: () => new Error("Runner did not send runner.plugins.sync-request"),
+    });
+    expect(receivedSyncRequests).toEqual([
+      expect.objectContaining({
+        ...fence,
+        type: "runner.plugins.sync-request",
+      }),
+    ]);
+  } finally {
+    abort.abort(new Error("test complete"));
+    connection.close();
+    await running;
+    for (const client of webSockets.clients) client.terminate();
+    await new Promise<void>((resolve) => webSockets.close(() => resolve()));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

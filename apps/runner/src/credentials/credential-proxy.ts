@@ -4,21 +4,22 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
-import type { RunnerConfig } from "@opensteer/config";
-import { allowsPlaintextRunnerTransport } from "@opensteer/core";
-import { agentToolPayloadMaxSerializedBytes } from "@opensteer/protocol";
+import { agentToolPayloadMaxSerializedBytes, hostInternalRoutePaths } from "@opensteer/protocol";
+import { HostTransportError, type HostTransport } from "@opensteer/runner-client";
 import { closeHttpServerNow, refuseConnection } from "@opensteer/shared/httpServer";
 
 export type CredentialRouteName = "agent-tools";
 
 export interface CredentialRoute {
   /** The Host endpoint this route stands in for. */
-  readonly upstream: string;
+  readonly path?: string;
   /** The Host token current at the moment of each call; may refresh on demand. */
   readonly token: () => string | Promise<string>;
 }
 
 const allowedMethods = new Set(["DELETE", "GET", "POST"]);
+const mutationMethods = new Set(["DELETE", "PATCH", "POST", "PUT"]);
+const authorityEndedReason = Symbol("credential-proxy-authority-ended");
 /** The Host's own limit on these routes; a larger body could only be refused there. */
 const defaultMaxBodyBytes = agentToolPayloadMaxSerializedBytes + 32 * 1_024;
 /** A body that has not arrived by then never will. */
@@ -47,6 +48,7 @@ const forwardedResponseHeaders = [
  * tenant isolation: the process sandbox still decides who can reach it.
  */
 export class CredentialProxy {
+  readonly #hostTransport: HostTransport;
   readonly #inFlight = new Set<AbortController>();
   /** Open server-to-client streams, which may last as long as the engine wants. */
   #openStreams = 0;
@@ -56,7 +58,7 @@ export class CredentialProxy {
   readonly #prefix = `/${randomBytes(18).toString("base64url")}`;
   readonly #routes: ReadonlyMap<
     string,
-    { readonly upstream: URL; readonly token: () => string | Promise<string> }
+    { readonly path: string; readonly token: () => string | Promise<string> }
   >;
   readonly #secret = Buffer.from(randomBytes(32).toString("base64url"));
   readonly #server: Server;
@@ -73,15 +75,16 @@ export class CredentialProxy {
     /** Concurrent server-to-client streams (GET), budgeted apart so they cannot starve calls. */
     readonly maxStreams?: number;
     readonly routes: Readonly<Record<CredentialRouteName, CredentialRoute>>;
-    readonly transport: Pick<RunnerConfig, "mode">;
+    readonly hostTransport: HostTransport;
   }) {
+    this.#hostTransport = options.hostTransport;
     this.#maxBodyBytes = options.maxBodyBytes ?? defaultMaxBodyBytes;
     this.#maxCalls = options.maxCalls ?? 32;
     this.#maxStreams = options.maxStreams ?? 8;
     this.#routes = new Map(
       Object.entries(options.routes).map(([name, route]) => [
         `${this.#prefix}/${name}`,
-        { token: route.token, upstream: validateUpstream(route.upstream, options.transport) },
+        { token: route.token, path: route.path ?? hostInternalRoutePaths.mcp },
       ]),
     );
     this.#server = createServer((request, response) => {
@@ -117,7 +120,7 @@ export class CredentialProxy {
   /** Authority ended: refuse new calls and end the open ones. */
   revoke(): void {
     this.#revoked = true;
-    for (const call of this.#inFlight) call.abort();
+    for (const call of this.#inFlight) call.abort(authorityEndedReason);
   }
 
   /** Whether it can carry another Run: neither revoked nor closed. */
@@ -128,7 +131,7 @@ export class CredentialProxy {
   /** A warm engine went idle: nothing it sends reaches the Host until the next Run resumes it. */
   suspend(): void {
     this.#suspended = true;
-    for (const call of this.#inFlight) call.abort();
+    for (const call of this.#inFlight) call.abort(authorityEndedReason);
   }
 
   /** The next Run of a warm engine holds this proxy; its route tokens are that Run's. */
@@ -159,7 +162,9 @@ export class CredentialProxy {
     if (!allowedMethods.has(request.method ?? "")) return reply(response, 405);
     if (!this.#authorized(request.headers.authorization)) return reply(response, 401);
     if (this.#revoked || this.#closed || this.#suspended) return reply(response, 403);
-    const stream = request.method === "GET";
+    const method = (request.method ?? "GET").toUpperCase();
+    const isMutation = mutationMethods.has(method);
+    const stream = method === "GET";
     if (stream ? this.#openStreams >= this.#maxStreams : this.#calls() >= this.#maxCalls) {
       return reply(response, 503);
     }
@@ -167,31 +172,60 @@ export class CredentialProxy {
     this.#inFlight.add(call);
     if (stream) this.#openStreams += 1;
     response.on("close", () => call.abort());
+    let forwardedUpstream = false;
     try {
       const body = await this.#readBody(request, call.signal);
       if (body === "too-large") return reply(response, 413);
       if (body === "timed-out") return reply(response, 408);
       const forward = async (payload: Buffer) => {
         const token = await route.token();
+        call.signal.throwIfAborted();
         const headers = new Headers({ authorization: `Bearer ${token}` });
         for (const name of forwardedRequestHeaders) {
           const value = request.headers[name];
           if (typeof value === "string") headers.set(name, value);
         }
-        const upstream = await fetch(route.upstream, {
+        forwardedUpstream = true;
+        return this.#hostTransport.fetch(route.path, {
+          expect: "any",
           ...(payload.length > 0 ? { body: new Uint8Array(payload) } : {}),
           headers,
           method: request.method ?? "GET",
           redirect: "manual",
           signal: call.signal,
         });
-        if (upstream.status >= 300 && upstream.status < 400) {
-          await upstream.body?.cancel();
-          throw new Error("Credential upstream redirected");
-        }
-        return upstream;
       };
       const upstream = await forward(body);
+      if (upstream.status >= 300 && upstream.status < 400) {
+        await upstream.body?.cancel();
+        if (isMutation) {
+          return replyOutcomeUnknown(
+            response,
+            "The Host returned an unexpected redirect before the reply finished; the action may have already taken effect.",
+          );
+        }
+        return reply(response, 502, "The Host returned an unexpected redirect.");
+      }
+      if (upstream.status === 421) {
+        await upstream.body?.cancel();
+        if (isMutation) {
+          return replyOutcomeUnknown(
+            response,
+            "The Host returned HTTP 421 Misdirected Request; the action may have already taken effect.",
+          );
+        }
+        return reply(response, 502, "The Host returned HTTP 421 Misdirected Request.");
+      }
+      if ([502, 503, 504, 530].includes(upstream.status)) {
+        await upstream.body?.cancel();
+        if (isMutation) {
+          return replyOutcomeUnknown(
+            response,
+            "The Host gateway failed before the reply finished; the action may have already taken effect.",
+          );
+        }
+        return reply(response, 502, "The Host gateway failed before the reply finished.");
+      }
       const outgoing: Record<string, string> = {};
       for (const name of forwardedResponseHeaders) {
         const value = upstream.headers.get(name);
@@ -202,17 +236,67 @@ export class CredentialProxy {
         response.end();
         return;
       }
+      const callRevoked = () =>
+        call.signal.reason === authorityEndedReason || this.#revoked || this.#suspended;
       await relay(
         Readable.fromWeb(upstream.body as WebReadableStream<Uint8Array>),
         response,
-        () => this.#revoked,
+        callRevoked,
+        isMutation,
       );
-    } catch {
-      // A call cut off by revocation was refused, not failed upstream. Any
-      // other failure after the reply began is a broken reply, so the
-      // connection breaks too rather than end as if it were complete.
-      if (!response.headersSent) reply(response, this.#revoked ? 403 : 502);
-      else if (this.#revoked) response.end();
+    } catch (error) {
+      // A call cut off before reaching the Host was refused; once a mutation
+      // has been handed off to the Host, revocation or suspension cannot prove
+      // nothing happened so it must preserve outcome_unknown.
+      const revoked =
+        call.signal.reason === authorityEndedReason || this.#revoked || this.#suspended;
+      if (!response.headersSent) {
+        if (revoked) {
+          if (
+            forwardedUpstream &&
+            isMutation &&
+            !(error instanceof HostTransportError && error.kind === "unreachable")
+          ) {
+            replyOutcomeUnknown(
+              response,
+              "This Run's tool access ended before the Host reply finished; the action may have already taken effect.",
+            );
+          } else {
+            reply(response, 403);
+          }
+        } else if (error instanceof HostTransportError) {
+          switch (error.kind) {
+            case "unreachable":
+              reply(response, 502);
+              break;
+            case "replyLost":
+              if (isMutation) {
+                replyOutcomeUnknown(
+                  response,
+                  "The Host connection was lost before the reply finished; the action may have already taken effect.",
+                );
+              } else {
+                reply(response, 502, "The Host connection was lost before the reply finished.");
+              }
+              break;
+            case "gateway":
+              if (isMutation) {
+                replyOutcomeUnknown(
+                  response,
+                  "The Host gateway failed before the reply finished; the action may have already taken effect.",
+                );
+              } else {
+                reply(response, 502, "The Host gateway failed before the reply finished.");
+              }
+              break;
+            case "refused":
+              reply(response, error.status ?? 502);
+              break;
+          }
+        } else {
+          reply(response, 502);
+        }
+      } else if (revoked && !isMutation) response.end();
       else response.destroy();
     } finally {
       this.#inFlight.delete(call);
@@ -282,10 +366,15 @@ export class CredentialProxy {
  * refusal; any other upstream failure breaks the connection, so a truncated
  * body is never read as a complete one.
  */
-function relay(source: Readable, response: ServerResponse, revoked: () => boolean): Promise<void> {
+function relay(
+  source: Readable,
+  response: ServerResponse,
+  revoked: () => boolean,
+  isMutation: boolean,
+): Promise<void> {
   return new Promise((resolve) => {
     source.on("error", (error) => {
-      if (revoked()) {
+      if (revoked() && !isMutation) {
         if (!response.writableEnded) response.end();
       } else {
         response.destroy(error);
@@ -293,7 +382,11 @@ function relay(source: Readable, response: ServerResponse, revoked: () => boolea
       resolve();
     });
     source.on("end", () => {
-      if (!response.writableEnded) response.end();
+      if (revoked() && isMutation) {
+        response.destroy();
+      } else if (!response.writableEnded) {
+        response.end();
+      }
       resolve();
     });
     response.on("close", () => {
@@ -304,11 +397,26 @@ function relay(source: Readable, response: ServerResponse, revoked: () => boolea
   });
 }
 
-function reply(response: ServerResponse, status: number): void {
+function reply(response: ServerResponse, status: number, message?: string): void {
   response.writeHead(status, { "content-type": "application/json" });
   response.end(
     JSON.stringify({
-      error: { code: -32_000, message: refusalMessages[status] ?? "Request refused" },
+      error: { code: -32_000, message: message ?? refusalMessages[status] ?? "Request refused" },
+      id: null,
+      jsonrpc: "2.0",
+    }),
+  );
+}
+
+function replyOutcomeUnknown(response: ServerResponse, message: string): void {
+  response.writeHead(502, { "content-type": "application/json" });
+  response.end(
+    JSON.stringify({
+      error: {
+        code: -32_000,
+        data: { code: "outcome_unknown" },
+        message,
+      },
       id: null,
       jsonrpc: "2.0",
     }),
@@ -323,19 +431,6 @@ const refusalMessages: Readonly<Record<number, string>> = {
   405: "Method not allowed",
   408: "The request body did not arrive in time",
   413: "The request is larger than the Host accepts",
-  502: "The Host could not be reached",
+  502: "The Host could not be reached.",
   503: "Too many concurrent tool calls",
 };
-
-function validateUpstream(value: string, transport: Pick<RunnerConfig, "mode">): URL {
-  const url = new URL(value);
-  if (url.username || url.password || url.hash || url.search) {
-    throw new Error("A credential proxy upstream cannot carry credentials, a query, or a fragment");
-  }
-  if (url.protocol !== "https:" && !allowsPlaintextRunnerTransport(transport.mode, url)) {
-    throw new Error(
-      "A credential proxy upstream must use HTTPS outside an allowed loopback placement",
-    );
-  }
-  return url;
-}
