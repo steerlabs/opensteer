@@ -34,6 +34,7 @@ import { useThreadPath } from "../start-task.js";
 import { useToast } from "../toast.js";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
 import { AddDeviceDialog } from "./add-device-dialog.js";
+import { DeviceDataSetup } from "./device-data-setup.js";
 import { useHomeKind } from "./home-facts.js";
 import { deviceRoute, otherDeviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
@@ -210,6 +211,7 @@ export function DevicesSection() {
         message={(failedSignOut === null ? error : null) ?? sessions.error ?? overview.error}
       />
       {otherDevices.length > 0 ? <OtherDevices devices={otherDevices} /> : null}
+      <DeviceDataSetup />
       {adding ? <AddDeviceDialog homeName={homeName} onClose={() => setAdding(false)} /> : null}
     </>
   );

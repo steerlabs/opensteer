@@ -8,42 +8,17 @@ import { AppBridgeService, type AppBridgeServiceOptions } from "./app-bridge.js"
 const userId = createId("user");
 const appId = AppIdSchema.parse("app_00000000-0000-4000-8000-000000000001");
 const connectionId = "mcn_00000000-0000-4000-8000-000000000001";
-const taskId = createId("thread");
-const automationId = createId("trigger");
+const toolInput = { name: "opensteer_state", input: { area: "requests" } };
 
-function fixture() {
+function fixture(grant: ConnectionCaller["grant"] = { scope: "everything" }) {
   let binding = false;
   const items = new Map<string, { key: string; value: unknown; updatedAt: Date }>();
   const revoked = new Set<(id: typeof appId) => void>();
-  const at = new Date().toISOString();
-  const extraTask = {
-    id: taskId,
-    title: "Notes",
-    listed: true,
-    accessMode: "approval-required",
-    status: "idle",
-    createdAt: at,
-    updatedAt: at,
-    doneAt: null,
-    pendingRequests: 2,
-    parentTaskId: null,
-    purpose: "task",
-    aiAccountId: createId("harnessInstance"),
-    modelSelection: { providerId: "openai", modelId: "fixture", options: {} },
-    inputQueuePaused: false,
-  };
-  const readTask = vi.fn(async () => ({
-    task: extraTask,
-    items: [],
-    recentRuns: [],
-    recentPlaces: [],
-    hasMore: false,
-    nextCursor: null,
-  }));
   vi.spyOn(PluginRegistryStore.prototype, "get").mockResolvedValue({
     name: "Notes",
     activeVersion: 2,
     latestVersion: 2,
+    activationGeneration: 3,
     originConnectionId: null,
   } as Awaited<ReturnType<PluginRegistryStore["get"]>>);
   vi.spyOn(AgentConnectionStore.prototype, "pluginBinding").mockImplementation(async () =>
@@ -55,109 +30,25 @@ function fixture() {
     connectionId,
     userId,
     accessMode: "approval-required",
-    grant: { scope: "everything" },
+    grant,
     grantRevision: 1,
   };
   const realtime = new RealtimeHub();
   const agentTools = {
     pluginCaller: vi.fn(async () => caller),
     listInternalTools: vi.fn(async () => []),
-    callInternalTool: vi.fn(async (_caller, _refresh, name: string, input?: unknown) => {
-      switch (name) {
-        case "opensteer_task_read":
-          return readTask();
-        case "opensteer_task_list":
-          return {
-            tasks: [{ ...extraTask, delegationId: null, taskStatus: null }],
-            hasMore: false,
-            nextCursor: null,
-          };
-        case "opensteer_request_list":
-          return { requests: [], window: { hasMore: false, nextCursor: null } };
-        case "tab_list":
-          return { tabs: [], groups: [], nextCursor: null };
-        case "opensteer_plugin_list":
-          // Two pages: the first names where the second starts.
-          if (!(input as { cursor?: string } | undefined)?.cursor)
-            return {
-              local: [],
-              cursor: "second",
-              plugins: [
-                {
-                  id: "app_first-page",
-                  name: "Board",
-                  slug: null,
-                  version: 1,
-                  hasPage: true,
-                  server: null,
-                  versions: [{ version: 1, active: true }],
-                  versionCount: 1,
-                  requirements: {},
-                  access: "all",
-                  links: [],
-                  status: "active",
-                },
-              ],
-            };
-          return {
-            local: [],
-            cursor: null,
-            plugins: [
-              {
-                id: appId,
-                name: "Notes",
-                slug: null,
-                version: 2,
-                hasPage: true,
-                server: null,
-                versions: [{ version: 2, active: true }],
-                versionCount: 1,
-                requirements: {},
-                access: "all",
-                links: [],
-                status: "active",
-                folder: "/private",
-                computerId: createId("runner"),
-                taskId,
-                updatedAt: at,
-              },
-            ],
-          };
-        case "opensteer_automation_list":
-          return {
-            automations: [
-              {
-                id: automationId,
-                name: "Reminder",
-                script: "secret",
-                webhookRouteKey: "secret",
-                kind: "webhook",
-                status: "active",
-                createdAt: at,
-                updatedAt: at,
-                createdBy: userId,
-                currentRevisionId: createId("triggerRevision"),
-                nextFireAt: null,
-                pauseReason: null,
-                taskId,
-                taskTitle: "Notes",
-                createdByTaskId: null,
-                latestOccurrence: null,
-                source: { kind: "webhook" },
-                watch: null,
-              },
-            ],
-          };
-        default:
-          return { status: "pending", requestId: createId("request") };
-      }
-    }),
-    callInternalToolResult: vi.fn(async () => ({ content: [] })),
+    callInternalToolResult: vi.fn<AppBridgeServiceOptions["agentTools"]["callInternalToolResult"]>(
+      async () => ({ structuredContent: { requests: [] }, content: [] }),
+    ),
   };
+  const callTool = vi.fn<NonNullable<AppBridgeServiceOptions["ownerTools"]>["callTool"]>(
+    async () => ({ version: 2, result: { greeting: "Hello" } }),
+  );
   const store = { database: {} } as AppBridgeServiceOptions["store"];
   const service = new AppBridgeService({
     store,
     agentTools,
+    ownerTools: { callTool },
     realtime,
     apps: {
       kvGet: async (_user, _app, key) => items.get(key) ?? null,
@@ -173,14 +64,13 @@ function fixture() {
         return () => revoked.delete(callback);
       },
     },
-    activeRunIdForThread: async () => createId("run"),
   });
   return {
     service,
     caller,
     agentTools,
-    readTask,
-    extraTask,
+    callTool,
+    realtime,
     enable: () => {
       binding = true;
     },
@@ -193,8 +83,25 @@ function fixture() {
         userId,
         appId,
         { method, params, idempotencyKey: "request-1" },
-        { calledVersion },
+        { calledVersion, generation: 3 },
       ),
+    openEvents: async (kinds?: string) => {
+      const controller = new AbortController();
+      const write = vi.fn();
+      const end = vi.fn();
+      const sessionId = createId("authSession");
+      await service.openEvents({
+        userId,
+        appId,
+        sessionId,
+        calledVersion: 2,
+        ...(kinds ? { kinds } : {}),
+        signal: controller.signal,
+        write,
+        end,
+      });
+      return { controller, sessionId, write, end };
+    },
   };
 }
 
@@ -205,7 +112,7 @@ afterEach(() => {
 });
 
 describe("the plugin page bridge", () => {
-  it("offers private KV without a connection and keeps unbound Home calls unavailable", async () => {
+  it("offers storage and own tools without a connection and pins the own tool identity", async () => {
     const f = fixture();
     expect(await f.service.info(userId, appId, "dark", 2)).toMatchObject({
       connectionAvailable: false,
@@ -221,141 +128,81 @@ describe("the plugin page bridge", () => {
     });
     expect(await f.rpc("kv.list")).toMatchObject({ entries: [{ key: "draft" }] });
     expect(await f.rpc("kv.delete", { key: "draft" })).toEqual({ deleted: true });
-    await expect(f.rpc("tasks.list")).rejects.toMatchObject({ code: "not_found" });
-    expect(await f.rpc("tools.list")).toEqual({ tools: [] });
-    await expect(
-      f.rpc("tools.call", { name: "opensteer_state", input: { area: "settings" } }),
-    ).rejects.toMatchObject({ code: "not_found" });
+    expect(await f.rpc("tools.call", { name: "greet", input: { name: "Ada" } })).toEqual({
+      greeting: "Hello",
+    });
+    expect(f.callTool).toHaveBeenCalledExactlyOnceWith(
+      userId,
+      {
+        pluginId: appId,
+        version: 2,
+        tool: "greet",
+        input: { name: "Ada" },
+        idempotencyKey: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      },
+      undefined,
+      3,
+    );
+    expect(await f.rpc("home.tools.list")).toEqual({ tools: [] });
+    await expect(f.rpc("home.tools.call", toolInput)).rejects.toMatchObject({ code: "not_found" });
     expect(f.agentTools.callInternalToolResult).not.toHaveBeenCalled();
+    await expect(
+      f.rpc("tools.call", { name: "greet", pluginId: "elsewhere", input: {} }),
+    ).rejects.toMatchObject({ code: "bad_request" });
     await expect(f.rpc("kv.get", { key: "draft" }, 1)).rejects.toMatchObject({
       reason: "app-version-changed",
     });
   });
 
-  it("calls tools as the internal principal and projects old read DTOs without secrets", async () => {
+  it("calls Home tools as the bound connection and requires it on re-admission", async () => {
     const f = fixture();
     f.enable();
     expect(await f.service.info(userId, appId, "light", 2)).toMatchObject({
       connectionAvailable: true,
     });
-    expect(await f.rpc("tools.list")).toEqual({ tools: [] });
+    expect(await f.rpc("home.tools.list")).toEqual({ tools: [] });
     expect(f.agentTools.listInternalTools).toHaveBeenCalledWith(f.caller);
-    await f.rpc("tools.call", { name: "opensteer_state", input: { area: "requests" } });
-    expect(f.agentTools.callInternalToolResult).toHaveBeenCalledWith(
+    await expect(f.rpc("home.tools.call", toolInput)).resolves.toEqual({
+      structuredContent: { requests: [] },
+      content: [],
+    });
+    expect(f.agentTools.callInternalToolResult).toHaveBeenCalledExactlyOnceWith(
       f.caller,
       expect.any(Function),
       "opensteer_state",
       { area: "requests" },
       { operationKey: "request-1" },
     );
-    expect(await f.rpc("tasks.list", { folder: "notes" })).toMatchObject({
-      tasks: [{ id: taskId, pendingRequestCount: 2 }],
-    });
-    expect(f.agentTools.callInternalTool).toHaveBeenCalledWith(
-      f.caller,
-      expect.any(Function),
-      "opensteer_task_list",
-      { limit: 50, done: false, folder: "notes" },
-      { operationKey: "request-1" },
-    );
-    expect(await f.rpc("tasks.get", { taskId })).toMatchObject({
-      task: { id: taskId },
-      messages: [],
-    });
-    // Every page of the plugin list, in the SDK's one answer.
-    expect(await f.rpc("apps.list")).toEqual({
-      apps: [
-        { appId: "app_first-page", name: "Board", kind: "html", version: 1, state: "running" },
-        { appId, name: "Notes", kind: "html", version: 2, state: "running" },
-      ],
-    });
-    // An app is a plugin with a page: the bridge lists only those.
-    expect(f.agentTools.callInternalTool).toHaveBeenCalledWith(
-      f.caller,
-      expect.any(Function),
-      "opensteer_plugin_list",
-      { hasPage: true },
-      { operationKey: "request-1" },
-    );
-    expect(f.agentTools.callInternalTool).toHaveBeenCalledWith(
-      f.caller,
-      expect.any(Function),
-      "opensteer_plugin_list",
-      { hasPage: true, cursor: "second" },
-      { operationKey: "request-1" },
-    );
-    expect(await f.rpc("automations.list")).toMatchObject({ automations: [{ id: automationId }] });
-    expect(JSON.stringify(await f.rpc("automations.list"))).not.toContain("secret");
+    const refresh = f.agentTools.callInternalToolResult.mock.calls[0]![1];
+    f.disconnect();
+    await expect(refresh()).rejects.toMatchObject({ code: "not_found" });
+    expect(f.callTool).not.toHaveBeenCalled();
+    await expect(f.rpc("tasks.list")).rejects.toMatchObject({ reason: "unknown-method" });
   });
 
-  it("uses the command door for legacy writes and preserves draft-only sending to elevated tasks", async () => {
+  it("bounds in-flight calls at the shared entry until Home tools settle", async () => {
     const f = fixture();
     f.enable();
-    const receipt = await f.rpc("tasks.send", { taskId, text: "Send this" });
-    expect(receipt).toMatchObject({ status: "pending" });
-    expect(f.agentTools.callInternalTool).toHaveBeenLastCalledWith(
-      f.caller,
-      expect.any(Function),
-      "opensteer_command",
-      {
-        command: {
-          type: "thread.sendMessage",
-          threadId: taskId,
-          delivery: "queue",
-          content: [{ type: "text", text: "Send this" }],
-          idempotencyKey: expect.any(String),
-        },
-      },
-      { operationKey: "thread.sendMessage:request-1" },
-    );
-    expect(await f.rpc("tasks.update", { taskId, title: "New title" })).toMatchObject({
-      status: "pending",
+    const result =
+      Promise.withResolvers<
+        Awaited<ReturnType<AppBridgeServiceOptions["agentTools"]["callInternalToolResult"]>>
+      >();
+    f.agentTools.callInternalToolResult.mockReturnValue(result.promise);
+    const pending = Array.from({ length: 8 }, () => f.rpc("home.tools.call", toolInput));
+    await expect(f.rpc("tools.call", { name: "greet", input: {} })).rejects.toMatchObject({
+      reason: "plugin-tool-concurrency-limit",
     });
-    expect(await f.rpc("tasks.interrupt", { taskId })).toMatchObject({ status: "pending" });
-    await expect(
-      f.rpc("tasks.create", { message: "Start", folder: "../private" }),
-    ).rejects.toMatchObject({ code: "bad_request" });
-    f.readTask.mockResolvedValueOnce({
-      ...(await f.readTask()),
-      task: { ...f.extraTask, accessMode: "full-access" },
-    });
-    await expect(f.rpc("tasks.send", { taskId, text: "Try" })).rejects.toMatchObject({
-      reason: "task-requires-person-send",
-    });
-    for (const method of ["tasks.send", "tasks.update", "tasks.interrupt"]) {
-      f.readTask.mockResolvedValueOnce({
-        ...(await f.readTask()),
-        task: { ...f.extraTask, listed: false },
-      });
-      const params =
-        method === "tasks.send"
-          ? { taskId, text: "Try" }
-          : method === "tasks.update"
-            ? { taskId, title: "Try" }
-            : { taskId };
-      await expect(f.rpc(method, params)).rejects.toMatchObject({ code: "not_found" });
-    }
+    expect(await f.rpc("kv.get", { key: "draft" })).toEqual({ entry: null });
+    result.resolve({ structuredContent: { requests: [] }, content: [] });
+    await Promise.all(pending);
+    expect(await f.rpc("tools.call", { name: "greet", input: {} })).toEqual({ greeting: "Hello" });
   });
 
-  it("coalesces plugin-local KV changes, closes on teardown, and enforces the write rate", async () => {
+  it("coalesces plugin-local KV changes and closes on teardown", async () => {
     const f = fixture();
-    const signal = new AbortController();
-    const write = vi.fn();
-    const end = vi.fn();
-    await f.service.openEvents({
-      userId,
-      appId,
-      sessionId: createId("authSession"),
-      calledVersion: 2,
-      signal: signal.signal,
-      write,
-      end,
-    });
+    const { controller, write, end } = await f.openEvents("kv");
     expect(write).toHaveBeenCalledWith(": connected\n\n");
-    for (let i = 0; i < 30; i++) await f.rpc("kv.set", { key: "counter", value: i });
-    await expect(f.rpc("kv.set", { key: "other", value: "over limit" })).rejects.toMatchObject({
-      code: "resource_exhausted",
-    });
+    for (let i = 0; i < 31; i++) await f.rpc("kv.set", { key: "counter", value: i });
     await vi.advanceTimersByTimeAsync(100);
     expect(write).toHaveBeenCalledTimes(2);
     expect(write.mock.lastCall?.[0]).toContain('"kinds":["kv"]');
@@ -367,7 +214,7 @@ describe("the plugin page bridge", () => {
         appId,
         sessionId: createId("authSession"),
         calledVersion: 1,
-        signal: signal.signal,
+        signal: controller.signal,
         write,
         end,
       }),
@@ -375,13 +222,50 @@ describe("the plugin page bridge", () => {
     expect(end).toHaveBeenCalledTimes(1);
   });
 
-  it("reports loss of the page principal using the same unavailable result", async () => {
+  it("debounces subscribed, granted plugin revisions without rereading any list", async () => {
+    const f = fixture({
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId: appId }, access: "read" },
+      ],
+    });
+    f.enable();
+    const { write, end, sessionId } = await f.openEvents("apps,tabs,automations");
+    const change = (owner: typeof userId, id: string, view = false) => {
+      f.realtime.sendToUsers([owner], {
+        type: "host.plugins-changed",
+        pluginIds: view ? [] : [id],
+        viewPluginIds: view ? [id] : [],
+      });
+    };
+    change(userId, "other");
+    change(createId("user"), appId);
+    f.realtime.wake("1", new Set(["tab:ungranted"]));
+    f.realtime.publishTriggersChanged(createId("trigger"));
+    await f.rpc("kv.set", { key: "draft", value: "ignored" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(write.mock.calls).toEqual([[": connected\n\n"]]);
+    expect(f.agentTools.pluginCaller).toHaveBeenCalledTimes(1);
+    change(userId, appId);
+    change(userId, appId, true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write.mock.lastCall?.[0]).toContain('"kinds":["apps"]');
+    expect(f.agentTools.pluginCaller).toHaveBeenCalledTimes(2);
+    expect(f.agentTools.listInternalTools).not.toHaveBeenCalled();
+    expect(f.agentTools.callInternalToolResult).not.toHaveBeenCalled();
+    f.realtime.closeSession(sessionId);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a revoked plugin connection using the unavailable result", async () => {
     const f = fixture();
     f.enable();
     f.agentTools.pluginCaller.mockRejectedValueOnce(
       new OpensteerError({ code: "forbidden", message: "Lineage ended" }),
     );
-    await expect(f.rpc("tasks.list")).rejects.toMatchObject({
+    await expect(f.rpc("home.tools.call", toolInput)).rejects.toMatchObject({
       code: "not_found",
       message: "That item is unavailable.",
     });

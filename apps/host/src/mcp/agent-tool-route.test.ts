@@ -139,7 +139,7 @@ function fixture(grant?: AgentGrant) {
     secretDigestKey: Buffer.alloc(32, 0x33),
     realtime: {
       observeScopes: (_scopes, listener) => {
-        changed = listener;
+        changed = () => listener(new Set());
         return () => {
           changed = undefined;
           return true;

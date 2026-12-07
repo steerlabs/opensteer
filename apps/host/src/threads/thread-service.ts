@@ -258,10 +258,6 @@ export class ThreadService {
     actor: ThreadActor,
     command: Command<"thread.sendMessage">,
     clientSessionId?: string,
-    options?: {
-      readonly requireAccessMode?: import("@opensteer/core").ThreadAccessMode;
-      readonly requireListed?: true;
-    },
   ) {
     return this.options.commands.withInputAdmission(
       actor.userId,
@@ -298,8 +294,6 @@ export class ThreadService {
           idempotencyKey: command.idempotencyKey,
           policy: command.delivery ?? "queue",
           ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
-          ...(options?.requireAccessMode ? { requireAccessMode: options.requireAccessMode } : {}),
-          ...(options?.requireListed ? { requireListed: true } : {}),
           requestedBy: actor.userId,
           source:
             actor.kind === "person"

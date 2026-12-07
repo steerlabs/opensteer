@@ -23,7 +23,7 @@ describe("programmable page plugins client & mock", () => {
     expect(versions.versions.map((v) => v.version)).toEqual([2, 1]);
     expect(versions.versions[0]?.active).toBe(true);
 
-    // KV works while API access is off; tasks.list is refused
+    // Private storage works without a connection.
     await client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", {
       method: "kv.set",
       params: { key: "room:notes", value: "Stay crisp." },
@@ -35,7 +35,10 @@ describe("programmable page plugins client & mock", () => {
       }),
     ).toMatchObject({ entry: { key: "room:notes", value: "Stay crisp." } });
     await expect(
-      client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", { method: "tasks.list" }),
+      client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", {
+        method: "home.tools.call",
+        params: { name: "opensteer_task_list", input: {} },
+      }),
     ).rejects.toMatchObject({ code: "not_found" });
 
     await activatePluginVersion(client, mockLinkedInRoomAppId, 1);
@@ -46,7 +49,10 @@ describe("programmable page plugins client & mock", () => {
     expect(after.versions.find((v) => v.version === 1)?.active).toBe(true);
     expect(after.versions.find((v) => v.version === 2)?.active).toBe(false);
     await expect(
-      client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", { method: "tasks.list" }),
+      client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", {
+        method: "home.tools.call",
+        params: { name: "opensteer_task_list", input: {} },
+      }),
     ).rejects.toMatchObject({ code: "not_found" });
 
     expect(client.rpc).not.toHaveProperty("apps.list");
@@ -59,7 +65,7 @@ describe("programmable page plugins client & mock", () => {
     expect(client.rpc).not.toHaveProperty("plugins.local.get");
     expect(client.rpc).not.toHaveProperty("integration.server.secrets.list");
     expect(
-      await client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", { method: "tools.list" }),
+      await client.handleAppBridgeMock(mockLinkedInRoomAppId, "rpc", { method: "home.tools.list" }),
     ).toEqual({ tools: [] });
 
     // Static page plugin preview renders prepared HTML with mockBridge enabled

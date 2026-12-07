@@ -254,8 +254,6 @@ export interface EnqueueThreadInputRequest {
   readonly maintenanceNowMs?: number;
   readonly freshContext?: boolean;
   readonly requireUnassigned?: true;
-  readonly requireAccessMode?: import("@opensteer/core").ThreadAccessMode;
-  readonly requireListed?: true;
   readonly authority?: ThreadCallerAuthority;
   readonly quotedMessageId?: MessageId;
   readonly content: readonly ContentPart[];

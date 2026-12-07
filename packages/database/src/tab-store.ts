@@ -287,14 +287,18 @@ export class TabStore {
       windowApp: row.windowApp ? ComputerAppIdentitySchema.parse(row.windowApp) : null,
     };
   }
-  async rows(ownerId: UserId, tabIds: readonly TabId[]): Promise<TabRecord[]> {
+  async rows(
+    ownerId: UserId,
+    tabIds: readonly TabId[],
+    includeClosed = false,
+  ): Promise<TabRecord[]> {
     if (!tabIds.length) return [];
     const rows = await this.database
       .selectFrom("personalTabs")
       .selectAll()
       .where("ownerId", "=", ownerId)
       .where("id", "in", tabIds)
-      .where("closedAt", "is", null)
+      .$if(!includeClosed, (query) => query.where("closedAt", "is", null))
       .execute(databaseOperationOptions());
     return rows.map((row) => this.#parse(row));
   }

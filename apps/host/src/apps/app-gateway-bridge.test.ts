@@ -234,7 +234,7 @@ describe("AppGateway bridge & Service Worker security", () => {
           "sec-fetch-dest": "empty",
           "content-type": "application/json",
         },
-        payload: JSON.stringify({ method: "tasks.list" }),
+        payload: JSON.stringify({ method: "home.tools.list" }),
       });
       expect(noCsrf.statusCode).toBe(403);
 
@@ -250,7 +250,7 @@ describe("AppGateway bridge & Service Worker security", () => {
           "content-type": "application/json",
           [appBridgeRequestHeader]: "1",
         },
-        payload: JSON.stringify({ method: "tasks.list" }),
+        payload: JSON.stringify({ method: "home.tools.list" }),
       });
       expect(noToken.statusCode).toBe(403);
       expect(noToken.json()).toMatchObject({
@@ -304,12 +304,21 @@ describe("AppGateway bridge & Service Worker security", () => {
           [appBridgeRequestHeader]: "1",
           [appBridgeTokenHeader]: f.bridgeToken,
         },
-        payload: JSON.stringify({ method: "tasks.list", params: { limit: 10 } }),
+        payload: JSON.stringify({
+          method: "home.tools.call",
+          params: { name: "opensteer_task_list", input: { limit: 10 } },
+        }),
       });
       expect(okRpc.statusCode).toBe(200);
       expect(okRpc.json()).toEqual({
         ok: true,
-        result: { echoed: { method: "tasks.list", params: { limit: 10 } }, calledVersion: 1 },
+        result: {
+          echoed: {
+            method: "home.tools.call",
+            params: { name: "opensteer_task_list", input: { limit: 10 } },
+          },
+          calledVersion: 1,
+        },
       });
 
       // OpensteerError maps cleanly to HTTP status & structured JSON

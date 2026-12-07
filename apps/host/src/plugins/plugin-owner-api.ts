@@ -1173,15 +1173,19 @@ export class PluginOwnerApi {
     });
   }
 
+  async callTool(...args: Parameters<NonNullable<PluginOwnerApiOptions["call"]>>) {
+    if (!this.#options.call)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    return this.#options.call(...args);
+  }
+
   /** The reads, registered on a personal Host only. */
   reads(): Pick<HostApiHandlers, keyof typeof pluginReads> {
     const service = this.#options.service;
     return {
       "plugins.call": async (input, context) => {
         const session = await this.#owner(context);
-        if (!this.#options.call)
-          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-        return rpcSuccess(await this.#options.call(session.user.id, input, context.signal));
+        return rpcSuccess(await this.callTool(session.user.id, input, context.signal));
       },
       "plugins.page.view": async (input, context) => {
         const session = await this.#owner(context);

@@ -651,6 +651,7 @@ export async function createHostServer(
     store: dependencies.store,
     agentTools: dependencies.agentTools,
     realtime: dependencies.realtime,
+    ownerTools: dependencies.plugins,
   });
   const appGateway = new AppGateway({
     apps: dependencies.apps,
