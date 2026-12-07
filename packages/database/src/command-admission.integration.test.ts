@@ -25,6 +25,7 @@ import {
 } from "./administration-command.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { beginAgentSession } from "./agent-session-store.js";
+import { PluginAgentStore } from "./plugin-agent-store.js";
 import { seedRetainedPackage } from "./plugin-publication.test-support.js";
 import { admitCommand, commandSubject } from "./resource-access.js";
 import { jsonValue } from "./store-primitives.js";
@@ -1206,6 +1207,43 @@ describeStore("one admission for Home commands", (it) => {
     for (const type of ["plugins.rename", "plugins.share.grant", "plugins.share.revoke"] as const) {
       const command = commands.find((command) => command.type === type)!;
       await expect(admit(writes.id, command)).resolves.not.toMatchObject({ answer: "not_found" });
+    }
+
+    for (const pluginAccess of ["all", "off"] as const) {
+      await new PluginAgentStore(database).setAccess(f.userId, "board", pluginAccess);
+      for (const accessMode of ["approval-required", "auto", "full-access"] as const) {
+        await database
+          .updateTable("agentConnections")
+          .set({ accessMode })
+          .where("id", "in", [reads.id, writes.id])
+          .execute();
+        for (const [grant, connection] of [
+          ["read", reads],
+          ["read-write", writes],
+        ] as const) {
+          await database
+            .updateTable("pluginServerAttempts")
+            .set({ connectionId: connection.id })
+            .where("id", "=", operation)
+            .execute();
+          await database
+            .updateTable("pluginWorkflowAuthority")
+            .set({ starterConnectionId: connection.id })
+            .where("runId", "=", runId)
+            .execute();
+          for (const [command, workId] of [
+            [cancel, operation],
+            [stop, runId],
+          ] as const) {
+            await expect
+              .soft(
+                admit(connection.id, command),
+                `${grant} ${accessMode} ${pluginAccess} ${command.type}`,
+              )
+              .resolves.toMatchObject({ answer: "now", ownStopId: workId });
+          }
+        }
+      }
     }
   });
 

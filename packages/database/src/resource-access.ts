@@ -1856,6 +1856,8 @@ export interface CommandRuleCaller {
    * Undefined where that is not known: a face that runs on then asks.
    */
   readonly ownLineage?: boolean;
+  /** The command only stops work started by the caller's connection. */
+  readonly ownStop?: true;
 }
 
 export interface CommandRuleAnswer {
@@ -1933,6 +1935,7 @@ function classRule(
     if (connection.grant === "selected" && (scope === "home" || effect === "identity"))
       return notFound;
   }
+  if (effect === "narrow" && caller.ownStop) return { answer: "now" };
   switch (effect) {
     case "approve":
       return { answer: "ask", reason: "approval" };
@@ -1976,7 +1979,7 @@ export interface CommandAdmission {
   readonly reason?: CommandAskReason;
   /** Null for the person, who is admitted by the session and reads nothing. */
   readonly execution: ExecutionAuthority | null;
-  /** The exact attempt or run a reader can stop in its own lineage. */
+  /** The exact attempt or run the caller can stop in its own lineage. */
   readonly ownStopId?: string;
 }
 
@@ -2092,7 +2095,7 @@ export async function admitCommand(
     )
       return { execution, reach: outOfReach, unavailable: true };
     // A plugin the person turned Off refuses agent commands about it, except deciding the switch
-    // itself or stopping a reader's own work.
+    // itself or stopping the caller's own work.
     if (
       reach.reach &&
       reach.ownStopId === undefined &&
@@ -2173,8 +2176,6 @@ export async function admitCommand(
   // The same holding rule the listing reads, where it is admitted (and readmitted at the effect).
   if (connection && !lineageAllowsPersonalContext(connection) && anyoneChatHoldsNo(row))
     return { answer: "not_found", face: undefined, execution };
-  if (reach.ownStopId !== undefined)
-    return { answer: "now", face, execution, ownStopId: reach.ownStopId };
   const scope = effectiveGrantScope(execution);
   const caller: CommandRuleCaller = {
     connection: scope ? { grant: scope } : null,
@@ -2183,11 +2184,13 @@ export async function admitCommand(
     reach: reach.reach,
     ownWork: reach.ownWork,
     ...(reach.ownLineage === undefined ? {} : { ownLineage: reach.ownLineage }),
+    ...(reach.ownStopId === undefined ? {} : { ownStop: true as const }),
   };
   const decide = (at: number | undefined): CommandAdmission => ({
     ...commandRule(row, at, caller),
     face: at,
     execution,
+    ...(reach.ownStopId === undefined ? {} : { ownStopId: reach.ownStopId }),
   });
   // A face only stored state can tell, read by the Home from that state where it can (the kind of
   // the Request an answer is for), never taken from the caller.
@@ -2410,7 +2413,7 @@ interface CommandReach {
   readonly taskMode?: ThreadAccessMode;
   /** The governed thing's lineage is the caller's own; undefined where it has none. */
   readonly ownLineage?: boolean;
-  /** The in-lineage work a reader can stop without changing the plugin's standing state. */
+  /** The in-lineage work the caller can stop without changing the plugin's standing state. */
   readonly ownStopId?: string;
   /** The face the stored state shows, where the Home read it while finding the thing. */
   readonly face?: number;
@@ -2498,6 +2501,11 @@ async function commandReach(
     return outOfReach;
   const target = grantTargetOf(resource);
   const namedAccess = target && authorizeTarget(execution, target);
+  const shape = face === undefined ? undefined : row.faces[face];
+  if (connection && namedAccess && shape?.class === "narrow" && shape.also === undefined) {
+    const ownStopId = await ownPluginStop(database, command, connection.agentConnectionId);
+    if (ownStopId !== undefined) return { ...inReach, ownLineage: true, ownStopId };
+  }
   if (
     namedAccess === "read" &&
     row.faces.some(
@@ -2505,11 +2513,6 @@ async function commandReach(
         (face === undefined || index === face) && (effect !== "read" || also !== undefined),
     )
   ) {
-    const shape = face === undefined ? undefined : row.faces[face];
-    if (connection && shape?.class === "narrow" && shape.also === undefined) {
-      const ownStopId = await ownPluginStop(database, command, connection.agentConnectionId);
-      if (ownStopId !== undefined) return { ...inReach, ownLineage: true, ownStopId };
-    }
     const name = resource.kind === "plugin" ? "This plugin" : "This item";
     throw forbidden(`${name} is shared for reading only.`);
   }
