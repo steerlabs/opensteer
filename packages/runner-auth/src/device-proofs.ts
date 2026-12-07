@@ -1,6 +1,11 @@
 import { sign, verify } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { Ed25519KeySource } from "@opensteer/shared/proof";
+import {
+  presenceProofLifetimeMs,
+  presenceTranscript,
+  type PresenceContext,
+} from "@opensteer/core";
 import { normalizeRunnerPrivateKey, normalizeRunnerEd25519PublicKey } from "./proof.js";
 
 export interface DeviceLeaveContext {
@@ -62,6 +67,25 @@ export function verifyDeviceLeaveSignature(
   return (
     Number.isFinite(Date.parse(input.issuedAt)) &&
     verifySignature(key, deviceLeaveTranscript(input), input.signature)
+  );
+}
+/** A presence proof: signed by a device only after its own prompt succeeded. */
+export function createPresenceSignature(key: Ed25519KeySource, input: PresenceContext): string {
+  return sign(null, bytes(presenceTranscript(input)), normalizeRunnerPrivateKey(key)).toString(
+    "base64url",
+  );
+}
+/** Whether this key signed exactly this command in this session within the last two minutes. */
+export function verifyPresenceSignature(
+  key: Ed25519KeySource,
+  input: PresenceContext & { readonly signature: string },
+  now = Date.now(),
+): boolean {
+  const issuedAt = Date.parse(input.issuedAt);
+  return (
+    Number.isFinite(issuedAt) &&
+    Math.abs(now - issuedAt) <= presenceProofLifetimeMs &&
+    verifySignature(key, presenceTranscript(input), input.signature)
   );
 }
 function bytes(transcript: readonly string[]): Buffer {

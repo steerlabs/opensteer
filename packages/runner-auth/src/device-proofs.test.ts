@@ -3,7 +3,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import { presenceInputDigest, presenceTranscript } from "@opensteer/core";
 import {
+  createPresenceSignature,
+  verifyPresenceSignature,
   createDeviceLeaveSignature,
   createDeviceSessionBindingSignature,
   deviceLeaveTranscript,
@@ -86,6 +89,49 @@ describe("device proofs", () => {
       verifyDeviceLeaveSignature(key.publicKey, { ...input, signature: signature + "=" }),
     ).toBe(false);
   });
+  it("binds a presence proof to one command, one input, one session, for two minutes", () => {
+    const key = generateKeyPairSync("ed25519");
+    const proof = {
+      deploymentId: "deployment",
+      sessionId: "session",
+      command: "machine.revoke",
+      inputDigest: presenceInputDigest({ type: "machine.revoke", machineId: "dev_1" }),
+      issuedAt: input.issuedAt,
+    };
+    expect(presenceTranscript(proof)[0]).toBe("opensteer-presence-v1");
+    const signature = createPresenceSignature(key.privateKey, proof);
+    expect(verifyPresenceSignature(key.publicKey, { ...proof, signature }, now)).toBe(true);
+    for (const field of [
+      "deploymentId",
+      "sessionId",
+      "command",
+      "inputDigest",
+      "issuedAt",
+    ] as const)
+      expect(
+        verifyPresenceSignature(key.publicKey, { ...proof, [field]: "changed", signature }, now),
+      ).toBe(false);
+    expect(verifyPresenceSignature(key.publicKey, { ...proof, signature }, now + 120_001)).toBe(
+      false,
+    );
+    expect(verifyPresenceSignature(key.publicKey, { ...proof, signature }, now - 120_001)).toBe(
+      false,
+    );
+    // Another proof's signature is never a presence proof, and the reverse.
+    const bind = createDeviceSessionBindingSignature(key.privateKey, { ...input });
+    expect(verifyPresenceSignature(key.publicKey, { ...proof, signature: bind }, now)).toBe(false);
+    expect(
+      verifyPresenceSignature(generateKeyPairSync("ed25519").publicKey, { ...proof, signature }, now),
+    ).toBe(false);
+  });
+  it("digests a command's input without its type or key, in canonical order", () => {
+    expect(
+      presenceInputDigest({ type: "machine.revoke", idempotencyKey: "a", machineId: "dev_1" }),
+    ).toBe(presenceInputDigest({ machineId: "dev_1", idempotencyKey: "b", type: "x" }));
+    expect(presenceInputDigest({ machineId: "dev_1" })).not.toBe(
+      presenceInputDigest({ machineId: "dev_2" }),
+    );
+  });
   it("matches the checked-in vectors the phones sign against", () => {
     const seed = Buffer.from(Array.from({ length: 32 }, (_, index) => 255 - index));
     const privateKey = createPrivateKey({
@@ -102,6 +148,16 @@ describe("device proofs", () => {
     const leave = {
       deploymentId: bind.deploymentId,
       runnerId: bind.runnerId,
+      issuedAt: bind.issuedAt,
+    };
+    const presence = {
+      deploymentId: bind.deploymentId,
+      sessionId: bind.sessionId,
+      command: "machine.revoke",
+      inputDigest: presenceInputDigest({
+        type: "machine.revoke",
+        machineId: "dev_0192f4a1-3333-4333-8333-333333333333",
+      }),
       issuedAt: bind.issuedAt,
     };
     const hex = (transcript: readonly string[]) =>
@@ -121,6 +177,11 @@ describe("device proofs", () => {
           transcriptHex: hex(deviceLeaveTranscript(leave)),
           signature: createDeviceLeaveSignature(privateKey, leave),
         },
+        presence: {
+          ...presence,
+          transcriptHex: hex(presenceTranscript(presence)),
+          signature: createPresenceSignature(privateKey, presence),
+        },
       },
       null,
       2,
@@ -138,5 +199,12 @@ describe("device proofs", () => {
       verifyDeviceSessionBindingSignature(verifying, vectors.bind, Date.parse(bind.issuedAt)),
     ).toBe(true);
     expect(verifyDeviceLeaveSignature(verifying, vectors.leave)).toBe(true);
+    expect(
+      verifyPresenceSignature(
+        verifying,
+        { ...presence, signature: createPresenceSignature(privateKey, presence) },
+        Date.parse(presence.issuedAt),
+      ),
+    ).toBe(true);
   });
 });
