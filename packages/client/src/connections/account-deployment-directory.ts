@@ -1,5 +1,6 @@
 import { readBoundedText } from "@opensteer/shared/boundedJson";
 import {
+  AccountProfileSchema,
   CancelPersonalHostAccountLinkOperationResponseSchema,
   CompletePersonalHostAccountLinkRequestSchema,
   CompletePersonalHostAccountLinkResponseSchema,
@@ -10,11 +11,13 @@ import {
   IssuePersonalAccountHostSessionGrantRequestSchema,
   ListAccountDeploymentsResponseSchema,
   accountDirectoryUnderstandsParameter,
+  accountProfilePath,
   canonicalPersonalHomeUnderstanding,
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
   type AccountDeployment,
   type AccountDeploymentDirectoryEntry,
+  type AccountProfile,
   type CompletePersonalHostAccountLinkRequest,
   type CompletePersonalHostAccountLinkResponse,
   type ControlPlaneAccountId,
@@ -183,6 +186,21 @@ export class AccountDeploymentDirectoryService {
       this.#authorization.accountIdentity?.() ??
       (await this.#authorization.accountAuthorizationLease());
     return credential ? { issuer: credential.issuer, subject: credential.subject } : null;
+  }
+
+  async readAccountProfile(): Promise<{
+    readonly identity: { readonly issuer: string; readonly subject: ControlPlaneAccountId };
+    readonly profile: AccountProfile;
+  } | null> {
+    if (this.#accountOrigin === null) return null;
+    try {
+      const result = await this.#accountJsonWithLease(accountProfilePath, { method: "GET" });
+      const parsed = AccountProfileSchema.safeParse(result.body);
+      if (!parsed.success) return null;
+      return { identity: result.identity, profile: parsed.data };
+    } catch {
+      return null;
+    }
   }
 
   async issuePersonalHostAccountLinkChallenge(
@@ -396,7 +414,11 @@ export class AccountDeploymentDirectoryService {
   async #accountJsonWithLease(
     path: string,
     input: { readonly method: "DELETE" | "GET" | "POST" | "PUT"; readonly body?: string },
-  ): Promise<{ readonly body: unknown; readonly signal: AbortSignal }> {
+  ): Promise<{
+    readonly body: unknown;
+    readonly identity: { readonly issuer: string; readonly subject: ControlPlaneAccountId };
+    readonly signal: AbortSignal;
+  }> {
     const accountOrigin = this.#accountOrigin;
     if (accountOrigin === null) {
       throw new Error("Opensteer account isn't available yet.");
@@ -474,7 +496,11 @@ export class AccountDeploymentDirectoryService {
         }),
       ) as unknown;
       lease.signal.throwIfAborted();
-      return { body, signal: lease.signal };
+      return {
+        body,
+        identity: { issuer: lease.issuer, subject: lease.subject },
+        signal: lease.signal,
+      };
     } catch (error) {
       if (controller.signal.aborted) {
         throw controller.signal.reason instanceof Error

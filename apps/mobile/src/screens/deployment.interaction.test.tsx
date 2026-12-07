@@ -212,6 +212,18 @@ describe("Account screen", () => {
     });
     expect(rowsOf("navigation").map(({ label }) => label)).toEqual(["Devices", "Settings"]);
     expect(rowsOf("sign-out").map(({ label }) => label)).toEqual(["Sign out"]);
+    expect(sections().find((section) => section.key === "person")?.footer).toBeUndefined();
+
+    state.account = {
+      ...state.account,
+      identity: { ...state.account.identity!, signInProvider: "apple" },
+    };
+    await act(async () =>
+      root!.render(<DeploymentScreen route={{ params: { deploymentId: "dep_1" } } as never} />),
+    );
+    expect(sections().find((section) => section.key === "person")?.footer).toEqual({
+      text: "Signed in with Apple",
+    });
 
     press("Devices");
     expect(state.pushed).toEqual([{ name: "SettingsDevices", params: { deploymentId: "dep_1" } }]);

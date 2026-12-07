@@ -1974,7 +1974,13 @@ function accountState(state: DesktopAccountAuthState): DeploymentAccessSnapshot[
     ...(state.account.detail ? { detail: state.account.detail } : {}),
     ...(state.account.identity?.email ? { email: state.account.identity.email } : {}),
     ...(state.account.identity
-      ? { issuer: state.account.identity.issuer, subject: state.account.identity.subject }
+      ? {
+          issuer: state.account.identity.issuer,
+          ...(state.account.identity.signInProvider
+            ? { signInProvider: state.account.identity.signInProvider }
+            : {}),
+          subject: state.account.identity.subject,
+        }
       : {}),
     status: state.account.status,
   };

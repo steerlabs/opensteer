@@ -2323,6 +2323,12 @@ a.connected-agents__row:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.account-person__provider {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
 .account-person__brand {
   display: grid;
   place-items: center;

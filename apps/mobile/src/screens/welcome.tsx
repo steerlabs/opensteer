@@ -18,6 +18,7 @@ import {
  */
 export function Welcome(props: WelcomeProps): ReactNode {
   const view = welcomePresentation(props);
+  const hintSwitch = view.switchSignIn?.kind === "hint" ? view.switchSignIn : null;
   const column = useReadingColumn();
   const headerHeight = useHeaderHeight();
   const canRefresh =
@@ -49,6 +50,16 @@ export function Welcome(props: WelcomeProps): ReactNode {
             </>
           ) : (
             <>
+              {view.signInLine === null ? null : (
+                <AppText role="secondary" style={styles.centred} tone="muted">
+                  {view.signInLine}
+                </AppText>
+              )}
+              {view.mismatchLine === null ? null : (
+                <AppText role="body" style={styles.centred} tone="soft">
+                  {view.mismatchLine}
+                </AppText>
+              )}
               <DisplayTitle style={styles.centred}>{view.title}</DisplayTitle>
               {view.detail === null ? null : (
                 <AppText role="body" style={styles.centred} tone="soft">
@@ -77,7 +88,21 @@ export function Welcome(props: WelcomeProps): ReactNode {
 
         {view.mode === "empty" ? (
           <View style={styles.actions}>
-            {view.macLink === null ? null : (
+            {hintSwitch !== null && props.onSwitchSignIn !== undefined ? (
+              <PrimaryButton
+                busy={props.signingOut === true}
+                disabled={props.signingOut === true}
+                label={hintSwitch.label}
+                onPress={() => props.onSwitchSignIn?.(hintSwitch.provider)}
+                prominent
+              />
+            ) : null}
+            {view.macLink === null ? null : hintSwitch !== null ? (
+              <SecondaryButton
+                label={welcomeCopy.mac}
+                onPress={() => shareMacLink(view.macLink!)}
+              />
+            ) : (
               <PrimaryButton
                 label={welcomeCopy.mac}
                 onPress={() => shareMacLink(view.macLink!)}
@@ -112,7 +137,13 @@ export function Welcome(props: WelcomeProps): ReactNode {
             {props.onSignOut === undefined ? null : (
               <SecondaryButton
                 disabled={props.signingOut === true}
-                label={props.signingOut ? welcomeCopy.signingOut : welcomeCopy.signOut}
+                label={
+                  props.signingOut
+                    ? welcomeCopy.signingOut
+                    : view.switchSignIn?.kind === "different"
+                      ? view.switchSignIn.label
+                      : welcomeCopy.signOut
+                }
                 onPress={props.onSignOut}
               />
             )}

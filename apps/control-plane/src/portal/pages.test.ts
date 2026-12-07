@@ -8,6 +8,48 @@ it("calls it an Opensteer account on sign-in and deletion pages", () => {
   expect(accountDeletedBody()).toContain("Your Opensteer account is deleted");
 });
 
+describe("sign-in provider hint", () => {
+  it("orders the hinted provider first with a single advice line and keeps both providers available", () => {
+    const apple = signInBody({
+      appleSignIn: true,
+      hiddenFields: "",
+      providerHint: "apple",
+      reauthorization: false,
+    });
+    expect(apple).toContain("Continue with Apple, like on your Mac");
+    expect(apple.indexOf('action="/sign-in/apple"')).toBeLessThan(
+      apple.indexOf('action="/sign-in/google"'),
+    );
+
+    const google = signInBody({
+      appleSignIn: true,
+      hiddenFields: "",
+      providerHint: "google",
+      reauthorization: true,
+    });
+    expect(google).toContain("Continue with Google, like on your Mac");
+    expect(google.indexOf('action="/sign-in/google"')).toBeLessThan(
+      google.indexOf('action="/sign-in/apple"'),
+    );
+
+    // Without a hint or when Apple is disabled, nothing changes.
+    const plain = signInBody({ appleSignIn: true, hiddenFields: "", reauthorization: false });
+    expect(plain).not.toContain("like on your Mac");
+    expect(plain.indexOf('action="/sign-in/apple"')).toBeLessThan(
+      plain.indexOf('action="/sign-in/google"'),
+    );
+
+    const noApple = signInBody({
+      appleSignIn: false,
+      hiddenFields: "",
+      providerHint: "apple",
+      reauthorization: false,
+    });
+    expect(noApple).not.toContain("like on your Mac");
+    expect(noApple).toContain('action="/sign-in/google"');
+  });
+});
+
 describe("consent page", () => {
   it("lends Opensteer's mark only to Opensteer's own apps", () => {
     const page = (official: boolean) =>

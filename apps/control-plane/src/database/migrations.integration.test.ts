@@ -423,8 +423,10 @@ integration("Better Auth 1.7 Account migration", () => {
         '["openid", "email", "offline_access", "deployments:read"]');
     `.execute(database);
     await betterAuth17Migration.up(database);
-    // The one column of a later migration this release's sign-in reads: the synthetic mark (0039).
+    // Columns of later migrations this release's sign-in reads: synthetic mark (0039) and
+    // session sign-in provider (0048).
     await sql`alter table public.users add column synthetic_at timestamptz`.execute(database);
+    await sql`alter table public.auth_sessions add column sign_in_provider text`.execute(database);
   });
   afterAll(async () => {
     await database?.destroy();

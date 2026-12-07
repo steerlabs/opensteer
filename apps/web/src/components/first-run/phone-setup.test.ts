@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuthSessionSummary } from "@opensteer/core";
-import { newestNewPhoneSession, phoneOpenUrl } from "./phone-setup.js";
+import { newestNewPhoneSession, phoneConnectUrl, phoneOpenUrl } from "./phone-setup.js";
 
 const deploymentId = "dep_6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 
@@ -11,6 +11,23 @@ describe("phoneOpenUrl", () => {
     expect(url.pathname).toBe("/open");
     expect(url.search).toBe("");
     expect(url.hash).toBe(`#d=${deploymentId}`);
+  });
+
+  it("adds the sign-in provider hint in the fragment when known", () => {
+    const apple = new URL(phoneOpenUrl("https://app.opensteer.test", deploymentId, "apple"));
+    expect(apple.hash).toBe(`#d=${deploymentId}&p=apple`);
+    const google = new URL(
+      phoneConnectUrl(
+        { state: "on-connect" },
+        "https://app.opensteer.test",
+        deploymentId,
+        "google",
+      )!,
+    );
+    expect(google.hash).toBe(`#d=${deploymentId}&p=google`);
+    expect(
+      phoneConnectUrl({ state: "on-connect" }, "https://app.opensteer.test", deploymentId, null),
+    ).toBe(`https://app.opensteer.test/open#d=${deploymentId}`);
   });
 });
 

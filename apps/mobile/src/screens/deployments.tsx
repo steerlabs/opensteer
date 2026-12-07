@@ -1,4 +1,5 @@
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
+import type { AccountSignInProvider } from "@opensteer/core";
 import { useNavigation } from "@react-navigation/native";
 import { hostsDeployment } from "@opensteer/client/computers";
 import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
@@ -424,7 +425,7 @@ export function DeploymentsScreen(): ReactNode {
   const client = useMobileClient();
   const notifications = useOptionalMobileNotifications();
   const navigation = useNavigation();
-  const { account, directory, rows, selection } = useMobileState();
+  const { account, directory, rows, selection, signInHint } = useMobileState();
   const enrolledIn = useIphoneAppsState(useIphoneApps()).snapshot.enrollment?.deploymentId ?? null;
   const attention = useOtherComputersAttention(rows, selection.deploymentId);
   const cloudIds = useCloudComputerIds();
@@ -557,33 +558,36 @@ export function DeploymentsScreen(): ReactNode {
     [client, navigation],
   );
 
-  const signInAccount = useCallback(() => {
-    const generation = accountFlowGeneration.current + 1;
-    accountFlowGeneration.current = generation;
-    const expectedSelection = client.getSnapshot().selection.deploymentId;
-    const openingComputer = client.getSnapshot().pendingComputer !== null;
-    setFailure(null);
-    setStartingAccountSignIn(true);
-    void (async () => {
-      await client.signInAccount();
-      if (!accountFlowIsCurrent(generation, expectedSelection)) return;
-      await client.refreshDirectory();
-      if (!accountFlowIsCurrent(generation, expectedSelection)) return;
-      if (openingComputer || client.getSnapshot().pendingComputer !== null) return;
-      const singleton = eligibleSingletonDeployment(client.getSnapshot().rows);
-      if (singleton !== null) open(singleton);
-    })()
-      .catch((error: unknown) => {
+  const signInAccount = useCallback(
+    (providerHint?: AccountSignInProvider) => {
+      const generation = accountFlowGeneration.current + 1;
+      accountFlowGeneration.current = generation;
+      const expectedSelection = client.getSnapshot().selection.deploymentId;
+      const openingComputer = client.getSnapshot().pendingComputer !== null;
+      setFailure(null);
+      setStartingAccountSignIn(true);
+      void (async () => {
+        await client.signInAccount(providerHint ? { providerHint } : undefined);
         if (!accountFlowIsCurrent(generation, expectedSelection)) return;
-        const message = accountSignInFailureText(error);
-        setFailure({ key: message, text: message, tone: "muted", haptic: "warning" });
-      })
-      .finally(() => {
-        if (mounted.current && accountFlowGeneration.current === generation) {
-          setStartingAccountSignIn(false);
-        }
-      });
-  }, [accountFlowIsCurrent, client, open]);
+        await client.refreshDirectory();
+        if (!accountFlowIsCurrent(generation, expectedSelection)) return;
+        if (openingComputer || client.getSnapshot().pendingComputer !== null) return;
+        const singleton = eligibleSingletonDeployment(client.getSnapshot().rows);
+        if (singleton !== null) open(singleton);
+      })()
+        .catch((error: unknown) => {
+          if (!accountFlowIsCurrent(generation, expectedSelection)) return;
+          const message = accountSignInFailureText(error);
+          setFailure({ key: message, text: message, tone: "muted", haptic: "warning" });
+        })
+        .finally(() => {
+          if (mounted.current && accountFlowGeneration.current === generation) {
+            setStartingAccountSignIn(false);
+          }
+        });
+    },
+    [accountFlowIsCurrent, client, open],
+  );
 
   const signOutAccount = useCallback(() => {
     if (signingOut) return;
@@ -606,6 +610,34 @@ export function DeploymentsScreen(): ReactNode {
         if (mounted.current) setSigningOut(false);
       });
   }, [client, notifications, signingOut]);
+
+  const switchSignIn = useCallback(
+    (provider: AccountSignInProvider) => {
+      if (signingOut) return;
+      setFailure(null);
+      setSigningOut(true);
+      void signOutAccountInOrder(
+        async () => {
+          await client.clearAccountSavedViews();
+          if (notifications) await notifications.registration.signOut();
+        },
+        () => client.signOutAccount(),
+      )
+        .then(() => {
+          if (!mounted.current) return;
+          setSigningOut(false);
+          signInAccount(provider);
+        })
+        .catch((error: unknown) => {
+          if (!mounted.current) return;
+          setSigningOut(false);
+          setFailure(
+            failedLine(error, "Sign-out didn’t finish. Try again while this phone is online."),
+          );
+        });
+    },
+    [client, notifications, signInAccount, signingOut],
+  );
 
   const confirmRemove = useCallback(
     (row: DeploymentRow) => {
@@ -706,7 +738,7 @@ export function DeploymentsScreen(): ReactNode {
         account={account.account}
         failure={failure?.text ?? null}
         mode="signed-out"
-        onAccount={signInAccount}
+        onAccount={() => signInAccount()}
         portalOrigin={client.portalOrigin}
         signingIn={startingAccountSignIn || account.account.status === "authorizing"}
       />
@@ -719,7 +751,7 @@ export function DeploymentsScreen(): ReactNode {
         account={account.account}
         failure={null}
         mode="opening"
-        onAccount={signInAccount}
+        onAccount={() => signInAccount()}
         portalOrigin={client.portalOrigin}
         signedInAs={identity ? accountIdentityLabel(identity) : null}
         signingIn={false}
@@ -734,12 +766,14 @@ export function DeploymentsScreen(): ReactNode {
           account={account.account}
           failure={failure?.text ?? null}
           mode="empty"
-          onAccount={signInAccount}
+          onAccount={() => signInAccount()}
           onCloudComputer={() => navigation.navigate("CloudComputer")}
           onRefresh={refresh}
           onSignOut={signOutAccount}
+          onSwitchSignIn={switchSignIn}
           portalOrigin={client.portalOrigin}
           refreshing={refreshing}
+          signInHint={signInHint}
           signedInAs={identity ? accountIdentityLabel(identity) : null}
           signingIn={false}
           signingOut={signingOut}
@@ -759,7 +793,7 @@ export function DeploymentsScreen(): ReactNode {
               : (failure?.text ?? null)
           }
           mode="unreachable"
-          onAccount={signInAccount}
+          onAccount={() => signInAccount()}
           onRefresh={refresh}
           onSignOut={signOutAccount}
           portalOrigin={client.portalOrigin}

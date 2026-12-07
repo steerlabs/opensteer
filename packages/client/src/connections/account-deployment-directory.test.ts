@@ -564,6 +564,34 @@ describe("AccountDeploymentDirectoryService", () => {
     });
     await expect(oversized.sync()).rejects.toThrow("too large");
   });
+
+  it("reads the account profile including signInProvider and returns null on refusal", async () => {
+    const receipt = `${"a".repeat(24)}.${"b".repeat(24)}.${"c".repeat(24)}`;
+    const service = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog: { reconcileAccountDeployments: vi.fn() },
+      fetch: async (input) => {
+        expect(String(input)).toBe("https://accounts.opensteer.test/v1/account/profile");
+        return json(
+          { name: "Tim", revision: 1, receipt, signInProvider: "apple" },
+          "https://accounts.opensteer.test/v1/account/profile",
+        );
+      },
+    });
+    await expect(service.readAccountProfile()).resolves.toEqual({
+      identity: { issuer: accountSource.issuer, subject: accountSource.subject },
+      profile: { name: "Tim", revision: 1, receipt, signInProvider: "apple" },
+    });
+
+    const unavailable = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog: { reconcileAccountDeployments: vi.fn() },
+      fetch: async () => new Response(null, { status: 503 }),
+    });
+    await expect(unavailable.readAccountProfile()).resolves.toBeNull();
+  });
 });
 
 function directoryDeployment(overrides: { hostKeyFingerprint?: string } = {}) {

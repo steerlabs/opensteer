@@ -3,8 +3,10 @@ import {
   ControlPlaneAccountIdSchema,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
+import type { AccountSignInProvider } from "@opensteer/core";
 import type { Kysely } from "kysely";
 import { hashCredential } from "../auth/credentials.js";
+import { resolveSessionSignInProvider } from "../auth/sign-in-provider.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 
 /** Sliding lifetime of a portal browser session, matched to the Account session. */
@@ -20,6 +22,8 @@ export interface PortalSession {
   readonly displayName: string;
   readonly email: string;
   readonly expiresAt: Date;
+  /** Provider this Account session signed in with, when known. */
+  readonly signInProvider?: AccountSignInProvider;
 }
 
 interface IssuedPortalSession {
@@ -74,6 +78,7 @@ export class PortalSessionStore {
       .select([
         "portalSessions.accountId as accountId",
         "authSessions.createdAt as accountSessionCreatedAt",
+        "authSessions.signInProvider as sessionSignInProvider",
         "portalSessions.accountSessionId as accountSessionId",
         "portalSessions.expiresAt as expiresAt",
         "users.displayName as displayName",
@@ -84,16 +89,23 @@ export class PortalSessionStore {
       .where("authSessions.expiresAt", ">", now)
       .executeTakeFirst();
     if (!row) return undefined;
+    const { sessionSignInProvider, ...sessionRow } = row;
+    const signInProvider = await resolveSessionSignInProvider(this.#database, {
+      accountId: row.accountId,
+      sessionId: row.accountSessionId,
+      sessionSignInProvider,
+    });
+    const resolved = { ...sessionRow, ...(signInProvider ? { signInProvider } : {}) };
     const slid = new Date(now.getTime() + portalSessionLifetimeMilliseconds);
     if (slid.getTime() - row.expiresAt.getTime() < portalSessionSlideMilliseconds) {
-      return { ...row, expiresAt: row.expiresAt };
+      return { ...resolved, expiresAt: row.expiresAt };
     }
     await this.#database
       .updateTable("portalSessions")
       .set({ expiresAt: slid, updatedAt: now })
       .where("tokenHash", "=", tokenHash)
       .execute();
-    return { ...row, expiresAt: slid };
+    return { ...resolved, expiresAt: slid };
   }
 
   /** Deletes one session and reports what it proved, for sign-out. */

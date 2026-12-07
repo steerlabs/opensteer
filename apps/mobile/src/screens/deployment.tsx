@@ -1,3 +1,4 @@
+import { accountSignInProviderLabel } from "@opensteer/core";
 import type { HostSnapshot } from "@opensteer/client/host";
 import { deviceWords } from "@opensteer/client/computers";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -172,10 +173,14 @@ export function accountScreenSections(input: {
           label: "Not signed in",
         };
 
+  const signInFooter = person?.signInProvider
+    ? { text: `Signed in with ${accountSignInProviderLabel(person.signInProvider)}` }
+    : undefined;
   const sections: NativeSettingsSection[] = [
     {
       key: "person",
       title: "",
+      ...(signInFooter ? { footer: signInFooter } : {}),
       rows: [
         identityRow,
         ...(input.canSignIn

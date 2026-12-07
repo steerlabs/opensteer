@@ -3935,6 +3935,54 @@ describe("pending computer destination", () => {
     client.dispose();
   });
 
+  it("remembers the QR sign-in hint locally, forwards login_hint, and reads signInProvider from profile", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const receipt = `${"a".repeat(24)}.${"b".repeat(24)}.${"c".repeat(24)}`;
+    const baseFetch = accountFetch();
+    const fetchWithProfile: MobileClientOptions["fetch"] = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === `${accountOrigin}/v1/account/profile`) {
+        return Response.json({ name: "Tim", revision: 1, receipt, signInProvider: "google" });
+      }
+      return baseFetch(input, init);
+    };
+    const first = open(testPort({ held: false }).factory, privateFiles, {
+      accountOrigin,
+      fetch: fetchWithProfile,
+    });
+    first.client.openComputer(serverId, "apple");
+    await first.client.initialize();
+    expect(first.client.getSnapshot().signInHint).toBe("apple");
+    first.client.dispose();
+
+    // A fresh launch remembers the hint locally and sends login_hint on sign-in.
+    const second = open(testPort({ held: false }).factory, privateFiles, {
+      accountOrigin,
+      fetch: fetchWithProfile,
+    });
+    await second.client.initialize();
+    expect(second.client.getSnapshot().signInHint).toBe("apple");
+
+    vi.spyOn(second.client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
+      syncedDeploymentIds: [],
+      unavailable: [],
+    });
+    // The test fixture's openAuthorization resolves immediately before the callback runs.
+    await second.client.signInAccount().catch(() => undefined);
+    expect(second.opened).toHaveLength(1);
+    const authorize = new URL(second.opened[0]!);
+    expect(authorize.searchParams.get("login_hint")).toBe("apple");
+    await second.client.oauth.handleCallback(
+      `${oauthIdentity.accountCallback}?code=account-code&iss=${encodeURIComponent(accountOrigin)}&state=${authorize.searchParams.get("state")!}`,
+    );
+    await second.client.refreshDirectory();
+    await vi.waitFor(() =>
+      expect(second.client.getSnapshot().account.account.identity?.signInProvider).toBe("google"),
+    );
+    second.client.dispose();
+  });
+
   it("opens the exact Account entry after sign-in without waiting for a Host", async () => {
     const verification = deferred<HostEpochAgreement>();
     const port = testPort({ held: false });

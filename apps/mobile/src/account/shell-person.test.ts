@@ -87,6 +87,26 @@ describe("shellPerson", () => {
     expect(initialsOf("tim.jang")).toBe("TJ");
     expect(initialsOf("   ")).toBe("·");
   });
+
+  it("carries signInProvider when known and omits it otherwise", () => {
+    expect(
+      shellPerson({
+        account: {
+          ...signedInAccount,
+          identity: { ...signedInAccount.identity!, signInProvider: "google" },
+        },
+        ownerProfile: null,
+        user: null,
+      })?.signInProvider,
+    ).toBe("google");
+    expect(
+      shellPerson({
+        account: signedInAccount,
+        ownerProfile: null,
+        user: null,
+      })?.signInProvider,
+    ).toBeUndefined();
+  });
 });
 
 describe("footerStatus", () => {

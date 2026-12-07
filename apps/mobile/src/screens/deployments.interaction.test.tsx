@@ -25,8 +25,9 @@ const state = vi.hoisted(() => {
     for (const listener of listeners) listener();
   });
   const refreshDirectory = vi.fn(async () => undefined);
-  const signInAccount = vi.fn(async () => undefined);
+  const signInAccount = vi.fn(async (_options?: unknown) => undefined);
   const signOutAccount = vi.fn(async () => undefined);
+  const clearAccountSavedViews = vi.fn(async () => undefined);
   const resetToDeployment = vi.fn();
 
   let snapshot: {
@@ -34,7 +35,12 @@ const state = vi.hoisted(() => {
       account: {
         available: boolean;
         detail: string | null;
-        identity: { email?: string; issuer: string; subject: string } | null;
+        identity: {
+          email?: string;
+          issuer: string;
+          signInProvider?: "apple" | "google";
+          subject: string;
+        } | null;
         status: "signed-in" | "signed-out";
       };
     };
@@ -50,6 +56,7 @@ const state = vi.hoisted(() => {
       session: null;
       status: "ready";
     };
+    signInHint?: "apple" | "google" | null;
   } = {
     account: {
       account: { available: true, detail: null, identity: null, status: "signed-out" },
@@ -57,9 +64,11 @@ const state = vi.hoisted(() => {
     directory: { detail: null, status: "idle", unavailable: [] },
     rows: [],
     selection: { deploymentId: null, hostClient: null, session: null, status: "ready" },
+    signInHint: null,
   };
 
   const client = {
+    clearAccountSavedViews,
     cloudComputers: null,
     getSnapshot: () => snapshot,
     openDeployment,
@@ -183,6 +192,8 @@ vi.mock("./welcome.js", () => ({
     readonly onCloudComputer?: () => void;
     readonly onRefresh?: () => void;
     readonly onSignOut?: () => void;
+    readonly onSwitchSignIn?: (provider: "apple" | "google") => void;
+    readonly signInHint?: "apple" | "google" | null;
     readonly signedInAs?: string | null;
     readonly unavailable?: readonly AccountDeploymentDirectoryUnavailable[];
   }) => (
@@ -197,6 +208,11 @@ vi.mock("./welcome.js", () => ({
       <button onClick={props.onAccount} type="button">
         Sign in
       </button>
+      {props.onSwitchSignIn && props.signInHint ? (
+        <button onClick={() => props.onSwitchSignIn!(props.signInHint!)} type="button">
+          {`Sign in with ${props.signInHint} instead`}
+        </button>
+      ) : null}
       {props.onRefresh ? (
         <button onClick={props.onRefresh} type="button">
           Refresh
@@ -405,5 +421,40 @@ describe("DeploymentsScreen", () => {
     expect(container!.textContent).toContain("Tim's MacBook Pro");
     expect(container!.textContent).toContain("Studio Mac");
     expect(state.openDeployment).not.toHaveBeenCalled();
+  });
+
+  it("signs out and restarts sign-in with the hinted provider when switching from the empty state", async () => {
+    state.signOutAccount.mockClear();
+    state.signInAccount.mockClear();
+    state.setSnapshot({
+      account: {
+        account: {
+          available: true,
+          detail: null,
+          identity: {
+            email: "tim@example.com",
+            issuer: "https://accounts.example.com",
+            signInProvider: "google",
+            subject: "acct_1",
+          },
+          status: "signed-in",
+        },
+      },
+      directory: { detail: null, status: "ready", unavailable: [] },
+      rows: [],
+      selection: { deploymentId: null, hostClient: null, session: null, status: "ready" },
+      signInHint: "apple",
+    });
+
+    await renderScreen();
+    const switchButton = [...container!.querySelectorAll("button")].find(
+      (button) => button.textContent === "Sign in with apple instead",
+    );
+    expect(switchButton).toBeDefined();
+    await act(async () => {
+      switchButton!.click();
+    });
+    expect(state.signOutAccount).toHaveBeenCalledOnce();
+    expect(state.signInAccount).toHaveBeenCalledWith({ providerHint: "apple" });
   });
 });

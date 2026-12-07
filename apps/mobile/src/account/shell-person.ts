@@ -1,4 +1,8 @@
-import { localMachineOwnerEmail, type AuthenticatedUser } from "@opensteer/core";
+import {
+  localMachineOwnerEmail,
+  type AccountSignInProvider,
+  type AuthenticatedUser,
+} from "@opensteer/core";
 import type { OwnerProfileView } from "@opensteer/protocol";
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { isMacHomeRow, type DeploymentRow } from "../client/deployment-rows.js";
@@ -10,6 +14,8 @@ export interface ShellPerson {
   readonly image: string | null;
   /** One or two letters for an avatar without a picture. */
   readonly initials: string;
+  /** Which sign-in provider this session used, when known. */
+  readonly signInProvider?: AccountSignInProvider;
 }
 
 /**
@@ -33,7 +39,14 @@ export function shellPerson(input: {
     present(email ? email.slice(0, Math.max(0, email.lastIndexOf("@"))) : null) ??
     email ??
     "Signed in";
-  return { name, email, image: user?.image ?? null, initials: initialsOf(name) };
+  const signInProvider = accountSignedIn ? account.identity?.signInProvider : undefined;
+  return {
+    name,
+    email,
+    image: user?.image ?? null,
+    initials: initialsOf(name),
+    ...(signInProvider ? { signInProvider } : {}),
+  };
 }
 
 function present(value: string | null | undefined): string | null {
@@ -101,7 +114,8 @@ export function sameShellPerson(left: ShellPerson | null, right: ShellPerson | n
     left.name === right.name &&
     left.email === right.email &&
     left.image === right.image &&
-    left.initials === right.initials
+    left.initials === right.initials &&
+    left.signInProvider === right.signInProvider
   );
 }
 

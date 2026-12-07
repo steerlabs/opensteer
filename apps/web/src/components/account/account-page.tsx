@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router";
+import { accountSignInProviderLabel } from "@opensteer/core";
 import { mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
 import { shellPerson } from "../../account/shell-person.js";
@@ -62,6 +63,11 @@ export function AccountPage() {
             {person ? person.name : "Not signed in"}
           </h1>
           {person?.email ? <p className="account-person__email">{person.email}</p> : null}
+          {person?.signInProvider ? (
+            <p className="account-person__provider">
+              {`Signed in with ${accountSignInProviderLabel(person.signInProvider)}`}
+            </p>
+          ) : null}
         </div>
       </header>
 

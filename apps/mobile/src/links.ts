@@ -3,6 +3,7 @@ import {
   parseMobileOpenDeepLink,
   parseMobileNeedsYouDeepLink,
   parseMobileThreadDeepLink,
+  type AccountSignInProvider,
 } from "@opensteer/core";
 import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
 
@@ -80,10 +81,13 @@ export function resolveApplicationLink(
 }
 
 /** Called before any catalog or Thread read, including before cold initialization. */
-export function routeComputerLink(url: string, open: (deploymentId: string) => void): boolean {
+export function routeComputerLink(
+  url: string,
+  open: (deploymentId: string, signInProvider?: AccountSignInProvider) => void,
+): boolean {
   const destination = parseMobileOpenDeepLink(url);
   if (destination === null) return false;
-  open(destination.deploymentId);
+  open(destination.deploymentId, destination.signInProvider);
   return true;
 }
 

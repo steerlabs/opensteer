@@ -559,6 +559,7 @@ const migrationProvider = {
       "0045_drop_hosted_apps": dropHostedAppsMigration,
       [dropDeploymentDirectoryMigrationName]: dropDeploymentDirectoryMigration,
       [oneOpensteerPerAccountMigrationName]: oneOpensteerPerAccountMigration,
+      "0048_auth_session_sign_in_provider": authSessionSignInProviderMigration,
     };
   },
 };
@@ -879,6 +880,17 @@ export const connectLegacyDomainsMigration: Migration = {
       alter table public.deployment_connect_resources
         add column if not exists legacy_hostname text,
         add column if not exists legacy_until timestamptz
+    `.execute(database);
+  },
+};
+
+/** Records which provider (`apple` or `google`) signed in an Account session. */
+export const authSessionSignInProviderMigration: Migration = {
+  async up(database) {
+    await sql`
+      alter table public.auth_sessions
+        add column if not exists sign_in_provider text
+          check (sign_in_provider is null or sign_in_provider in ('apple', 'google'))
     `.execute(database);
   },
 };

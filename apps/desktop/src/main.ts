@@ -1453,7 +1453,22 @@ async function runDesktop(
   // own Opensteer never becomes an account row in the catalog, so the list is held here too.
   let lastDirectoryOwned: readonly string[] = [];
   const detachAccountDirectoryRefresh = accountDirectoryRefresh.attach(async () => {
-    const sync = await accountDirectory.sync();
+    const [sync] = await Promise.all([
+      accountDirectory.sync(),
+      nativeAuth.accountIdentity()?.signInProvider
+        ? Promise.resolve()
+        : accountDirectory
+            .readAccountProfile()
+            .then((read) =>
+              read
+                ? nativeAuth.setAccountSignInProvider(
+                    read.identity,
+                    read.profile.signInProvider ?? null,
+                  )
+                : undefined,
+            )
+            .catch(() => undefined),
+    ]);
     lastDirectoryOwned = sync.ownedDeploymentIds;
     lastDirectoryUnavailable = sync.unavailable.map(({ deploymentId, name, reason }) => ({
       deploymentId,

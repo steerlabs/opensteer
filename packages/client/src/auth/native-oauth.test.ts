@@ -1399,6 +1399,34 @@ describe("NativeOAuthManager credential boundaries", () => {
     });
     await expect(fixture.store.load()).resolves.toMatchObject({ account: null });
   });
+
+  it("carries login_hint when requested and tracks signInProvider per active account session", async () => {
+    const f = await managerFixture();
+    await f.manager.initialize();
+    await f.manager.beginAccountSignIn({ loginHint: "apple" });
+    const authorize = new URL(f.opened[0]!);
+    expect(authorize.searchParams.get("login_hint")).toBe("apple");
+    await f.manager.handleCallback(
+      callbackUrl("account", authorize.searchParams.get("state")!, "code"),
+    );
+
+    const identity = f.manager.accountIdentity();
+    expect(identity).not.toBeNull();
+    expect(identity?.signInProvider).toBeUndefined();
+
+    const emitted: Array<string | undefined> = [];
+    f.manager.subscribe((state) => emitted.push(state.account.identity?.signInProvider));
+    await f.manager.setAccountSignInProvider(
+      { issuer: identity!.issuer, subject: identity!.subject },
+      "apple",
+    );
+    expect((await f.manager.state()).account.identity?.signInProvider).toBe("apple");
+    expect(emitted).toEqual(["apple"]);
+
+    await f.manager.signOutAccount();
+    expect((await f.manager.state()).account.identity).toBeNull();
+    f.manager.dispose();
+  });
 });
 
 async function managerFixture(

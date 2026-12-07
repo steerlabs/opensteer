@@ -5,12 +5,14 @@ import { encodeBase64Url, decodeBase64Url } from "@opensteer/shared/base64url";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import {
+  AccountSignInProviderSchema,
   IdentityEmailSchema,
   bareServiceOrigin,
   isSecureOrLoopbackOrigin,
   opensteerAccountDeleteOAuthScopes,
   opensteerAccountOAuthScopes,
   opensteerHostOAuthScopes,
+  type AccountSignInProvider,
   type DeploymentId,
 } from "@opensteer/core";
 import {
@@ -94,6 +96,8 @@ type NativeOAuthFlow =
       readonly issuerOrigin: string;
       readonly generation: number;
       readonly kind: "account";
+      /** Optional advice for the sign-in screen (`apple` or `google`); never identity. */
+      readonly loginHint?: AccountSignInProvider;
       /**
        * Present only when the flow re-verifies one already signed-in subject.
        * The pinned subject is what the callback must return; the issuer is
@@ -200,6 +204,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
   #accountStorageFailure: ClientOperationError | null = null;
   #accountFlowGeneration = 0;
   #accountSession: AccountSession | null = null;
+  #accountSignInProvider: AccountSignInProvider | null = null;
   #accountRuntime = new AccountRuntimeOwner(null);
 
   readonly accountRuntime = (): AccountRuntimeOwner => this.#accountRuntime;
@@ -293,7 +298,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     this.#assertInitialized();
     this.#expirePendingFlows();
     const accountPending = [...this.#pending.values()].some(({ kind }) => kind === "account");
-    const accountIdentity = accountIdentityOf(this.#accountSession);
+    const accountIdentity = accountIdentityOf(this.#accountSession, this.#accountSignInProvider);
     const accountSignedIn = accountIdentity !== null;
     const storageDetail = this.#storageError?.message;
     return DesktopAccountAuthStateSchema.parse({
@@ -388,8 +393,11 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return this.#accountStorageFailure;
   }
 
-  async beginAccountSignIn(): Promise<DesktopAccountAuthState> {
-    return this.#beginAccountAuthorization(null);
+  async beginAccountSignIn(options?: {
+    readonly loginHint?: AccountSignInProvider;
+  }): Promise<DesktopAccountAuthState> {
+    const parsedHint = AccountSignInProviderSchema.safeParse(options?.loginHint);
+    return this.#beginAccountAuthorization(null, parsedHint.success ? parsedHint.data : undefined);
   }
 
   async beginAccountReauthorization(): Promise<DesktopAccountAuthState> {
@@ -410,6 +418,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
    */
   async #beginAccountAuthorization(
     reauthorization: { readonly subject: ControlPlaneAccountId } | null,
+    loginHint?: AccountSignInProvider,
   ): Promise<DesktopAccountAuthState> {
     await this.#beforeAccountChange();
     await this.#ensureStorageReady();
@@ -425,6 +434,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       generation: this.#advanceAccountFlowGeneration(),
       issuerOrigin: this.#accountOrigin,
       kind: "account",
+      ...(loginHint ? { loginHint } : {}),
       reauthorization,
       state: this.#newState(),
       verifier: this.#randomValue(64),
@@ -975,10 +985,33 @@ export class NativeOAuthManager implements HostCredentialProvider {
   accountIdentity(): {
     readonly email?: string;
     readonly issuer: string;
+    readonly signInProvider?: AccountSignInProvider;
     readonly subject: ControlPlaneAccountId;
   } | null {
     this.#assertInitialized();
-    return accountIdentityOf(this.#accountSession);
+    return accountIdentityOf(this.#accountSession, this.#accountSignInProvider);
+  }
+
+  /** Records the sign-in provider reported by `/v1/account/profile` for the live session. */
+  async setAccountSignInProvider(
+    identity: { readonly issuer: string; readonly subject: ControlPlaneAccountId },
+    provider: AccountSignInProvider | null,
+  ): Promise<void> {
+    this.#assertInitialized();
+    const session = this.#accountSession;
+    if (
+      !session ||
+      session.controller.signal.aborted ||
+      session.credential.issuerOrigin !== identity.issuer ||
+      session.credential.subject !== identity.subject
+    ) {
+      return;
+    }
+    const parsed =
+      provider === null ? null : (AccountSignInProviderSchema.safeParse(provider).data ?? null);
+    if (this.#accountSignInProvider === parsed) return;
+    this.#accountSignInProvider = parsed;
+    await this.#emitAccount();
   }
 
   /**
@@ -1507,6 +1540,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     if (this.#pendingAccountWrite !== next?.credential) this.#pendingAccountWrite = null;
     if (previous && previous.controller !== next?.controller)
       previous.controller.abort(new Error("The Account authorization changed."));
+    if (previous?.controller !== next?.controller) this.#accountSignInProvider = null;
     const identityChanged =
       previous?.credential.issuerOrigin !== next?.credential.issuerOrigin ||
       previous?.credential.subject !== next?.credential.subject;
@@ -1777,6 +1811,7 @@ function authorizationUrl(
   const accountAuthorization = flow.kind === "account";
   const reauthorization = accountAuthorization && flow.reauthorization;
   if (accountAuthorization) url.searchParams.set("prompt", "login");
+  if (accountAuthorization && flow.loginHint) url.searchParams.set("login_hint", flow.loginHint);
   if (reauthorization) url.searchParams.set("max_age", "0");
   url.searchParams.set("redirect_uri", flow.callback);
   url.searchParams.set("resource", resource);
@@ -1896,14 +1931,23 @@ function newAccountSession(credential: AccountCredential): AccountSession {
   return { controller: new AbortController(), credential };
 }
 
-function accountIdentityOf(session: AccountSession | null): {
+function accountIdentityOf(
+  session: AccountSession | null,
+  signInProvider: AccountSignInProvider | null,
+): {
   readonly email?: string;
   readonly issuer: string;
+  readonly signInProvider?: AccountSignInProvider;
   readonly subject: ControlPlaneAccountId;
 } | null {
   if (!session || session.controller.signal.aborted) return null;
   const { email, issuerOrigin, subject } = session.credential;
-  return { ...(email ? { email } : {}), issuer: issuerOrigin, subject };
+  return {
+    ...(email ? { email } : {}),
+    issuer: issuerOrigin,
+    ...(signInProvider ? { signInProvider } : {}),
+    subject,
+  };
 }
 
 function accountSource(credential: AccountCredential): AccountDeploymentConnectionSource {

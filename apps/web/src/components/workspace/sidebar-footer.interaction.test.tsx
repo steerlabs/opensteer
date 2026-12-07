@@ -196,9 +196,22 @@ it("desktop keeps the five places; Sign out lives on the Account page, with no l
   expect(history.at(-1)!.path).toBe("/account");
   // The Desktop's Account email, under the Home's owner name.
   expect(element(".account-person__email").textContent).toBe("alex@example.test");
+  expect(document.querySelector(".account-person__provider")).toBeNull();
   // One Account has one Opensteer: there is nothing to switch between.
   expect(document.querySelector(".place-list")).toBeNull();
   expect(document.body.textContent).not.toContain("Lab Mac");
+});
+it("shows the sign-in provider quietly under name and email on the Account page when known", async () => {
+  desktop();
+  places = {
+    ...places!,
+    snapshot: DeploymentAccessSnapshotSchema.parse({
+      ...places!.snapshot,
+      account: { ...places!.snapshot.account, signInProvider: "apple" },
+    }),
+  };
+  await mount("/account");
+  expect(element(".account-person__provider").textContent).toBe("Signed in with Apple");
 });
 it("signs out from the Account page exactly as the footer did", async () => {
   const fixture = desktop();

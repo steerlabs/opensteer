@@ -48,6 +48,7 @@ const bare = (top: number, bottom: number) => [
 
 export function Welcome(props: WelcomeProps): ReactNode {
   const view = welcomePresentation(props);
+  const hintSwitch = view.switchSignIn?.kind === "hint" ? view.switchSignIn : null;
   const link = view.macLink;
   const canRefresh =
     (view.mode === "empty" || view.mode === "unreachable") && props.onRefresh !== undefined;
@@ -74,6 +75,16 @@ export function Welcome(props: WelcomeProps): ReactNode {
               </>
             ) : (
               <>
+                {view.signInLine === null ? null : (
+                  <Text modifiers={[font({ textStyle: "subheadline" }), secondary, centred]}>
+                    {view.signInLine}
+                  </Text>
+                )}
+                {view.mismatchLine === null ? null : (
+                  <Text modifiers={[font({ textStyle: "body" }), secondary, centred]}>
+                    {view.mismatchLine}
+                  </Text>
+                )}
                 <Text
                   modifiers={[
                     font({ textStyle: "title", weight: "bold" }),
@@ -101,14 +112,26 @@ export function Welcome(props: WelcomeProps): ReactNode {
               prominent
             />
           )}
+          {view.mode === "empty" && hintSwitch !== null && props.onSwitchSignIn !== undefined ? (
+            <Wide
+              disabled={props.signingOut === true}
+              label={hintSwitch.label}
+              onPress={() => props.onSwitchSignIn?.(hintSwitch.provider)}
+              prominent
+            />
+          ) : null}
           {view.mode === "empty" && link !== null ? (
-            <Wide label={welcomeCopy.mac} onPress={() => shareMacLink(link)} prominent />
+            <Wide
+              label={welcomeCopy.mac}
+              onPress={() => shareMacLink(link)}
+              prominent={hintSwitch === null}
+            />
           ) : null}
           {view.mode === "empty" && props.onCloudComputer !== undefined ? (
             <Wide
               label={welcomeCopy.cloudComputer}
               onPress={props.onCloudComputer}
-              prominent={link === null}
+              prominent={link === null && hintSwitch === null}
             />
           ) : null}
           {view.mode === "unreachable" && props.onRefresh !== undefined ? (
@@ -130,7 +153,13 @@ export function Welcome(props: WelcomeProps): ReactNode {
                 {...(isAddress(view.signedInAs) ? { addressIn: "title" as const } : {})}
               />
             )}
-            {props.onSignOut === undefined ? null : (
+            {props.onSignOut === undefined ? null : view.switchSignIn?.kind === "different" ? (
+              <Button
+                label={props.signingOut ? welcomeCopy.signingOut : view.switchSignIn.label}
+                modifiers={[disabled(props.signingOut === true)]}
+                onPress={props.onSignOut}
+              />
+            ) : (
               <Button
                 label={props.signingOut ? welcomeCopy.signingOut : welcomeCopy.signOut}
                 modifiers={[disabled(props.signingOut === true)]}

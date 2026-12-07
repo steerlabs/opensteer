@@ -108,18 +108,30 @@ describe("agent connection links", () => {
 
 describe("computer URL boundary", () => {
   it("routes an unknown computer before consulting the Thread catalog", () => {
-    const selected: string[] = [];
+    const selected: Array<{ readonly id: string; readonly provider?: string }> = [];
     const id = "dep_0192f4a1-1111-4000-8000-000000000001";
     expect(
-      routeComputerLink(`com.opensteer.mobile:/open?d=${id}`, (value) => selected.push(value)),
+      routeComputerLink(`com.opensteer.mobile:/open?d=${id}`, (value, provider) =>
+        selected.push({ id: value, ...(provider ? { provider } : {}) }),
+      ),
     ).toBe(true);
-    expect(selected).toEqual([id]);
+    expect(
+      routeComputerLink(`com.opensteer.mobile:/open?d=${id}&p=apple`, (value, provider) =>
+        selected.push({ id: value, ...(provider ? { provider } : {}) }),
+      ),
+    ).toBe(true);
+    expect(
+      routeComputerLink(`com.opensteer.mobile:/open?d=${id}&p=invalid`, (value, provider) =>
+        selected.push({ id: value, ...(provider ? { provider } : {}) }),
+      ),
+    ).toBe(true);
+    expect(selected).toEqual([{ id }, { id, provider: "apple" }, { id }]);
     expect(
       routeComputerLink("com.opensteer.mobile:/oauth/account?code=x", (value) =>
-        selected.push(value),
+        selected.push({ id: value }),
       ),
     ).toBe(false);
-    expect(selected).toEqual([id]);
+    expect(selected).toEqual([{ id }, { id, provider: "apple" }, { id }]);
   });
 });
 

@@ -11,6 +11,7 @@ import {
   NativeOAuthRegistrationMetadataSchema,
   normalizeIdentityEmail,
   personNameFromSignIn,
+  type AccountSignInProvider,
   type NativeOAuthApplication,
 } from "@opensteer/core";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
@@ -26,6 +27,7 @@ import {
   appReviewSignInPath,
   type AppReviewSignInConfig,
 } from "./app-review-sign-in.js";
+import { parseSignInProvider, signInProviderFromAuthContext } from "./sign-in-provider.js";
 
 const accountJwks = {
   gracePeriod: 30 * 24 * 60 * 60,
@@ -154,7 +156,8 @@ export function createControlPlaneAuth(
               .where("id", "=", session.userId as never)
               .executeTakeFirst();
             if (user?.syntheticAt) return false;
-            return undefined;
+            const signInProvider = signInProviderFromAuthContext(context);
+            return signInProvider ? { data: { ...session, signInProvider } } : undefined;
           },
         },
         delete: {
@@ -273,6 +276,9 @@ export function createControlPlaneAuth(
     },
     secret: config.authSecret,
     session: {
+      additionalFields: {
+        signInProvider: { type: "string", required: false, input: false, returned: false },
+      },
       cookieCache: { enabled: false },
       expiresIn: 30 * 24 * 60 * 60,
       freshAge: freshAccountSessionMilliseconds / 1_000,
@@ -337,6 +343,9 @@ interface AccountPrincipal {
    */
   readonly application: NativeOAuthApplication | null;
   readonly kind: "bearer" | "session";
+  readonly sessionId: string;
+  /** Present when already read from `authSessions`; undefined when not yet queried. */
+  readonly signInProvider?: AccountSignInProvider | null;
 }
 
 export class ControlPlaneAuthenticator {
@@ -393,7 +402,7 @@ export class ControlPlaneAuthenticator {
       }
       const session = await this.#database
         .selectFrom("authSessions")
-        .select("expiresAt")
+        .select(["expiresAt", "signInProvider"])
         .where("id", "=", payload.sid)
         .where("userId", "=", subject.data)
         .where("expiresAt", ">", new Date())
@@ -457,7 +466,13 @@ export class ControlPlaneAuthenticator {
           );
         }
       }
-      return { accountId: subject.data, application, kind: "bearer" };
+      return {
+        accountId: subject.data,
+        application,
+        kind: "bearer",
+        sessionId: payload.sid,
+        signInProvider: parseSignInProvider(session.signInProvider) ?? null,
+      };
     }
 
     if (options.mutation && headers.get("origin") !== this.#issuer) {
@@ -478,6 +493,7 @@ export class ControlPlaneAuthenticator {
       accountId: ControlPlaneAccountIdSchema.parse(session.user.id),
       application: null,
       kind: "session",
+      sessionId: session.session.id,
     };
   }
 }

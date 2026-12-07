@@ -15,6 +15,7 @@ import { HostCapabilitySchema } from "@opensteer/deployment-authority";
 import { ComputerViewRefSchema } from "./computer-view.js";
 import { ComputerAppIdentitySchema } from "@opensteer/core";
 import {
+  AccountSignInProviderSchema,
   BrowserSessionIdSchema,
   BrowserSurfaceIdSchema,
   CanonicalOriginSchema,
@@ -979,6 +980,8 @@ const DesktopAccountAuthSubjectStateSchema = z
       .strictObject({
         email: z.email().max(320).optional(),
         issuer: z.url(),
+        /** Provider this session signed in with (`apple` or `google`), when known. */
+        signInProvider: AccountSignInProviderSchema.optional(),
         subject: z.string().min(1).max(200),
       })
       .nullable(),
@@ -1200,6 +1203,8 @@ export const DeploymentAccessSnapshotSchema = z.strictObject({
      * https origin (loopback http in development), as the app opens nothing else there.
      */
     portalOrigin: DesktopAccessOriginSchema.optional(),
+    /** Provider this session signed in with (`apple` or `google`), when known. */
+    signInProvider: AccountSignInProviderSchema.optional(),
     status: DesktopAccountAuthStatusSchema,
     subject: z.string().min(1).max(200).optional(),
   }),
