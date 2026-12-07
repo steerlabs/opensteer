@@ -15,6 +15,7 @@ import {
   PluginStore,
   withPersonalTransaction,
 } from "@opensteer/database";
+import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import {
@@ -38,6 +39,7 @@ import { PluginTunnel } from "../plugin-tunnel.js";
 import type { ComputerAppHub } from "../../computer-apps/computer-app-hub.js";
 import { createPluginChangeNotices } from "../../runtime/plugin-change-notices.js";
 import { ServerMcp } from "./server-mcp.js";
+import { PluginPublisher, type PluginPublisherOptions } from "../plugin-publisher.js";
 import { ServerPart, type ServerCommandContext, type StagedServer } from "./server-part.js";
 import { ServerSources } from "./server-source.js";
 
@@ -131,44 +133,49 @@ async function fixture(test: TestContext) {
     runner: { tokens: new SignedTokenService(keys, home), publicUrl: new URL("http://127.0.0.1") },
     canFetchSnapshot: async () => false,
   });
-  const part = new ServerPart({
-    store,
-    sources,
-    tunnels: tunnel,
-    computer: {
-      withRunnerAdmission: async (_id, work) => work(),
-      withDeviceAdmission: async (_id, work) => work(),
-      requireAgentAccess: async () => {},
-      openMcpSession: async () => {
-        throw new Error("This fixture has no MCP stream");
+  /** A server part as a Home's start makes it: nothing in memory, only what the database holds. */
+  const boot = () => {
+    const booted = new ServerPart({
+      store,
+      sources,
+      tunnels: tunnel,
+      computer: {
+        withRunnerAdmission: async (_id, work) => work(),
+        withDeviceAdmission: async (_id, work) => work(),
+        requireAgentAccess: async () => {},
+        openMcpSession: async () => {
+          throw new Error("This fixture has no MCP stream");
+        },
+        stopMcpServer: async () => {
+          throw new Error("This fixture has no MCP stream");
+        },
+        mcpServerFence: () =>
+          dataOnline
+            ? {
+                runnerId: home.runnerId,
+                runnerBootId: connection.bootId,
+                runnerConnectionId: dataStreamId,
+              }
+            : undefined,
+        removePluginData: async (_runnerId, dataKey) => {
+          if (dataOnline) removals.push(dataKey);
+        },
       },
-      stopMcpServer: async () => {
-        throw new Error("This fixture has no MCP stream");
+      vault: new AesGcmSecretVault(
+        new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+      ),
+      notices: { pluginChanged: () => {}, dataChanged: () => {} },
+      agentHome: async () => home.agentHome,
+      files: async () => {
+        throw new Error("This fixture uses in-place source");
       },
-      mcpServerFence: () =>
-        dataOnline
-          ? {
-              runnerId: home.runnerId,
-              runnerBootId: connection.bootId,
-              runnerConnectionId: dataStreamId,
-            }
-          : undefined,
-      removePluginData: async (_runnerId, dataKey) => {
-        if (dataOnline) removals.push(dataKey);
-      },
-    },
-    vault: new AesGcmSecretVault(
-      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
-    ),
-    notices: { pluginChanged: () => {}, dataChanged: () => {} },
-    agentHome: async () => home.agentHome,
-    files: async () => {
-      throw new Error("This fixture uses in-place source");
-    },
-    runnerForDevice: async () => home.runnerId,
-    deviceId: async () => deviceId,
-  });
-  test.onTestFinished(() => part.close());
+      runnerForDevice: async () => home.runnerId,
+      deviceId: async () => deviceId,
+    });
+    test.onTestFinished(() => booted.close());
+    return booted;
+  };
+  const part = boot();
   expect(await part.reconcile(home.runnerId)).toBe(true);
   const callerKey = "fixture";
   const draft = await plugins.reserve({
@@ -238,8 +245,10 @@ async function fixture(test: TestContext) {
     database,
     databaseUrl: clone.url,
     home,
+    deviceId,
     store,
     part,
+    boot,
     dispatches,
     stage,
     first,
@@ -574,4 +583,140 @@ it("delivers data removal queued offline at reconnect and retires it only after 
   expect(await f.store.pendingDataRemovals(f.home.runnerId)).toHaveLength(1);
   await f.part.onDataRemoved(f.home.runnerId, "legacy-data");
   expect(await f.store.pendingDataRemovals(f.home.runnerId)).toEqual([]);
+});
+
+it("settles a publish the Home died in after its server staged: nothing is swept until the computer says the staged server is gone, then the reserved row goes and the same key publishes once", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const command: Extract<PluginCommand, { type: "plugins.publish" }> = {
+    type: "plugins.publish",
+    idempotencyKey: "died-mid-publish",
+    name: "Dies mid publish",
+    parts: {
+      sandbox: { path: "sandbox" },
+      server: {
+        kind: "start",
+        source: f.home.agentHome.path,
+        sourceOnTarget: true,
+        page: true,
+        targetDeviceId: f.deviceId,
+        start: "start",
+      },
+    },
+  };
+  /** The real publisher over a server part; `install` stands for the engine's build and commit. */
+  const publisher = (server: ServerPart, install: PluginPublisherOptions["sandbox"]["install"]) =>
+    new PluginPublisher({
+      database: f.database,
+      plugins: f.plugins,
+      pages: {
+        prepare: async () => {
+          throw new Error("This publish has no static pages");
+        },
+        collectGarbage: async () => {},
+      },
+      sandbox: {
+        source: async () => ({ files: [], page: false }),
+        install,
+        activate: async () => {},
+        remove: async () => {},
+      },
+      server,
+      hosting: { endVisits: () => {}, removed: async () => {} },
+      agentHome: async () => f.home.agentHome,
+      deviceRunner: async () => f.home.runnerId,
+      revoked: () => {},
+      changed: () => {},
+      onError: (error) => {
+        throw error;
+      },
+    });
+  const named = () =>
+    f.database
+      .selectFrom("plugins")
+      .select(["id", "activeVersion"])
+      .where("name", "=", command.name)
+      .execute();
+
+  // The Home dies while the engine builds: the server is staged and nothing is committed. This
+  // publish never returns, as a process that stopped never does.
+  const building = Promise.withResolvers<void>();
+  void publisher(f.part, () => {
+    building.resolve();
+    return new Promise(() => {});
+  }).publish({ owner }, command);
+  await building.promise;
+  const [reserved] = await named();
+  const pluginId = reserved!.id;
+  const attempts = () =>
+    f.database
+      .selectFrom("pluginServerAttempts")
+      .select(["generation", "backend", "terminalEvidenceAt"])
+      .where("resourceId", "=", pluginId)
+      .execute();
+  /** What the dead Home left: a reserved row, a staged server, and its attempt with no evidence. */
+  const left = async () => {
+    expect(await named()).toEqual([{ id: pluginId, activeVersion: null }]);
+    expect(await f.store.get(owner, pluginId)).toMatchObject({
+      version: null,
+      staged: { generation: 1, version: 1 },
+    });
+    expect(await attempts()).toEqual([
+      { generation: 1, backend: "http", terminalEvidenceAt: null },
+    ]);
+  };
+  await left();
+  expect(f.dispatches).toEqual([{ type: "host.app.start", generation: 1 }]);
+
+  // The next start: a server part and a publisher that know only what the database holds.
+  const server = f.boot();
+  const engine: PluginPublisherOptions["sandbox"]["install"] = async ({ commit }) => {
+    await commitPersonalMutation(f.database, (tx) =>
+      f.plugins.commitVersion(tx, {
+        ...commit,
+        namespace: "dies-mid-publish",
+        sandbox: {
+          deploymentId: randomUUID(),
+          buildId: "build",
+          sourceCommit: "commit",
+          sourceRef: "source.json",
+          hasPage: false,
+        },
+        pageSource: commit.pageSource ?? null,
+      }),
+    );
+    return { status: "installed" };
+  };
+  const started = publisher(server, engine);
+  // Until the computer answers, nothing says the staged server stopped: the start's sweep and
+  // recovery leave the row and its attempt as they are.
+  await started.collectGarbage(owner);
+  await server.recover();
+  await left();
+
+  // The computer connects. Its sync names every server it may keep, and not the staged one: that
+  // answer is the stop evidence, and the reserved row goes with its stage.
+  expect(await server.reconcile(f.home.runnerId)).toBe(true);
+  expect(await attempts()).toEqual([
+    { generation: 1, backend: "http", terminalEvidenceAt: expect.any(Date) },
+  ]);
+  expect(await f.store.get(owner, pluginId)).toBeNull();
+  expect(await f.plugins.drafts(owner)).toEqual([]);
+  expect(await named()).toEqual([]);
+
+  // The same publish again publishes once, and again reads its receipt.
+  const once = await started.publish({ owner }, command);
+  expect(once).toEqual({ pluginId: expect.any(String), version: 1 });
+  expect(await started.publish({ owner }, command)).toEqual(once);
+  expect(await named()).toEqual([{ id: once.pluginId, activeVersion: 1 }]);
+  expect(await f.store.get(owner, once.pluginId)).toMatchObject({
+    version: 1,
+    generation: 1,
+    staged: null,
+    desiredState: "running",
+  });
+  expect(f.dispatches).toEqual([
+    { type: "host.app.start", generation: 1 },
+    { type: "host.app.start", generation: 1 },
+  ]);
 });

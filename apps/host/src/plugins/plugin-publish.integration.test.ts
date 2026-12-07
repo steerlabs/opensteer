@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PluginHostingStore } from "@opensteer/database";
-import { expect, it, type TestContext } from "vitest";
+import { expect, it, vi, type TestContext } from "vitest";
 import { z } from "zod";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import { pluginFixture, runnerHome, stdio } from "./parts/server-runner.test-support.js";
@@ -21,7 +21,11 @@ const counted = (value: number) => ({
 });
 
 type Home = Awaited<ReturnType<typeof publishingHome>>;
-type Parts = { sandbox?: "plain" | "paged"; pages?: true; server?: "start" | "paged" | "launch" };
+type Parts = {
+  sandbox?: "plain" | "paged" | "unbuildable";
+  pages?: true;
+  server?: "start" | "paged" | "launch";
+};
 type PageSource = "sandbox" | "pages" | "server";
 
 /** A Home with a real Runner, the plugin engine, and one folder in Agent home for each part. */
@@ -51,6 +55,8 @@ async function publishingHome(test: TestContext) {
     { path: "ui/index.html", content: "<h1>The sandbox's own page</h1>" },
   ]);
   await write("site", [{ path: "index.html", content: "<h1>Static page</h1>" }]);
+  // A sandbox the engine refuses to build.
+  await write("unbuildable", [...base, { path: "index.ts", content: "invalid TypeScript [" }]);
   const { host, device, db } = home;
   const parts = (chosen: Parts) => ({
     ...(chosen.sandbox ? { sandbox: { path: chosen.sandbox } } : {}),
@@ -134,12 +140,14 @@ async function publishingHome(test: TestContext) {
 async function mostRows<T>(home: Home, name: string, work: () => Promise<T>) {
   let most = 0;
   let done = false;
-  const watching = (async () => {
-    while (!done) {
+  // Samples until the work is over: each look counts the rows, and the last one ends the wait.
+  const watching = vi.waitUntil(
+    async () => {
       most = Math.max(most, (await home.rows(name)).length);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  })();
+      return done;
+    },
+    { interval: 20, timeout: 480_000 },
+  );
   try {
     return { result: await work(), most: () => most };
   } finally {
@@ -407,3 +415,108 @@ it("makes a new plugin for a name another plugin has, and never refuses by a plu
   expect(await home.versions(hidden.pluginId)).toHaveLength(1);
   expect(await home.call(hidden.pluginId, "count")).toMatchObject(counted(7));
 }, 240_000);
+
+it("keeps the earlier version when the sandbox does not build after the server staged, and reads unknown when the staged server cannot be stopped", async (test) => {
+  const home = await publishingHome(test);
+  const { host, db, device } = home;
+  const first = await home.published("Atomic", { sandbox: "plain", server: "start" });
+  const { pluginId } = first;
+  const placed = async () => {
+    const row = await db
+      .selectFrom("pluginServers")
+      .select(["version", "generation", "staged", "desiredState"])
+      .where("pluginId", "=", pluginId)
+      .executeTakeFirstOrThrow();
+    return { ...row, generation: Number(row.generation) };
+  };
+  const attempts = (generation: number) =>
+    db
+      .selectFrom("pluginServerAttempts")
+      .select(["backend", "terminalEvidenceAt", "contactLostAt"])
+      .where("resourceId", "=", pluginId)
+      .where("generation", "=", generation)
+      .where("backend", "=", "http")
+      .execute();
+  const open = { backend: "http", terminalEvidenceAt: null, contactLostAt: null };
+  const original = await placed();
+  expect(original).toMatchObject({ version: 1, staged: null, desiredState: "running" });
+  const unchanged = async () => {
+    expect(await home.rows("Atomic")).toEqual([{ id: pluginId, activeVersion: 1 }]);
+    expect(await home.versions(pluginId)).toEqual([
+      { version: 1, sandbox: true, pages: false, server: "start", pageSource: null },
+    ]);
+  };
+  const unbuildable = () =>
+    home.publish("Atomic", { sandbox: "unbuildable", server: "start" }, { pluginId });
+
+  // The server stages, then the engine refuses the sandbox: no version, the staged generation
+  // stopped with evidence, and version 1's server running again at the generation after it.
+  expect(await unbuildable()).toEqual({
+    ok: false,
+    error: {
+      code: "bad_request",
+      message: expect.stringContaining("App build failed at the compile stage"),
+      retryable: false,
+    },
+  });
+  await unchanged();
+  const staged = original.generation + 1;
+  expect(await attempts(staged)).toEqual([
+    { backend: "http", terminalEvidenceAt: expect.any(Date), contactLostAt: null },
+  ]);
+  expect(await placed()).toEqual({
+    version: 1,
+    generation: staged + 1,
+    staged: null,
+    desiredState: "running",
+  });
+  expect(await attempts(staged + 1)).toEqual([open]);
+  expect(await home.call(pluginId, "ping")).toMatchObject(pinged);
+  expect(await home.call(pluginId, "count")).toMatchObject(counted(7));
+
+  // The same publish again, and the computer goes away while the engine has the sandbox: the
+  // server is staged, and nothing can stop it when the build is refused.
+  const building = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const install = host.runtime.plugins.install.bind(host.runtime.plugins);
+  vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async (...input) => {
+    building.resolve();
+    await release.promise;
+    return install(...input);
+  });
+  const losing = unbuildable();
+  await building.promise;
+  expect(await placed()).toMatchObject({
+    version: 1,
+    generation: staged + 1,
+    staged: { generation: staged + 2, version: 2 },
+  });
+  expect(await attempts(staged + 2)).toEqual([open]);
+  await device.close();
+  await vi.waitFor(() =>
+    expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+  );
+  release.resolve();
+
+  // Not failed: the staged server may still run. Its stage stays, fenced, with no stop evidence.
+  expect(await losing).toEqual({
+    ok: false,
+    error: {
+      code: "conflict",
+      reason: "outcome-unknown",
+      message: "The computer did not confirm the plugin server stopped.",
+      retryable: false,
+    },
+  });
+  await unchanged();
+  expect(await placed()).toMatchObject({
+    version: 1,
+    generation: staged + 1,
+    staged: { generation: staged + 2, version: 2, fenced: true },
+  });
+  await vi.waitFor(async () =>
+    expect(await attempts(staged + 2)).toEqual([
+      { backend: "http", terminalEvidenceAt: null, contactLostAt: expect.any(Date) },
+    ]),
+  );
+}, 480_000);
