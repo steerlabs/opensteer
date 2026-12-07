@@ -819,17 +819,19 @@ function tooled(outcome: AgentCommandOutcome) {
       return {
         status: "pending" as const,
         requestId: outcome.requestId as RequestId,
-        // A tool every caller holds: a connection has no opensteer_request_read (G6).
-        next: "The person decides in Opensteer: they approve exactly this, or decline it. See it with opensteer_state, area requests.",
+        // A tool every caller holds: a connection has no opensteer_request_read (G6). A command
+        // that answers a Request the person has opens nothing for them to approve.
+        next: `${
+          outcome.answers
+            ? "This waits for the person in Opensteer."
+            : "The person decides in Opensteer: they approve exactly this, or decline it."
+        } See it with opensteer_state, area requests.`,
       };
     case "ask":
       throw new OpensteerError({
         code: "conflict",
         reason: "asks-person",
-        message:
-          outcome.answers?.kind === "request"
-            ? "That answers a Request the person has. They answer it in Opensteer."
-            : "This waits for the person in Opensteer.",
+        message: "This waits for the person in Opensteer.",
       });
     case "answered":
       return {

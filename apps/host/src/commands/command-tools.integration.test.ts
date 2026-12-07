@@ -274,6 +274,26 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
           .executeTakeFirst()) ?? undefined,
     );
     expect(request.command).toMatchObject({ type: "harness.rename", agentReason: "Clearer" });
+    // Another agent's answer to that Request opens nothing for the person to approve: it is
+    // pointed at the Request they already have, in the words every tool uses for it.
+    const answering = await connect({ scope: "everything" }, "Answering agent");
+    expect(
+      (
+        await call(answering.client, "opensteer_command", {
+          command: {
+            type: "request.respond",
+            requestId: request.id,
+            expectedRevision: (await host.store.requests.revision(request.id))!,
+            response: { kind: "form", answers: { decision: ["approve"] } },
+          },
+        })
+      ).structuredContent,
+    ).toEqual({
+      status: "pending",
+      requestId: request.id,
+      next: "This waits for the person in Opensteer. See it with opensteer_state, area requests.",
+    });
+    expect(await host.store.requests.get(request.id)).toMatchObject({ status: "pending" });
     await testRpcData(
       host.origin,
       "commands.dispatch",

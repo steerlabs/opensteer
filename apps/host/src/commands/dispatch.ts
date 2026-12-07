@@ -51,12 +51,16 @@ export type AgentCommandOutcome =
       readonly reason: CommandAskReason;
       readonly answers?: CommandAnsweredAsk;
     }
-  /** The person has a Request for it: this one, or the one it answers, or the same ask open. */
+  /**
+   * The person has a Request for it: this one, or the same ask open, or (with `answers`) the
+   * Request this command would have answered.
+   */
   | {
       readonly status: "pending";
       readonly requestId: string;
       readonly reason: CommandAskReason;
       readonly existing: boolean;
+      readonly answers?: CommandAnsweredAsk;
     }
   /** The person declined this ask within the last day: answered at once, nothing opened. */
   | { readonly status: "declined"; readonly requestId: string }
@@ -300,7 +304,13 @@ export async function dispatchCommand(
   };
   // An ask about an ask is not a new ask: the agent is pointed at the one the person has.
   if (answers?.kind === "request")
-    return { status: "pending", requestId: answers.id, reason: ask.reason, existing: true };
+    return {
+      status: "pending",
+      requestId: answers.id,
+      reason: ask.reason,
+      existing: true,
+      answers,
+    };
   if (answers || !door.propose) return ask;
   const proposed = await door.propose(actor, command, ask, admission.face);
   if (

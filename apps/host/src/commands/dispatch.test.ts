@@ -408,6 +408,7 @@ describe("dispatchCommand", () => {
       requestId: theirs,
       reason: "approval",
       existing: true,
+      answers: { kind: "request", id: theirs },
     });
     expect(proposed).toEqual([]);
     // Anything else that waits for the person is put to them once.
