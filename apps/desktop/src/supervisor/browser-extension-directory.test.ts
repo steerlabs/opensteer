@@ -27,10 +27,8 @@ async function fixture() {
         "manifest.json": strToU8(
           JSON.stringify({ background: { service_worker: `b/${id}/worker.js` } }),
         ),
-        "connect.html": strToU8(`<script src="b/${id}/connect.js"></script>`),
         "icons/probe.png": strToU8(id),
         [`b/${id}/worker.js`]: strToU8(id),
-        [`b/${id}/connect.js`]: strToU8(id),
       }),
     );
   };
@@ -54,11 +52,10 @@ describe("browser extension folder", () => {
         ...f.options,
         afterPublish: (name) => published.push(name),
       });
-      expect(published).toEqual([`b/${id}`, "connect.html", "icons/probe.png", "manifest.json"]);
+      expect(published).toEqual([`b/${id}`, "icons/probe.png", "manifest.json"]);
     }
     expect(await f.current()).toBe("b/three/worker.js");
     expect(await readdir(path.join(f.directory, "b"))).toEqual(["three", "two"]);
-    expect(await readFile(path.join(f.directory, "connect.html"), "utf8")).toContain("b/three/");
     expect(await readFile(path.join(f.directory, "icons/probe.png"), "utf8")).toBe("three");
     const before = await stat(path.join(f.directory, "manifest.json"));
     await syncBrowserExtensionDirectory({
@@ -71,27 +68,24 @@ describe("browser extension folder", () => {
     expect(f.logs).toEqual([]);
   });
 
-  it.each(["b/two", "connect.html", "icons/probe.png"])(
-    "recovers after interruption at %s",
-    async (step) => {
-      const f = await fixture();
-      await f.bundle("one");
-      await syncBrowserExtensionDirectory(f.options);
-      await f.bundle("two");
-      expect(
-        await syncBrowserExtensionDirectory({
-          ...f.options,
-          afterPublish: (name) => {
-            if (name === step) throw new Error("interrupted");
-          },
-        }),
-      ).toBe(f.directory);
-      expect(await f.current()).toBe("b/one/worker.js");
-      expect(await readFile(path.join(f.directory, await f.current()), "utf8")).toBe("one");
-      await syncBrowserExtensionDirectory(f.options);
-      expect(await f.current()).toBe("b/two/worker.js");
-    },
-  );
+  it.each(["b/two", "icons/probe.png"])("recovers after interruption at %s", async (step) => {
+    const f = await fixture();
+    await f.bundle("one");
+    await syncBrowserExtensionDirectory(f.options);
+    await f.bundle("two");
+    expect(
+      await syncBrowserExtensionDirectory({
+        ...f.options,
+        afterPublish: (name) => {
+          if (name === step) throw new Error("interrupted");
+        },
+      }),
+    ).toBe(f.directory);
+    expect(await f.current()).toBe("b/one/worker.js");
+    expect(await readFile(path.join(f.directory, await f.current()), "utf8")).toBe("one");
+    await syncBrowserExtensionDirectory(f.options);
+    expect(await f.current()).toBe("b/two/worker.js");
+  });
 
   it.each(["../escape", "/absolute", "b/../escape"])("refuses unsafe entry %s", async (name) => {
     const f = await fixture();

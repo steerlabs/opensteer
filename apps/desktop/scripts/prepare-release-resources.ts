@@ -149,6 +149,7 @@ async function main(): Promise<void> {
       [
         // Always created, empty when this build carries no Agent Phone app.
         agentPhoneResourceDirectory,
+        "chrome-native-host",
         "cloudflared",
         // Always created, populated on macOS only: `extraResources` names the
         // directory unconditionally, and an empty one on Windows or Linux is
@@ -233,6 +234,7 @@ async function main(): Promise<void> {
     });
 
     if (targetOs === "darwin") {
+      await stageChromeNativeHost(path.join(temporary, "chrome-native-host"), targetArch);
       await stageIphoneBridge(path.join(temporary, "iphone-bridge"), targetArch);
       await stageComputerUseHelper(path.join(temporary, "computer-use"), targetArch);
       await stagePasswordsBroker(path.join(temporary, "passwords"), targetArch);
@@ -263,6 +265,22 @@ async function main(): Promise<void> {
     await rm(temporary, { force: true, recursive: true }).catch(() => undefined);
     throw error;
   }
+}
+
+async function stageChromeNativeHost(
+  directory: string,
+  architecture: "amd64" | "arm64",
+): Promise<void> {
+  const source = path.join(
+    desktopDirectory,
+    "generated-native",
+    `darwin-${architecture}`,
+    "opensteer-chrome-native-host",
+  );
+  await assertRegularFile(source, "Chrome native messaging host binary source");
+  const binary = path.join(directory, "opensteer-chrome-native-host");
+  await copyFile(source, binary);
+  await setArtifactMode(binary, "executable", "darwin");
 }
 
 async function stageIphoneBridge(

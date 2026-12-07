@@ -21,15 +21,15 @@ import {
   ConnectProblem,
   chooseDestination,
   readInvitation,
+  requestNativeInvitation,
   requestPairing,
   websocketUrl,
 } from "./host.js";
 import {
   UiRequestSchema,
-  type ConnectResult,
   type ConnectionState,
   type ConnectionView,
-  type InvitationCheck,
+  type NativeConnectState,
   uiFailure,
   type Status,
   type UiRequest,
@@ -74,6 +74,8 @@ const links = new Map<string, Link>();
 let pairingInProgress = false;
 /** Settles when the pairing in progress has ended. */
 let pairingEnded: Promise<void> = Promise.resolve();
+let nativeState: NativeConnectState = "idle";
+let pausedAutoConnect = false;
 let cachedInstallType: Promise<BrowserExtensionInstallType | undefined> | null = null;
 
 function extensionVersion(): string | undefined {
@@ -211,16 +213,54 @@ function link(sourceId: string): Link {
   return existing;
 }
 
-function connectAll(): void {
-  void (async () => {
-    for (const connection of await loadConnections()) {
-      const current = link(connection.sourceId);
-      void connectLink(current).catch(() => {
-        dropSocket(current, "offline");
-        scheduleReconnect(current);
-      });
-    }
-  })().catch(() => undefined);
+function hasWorkingConnection(connections: readonly Connection[]): boolean {
+  return connections.some((connection) => {
+    if (persistedState(connection) !== null) return false;
+    const current = links.get(connection.sourceId);
+    return current?.ready === true || current?.state === "connected";
+  });
+}
+
+async function defaultChromeName(): Promise<string> {
+  try {
+    const { os } = await chrome.runtime.getPlatformInfo();
+    const names: Record<string, string> = {
+      cros: "Chrome on ChromeOS",
+      linux: "Chrome on Linux",
+      mac: "Chrome on Mac",
+      win: "Chrome on Windows",
+    };
+    return names[os] ?? "Chrome";
+  } catch {
+    return "Chrome";
+  }
+}
+
+async function connectAll(options?: { readonly ensureLocal?: boolean }): Promise<void> {
+  const connections = await loadConnections();
+  for (const connection of connections) {
+    const current = link(connection.sourceId);
+    void connectLink(current).catch(() => {
+      dropSocket(current, "offline");
+      scheduleReconnect(current);
+    });
+  }
+  if (!options?.ensureLocal) return;
+  if (connections.every((item) => persistedState(item) !== null)) {
+    await connectViaNativeHost();
+    return;
+  }
+  if (hasWorkingConnection(connections)) return;
+  // Give existing stored connections a short window to finish their handshake
+  // before asking the desktop app for a new connection.
+  const deadline = Date.now() + 4_000;
+  while (Date.now() < deadline) {
+    if (hasWorkingConnection(await loadConnections())) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  if (!hasWorkingConnection(await loadConnections())) {
+    await connectViaNativeHost();
+  }
 }
 
 function clearReconnect(current: Link): void {
@@ -711,7 +751,7 @@ function heldNotificationCopy(
     case "route-changed":
       return {
         title: `Reconnect Chrome to ${deploymentName}`,
-        message: `${deploymentName}'s address changed. Open Opensteer and choose Reconnect.`,
+        message: "Open Opensteer on this Mac and sign in so Chrome can reconnect.",
       };
     case "update-required":
       return {
@@ -721,7 +761,7 @@ function heldNotificationCopy(
     case "ended":
       return {
         title: `${deploymentName} disconnected this Chrome`,
-        message: "Open Settings → Chrome in Opensteer to connect again.",
+        message: "Open Opensteer on this Mac and sign in to connect again.",
       };
     default:
       return null;
@@ -809,7 +849,11 @@ function view(connection: Connection): ConnectionView {
 }
 
 async function status(): Promise<Status> {
-  return { connections: (await loadConnections()).map(view), quarantined: await loadQuarantine() };
+  return {
+    connections: (await loadConnections()).map(view),
+    nativeState,
+    quarantined: await loadQuarantine(),
+  };
 }
 
 async function waitForState(
@@ -837,86 +881,37 @@ async function existingFor(invitation: BrowserSourceInvitation): Promise<Connect
 }
 
 /**
- * Chrome can forget a tab's opener (it is gone once that tab closes, and tab
- * switching may clear it), so the origin seen when the page first loaded is
- * kept for its Connect click. Keyed by tab; a service worker restart only
- * means the page must be opened again.
+ * Asks the Opensteer desktop app on this Mac for a fresh invitation over
+ * Chrome Native Messaging and completes the challenge/registration flow.
  */
-const openerByTab = new Map<number, string>();
-
-async function openerOrigin(tab: ChromeTab | undefined): Promise<string | null> {
-  if (tab?.id === undefined) return null;
-  try {
-    const self = await chrome.tabs.get(tab.id);
-    if (self.openerTabId !== undefined) {
-      const opener = await chrome.tabs.get(self.openerTabId);
-      if (opener.url) {
-        const origin = new URL(opener.url).origin;
-        openerByTab.set(tab.id, origin);
-        return origin;
-      }
+async function connectViaNativeHost(options?: { readonly force?: boolean }): Promise<void> {
+  if (pairingInProgress) {
+    await pairingEnded;
+    return;
+  }
+  if (!options?.force) {
+    if (pausedAutoConnect) return;
+    if (hasWorkingConnection(await loadConnections())) {
+      nativeState = "idle";
+      return;
     }
-  } catch {
-    // Treated as no opener below.
   }
-  return openerByTab.get(tab.id) ?? null;
-}
-
-/**
- * The connect page is reachable from any website, and an invitation is only
- * self-consistent: any Deployment can sign one naming itself "Home". Opensteer
- * opens the page from its own tab (the web app, or `/connect/chrome` on the
- * Host), so the tab that opened it must be one of the invitation's addresses.
- */
-async function readOpenedInvitation(
-  text: string,
-  tab: ChromeTab | undefined,
-): Promise<BrowserSourceInvitation> {
-  const invitation = readInvitation(text);
-  const opener = await openerOrigin(tab);
-  if (
-    opener === null ||
-    !invitation.destinations.some((destination) => new URL(destination.origin).origin === opener)
-  ) {
-    throw new ConnectProblem("not-from-opensteer", null, invitation.deploymentName);
-  }
-  return invitation;
-}
-
-async function checkInvitation(text: string, tab: ChromeTab | undefined): Promise<InvitationCheck> {
-  const invitation = await readOpenedInvitation(text, tab);
-  const existing = await existingFor(invitation);
-  const destination = await chooseDestination(invitation);
-  return {
-    deploymentName: invitation.deploymentName,
-    existing: existing ? "reconnect" : "none",
-    name: existing?.name ?? null,
-    origin: destination.origin,
-  };
-}
-
-/**
- * Always pairs, even when a connection to the same Deployment is healthy: the
- * Opensteer page that opened this one completes only when it sees a new
- * connection, and the Host retires the replaced one in the same transaction.
- */
-async function connect(
-  text: string,
-  name: string,
-  tab: ChromeTab | undefined,
-): Promise<ConnectResult> {
-  if (pairingInProgress) throw new ConnectProblem("busy");
   pairingInProgress = true;
+  nativeState = "connecting";
   let endPairing = () => {};
   pairingEnded = new Promise((resolve) => {
     endPairing = resolve;
   });
   try {
-    const invitation = await readOpenedInvitation(text, tab);
+    const reply = await requestNativeInvitation();
+    if (!reply.ok) {
+      nativeState = "needs-desktop";
+      return;
+    }
+    const invitation = readInvitation(reply.invitation);
     const existing = await existingFor(invitation);
-    // Proven just now, with the invitation's key, which is also the replaced
-    // connection's key: the code and the old token reach only that Deployment.
     const destination = await chooseDestination(invitation);
+    const name = existing?.name ?? reply.defaultName ?? (await defaultChromeName());
     const paired = await requestPairing({
       code: invitation.code,
       deploymentName: invitation.deploymentName,
@@ -962,28 +957,29 @@ async function connect(
     }
     const current = link(paired.sourceId);
     current.backoffAttempt = 0;
-    // Pairing is an attempt someone asked for, even on a link that was offline.
     if (current.state === "offline") current.state = "connecting";
     await connectLink(current);
-    const state = await waitForState(paired.sourceId, (value) => value !== "connecting", 10_000);
-    return { deploymentName: invitation.deploymentName, ready: state === "connected" };
+    await waitForState(paired.sourceId, (value) => value !== "connecting", 10_000);
+    nativeState = "idle";
+  } catch {
+    nativeState = "needs-desktop";
   } finally {
     pairingInProgress = false;
     endPairing();
   }
 }
 
-async function handle(request: UiRequest, tab: ChromeTab | undefined): Promise<unknown> {
+async function handle(request: UiRequest): Promise<unknown> {
   switch (request.type) {
     case "ui.quarantine.forget":
       await forgetQuarantine(request.id);
       return await status();
     case "ui.status":
       return await status();
-    case "ui.invitation.check":
-      return await checkInvitation(request.invitation, tab);
-    case "ui.connect":
-      return await connect(request.invitation, request.name, tab);
+    case "ui.connect.local":
+      pausedAutoConnect = false;
+      await connectViaNativeHost({ force: true });
+      return await status();
     case "ui.site.stop":
     case "ui.site.share":
       await setSiteStopped(request.sourceId, request.site, request.type === "ui.site.stop");
@@ -1016,6 +1012,8 @@ async function handle(request: UiRequest, tab: ChromeTab | undefined): Promise<u
       return await status();
     }
     case "ui.disconnect": {
+      pausedAutoConnect = true;
+      nativeState = "idle";
       // Forget first so no reconnect (alarm or backoff) can pick it up again.
       await removeConnection(request.sourceId);
       const current = links.get(request.sourceId);
@@ -1046,8 +1044,7 @@ async function handle(request: UiRequest, tab: ChromeTab | undefined): Promise<u
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  // Only this extension's own top-level pages may drive it. connect.html is
-  // reachable from the web, so a framed copy must not be able to pair.
+  // Only this extension's own top-level pages may drive it.
   const extensionOrigin = chrome.runtime.getURL("");
   if (
     sender.id !== chrome.runtime.id ||
@@ -1062,7 +1059,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     sendResponse(uiFailure());
     return false;
   }
-  void handle(parsed.data, sender.tab)
+  void handle(parsed.data)
     .then((value) => sendResponse({ ok: true, value }))
     .catch((error: unknown) => {
       if (error instanceof ConnectProblem)
@@ -1079,12 +1076,20 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "reconnect") {
-    void checkForUpdate().then(connectAll);
+    void checkForUpdate()
+      .then(() => connectAll({ ensureLocal: true }))
+      .catch(() => undefined);
   }
 });
-chrome.runtime.onStartup.addListener(connectAll);
+chrome.runtime.onStartup.addListener(() => {
+  pausedAutoConnect = false;
+  void connectAll({ ensureLocal: true }).catch(() => undefined);
+});
 chrome.runtime.onInstalled.addListener(() => {
-  void restrictCredentialStorage().catch(() => undefined);
+  pausedAutoConnect = false;
+  void restrictCredentialStorage()
+    .then(() => connectAll({ ensureLocal: true }))
+    .catch(() => undefined);
 });
 void (async () => {
   await restrictCredentialStorage();
@@ -1092,7 +1097,7 @@ void (async () => {
   await chrome.alarms.create("reconnect", { periodInMinutes: 1 });
   await checkForUpdate();
   await reconcileAlerts({ pruneOrphans: true });
-  connectAll();
+  await connectAll({ ensureLocal: true });
 })().catch(() => undefined);
 
 async function checkForUpdate(): Promise<void> {

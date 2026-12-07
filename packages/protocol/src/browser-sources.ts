@@ -228,9 +228,16 @@ export const BrowserSourcePairingSchema = z.object({
 });
 export type BrowserSourcePairing = z.infer<typeof BrowserSourcePairingSchema>;
 
-/**
- * The Opensteer extension's Chrome ID, fixed by the public `key` in its
- * manifest so web pages can detect it and open its connect page. The extension
- * build checks that the manifest key still derives this ID.
- */
-export const opensteerChromeExtensionId = "oikoblakkddmchfnkdmhfcnljnadohkp";
+export {
+  ChromeNativeErrorReasonSchema,
+  ChromeNativeRequestSchema,
+  ChromeNativeResponseSchema,
+  chromeNativeMaxRequestBytes,
+  chromeNativeMaxResponseBytes,
+  opensteerChromeExtensionId,
+  opensteerChromeExtensionOrigin,
+  opensteerChromeNativeHostName,
+  type ChromeNativeErrorReason,
+  type ChromeNativeRequest,
+  type ChromeNativeResponse,
+} from "@opensteer/browser-source-wire/native";

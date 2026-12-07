@@ -244,6 +244,14 @@ export class BrowserSourceStore {
       if (!pairing) throw invalidPairing();
       if (pairing.ownerId !== prospective.ownerId) throw new Error("Pairing owner changed");
       await assertPersonalOwner(transaction, pairing.ownerId);
+      if (pairing.deviceId) {
+        const device = await transaction
+          .selectFrom("devices")
+          .select("removedAt")
+          .where("id", "=", pairing.deviceId)
+          .executeTakeFirst();
+        if (!device || device.removedAt !== null) throw invalidPairing();
+      }
       await sql`select pg_advisory_xact_lock(hashtextextended(${`browser-sources-owner:${pairing.ownerId}`}, 0))`.execute(
         transaction,
       );
@@ -328,7 +336,7 @@ export class BrowserSourceStore {
           lastSeenAt: null,
           pairedOrigin: input.origin,
           pairedRouteGeneration: input.routeGeneration,
-          deviceId: null,
+          deviceId: pairing.deviceId ?? null,
           extensionVersion: null,
           extensionInstallType: null,
           unsupportedVersionAt: null,

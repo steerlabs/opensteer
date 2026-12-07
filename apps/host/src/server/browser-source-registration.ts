@@ -1,4 +1,4 @@
-import { OpensteerError, isLoopbackHostname, type UserId } from "@opensteer/core";
+import { OpensteerError, isLoopbackHostname, type DeviceId, type UserId } from "@opensteer/core";
 import {
   BrowserSourcePairChallengeResultSchema,
   BrowserSourcePairResultSchema,
@@ -100,7 +100,12 @@ export async function handleBrowserSourceCommand(
     case "browser.source.pair":
       return {
         type: command.type,
-        pairing: await createPairing(options, ownerId, command.replaceSourceId ?? null),
+        pairing: await createPairing(
+          options,
+          ownerId,
+          command.replaceSourceId ?? null,
+          command.deviceId ?? null,
+        ),
       };
     case "browser.source.rename":
       await options.service.renameSource({
@@ -186,10 +191,16 @@ async function createPairing(
   options: BrowserSourceRpcOptions,
   ownerId: UserId,
   replaceSourceId: import("@opensteer/core").BrowserSourceId | null = null,
+  deviceId: DeviceId | null = null,
 ): Promise<BrowserSourcePairing> {
   const loopback = isLoopbackHostname(new URL(options.canonicalOrigin).hostname);
   const route = options.personal && loopback ? await options.currentRoute() : null;
-  const pairing = await options.service.createPairing({ ownerId, route, replaceSourceId });
+  const pairing = await options.service.createPairing({
+    ownerId,
+    route,
+    replaceSourceId,
+    deviceId,
+  });
   const document: BrowserSourceInvitationDocument = {
     version: 2,
     destinations: [

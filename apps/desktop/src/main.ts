@@ -87,7 +87,7 @@ import {
 } from "./app/application-paths.js";
 import type { DeploymentAccessUnavailable } from "@opensteer/protocol/desktop";
 import { passwordsBrokerProtocolVersion } from "@opensteer/protocol/passwords-broker";
-import { DeploymentIdSchema } from "@opensteer/core";
+import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
 import { AccountDeploymentDirectoryService } from "@opensteer/client/connections";
 import { AccountDirectoryRefreshService } from "@opensteer/client/connections";
 import { installPublishedAppProtocol } from "./app/published-app-protocol.js";
@@ -250,7 +250,15 @@ import {
 import { DesktopMenuBarService } from "./app/menu-bar-service.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
 import { DesktopMenuBar } from "./app/menu-bar.js";
-import { homeHostApi } from "./connections/desktop-host-api.js";
+import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
+import {
+  bundledChromeNativeHostPath,
+  chromeNativeHostSocketPath,
+  registerChromeNativeMessagingManifests,
+  verifyChromeNativeHostExecutable,
+} from "./chrome-native-host/manifest.js";
+import { createChromeNativeConnectHandler } from "./chrome-native-host/pairing.js";
+import { ChromeNativeHostServer } from "./chrome-native-host/server.js";
 
 registerDesktopAppScheme(protocol);
 configureElectronBrowserCommandLine(app.commandLine);
@@ -1562,6 +1570,93 @@ async function runDesktop(
   });
   await access.initialize();
   shutdown.signal.throwIfAborted();
+  if (
+    process.platform === "darwin" &&
+    loaded.config.mode !== "test" &&
+    loaded.config.trial === null
+  ) {
+    const rawChromeNativeHelper = bundledChromeNativeHostPath({
+      developmentRoot: path.resolve(import.meta.dirname, "..", "..", ".."),
+      packaged: app.isPackaged,
+      resourcesPath: resourcesDirectory,
+    });
+    if (rawChromeNativeHelper) {
+      try {
+        const helperPath = await verifyChromeNativeHostExecutable(rawChromeNativeHelper);
+        await registerChromeNativeMessagingManifests({ helperPath }).catch((error: unknown) =>
+          reportNonFatal("desktop.chrome-native-host.manifest-failed", error),
+        );
+        const chromeNativeServer = new ChromeNativeHostServer({
+          helperPath,
+          log: reportEvent,
+          onConnect: createChromeNativeConnectHandler({
+            computerName: () => computerName(),
+            isSignedIn: async () => (await nativeAuth.state()).account.status === "signed-in",
+            pair: async ({ deploymentId, deviceId, idempotencyKey }) => {
+              const output = hostApiData(
+                await ownerHost(deploymentId)["commands.dispatch"]({
+                  deviceId,
+                  idempotencyKey,
+                  type: "browser.source.pair",
+                }),
+              );
+              if (output.type !== "browser.source.pair") {
+                throw new Error("Unexpected browser.source.pair output.");
+              }
+              return { invitation: output.pairing.invitation };
+            },
+            resolveLocalTarget: async () => {
+              const snapshot = access.snapshot();
+              if (
+                snapshot.mainComputer?.here === "main" &&
+                personal.status.state === "ready" &&
+                personal.status.deploymentId !== null
+              ) {
+                const manifest = await personalFiles.load();
+                if (manifest && manifest.deploymentId === personal.status.deploymentId) {
+                  return {
+                    deploymentId: DeploymentIdSchema.parse(manifest.deploymentId),
+                    deviceId: DeviceIdSchema.parse(manifest.runnerId),
+                  };
+                }
+              }
+              const joined = await localRunner.joinedDeploymentIds();
+              const catalogIds = new Set(snapshot.deployments.map((deployment) => deployment.id));
+              const candidates = [
+                ...(snapshot.selectedDeploymentId ? [snapshot.selectedDeploymentId] : []),
+                ...joined,
+              ];
+              for (const candidate of candidates) {
+                const parsedId = DeploymentIdSchema.safeParse(candidate);
+                if (!parsedId.success) continue;
+                const deploymentId = parsedId.data;
+                if (!joined.has(deploymentId) || !catalogIds.has(deploymentId)) continue;
+                const runnerStatus = await localRunner.status(deploymentId);
+                if (runnerStatus.runner.enrolled && runnerStatus.runner.runnerId) {
+                  return {
+                    deploymentId,
+                    deviceId: DeviceIdSchema.parse(runnerStatus.runner.runnerId),
+                  };
+                }
+              }
+              return null;
+            },
+          }),
+          socketPath: chromeNativeHostSocketPath(loaded.config.dataDirectory),
+        });
+        await chromeNativeServer.start();
+        shutdown.add({
+          component: "chrome-native-host",
+          step: "stop",
+          order: 25,
+          timeoutMs: 2_000,
+          stop: () => chromeNativeServer.close(),
+        });
+      } catch (error) {
+        reportNonFatal("desktop.chrome-native-host.start-failed", error);
+      }
+    }
+  }
   const computerUsePermissionsPanel = new ComputerUsePermissionsPanel({
     openExternal: (url, options) => shell.openExternal(url, options),
     screen,

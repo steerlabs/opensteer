@@ -72,6 +72,13 @@ async function verifySignedDesktopContents(context) {
     "Helpers",
     "Opensteer Passwords Import",
   );
+  const chromeNativeHostPath = join(
+    appPath,
+    "Contents",
+    "Resources",
+    "chrome-native-host",
+    "opensteer-chrome-native-host",
+  );
   const processSupervisorPath = join(
     appPath,
     "Contents",
@@ -160,6 +167,7 @@ async function verifySignedDesktopContents(context) {
     passwordsAppPath,
     passwordsWorkerPath,
     helperPath,
+    chromeNativeHostPath,
     cloudflaredPath,
     processSupervisorPath,
     ...personalExecutables,
@@ -218,6 +226,11 @@ async function verifySignedDesktopContents(context) {
     .sort()
     .join(" ");
   const cloudflaredArchitectures = run("/usr/bin/lipo", ["-archs", cloudflaredPath], true).trim();
+  const chromeNativeHostArchitectures = run(
+    "/usr/bin/lipo",
+    ["-archs", chromeNativeHostPath],
+    true,
+  ).trim();
   const processSupervisorArchitectures = run(
     "/usr/bin/lipo",
     ["-archs", processSupervisorPath],
@@ -245,6 +258,11 @@ async function verifySignedDesktopContents(context) {
   if (cloudflaredArchitectures !== appArchitectures) {
     throw new Error(
       `cloudflared architecture ${cloudflaredArchitectures} does not match app architecture ${appArchitectures}.`,
+    );
+  }
+  if (chromeNativeHostArchitectures !== appArchitectures) {
+    throw new Error(
+      `Chrome native messaging host architecture ${chromeNativeHostArchitectures} does not match app architecture ${appArchitectures}.`,
     );
   }
   if (processSupervisorArchitectures !== appArchitectures) {
@@ -306,6 +324,7 @@ async function verifySignedDesktopContents(context) {
     passwordsAppPath,
     passwordsWorkerPath,
     helperPath,
+    chromeNativeHostPath,
     cloudflaredPath,
     processSupervisorPath,
     ...personalExecutables,

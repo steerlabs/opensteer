@@ -53,6 +53,9 @@ export async function finishDeviceRemoval(
     if (runnerId)
       await dependencies.browser.poolDeviceRemoved?.(runnerId, removed.closedBrowserSessions);
     await dependencies.browser.profilesRemoved(removed.deletedBrowserProfiles);
+    if (removed.revokedBrowserSources?.length) {
+      dependencies.browserSources.disconnectSources?.(removed.revokedBrowserSources);
+    }
   } finally {
     // The removal committed even if a step above failed. Its logins end first, closing their
     // sockets; only then does every surviving socket reread the browser usage of its open tasks,

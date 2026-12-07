@@ -5,6 +5,7 @@ import {
 import {
   createId,
   OpensteerError,
+  type BrowserSourceId,
   type DeviceId,
   type DeviceDriverIdentity,
   type RunnerId,
@@ -138,6 +139,55 @@ export async function lockDeviceRemovalInTransaction(
   }
   return { removedDeviceIds, detachedDeviceBindings };
 }
+export async function revokeDeviceBrowserSourcesInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  deviceIds: readonly DeviceId[],
+  revokedAt: Date,
+): Promise<readonly { readonly id: BrowserSourceId; readonly ownerId: UserId }[]> {
+  if (!deviceIds.length) return [];
+  const pairings = await transaction
+    .selectFrom("browserSourcePairings")
+    .select("codeHash")
+    .where("deviceId", "in", [...deviceIds])
+    .where("consumedAt", "is", null)
+    .orderBy("codeHash", "asc")
+    .forNoKeyUpdate()
+    .execute();
+  if (pairings.length) {
+    await transaction
+      .updateTable("browserSourcePairings")
+      .set({ expiresAt: new Date(0) })
+      .where(
+        "codeHash",
+        "in",
+        pairings.map((row) => row.codeHash),
+      )
+      .execute();
+  }
+  const sources = await transaction
+    .selectFrom("browserSources")
+    .select(["id", "ownerId"])
+    .where("deviceId", "in", [...deviceIds])
+    .where("revokedAt", "is", null)
+    .orderBy("id", "asc")
+    .forNoKeyUpdate()
+    .execute();
+  if (!sources.length) return [];
+  await transaction
+    .updateTable("browserSources")
+    .set({
+      revokedAt,
+      generation: sql<number>`generation + 1`,
+      updatedAt: revokedAt,
+    })
+    .where(
+      "id",
+      "in",
+      sources.map((row) => row.id),
+    )
+    .execute();
+  return sources;
+}
 export async function clearRemovedDeviceStopsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   deviceIds: readonly DeviceId[],
@@ -202,6 +252,12 @@ export async function removeDevice(
             metadata: jsonValue({ kind: device.kind }),
           })
           .execute();
+      const revokedBrowserSources = await revokeDeviceBrowserSourcesInTransaction(
+        transaction,
+        [deviceId],
+        new Date(),
+      );
+      if (revokedBrowserSources.length) mutation.bumpResource("browser-profile");
       await clearRemovedDeviceStopsInTransaction(transaction, [deviceId]);
       const revoked = await revokeComputerConnectionsInTransaction(transaction, { deviceId });
       const pending = await transaction
@@ -236,6 +292,7 @@ export async function removeDevice(
         deletedBrowserProfiles: [],
         cancelledRequestIds: [...revoked.cancelledRequestIds, ...cancelledRequestIds],
         closedBrowserSessions: [],
+        revokedBrowserSources,
         revokedComputerConnectionIds: revoked.connectionIds,
       };
     });

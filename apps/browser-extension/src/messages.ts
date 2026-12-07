@@ -1,16 +1,12 @@
 import { BrowserSiteSchema } from "@opensteer/browser-source-wire/site";
-import { maximumBrowserSourceInvitationLength } from "@opensteer/browser-source-wire/frozen";
-import { BrowserSourceNameSchema } from "@opensteer/browser-source-wire/frames";
 import { z } from "zod";
 
-const invitation = z.string().max(maximumBrowserSourceInvitationLength);
 const sourceId = z.string().min(1).max(128);
 
 export const UiRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ui.status") }),
+  z.object({ type: z.literal("ui.connect.local") }),
   z.object({ type: z.literal("ui.quarantine.forget"), id: z.string() }),
-  z.object({ invitation, type: z.literal("ui.invitation.check") }),
-  z.object({ invitation, name: BrowserSourceNameSchema, type: z.literal("ui.connect") }),
   z.object({ site: BrowserSiteSchema, sourceId, type: z.literal("ui.site.stop") }),
   z.object({ site: BrowserSiteSchema, sourceId, type: z.literal("ui.site.share") }),
   z.object({ sourceId, type: z.literal("ui.budget.reset") }),
@@ -32,6 +28,9 @@ export const ConnectionStateSchema = z.enum([
   "ended",
 ]);
 export type ConnectionState = z.infer<typeof ConnectionStateSchema>;
+
+export const NativeConnectStateSchema = z.enum(["idle", "connecting", "needs-desktop"]);
+export type NativeConnectState = z.infer<typeof NativeConnectStateSchema>;
 
 export const ConnectionViewSchema = z.object({
   budget: z.object({
@@ -57,14 +56,13 @@ export type ConnectionView = z.infer<typeof ConnectionViewSchema>;
 
 export const StatusSchema = z.object({
   connections: z.array(ConnectionViewSchema),
+  nativeState: NativeConnectStateSchema.default("idle"),
   quarantined: z.array(z.string()).default([]),
 });
 export type Status = z.infer<typeof StatusSchema>;
 
 export const ConnectProblemCodeSchema = z.enum([
   "missing",
-  /** The page was not opened by one of the link's own Opensteer pages. */
-  "not-from-opensteer",
   "invalid",
   "expired",
   "update",
@@ -75,22 +73,6 @@ export const ConnectProblemCodeSchema = z.enum([
   "failed",
 ]);
 export type ConnectProblemCode = z.infer<typeof ConnectProblemCodeSchema>;
-
-export const InvitationCheckSchema = z.object({
-  deploymentName: z.string(),
-  /** `reconnect`: connecting replaces this Chrome profile's connection to that Deployment. */
-  existing: z.enum(["none", "reconnect"]),
-  /** The name this Chrome profile used before, when reconnecting. */
-  name: z.string().nullable(),
-  origin: z.string(),
-});
-export type InvitationCheck = z.infer<typeof InvitationCheckSchema>;
-
-export const ConnectResultSchema = z.object({
-  deploymentName: z.string(),
-  ready: z.boolean(),
-});
-export type ConnectResult = z.infer<typeof ConnectResultSchema>;
 
 const ProblemSchema = z.object({
   code: ConnectProblemCodeSchema,

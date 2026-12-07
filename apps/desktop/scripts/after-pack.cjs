@@ -73,12 +73,14 @@ async function verifyPackagedDesktopContents(context) {
   verifyPersonalRuntime(resources, context.electronPlatformName);
   verifyAgentPhone(resources, isDesktopRelease());
   if (context.electronPlatformName === "darwin") {
+    const personalArchitecture = JSON.parse(
+      regularFile(join(resources, "personal-runtime", "release.json")).content.toString("utf8"),
+    ).architecture;
+    verifyChromeNativeHostBinary(resources, personalArchitecture);
     require("./iphone-bridge-release.cjs").verifyIphoneBridgeRelease(
       join(resources, "iphone-bridge"),
       {
-        architecture: JSON.parse(
-          regularFile(join(resources, "personal-runtime", "release.json")).content.toString("utf8"),
-        ).architecture,
+        architecture: personalArchitecture,
         release: isDesktopRelease(),
         teamId: process.env.OPENSTEER_APPLE_TEAM_ID,
       },
@@ -111,6 +113,20 @@ async function verifyPackagedDesktopContents(context) {
  * with, and the bundle's `CFBundleVersion` is the version pinned beside it,
  * so nothing between staging and packaging swapped a helper's code.
  */
+function verifyChromeNativeHostBinary(resources, architecture) {
+  const binary = join(resources, "chrome-native-host", "opensteer-chrome-native-host");
+  const bytes = regularFile(binary, true).content;
+  const expectedCpu = architecture === "arm64" ? 0x0100000c : 0x01000007;
+  if (
+    !["arm64", "amd64"].includes(architecture) ||
+    bytes.length < 32 ||
+    bytes.readUInt32LE(0) !== 0xfeedfacf ||
+    bytes.readUInt32LE(4) !== expectedCpu
+  ) {
+    throw new Error("Packaged chrome-native-host binary or architecture is invalid.");
+  }
+}
+
 function verifyHelperBundleRelease(resources, directoryName, appName, programs) {
   const directory = join(resources, directoryName);
   const bundle = join(directory, appName);

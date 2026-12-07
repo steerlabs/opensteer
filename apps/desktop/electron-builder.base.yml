@@ -60,6 +60,10 @@ extraResources:
     filter:
       - "**/*"
       - "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+  - from: generated-resources/chrome-native-host
+    to: chrome-native-host
+    filter:
+      - opensteer-chrome-native-host
   - from: generated-resources/iphone-bridge
     to: iphone-bridge
     filter:
