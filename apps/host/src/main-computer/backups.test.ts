@@ -326,4 +326,39 @@ describe("BackupScheduler", () => {
     expect(writes).toEqual([false]);
     backups.close();
   });
+
+  it("reports a regular-file export failure naming the path without recording backup completion", async () => {
+    const state = new MemoryMainComputerState();
+    await state.ensure();
+    state.row!.leaseUntil = new Date(Date.now() + 24 * 3_600_000);
+    const reported: unknown[] = [];
+    const account = new FakeMainComputerAccount();
+    const backups = new BackupScheduler({
+      state,
+      write: async ({ quiesced, signal }) =>
+        writeBackup({
+          account,
+          deploymentId,
+          hostInstanceId,
+          epoch: 1,
+          archiveId,
+          quiesced,
+          exportArchive: async () => {
+            throw new Error(
+              "agent-home/linked.pem is hard-linked outside the archived tree and cannot be archived",
+            );
+          },
+          ...(signal ? { signal } : {}),
+        }),
+      onError: (error) => reported.push(error),
+      retryBaseMs: 60_000,
+    });
+    await backups.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.row!.lastBackupAt).toBeNull();
+    expect(reported).toHaveLength(1);
+    expect(String(reported[0])).toContain("agent-home/linked.pem");
+    expect([...account.backups.values()][0]!.state).toBe("aborted");
+    backups.close();
+  });
 });

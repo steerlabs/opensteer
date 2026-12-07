@@ -1,4 +1,4 @@
-import { constants as fsConstants, existsSync, type Stats } from "node:fs";
+import { constants as fsConstants, existsSync, type BigIntStats, type Stats } from "node:fs";
 import { lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
@@ -185,9 +185,18 @@ async function stillInPlace(directory: OpenDirectory): Promise<boolean> {
   return true;
 }
 
+function errnoCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | null | undefined)?.code;
+}
+
 function missing(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code;
+  const code = errnoCode(error);
   return code === "ENOENT" || code === "ELOOP" || code === "ENOTDIR";
+}
+
+function entryError(entry: string, error: unknown): Error {
+  const detail = error instanceof Error ? error.message : String(error);
+  return new Error(`Could not archive ${entry}: ${detail}`, { cause: error });
 }
 
 /** A directory opened without following a symlink; null when it is gone or is not one. */
@@ -218,6 +227,95 @@ async function openDirectory(
   };
 }
 
+interface TreeWalkContext {
+  readonly root: ArchiveTreeRoot;
+  readonly top: OpenDirectory;
+  readonly spool: string;
+  readonly report: ArchiveWriteReport;
+  /** Lazily built `(dev:ino) -> count` of regular-file entries inside `top`. */
+  internalLinks?: Map<string, number>;
+}
+
+/** Counts every regular-file link reachable inside `top`, never following symlinks. */
+async function countInternalLinks(
+  top: OpenDirectory,
+  logicalRoot: string,
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  const scan = async (logical: string, directory: OpenDirectory): Promise<void> => {
+    let names: string[];
+    try {
+      names = await readdir(
+        procDirectories ? `/proc/self/fd/${directory.handle.fd}` : directory.path,
+      );
+    } catch (error) {
+      if (errnoCode(error) === "ENOENT") return;
+      throw entryError(logical, error);
+    }
+    if (!(await stillInPlace(directory))) throw moved(logical);
+    for (const name of names) {
+      const path = entryPath(directory, name);
+      const entry = `${logical}/${name}`;
+      const stat = await lstat(path, { bigint: true }).catch((error: unknown) => {
+        if (errnoCode(error) === "ENOENT") return null;
+        if (missing(error)) return "missing" as const;
+        throw entryError(entry, error);
+      });
+      if (stat === null) continue;
+      if (stat === "missing") {
+        if (!(await stillInPlace(directory))) throw moved(entry);
+        continue;
+      }
+      if (stat.isDirectory()) {
+        let child: OpenDirectory | null;
+        try {
+          child = await openDirectory(path, join(directory.path, name), directory);
+        } catch (error) {
+          throw entryError(entry, error);
+        }
+        if (!child) continue;
+        try {
+          if (!(await stillInPlace(child))) throw moved(entry);
+          await scan(entry, child);
+        } finally {
+          await child.handle.close();
+        }
+        continue;
+      }
+      if (stat.isFile()) {
+        const key = `${stat.dev}:${stat.ino}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+  };
+  await scan(logicalRoot, top);
+  return counts;
+}
+
+/**
+ * Verifies that every link to a multi-link regular file lives inside the archived tree, refusing
+ * any hard link that reaches outside it.
+ */
+async function assertHardLinkInsideTree(
+  entry: string,
+  handle: FileHandle,
+  stat: BigIntStats,
+  context: TreeWalkContext,
+): Promise<BigIntStats> {
+  if (stat.nlink <= 1n) return stat;
+  context.internalLinks ??= await countInternalLinks(context.top, context.root);
+  const count = context.internalLinks.get(`${stat.dev}:${stat.ino}`) ?? 0;
+  if (BigInt(count) === stat.nlink) return stat;
+  const latest = await handle.stat({ bigint: true });
+  if (latest.nlink <= 1n) return latest;
+  context.internalLinks = await countInternalLinks(context.top, context.root);
+  const refreshedCount = context.internalLinks.get(`${latest.dev}:${latest.ino}`) ?? 0;
+  if (BigInt(refreshedCount) < latest.nlink) {
+    throw new Error(`${entry} is hard-linked outside the archived tree and cannot be archived`);
+  }
+  return latest;
+}
+
 async function* treeEntries(
   root: ArchiveTreeRoot,
   directory: string,
@@ -230,6 +328,7 @@ async function* treeEntries(
     throw new ArchiveFormatError(
       `The ${root} folder ${directory} does not exist, so this Home cannot be exported`,
     );
+  const context: TreeWalkContext = { root, top, spool, report };
   try {
     yield header({
       path: `${root}/`,
@@ -238,7 +337,7 @@ async function* treeEntries(
       size: 0,
       mtime: top.mtime,
     });
-    yield* walk(root, top, spool, report);
+    yield* walk(root, top, context);
   } finally {
     await top.handle.close();
   }
@@ -252,44 +351,67 @@ function moved(logical: string): Error {
 async function* walk(
   logical: string,
   directory: OpenDirectory,
-  spool: string,
-  report: ArchiveWriteReport,
+  context: TreeWalkContext,
 ): AsyncGenerator<Buffer> {
-  const names = await readdir(
-    procDirectories ? `/proc/self/fd/${directory.handle.fd}` : directory.path,
-  );
+  let names: string[];
+  try {
+    names = await readdir(
+      procDirectories ? `/proc/self/fd/${directory.handle.fd}` : directory.path,
+    );
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return;
+    throw entryError(logical, error);
+  }
   if (!(await stillInPlace(directory))) throw moved(logical);
   for (const name of names.sort()) {
     const path = entryPath(directory, name);
     const entry = `${logical}/${name}`;
     const stat = await lstat(path).catch((error: unknown) => {
-      if (missing(error)) return null;
-      throw error;
+      if (errnoCode(error) === "ENOENT") return null;
+      if (missing(error)) return "missing" as const;
+      throw entryError(entry, error);
     });
     // Removed while a live Home was being archived: it is simply not in this archive.
-    if (!stat) continue;
+    if (stat === null) continue;
+    if (stat === "missing") {
+      if (!(await stillInPlace(directory))) throw moved(entry);
+      continue;
+    }
     if (stat.isDirectory()) {
-      const child = await openDirectory(path, join(directory.path, name), directory);
+      let child: OpenDirectory | null = null;
+      let replacedWith: string | undefined;
+      try {
+        child = await openDirectory(path, join(directory.path, name), directory);
+      } catch (error) {
+        throw entryError(entry, error);
+      }
       if (!child) {
-        report.skipped.push(entry);
-        continue;
+        const after = await lstat(path).catch((error: unknown) => {
+          replacedWith = errnoCode(error);
+          return null;
+        });
+        if (!after && (replacedWith === "ENOENT" || replacedWith === undefined)) continue;
+        if (after?.isSymbolicLink()) {
+          context.report.skipped.push(entry);
+          continue;
+        }
+        throw new Error(`${entry} changed while it was being archived; export again`);
       }
       try {
         if (!(await stillInPlace(child))) throw moved(entry);
         yield header({ path: `${entry}/`, type: "Directory", mode: child.mode, size: 0 });
-        yield* walk(entry, child, spool, report);
+        yield* walk(entry, child, context);
       } finally {
         await child.handle.close();
       }
       continue;
     }
-    // Symlinks, sockets, fifos and devices are never archived, nor a file with another name
-    // somewhere else: a hard link could be to anything on this computer.
-    if (!stat.isFile() || stat.nlink > 1) {
-      report.skipped.push(entry);
+    // Symlinks, sockets, fifos and devices are never archived.
+    if (!stat.isFile()) {
+      context.report.skipped.push(entry);
       continue;
     }
-    yield* fileEntry(entry, path, directory, spool, report);
+    yield* fileEntry(entry, path, directory, context);
   }
 }
 
@@ -297,28 +419,36 @@ async function* fileEntry(
   entry: string,
   path: string,
   directory: OpenDirectory,
-  spool: string,
-  report: ArchiveWriteReport,
+  context: TreeWalkContext,
 ): AsyncGenerator<Buffer> {
   let handle: FileHandle;
   try {
     handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
   } catch (error) {
-    if (missing(error)) return;
-    throw error;
+    const code = errnoCode(error);
+    if (code === "ENOENT") return;
+    if (code === "ELOOP") {
+      context.report.skipped.push(entry);
+      return;
+    }
+    if (code === "ENOTDIR" && !(await stillInPlace(directory))) throw moved(entry);
+    throw entryError(entry, error);
   }
   let spooled: string | undefined;
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.nlink > 1) {
-      report.skipped.push(entry);
+    const rawStat = await handle.stat({ bigint: true });
+    if (!rawStat.isFile()) {
+      if (rawStat.isDirectory())
+        throw new Error(`${entry} changed while it was being archived; export again`);
+      context.report.skipped.push(entry);
       return;
     }
     if (!(await stillInPlace(directory))) throw moved(entry);
-    if (stat.size <= inMemoryFileBytes) {
+    const stat = await assertHardLinkInsideTree(entry, handle, rawStat, context);
+    if (Number(stat.size) <= inMemoryFileBytes) {
       const { bytes, version } = await steadily(entry, handle, (size) => readWhole(handle, size));
-      report.files += 1;
-      report.bytes += bytes.byteLength;
+      context.report.files += 1;
+      context.report.bytes += bytes.byteLength;
       yield header({
         path: entry,
         type: "File",
@@ -332,7 +462,7 @@ async function* fileEntry(
     }
     // A large file is copied aside from the handle already checked, so what the archive holds
     // is one version of it, read at one moment.
-    spooled = join(spool, `${report.files}-${Date.now()}`);
+    spooled = join(context.spool, `${context.report.files}-${Date.now()}`);
     const target = spooled;
     const { version } = await steadily(entry, handle, async (size) => {
       await rm(target, { force: true });
@@ -342,8 +472,8 @@ async function* fileEntry(
     const copy = await open(spooled, fsConstants.O_RDONLY | noFollowFlag());
     try {
       const size = (await copy.stat()).size;
-      report.files += 1;
-      report.bytes += size;
+      context.report.files += 1;
+      context.report.bytes += size;
       yield* handleEntry(entry, copy, size, version.mode, version.mtime);
     } finally {
       await copy.close();

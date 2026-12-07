@@ -198,7 +198,7 @@ describe("the plaintext container", () => {
     ).rejects.toThrow(ArchiveFormatError);
   });
 
-  it("fails, without crashing, when an entry cannot be read", async () => {
+  it("fails, without crashing, when an entry cannot be read, naming the path", async () => {
     const home = join(root, "unreadable");
     await mkdir(home);
     await writeFile(join(home, "secret"), "x", { mode: 0o000 });
@@ -216,11 +216,75 @@ describe("the plaintext container", () => {
         },
         output,
       ),
-    ).rejects.toThrow(/EACCES/u);
+    ).rejects.toThrow(/agent-home\/secret.*EACCES/u);
     expect(output.destroyed).toBe(true);
   });
 
-  it("archives only what is inside a tree: no symlinked folder, hard link, fifo or socket", async () => {
+  it("archives hard-linked regular files inside a tree under each name", async () => {
+    const home = join(root, "hardlinks");
+    await mkdir(join(home, "nested"), { recursive: true });
+    await writeFile(join(home, "original.txt"), "shared-bytes", { mode: 0o640 });
+    await link(join(home, "original.txt"), join(home, "nested", "alias.txt"));
+    await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+    await mkdir(join(root, "spool"));
+    const output = new PassThrough();
+    const archived = buffer(output);
+    const report = await packArchive(
+      {
+        manifest: { ...manifest, trees: ["agent-home"] },
+        databaseDumpPath: join(root, "dump"),
+        trees: [{ root: "agent-home", directory: home }],
+        credentialKey: Buffer.alloc(32, 9),
+        spoolDirectory: join(root, "spool"),
+      },
+      output,
+    );
+    const archive = await archived;
+    expect(report.skipped).toEqual([]);
+    expect(report.files).toBe(2);
+
+    const out = join(root, "out-hardlinks");
+    await unpackPlain(Readable.from([archive]), out);
+    expect(await readFile(join(out, "agent-home", "original.txt"), "utf8")).toBe("shared-bytes");
+    expect(await readFile(join(out, "agent-home", "nested", "alias.txt"), "utf8")).toBe(
+      "shared-bytes",
+    );
+    expect((await stat(join(out, "agent-home", "original.txt"))).mode & 0o777).toBe(0o640);
+    expect((await stat(join(out, "agent-home", "nested", "alias.txt"))).mode & 0o777).toBe(0o640);
+  });
+
+  it("fails naming the path and never leaks bytes when a regular file is hard-linked outside the tree", async () => {
+    const home = join(root, "home-ext-link");
+    const outside = join(root, "outside-ext-link");
+    await mkdir(home);
+    await mkdir(outside);
+    await writeFile(join(outside, "host-private.pem"), "PRIVATE");
+    await link(join(outside, "host-private.pem"), join(home, "linked.pem"));
+    await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+    await mkdir(join(root, "spool"));
+    const chunks: Buffer[] = [];
+    const output = new Writable({
+      write: (chunk: Buffer, _encoding, callback) => {
+        chunks.push(Buffer.from(chunk));
+        callback();
+      },
+    });
+    await expect(
+      packArchive(
+        {
+          manifest: { ...manifest, trees: ["agent-home"] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: home }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        output,
+      ),
+    ).rejects.toThrow(/agent-home\/linked\.pem.*hard-linked outside the archived tree/u);
+    expect(Buffer.concat(chunks).includes(Buffer.from("PRIVATE"))).toBe(false);
+  });
+
+  it("skips symlinked folders, fifos and sockets without archiving outside data", async () => {
     const home = join(root, "home");
     const outside = join(root, "outside");
     await mkdir(home);
@@ -228,7 +292,6 @@ describe("the plaintext container", () => {
     await writeFile(join(outside, "host-private.pem"), "PRIVATE");
     await writeFile(join(home, "notes.md"), "mine");
     await symlink(outside, join(home, "elsewhere"));
-    await link(join(outside, "host-private.pem"), join(home, "linked.pem"));
     execFileSync("mkfifo", [join(home, "pipe")]);
     const server = createServer();
     await new Promise<void>((resolve) => server.listen(join(home, "socket"), resolve));
@@ -250,7 +313,6 @@ describe("the plaintext container", () => {
       const archive = await archived;
       expect(report.skipped.sort()).toEqual([
         "agent-home/elsewhere",
-        "agent-home/linked.pem",
         "agent-home/pipe",
         "agent-home/socket",
       ]);
