@@ -73,6 +73,7 @@ export function IphoneAppRow(props: {
             accessibilityHint="Chooses what agents can do"
             accessibilityLabel={`${props.name}, ${props.line}`}
             disabledReason={props.disabledReason}
+            fill
             onPresent={noop}
             onSettle={noop}
             options={props.levels.map((level) => ({
