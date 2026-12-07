@@ -1210,6 +1210,15 @@ it("writes a unit only where it differs, and reloads systemd only then", () => {
   expect(readFileSync(join(units, "recipe-test-update.service"), "utf8")).not.toContain(
     "Requisite=",
   );
+  // Managed Cloud Computers run always-on backups in the Host and do not install a backup timer.
+  expect(existsSync(join(units, "recipe-test-backup.service"))).toBe(false);
+  expect(readFileSync(join(units, "recipe-test-maintain.service"), "utf8")).toContain(
+    "Requisite=recipe-test.service",
+  );
+  // Self-hosted Homes (without `managed`) still install the host-level restic backup unit.
+  rmSync(join(home, "managed"));
+  rmSync(log);
+  expect(schedule().status).toBe(0);
   expect(readFileSync(join(units, "recipe-test-backup.service"), "utf8")).toContain(
     "Requisite=recipe-test.service",
   );
@@ -1224,13 +1233,13 @@ it("leaves a unit a person disabled, and starts an enabled timer that is not run
     `printf 'systemctl %s\\n' "$*" >> "${log}"
 [[ $1 != show ]] || echo no
 [[ "$*" != "is-enabled --quiet recipe-test-update.timer" ]] || exit 1
-[[ "$*" != "is-active --quiet recipe-test-backup.timer" ]] || exit 3`,
+[[ "$*" != "is-active --quiet recipe-test-maintain.timer" ]] || exit 3`,
   );
   rmSync(log);
   expect(schedule().status).toBe(0);
   expect(said()).not.toContain("systemctl enable");
   expect(said()).not.toContain("systemctl start recipe-test-update.timer");
-  expect(said()).toContain("systemctl start recipe-test-backup.timer");
+  expect(said()).toContain("systemctl start recipe-test-maintain.timer");
   // A unit file that was gone is written again and enabled: no person disabled it.
   rmSync(join(units, "recipe-test-maintain.timer"));
   rmSync(log);
@@ -1483,11 +1492,11 @@ it("refuses a release whose units do not do what they are for", () => {
     });
   };
   expect(broken("true").status).toBe(0);
-  // The update service stops the Home; the backup timer has no schedule.
+  // The update service stops the Home; the update timer has no schedule.
   expect(
     broken("sed -i.was 's/scheduled-update$/stop/' opensteer-home-update.service").status,
   ).not.toBe(0);
-  expect(broken("sed -i.was '/^OnCalendar=/d' opensteer-home-backup.timer").status).not.toBe(0);
+  expect(broken("sed -i.was '/^OnCalendar=/d' opensteer-home-update.timer").status).not.toBe(0);
   // A schedule systemd cannot read (asked of systemd-analyze, here a stand-in that knows these).
   writeFileSync(
     join(work, "systemd-analyze"),
@@ -1495,6 +1504,15 @@ it("refuses a release whose units do not do what they are for", () => {
   );
   chmodSync(join(work, "systemd-analyze"), 0o755);
   expect(broken("true").status).toBe(0);
+  expect(
+    broken(
+      "sed -i.was 's/^OnCalendar=hourly$/OnCalendar=never-a-calendar/' opensteer-home-update.timer",
+    ).status,
+  ).not.toBe(0);
+  // Self-hosted Homes also check the restic backup timer.
+  rmSync(join(home, "managed"));
+  expect(broken("true").status).toBe(0);
+  expect(broken("sed -i.was '/^OnCalendar=/d' opensteer-home-backup.timer").status).not.toBe(0);
   expect(
     broken(
       "sed -i.was 's/^OnCalendar=daily$/OnCalendar=never-a-calendar/' opensteer-home-backup.timer",
