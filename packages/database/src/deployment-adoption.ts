@@ -239,6 +239,11 @@ async function settleInFlightWork(
   // the waiting ones too. A change's source was sealed and sent nothing after its archive.
   const restored = input.kind === "restore";
 
+  // Messages to chats, before anything below writes new ones.
+  await step((transaction) => settleChatDeliveries(transaction, input.kind, now));
+  // Messages from chats the old Home may have taken in after the backup.
+  if (restored) await step((transaction) => settleChatIngress(transaction, now));
+
   // Commands the old Home sent and never heard back about, and, from a backup, those it could
   // still send: before the Runs below, so ending a Run never turns one into a failure. A steer
   // is settled the way a Host restart settles one; the rest stay unknown and are never sent
@@ -375,6 +380,75 @@ async function settleInFlightWork(
     shellSessionsEnded,
     automationsSkipped,
   };
+}
+
+/**
+ * A chat's outgoing message the old Home may have sent settles as unknown and is never sent
+ * again. From a backup that is every one still to be sent. On a change it is one whose attempt
+ * had started; one only leased was never started (the lease comes first) and goes back to be
+ * sent here.
+ */
+async function settleChatDeliveries(
+  transaction: Transaction<DatabaseSchema>,
+  kind: DeploymentAdoptionInput["kind"],
+  now: Date,
+) {
+  const unknownStatuses =
+    kind === "restore"
+      ? (["pending", "leased", "attempt-started", "retryable-failed"] as const)
+      : (["attempt-started"] as const);
+  const rows = await transaction
+    .selectFrom("bridgeDeliveries")
+    .select("id")
+    .where("status", "in", [...unknownStatuses, "leased"])
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  if (rows.length === 0) return;
+  const unclaimed = { claimExpiresAt: null, claimOwner: null, claimTokenHash: null };
+  await transaction
+    .updateTable("bridgeDeliveries")
+    .set({ ...unclaimed, lastError: movedMessage, status: "unknown", updatedAt: now })
+    .where("status", "in", unknownStatuses)
+    .execute();
+  if (kind === "change")
+    await transaction
+      .updateTable("bridgeDeliveries")
+      .set({ ...unclaimed, nextAttemptAt: now, status: "pending", updatedAt: now })
+      .where("status", "=", "leased")
+      .execute();
+}
+
+/**
+ * A chat message the old Home may have taken in after the backup, starting work for it: it is
+ * not taken in again here.
+ */
+async function settleChatIngress(transaction: Transaction<DatabaseSchema>, now: Date) {
+  const rows = await transaction
+    .selectFrom("channelIngressEvents")
+    .select("id")
+    .where("status", "in", ["pending", "leased"])
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  if (rows.length === 0) return;
+  await transaction
+    .updateTable("channelIngressEvents")
+    .set({
+      claimExpiresAt: null,
+      claimOwner: null,
+      claimTokenHash: null,
+      lastError: movedMessage,
+      processedAt: now,
+      status: "ignored",
+      updatedAt: now,
+    })
+    .where(
+      "id",
+      "in",
+      rows.map(({ id }) => id),
+    )
+    .execute();
 }
 
 /**

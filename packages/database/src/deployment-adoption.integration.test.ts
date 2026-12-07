@@ -179,4 +179,40 @@ describeStore("adopting a Deployment", (test) => {
     ).toEqual({ status: "pending" });
   });
 
+  for (const kind of ["restore", "change"] as const)
+    test(`settles a chat's outgoing messages for a ${kind}`, async ({ storeFixture: f }) => {
+      const { configured, conversationId } = await f.createChannelDeliveryFixture(`adopt-${kind}`);
+      const delivery = (status: "pending" | "leased" | "attempt-started" | "retryable-failed") =>
+        f.insertChannelDelivery({ accountId: configured.account.id, conversationId, status });
+      const ids = {
+        pending: await delivery("pending"),
+        leased: await delivery("leased"),
+        started: await delivery("attempt-started"),
+        retrying: await delivery("retryable-failed"),
+      };
+
+      await adopt(f, kind);
+
+      const rows = new Map(
+        (
+          await f.database
+            .selectFrom("bridgeDeliveries")
+            .select(["id", "status", "claimOwner", "claimTokenHash", "claimExpiresAt"])
+            .execute()
+        ).map((row) => [row.id, row]),
+      );
+      const unclaimed = { claimOwner: null, claimTokenHash: null, claimExpiresAt: null };
+      if (kind === "restore")
+        // Each may have been sent by the old computer after the backup.
+        for (const id of Object.values(ids))
+          expect(rows.get(id)).toMatchObject({ status: "unknown", ...unclaimed });
+      else {
+        expect(rows.get(ids.pending)).toMatchObject({ status: "pending" });
+        expect(rows.get(ids.retrying)).toMatchObject({ status: "retryable-failed" });
+        // A lease precedes the attempt: the sealed source never started it.
+        expect(rows.get(ids.leased)).toMatchObject({ status: "pending", ...unclaimed });
+        expect(rows.get(ids.started)).toMatchObject({ status: "unknown", ...unclaimed });
+      }
+    });
+
 });
