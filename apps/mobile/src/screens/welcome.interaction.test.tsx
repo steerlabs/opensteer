@@ -88,6 +88,7 @@ describe("Welcome and root states", () => {
   const signIn = vi.fn();
   const cloudComputer = vi.fn();
   const signOut = vi.fn();
+  const switchSignIn = vi.fn();
   const refresh = vi.fn();
 
   const render = (props: {
@@ -96,10 +97,22 @@ describe("Welcome and root states", () => {
       | (Omit<typeof signedOut, "available" | "detail"> & {
           readonly available: false;
           readonly detail: string;
-        });
+        })
+      | {
+          readonly available: true;
+          readonly detail: null;
+          readonly identity: {
+            readonly email?: string;
+            readonly issuer: string;
+            readonly signInProvider?: "apple" | "google";
+            readonly subject: string;
+          };
+          readonly status: "signed-in";
+        };
     readonly failure?: string | null;
     readonly mode: WelcomeScreenMode;
     readonly portalOrigin: string | null;
+    readonly signInHint?: "apple" | "google" | null;
     readonly signedInAs?: string | null;
     readonly signingIn?: boolean;
     readonly unavailable?: readonly AccountDeploymentDirectoryUnavailable[];
@@ -112,7 +125,9 @@ describe("Welcome and root states", () => {
       onCloudComputer={cloudComputer}
       onRefresh={refresh}
       onSignOut={signOut}
+      onSwitchSignIn={switchSignIn}
       portalOrigin={props.portalOrigin}
+      signInHint={props.signInHint ?? null}
       signedInAs={props.signedInAs ?? null}
       signingIn={props.signingIn ?? false}
       {...(props.unavailable ? { unavailable: props.unavailable } : {})}
@@ -216,6 +231,70 @@ describe("Welcome and root states", () => {
       expect(refreshCallbacks.onRefresh).not.toBeNull();
       await act(async () => refreshCallbacks.onRefresh!());
       expect(refresh).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("names the sign-in provider on the empty state and explains a mismatching Mac hint", async () => {
+    const root = createRoot(container);
+    signOut.mockClear();
+    switchSignIn.mockClear();
+    const googleAccount = {
+      available: true as const,
+      detail: null,
+      identity: {
+        email: "alex@example.com",
+        issuer: "https://accounts.example.com",
+        signInProvider: "google" as const,
+        subject: "acct_1",
+      },
+      status: "signed-in" as const,
+    };
+    try {
+      // Known provider without a hint: top line + quiet "Use a different sign-in" + existing two actions.
+      await act(async () =>
+        root.render(
+          render({
+            account: googleAccount,
+            mode: "empty",
+            portalOrigin: "https://portal.example.com",
+            signedInAs: "alex@example.com",
+          }),
+        ),
+      );
+      expect(container.textContent).toContain("Signed in with Google.");
+      expect(container.textContent).not.toContain("On your Mac");
+      expect(buttons().map((item) => item.textContent)).toEqual([
+        "Get Opensteer for Mac",
+        "Get a Cloud Computer",
+        "Use a different sign-in",
+      ]);
+      await click("Use a different sign-in");
+      expect(signOut).toHaveBeenCalledOnce();
+
+      // Remembered Mac hint differs from the provider signed in with: explain it and offer direct switch.
+      await act(async () =>
+        root.render(
+          render({
+            account: googleAccount,
+            mode: "empty",
+            portalOrigin: "https://portal.example.com",
+            signInHint: "apple",
+            signedInAs: "alex@example.com",
+          }),
+        ),
+      );
+      expect(container.textContent).toContain("Signed in with Google.");
+      expect(container.textContent).toContain("On your Mac you used Apple.");
+      expect(buttons().map((item) => item.textContent)).toEqual([
+        "Sign in with Apple instead",
+        "Get Opensteer for Mac",
+        "Get a Cloud Computer",
+        "Sign out",
+      ]);
+      await click("Sign in with Apple instead");
+      expect(switchSignIn).toHaveBeenCalledExactlyOnceWith("apple");
     } finally {
       await act(async () => root.unmount());
     }

@@ -1,4 +1,5 @@
 import { clientIssue } from "@opensteer/client/feedback";
+import { accountSignInProviderLabel } from "@opensteer/core";
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Modal, ScrollView, StyleSheet } from "react-native";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
@@ -13,7 +14,7 @@ import { color, space } from "../theme.js";
  */
 export function OpenComputer(): ReactNode {
   const client = useMobileClient();
-  const { pendingComputer: pending, account } = useMobileState();
+  const { pendingComputer: pending, account, signInHint } = useMobileState();
   const [failure, setFailure] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   if (pending === null) return null;
@@ -33,20 +34,29 @@ export function OpenComputer(): ReactNode {
       <ScrollView contentContainerStyle={styles.sheet} style={styles.scroll}>
         <DisplayTitle>Open your computer</DisplayTitle>
         {pending.status === "needs-sign-in" ? (
-          <PrimaryButton
-            label="Sign in"
-            disabled={!account.account.available || signingIn}
-            onPress={() => {
-              setSigningIn(true);
-              run(async () => {
-                try {
-                  await client.signInAccount();
-                } finally {
-                  setSigningIn(false);
-                }
-              }, "Couldn't sign in. Try again.");
-            }}
-          />
+          <>
+            {signInHint ? (
+              <AppText role="body" tone="soft">
+                {`Continue with ${accountSignInProviderLabel(signInHint)}, like on your Mac`}
+              </AppText>
+            ) : null}
+            <PrimaryButton
+              label="Sign in"
+              disabled={!account.account.available || signingIn}
+              onPress={() => {
+                setSigningIn(true);
+                run(async () => {
+                  try {
+                    await client.signInAccount(
+                      signInHint ? { providerHint: signInHint } : undefined,
+                    );
+                  } finally {
+                    setSigningIn(false);
+                  }
+                }, "Couldn't sign in. Try again.");
+              }}
+            />
+          </>
         ) : pending.status === "finding" ? (
           <>
             <ActivityIndicator color={color.ember} />

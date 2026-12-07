@@ -414,6 +414,7 @@ function mobileClient(): MobileRoot {
       ? { seed: mockDeploymentConnections() }
       : {}),
     selectionFilePath: `${root}${storeName}/selection.json`,
+    signInHintFilePath: `${root}${storeName}/sign-in-hint.json`,
     signedOutFilePath: `${root}${storeName}/signed-out.json`,
   });
   if (previews) {
@@ -471,7 +472,7 @@ export function App(): ReactNode {
           setLinkFailure(null);
           if (broker.accept(url)) return "callback";
           // Connect intent must exist before initialization's singleton-computer shortcut.
-          return routeComputerLink(url, (id) => client.openComputer(id));
+          return routeComputerLink(url, (id, provider) => client.openComputer(id, provider));
         },
         resolve: async (url, current, release) => {
           if (parseNativeIntegrationAuthorizationCallback(url) !== null) {

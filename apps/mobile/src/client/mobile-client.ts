@@ -90,7 +90,12 @@ import {
   IntegrationAuthorizationCancelledError,
   type NativeIntegrationAuthorizationCallback,
 } from "@opensteer/client/integrations";
-import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
+import {
+  AccountSignInProviderSchema,
+  DeploymentIdSchema,
+  type AccountSignInProvider,
+  type DeploymentId,
+} from "@opensteer/core";
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { createHostAuthorization, type HostFetch } from "../platform/host-network.js";
@@ -109,6 +114,7 @@ import {
 import { createQuietSeen, type QuietSeen } from "./quiet-seen-file.js";
 import { createUsageNoticesFile } from "./usage-notices-file.js";
 import { createSelectionFile, type SelectionFile } from "./selection-file.js";
+import { createSignInHintFile, type SignInHintFile } from "./sign-in-hint-file.js";
 import { createSignedOutFile, type SignedOutFile } from "./signed-out-file.js";
 import { createThreadDraftStore, type ThreadDraftStore } from "./thread-drafts.js";
 import type { SecureRecordStore } from "../platform/secure-record-store.js";
@@ -145,6 +151,8 @@ export interface MobileClientState {
   readonly directory: MobileDirectoryState;
   readonly rows: readonly DeploymentRow[];
   readonly selection: MobileSelection;
+  /** Remembered sign-in provider hint from a Mac QR link; advice only, never identity. */
+  readonly signInHint: AccountSignInProvider | null;
   /** The last write to this device's own storage that did not land. */
   readonly storageFailure: Error | null;
   readonly savedViewFailure: string | null;
@@ -227,6 +235,7 @@ export interface MobileClientOptions {
    */
   readonly seed?: readonly DeploymentConnectionInput[];
   readonly selectionFilePath: string;
+  readonly signInHintFilePath?: string;
   readonly signedOutFilePath: string;
 }
 
@@ -291,6 +300,7 @@ export class MobileClient {
   readonly #operations = new MutationQueue();
   readonly #seed: readonly DeploymentConnectionInput[];
   readonly #selectionFile: SelectionFile;
+  readonly #signInHintFile: SignInHintFile;
   readonly #signedOutFile: SignedOutFile;
   /** The last automatic session-exchange answer for each selected route. */
   readonly #sessionFailures = new Map<string, HostSessionExchangeFailure>();
@@ -343,6 +353,8 @@ export class MobileClient {
   #hostOrigin: string | null = null;
   #hostClientDetach: (() => void) | null = null;
   #storageFailure: Error | null = null;
+  #signInHint: AccountSignInProvider | null = null;
+  #signInHintUpdated = false;
   #state: MobileClientState = {
     pendingComputer: null,
     account: signedOutAccountState(),
@@ -350,6 +362,7 @@ export class MobileClient {
     directory: idleDirectoryState(),
     rows: [],
     selection: detachedSelection("loading"),
+    signInHint: null,
     storageFailure: null,
     savedViewFailure: null,
   };
@@ -501,6 +514,10 @@ export class MobileClient {
       filePath: options.selectionFilePath,
       privateFiles: options.privateFiles,
     });
+    this.#signInHintFile = createSignInHintFile({
+      filePath: options.signInHintFilePath ?? `${options.selectionFilePath}.sign-in-hint.json`,
+      privateFiles: options.privateFiles,
+    });
     this.#signedOutFile = createSignedOutFile({
       filePath: options.signedOutFilePath,
       privateFiles: options.privateFiles,
@@ -620,8 +637,14 @@ export class MobileClient {
     return () => this.#listeners.delete(listener);
   };
 
-  openComputer(deploymentId: DeploymentId | string): void {
+  openComputer(deploymentId: DeploymentId | string, signInProvider?: AccountSignInProvider): void {
     const id = DeploymentIdSchema.parse(deploymentId);
+    const parsedHint = AccountSignInProviderSchema.safeParse(signInProvider);
+    if (parsedHint.success) {
+      this.#signInHint = parsedHint.data;
+      this.#signInHintUpdated = true;
+      void this.#signInHintFile.write(parsedHint.data).catch(noop);
+    }
     this.#pendingGeneration += 1;
     this.#pendingAccount = null;
     this.#pendingComputer = {
@@ -640,7 +663,11 @@ export class MobileClient {
   }
 
   #publishPending(): void {
-    this.#state = { ...this.#state, pendingComputer: this.#pendingComputer };
+    this.#state = {
+      ...this.#state,
+      pendingComputer: this.#pendingComputer,
+      signInHint: this.#signInHint,
+    };
     for (const listener of this.#listeners) listener();
   }
 
@@ -737,13 +764,17 @@ export class MobileClient {
   }
 
   async #initialize(): Promise<void> {
-    const [, remembered, signedOut, , catalog] = await Promise.all([
+    const [, remembered, rememberedHint, signedOut, , catalog] = await Promise.all([
       this.drafts.load(),
       this.#selectionFile.read(),
+      this.#signInHintFile.read(),
       this.#signedOutFile.read(),
       this.oauth.initialize(),
       this.catalog.load(),
     ]);
+    if (!this.#signInHintUpdated && rememberedHint !== null) {
+      this.#signInHint = rememberedHint;
+    }
     for (const deploymentId of signedOut) this.#signedOut.add(deploymentId);
     const removed = this.#iphoneApps?.removedDeploymentId?.();
     if (removed) this.#signedOut.add(removed);
@@ -1255,8 +1286,10 @@ export class MobileClient {
     await (await import("@opensteer/client/host")).removeHostSession(this.#hostClient, session.id);
   }
 
-  async signInAccount(): Promise<void> {
-    const result = await this.oauth.beginAccountSignIn();
+  async signInAccount(options?: { readonly providerHint?: AccountSignInProvider }): Promise<void> {
+    const explicit = AccountSignInProviderSchema.safeParse(options?.providerHint);
+    const loginHint = explicit.success ? explicit.data : (this.#signInHint ?? undefined);
+    const result = await this.oauth.beginAccountSignIn(loginHint ? { loginHint } : undefined);
     if (result.account.status !== "signed-in" || result.account.identity === null) {
       // Signed in at the account, but this phone couldn't keep it: that, in its own words.
       throw (
@@ -2783,6 +2816,7 @@ export class MobileClient {
         row: rows.find((row) => row.deploymentId === attachedId) ?? null,
         status: this.#selectionReady ? "ready" : "loading",
       },
+      signInHint: this.#signInHint,
       storageFailure: this.#storageFailure,
       savedViewFailure: this.#savedViewCache.getFailure(),
     };
@@ -2805,7 +2839,10 @@ export class MobileClient {
     this.#directoryState = { detail: null, status: "loading", unavailable: [] };
     await this.#republish();
     try {
-      const result = await this.accountDirectory.sync();
+      const [result] = await Promise.all([
+        this.accountDirectory.sync(),
+        this.#syncAccountSignInProvider(),
+      ]);
       await this.oauth.reconcileCatalog();
       const after = await this.oauth.state();
       const afterSubject = after.account.identity?.subject ?? null;
@@ -2844,6 +2881,15 @@ export class MobileClient {
       }
       throw error;
     }
+  }
+
+  async #syncAccountSignInProvider(): Promise<void> {
+    if (this.oauth.accountIdentity()?.signInProvider) return;
+    const read = await this.accountDirectory.readAccountProfile().catch(() => null);
+    if (!read || this.#disposed) return;
+    await this.oauth
+      .setAccountSignInProvider(read.identity, read.profile.signInProvider ?? null)
+      .catch(noop);
   }
 
   #setDirectoryIdentity(subject: string | null): void {

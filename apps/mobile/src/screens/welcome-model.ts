@@ -1,4 +1,5 @@
 import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
+import { accountSignInProviderLabel, type AccountSignInProvider } from "@opensteer/core";
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { Share } from "react-native";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
@@ -17,8 +18,10 @@ export interface WelcomeProps {
   readonly onCloudComputer?: () => void;
   readonly onRefresh?: () => Promise<void> | void;
   readonly onSignOut?: () => void;
+  readonly onSwitchSignIn?: (provider: AccountSignInProvider) => void;
   readonly portalOrigin: string | null;
   readonly refreshing?: boolean;
+  readonly signInHint?: AccountSignInProvider | null;
   readonly signedInAs?: string | null;
   readonly signingIn: boolean;
   readonly signingOut?: boolean;
@@ -38,8 +41,17 @@ export const welcomeCopy = {
   unreachableAccountTitle: "Couldn't reach your Opensteer account",
   unreachableAccountDetail: "Check your connection and pull down to try again.",
   unreachableConnects: "It connects by itself when it returns.",
+  useDifferentSignIn: "Use a different sign-in",
   waiting: "Opensteer opens here automatically as soon as it's ready.",
 } as const;
+
+export type EmptySignInSwitch =
+  | {
+      readonly kind: "hint";
+      readonly label: string;
+      readonly provider: AccountSignInProvider;
+    }
+  | { readonly kind: "different"; readonly label: string };
 
 export interface WelcomePresentation {
   readonly account: { readonly disabled: boolean; readonly label: string } | null;
@@ -47,8 +59,11 @@ export interface WelcomePresentation {
   readonly failure: string | null;
   readonly footer: string | null;
   readonly macLink: string | null;
+  readonly mismatchLine: string | null;
   readonly mode: WelcomeScreenMode;
+  readonly signInLine: string | null;
   readonly signedInAs: string | null;
+  readonly switchSignIn: EmptySignInSwitch | null;
   readonly title: string;
 }
 
@@ -64,21 +79,38 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
       failure: null,
       footer: null,
       macLink: null,
+      mismatchLine: null,
       mode: "opening",
+      signInLine: null,
       signedInAs: props.signedInAs ?? null,
+      switchSignIn: null,
       title: welcomeCopy.opening,
     };
   }
 
   if (props.mode === "empty") {
+    const provider = props.account.identity?.signInProvider ?? null;
+    const hint = props.signInHint ?? null;
+    const mismatch = provider !== null && hint !== null && hint !== provider;
     return {
       account: null,
       detail: welcomeCopy.emptyDetail,
       failure: props.failure,
       footer: welcomeCopy.waiting,
       macLink: props.portalOrigin ? `${props.portalOrigin}/mac` : null,
+      mismatchLine: mismatch ? `On your Mac you used ${accountSignInProviderLabel(hint)}.` : null,
       mode: "empty",
+      signInLine: provider ? `Signed in with ${accountSignInProviderLabel(provider)}.` : null,
       signedInAs: props.signedInAs ?? null,
+      switchSignIn: mismatch
+        ? {
+            kind: "hint",
+            label: `Sign in with ${accountSignInProviderLabel(hint)} instead`,
+            provider: hint,
+          }
+        : provider
+          ? { kind: "different", label: welcomeCopy.useDifferentSignIn }
+          : null,
       title: welcomeCopy.emptyTitle,
     };
   }
@@ -93,8 +125,11 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
         failure: props.failure,
         footer: null,
         macLink: null,
+        mismatchLine: null,
         mode: "unreachable",
+        signInLine: null,
         signedInAs: props.signedInAs ?? null,
+        switchSignIn: null,
         title:
           unavailableEntries.length === 1 ? `Can't reach ${first.name}` : "Can't reach Opensteer",
       };
@@ -105,8 +140,11 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
       failure: null,
       footer: null,
       macLink: null,
+      mismatchLine: null,
       mode: "unreachable",
+      signInLine: null,
       signedInAs: props.signedInAs ?? null,
+      switchSignIn: null,
       title: welcomeCopy.unreachableAccountTitle,
     };
   }
@@ -124,8 +162,11 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
     failure: props.failure ?? accountFailure,
     footer: null,
     macLink: null,
+    mismatchLine: null,
     mode: "signed-out",
+    signInLine: null,
     signedInAs: null,
+    switchSignIn: null,
     title: welcomeCopy.title,
   };
 }
