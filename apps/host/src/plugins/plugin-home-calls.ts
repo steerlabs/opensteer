@@ -137,8 +137,7 @@ export class PluginHomeCalls {
               : undefined;
           const admit =
             caller && execution
-              ? (write: boolean) =>
-                  this.#options.mayCall(caller, input.plugin, execution.id, write)
+              ? (write: boolean) => this.#options.mayCall(caller, input.plugin, execution.id, write)
               : undefined;
           const result = await callOwnPluginTool(
             {

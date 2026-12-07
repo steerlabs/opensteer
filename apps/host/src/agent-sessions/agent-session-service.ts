@@ -1276,6 +1276,7 @@ export class AgentSessionService {
     running: Promise<DirectOperationResult<Result>>,
   ): Promise<DirectOperationResult<Result>> {
     if (!operation.passwordsApproval) return running;
+    const holdMs = operation.hold === false ? 0 : this.#holdMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -1293,7 +1294,7 @@ export class AgentSessionService {
                 }),
               reject,
             );
-          }, operation.hold === false ? 0 : this.#holdMs);
+          }, holdMs);
           timer.unref();
         }),
       ]);
