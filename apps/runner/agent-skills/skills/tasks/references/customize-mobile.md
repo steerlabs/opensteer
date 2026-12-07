@@ -44,8 +44,29 @@ version keeps the standard interface: one build reaches the phones of one app ve
 platform. A build that crashes before its first screen is set aside:
 that launch ends, and the phone opens the standard interface from then on.
 
-After a Home update, rebase the branch onto the new `sourceRevision`, then export, resolve and
-publish again.
+Keep the clone and its `custom-mobile` branch where they are: the Home's updates look for them
+there.
+
+## Updating
+
+A Home update leaves the published build as it is; `opensteer_state` shows it `behind` (made for an
+earlier Opensteer). When a release stops serving it, or a phone reports a runtime version the
+build was not made for (its app was updated from the store), the Home starts a task to update it;
+the person can also start one with Update in Settings, or you with `ui.update`. In an update task:
+
+1. Read `opensteer_state` with `area: "ui"` for the Home's `sourceRevision` and
+   `phoneRuntimeVersions`.
+2. Find the clone at `<Agent home>/ui/opensteer`, branch `custom-mobile`. If it is not there, look
+   for it in Agent home; if you cannot find it, say so in the task and stop.
+3. Run `git fetch origin` and `git rebase <sourceRevision>` on the branch. Settle conflicts whose
+   answer is clear. When one is the person's choice (a screen they customized was redesigned),
+   ask with `ask_person` instead of guessing.
+4. Install, typecheck (`pnpm --filter @opensteer/mobile typecheck`) and export as in step 4 above.
+5. Publish as in step 5 above, from the update task, for the runtime versions the person's phones
+   run now: the new build keeps the agent connection behind the one it replaces.
+
+Until you publish, the person keeps what they had. If you cannot finish, say what stopped you in
+the task.
 
 A mobile interface uses plugins the same way as the web one: `callPluginTool` (the `plugins.call`
 RPC) for a plugin's tools and `plugins.page.view` to show its page in a web view.

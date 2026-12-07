@@ -33,14 +33,15 @@ The Home reports the exact commit it was built from (`sourceRevision`, the relea
 `OPENSTEER_SOURCE_REVISION`; in development, the checkout's `HEAD`) and its `hostApiVersion`.
 The repository is public. An agent customizes the UI by cloning
 `https://github.com/steerlabs/opensteer` at that commit into Agent home (for example
-`<Agent home>/ui/opensteer`, branch `custom`), editing `apps/web` or `apps/mobile`, building with
-the repository's own build, and publishing the output. When the Home updates, the agent rebases
-its branch onto the new `sourceRevision`, rebuilds and publishes again. Git is the merge tool;
-Opensteer ships no source bundle and no UI kit.
+`<Agent home>/ui/opensteer`, branch `custom` for web and `custom-mobile` for mobile), editing
+`apps/web` or `apps/mobile`, building with the repository's own build, and publishing the output.
+An update (below) rebases that branch onto the Home's new `sourceRevision`, rebuilds and publishes
+again. Git is the merge tool; Opensteer ships no source bundle and no UI kit. The convention is how
+an update task finds the source: the Home records no source location.
 
 ### Publishing
 
-Two commands through the door, both admitted by `admitCommand`:
+Three commands through the door, each admitted by `admitCommand`:
 
 - `ui.publish { platform: "web" | "mobile", path, activate?, runtimeVersions? }` stores a build from a folder in
   Agent home on the Home's own computer (default `activate: true`). For mobile, supply
@@ -48,9 +49,14 @@ Two commands through the door, both admitted by `admitCommand`:
   export whose `metadata.json` names the corresponding bundles.
 - `ui.activate { platform, buildId: string | null }` makes a stored build active; `null` returns to the
   stock UI. Rolling back is activating an earlier build.
+- `ui.update { platform }` starts an update of the active build (see Updates) and answers with
+  its task (`taskId`). While an update of that build is still at work, it answers with that task.
 
-A read (`ui.get`) returns `sourceRevision`, `hostApiVersion`, and per platform the active build
-and the kept builds. Agents read the same through `opensteer_state` with `area: "ui"`.
+A read (`ui.get`) returns `sourceRevision`, `hostApiVersion`, and per platform the active build,
+the kept builds, and the task updating the active build (`updateTaskId`, while that task is
+listed). Each build says whether it is served (`compatible`) and whether it was made for an
+earlier Opensteer than the Home's (`behind`). Agents read the same through `opensteer_state` with
+`area: "ui"`.
 Signed-in owner clients fetch the manifest at `/v1/ui/builds/:buildId/manifest` and individual
 files at `/v1/ui/builds/:buildId/files/*`.
 
@@ -84,10 +90,43 @@ build (platform, files with sha256/size/content type, the `hostApiVersion` the H
 publish, author, time; for mobile, its runtime version and per-platform launch asset). The last
 ten builds per platform and the active one are kept.
 
-**Compatibility:** a build is served only while the Home still accepts its `hostApiVersion`
-(`minimumHostApiVersion ≤ build.hostApiVersion`). Otherwise the stock UI is served and the person
-and agent are told the build is for an older Home; activating such a build is refused
-(`bad_request`). A wire change can never leave a broken UI.
+**Compatibility:** a build is served only while its `hostApiVersion` meets both minimums in
+`packages/deployment-authority/src/authority.ts`: `minimumHostApiVersion`, the oldest apps the
+Home still answers, and `minimumUiBuildApiVersion`, which a release raises to its own
+`hostApiVersion` for a big redesign or a security fix in the interface. Otherwise the stock UI is
+served and the person and agent are told the build is for an earlier Opensteer; activating such a
+build is refused (`bad_request`). A wire change can never leave a broken UI.
+
+### Updates
+
+An ordinary Home update never changes a custom interface: the build stays served, and Settings →
+Interface (web and mobile) says it was built for an earlier Opensteer and offers **Update**
+(`ui.update`). Agents see the same in `ui.get` and `opensteer_state`.
+
+The Home starts the update itself, asking no one first, when it stops serving the active build
+for a reason a rebuild fixes: either minimum rises past it, or a phone reports a runtime version
+the active mobile build was not made for (the app was updated from the store). Each cause starts
+at most one update per platform (`ui_updates`, one row per platform and cause): a Home restart, or
+the person stopping or marking the task Done, never starts it again; a new cause (a later minimum,
+another runtime) starts a new one. Nothing starts while the stock interface is active.
+
+An update is an ordinary task of the person's on the Home's computer, in Agent home, with the
+access mode and model their new tasks get. Its first message is the Home's own (a platform
+message): why it started, the build and Home facts, and the steps in "Updating" of the customize
+guides: find the source (`<Agent home>/ui/opensteer`, branch `custom` or `custom-mobile`; if it is
+not there, say so in the task), fetch the Home's `sourceRevision` and rebase, settle conflicts and
+ask the person with `ask_person` when a choice is theirs, install, typecheck and build, then
+publish and activate. It finishes quietly: its reply sends no notification, while an ask or a
+failure notifies as any task's does. Meanwhile the person keeps what they had (the build, or the
+stock interface when the build is no longer served), and a failed update changes nothing. An
+update that cannot start yet (no AI account, the Home's computer not connected) stays recorded
+and starts once it can.
+
+The update keeps the replaced build's connections: a build the update task publishes or activates
+records the connections that published and activated the build it replaces, never the person, so
+that agent's Disconnect still reverts it. When that connection has ended, the update publishes
+nothing (`interface-connection-ended`), and an ended connection's build was already replaced by
+the stock one, which starts no update.
 
 ### Web
 
@@ -107,8 +146,8 @@ stale file, and a bundler's naming needs no rule. The cost is one conditional re
 page loads (about 26 for the first screen of the stock web app). Files read by build id
 (`/v1/ui/builds/:buildId/files/*`) never change under that id and stay immutable. Safe mode
 (`/?safe-mode=1`) sets a session cookie that serves the stock UI; the stock UI shows, on every
-page, that it stands in for a published build (in safe mode, or because the build is for an older
-Home) and the way out. Where a gateway serves web files outside the Host (the
+page, that it stands in for a published build (in safe mode, or because the build was made for an
+earlier Opensteer) and the way out. Where a gateway serves web files outside the Host (the
 Linux Home's Caddy), it forwards the UI to the Host so the same rule applies everywhere.
 
 ### Desktop

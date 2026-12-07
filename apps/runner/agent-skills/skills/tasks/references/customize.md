@@ -9,8 +9,8 @@
    `pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist"`.
 4. Call `opensteer_command` with `type: "ui.publish"`, `platform: "web"` and
    `path: "ui/web-dist"`. Open the Home to verify it and check the active build in `opensteer_state`.
-5. After a Home update, fetch and rebase the branch onto the new `sourceRevision`, then rebuild
-   and publish it again.
+
+Keep the clone and its `custom` branch where they are: the Home's updates look for them there.
 
 Keep the build's output files content-hashed under `assets/` (Vite's default names, such as
 `assets/index-3f9a1c2e.js`): the Home caches those for a year and keeps serving them from earlier
@@ -25,6 +25,25 @@ interface. Open `/?safe-mode=1` to use the standard interface in this browser an
 `/?safe-mode=0` to leave safe mode.
 
 The desktop app shows the Home's web interface, so it picks up the published web build too.
+
+### Updating
+
+A Home update leaves the published build as it is; `opensteer_state` shows it `behind` (made for an
+earlier Opensteer). When a release stops serving it, the Home starts a task to update it; the
+person can also start one with Update in Settings, or you with `ui.update`. In an update task:
+
+1. Read `opensteer_state` with `area: "ui"` for the Home's `sourceRevision`.
+2. Find the clone at `<Agent home>/ui/opensteer`, branch `custom`. If it is not there, look for it
+   in Agent home; if you cannot find it, say so in the task and stop.
+3. Run `git fetch origin` and `git rebase <sourceRevision>` on the branch. Settle conflicts whose
+   answer is clear. When one is the person's choice (a screen they customized was redesigned),
+   ask with `ask_person` instead of guessing.
+4. Install, typecheck (`pnpm --filter @opensteer/web typecheck`) and build as in step 3 above.
+5. Publish as in step 4 above, from the update task: the new build keeps the agent connection
+   behind the one it replaces.
+
+Until you publish, the person keeps what they had. If you cannot finish, say what stopped you in
+the task.
 
 A custom interface can use plugins: call a plugin's declared tools with the `plugins.call` RPC
 (`callPluginTool` in `packages/client`) and embed a plugin's page with `plugins.page.view`, which
