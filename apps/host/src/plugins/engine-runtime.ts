@@ -12,7 +12,12 @@ import {
   type PluginResourceCategory,
 } from "@opensteer/protocol";
 import { CurrentPluginRequest } from "./engine-authority.js";
-import { engineHomeControls, homeInvocation, type EngineHomeOptions } from "./engine-home-calls.js";
+import {
+  engineHomeCall,
+  engineHomeControls,
+  homeInvocation,
+  type EngineHomeOptions,
+} from "./engine-home-calls.js";
 import { projectDirectPluginTools } from "./local-tool-results.js";
 import {
   agentDefinitions,
@@ -318,10 +323,24 @@ export async function startEngine(
         // (64 loaded, five idle minutes); each holds its own heap in workerd.
         process.env.PLUGIN_ENGINE_APP_WORKERS ??= "16";
         process.env.PLUGIN_ENGINE_APP_WORKER_IDLE_SECONDS ??= "120";
+        const home: EngineHomeOptions = {
+          homeCall: (input) => callback("homeCall", input),
+          changed: (plugin) => callback("changed", { plugin }),
+          deployment: (app, build) => engineDeploymentOfBuild(sql, app, build),
+        };
         const local = yield* workerdApps({
           directory: join(config.directory, "workerd"),
           blobs,
           pluginEngine: Deferred.await(ready),
+          // A step's Home calls are named by its run and step, the same on every attempt.
+          stepHome: ({ app, build, run, step, seq, command }) =>
+            engineHomeCall(
+              home,
+              { app, build },
+              { invocation: `workflow:${run}:${step}` },
+              seq,
+              command,
+            ),
           encryptionKey: Redacted.make(config.secret),
           ...(config.npmRegistry === undefined ? {} : { npmRegistry: config.npmRegistry }),
           ...(config.selfOrigin === undefined ? {} : { selfOrigin: config.selfOrigin }),
@@ -511,11 +530,6 @@ export async function startEngine(
               .pipe(Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })));
             return yield* work;
           });
-        const home: EngineHomeOptions = {
-          homeCall: (input) => callback("homeCall", input),
-          changed: (plugin) => callback("changed", { plugin }),
-          deployment: (app, build) => engineDeploymentOfBuild(sql, app, build),
-        };
         /** The engine stamps `ctx.opensteer`; the isolate never names who is calling. */
         const withHome = <I extends { readonly app: string; readonly build: string }>(
           input: I,
@@ -544,28 +558,8 @@ export async function startEngine(
             Effect.flatMap(withHome(input, true), (input) =>
               dispatch(input, true, nativeRuntime.webhook(input)),
             ),
-          workflow: (input) => {
-            // A step's Home calls are named by its run and step, the same on every attempt.
-            const run = input.workflow;
-            const stepped =
-              run === undefined
-                ? input
-                : {
-                    ...input,
-                    workflow: {
-                      ...run,
-                      opensteer: (step: string) =>
-                        engineHomeControls(home, input, {
-                          invocation: `workflow:${run.runId}:${step}`,
-                        }),
-                    },
-                  };
-            return dispatch(
-              stepped,
-              input.command.operation !== "workflows",
-              nativeRuntime.workflow(stepped),
-            );
-          },
+          workflow: (input) =>
+            dispatch(input, input.command.operation !== "workflows", nativeRuntime.workflow(input)),
         });
         const scheduleWork = new Map<
           string,
@@ -1242,8 +1236,8 @@ export async function startEngine(
                 const deployed = Effect.gen(function* () {
                   return origin === undefined
                     ? yield* app === undefined
-                      ? engine.apps.deployAs({ owner, id, name: name ?? "Plugin", files })
-                      : engine.apps.deploy({ owner, app, files })
+                        ? engine.apps.deployAs({ owner, id, name: name ?? "Plugin", files })
+                        : engine.apps.deploy({ owner, app, files })
                     : yield* engine.apps
                         .copyAs({
                           owner,
