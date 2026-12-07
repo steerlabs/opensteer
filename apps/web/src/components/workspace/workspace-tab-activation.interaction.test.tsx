@@ -10,7 +10,7 @@ it("links a stopped plugin tab to its settings", async () => {
   await mount("/");
   await act(async () => {
     const tab = await client.openTab({ kind: "plugin", pluginId });
-    goTo!(`/?panel=browser&tab=${tab.tabId}`);
+    await goTo!(`/?panel=browser&tab=${tab.tabId}`);
   });
   const state = await vi.waitFor(() => element(".place--opensteer-app:not([hidden]) .place-state"));
   expect(state.textContent).toContain("This plugin's server is stopped.");
