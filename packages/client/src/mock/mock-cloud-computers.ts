@@ -69,6 +69,14 @@ function view(
           { id: "claim", state: "pending" },
         ],
       };
+    case "waiting-for-opensteer":
+      return {
+        id,
+        egress: "assigned",
+        status,
+        adoptsDeploymentId: DeploymentIdSchema.parse(deploymentId),
+        region,
+      };
     case "ready":
       return {
         id,

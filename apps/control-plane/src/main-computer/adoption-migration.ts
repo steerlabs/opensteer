@@ -15,6 +15,10 @@ export const cloudComputerAdoptionMigration: Migration = {
         add column adopt_deployment_id text references public.deployments(id) on delete set null,
         add column billing_lapsed_at timestamptz
     `.execute(database);
+    await sql`
+      alter table public.cloud_computer_checkouts
+        add column adopt_deployment_id text references public.deployments(id) on delete set null
+    `.execute(database);
     // A computer already suspended for billing lapsed no later than now.
     await sql`
       update public.cloud_computers

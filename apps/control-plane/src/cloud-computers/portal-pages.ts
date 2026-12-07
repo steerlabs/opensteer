@@ -148,19 +148,26 @@ export function cloudComputerLandingBody(input: {
   const status =
     computer.status === "ready"
       ? row({ icon: "server", title: cloudWords("cloud.status.running"), tone: "ok" })
-      : computer.status === "suspended"
+      : computer.status === "waiting-for-opensteer"
         ? row({
             icon: "server",
-            title: cloudWords("cloud.status.suspended"),
-            detail: cloudComputerReason(computer),
-            tone: "muted",
+            title: "Waiting for Opensteer",
+            detail: "Move Opensteer to your Cloud Computer from the Mac running it.",
+            tone: "busy",
           })
-        : row({
-            icon: "server",
-            title: cloudWords("cloud.status.attention"),
-            detail: cloudComputerReason(computer),
-            tone: "warn",
-          });
+        : computer.status === "suspended"
+          ? row({
+              icon: "server",
+              title: cloudWords("cloud.status.suspended"),
+              detail: cloudComputerReason(computer),
+              tone: "muted",
+            })
+          : row({
+              icon: "server",
+              title: cloudWords("cloud.status.attention"),
+              detail: cloudComputerReason(computer),
+              tone: "warn",
+            });
   const address =
     computer.status === "ready"
       ? row({

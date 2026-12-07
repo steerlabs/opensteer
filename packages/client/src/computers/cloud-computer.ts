@@ -119,13 +119,15 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
   const status: CloudComputerStatusView =
     view.status === "ready"
       ? { label: cloudWords("cloud.status.running"), tone: "good", reason: null }
-      : view.status === "preparing"
-        ? { label: cloudWords("cloud.status.preparing"), tone: "neutral", reason: null }
-        : view.status === "suspended"
-          ? { label: cloudWords("cloud.status.suspended"), tone: "neutral", reason }
-          : view.status === "needs_attention"
-            ? { label: cloudWords("cloud.status.attention"), tone: "attention", reason }
-            : { label: "Deleted", tone: "neutral", reason: null };
+      : view.status === "waiting-for-opensteer"
+        ? { label: "Waiting for Opensteer", tone: "neutral", reason: null }
+        : view.status === "preparing"
+          ? { label: cloudWords("cloud.status.preparing"), tone: "neutral", reason: null }
+          : view.status === "suspended"
+            ? { label: cloudWords("cloud.status.suspended"), tone: "neutral", reason }
+            : view.status === "needs_attention"
+              ? { label: cloudWords("cloud.status.attention"), tone: "attention", reason }
+              : { label: "Deleted", tone: "neutral", reason: null };
   const deletionPending =
     view.status === "needs_attention" && view.reasonCode === "cloud-computer-deletion-pending";
   const browserIp: CloudComputerBrowserIpView =

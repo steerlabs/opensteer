@@ -549,6 +549,11 @@ export const CloudComputerViewSchema = z.discriminatedUnion("status", [
     status: z.literal("preparing"),
     steps: z.array(CloudComputerPreparationStepSchema).optional(),
   }),
+  z.object({
+    ...cloudComputerViewFields,
+    status: z.literal("waiting-for-opensteer"),
+    adoptsDeploymentId: DeploymentIdSchema,
+  }),
   z.object({ ...cloudComputerViewFields, status: z.literal("ready"), address: httpsUrl }),
   z.object({
     ...cloudComputerViewFields,

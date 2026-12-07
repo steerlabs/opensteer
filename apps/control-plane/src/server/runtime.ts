@@ -52,6 +52,7 @@ import {
   leaseTransfer,
   transferProtectedBackups,
 } from "../main-computer/transfers.js";
+import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
 import { S3BackupStorage } from "../main-computer/backup-storage.js";
 import { GoogleKmsBackupKeyring, LocalBackupKeyring } from "../main-computer/keyring.js";
 
@@ -213,6 +214,9 @@ export async function startControlPlane(
           backups: deploymentBackups,
           operationKey: config.adoptionOperationKey,
           issuer: config.publicOrigin,
+          ...(cloudComputers
+            ? { cloudComputers: cloudComputerTransfers(() => runBilling()) }
+            : {}),
           settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
         })
       : undefined;

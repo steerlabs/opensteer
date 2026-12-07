@@ -267,6 +267,9 @@ export async function createControlPlaneServer(
   if (dependencies.cloudComputers) {
     registerCloudComputerRoutes(app, {
       ...dependencies.cloudComputers,
+      ...(dependencies.mainComputer?.transfers
+        ? { transfers: dependencies.mainComputer.transfers }
+        : {}),
       authenticator: dependencies.authenticator,
       authenticateHostCredential: (authorization) =>
         dependencies.store.authenticateHostCredential(authorization),

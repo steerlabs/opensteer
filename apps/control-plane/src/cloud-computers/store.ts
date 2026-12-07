@@ -355,7 +355,13 @@ export class CloudComputerStore {
           throw new ControlPlaneError("conflict", "You already have a checkout in progress.", {
             reason: "cloud-computer-checkout-in-progress",
           });
-        await requireOpensteerSlotForCloudComputer(tx, accountId, requestId, existing, now);
+        const adopts = await requireOpensteerSlotForCloudComputer(
+          tx,
+          accountId,
+          requestId,
+          existing,
+          now,
+        );
         if (!existing) {
           const target = await tx
             .selectFrom("cloudComputerBackupTargets")
@@ -392,6 +398,7 @@ export class CloudComputerStore {
             createdAt: now,
             lastStripeAttemptAt: now,
             targetComputerId: existing?.id ?? null,
+            adoptDeploymentId: adopts ?? null,
             expiresAt,
             returnUrl: this.#options.returnUrl?.toString() ?? null,
           })
@@ -401,7 +408,13 @@ export class CloudComputerStore {
           throw new ControlPlaneError("conflict", "This checkout expired", {
             reason: "cloud-computer-checkout-expired",
           });
-        await requireOpensteerSlotForCloudComputer(tx, accountId, requestId, existing, now);
+        const adopts = await requireOpensteerSlotForCloudComputer(
+          tx,
+          accountId,
+          requestId,
+          existing,
+          now,
+        );
         await tx
           .updateTable("cloudComputerCheckouts")
           .where("accountId", "=", accountId)
@@ -768,6 +781,7 @@ export class CloudComputerStore {
       await this.#createComputer(tx, {
         id,
         accountId,
+        adoptDeploymentId: attempt.adoptDeploymentId,
         billing,
         renewsAt: subscriptionRenewal(subscription, billing),
         stripeCheckoutId: checkout.id,
@@ -818,6 +832,7 @@ export class CloudComputerStore {
     paid: {
       id: CloudComputerId;
       accountId: ControlPlaneAccountId;
+      adoptDeploymentId?: string | null;
       billing: BillingStatus;
       renewsAt?: Date | null;
       stripeCheckoutId: string;
@@ -830,14 +845,12 @@ export class CloudComputerStore {
     const now = this.#now();
     const { config, cipher } = this.#options;
     const setupCode = newSecret();
-    // Bought while the account's Opensteer runs on a Mac: this computer is where it moves.
-    const adopts = await movableDeployment(tx, paid.accountId);
     await tx
       .insertInto("cloudComputers")
       .values({
         id: paid.id,
         accountId: paid.accountId,
-        adoptDeploymentId: adopts ?? null,
+        adoptDeploymentId: paid.adoptDeploymentId ?? null,
         stripeCheckoutId: paid.stripeCheckoutId,
         stripeCustomerId: paid.stripeCustomerId,
         stripeSubscriptionId: paid.stripeSubscriptionId,
@@ -1149,7 +1162,11 @@ export class CloudComputerStore {
     const lapsed = await this.#db
       .selectFrom("cloudComputers")
       .select("id")
-      .where("billingLapsedAt", "<", new Date(this.#now().getTime() - billingLapseKeptMilliseconds))
+      .where(
+        "billingLapsedAt",
+        "<=",
+        new Date(this.#now().getTime() - billingLapseKeptMilliseconds),
+      )
       .where("billingStatus", "!=", "active")
       .where("deletionRequestedAt", "is", null)
       .where("tombstonedAt", "is", null)
@@ -1296,6 +1313,7 @@ export class CloudComputerStore {
       await tx
         .updateTable("cloudComputers")
         .set({
+          adoptDeploymentId: null,
           deploymentId: null,
           hostKeyFingerprint: null,
           deletionRequestedAt: now,
@@ -3673,6 +3691,7 @@ async function requireOpensteerSlotForCloudComputer(
       `${cloudWords("cloud.reason.account-opensteer-exists")} ${cloudWords("cloud.next.account-opensteer-exists")}`,
       { reason: "account-opensteer-exists" },
     );
+  return movable;
 }
 
 /** The account's Opensteer when it runs anywhere but one of its Cloud Computers: a Mac's. */
@@ -3880,7 +3899,29 @@ function view(
     };
   }
   // Waiting for the account's Opensteer to move onto it.
-  if (row.adoptDeploymentId) return { ...base, status: "preparing", steps: preparationSteps(row) };
+  if (row.adoptDeploymentId) {
+    if (row.phase === "failed")
+      return {
+        ...base,
+        status: "needs_attention",
+        reason: cloudComputerSetupIssue(row.lastError),
+        reasonCode: "cloud-computer-provisioning-failed",
+      };
+    if (row.oidcClientId)
+      return {
+        ...base,
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: DeploymentIdSchema.parse(row.adoptDeploymentId),
+      };
+    if (row.bootstrapExpiresAt && row.bootstrapExpiresAt <= now)
+      return {
+        ...base,
+        status: "needs_attention",
+        reason: cloudWords("cloud.reason.bootstrap-expired"),
+        reasonCode: "cloud-computer-bootstrap-expired",
+      };
+    return { ...base, status: "preparing", steps: preparationSteps(row) };
+  }
   // Ready means claimed for its Account.
   if (row.phase === "ready" && row.bootstrapReceiptAt)
     return { ...base, status: "ready", address: `https://${row.hostname}` };

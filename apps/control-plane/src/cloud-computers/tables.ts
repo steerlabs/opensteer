@@ -116,6 +116,7 @@ export interface CloudComputerCheckoutTable {
   createdAt: Timestamp;
   lastStripeAttemptAt: NullableTimestamp;
   targetComputerId: CloudComputerId | null;
+  adoptDeploymentId: Generated<string | null>;
   paidAt: Generated<Date | null>;
   returnUrl: Generated<string | null>;
   stripeSessionId: string | null;

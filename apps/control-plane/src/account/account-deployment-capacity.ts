@@ -120,6 +120,9 @@ export async function accountOpensteerSlots(
             .selectFrom("deployments as listed")
             .select("listed.id")
             .where("listed.ownerAccountId", "=", accountId)
+            .$if(deploymentId !== undefined, (query) =>
+              query.where("listed.id", "!=", deploymentId!),
+            )
             // Holding the listed Opensteer, or bought to take it over: the same one slot.
             .where(
               sql<boolean>`${sql.ref("listed.id")} in (${sql.ref("computer.deploymentId")}, ${sql.ref("computer.adoptDeploymentId")})`,

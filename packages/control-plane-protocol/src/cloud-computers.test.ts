@@ -196,8 +196,15 @@ describe("Cloud Computer view facts", () => {
       status: "suspended",
       reason: "Your subscription needs attention.",
       reasonCode: "cloud-computer-billing-problem",
+      lapseDeletesAt: "2027-02-14T00:00:00.000Z",
     };
     expect(CloudComputerViewSchema.parse(suspended)).toEqual(suspended);
+    const waiting = {
+      ...preparing,
+      status: "waiting-for-opensteer",
+      adoptsDeploymentId: identity.deploymentId,
+    };
+    expect(CloudComputerViewSchema.parse(waiting)).toEqual(waiting);
   });
 
   it.each([
