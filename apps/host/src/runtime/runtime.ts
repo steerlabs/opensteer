@@ -2508,6 +2508,7 @@ export async function createHostRuntime(
           installed: (owner) => pluginStore.packages(owner),
         }),
       },
+      packages: pluginStore,
     });
     serverSources = sources;
     // The Runner registry is made after the servers it serves; nothing asks before it exists.
@@ -2736,6 +2737,7 @@ export async function createHostRuntime(
       actorUserId: null,
       requestId: "startup:ensure-built-in-integrations",
     });
+    await sources.upgradePackages();
     await store.recoverThreadWorkQueues();
     await store.restartExecutionLeases(new Date(executionNow() + config.executionLeaseMs));
     finishLoop.start();

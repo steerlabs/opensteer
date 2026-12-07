@@ -1025,6 +1025,61 @@ export class PluginStore {
       .execute();
   }
 
+  /** The digests of packages stored before a version recorded the format of its digest. */
+  async packagesWithoutFormat(): Promise<readonly string[]> {
+    const rows = await this.database
+      .selectFrom("pluginVersions")
+      .select("packageDigest as digest")
+      .distinct()
+      .where("packageDigest", "is not", null)
+      .where("packageFormat", "is", null)
+      .orderBy("packageDigest")
+      .$narrowType<{ digest: NotNull }>()
+      .execute();
+    return rows.map(({ digest }) => digest);
+  }
+
+  /**
+   * A package's same files, named by the digest they make in `format`: every version that named
+   * them by `from` before it recorded a format, with its server's launch and its placement, names
+   * them by `to`.
+   */
+  async renamePackage(input: {
+    readonly from: string;
+    readonly to: string;
+    readonly format: string;
+  }): Promise<void> {
+    await commitPersonalMutation(this.database, async (tx) => {
+      const plugins = await tx
+        .selectFrom("plugins")
+        .select("id")
+        .where("id", "in", (eb) =>
+          eb
+            .selectFrom("pluginVersions")
+            .select("pluginId")
+            .where("packageDigest", "=", input.from)
+            .where("packageFormat", "is", null),
+        )
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute();
+      if (!plugins.length) return;
+      const ids = plugins.map(({ id }) => id);
+      await sql`update plugin_versions set package_digest = ${input.to}, package_format = ${input.format},
+        server = (
+          select case when launched->>'snapshotDigest' = ${input.from}
+            then jsonb_set(launched, '{snapshotDigest}', to_jsonb(${input.to}::text)) else launched end
+          from (select case when server->'launch'->>'packageDigest' = ${input.from}
+            then jsonb_set(server, '{launch,packageDigest}', to_jsonb(${input.to}::text))
+            else server end as launched) renamed
+        )
+        where plugin_id = any(${ids}::text[]) and package_digest = ${input.from}
+          and package_format is null`.execute(tx);
+      await sql`update plugin_servers set launch_digest = ${input.to}
+        where plugin_id = any(${ids}::text[]) and launch_digest = ${input.from}`.execute(tx);
+    });
+  }
+
   async activeSandbox(
     owner: UserId,
     pluginId: string,

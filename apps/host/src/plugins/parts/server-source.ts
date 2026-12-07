@@ -3,6 +3,8 @@ import {
   localServerRegistrationFile,
   maximumLocalServerFolderFiles,
   packageRegisteredServer,
+  pluginPackageFormat,
+  readPluginSnapshot,
   readVerifiedPluginSnapshot,
   storePluginSnapshot,
   type LocalServerPackageRegistration,
@@ -16,7 +18,7 @@ import {
   type ComputerFolder,
   type RunnerId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import type { OpensteerStore, PluginStore } from "@opensteer/database";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import type { AppRuntimeSpec } from "@opensteer/protocol";
@@ -203,6 +205,8 @@ export interface ServerSourceOptions {
     readonly tokens: PluginPackagesTokenService;
     readonly stillGranted: (scope: PackageScope, digest: string) => Promise<boolean>;
   };
+  /** The packages whose versions name them without a digest format. */
+  readonly packages?: Pick<PluginStore, "packagesWithoutFormat" | "renamePackage">;
 }
 
 export class ServerSources {
@@ -238,6 +242,27 @@ export class ServerSources {
     if (launch)
       await packageRegisteredServer(root, join(this.options.snapshotDirectory, "plugin-data"));
     return basename(root);
+  }
+
+  /**
+   * A package stored before its version recorded the format of its digest is named by a digest
+   * no reader accepts now. Each is stored again, once, under the digest its files make today, and
+   * the versions and server launches that named it name that one.
+   */
+  async upgradePackages(): Promise<void> {
+    for (const from of (await this.options.packages?.packagesWithoutFormat()) ?? []) {
+      let to: string;
+      try {
+        const files = await readPluginSnapshot(
+          join(this.options.snapshotDirectory, digestSchema.parse(from)),
+        );
+        to = basename(await storePluginSnapshot(this.options.snapshotDirectory, files));
+      } catch (error) {
+        console.warn(`The plugin package ${from} could not be stored again`, error);
+        continue;
+      }
+      await this.options.packages!.renamePackage({ from, to, format: pluginPackageFormat });
+    }
   }
 
   packageSource(spec: AppRuntimeSpec): AppRuntimeSpec["packageSource"] {
