@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createId, type AuthSessionId, type RunnerId, type UserId } from "@opensteer/core";
 import {
   deviceAccess,
+  deviceAllowed,
   machineAccessPolicyDefault,
   type DeviceInitialAccess,
 } from "@opensteer/protocol";
@@ -163,6 +164,28 @@ async function policy(runnerId: RunnerId) {
     .where("id", "=", DeviceIdSchema.parse(runnerId))
     .executeTakeFirstOrThrow();
 }
+
+it("starts a device added without choices with every capability not yet allowed", async () => {
+  const target = await device();
+  const stored = (await policy(target.runnerId)).accessPolicy;
+  expect(stored).toMatchObject({
+    use: false,
+    browser: false,
+    apps: false,
+    agents: false,
+    reach: "nobody",
+    commands: false,
+  });
+  // Turning the device on allows nothing nobody chose: agents ask first.
+  expect(deviceAllowed({ ...stored, use: true })).toEqual({
+    use: true,
+    browser: false,
+    apps: false,
+    files: false,
+    commands: false,
+    agents: false,
+  });
+});
 
 it("preserves false switches in old-shaped updates and fingerprints stale retry intent", async () => {
   const target = await device({ browser: false, apps: false, files: true });

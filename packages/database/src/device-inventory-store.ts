@@ -290,9 +290,12 @@ export async function upsertSelfDeviceInTransaction(
       ownerKind: runner.ownerKind,
       ownerUserId: runner.ownerUserId,
       ...values,
-      // The main computer has no "Let agents use" switch: it is always in use.
+      // The main computer has no "Let agents use" switch: it is always in use, and its Browser
+      // and Run tasks are fixed on; Screen & apps starts allowed there.
       accessPolicy: jsonValue(
-        classification.kind === "home" ? { ...initialPolicy, use: true } : initialPolicy,
+        classification.kind === "home"
+          ? { ...initialPolicy, use: true, browser: true, apps: true, agents: true }
+          : initialPolicy,
       ),
       accessPolicyRevision: 1,
       ...(mergedHelloFacts
