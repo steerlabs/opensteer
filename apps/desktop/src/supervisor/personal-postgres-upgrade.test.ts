@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -192,6 +192,76 @@ describe("upgradePersonalPostgres", () => {
     expect(await readFile(path.join(archivedPg17, "PG_VERSION"), "utf8")).toBe("17\n");
   });
 
+  it("makes both renames durable in every affected directory before the journal says swapped", async () => {
+    const fixture = await createFixture({ databases: ["postgres"] });
+    const events: string[] = [];
+    const snapshotsDir = path.join(fixture.deploymentRoot, "snapshots");
+    const workDir = path.join(fixture.deploymentRoot, "postgres-upgrade-work");
+
+    const result = await upgradePersonalPostgres({
+      ...fixture.input(),
+      onStep: (step) => {
+        events.push(`step:${step}`);
+      },
+      syncDirectory: async (directory) => {
+        events.push(`sync:${directory}`);
+      },
+    });
+
+    const swappedAt = events.indexOf("step:swapped");
+    const syncedBeforeSwapped = events
+      .slice(events.indexOf("step:swapping"), swappedAt)
+      .filter((event) => event.startsWith("sync:"))
+      .map((event) => event.slice("sync:".length));
+    expect(syncedBeforeSwapped).toEqual(
+      expect.arrayContaining([
+        fixture.deploymentRoot,
+        path.join(snapshotsDir, result.snapshotName),
+        workDir,
+      ]),
+    );
+  });
+
+  it("stops at swapped recovery with everything untouched when the disk lost the swap", async () => {
+    const fixture = await createFixture({ databases: ["postgres"] });
+    let snapshotName = "";
+    await expect(
+      upgradePersonalPostgres({
+        ...fixture.input(),
+        onStep: async (step) => {
+          if (step !== "swapped") return;
+          snapshotName = (await readPostgresUpgradeJournal(fixture.deploymentRoot))!.snapshotName;
+          throw new Error("power loss");
+        },
+      }),
+    ).rejects.toThrow("power loss");
+    // Simulate the renames never reaching the disk: PG 17 back live, PG 18 back in staging.
+    const snapshotPostgres = path.join(
+      fixture.deploymentRoot,
+      "snapshots",
+      snapshotName,
+      "postgres",
+    );
+    const staged = path.join(fixture.deploymentRoot, "postgres-upgrade-work", "postgres-next");
+    await rename(fixture.postgresDir, staged);
+    await rename(snapshotPostgres, fixture.postgresDir);
+
+    await expect(finalizeInterruptedPostgresUpgrade(fixture.deploymentRoot)).rejects.toBeInstanceOf(
+      PersonalDatabaseUpgradeError,
+    );
+    await expect(upgradePersonalPostgres(fixture.input())).rejects.toBeInstanceOf(
+      PersonalDatabaseUpgradeError,
+    );
+
+    expect(await readFile(path.join(fixture.postgresDir, "PG_VERSION"), "utf8")).toBe("17\n");
+    expect(await readFile(path.join(fixture.postgresDir, "sentinel.txt"), "utf8")).toBe(
+      "pg17-data",
+    );
+    await expect(assertPersonalSnapshotReady(fixture.postgresDir)).resolves.toBeUndefined();
+    expect(await readFile(path.join(staged, "PG_VERSION"), "utf8")).toBe("18\n");
+    expect((await readPostgresUpgradeJournal(fixture.deploymentRoot))?.step).toBe("swapped");
+  });
+
   it("finalizes an interrupted journal left after manifest commit", async () => {
     const fixture = await createFixture({ databases: ["postgres"] });
     await expect(
@@ -233,6 +303,38 @@ describe("upgradePersonalPostgres", () => {
     expect(await readFile(path.join(fixture.postgresDir, "PG_VERSION"), "utf8")).toBe("18\n");
     expect(retried.databases).toEqual(["postgres", "second"]);
   });
+
+  it("keeps database names exactly, whitespace and all, without reading the diagnostic log", async () => {
+    const names = ["postgres", " leading", "trailing ", "tab\tinside", "line\nbreak", "ünïcode"];
+    const fixture = await createFixture({ databases: names });
+
+    const result = await upgradePersonalPostgres(fixture.input());
+
+    expect(result.databases).toEqual(names);
+    const restored = JSON.parse(
+      await readFile(path.join(fixture.postgresDir, "restored.json"), "utf8"),
+    ) as { restored: string[] };
+    expect(restored.restored).toEqual(names);
+  });
+
+  it.each([{ loseDatabaseOnRestore: "second" }, { loseTableOnRestore: "second" }])(
+    "refuses the swap when the restored cluster differs from PostgreSQL 17 (%o)",
+    async (loss) => {
+      const fixture = await createFixture({ databases: ["postgres", "second"], ...loss });
+
+      await expect(upgradePersonalPostgres(fixture.input())).rejects.toBeInstanceOf(
+        PersonalDatabaseUpgradeError,
+      );
+
+      expect(fixture.processes.liveChildren).toBe(0);
+      expect(await readFile(path.join(fixture.postgresDir, "PG_VERSION"), "utf8")).toBe("17\n");
+      expect(await readFile(path.join(fixture.postgresDir, "sentinel.txt"), "utf8")).toBe(
+        "pg17-data",
+      );
+      expect(await readPostgresUpgradeJournal(fixture.deploymentRoot)).toBeNull();
+      expect(await readdir(fixture.deploymentRoot)).not.toContain("postgres-upgrade-work");
+    },
+  );
 
   it("refuses to start when free disk space is lower than the data directory size", async () => {
     const fixture = await createFixture({
@@ -295,6 +397,8 @@ async function createFixture(options: {
   readonly availableBytes?: number;
   readonly databases: readonly string[];
   readonly failRestoreOnce?: boolean;
+  readonly loseDatabaseOnRestore?: string;
+  readonly loseTableOnRestore?: string;
 }) {
   const deploymentRoot = await mkdtemp(path.join(tmpdir(), "opensteer-pg-upgrade-test-"));
   roots.push(deploymentRoot);
@@ -364,6 +468,8 @@ async function createFixture(options: {
   const processes = new FakeUpgradeProcessPort({
     databases: options.databases,
     failRestoreOnce: options.failRestoreOnce ?? false,
+    loseDatabaseOnRestore: options.loseDatabaseOnRestore,
+    loseTableOnRestore: options.loseTableOnRestore,
   });
   let nextPort = 55_100;
   let discardedPasswords = 0;
@@ -413,13 +519,21 @@ class FakeUpgradeProcessPort implements PersonalProcessPort {
   >();
   readonly #createdByDir = new Map<string, string[]>();
   readonly #restoredByDir = new Map<string, string[]>();
+  readonly #tablesByDir = new Map<string, Map<string, number>>();
+  readonly #tablesPerDatabase = 3;
+  readonly #loseDatabaseOnRestore: string | undefined;
+  readonly #loseTableOnRestore: string | undefined;
 
   constructor(options: {
     readonly databases: readonly string[];
     readonly failRestoreOnce: boolean;
+    readonly loseDatabaseOnRestore?: string | undefined;
+    readonly loseTableOnRestore?: string | undefined;
   }) {
     this.#databases = options.databases;
     this.#failRestoreOnce = options.failRestoreOnce;
+    this.#loseDatabaseOnRestore = options.loseDatabaseOnRestore;
+    this.#loseTableOnRestore = options.loseTableOnRestore;
   }
 
   async run(spec: PersonalProcessSpec): Promise<PersonalProcessResult> {
@@ -429,20 +543,33 @@ class FakeUpgradeProcessPort implements PersonalProcessPort {
       return { code: 0, signal: null, stderr: "", stdout: "" };
     }
     if (bin === "psql") {
+      const dbnameIndex = spec.arguments.indexOf("--dbname");
+      const uri = dbnameIndex === -1 ? null : new URL(spec.arguments[dbnameIndex + 1]!);
       const portArg = spec.arguments.find((arg) => arg.startsWith("--port="));
-      const port = Number(portArg?.slice("--port=".length));
+      const port = uri ? Number(uri.port) : Number(portArg?.slice("--port=".length));
       const server = this.#serversByPort.get(port);
       if (!server) {
         return { code: 2, signal: null, stderr: "connection refused", stdout: "" };
       }
       const commandArg = spec.arguments.find((arg) => arg.startsWith("--command=")) ?? "";
-      if (commandArg.includes("SELECT datname")) {
-        return {
-          code: 0,
-          signal: null,
-          stderr: "",
-          stdout: `${this.#databases.join("\n")}\n`,
-        };
+      const outputArg = spec.arguments.find((arg) => arg.startsWith("--output="));
+      if (outputArg && (commandArg.includes("pg_database") || commandArg.includes("pg_class"))) {
+        const tables =
+          server.major === 17
+            ? new Map(this.#databases.map((name) => [name, this.#tablesPerDatabase]))
+            : new Map([
+                ["postgres", 0],
+                ...(this.#tablesByDir.get(server.dataDir) ?? new Map<string, number>()),
+              ]);
+        const value = commandArg.includes("pg_database")
+          ? {
+              count: tables.size,
+              names: [...tables.keys()].map((name) => Buffer.from(name, "utf8").toString("hex")),
+            }
+          : { tables: tables.get(decodeURIComponent(uri!.pathname.slice(1))) ?? 0 };
+        await writeFile(outputArg.slice("--output=".length), `${JSON.stringify(value)}\n`);
+        // stdout is a redacted, bounded diagnostic log; the inventory must never come from it.
+        return { code: 0, signal: null, stderr: "", stdout: "[truncated]" };
       }
       const match = /CREATE DATABASE "((?:[^"]|"")+)"/u.exec(commandArg);
       if (match) {
@@ -491,6 +618,11 @@ class FakeUpgradeProcessPort implements PersonalProcessPort {
       }
       const payload = JSON.parse(await readFile(dumpFile, "utf8")) as { dbName: string };
       expect(payload.dbName).toBe(dbName);
+      const tables = this.#tablesByDir.get(server.dataDir) ?? new Map<string, number>();
+      if (dbName !== this.#loseDatabaseOnRestore) {
+        tables.set(dbName, this.#tablesPerDatabase - (dbName === this.#loseTableOnRestore ? 1 : 0));
+      }
+      this.#tablesByDir.set(server.dataDir, tables);
       const restored = this.#restoredByDir.get(server.dataDir) ?? [];
       restored.push(dbName);
       this.#restoredByDir.set(server.dataDir, restored);

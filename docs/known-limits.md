@@ -6,7 +6,9 @@
 - **Saved logins and cards belong to each Mac.** A website fills only from the vault of the Mac
   whose browser shows it; a login saved on one Mac is not available on another, and a Cloud
   Computer or Linux browser has none. A genuine Mac or phone app (no browser tab) uses the main
-  computer's vault, so a Cloud Computer main computer fills no app.
+  computer's vault, so a Cloud Computer main computer fills no app. A login types into a Mac app
+  only on the Mac whose vault released it, so an app on a device Mac fills none, and a login
+  approved for a browser tab never types into an app on another computer or a phone.
 - **Auto asks the person** before a connected agent's direct effect.
 - **A repeat is recognised only with the same `operationKey` or `operationId`.** Without either,
   the key is the MCP call id, and a retried call is a new operation.

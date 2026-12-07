@@ -17,7 +17,7 @@
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { delay } from "@opensteer/shared/delay";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
-import { ensurePrivateDirectory } from "@opensteer/shared/privateFiles";
+import { ensurePrivateDirectory, syncDirectory } from "@opensteer/shared/privateFiles";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, statfs } from "node:fs/promises";
 import path from "node:path";
@@ -65,6 +65,8 @@ export const PostgresUpgradeJournalSchema = z.strictObject({
   schemaVersion: z.literal(1),
   snapshotName: z.string().min(1),
   step: PostgresUpgradeStepSchema,
+  /** User tables per database, in `databases` order, counted on PostgreSQL 17. */
+  tableCounts: z.array(z.number().int().nonnegative()).optional(),
   toMajor: z.literal(18),
   toRelease: PersonalRuntimeIdentitySchema,
 });
@@ -96,6 +98,8 @@ export interface UpgradePersonalPostgresInput {
   readonly signal: AbortSignal;
   readonly stageInitPassword: (password: string) => Promise<string>;
   readonly startupTimeoutMs?: number;
+  /** Makes a directory's entries durable; tests observe it, production uses fsync. */
+  readonly syncDirectory?: (directory: string) => Promise<void>;
 }
 
 export interface UpgradePersonalPostgresResult {
@@ -150,7 +154,7 @@ export async function finalizeInterruptedPostgresUpgrade(deploymentRoot: string)
       `Found an unfinished PostgreSQL upgrade journal at step "${journal.step}" for an already-committed release.`,
     );
   }
-  await finalizeSwappedUpgrade(deploymentRoot, journal);
+  await finalizeSwappedUpgrade(deploymentRoot, path.join(deploymentRoot, "postgres"), journal);
   await removePostgresUpgradeJournal(deploymentRoot);
   return true;
 }
@@ -169,6 +173,7 @@ export async function upgradePersonalPostgres(
   const commandTimeoutMs = input.commandTimeoutMs ?? defaultCommandTimeoutMs;
   const shutdownTimeoutMs = input.shutdownTimeoutMs ?? defaultShutdownTimeoutMs;
   const checkAvailableBytes = input.availableBytes ?? defaultAvailableBytes;
+  const syncDirectoryEntries = input.syncDirectory ?? syncDirectory;
   const workDir = path.join(input.deploymentRoot, workDirectoryName);
   const dumpsDir = path.join(workDir, "dumps");
   const newClusterDir = path.join(workDir, "postgres-next");
@@ -230,13 +235,16 @@ export async function upgradePersonalPostgres(
       }
     }
     if (journal.step === "dumped" || resumedFromInitialized) {
-      const dumpsValid = await areDumpsIntact(dumpsDir, journal.databases);
+      const dumpsValid =
+        journal.tableCounts?.length === journal.databases?.length &&
+        (await areDumpsIntact(dumpsDir, journal.databases));
       if (!dumpsValid) {
         resumedFromInitialized = false;
         journal = await writeJournal(input.deploymentRoot, {
           ...journal,
           databases: undefined,
           step: "started",
+          tableCounts: undefined,
         });
       }
     }
@@ -261,7 +269,7 @@ export async function upgradePersonalPostgres(
       await ensurePrivateDirectory(workDir);
       await ensurePrivateDirectory(dumpsDir);
 
-      const databases = await dumpLegacyCluster({
+      const inventory = await dumpLegacyCluster({
         allocatePort: input.allocatePort,
         commandTimeoutMs,
         databasePassword: input.databasePassword,
@@ -278,8 +286,9 @@ export async function upgradePersonalPostgres(
 
       journal = await writeJournal(input.deploymentRoot, {
         ...journal,
-        databases,
+        databases: inventory.databases,
         step: "dumped",
+        tableCounts: inventory.tableCounts,
       });
     } catch (error) {
       await rollbackPreSwapUpgrade(input.deploymentRoot, workDir);
@@ -318,7 +327,8 @@ export async function upgradePersonalPostgres(
   // Step 3: Start PostgreSQL 18, create non-default databases, restore every dump (stop on error).
   if (journal.step === "initialized") {
     const databases = journal.databases;
-    if (!databases || databases.length === 0) {
+    const tableCounts = journal.tableCounts;
+    if (!databases || databases.length === 0 || tableCounts?.length !== databases.length) {
       await rollbackPreSwapUpgrade(input.deploymentRoot, workDir);
       throw new PersonalDatabaseUpgradeError(
         "PostgreSQL upgrade journal is missing the list of dumped databases.",
@@ -333,6 +343,7 @@ export async function upgradePersonalPostgres(
         deploymentRoot: input.deploymentRoot,
         dumpsDir,
         newClusterDir,
+        tableCounts,
         processes: input.processes,
         release: input.release,
         shutdownTimeoutMs,
@@ -371,6 +382,7 @@ export async function upgradePersonalPostgres(
         ? { onAfterSnapshotRename: input.onAfterSnapshotRename }
         : {}),
       snapshotName: journal.snapshotName,
+      syncDirectory: syncDirectoryEntries,
     });
     journal = await writeJournal(input.deploymentRoot, {
       ...journal,
@@ -381,7 +393,7 @@ export async function upgradePersonalPostgres(
 
   // Step 5: Mark archived PG 17 snapshot with OAuth fence & snapshot.json, prune old snapshots, clean dumps.
   if (journal.step === "swapped") {
-    await finalizeSwappedUpgrade(input.deploymentRoot, journal);
+    await finalizeSwappedUpgrade(input.deploymentRoot, input.postgresDataDirectory, journal);
   }
 
   return {
@@ -403,7 +415,7 @@ async function dumpLegacyCluster(input: {
   readonly shutdownTimeoutMs: number;
   readonly signal: AbortSignal;
   readonly startupTimeoutMs: number;
-}): Promise<string[]> {
+}): Promise<{ readonly databases: string[]; readonly tableCounts: number[] }> {
   const port = await input.allocatePort();
   const server = startTemporaryPostgres(
     input.processes,
@@ -427,40 +439,25 @@ async function dumpLegacyCluster(input: {
       startupTimeoutMs: input.startupTimeoutMs,
     });
 
-    const listed = await input.processes.run(
-      {
-        arguments: [
-          "--host=127.0.0.1",
-          `--port=${port}`,
-          "--username=opensteer",
-          "--dbname=postgres",
-          "--no-psqlrc",
-          "--tuples-only",
-          "--no-align",
-          "--set=ON_ERROR_STOP=1",
-          "--command=SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname",
-        ],
-        component: "postgresql",
-        cwd: input.deploymentRoot,
-        environment: postgresCommandEnvironment(),
-        executable: input.release.entrypoints.psql,
-        secretEnvironment: { PGPASSWORD: input.databasePassword },
-      },
-      { signal: input.signal, timeoutMs: input.commandTimeoutMs },
-    );
-    if (listed.code !== 0) {
-      throw new PersonalDatabaseUpgradeError(
-        `Could not list PostgreSQL 17 databases before upgrade: ${commandFailureDetail(listed)}`,
-      );
-    }
-    const databases = listed.stdout
-      .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
+    const query = {
+      commandTimeoutMs: input.commandTimeoutMs,
+      databasePassword: input.databasePassword,
+      deploymentRoot: input.deploymentRoot,
+      outputFile: path.join(path.dirname(input.dumpsDir), "inventory.json"),
+      port,
+      processes: input.processes,
+      psql: input.release.entrypoints.psql,
+      signal: input.signal,
+    };
+    const databases = await listDatabases(query, "PostgreSQL 17");
     if (databases.length === 0) {
       throw new PersonalDatabaseUpgradeError(
         "PostgreSQL 17 cluster reported no non-template databases to upgrade.",
       );
+    }
+    const tableCounts: number[] = [];
+    for (const databaseName of databases) {
+      tableCounts.push(await countUserTables(query, databaseName, "PostgreSQL 17"));
     }
 
     for (const [index, databaseName] of databases.entries()) {
@@ -499,7 +496,7 @@ async function dumpLegacyCluster(input: {
 
     await stopTemporaryPostgres(server, input.shutdownTimeoutMs, "PostgreSQL 17");
     stoppedCleanly = true;
-    return databases;
+    return { databases, tableCounts };
   } finally {
     if (!stoppedCleanly) {
       await stopTemporaryPostgresBestEffort(server, input.shutdownTimeoutMs);
@@ -570,6 +567,7 @@ async function restoreTargetCluster(input: {
   readonly shutdownTimeoutMs: number;
   readonly signal: AbortSignal;
   readonly startupTimeoutMs: number;
+  readonly tableCounts: readonly number[];
 }): Promise<void> {
   const port = await input.allocatePort();
   const server = startTemporaryPostgres(
@@ -648,11 +646,152 @@ async function restoreTargetCluster(input: {
       }
     }
 
+    await verifyRestoredInventory(
+      {
+        commandTimeoutMs: input.commandTimeoutMs,
+        databasePassword: input.databasePassword,
+        deploymentRoot: input.deploymentRoot,
+        outputFile: path.join(path.dirname(input.dumpsDir), "inventory-restored.json"),
+        port,
+        processes: input.processes,
+        psql: input.release.entrypoints.psql,
+        signal: input.signal,
+      },
+      input.databases,
+      input.tableCounts,
+    );
+
     await stopTemporaryPostgres(server, input.shutdownTimeoutMs, "PostgreSQL 18");
     stoppedCleanly = true;
   } finally {
     if (!stoppedCleanly) {
       await stopTemporaryPostgresBestEffort(server, input.shutdownTimeoutMs);
+    }
+  }
+}
+
+interface InventoryQuery {
+  readonly commandTimeoutMs: number;
+  readonly databasePassword: string;
+  readonly deploymentRoot: string;
+  /** psql writes results here, whole and unredacted; its stdout is a bounded diagnostic log. */
+  readonly outputFile: string;
+  readonly port: number;
+  readonly processes: PersonalProcessPort;
+  readonly psql: string;
+  readonly signal: AbortSignal;
+}
+
+const DatabaseInventorySchema = z.strictObject({
+  count: z.number().int().nonnegative(),
+  names: z.array(z.string().regex(/^(?:[0-9a-f]{2})+$/u)),
+});
+const TableCountSchema = z.strictObject({ tables: z.number().int().nonnegative() });
+
+// Names travel as hex of their UTF-8 bytes inside one JSON value, so no name
+// can be cut, trimmed or split, and the count proves the list is whole.
+const listDatabasesSql =
+  "SELECT json_build_object('count', count(*), 'names', coalesce(json_agg(encode(convert_to(datname::text, 'UTF8'), 'hex') ORDER BY datname), '[]'::json)) FROM pg_catalog.pg_database WHERE NOT datistemplate";
+const countUserTablesSql =
+  "SELECT json_build_object('tables', count(*)) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp_)'";
+
+async function queryJson(
+  input: InventoryQuery,
+  databaseName: string,
+  sql: string,
+  label: string,
+): Promise<unknown> {
+  await rm(input.outputFile, { force: true });
+  const result = await input.processes.run(
+    {
+      arguments: [
+        "--no-password",
+        "--no-psqlrc",
+        "--tuples-only",
+        "--no-align",
+        "--set=ON_ERROR_STOP=1",
+        `--output=${input.outputFile}`,
+        `--command=${sql}`,
+        "--dbname",
+        connectionUri(input.port, databaseName),
+      ],
+      component: "postgresql",
+      cwd: input.deploymentRoot,
+      environment: postgresCommandEnvironment(),
+      executable: input.psql,
+      secretEnvironment: { PGPASSWORD: input.databasePassword },
+    },
+    { signal: input.signal, timeoutMs: input.commandTimeoutMs },
+  );
+  if (result.code !== 0) {
+    throw new PersonalDatabaseUpgradeError(
+      `Could not read the ${label} database inventory: ${commandFailureDetail(result)}`,
+    );
+  }
+  try {
+    const output = await readFile(input.outputFile, "utf8");
+    return JSON.parse(output);
+  } catch (error) {
+    throw new PersonalDatabaseUpgradeError(`${label} returned an unreadable database inventory.`, {
+      cause: error,
+    });
+  } finally {
+    await rm(input.outputFile, { force: true });
+  }
+}
+
+async function listDatabases(input: InventoryQuery, label: string): Promise<string[]> {
+  const parsed = DatabaseInventorySchema.safeParse(
+    await queryJson(input, "postgres", listDatabasesSql, label),
+  );
+  if (!parsed.success || parsed.data.names.length !== parsed.data.count) {
+    throw new PersonalDatabaseUpgradeError(`${label} returned an incomplete database inventory.`);
+  }
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  return parsed.data.names.map((hex) => decoder.decode(Buffer.from(hex, "hex")));
+}
+
+async function countUserTables(
+  input: InventoryQuery,
+  databaseName: string,
+  label: string,
+): Promise<number> {
+  const parsed = TableCountSchema.safeParse(
+    await queryJson(input, databaseName, countUserTablesSql, label),
+  );
+  if (!parsed.success) {
+    throw new PersonalDatabaseUpgradeError(
+      `${label} returned an unreadable table count for database "${databaseName}".`,
+    );
+  }
+  return parsed.data.tables;
+}
+
+/**
+ * The PostgreSQL 18 cluster must hold every database the 17 cluster had, with
+ * the same number of user tables, before the swap may begin. initdb's own
+ * `postgres` database is the only one allowed beyond them.
+ */
+async function verifyRestoredInventory(
+  input: InventoryQuery,
+  databases: readonly string[],
+  tableCounts: readonly number[],
+): Promise<void> {
+  const restored = new Set(await listDatabases(input, "PostgreSQL 18"));
+  const expected = new Set(databases);
+  const missing = databases.filter((name) => !restored.has(name));
+  const unexpected = [...restored].filter((name) => !expected.has(name) && name !== "postgres");
+  if (missing.length > 0 || unexpected.length > 0) {
+    throw new PersonalDatabaseUpgradeError(
+      `PostgreSQL 18 does not hold the same databases as PostgreSQL 17 after restore (missing ${JSON.stringify(missing)}, unexpected ${JSON.stringify(unexpected)}).`,
+    );
+  }
+  for (const [index, databaseName] of databases.entries()) {
+    const tables = await countUserTables(input, databaseName, "PostgreSQL 18");
+    if (tables !== tableCounts[index]) {
+      throw new PersonalDatabaseUpgradeError(
+        `PostgreSQL 18 database "${databaseName}" has ${tables} tables after restore; PostgreSQL 17 had ${tableCounts[index]}.`,
+      );
     }
   }
 }
@@ -663,10 +802,24 @@ async function completeDirectorySwap(input: {
   readonly newClusterDir: string;
   readonly onAfterSnapshotRename?: () => Promise<void> | void;
   readonly snapshotName: string;
+  readonly syncDirectory: (directory: string) => Promise<void>;
 }): Promise<void> {
   const snapshotDir = path.join(input.deploymentRoot, "snapshots", input.snapshotName);
   const snapshotPostgresDir = path.join(snapshotDir, "postgres");
   await mkdir(snapshotDir, { mode: 0o700, recursive: true });
+  // A rename is durable only once both the directory it left and the one it
+  // entered are synced; the journal may say `swapped` only after that, since
+  // recovery from `swapped` cleans up the staging directory and fences the
+  // snapshot without looking back.
+  const syncRenamedParents = async (): Promise<void> => {
+    for (const directory of new Set([
+      path.dirname(input.liveDir),
+      snapshotDir,
+      path.dirname(input.newClusterDir),
+    ])) {
+      await input.syncDirectory(directory);
+    }
+  };
 
   const liveMajor = await readPgVersion(input.liveDir);
   const newMajor = await readPgVersion(input.newClusterDir);
@@ -674,13 +827,17 @@ async function completeDirectorySwap(input: {
 
   if (liveMajor === "18" && snapshotMajor === "17") {
     // Both renames already completed before a crash prior to writing `swapped`.
+    await syncRenamedParents();
     return;
   }
 
   if (liveMajor === "17" && newMajor === "18" && snapshotMajor === null) {
     await rename(input.liveDir, snapshotPostgresDir);
+    await input.syncDirectory(path.dirname(input.liveDir));
+    await input.syncDirectory(snapshotDir);
     await input.onAfterSnapshotRename?.();
     await rename(input.newClusterDir, input.liveDir);
+    await syncRenamedParents();
     return;
   }
 
@@ -691,6 +848,7 @@ async function completeDirectorySwap(input: {
       await rmdir(input.liveDir);
     }
     await rename(input.newClusterDir, input.liveDir);
+    await syncRenamedParents();
     return;
   }
 
@@ -701,8 +859,21 @@ async function completeDirectorySwap(input: {
 
 async function finalizeSwappedUpgrade(
   deploymentRoot: string,
+  liveDir: string,
   journal: PostgresUpgradeJournal,
 ): Promise<void> {
+  // Before anything is fenced or cleaned up, the disk must show what the
+  // journal says: PostgreSQL 18 live and PostgreSQL 17 kept as the snapshot.
+  // Anything else (a swap the disk lost) stops here with every directory as is.
+  const liveMajor = await readPgVersion(liveDir);
+  const snapshotMajor = await readPgVersion(
+    path.join(deploymentRoot, "snapshots", journal.snapshotName, "postgres"),
+  );
+  if (liveMajor !== "18" || snapshotMajor !== "17") {
+    throw new PersonalDatabaseUpgradeError(
+      `PostgreSQL upgrade journal says the swap finished, but the data directories do not match (live=${liveMajor ?? "none"}, snapshot=${snapshotMajor ?? "none"}). Nothing was changed.`,
+    );
+  }
   await finalizeDatabaseSnapshot({
     createdAt: new Date(journal.createdAt),
     deploymentRoot,

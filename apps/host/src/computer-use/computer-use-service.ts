@@ -377,6 +377,11 @@ export interface ComputerUseServiceOptions {
   readonly deploymentId: DeploymentId;
   readonly passwords?: Pick<PasswordSignInService, "seal" | "validateLease">;
   readonly loginReceiver?: (deviceId: ComputerTargetId) => LoginReceiverKey | null;
+  /**
+   * The Mac a Mac app runs on, whose vault alone may fill it; null when that is not known.
+   * A saved login another Mac's vault released never types into it.
+   */
+  readonly loginVault?: (deviceId: ComputerTargetId) => import("@opensteer/core").RunnerId | null;
   readonly onSessionEnded?: (sessionId: ComputerUseSessionId) => void;
   readonly onAuthorityRevoked?: (
     context: Pick<ComputerUseContext, "runId" | "bindingGeneration">,
@@ -636,6 +641,7 @@ export class ComputerUseService {
   #sweep: NodeJS.Timeout | undefined;
   readonly #passwords: ComputerUseServiceOptions["passwords"];
   readonly #loginReceiver: ComputerUseServiceOptions["loginReceiver"];
+  readonly #loginVault: ComputerUseServiceOptions["loginVault"];
   #closed = false;
 
   constructor(options: ComputerUseServiceOptions) {
@@ -643,6 +649,7 @@ export class ComputerUseService {
     this.#onAuthorityRevoked = options.onAuthorityRevoked;
     this.#passwords = options.passwords;
     this.#loginReceiver = options.loginReceiver;
+    this.#loginVault = options.loginVault;
     this.#activityNotifyIntervalMs =
       options.activityNotifyIntervalMs ?? defaultActivityNotifyIntervalMs;
     this.#hub = options.hub;
@@ -959,6 +966,12 @@ export class ComputerUseService {
             "Update Opensteer on the phone or Mac and its Runner to type saved logins. Nothing was performed.",
           );
         const passwords = this.#passwords;
+        // A Mac app fills only from that Mac's own vault; a phone's app only from a login the
+        // person approved for an app (the main computer's vault), never a browser tab's.
+        const leaseFor =
+          target.kind === "app"
+            ? { vaultRunnerId: this.#loginVault?.(session.deviceId) ?? null }
+            : { approvedForApp: true };
         const actDeadline = Math.min(
           deadline ?? Infinity,
           this.#now() + Math.min(loginEnvelopeMaxLifetimeMs, computerUseDeadlineMs.act),
@@ -987,7 +1000,9 @@ export class ComputerUseService {
               "The saved-login receiver changed. Update or reconnect Opensteer and observe again. Nothing was performed.",
             );
           for (const text of saved.values())
-            if (!passwords.validateLease({ ...text, deploymentId: this.#deploymentId }))
+            if (
+              !passwords.validateLease({ ...text, ...leaseFor, deploymentId: this.#deploymentId })
+            )
               throw new ComputerUseError(
                 "failed",
                 "This saved login ended or belongs to another personal deployment. Call saved_login_request again. Nothing was performed.",

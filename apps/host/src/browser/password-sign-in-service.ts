@@ -526,7 +526,10 @@ export class PasswordSignInService {
   validateLease(input: {
     loginRef: string;
     deploymentId: DeploymentId;
+    /** The Mac that fills: only its own vault's lease fills there (null: no Mac, no lease). */
     vaultRunnerId?: RunnerId | null;
+    /** A phone app fills only from a lease the person approved for an app, never a browser tab's. */
+    approvedForApp?: boolean;
   }): boolean {
     const lease = this.#liveLease(input.loginRef);
     const starter = lease && this.#operations.get(lease.operationId)?.starter;
@@ -534,7 +537,8 @@ export class PasswordSignInService {
       lease !== null &&
       lease.deploymentId === input.deploymentId &&
       !starter?.direct &&
-      (input.vaultRunnerId === undefined || starter?.vaultRunnerId === input.vaultRunnerId)
+      (input.vaultRunnerId === undefined || starter?.vaultRunnerId === input.vaultRunnerId) &&
+      (input.approvedForApp !== true || starter?.surfaceId === undefined)
     );
   }
 

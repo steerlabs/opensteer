@@ -31,6 +31,16 @@ export interface PasswordsOffer {
 
 type Offer = PasswordsOffer & { readonly expiresAt: number };
 
+/**
+ * One Thread's sign-in to one site through one Mac's vault: two Macs' offers for the same
+ * site never replace each other, and each wakes when its own vault gains the login.
+ */
+export function passwordsOfferKey(
+  offer: Pick<PasswordsOffer, "threadId" | "site" | "vaultRunnerId">,
+): string {
+  return `${offer.threadId}\0${offer.vaultRunnerId}\0${offer.site}`;
+}
+
 /** Whether an offer that found its login is finished with, or waits for the next sweep. */
 export type PasswordsOfferOutcome = "ended" | "held";
 
@@ -78,7 +88,7 @@ export class PasswordsOffers {
   note(input: Omit<PasswordsOffer, "id">, result: SavedLoginResult): void {
     const change = offerChange(result);
     if (change === "keep") return;
-    const key = `${input.threadId}\0${input.site}`;
+    const key = passwordsOfferKey(input);
     this.#offers.delete(key);
     if (change === "offer") {
       if (this.#offers.size >= maxOffers) {
@@ -132,7 +142,7 @@ export class PasswordsOffers {
   }
 
   isCurrent(offer: PasswordsOffer): boolean {
-    return this.#offers.get(`${offer.threadId}\0${offer.site}`) === offer;
+    return this.#offers.get(passwordsOfferKey(offer)) === offer;
   }
 
   async #withLogins(): Promise<readonly (readonly [string, Offer])[]> {
