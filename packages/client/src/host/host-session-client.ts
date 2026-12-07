@@ -261,6 +261,8 @@ export interface HttpHostClientOptions {
   /** Verified by the connection owner for this client’s attachment. Null is unknown. */
   readonly capabilities?: readonly HostCapability[] | null | HostCapabilityReader;
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
+  /** The Host said Opensteer moved to another computer: the app reads its account's list again. */
+  readonly onMoved?: () => void;
   /** The Host's origin. There is no ambient default: a React Native bundle has
    * no document to read one from, and a renderer may address another Host. */
   readonly baseUrl: string | URL;
@@ -1004,6 +1006,7 @@ export class HttpHostClient {
         this.#reverifyCapabilities();
       },
       onVersionMismatch: () => this.#reverifyCapabilities(),
+      ...(options.onMoved ? { onMoved: options.onMoved } : {}),
     });
     this.assetUrls = new AssetUrlStore(
       async (input, signal) =>

@@ -710,9 +710,11 @@ export async function createHostRuntime(
     let apps: AppService | undefined;
     const tabStore = new TabStore(database);
     const toolActivity = new AgentToolActivityStore(database);
+    // The Home's address book, once made, names the address links carry (`linkOrigin`).
+    let linkOrigin = () => config.canonicalOrigin.origin;
     const store = new OpensteerStore(database, {
       ...(options.executionClock ? { executionClock: options.executionClock } : {}),
-      links: { threadUrl: (threadId) => `${config.canonicalOrigin.origin}/tasks/${threadId}` },
+      links: { threadUrl: (threadId) => `${linkOrigin()}/tasks/${threadId}` },
     });
     const realtime = new RealtimeHub();
     let queuePluginSync: (identity?: RunnerIdentity) => void = () => undefined;
@@ -771,7 +773,7 @@ export async function createHostRuntime(
     };
     const links = {
       threadUrl: (threadId: import("@opensteer/core").ThreadId) =>
-        `${config.canonicalOrigin.origin}/tasks/${threadId}`,
+        `${linkOrigin()}/tasks/${threadId}`,
     };
     let react = (_reaction: PersonalCommitReaction): void => undefined;
     let browserTabsChanged = (_tabIds: ReadonlySet<string>): void => undefined;
@@ -1044,6 +1046,7 @@ export async function createHostRuntime(
       readRoute: async () => (await personalRemoteAccess?.routeOrigin()) ?? null,
       ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}),
     });
+    linkOrigin = () => homeAddresses.linkOrigin();
     const personalAccount = config.personal
       ? new PersonalRemoteAccessService({
           authority: hostAuthority,

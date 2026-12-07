@@ -52,6 +52,13 @@ it("a Host Opensteer moved away from refuses everything but saying so, in one pl
     });
   }
 
+  // An app's RPC reads the refusal in its own envelope, so it can go and find Opensteer.
+  const rpc = await app.inject({ method: "POST", url: "/v1/rpc/auth.config", payload: {} });
+  expect(rpc.json()).toMatchObject({
+    ok: false,
+    error: { code: "conflict", reason: opensteerMovedReason },
+  });
+
   // A Runner's socket is refused before it is upgraded.
   const runner = await app.inject({
     method: "GET",

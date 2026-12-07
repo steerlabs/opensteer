@@ -578,6 +578,8 @@ export class MobileClient {
       oauth: this.oauth,
       sessions: this.sessions,
       sessionExchange: this.sessionExchange,
+      // The account's list names the computer Opensteer moved to; the catalog follows it.
+      onMoved: () => void this.directoryRefresh.request("host-moved").catch(() => undefined),
     });
     this.#fence = new HostAttachmentFence({
       catalog: this.catalog,

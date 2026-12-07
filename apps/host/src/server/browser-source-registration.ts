@@ -185,7 +185,9 @@ export async function handleBrowserSourceCommand(
 /**
  * One signed, one-use invitation. A Personal Deployment reachable on loopback
  * lists that origin first (Chrome on the same Mac) and its remote route second
- * (Chrome elsewhere); the extension keeps the first one whose identity matches.
+ * (Chrome elsewhere); one on its own server (a Cloud Computer) lists its route
+ * first, Opensteer's one address that a move to another computer keeps. The
+ * extension keeps the first one whose identity matches.
  */
 async function createPairing(
   options: BrowserSourceRpcOptions,
@@ -194,7 +196,7 @@ async function createPairing(
   deviceId: DeviceId | null = null,
 ): Promise<BrowserSourcePairing> {
   const loopback = isLoopbackHostname(new URL(options.canonicalOrigin).hostname);
-  const route = options.personal && loopback ? await options.currentRoute() : null;
+  const route = options.personal ? await options.currentRoute() : null;
   const pairing = await options.service.createPairing({
     ownerId,
     route,
@@ -203,10 +205,15 @@ async function createPairing(
   });
   const document: BrowserSourceInvitationDocument = {
     version: 2,
-    destinations: [
-      { origin: options.canonicalOrigin, route: null },
-      ...(route ? [{ origin: route.document.route.origin, route }] : []),
-    ],
+    destinations: loopback
+      ? [
+          { origin: options.canonicalOrigin, route: null },
+          ...(route ? [{ origin: route.document.route.origin, route }] : []),
+        ]
+      : [
+          ...(route ? [{ origin: route.document.route.origin, route }] : []),
+          { origin: options.canonicalOrigin, route: null },
+        ],
     deploymentName: await options.deploymentName(),
     code: pairing.code,
     expiresAt: pairing.expiresAt,

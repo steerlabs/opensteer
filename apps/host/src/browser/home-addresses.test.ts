@@ -35,10 +35,14 @@ describe("HomeAddressBook", () => {
       listenPort: 4310,
       readRoute,
     });
+    expect(book.linkOrigin()).toBe("http://127.0.0.1:4310");
     expect(book.publish("https://route.opensteer.test")).toBe(true);
     expect(book.current().includes("https://route.opensteer.test/x")).toBe(true);
+    // Links name Opensteer's stable address, which a move to another computer keeps.
+    expect(book.linkOrigin()).toBe("https://route.opensteer.test");
     expect(book.publish("https://route.opensteer.test")).toBe(false);
     expect(book.publish(null)).toBe(true);
+    expect(book.linkOrigin()).toBe("http://127.0.0.1:4310");
     expect(book.current().includes("https://route.opensteer.test/x")).toBe(false);
     expect(readRoute).not.toHaveBeenCalled();
   });

@@ -620,14 +620,21 @@ const supersededHostAnswers = new Set(["/healthz", "/ready", "/.well-known/opens
  */
 function installSupersededGate(app: FastifyInstance, superseded: (() => boolean) | undefined) {
   if (!superseded) return;
-  app.addHook("onRequest", async (request) => {
+  app.addHook("onRequest", async (request, reply) => {
     if (!superseded()) return;
-    if (supersededHostAnswers.has((request.url ?? "").split("?", 1)[0] ?? "")) return;
-    throw new OpensteerError({
+    const path = (request.url ?? "").split("?", 1)[0] ?? "";
+    if (supersededHostAnswers.has(path)) return;
+    const error = {
       code: "conflict",
       message: "Opensteer moved to another computer.",
       reason: opensteerMovedReason,
-    });
+      retryable: false,
+    } as const;
+    // An app's RPC reads its own envelope; everything else the Host's plain error.
+    return reply
+      .code(409)
+      .header("cache-control", "no-store")
+      .send(path.startsWith("/v1/rpc/") ? { error, ok: false } : { error });
   });
 }
 

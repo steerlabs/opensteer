@@ -45,6 +45,15 @@ export class HomeAddressBook {
     return this.#set;
   }
 
+  /**
+   * The address a link to this Home names (a task in a channel message): its Opensteer's one
+   * stable address while the Home holds a route, so the link outlives a move to another computer;
+   * its canonical origin otherwise.
+   */
+  linkOrigin(): string {
+    return this.#route ?? this.#canonicalOrigin;
+  }
+
   /** Reads the route now and keeps the set it gives: at startup, when nothing else has it. */
   async refresh(): Promise<ThisHomeAddressSet> {
     this.publish(await this.#readRoute());
