@@ -1,11 +1,7 @@
 import { sign, verify } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { Ed25519KeySource } from "@opensteer/shared/proof";
-import {
-  presenceProofLifetimeMs,
-  presenceTranscript,
-  type PresenceContext,
-} from "@opensteer/core";
+import { presenceProofLifetimeMs, presenceTranscript, type PresenceContext } from "@opensteer/core";
 import { normalizeRunnerPrivateKey, normalizeRunnerEd25519PublicKey } from "./proof.js";
 
 export interface DeviceLeaveContext {
@@ -97,10 +93,8 @@ function verifySignature(
   signature: string,
 ): boolean {
   if (!/^[A-Za-z0-9_-]{86}$/.test(signature)) return false;
-  return verify(
-    null,
-    bytes(transcript),
-    normalizeRunnerEd25519PublicKey(key),
-    Buffer.from(signature, "base64url"),
-  );
+  const decoded = Buffer.from(signature, "base64url");
+  // One spelling per signature: a proof remembered by its text cannot be sent again respelled.
+  if (decoded.toString("base64url") !== signature) return false;
+  return verify(null, bytes(transcript), normalizeRunnerEd25519PublicKey(key), decoded);
 }
