@@ -802,6 +802,8 @@ export async function createHostRuntime(
         for (const threadId of liveText.provisionalThreads())
           if (notice.changedScopes.has(`thread:${threadId}`)) readLiveTail(threadId);
         resourceRevisions.committed(notice.resourceKinds, notice.head);
+        // Settings and other store writes can change the inventory without a named plugin notice.
+        if (notice.resourceKinds.has("plugin")) queuePluginSync();
         browserTabsChanged(notice.changedTabs);
         if (
           notice.changedScopes.size > 0 &&
