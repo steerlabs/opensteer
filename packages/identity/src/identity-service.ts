@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
 import {
@@ -2009,9 +2010,20 @@ export class IdentityService {
   async handleOidcCallback(request: Request): Promise<Response> {
     const url = new URL(request.url);
     url.pathname = `${internalAuthPath}/sso/callback`;
-    const response = await this.#auth.handler(
-      new Request(url, { headers: forwardedAuthHeaders(request.headers), method: "GET" }),
+    const callback: { sessionId?: string; authenticatedAt?: Date } = {};
+    const response = await oidcCallback.run(callback, () =>
+      this.#auth.handler(
+        new Request(url, { headers: forwardedAuthHeaders(request.headers), method: "GET" }),
+      ),
     );
+    // The session carries when the person authenticated to their account, as the verified ID
+    // token said, so a sign-in moments ago counts as presence here as it does after an exchange.
+    if (callback.sessionId && callback.authenticatedAt)
+      await this.#database
+        .updateTable("authSessions")
+        .set({ signedInAt: callback.authenticatedAt })
+        .where("id", "=", callback.sessionId as AuthSessionId)
+        .execute();
     if (response.status < 300 || response.status >= 400) return response;
     const refused = this.#anotherAccount(response);
     if (refused) return refused;
@@ -2444,6 +2456,12 @@ export class IdentityService {
   }
 }
 
+/**
+ * One OIDC callback as it runs: the session it creates and when its verified ID token says the
+ * person authenticated (`auth_time`), so the session can count that sign-in as presence.
+ */
+const oidcCallback = new AsyncLocalStorage<{ sessionId?: string; authenticatedAt?: Date }>();
+
 function createOpensteerAuth(
   database: Kysely<DatabaseSchema>,
   options: IdentityServiceOptions,
@@ -2526,6 +2544,10 @@ function createOpensteerAuth(
               },
             };
           },
+          after: async (session) => {
+            const callback = oidcCallback.getStore();
+            if (callback) callback.sessionId = session.id;
+          },
         },
       },
       user: {
@@ -2585,6 +2607,14 @@ function createOpensteerAuth(
                 providerId: oidcIdentityProviderId(provider),
               })),
               disableImplicitSignUp: options.signupPolicy !== "open",
+              // The plugin verified this ID token before it calls here, on every sign-in.
+              provisionUserOnEveryLogin: true,
+              provisionUser: ({ token }) => {
+                const callback = oidcCallback.getStore();
+                const authTime = token?.idToken ? decodeJwt(token.idToken).auth_time : undefined;
+                if (callback && typeof authTime === "number" && Number.isFinite(authTime))
+                  callback.authenticatedAt = new Date(authTime * 1_000);
+              },
               domainVerification: { enabled: false },
               modelName: "authSsoProviders",
               organizationProvisioning: { disabled: true },
