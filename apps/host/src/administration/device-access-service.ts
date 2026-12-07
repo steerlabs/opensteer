@@ -24,10 +24,7 @@ export type DeviceAccessRequester =
 
 interface DeviceAccessServiceOptions {
   readonly store: Pick<OpensteerStore, "requests" | "getDeviceSelfRunnerId">;
-  readonly deviceOnline?: (
-    id: import("@opensteer/core").DeviceId,
-    capability: "browser" | "apps" | "files",
-  ) => boolean;
+  readonly deviceOnline?: (id: import("@opensteer/core").DeviceId, capability: string) => boolean;
   readonly runners: Pick<RunnerRegistry, "isRunnerConnected">;
 }
 export class DeviceAccessService {
@@ -38,7 +35,7 @@ export class DeviceAccessService {
   async request(input: {
     readonly callId: string;
     readonly machineId: string;
-    readonly access: "browser" | "apps" | "files";
+    readonly access: string;
     readonly reason: string;
     readonly claims: DeviceAccessRequester;
   }) {

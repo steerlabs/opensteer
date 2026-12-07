@@ -23,6 +23,7 @@ import {
   type RunnerModuleReadiness,
   type RunnerModules,
 } from "@opensteer/protocol";
+import { deviceCapabilities, type DeviceAppApproval } from "../devices/device-capabilities.js";
 import { browserRuntimeCompatibilityReason } from "../browser/browser-runtime-compatibility.js";
 
 /** The access section of a machine row, as a management viewer sees it. */
@@ -502,6 +503,8 @@ export interface MachineDeviceInput {
   /** The Mac driving this phone's screen had agents stopped by its person. */
   readonly screenStopped?: boolean;
   readonly phoneAccess: "read" | "read-write" | null;
+  /** The device's app approvals (Calendar, Photos, …), each allowing its app. */
+  readonly approvals?: readonly DeviceAppApproval[];
 }
 
 function projectDeviceMachines(input: MachineProjectionInput): readonly MachineListSummary[] {
@@ -517,6 +520,7 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
     screenAsleep,
     screenStopped,
     phoneAccess,
+    approvals,
   } of input.devices ?? []) {
     if (device.removedAt) continue;
     const self = legacy.find((machine) => machine.id === selfRunnerId);
@@ -599,23 +603,6 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
                 ? available(false, "unsupported")
                 : physical;
     const access = deviceAccess(device.accessPolicy);
-    const capability = (
-      supported: boolean,
-      enabled: boolean,
-      ready: boolean,
-      configurable = true,
-    ): import("@opensteer/protocol").DeviceCapability => ({
-      supported,
-      enabled: supported && enabled,
-      configurable: supported && configurable,
-      ...(!supported
-        ? { state: "unsupported" as const, reason: { kind: "unsupported" as const } }
-        : !enabled
-          ? { state: "disabled" as const, reason: { kind: "access-off" as const } }
-          : selfStopped
-            ? available(false, "driver-stopped")
-            : available(ready, offlineReason)),
-    });
     const phoneDisplay: import("@opensteer/protocol").PhoneDisplayView | null = !phone
       ? null
       : {
@@ -699,34 +686,26 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
       selfRunnerId,
       drivers: [...drivers],
       phoneDisplay,
-      capabilities: {
-        browser: capability(
-          !!self?.modules.browser,
-          access.browser,
-          self?.modules.browser?.readiness === "ready",
-          device.kind !== "home",
+      capabilities: deviceCapabilities({
+        main: device.kind === "home",
+        phoneDisplay: phoneDisplay ? { control: phoneDisplay.control, access: phoneAccess } : null,
+        policy: device.accessPolicy,
+        modules: Object.fromEntries(
+          (["agents", "browser", "integrations", "shell"] as const).flatMap((module) => {
+            const summary = self?.modules[module];
+            return summary ? [[module, { ready: summary.readiness === "ready" }]] : [];
+          }),
         ),
-        apps: phoneDisplay
-          ? { supported: true, configurable: true, enabled: access.apps, ...phoneDisplay.control }
-          : capability(
-              !!self?.modules.integrations,
-              access.apps,
-              self?.modules.integrations?.readiness === "ready",
-            ),
-        files: capability(
-          !!self?.modules.shell,
-          access.files,
-          self?.modules.shell?.readiness === "ready",
-          device.kind !== "home",
-        ),
-        // Runs tasks when its own Runner offers agents; always on, and fixed, on the Home.
-        agents: capability(
-          !!self?.modules.agents,
-          device.kind === "home" || access.agents,
-          self?.modules.agents?.readiness === "ready",
-          device.kind !== "home",
-        ),
-      },
+        unavailable: !self
+          ? null
+          : selfStopped
+            ? "driver-stopped"
+            : self.status !== "online"
+              ? offlineReason
+              : null,
+        apps: self?.apps ?? [],
+        approvals: approvals ?? [],
+      }),
       ...(phone
         ? {
             apps: screen
