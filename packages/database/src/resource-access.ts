@@ -2517,6 +2517,19 @@ async function commandReach(
       ),
     };
   }
+  // Renaming a plugin or sharing its page changes it, ending a share too: a grant that only
+  // reads the plugin holds none of them, and reads them like a plugin it does not name.
+  if (
+    selected &&
+    (command.type === "plugins.rename" ||
+      command.type === "plugins.share.grant" ||
+      command.type === "plugins.share.revoke") &&
+    authorizeTarget(execution, {
+      kind: "plugin",
+      target: { kind: "installed", pluginId: command.pluginId },
+    }) !== "read-write"
+  )
+    return outOfReach;
   if (
     command.type === "plugins.hosted.deploy" ||
     command.type === "plugins.hosted.cancel" ||

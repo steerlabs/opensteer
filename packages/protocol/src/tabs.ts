@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AppIdSchema,
+  PluginIdSchema,
   BrowserSessionIdSchema,
   BrowserSurfaceIdSchema,
   TabViewSchema,
@@ -92,6 +93,7 @@ export const TabViewerSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("window"), view: ComputerViewSchema }),
   z.object({ kind: z.literal("phone"), view: ComputerViewSchema }),
   z.object({ kind: z.literal("app"), appId: AppIdSchema }),
+  z.object({ kind: z.literal("plugin"), pluginId: PluginIdSchema }),
 ]);
 export type TabViewer = z.infer<typeof TabViewerSchema>;
 export const TabBootstrapSchema = z.object({

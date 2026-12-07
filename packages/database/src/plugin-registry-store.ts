@@ -348,23 +348,38 @@ export class PluginRegistryStore {
       .executeTakeFirst();
   }
 
-  async pageActivation(owner: UserId, pluginId: string, kind: "app" | "plugin") {
+  /**
+   * The one page check every page path reads, issuing a view and serving it alike: the plugin's
+   * active version and activation generation while that version has a page and the person has
+   * not turned the plugin Off. Anything else has no page.
+   */
+  async pageActivation(owner: UserId, pluginId: string) {
     const row = await this.database
       .selectFrom("pluginRegistryPlugins as plugin")
       .select(["plugin.activeVersion as version", "plugin.activationGeneration as generation"])
       .where("plugin.ownerId", "=", owner)
       .where("plugin.id", "=", pluginId)
       .where("plugin.deleting", "=", false)
-      .$if(kind === "plugin", (query) =>
-        query.where(({ not, exists, selectFrom }) =>
-          not(
-            exists(
-              selectFrom("pluginAgentSettings as settings")
-                .select("settings.pluginId")
-                .whereRef("settings.pluginId", "=", "plugin.id")
-                .whereRef("settings.ownerUserId", "=", "plugin.ownerId")
-                .where("settings.access", "=", "off"),
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("pluginRegistryVersions as version")
+            .select("version.version")
+            .whereRef("version.pluginId", "=", "plugin.id")
+            .whereRef("version.version", "=", "plugin.activeVersion")
+            .where("version.prunedAt", "is", null)
+            .where(
+              sql<boolean>`version.page_source is not null or coalesce((version.sandbox->>'hasPage')::boolean, false)`,
             ),
+        ),
+      )
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("pluginAgentSettings as settings")
+              .select("settings.pluginId")
+              .whereRef("settings.pluginId", "=", "plugin.id")
+              .whereRef("settings.ownerUserId", "=", "plugin.ownerId")
+              .where("settings.access", "=", "off"),
           ),
         ),
       )
@@ -445,6 +460,70 @@ export class PluginRegistryStore {
       )
       .executeTakeFirst();
     return row?.pages;
+  }
+
+  /**
+   * Every plugin the owner has, with what its active version holds: the one inventory the plugin
+   * lists read. A plugin whose active version is pruned or missing lists with no version.
+   */
+  inventory(owner: UserId, pluginId?: string) {
+    return (
+      this.database
+        .selectFrom("pluginRegistryPlugins as plugin")
+        .leftJoin("pluginRegistryVersions as version", (join) =>
+          join
+            .onRef("version.pluginId", "=", "plugin.id")
+            .onRef("version.version", "=", "plugin.activeVersion")
+            .on("version.prunedAt", "is", null),
+        )
+        .select([
+          "plugin.id",
+          "plugin.name",
+          "plugin.namespace",
+          "plugin.threadId",
+          "plugin.updatedAt",
+          "version.version",
+          sql<boolean>`coalesce(version.sandbox is not null, false)`.as("sandbox"),
+          sql<"http" | "stdio" | "attach" | null>`version.server->>'kind'`.as("server"),
+          sql<boolean>`coalesce(version.page_source is not null
+          or (version.sandbox->>'hasPage')::boolean, false)`.as("hasPage"),
+        ])
+        .where("plugin.ownerId", "=", owner)
+        .where("plugin.deleting", "=", false)
+        .$if(pluginId !== undefined, (query) => query.where("plugin.id", "=", pluginId!))
+        // A composite plugin's server component is part of its parent, never a plugin of its own.
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom("pluginServerComponents as component")
+                .select("component.pluginId")
+                .whereRef("component.pluginId", "=", "plugin.id"),
+            ),
+          ),
+        )
+        .orderBy("plugin.id")
+        .execute()
+    );
+  }
+
+  /** One plugin's kept versions, newest first, whatever parts each holds. */
+  versions(owner: UserId, pluginId: string) {
+    return this.database
+      .selectFrom("pluginRegistryVersions as version")
+      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+      .select([
+        "version.version",
+        "version.createdAt",
+        "version.createdByRun",
+        sql<string | null>`version.sandbox->>'deploymentId'`.as("deploymentId"),
+        sql<boolean>`version.version is not distinct from plugin.active_version`.as("active"),
+      ])
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.id", "=", pluginId)
+      .where("plugin.deleting", "=", false)
+      .where("version.prunedAt", "is", null)
+      .orderBy("version.version", "desc")
+      .execute();
   }
 
   /** Normalize grants submitted by clients that still name the legacy provider. */

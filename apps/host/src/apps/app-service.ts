@@ -75,8 +75,6 @@ import {
 import type { Kysely, Transaction } from "kysely";
 import {
   appServerPreparedStartTimeoutMs,
-  appShareNext,
-  type AppAccessGranted,
   type AppHostedLogsResult,
   type AppRuntimeSpec,
   type RunnerAppState,
@@ -135,6 +133,13 @@ type AppReader = AppActor | { kind: "connection"; caller: ConnectionCaller };
  * Who changes an app's access list: the person on their session, or an agent the door admitted,
  * whose authority the store admits again where it writes.
  */
+/** One entry an access grant made: never its link. */
+export interface AppAccessGrantedEntry {
+  readonly appId: AppId;
+  readonly accessId: string;
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+}
 export type AppAccessActor =
   | { readonly kind: "person"; readonly ownerId: UserId }
   | { readonly kind: "agent"; readonly authority: CommandAuthority };
@@ -142,6 +147,8 @@ type AccessCommand<
   K extends
     | "app.access.grant"
     | "app.access.revoke"
+    | "plugins.share.grant"
+    | "plugins.share.revoke"
     | "app.host.deploy"
     | "app.host.cancel"
     | "app.host.remove",
@@ -175,7 +182,7 @@ export interface AppCallLifetime {
   readonly sourceOnTarget?: true;
   readonly prepare?: string;
   readonly mcpPath?: string;
-  readonly pages?: { readonly path: string; readonly bundle?: boolean | undefined };
+  readonly pages?: { readonly path: string };
   readonly staticPageSelected?: true;
   readonly serverPage?: false;
   readonly signal?: AbortSignal;
@@ -195,18 +202,24 @@ export interface AppChangeEffect {
 }
 
 /**
- * Fans out an `AppService` change into the realtime `host.apps.changed` notice and (only when
- * tab-visible fields changed) the tab projection + resource announcement.
+ * Fans out an `AppService` change into the realtime `host.apps.changed` and `host.plugins-changed`
+ * notices and (only when tab-visible fields changed) the tab projection + resource announcement.
  */
 export function dispatchAppChange(
   targets: {
     readonly notifyRealtime: (
       ownerId: UserId,
-      message: {
-        readonly type: "host.apps.changed";
-        readonly appIds: AppId[];
-        readonly viewAppIds: AppId[];
-      },
+      message:
+        | {
+            readonly type: "host.apps.changed";
+            readonly appIds: AppId[];
+            readonly viewAppIds: AppId[];
+          }
+        | {
+            readonly type: "host.plugins-changed";
+            readonly pluginIds: AppId[];
+            readonly viewPluginIds: AppId[];
+          },
     ) => void;
     readonly notifyTabs?: ((appIds: AppId[]) => void) | undefined;
     readonly announceTabResource: () => void;
@@ -221,6 +234,12 @@ export function dispatchAppChange(
     type: "host.apps.changed",
     appIds,
     viewAppIds: view ? appIds : [],
+  });
+  // An app's plugin ID is its app ID: the same change, as the plugin list reads it.
+  targets.notifyRealtime(ownerId, {
+    type: "host.plugins-changed",
+    pluginIds: appIds,
+    viewPluginIds: view ? appIds : [],
   });
   if (tab) {
     targets.notifyTabs?.(appIds);
@@ -268,6 +287,7 @@ const missing = () => new OpensteerError({ code: "not_found", message: "App not 
 const startTimeoutMs = 30_000;
 const blobGcGraceMs = 10 * 60 * 1_000;
 const bundleMaxDepth = 10;
+const htmlPath = /\.html?$/iu;
 
 const bundleMimeTypes: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -819,16 +839,13 @@ export class AppService {
     return result;
   }
 
+  /** An `.html` or `.htm` path is one page; any other path is a static folder. */
   preparePages(
-    input: {
-      readonly path: string;
-      readonly bundle?: boolean | undefined;
-      readonly static?: boolean | undefined;
-    },
+    input: { readonly path: string; readonly static?: boolean | undefined },
     lifetime: AppCallLifetime,
   ) {
     return (
-      input.bundle || input.static
+      input.static || !htmlPath.test(input.path)
         ? this.#readBundle(input.path, lifetime).then((bundle) => ({ bundle }))
         : this.#readHtml(input.path, lifetime).then((html) => ({ html }))
     ).catch((error: unknown) => {
@@ -837,10 +854,10 @@ export class AppService {
   }
 
   async #readHtml(path: string, lifetime: AppCallLifetime) {
-    if (!/\.html?$/iu.test(path))
+    if (!htmlPath.test(path))
       throw new OpensteerError({
         code: "bad_request",
-        message: "Publish an HTML file (.html or .htm), or give start to publish a server folder",
+        message: "Publish an HTML file (.html or .htm) or a folder holding index.html",
       });
     // The file service resolves these opaque path segments inside Agent home.
     const segments = path.replace(/^\.\//u, "").split("/");
@@ -1140,18 +1157,15 @@ export class AppService {
    */
   async grantAccess(
     actor: AppAccessActor,
-    command: AccessCommand<"app.access.grant">,
-  ): Promise<AppAccessGranted> {
+    command: AccessCommand<"app.access.grant" | "plugins.share.grant">,
+  ): Promise<AppAccessGrantedEntry> {
     const { ownerId, identity } = accessIdentity(actor, command);
-    const appId = parseAppId(command.appId);
-    const result = (grant: AppAccessGrant): AppAccessGranted => ({
-      type: command.type,
+    const appId = parseAppId(accessTarget(command));
+    const result = (grant: AppAccessGrant): AppAccessGrantedEntry => ({
       appId,
-      shared: true,
       accessId: grant.accessId,
       createdAt: grant.createdAt,
       expiresAt: grant.expiresAt,
-      next: appShareNext,
     });
     return this.#locks.run(appId, async () => {
       await this.#readmitCommandActor(actor, ownerId, command);
@@ -1222,14 +1236,14 @@ export class AppService {
   /** Ends one entry of an app's access list, or every one: the app is private again. */
   async revokeAccess(
     actor: AppAccessActor,
-    command: AccessCommand<"app.access.revoke">,
-  ): Promise<{ type: "app.access.revoke"; appId: AppId; revoked: number }> {
+    command: AccessCommand<"app.access.revoke" | "plugins.share.revoke">,
+  ): Promise<{ appId: AppId; revoked: number }> {
     const { ownerId, identity } = accessIdentity(actor, command);
-    const appId = parseAppId(command.appId);
+    const appId = parseAppId(accessTarget(command));
     return this.#locks.run(appId, async () => {
       await this.#readmitCommandActor(actor, ownerId, command);
       const replay = await this.#replayAccessCommand<{ revoked: readonly string[] }>(identity);
-      if (replay) return { type: command.type, appId, revoked: replay.revoked.length };
+      if (replay) return { appId, revoked: replay.revoked.length };
       const current = await this.#options.apps.get(ownerId, appId);
       const hostedApps = this.#options.hostedApps;
       let remote: HostedAppSummary | null | undefined;
@@ -1283,7 +1297,7 @@ export class AppService {
       }
       if (revoked.length) this.#endVisits(appId, revoked);
       this.#options.changed(ownerId, [appId], appMetadataChange);
-      return { type: command.type, appId, revoked: revoked.length };
+      return { appId, revoked: revoked.length };
     });
   }
 
@@ -2683,6 +2697,14 @@ export class AppService {
     return this.#servePage(input, app);
   }
 
+  /** An owner's page of an app-backed plugin, admitted by its owner rather than a view token. */
+  async ownerPageResponse(
+    input: Parameters<AppService["response"]>[0],
+    userId: UserId,
+  ): Promise<AppHttpResponse> {
+    return this.#servePage(input, await this.#options.apps.get(userId, input.appId));
+  }
+
   async componentPageResponse(
     input: Parameters<AppService["response"]>[0],
     userId: UserId,
@@ -3640,7 +3662,9 @@ export function appListItem(
  */
 function accessIdentity(
   actor: AppAccessActor,
-  command: AccessCommand<"app.access.grant" | "app.access.revoke">,
+  command: AccessCommand<
+    "app.access.grant" | "app.access.revoke" | "plugins.share.grant" | "plugins.share.revoke"
+  >,
 ): { ownerId: UserId; identity: CommandIdentity } {
   if (actor.kind === "agent")
     return { ownerId: actor.authority.caller.userId, identity: actor.authority.identity };
@@ -3785,7 +3809,7 @@ function startFailure(error: unknown): OpensteerError {
       code: "conflict",
       reason: "port_in_use",
       message: error.message,
-      next: "Stop the program using that port, then call app_start. The app keeps its port.",
+      next: "Stop the program using that port, then call opensteer_plugin_start. The plugin keeps its port.",
     });
   const message = (error instanceof Error ? error.message : "App server failed to start").slice(
     0,
@@ -3800,7 +3824,7 @@ function startFailure(error: unknown): OpensteerError {
     message: tail
       ? `${message}\nServer output:\n${tail.length > room ? `…${tail.slice(-room)}` : tail}`
       : message,
-    next: "Fix the server so it listens on 127.0.0.1 at PORT, then publish again or call app_start.",
+    next: "Fix the server so it listens on 127.0.0.1 at PORT, then publish again or call opensteer_plugin_start.",
   });
 }
 
@@ -3809,7 +3833,7 @@ function outcomeUnknown(message: string): OpensteerError {
     code: "conflict",
     reason: "outcome_unknown",
     message,
-    next: "Check app_list before acting again.",
+    next: "Check opensteer_plugin_list before acting again.",
   });
 }
 
@@ -3831,6 +3855,14 @@ function failureWords(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(
     -hostedAppMaxFailureMessageBytes,
   );
+}
+
+function accessTarget(
+  command: AccessCommand<
+    "app.access.grant" | "app.access.revoke" | "plugins.share.grant" | "plugins.share.revoke"
+  >,
+): string {
+  return "appId" in command ? command.appId : command.pluginId;
 }
 
 function hostedTarget(

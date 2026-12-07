@@ -1,26 +1,28 @@
-# Apps
+# Plugin pages
 
-Publish an app with `app_publish` when a chart, diagram or interactive page explains the result better than prose. The person owns it: it stays in their Apps list after this task and its chat end. Publishing adds a card to the chat, so don't repeat its contents in your reply; it opens no tab unless you call `tab_open` with `{ kind: "app", appId }`.
+An app is a plugin with a page. Build and publish one with opensteer:plugins when a chart, diagram or interactive page explains the result better than prose; this page covers showing and using pages. The Apps page lists plugins with a page; `opensteer_plugin_list` with `hasPage: true` lists them for you.
 
-- Apps are published from Agent home and run on the Home computer. A task on another computer writes the app's files into Agent home over `ssh` first, then publishes that path.
-- A UI-only app is one self-contained UTF-8 HTML file, OR a static bundle folder (`static: true`, containing `index.html` plus JS/CSS/assets, max 500 files / 20 MiB; omit `node_modules` and root `package.json`). Static apps and static bundles are versioned, support 1-click rollback, can be granted Opensteer API access, and can be bound by the person as their custom Home or Sidebar UI.
-- An app with a live backend is a folder in Agent home plus `start`, a command for the Home computer's shell: `/bin/sh` on macOS and Linux, `cmd.exe` on Windows.
-- Use Full access to publish or start a server app. Listen on `127.0.0.1` at the port in the `PORT` environment variable (`process.env.PORT` in Node) and serve the UI at `/`. Read `PORT` in code and use portable commands such as `python3`, `node` or `npm start`. `app_publish` starts and verifies the server in its folder before saving.
-- Each server app keeps one port for life and keeps running across Runs, restarts and reconnects until `app_stop`; `app_start` runs it again. `port_in_use` means another program holds that port: report it rather than changing ports.
-- Use relative URLs (`api/items`, `./assets/app.js`), or the base path from `x-forwarded-prefix` (Vite `base: './'`).
-- **Opensteer App SDK (`window.opensteer`, types at `/__opensteer/sdk.d.ts`):** Available automatically inside apps on isolated origins.
-  - `opensteer.kv.get/set/delete/list` — private per-app synced KV store (works immediately without API approval).
-  - `opensteer.info()` — returns `{ available, appId, version, access, stale, theme }`.
-  - When the person grants **Read** (static apps only): `opensteer.tasks.list/get` (each task includes `folder: string | null`; `tasks.list({ folder })` filters by folder), `requests.list`, `tabs.list`, `apps.list`, `automations.list`, plus live `opensteer.subscribe(["tasks","tabs",...], fn)`.
-  - When the person grants **Read & work**: plus `tasks.create({ message, title?, folder? })` (creates `approval-required` tasks; `folder` must be a relative subfolder inside Agent home), `tasks.send` (only to `approval-required` tasks), `tasks.update` (`title`/`done`/`icon`), `tasks.interrupt`, and `tabs.open/close/organize`.
-  - `opensteer.tasks.draft({ folder?, text?, taskId? })` & `opensteer.ui`: `theme`, `onTheme(cb)`, `navigate({ taskId | tabId | appId | path: "/" })`, `openRequest(id)` (click-gated), `draftMessage({ taskId?, text?, folder? })` (click-gated, prefills Opensteer's native composer with optional folder and text), `openLink(url)`.
-  - Always handle `access === "none"` or `stale === true` gracefully by telling the person they can enable API access in the app's Opensteer controls.
-  - Native CSS tokens (`--os-bg`, `--os-surface`, `--os-surface-2`, `--os-border`, `--os-text`, `--os-text-muted`, `--os-accent`, `--os-danger`, `--os-success`, `--os-warning`, `--os-radius`, `--os-font-sans`, `--os-font-mono`) match light/dark themes automatically.
-- Most viewers give an app its own origin, so `localStorage`, cookies, WebSockets and public APIs work. Some viewers have no storage, so the app must load without it. Apps can't receive webhooks or POST callbacks from other sites.
-- People open apps on phones. Design for a 380px-wide screen and avoid `vh`-based full-height layouts. Support light and dark themes: the viewer sets `data-theme` and sends an `opensteer:theme` event.
-- Keep persistent files (SQLite databases, JSON stores, uploads) in `./data` inside the app folder and pass `persistentData: true` to `app_publish` so cloud hosting attaches a persistent disk volume automatically. Document the HTTP API in a README, so later agents can call it.
-- The person can share HTML, static bundles, and server apps through Opensteer cloud publishing. Server apps build with Railpack or a `Dockerfile`. If a shared server app needs to start an automation, create a webhook automation (`opensteer_automation_create`) and read its URL and secret from environment variables.
-- Opensteer keeps only a 16 KiB in-memory log tail. Redirect output in `start` when you need persistent logs.
-- Republish with the same `appId` to update every card; publishing HTML or a static bundle instead stops a server. Updating a static app requires the person to re-approve API access for the new version.
+## Cards and tabs
 
-To use an existing server app, find it with `app_list`, read the README in its `folder`, and call its `localUrl` with curl or fetch from a full-access Run on its computer. App servers run with the publishing computer user's authority, and a request may change the app's data. `app_delete` stops the server, closes its tabs and removes it from the Apps list; its folder stays.
+- Publishing a page adds a card to the chat, where the person can open it in place. Don't repeat its contents in your reply.
+- A tab opens only when you call `tab_open` with `{kind:"plugin",pluginId}`; each plugin page has one tab, which `tab_open` reuses. Open one when the person asks or will keep using the page; a card is enough for a one-off result.
+- Closing the tab (`tab_close`) leaves the plugin and its server running. Stop a server with `opensteer_plugin_stop`.
+- To use a page server's HTTP API yourself, read the README in its source and call its `localUrl` from `opensteer_plugin_list` with curl or fetch, from a Run on that server's computer. A request may change the plugin's data.
+
+## Page SDK
+
+Pages get `window.opensteer` automatically (types at `/__opensteer/sdk.d.ts`):
+
+- `opensteer.kv.get/set/delete/list`: private per-plugin storage, synced, always available.
+- `opensteer.info()`: `{ available, appId, version, access, stale, theme }`.
+- `opensteer.tools.list()` and `opensteer.tools.call(name, input)`: this plugin's own declared tools.
+- `opensteer.apps.list({ query? })`: the plugins with a page the plugin can see.
+- With a plugin connection (declared at publication), its grant and mode decide the rest: `tasks.list/get` (each with `folder`; `tasks.list({ folder })` filters), `requests.list`, `tabs.list`, `automations.list`, live `opensteer.subscribe(["tasks","tabs",…], fn)`, and changes through the command door: `tasks.create({ message, title?, folder? })`, `tasks.send`, `tasks.update` (`title`/`done`/`icon`), `tasks.interrupt`, `tabs.open/close/organize`. A change may return a receipt when the connection's mode asks the person.
+- Frame actions: `opensteer.tasks.draft({ folder?, text?, taskId? })` and `opensteer.ui`: `theme`, `onTheme(cb)`, `navigate({ taskId | tabId | appId | path: "/" })`, `openRequest(id)` and `draftMessage({ taskId?, text?, folder? })` (both need a press), `openLink(url)`.
+- Handle `available === false` or a missing connection gracefully: tell the person what the page needs.
+- Native CSS tokens (`--os-bg`, `--os-surface`, `--os-surface-2`, `--os-border`, `--os-text`, `--os-text-muted`, `--os-accent`, `--os-danger`, `--os-success`, `--os-warning`, `--os-radius`, `--os-font-sans`, `--os-font-mono`) follow light and dark themes.
+- Most viewers give a page its own origin, so `localStorage`, cookies, WebSockets and public APIs work. Some have no storage, so the page must load without it. Pages can't receive webhooks or POST callbacks from other sites.
+
+## Shared pages
+
+The person can share a page outside Opensteer through hosting (opensteer:plugins). A shared copy is served from Opensteer's cloud with no `window.opensteer` storage, tools or connection, and no tunnel back to the Home or its servers.

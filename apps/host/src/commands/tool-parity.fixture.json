@@ -97,36 +97,8 @@
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
   },
-  "app.start": {
-    "own-full": "refused:computer_offline",
-    "own-supervised": "refused:conflict",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
-  "app.stop": {
-    "own-full": "allowed",
-    "own-supervised": "refused:access_denied",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
-  "app.delete": {
-    "own-full": "allowed",
-    "own-supervised": "refused:access_denied",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
   "plugins.install": {
     "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
-  "plugins.install (folder)": {
-    "own-full": "refused:conflict",
     "own-supervised": "refused:not_offered",
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
@@ -161,13 +133,6 @@
     "selected-not": "not_found"
   },
   "plugins.workflow.stop": {
-    "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
-  "plugin.remove": {
     "own-full": "allowed",
     "own-supervised": "refused:not_offered",
     "everything": "refused:not_offered",

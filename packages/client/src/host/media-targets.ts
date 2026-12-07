@@ -22,6 +22,7 @@ export function mediaTargetForTab(
       return { kind: "display", source: { kind: "tab", tabId: tab.tabId } };
     case "phone":
     case "app":
+    case "plugin":
       return null;
   }
 }

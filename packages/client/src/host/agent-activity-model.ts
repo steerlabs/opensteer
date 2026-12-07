@@ -2952,6 +2952,15 @@ const homeSteps = new Map<string, HomeStep>([
       }),
   ],
   ["opensteer_plugin_remove", said(["Removing a plugin", "Removed a plugin"], "puzzle")],
+  ["opensteer_plugin_publish", said(["Publishing a plugin", "Published a plugin"], "share")],
+  [
+    "opensteer_plugin_start",
+    said(["Starting a plugin's server", "Started a plugin's server"], "share"),
+  ],
+  [
+    "opensteer_plugin_stop",
+    said(["Stopping a plugin's server", "Stopped a plugin's server"], "share"),
+  ],
 
   ["app_list", said(["Listing apps", "Listed apps"], "share")],
   ["app_publish", said(["Publishing an app", "Published an app"], "share")],

@@ -1,11 +1,9 @@
 import type { SessionPersonTools } from "./session-person.js";
 import { refused } from "@opensteer/core";
 import { discoverHandler } from "./discover.js";
-import { appToolHandlers } from "./apps.js";
 import { TabToolHandlers } from "./tabs.js";
 import type { BrowserToolHandlers } from "./browser.js";
 import { administrationToolHandlers, type AdministrationToolHandlers } from "./administration.js";
-import type { AppService } from "../../apps/app-service.js";
 
 import type { ProductToolHandlers } from "./product.js";
 import type { DeviceToolHandlers } from "./devices.js";
@@ -14,8 +12,6 @@ import type { TriggerToolHandlers } from "./triggers.js";
 export type { AgentToolHandlers, ToolCall, ToolInput } from "./types.js";
 import type { AgentToolHandlers, ToolCall } from "./types.js";
 import type { PluginToolHandlers } from "./plugins.js";
-import { localServerToolHandlers } from "./local-servers.js";
-import type { LocalServerRegistry } from "../../local-servers/local-server-registry.js";
 import type { CommandTools } from "./commands.js";
 
 export function agentToolHandlers(options: {
@@ -24,13 +20,11 @@ export function agentToolHandlers(options: {
   readonly sessionPerson?: SessionPersonTools;
   readonly devices: DeviceToolHandlers;
   readonly triggers: TriggerToolHandlers;
-  readonly apps: Pick<AppService, "publish" | "list" | "start" | "stop" | "delete">;
   readonly tabs: TabToolHandlers;
   readonly discoverSources?: Parameters<typeof discoverHandler>[1];
   /** The browser for connected agents; absent on a Home without direct work. */
   readonly browser?: BrowserToolHandlers;
   readonly plugins?: PluginToolHandlers;
-  readonly localServers?: LocalServerRegistry;
   /** Home commands through the one door; absent on a Home without the door wired. */
   readonly commands?: CommandTools;
 }): Partial<AgentToolHandlers> {
@@ -43,6 +37,10 @@ export function agentToolHandlers(options: {
     return options.sessionPerson;
   };
   const commands = options.commands;
+  const door = () => {
+    if (!commands) throw refused("not_found", "Unknown Opensteer tool");
+    return commands;
+  };
   // The older task tools write through the same door (rule 2, A3).
   if (commands) p?.useDoor(commands);
   const handlers: Partial<AgentToolHandlers> = {
@@ -55,8 +53,33 @@ export function agentToolHandlers(options: {
         }
       : {}),
     ...options.plugins?.handlers(),
-    ...(options.localServers ? localServerToolHandlers(options.localServers) : {}),
-    ...appToolHandlers(options.apps, commands),
+    // Publishing and running a plugin's server change the Home: through the one door (rule 2).
+    opensteer_plugin_publish: (c) =>
+      door().opensteer_command({
+        ...c,
+        input: { command: { type: "plugins.publish", ...c.input } },
+      }),
+    opensteer_plugin_start: (c) =>
+      door().opensteer_command({
+        ...c,
+        input: { command: { type: "plugins.server.start", pluginId: c.input.pluginId } },
+      }),
+    opensteer_plugin_stop: (c) =>
+      door().opensteer_command({
+        ...c,
+        input: { command: { type: "plugins.server.stop", pluginId: c.input.pluginId } },
+      }),
+    // Every backing's numbered version and its removal: the person's own commands, as this agent.
+    opensteer_plugin_activate: (c) =>
+      door().opensteer_command({
+        ...c,
+        input: { command: { type: "plugins.version.activate", ...c.input } },
+      }),
+    opensteer_plugin_remove: (c) =>
+      door().opensteer_command({
+        ...c,
+        input: { command: { type: "plugins.remove", pluginId: c.input.pluginId } },
+      }),
     ...(options.browser
       ? {
           browser_use: (c: ToolCall<"browser_use">) => options.browser!.browser_use(c),

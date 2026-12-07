@@ -1,6 +1,6 @@
 import { OpensteerError } from "@opensteer/core";
 import type { DatabaseSchema } from "@opensteer/database";
-import type { HostApiCommand } from "@opensteer/protocol";
+import { appShareNext, type HostApiCommand } from "@opensteer/protocol";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
 import type { Kysely } from "kysely";
 import {
@@ -152,9 +152,17 @@ export function agentCommandRegistry(
                             ),
                       };
                     case "app.access.grant":
-                      return apps.grantAccess(agentActor, appCmd);
+                      return {
+                        type: appCmd.type,
+                        shared: true,
+                        next: appShareNext,
+                        ...(await apps.grantAccess(agentActor, appCmd)),
+                      };
                     case "app.access.revoke":
-                      return apps.revokeAccess(agentActor, appCmd);
+                      return {
+                        type: appCmd.type,
+                        ...(await apps.revokeAccess(agentActor, appCmd)),
+                      };
                     case "app.host.deploy":
                       return {
                         type: appCmd.type,

@@ -1,5 +1,4 @@
-import { pluginChangeAffects } from "@opensteer/client/plugins";
-import type { PluginChange } from "@opensteer/protocol";
+import { pluginChangeAffects, type PluginChangeInterest } from "@opensteer/client/plugins";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useMemo, useRef } from "react";
@@ -15,7 +14,7 @@ export function useSettingsRead<T>(
   read: () => Promise<T>,
   key: string,
   remember = false,
-  interest?: PluginChange,
+  interest?: PluginChangeInterest,
   label = "settings",
   /** A personal resource whose revision also makes this read stale. */
   staleWith?: PersonalResourceKind,

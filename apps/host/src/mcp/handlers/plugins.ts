@@ -4,7 +4,6 @@ import { pluginTargetBlocked } from "../../plugins/target-blocked.js";
 import { requestResult } from "../request-result.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import type { PluginCaller } from "../../plugins/engine-protocol.js";
-import { z } from "zod";
 import {
   agentGrantAccess,
   AgentOperationIdSchema,
@@ -31,6 +30,7 @@ import {
 } from "../agent-caller.js";
 import type { PluginService } from "../../plugins/plugin-service.js";
 import type { PluginAuthority } from "../../plugins/plugin-authority.js";
+import type { PluginOwnerApi } from "../../plugins/plugin-owner-api.js";
 import { pluginInputNext, type PluginExecutions } from "../../plugins/plugin-executions.js";
 import type { LocalProviders } from "../../plugins/local-providers.js";
 import {
@@ -40,8 +40,7 @@ import {
   type PluginInput,
 } from "../../plugins/engine-protocol.js";
 import { keysetPage } from "../../plugins/keyset-page.js";
-import { engineInstallReceipt } from "../../plugins/engine-storage.js";
-import { localNamespace, localToolPath, pluginNamespace } from "../../plugins/provider-names.js";
+import { localNamespace, localToolPath } from "../../plugins/provider-names.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { delay } from "@opensteer/shared/delay";
 import { directResult, requireDirectWork } from "./direct.js";
@@ -67,10 +66,8 @@ export class PluginToolHandlers {
     sessions?: () => AgentSessionService;
     store: OpensteerStore;
     settings: PluginAgentStore;
-    folder: (
-      caller: AgentCaller,
-      directory: string,
-    ) => Promise<Extract<PluginInput<"install">, { kind: "files" }>>;
+    /** Every plugin's registry inventory and versions, and removal of what the engine does not run. */
+    owner: () => Pick<PluginOwnerApi, "agentInventory" | "agentVersions" | "engineVersion">;
     exportFiles: (
       caller: AgentCaller,
       directory: string,
@@ -86,16 +83,17 @@ export class PluginToolHandlers {
     this.options = options;
   }
   /**
-   * What an agent sees of its plugins, small enough for its context with many installed: plugins
-   * and local tools (device data apps and local servers, counted; plugin_search finds their tools)
-   * in one list a page at a time, plugins with their newest versions, and one plugin with every
-   * kept version when it asks by id. A local server waiting for its first approved launch has no
-   * tools yet; this list is where it appears, blocked with why.
+   * What an agent sees of its plugins, small enough for its context with many installed: every
+   * plugin the registry holds (the engine's with their accounts, pages and servers with where
+   * they run) and device data tools (counted; plugin_search finds their tools) in one list a page
+   * at a time, and one plugin with every kept version when it asks by id. A local server waiting
+   * for its first approved launch has no tools yet; this list is where it appears, blocked with why.
    */
   async list(c: ToolCall<"opensteer_plugin_list">) {
     const caller = c.caller;
     const context = this.options.authority.admit(caller);
     const settings = await this.options.settings.settings(caller.userId);
+    const grant = callerLineage(caller)?.grant;
     // Local providers are listed independently of the installed plugin engine.
     // It may read the grant itself: it only decides whether to ask the engine for installed
     // plugins, and names no device and no approval.
@@ -118,12 +116,6 @@ export class PluginToolHandlers {
       pluginsUnavailable = true;
       return [];
     };
-    const [plugins, local] = await Promise.all([
-      !listInstalled || pluginsUnavailable
-        ? []
-        : this.options.service.list({}, context, c.signal).catch(onEngineUnavailable),
-      c.input.pluginId ? [] : (this.options.localProviders?.providers(context) ?? []),
-    ]);
     const access = (id: string) => {
       const configured = settings.find((s) => s.pluginId === id)?.access ?? "all";
       if (caller.kind !== "connection" || configured === "off") return configured;
@@ -133,14 +125,53 @@ export class PluginToolHandlers {
       });
       return !granted ? "off" : granted === "read" ? "read-only" : configured;
     };
+    const filter = {
+      ...(c.input.hasPage === undefined ? {} : { hasPage: c.input.hasPage }),
+      ...(c.input.query ? { query: c.input.query } : {}),
+    };
+    const [plugins, local, inventory] = await Promise.all([
+      !listInstalled || pluginsUnavailable
+        ? []
+        : this.options.service.list({}, context, c.signal).catch(onEngineUnavailable),
+      c.input.pluginId || c.input.hasPage === true
+        ? []
+        : (this.options.localProviders?.providers(context) ?? []),
+      // Outside the caller's grant a plugin reads as not there at all.
+      this.options
+        .owner()
+        .agentInventory(
+          caller.userId,
+          (id, provider) =>
+            !grant ||
+            grantHolds(grant, id, false) ||
+            (!!provider && grantHolds(grant, provider, false)),
+          filter,
+        ),
+    ]);
+    const rows = new Map(inventory.map((row) => [row.id, row]));
+    // A server-only plugin lists as itself, not as its provider too; a sandbox plugin's server
+    // component keeps its own entry while the caller cannot see the plugin (componentOf below).
+    const providers = new Set(
+      inventory.flatMap(({ provider, sandbox }) => (provider && !sandbox ? [provider] : [])),
+    );
+    const query = c.input.query?.toLocaleLowerCase();
     const entries = [
       ...plugins
-        .filter(({ id }) => caller.kind !== "connection" || access(id) !== "off")
+        .filter(({ id }) => (caller.kind !== "connection" || access(id) !== "off") && rows.has(id))
         .map((plugin) => ({ kind: "plugin" as const, id: plugin.id })),
+      ...inventory
+        .filter(
+          (row) =>
+            !row.sandbox &&
+            (caller.kind !== "connection" || access(row.provider ?? row.id) !== "off"),
+        )
+        .map((row) => ({ kind: "registry" as const, id: row.id })),
       ...local
         .filter(
-          ({ id, componentOf }) =>
+          ({ id, name, componentOf }) =>
             access(id) !== "off" &&
+            !providers.has(id) &&
+            (!query || name.toLocaleLowerCase().includes(query)) &&
             (!componentOf ||
               !plugins.some((item) => item.id === componentOf && access(item.id) !== "off")),
         )
@@ -150,19 +181,110 @@ export class PluginToolHandlers {
       ? { items: entries.filter(({ id }) => id === c.input.pluginId), cursor: null }
       : // By id, which never changes: a device renamed between pages moves its slug, not its place.
         keysetPage(entries, (entry) => entry.id, {
-          scope: "agent-plugins/id",
+          scope: `agent-plugins/id/${c.input.hasPage ?? ""}/${c.input.query ?? ""}`,
           cursor: c.input.cursor,
           max: 25,
         });
     const pagePlugins = page.items.filter(({ kind }) => kind === "plugin");
     const installed = pagePlugins.length
       ? await this.options.service
-          .installed({ plugins: pagePlugins.map(({ id }) => id), versions: true }, owner, c.signal)
+          .installed({ plugins: pagePlugins.map(({ id }) => id) }, owner, c.signal)
           .catch(onEngineUnavailable)
       : [];
     let versionCursor: string | null = null;
+    const versionsOf = async (id: string) => {
+      const all = await this.options.owner().agentVersions(caller.userId, id);
+      if (!c.input.pluginId) return { items: all.slice(0, 10), count: all.length };
+      const versionPage = keysetPage(all, ({ version }) => String(version).padStart(12, "0"), {
+        scope: `agent-plugin-versions/${id}`,
+        cursor: c.input.cursor,
+        max: 200,
+        descending: true,
+      });
+      versionCursor = versionPage.cursor;
+      return { items: versionPage.items, count: all.length };
+    };
+    const registryView = (id: string) => {
+      const row = rows.get(id);
+      return {
+        version: row?.version ?? null,
+        hasPage: row?.hasPage ?? false,
+        server: row?.server ?? null,
+      };
+    };
+    const items = await Promise.all(
+      page.items.map(async ({ kind, id }) => {
+        if (kind === "local") return undefined;
+        if (kind === "registry") {
+          const row = rows.get(id)!;
+          const provider = row.provider
+            ? local.find((entry) => entry.id === row.provider)
+            : undefined;
+          const versions = await versionsOf(id);
+          const blocked = provider?.blocked;
+          return {
+            ...(blocked ? { blocked } : {}),
+            id,
+            name: row.name,
+            slug: provider?.slug ?? row.namespace,
+            ...registryView(id),
+            versions: versions.items,
+            versionCount: versions.count,
+            requirements: {},
+            access: access(row.provider ?? id) as "all" | "read-only",
+            links: [],
+            ...(provider ? { toolCount: provider.tools.length } : {}),
+            status: blocked ? "unavailable" : "active",
+          };
+        }
+        const detail = installed.find(({ plugin }) => plugin.id === id);
+        if (!detail) return undefined;
+        const { plugin } = detail;
+        const versions = await versionsOf(id);
+        const needsAccount = Object.values(detail.readiness).some(
+          ({ state }) => state !== "usable",
+        );
+        const blocked = !plugin.activeVersion
+          ? {
+              code: "unavailable",
+              message: `${plugin.name} has no active version.`,
+              next: "The person can choose an active version in Plugins; continue without it until then.",
+            }
+          : needsAccount
+            ? pluginTargetBlocked({
+                id: plugin.id,
+                name: plugin.name,
+                reason: `${plugin.name} needs account setup.`,
+                requirements: plugin.requirements.accounts,
+                readiness: detail.readiness,
+                canRequestAccount: c.caller.kind === "run" || c.caller.kind === "program",
+                connection: c.caller.kind === "connection",
+              })
+            : undefined;
+        return {
+          ...(blocked ? { blocked } : {}),
+          id: plugin.id,
+          name: plugin.name,
+          slug: plugin.slug,
+          ...registryView(id),
+          versions: versions.items,
+          versionCount: versions.count,
+          requirements: Object.fromEntries(
+            Object.entries(detail.plugin.requirements.accounts).map(([name, r]) => [
+              name,
+              { scope: r.scope, provider: r.provider },
+            ]),
+          ),
+          access: access(plugin.id) as "all" | "read-only",
+          links: detail.links
+            .slice(0, 100)
+            .map(({ requirement, scope, account }) => ({ requirement, scope, account })),
+          status: blocked ? "unavailable" : "active",
+        };
+      }),
+    );
     return {
-      // An agent sees one list: local tools are addressed as tools.<slug> like plugins.
+      // An agent sees one list: device data tools are addressed as tools.<slug> like plugins.
       local: page.items.flatMap(({ kind, id }) => {
         const provider = kind === "local" ? local.find((entry) => entry.id === id) : undefined;
         if (!provider) return [];
@@ -179,73 +301,7 @@ export class PluginToolHandlers {
           },
         ];
       }),
-      plugins: await Promise.all(
-        pagePlugins
-          .flatMap(({ id }) => installed.find(({ plugin }) => plugin.id === id) ?? [])
-          .map(async (detail) => {
-            const { plugin } = detail;
-            const versionPage = c.input.pluginId
-              ? await this.options.service.detailSection(
-                  {
-                    plugin: plugin.id,
-                    section: "versions",
-                    ...(c.input.cursor ? { cursor: c.input.cursor } : {}),
-                  },
-                  { caller: "personal", mode: "automatic" },
-                  c.signal,
-                )
-              : undefined;
-            if (versionPage) versionCursor = versionPage.cursor;
-            const versions = z
-              .array(z.object({ id: z.string().min(1), createdAt: z.string() }).passthrough())
-              .catch([])
-              .parse(versionPage?.items ?? detail.versions)
-              .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-            const needsAccount = Object.values(detail.readiness).some(
-              ({ state }) => state !== "usable",
-            );
-            const blocked = !plugin.activeVersion
-              ? {
-                  code: "unavailable",
-                  message: `${plugin.name} has no active version.`,
-                  next: "The person can choose an active version in Plugins; continue without it until then.",
-                }
-              : needsAccount
-                ? pluginTargetBlocked({
-                    id: plugin.id,
-                    name: plugin.name,
-                    reason: `${plugin.name} needs account setup.`,
-                    requirements: plugin.requirements.accounts,
-                    readiness: detail.readiness,
-                    canRequestAccount: c.caller.kind === "run" || c.caller.kind === "program",
-                    connection: c.caller.kind === "connection",
-                  })
-                : undefined;
-            return {
-              ...(blocked ? { blocked } : {}),
-              id: plugin.id,
-              name: plugin.name,
-              slug: plugin.slug,
-              activeVersion: plugin.activeVersion,
-              versions: versions.slice(0, c.input.pluginId ? 200 : 10).map((version) => ({
-                id: version.id,
-                active: version.id === plugin.activeVersion,
-              })),
-              versionCount: detail.versionCount ?? versions.length,
-              requirements: Object.fromEntries(
-                Object.entries(detail.plugin.requirements.accounts).map(([name, r]) => [
-                  name,
-                  { scope: r.scope, provider: r.provider },
-                ]),
-              ),
-              access: access(plugin.id) as "all" | "read-only",
-              links: detail.links
-                .slice(0, 100)
-                .map(({ requirement, scope, account }) => ({ requirement, scope, account })),
-              status: blocked ? "unavailable" : "active",
-            };
-          }),
-      ),
+      plugins: items.filter((item) => item !== undefined),
       cursor: c.input.pluginId ? versionCursor : page.cursor,
       ...(pluginsUnavailable ? { pluginsUnavailable: true as const } : {}),
     };
@@ -595,7 +651,7 @@ export class PluginToolHandlers {
   }
   async install(c: ToolCall<"opensteer_plugin_install">) {
     const context = this.options.authority.admit(c.caller);
-    await this.options.authority.assert(context, "install", c.input.pluginId);
+    await this.options.authority.assert(context, "install");
     const i = c.input;
     const key = JSON.stringify([
       c.caller.userId,
@@ -603,51 +659,25 @@ export class PluginToolHandlers {
       "opensteer_plugin_install",
       c.operationKey,
     ]);
-    // A repeat answers from its receipt before the folder is read, so a moved draft cannot hide it.
-    const receipt =
-      i.source === "folder" ? await engineInstallReceipt(this.options.store.database, key) : null;
-    const result = receipt
-      ? installedView(operations.install.output.parse(receipt))
-      : await this.#install(c, context, key);
-    // The version's author was recorded when it became active; a replay changes no author. It
-    // repairs the skill record, which follows the active version however this install ended.
-    if (receipt && result.status === "installed")
-      await this.options.service.reconcileSkills([result.plugin.id]);
-    if (result.status === "installed") this.options.changed?.(c.caller.userId);
-    return {
-      ...result,
-      ...(result.status === "build-error"
-        ? {
-            next: "Fix the reported source/build errors in the draft folder and call opensteer_plugin_install again. No new version became active.",
-          }
-        : {}),
-    };
-  }
-  async #install(
-    c: ToolCall<"opensteer_plugin_install">,
-    context: ReturnType<PluginAuthority["admit"]>,
-    key: string,
-  ) {
-    const i = c.input;
     const input = operations.install.input.parse({
-      ...(i.source === "folder"
-        ? {
-            ...(await this.options.folder(c.caller, z.string().min(1).parse(i.directory))),
-            ...(i.pluginId ? { plugin: i.pluginId } : {}),
-            ...(i.name ? { name: i.name } : {}),
-          }
-        : i.source === "catalog"
-          ? { kind: "catalog", id: i.catalogId }
-          : { kind: i.source, url: i.url, name: i.name }),
+      ...(i.source === "catalog"
+        ? { kind: "catalog", id: i.catalogId }
+        : { kind: i.source, url: i.url, name: i.name }),
       key,
     });
     await c.checkLive?.();
-    return this.options.service.install(input, context, c.signal);
+    const result = await this.options.service.install(input, context, c.signal);
+    if (result.status === "installed") this.options.changed?.(c.caller.userId);
+    return result;
   }
   async export(c: ToolCall<"opensteer_plugin_export">) {
     const context = this.options.authority.admit(c.caller);
+    const version =
+      c.input.version === undefined
+        ? undefined
+        : await this.#engineVersion(c.caller.userId, c.input.pluginId, c.input.version);
     const files = await this.options.service.export(
-      { plugin: c.input.pluginId, ...(c.input.versionId ? { version: c.input.versionId } : {}) },
+      { plugin: c.input.pluginId, ...(version ? { version } : {}) },
       context,
       c.signal,
     );
@@ -664,8 +694,14 @@ export class PluginToolHandlers {
     return {
       directory: c.input.directory,
       files: files.length,
-      next: `Edit the draft, then call opensteer_plugin_install with source:folder and pluginId:${c.input.pluginId}.`,
+      next: `Edit the draft, then publish it with opensteer_plugin_publish and pluginId ${c.input.pluginId}.`,
     };
+  }
+  /** The engine's version ID of a numbered version; one it does not run reads as not there. */
+  async #engineVersion(userId: UserId, pluginId: string, version: number) {
+    const id = await this.options.owner().engineVersion(userId, pluginId, version);
+    if (!id) throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    return id;
   }
   async #accountRequest(c: ToolCall<"plugin_account_request">) {
     const caller = c.caller.kind === "connection" ? requireRun(c.caller) : c.caller;
@@ -856,7 +892,7 @@ export class PluginToolHandlers {
           "webhook.remove": ["webhooks"],
         } satisfies Record<typeof c.input.change.action, PluginResourceCategory[]>;
         o.changed?.(c.caller.userId, {
-          pluginId: c.input.pluginId,
+          pluginIds: [c.input.pluginId],
           categories: categories[c.input.change.action],
         });
         return result;
@@ -884,22 +920,6 @@ export class PluginToolHandlers {
       opensteer_plugin_list: (c) => this.list(c),
       opensteer_plugin_install: (c) => this.install(c),
       opensteer_plugin_export: (c) => this.export(c),
-      opensteer_plugin_activate: async (c) => {
-        await o.service.activate(
-          { plugin: c.input.pluginId, version: c.input.versionId },
-          o.authority.admit(c.caller),
-          c.signal,
-        );
-        o.changed?.(c.caller.userId);
-        return { ok: true };
-      },
-      opensteer_plugin_remove: async (c) => {
-        await o.service.remove({ plugin: c.input.pluginId }, o.authority.admit(c.caller), c.signal);
-        await o.executions.cancelPlugin(c.caller.userId, c.input.pluginId);
-        o.removed?.(c.input.pluginId);
-        o.changed?.(c.caller.userId);
-        return { ok: true };
-      },
       plugin_account_request: (c) => this.#accountRequest(c),
     };
     const scope = <K extends keyof AgentToolHandlers>(name: K) => {
@@ -911,11 +931,4 @@ export class PluginToolHandlers {
     for (const name of Object.keys(handlers) as (keyof AgentToolHandlers)[]) scope(name);
     return handlers;
   }
-}
-
-/** A saved install result as the engine answers it, with the plugin's namespaced slug. */
-function installedView(result: z.infer<typeof operations.install.output>) {
-  return result.status === "installed"
-    ? { ...result, plugin: { ...result.plugin, slug: pluginNamespace(result.plugin.slug) } }
-    : result;
 }

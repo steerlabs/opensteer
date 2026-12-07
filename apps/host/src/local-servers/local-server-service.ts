@@ -45,7 +45,7 @@ import type { Kysely } from "kysely";
 import { integrationToolEffect } from "@opensteer/integration-core/effect";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { createIntegrationId, type IntegrationServerId } from "@opensteer/integration-core/ids";
-import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
+import { localMcpLaunchSecrets, type LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import {
   IntegrationServerTransportSchema,
   type IntegrationServer,
@@ -205,6 +205,27 @@ export class LocalServerService {
     void this.discoverServer(server.id).catch((error: unknown) =>
       console.warn("An MCP server could not be started with its new secrets", error),
     );
+  }
+
+  /**
+   * One server with what its launch declares as secrets and whether each has a value stored, never
+   * a value: what its plugin's screen shows.
+   */
+  async serverSecrets(serverId: IntegrationServerId) {
+    const server = await this.#store.localMcp.get(serverId);
+    if (!server)
+      throw new OpensteerError({ code: "not_found", message: "That server isn't installed." });
+    const sealed = server.runnerId
+      ? await this.#store.localMcp.secrets(server.id, server.runnerId)
+      : null;
+    const saved = new Set(await this.secrets.saved(server.id, server.launch, sealed));
+    return {
+      server,
+      secrets: localMcpLaunchSecrets(server.launch).map((secret) => ({
+        ...secret,
+        stored: saved.has(secret.name),
+      })),
+    };
   }
 
   admitComputer(
@@ -979,7 +1000,7 @@ export class LocalServerService {
     const title = callable.installation.title;
     if (!server) return `${title} was removed or changed; find its tools again.`;
     if (!server.runnerId || !server.runnerName) {
-      return `${title} has no computer to run on. Register it again with local_server_add, choosing one.`;
+      return `${title} has no computer to run on. Publish it again with opensteer_plugin_publish, choosing one.`;
     }
     if (!(error instanceof ComputerMcpSessionError)) {
       return `${title} did not start on ${server.runnerName}: ${safeMessage(error, safeMessageOptions)}`;
@@ -1067,7 +1088,7 @@ export class LocalServerService {
     if (!transport.runnerId) {
       throw refused(
         "conflict",
-        "No computer runs this MCP server; register it again with local_server_add, choosing one.",
+        "No computer runs this MCP server; publish it again with opensteer_plugin_publish, choosing one.",
       );
     }
     // Every open is held in the pool before it gets here, so a removal or

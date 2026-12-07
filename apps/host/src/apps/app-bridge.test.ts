@@ -62,7 +62,7 @@ function fixture() {
   const agentTools = {
     pluginCaller: vi.fn(async () => caller),
     listInternalTools: vi.fn(async () => []),
-    callInternalTool: vi.fn(async (_caller, _refresh, name: string) => {
+    callInternalTool: vi.fn(async (_caller, _refresh, name: string, input?: unknown) => {
       switch (name) {
         case "opensteer_task_read":
           return readTask();
@@ -76,15 +76,46 @@ function fixture() {
           return { requests: [], window: { hasMore: false, nextCursor: null } };
         case "tab_list":
           return { tabs: [], groups: [], nextCursor: null };
-        case "app_list":
+        case "opensteer_plugin_list":
+          // Two pages: the first names where the second starts.
+          if (!(input as { cursor?: string } | undefined)?.cursor)
+            return {
+              local: [],
+              cursor: "second",
+              plugins: [
+                {
+                  id: "app_first-page",
+                  name: "Board",
+                  slug: null,
+                  version: 1,
+                  hasPage: true,
+                  server: null,
+                  versions: [{ version: 1, active: true }],
+                  versionCount: 1,
+                  requirements: {},
+                  access: "all",
+                  links: [],
+                  status: "active",
+                },
+              ],
+            };
           return {
-            apps: [
+            local: [],
+            cursor: null,
+            plugins: [
               {
-                appId,
+                id: appId,
                 name: "Notes",
-                kind: "html",
+                slug: null,
                 version: 2,
-                state: "running",
+                hasPage: true,
+                server: null,
+                versions: [{ version: 2, active: true }],
+                versionCount: 1,
+                requirements: {},
+                access: "all",
+                links: [],
+                status: "active",
                 folder: "/private",
                 computerId: createId("runner"),
                 taskId,
@@ -231,9 +262,28 @@ describe("the plugin page bridge", () => {
       task: { id: taskId },
       messages: [],
     });
+    // Every page of the plugin list, in the SDK's one answer.
     expect(await f.rpc("apps.list")).toEqual({
-      apps: [{ appId, name: "Notes", kind: "html", version: 2, state: "running" }],
+      apps: [
+        { appId: "app_first-page", name: "Board", kind: "html", version: 1, state: "running" },
+        { appId, name: "Notes", kind: "html", version: 2, state: "running" },
+      ],
     });
+    // An app is a plugin with a page: the bridge lists only those.
+    expect(f.agentTools.callInternalTool).toHaveBeenCalledWith(
+      f.caller,
+      expect.any(Function),
+      "opensteer_plugin_list",
+      { hasPage: true },
+      { operationKey: "request-1" },
+    );
+    expect(f.agentTools.callInternalTool).toHaveBeenCalledWith(
+      f.caller,
+      expect.any(Function),
+      "opensteer_plugin_list",
+      { hasPage: true, cursor: "second" },
+      { operationKey: "request-1" },
+    );
     expect(await f.rpc("automations.list")).toMatchObject({ automations: [{ id: automationId }] });
     expect(JSON.stringify(await f.rpc("automations.list"))).not.toContain("secret");
   });

@@ -111,7 +111,7 @@ const legacyPageReads = new Set([
   "opensteer_task_list",
   "opensteer_request_list",
   "tab_list",
-  "app_list",
+  "opensteer_plugin_list",
   "opensteer_automation_list",
 ]);
 /**
@@ -1085,10 +1085,10 @@ export class OpensteerMcpService {
         legacyPage &&
         caller.agentConnection?.principalKind === "plugin" &&
         legacyPageReads.has(name) &&
-        // AppService filters app_list by the same plugin grant as the canonical plugin reads.
+        // The plugin list is cut by the same plugin grant as the canonical plugin reads.
         grantOffersTool(
           caller.grant,
-          tool.name === "app_list" ? "plugin_search" : tool.name,
+          tool.name === "opensteer_plugin_list" ? "plugin_search" : tool.name,
           caller.accessMode,
         )
       )

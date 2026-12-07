@@ -36,13 +36,13 @@ const codexEntryBytes = 3_500;
 const capabilityTools = {
   tabs: ["tab_list", "tab_open", "tab_close", "tab_organize", "tab_group_update", "show_to_person"],
   computerUse: ["computer_use"],
-  apps: ["app_publish", "app_list", "app_start", "app_stop", "app_delete"],
+  apps: ["opensteer_plugin_publish", "opensteer_plugin_start", "opensteer_plugin_stop"],
 } as const;
 const capabilityHeadings = {
   tabs: "Tabs:\n",
   pages: "openPage(tabId)",
   computerUse: "Computer use:\n",
-  apps: "Apps:\n",
+  apps: "Plugins and pages:\n",
 } as const;
 
 it("matches the caller-visible MCP context byte budget", async () => {

@@ -83,7 +83,7 @@ import { afterResponse } from "./server/after-response.js";
 import type { AppService } from "./apps/app-service.js";
 import { registerAppCertificateRoute } from "./apps/app-certificate.js";
 import { AppBridgeService } from "./apps/app-bridge.js";
-import { AppGateway, hasAppAuthority } from "./apps/app-gateway.js";
+import { AppGateway, hasAppAuthority, registryPages } from "./apps/app-gateway.js";
 import { createAppHandlers, registerAppRoutes } from "./apps/app-routes.js";
 
 import { AgentPhoneUpdateHub } from "./agent-phone/update-hub.js";
@@ -658,8 +658,7 @@ export async function createHostServer(
     bridge: appBridge,
     ...(dependencies.plugins?.pages ? { plugins: dependencies.plugins.pages } : {}),
     identity: dependencies.authenticator.identity,
-    pageActivation: (...input) =>
-      new PluginRegistryStore(dependencies.store.database).pageActivation(...input),
+    ...registryPages(new PluginRegistryStore(dependencies.store.database)),
     staticPages: {
       find: (owner, pluginId, version) =>
         new PluginRegistryStore(dependencies.store.database).staticPage(

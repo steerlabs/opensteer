@@ -125,12 +125,16 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf | B |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | — | the person's acknowledgement of evidence; an agent must not clear it |
 
-## Plugins (29)
+## Plugins (33)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `plugins.publish` | a plugin ← its proposed parts | widen-self | now | ask | now | now | A | A held placement can publish in the caller’s own lineage. |
 | `plugins.connection.set` | a plugin ← `pluginId` | narrow / widen-self | now | ask | now | now | A | The publisher's live grant and effective mode bound the plugin connection. |
+| `plugins.rename` | a plugin ← `pluginId` | preference | now | ask | now | now | B | An app-backed plugin's name; a plugin from source takes its name from that source |
+| `plugins.share.grant` | a plugin ← `pluginId` | widen-self | now | ask | now | now | A | Anyone with the link may open the plugin's page, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own |
+| `plugins.share.revoke` | same | narrow | now | ask | now | now | A | One entry, or every entry (make private); it only takes authority away |
+| `plugins.server.secrets.set` | a plugin's server secrets ← `pluginId` | secret | ask | ask | ask | ask | — | Values only the person types |
 | `plugins.server.start` | a server ← `pluginId` and its placement | widen-self | now | ask | now | now | A | Starts an exact registered generation on the held computer. |
 | `plugins.server.place` | a server ← `pluginId`, `version`, `targetDeviceId` | widen-self | now | ask | now | now | A | Fences the old generation and records the retained source on the named computer. |
 | `plugins.server.stop` | a server ← `pluginId` | narrow | now | ask | now | now | A | Stops the generation and waits for Runner evidence when connected. |

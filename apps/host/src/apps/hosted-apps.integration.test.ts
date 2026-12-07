@@ -682,7 +682,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       appId,
       kind: "link",
     });
-    expect(grantResult.shared).toBe(true);
+    expect(grantResult).toMatchObject({ appId, accessId: expect.any(String) });
     expect("link" in grantResult).toBe(false);
 
     // 4. The Host follows the cloud's deploy into the app's record until it is live; the
@@ -883,7 +883,10 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
         appId: staticCommitted.appId,
         kind: "link",
       });
-      expect(staticShare.shared).toBe(true);
+      expect(staticShare).toMatchObject({
+        appId: staticCommitted.appId,
+        accessId: expect.any(String),
+      });
       expect((await service.read(ownerId, staticCommitted.appId)).access.entries).toHaveLength(1);
 
       // 2. Static multi-file bundle also publishes synchronously with all assets included.

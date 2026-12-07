@@ -75,6 +75,8 @@ async function createBridgeGatewayFixture(options: { readonly networked?: boolea
       connect: vi.fn(async () => {
         throw new Error("Should never reach upstream connect");
       }),
+    },
+    plugins: {
       response: vi.fn(async (input) => {
         upstreamCalls.push(input.path);
         const token = input.mintBridgeToken?.(1);

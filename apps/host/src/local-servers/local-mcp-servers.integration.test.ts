@@ -715,6 +715,13 @@ integration("MCP servers on a computer", () => {
       result: { pluginId: expect.any(String), version: 1 },
     });
     const inPlace = registered.structuredContent!.result as { pluginId: string; version: number };
+    // A server that serves only MCP has no page: the one page check refuses a view of it.
+    const noPage = await host.api["plugins.page.view"]({
+      pluginId: inPlace.pluginId,
+      theme: "dark",
+    });
+    expect(noPage.ok).toBe(false);
+    expect(JSON.stringify(noPage)).toContain("not_found");
     await db
       .updateTable("devices")
       .set({

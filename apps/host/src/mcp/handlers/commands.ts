@@ -26,7 +26,11 @@ import {
   type CommandRequestOrigin,
   type DatabaseSchema,
 } from "@opensteer/database";
-import { PluginCommandResultSchema, type HostApiCommand } from "@opensteer/protocol";
+import {
+  commandSchemaVariants,
+  PluginCommandResultSchema,
+  type HostApiCommand,
+} from "@opensteer/protocol";
 import { commandActivity } from "../../commands/activity.js";
 import {
   commandFamilies,
@@ -42,7 +46,6 @@ import { agentCommandDoor } from "../../commands/agent-door.js";
 import {
   agentCommandScope,
   agentRunsNow,
-  commandVariants,
   dispatchCommand,
   type AgentCommandOutcome,
   type CommandAuthority,
@@ -54,7 +57,7 @@ import {
   type CommandProposer,
   type CommandRequestService,
 } from "../../commands/requests.js";
-import { callerLineage, type AgentCaller } from "../agent-caller.js";
+import type { AgentCaller } from "../agent-caller.js";
 import { operationId } from "../operations.js";
 import type { AdministrationToolHandlers } from "./administration.js";
 import { lentDevice, lentNow, lentMachineView } from "../lent-now.js";
@@ -131,11 +134,7 @@ export class CommandTools {
           agentRunsNow(row, setFaceIndex, this.#registry[found.type], found.scope);
         if (canRunInOwnLineage) allowedSecretPaths = row.agentMaySet;
       }
-      const schemas = commandInputSchemas(
-        found.type,
-        callerLineage(caller) !== null,
-        allowedSecretPaths,
-      );
+      const schemas = commandInputSchemas(found.type, allowedSecretPaths);
       return {
         type: found.type,
         title: found.title,
@@ -741,12 +740,11 @@ export class CommandTools {
  */
 export function commandInputSchemas(
   type: CommandType,
-  underConnection = false,
   allowedSecretPaths: readonly string[] = [],
 ): Record<string, unknown>[] {
   const row = commandRow(type) as CommandRow;
   const allowed = new Set(allowedSecretPaths);
-  return commandVariants(type, underConnection).map((variant) => {
+  return commandSchemaVariants(type).map((variant) => {
     const schema = z.toJSONSchema(variant, {
       io: "input",
       unrepresentable: "any",

@@ -277,7 +277,7 @@ export function tabViewerStands(
 ): boolean {
   if (viewer === null) return false;
   if (viewer.kind === "page") return tabState === "open";
-  if (viewer.kind === "app") return true;
+  if (viewer.kind === "app" || viewer.kind === "plugin") return true;
   return viewer.view.state !== "closed" && viewer.view.state !== "expired";
 }
 

@@ -33,7 +33,6 @@ import {
   AdministrationService,
   type AdministrationDependencies,
 } from "../administration/administration-service.js";
-import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
 import { compositeBackend } from "../plugins/engine-backend.js";
 import type { engineAccounts } from "../plugins/engine-accounts.js";
 import { PluginToolHandlers } from "./handlers/plugins.js";
@@ -42,7 +41,6 @@ import type { ConnectionCaller } from "./agent-caller.js";
 import { connection, expectUnknownTool, serveMcp } from "./connection-caller.test-support.js";
 import { AdministrationToolHandlers } from "./handlers/administration.js";
 import { seedDevice, seedDeviceApproval } from "./device-approvals.test-support.js";
-import { localServerToolHandlers } from "./handlers/local-servers.js";
 
 /** What a connection holding `grant` is, as the caller resolver builds it. */
 function selectedCaller(userId: UserId, connectionId: string, grant: AgentGrant): ConnectionCaller {
@@ -1002,37 +1000,31 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     ).toEqual([]);
   });
 
-  it("local_server_list: only the local servers the grant names", async ({ storeFixture }) => {
+  it("opensteer_plugin_list: only the local servers the grant names", async ({ storeFixture }) => {
     const f = await storeFixture.startRunFixture("listing-local-servers");
     const [shown, hidden] = [createIntegrationId("server"), createIntegrationId("server")];
-    const server = (id: string, installationId: string) => ({
-      id,
-      installationId,
-      installationTitle: id,
-      runnerName: "Mac",
-      deviceId: null,
-      status: "enabled",
-      declined: false,
-      statusDetail: null,
-      approvedLaunchDigest: "digest",
-      launchDigest: "digest",
-      launch: { type: "stdio" },
-    });
-    const registry = new LocalServerRegistry({
-      store: {
-        plugins: {
-          list: async () => [
-            { id: "plg_shown", name: "Shown server", installedBy: f.userId },
-            { id: "plg_hidden", name: "Hidden server", installedBy: f.userId },
-          ],
-        },
-        localMcp: { list: async () => [server(shown, "ins_shown"), server(hidden, "ins_hidden")] },
-        listInstallations: async () => [
-          { id: "ins_shown", pluginId: "plg_shown", manifest: null },
-          { id: "ins_hidden", pluginId: "plg_hidden", manifest: null },
-        ],
-      },
-    } as unknown as LocalServerRegistry["options"]);
+    // The registry's inventory as PluginOwnerApi reads it: each published server with the
+    // provider its tools are reached by. The handler's grant cut decides what is visible.
+    const inventory = [
+      { id: "plg_shown", name: "Shown server", provider: `app_server_${shown}` },
+      { id: "plg_hidden", name: "Hidden server", provider: `app_server_${hidden}` },
+    ].map((row) => ({
+      ...row,
+      namespace: null,
+      sandbox: false,
+      version: 1,
+      hasPage: false,
+      server: { computerId: f.runnerId, state: "running" },
+    }));
+    const owner = {
+      agentInventory: async (
+        _userId: string,
+        visible: (pluginId: string, provider: string | null) => boolean,
+      ) => inventory.filter((row) => visible(row.id, row.provider)),
+      agentVersions: async () => [{ version: 1, active: true }],
+      removeAsAgent: async () => false,
+      engineVersion: async () => undefined,
+    };
     const grant: AgentGrant = {
       scope: "selected",
       tasks: false,
@@ -1069,9 +1061,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       settings: { settings: async () => [] } as never,
       store: storeFixture.store,
       executions: {} as never,
-      folder: () => {
-        throw new Error("Unexpected folder");
-      },
+      owner: () => owner as never,
       exportFiles: () => {
         throw new Error("Unexpected export");
       },
@@ -1082,7 +1072,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       accessMode: "full-access",
       grant,
     });
-    await expectUnknownTool(agent.client, "local_server_list");
+    await expectUnknownTool(agent.client, "opensteer_plugin_list");
     const discovered = await agent.client.callTool({ name: "discover", arguments: {} });
     expect(discovered.isError, JSON.stringify(discovered.content)).not.toBe(true);
     expect(discovered.structuredContent).toMatchObject({
@@ -1091,7 +1081,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     });
     expect(names(discovered, [hidden, "Hidden server", "hidden-server"])).toEqual([]);
     expect(listInstalled).not.toHaveBeenCalled();
-    const listed = await localServerToolHandlers(registry).local_server_list!({
+    const listed = await plugins.list({
       caller: {
         kind: "run",
         userId: f.userId,
@@ -1110,8 +1100,10 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       input: {},
       operationKey: "local-servers",
     });
-    expect(listed).toEqual({ servers: [expect.objectContaining({ name: "Shown server" })] });
-    expect(names(listed, [hidden, "Hidden server", "plg_hidden"])).toEqual([]);
+    // Device data tools in `local` come from LocalProviders, which cuts by the lineage itself;
+    // the registered servers are the plugins.
+    expect(listed.plugins).toEqual([expect.objectContaining({ name: "Shown server" })]);
+    expect(names(listed.plugins, [hidden, "Hidden server", "plg_hidden"])).toEqual([]);
   });
 
   it("plugin listApps: only granted plugins and local servers, with no blocked markers for the rest", async ({

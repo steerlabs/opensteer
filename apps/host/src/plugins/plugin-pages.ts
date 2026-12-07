@@ -20,7 +20,10 @@ const unavailable = () =>
 const owner = { caller: "personal", mode: "automatic" } as const;
 type PageResponseInput = Parameters<AppService["response"]>[0];
 
-/** A second gateway target, with the same owner viewing boundary and response isolation. */
+/**
+ * Every plugin's page, whatever part serves it: the one page target behind the gateway and the
+ * capability path, with the same owner viewing boundary and response isolation.
+ */
 export class PluginPages {
   readonly #views = new Map<string, { plugin: string; user: UserId }>();
   readonly #tokens = new Map<string, string>();
@@ -28,8 +31,9 @@ export class PluginPages {
   constructor(options: {
     service: PluginService;
     assertOwner: (user: UserId) => Promise<void>;
-    access: (user: UserId, plugin: string) => Promise<"all" | "read-only" | "off">;
-    registry?: Pick<PluginRegistryStore, "get" | "engineVersion">;
+    registry: Pick<PluginRegistryStore, "pageActivation" | "engineVersion" | "backend">;
+    /** A page the app runtime serves: its pages and its server. */
+    apps?: Pick<AppService, "ownerPageResponse">;
     staticPages?: {
       readonly find: PluginRegistryStore["staticPage"];
       readonly respond: AppService["staticPageResponse"];
@@ -50,21 +54,22 @@ export class PluginPages {
   }
   async authorize(user: UserId, plugin: string) {
     await this.options.assertOwner(user);
-    if ((await this.options.access(user, plugin)) === "off") throw unavailable();
-    const target = await this.options.registry?.get(user, plugin);
-    const version = target?.activeVersion ?? undefined;
-    if (this.options.registry && version === undefined) throw unavailable();
+    // The one page check, for issuing a view and serving it alike: Off, and whether the active
+    // version has a page. What follows only picks the part that serves it.
+    const activation = await this.options.registry.pageActivation(user, plugin);
+    if (!activation) throw unavailable();
+    const { version } = activation;
+    const backend = await this.options.registry.backend(user, plugin);
+    if (backend?.kind === "app") {
+      if (!this.options.apps) throw unavailable();
+      return { app: backend.legacyId, version };
+    }
     const pages = await this.options.staticPages?.find(user, plugin, version);
     if (pages) return { pages, version };
     const server = await this.options.serverPages?.find(user, plugin, version);
     if (server) return { server, version };
-    const entry = await this.options.service.activeEntry(plugin);
-    if (!entry?.hasPage) throw unavailable();
-    const deployment =
-      version === undefined
-        ? undefined
-        : await this.options.registry?.engineVersion(user, plugin, version);
-    if (version !== undefined && !deployment) throw unavailable();
+    const deployment = await this.options.registry.engineVersion(user, plugin, version);
+    if (!deployment) throw unavailable();
     return { version, deployment };
   }
   async view(user: UserId, plugin: string, theme: "light" | "dark") {
@@ -87,6 +92,8 @@ export class PluginPages {
       : (await this.authorizeView(input.appId, input.token ?? "")).user;
     if (!user) throw unavailable();
     const source = await this.authorize(user, input.appId);
+    if (source.app)
+      return this.options.apps!.ownerPageResponse({ ...input, appId: source.app }, user);
     const token =
       source.version === undefined ? undefined : input.mintBridgeToken?.(source.version);
     if (source.pages) return this.options.staticPages!.respond(input, source.pages, token);

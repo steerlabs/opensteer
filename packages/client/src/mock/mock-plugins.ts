@@ -976,6 +976,13 @@ export class MockPlugins {
             : "needs-account",
       accountReadiness,
       accounts: { required: plugin.requirements.length, linked: linked.length },
+      version: this.versions(plugin).find(({ active }) => active)?.version ?? null,
+      hasPage: plugin.hasPage === true,
+      taskId: null,
+      server: null,
+      updatedAt:
+        plugin.versions.find(({ id }) => id === plugin.activeVersion)?.createdAt ??
+        new Date(0).toISOString(),
     };
   }
 
@@ -1034,11 +1041,15 @@ export class MockPlugins {
             unavailable: plugin.access === "off" ? "Turn this plugin on to open its page." : null,
           }
         : null,
+      server: null,
+      share: null,
+      hosted: null,
     };
   }
 
   versions(plugin: MockPlugin) {
     return newestFirst(plugin.versions).map((version) => ({
+      version: plugin.versions.indexOf(version) + 1,
       id: version.id,
       createdAt: version.createdAt,
       active: version.id === plugin.activeVersion,
@@ -1420,6 +1431,24 @@ export class MockPlugins {
           );
         return rpcSuccess(tool);
       },
+      "devices.data-tools.get": async ({ id }) => {
+        const tool =
+          this.scenario === "empty"
+            ? undefined
+            : this.local().find((entry) => entry.id === id && entry.kind === "device-app");
+        if (!tool)
+          throw refusal(
+            "not_found",
+            "This isn't available to agents anymore. It may have been removed on its device.",
+          );
+        return rpcSuccess(tool);
+      },
+      "plugins.hosted.logs": async () => {
+        throw refusal("not_found", "That item is unavailable.");
+      },
+      "plugins.server.secrets.list": async () => {
+        throw refusal("not_found", "That item is unavailable.");
+      },
       "plugins.get": async ({ pluginId }) => {
         await this.#ready();
         return rpcSuccess(
@@ -1614,6 +1643,10 @@ export class MockPlugins {
       case "plugins.hosted.deploy":
       case "plugins.hosted.cancel":
       case "plugins.hosted.remove":
+      case "plugins.rename":
+      case "plugins.share.grant":
+      case "plugins.share.revoke":
+      case "plugins.server.secrets.set":
         throw refusal("not_found", "That item is unavailable.");
       case "plugins.install": {
         const source = command.source;
@@ -1623,14 +1656,8 @@ export class MockPlugins {
             : null;
         if (source.kind === "catalog" && !entry)
           throw refusal("not_found", "Catalog entry not found");
-        const name =
-          entry?.name ??
-          (source.kind === "catalog"
-            ? source.catalogId
-            : source.kind === "folder"
-              ? (source.name ?? source.directory)
-              : source.name);
-        if (source.kind !== "catalog" && source.kind !== "folder" && source.url.includes("broken"))
+        const name = entry?.name ?? (source.kind === "catalog" ? source.catalogId : source.name);
+        if (source.kind !== "catalog" && source.url.includes("broken"))
           return {
             type: command.type,
             result: {
@@ -1780,7 +1807,7 @@ export class MockPlugins {
           running: false,
           accountRequired: null,
         };
-        this.#changed({ pluginId: command.pluginId, categories: ["schedules"] });
+        this.#changed({ pluginIds: [command.pluginId], categories: ["schedules"] });
         return { type: command.type };
       }
       case "plugins.schedule.answer": {
@@ -1796,7 +1823,7 @@ export class MockPlugins {
               }
             : entry,
         );
-        this.#changed({ pluginId: command.pluginId, categories: ["scheduledRuns"] });
+        this.#changed({ pluginIds: [command.pluginId], categories: ["scheduledRuns"] });
         return { type: command.type };
       }
       case "plugins.workflow.start": {
@@ -1811,14 +1838,14 @@ export class MockPlugins {
             failure: null,
           },
         ];
-        this.#changed({ pluginId: command.pluginId, categories: ["workflowRuns"] });
+        this.#changed({ pluginIds: [command.pluginId], categories: ["workflowRuns"] });
         return { type: command.type, runId };
       }
       case "plugins.workflow.stop":
         this.#workflowRuns[command.pluginId] = (this.#workflowRuns[command.pluginId] ?? []).map(
           (run) => (run.id === command.runId ? { ...run, status: "terminated" } : run),
         );
-        this.#changed({ pluginId: command.pluginId, categories: ["workflowRuns"] });
+        this.#changed({ pluginIds: [command.pluginId], categories: ["workflowRuns"] });
         return { type: command.type };
       case "plugins.webhook.setup.complete": {
         const webhook = this.#plugin(command.pluginId).webhooks.find(
@@ -1840,7 +1867,7 @@ export class MockPlugins {
         )
           throw refusal("bad_request", "The service rejected that setup.", "plugin-invalid");
         webhook.status = "active";
-        this.#changed({ pluginId: command.pluginId, categories: ["webhooks"] });
+        this.#changed({ pluginIds: [command.pluginId], categories: ["webhooks"] });
         return { type: command.type };
       }
       case "plugins.webhook.remove": {
@@ -1850,7 +1877,7 @@ export class MockPlugins {
         if (!webhook) throw refusal("not_found", "That webhook is gone.");
         webhook.status = "stopping";
         this.#removingWebhooks.add(webhook.id);
-        this.#changed({ pluginId: command.pluginId, categories: ["webhooks"] });
+        this.#changed({ pluginIds: [command.pluginId], categories: ["webhooks"] });
         return { type: command.type };
       }
       case "plugins.webhook.removal.confirm": {
@@ -1859,7 +1886,7 @@ export class MockPlugins {
           throw refusal("conflict", "Remove the webhook before confirming its cleanup.");
         plugin.webhooks = plugin.webhooks.filter((entry) => entry.id !== command.webhookId);
         this.#removingWebhooks.delete(command.webhookId);
-        this.#changed({ pluginId: command.pluginId, categories: ["webhooks"] });
+        this.#changed({ pluginIds: [command.pluginId], categories: ["webhooks"] });
         return { type: command.type };
       }
     }

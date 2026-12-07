@@ -77,7 +77,7 @@ export interface LocalMcpServerRecord {
 export type LocalMcpSecretsUpdate = (current: Buffer | null) => Promise<Buffer | null>;
 
 const declinedSentence =
-  "The computer's owner declined running it there. Register it again with local_server_add to ask again.";
+  "The computer's owner declined running it there. Publish it again with opensteer_plugin_publish to ask again.";
 
 /** The MCP servers a computer runs for its Deployment. */
 export class LocalMcpServerStore {

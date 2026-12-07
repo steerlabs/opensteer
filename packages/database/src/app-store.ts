@@ -1238,7 +1238,8 @@ export class AppStore {
         )
           throw new OpensteerError({
             code: "conflict",
-            message: "The app changed while its server was starting. Check app_list and retry.",
+            message:
+              "The app changed while its server was starting. Check opensteer_plugin_list and retry.",
           });
       }
       const version = app.latestVersion + 1;

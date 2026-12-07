@@ -53,10 +53,9 @@ it("keeps excluded tools out of the program tool surface while unlocking script 
     "tab_close",
     "tab_organize",
     "tab_group_update",
-    "app_publish",
-    "app_start",
-    "app_stop",
-    "app_delete",
+    "opensteer_plugin_publish",
+    "opensteer_plugin_start",
+    "opensteer_plugin_stop",
     "send_to_person",
     "ask_person",
     "computer_use",
@@ -75,8 +74,6 @@ it("keeps excluded tools out of the program tool surface while unlocking script 
     "opensteer_plugin_catalog",
     "plugin_resources",
     "opensteer_plugin_resource_update",
-    "local_server_add",
-    "local_server_remove",
   ]) {
     expect(names, `expected ${unlocked} to be unlocked for scripts`).toContain(unlocked);
   }

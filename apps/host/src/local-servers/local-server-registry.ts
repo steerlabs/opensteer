@@ -3,7 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pluginPackageFormat, snapshotLocalServerPackage } from "@opensteer/agent-plugins";
+import { z } from "zod";
 import {
+  DeviceIdSchema,
   OpensteerError,
   isRaisedBeforeEffect,
   raisedBeforeEffect,
@@ -13,7 +15,6 @@ import {
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import { local_server_add } from "@opensteer/agent-tools/tools";
 import { fingerprint } from "../mcp/operations.js";
 import {
   AgentConnectionStore,
@@ -47,7 +48,22 @@ import {
   type LocalServerService,
 } from "./local-server-service.js";
 
-const registrationResult = local_server_add.output.required({ server: true });
+/** A registration's receipt: the server as it was registered, and what to fix about it. */
+const registrationResult = z.object({
+  server: z.object({
+    name: z.string(),
+    pluginId: z.string(),
+    path: z.string(),
+    computer: z.string().nullable(),
+    computerId: DeviceIdSchema.nullable(),
+    kind: z.enum(["program", "loopback"]),
+    state: z.enum(["approved", "waiting", "declined", "unavailable"]),
+    detail: z.string().optional(),
+    device: z.object({ name: z.string(), kind: z.string() }).optional(),
+  }),
+  issues: z.array(z.string()),
+  next: z.string(),
+});
 
 interface ServerPublication {
   readonly command: Command;
@@ -254,7 +270,7 @@ export class LocalServerRegistry {
       throw new OpensteerError({
         code: "not_found",
         message: `No local server is named ${name}.`,
-        next: "Use local_server_list for the registered names.",
+        next: "Use opensteer_plugin_list for the installed plugins.",
       });
     await this.removePlugin(actor, plugin.id, requestId, administration, authorize);
     return { ok: true as const };
@@ -663,7 +679,7 @@ export class LocalServerRegistry {
       throw new OpensteerError({
         code: "bad_request",
         message: `${name} was not registered: ${issues.join(" ") || "its launch is invalid"}`,
-        next: "Correct the launch or URL and call local_server_add again.",
+        next: "Correct the launch or URL and publish the plugin again.",
       });
     // The receipt is written before the deferred registry projection. A new registration already
     // wrote its start intent in this transaction, while an unchanged one keeps its current state.

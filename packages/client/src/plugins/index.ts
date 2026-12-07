@@ -137,12 +137,17 @@ export function readPluginWorkflowRuns(
   }).then(unwrapRpcResult);
 }
 
+/** What a screen reads: some categories, for one plugin or for every plugin. */
+export interface PluginChangeInterest {
+  readonly categories?: readonly PluginResourceCategory[];
+  readonly pluginId?: string;
+}
 export function pluginChangeAffects(
   change: PluginChange,
   categories: readonly PluginResourceCategory[] = [],
   pluginId?: string,
 ) {
-  if (pluginId && change.pluginId && change.pluginId !== pluginId) return false;
+  if (pluginId && change.pluginIds && !change.pluginIds.includes(pluginId)) return false;
   return !change.categories || change.categories.some((category) => categories.includes(category));
 }
 export function readPluginWebhookSetup(client: PluginsHost, pluginId: string, webhookId: string) {

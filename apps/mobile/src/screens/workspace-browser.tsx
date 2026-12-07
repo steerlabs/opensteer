@@ -357,7 +357,10 @@ function UnavailableTab(props: { readonly hostClient: HostClient; readonly tab: 
   const retry = () =>
     void retrying.run(async () => {
       const viewer = await hostClient.activateTab(tab.tabId, { wake: true });
-      if (viewer.kind !== "page" && viewer.kind !== "app" && viewer.view.state === "unavailable")
+      if (
+        (viewer.kind === "phone" || viewer.kind === "window") &&
+        viewer.view.state === "unavailable"
+      )
         throw refusal("unavailable", "It still can’t be shown.");
     });
   const close = { label: closing.closing ? "Closing…" : "Close tab", onPress: closing.close };
@@ -763,7 +766,7 @@ function Focused(
           title={title}
         />
       </ConversationLinksProvider>
-    ) : viewer.kind !== "page" ? (
+    ) : viewer.kind === "phone" || viewer.kind === "window" ? (
       <ComputerOwnerView
         active={props.presence.interactive}
         appKey={
@@ -780,7 +783,7 @@ function Focused(
         tabId={tab.tabId}
         viewId={viewer.view.viewId}
       />
-    ) : (
+    ) : viewer.kind === "page" ? (
       <BrowserTab
         presence={props.presence}
         connected={props.connected}
@@ -799,7 +802,7 @@ function Focused(
         snapshot={snapshot}
         tabId={route.tabId}
       />
-    );
+    ) : null;
   const companionActions = (threadId: string): readonly NativeMenuOption[] => [
     { id: "open", label: "Open as its own screen", onPress: () => openThread(threadId) },
     { icon: "xmark.circle", id: "close", label: "Close", onPress: closeCompanion },

@@ -613,12 +613,6 @@ it("puts your own agents' sharing through the one door, and refuses it without a
         })
       ).structuredContent,
     ).toMatchObject({ status: "done", result: { type: "app.access.revoke", revoked: 0 } });
-    // Its list of apps says whether each is shared, and nothing more.
-    const apps = await full.callTool({ name: "app_list", arguments: {} });
-    expect(apps.structuredContent).toMatchObject({
-      apps: [expect.objectContaining({ appId, shared: false })],
-    });
-    expect(JSON.stringify(apps)).not.toContain('"access"');
 
     // Supervised: the grant waits for the person, as the table's face says.
     const supervised = await runFor("approval-required", "share-supervised");
@@ -664,7 +658,7 @@ it("puts your own agents' sharing through the one door, and refuses it without a
   }
 });
 
-/** A page app as `app_publish` leaves it: its version committed, its bytes in the Home's store. */
+/** A page app as a publication leaves it: its version committed, its bytes in the Home's store. */
 async function publishPage(
   database: Kysely<DatabaseSchema>,
   dataDirectory: string,

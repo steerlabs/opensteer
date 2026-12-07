@@ -2,6 +2,7 @@ import type { OpensteerStore } from "@opensteer/database";
 import { requireSelfDeviceId } from "@opensteer/database";
 import { normalizeToolError } from "@opensteer/agent-tools";
 import {
+  AppIdSchema,
   OpensteerError,
   TabIdSchema,
   TabSchema,
@@ -952,7 +953,7 @@ export class TabService implements TabServicePort {
     typed = false,
   ): Promise<{ tab: Tab; layout: TabLayout }> {
     if (actor.kind === "browser-binding") actor.signal?.throwIfAborted();
-    const target = DeviceTabTargetSchema.parse(targetInput);
+    const target = pluginTabTarget(DeviceTabTargetSchema.parse(targetInput));
     const ownerId = owner(actor),
       database = this.options.store.database;
     await this.options.authorize(actor, target, database);
@@ -1429,7 +1430,7 @@ export class TabService implements TabServicePort {
               },
               key,
             );
-      viewer = { kind: row.kind, view };
+      viewer = { kind: row.kind === "phone" ? "phone" : "window", view };
     }
     this.changed(ownerId, [tabId]);
     const catalogBeforeGet = this.#catalogs.get(ownerId);
@@ -1797,4 +1798,18 @@ export class TabService implements TabServicePort {
     if (tab.state === "unavailable")
       throw new OpensteerError({ code: "conflict", message: tab.unavailableReason! });
   }
+}
+
+/**
+ * A plugin's page opens as the tab of the app that serves it, under the same ID; a plugin with no
+ * such page reads as not found.
+ */
+function pluginTabTarget<T extends { readonly kind: string }>(
+  target: T,
+): Exclude<T, { readonly kind: "plugin" }> {
+  if (target.kind !== "plugin") return target as Exclude<T, { readonly kind: "plugin" }>;
+  const appId = AppIdSchema.safeParse((target as { readonly pluginId?: unknown }).pluginId);
+  if (!appId.success)
+    throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+  return { kind: "app", appId: appId.data } as unknown as Exclude<T, { readonly kind: "plugin" }>;
 }

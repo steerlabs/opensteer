@@ -37,6 +37,7 @@ export function placeMenuOptions(
 
 const kindIcon: Record<PlaceItem["kind"], NativeMenuIcon> = {
   app: "square.grid.2x2",
+  plugin: "square.grid.2x2",
   page: "safari",
   phone: "smartphone",
   window: "laptopcomputer",

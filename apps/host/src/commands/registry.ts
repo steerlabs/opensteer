@@ -123,7 +123,11 @@ export function pluginServerCommandHandler(
     type !== "plugins.server.place" &&
     type !== "plugins.hosted.deploy" &&
     type !== "plugins.hosted.cancel" &&
-    type !== "plugins.hosted.remove"
+    type !== "plugins.hosted.remove" &&
+    type !== "plugins.share.grant" &&
+    type !== "plugins.share.revoke" &&
+    type !== "plugins.version.activate" &&
+    type !== "plugins.remove"
   )
     return;
   return {

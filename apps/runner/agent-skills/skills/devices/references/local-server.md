@@ -1,6 +1,20 @@
-# Local server
+# Device server
 
-A device's server is a folder in Agent home, named for the device:
+A device's server is a plugin with a `launch` server part. Read opensteer:plugins and its Writing a
+plugin reference for the server part, secrets, `PLUGIN_DATA`, testing and updates; this page covers
+only what is particular to devices.
+
+## Choosing the computer
+
+Place the server on a computer that reaches the device: on the same network, online most of the
+time, and where you proved the device from the shell. Use that computer's `computerId` from
+`computer_list` as `targetDeviceId`. A laptop that leaves home loses the device; prefer a desktop
+or server and tell the person which computer runs it. Placing a server needs that computer in this
+task's grant and Full access.
+
+## Layout
+
+A folder in Agent home, named for the device:
 
 ```text
 main-bedroom-apple-tv/
@@ -8,47 +22,40 @@ main-bedroom-apple-tv/
   skills/main-bedroom-apple-tv/SKILL.md
 ```
 
-Register it on the computer that reaches the device:
+Publish it on that computer:
 
 ```json
 {
   "name": "main-bedroom-apple-tv",
-  "description": "Play, pause, open apps and power for the Apple TV in Main Bedroom.",
-  "computerId": "rnr_…",
-  "folder": "main-bedroom-apple-tv",
-  "launch": {
-    "command": "uvx",
-    "args": [
-      "--python",
-      "3.13",
-      "--with",
-      "mcp>=2,<3",
-      "--with",
-      "pyatv",
-      "--with",
-      "srptools<1",
-      "python",
-      "${PLUGIN_ROOT}/server.py"
-    ],
-    "env": { "PATH": "/opt/homebrew/bin:/usr/bin:/bin", "DEVICE_ADDRESS": "192.168.1.10" }
-  },
-  "device": { "name": "Main Bedroom Apple TV", "kind": "tv" }
+  "parts": {
+    "server": {
+      "kind": "launch",
+      "targetDeviceId": "rnr_…",
+      "source": "main-bedroom-apple-tv",
+      "launch": {
+        "command": "uvx",
+        "args": [
+          "--python",
+          "3.13",
+          "--with",
+          "mcp>=2,<3",
+          "--with",
+          "pyatv",
+          "--with",
+          "srptools<1",
+          "python",
+          "${PLUGIN_ROOT}/server.py"
+        ],
+        "env": { "PATH": "/opt/homebrew/bin:/usr/bin:/bin", "DEVICE_ADDRESS": "192.168.1.10" }
+      }
+    }
+  }
 }
 ```
 
-That computer runs a snapshot of the folder. Register again to publish changes. A server already
-listening on that computer's loopback takes `url` instead of `launch`. `kind` is `tv`, `speaker`,
-`light`, `camera` or `other`; the device name is what the person calls it. A password or token is
-declared in `launch.secrets` by its environment variable name and entered by the person.
-
-- `command` is a bare executable or a `./` path inside the folder. The server starts with a minimal
-  environment, so set `PATH` in `env` to the directory `command -v` shows for the launcher.
-- Write state to the folder named by the `PLUGIN_DATA` environment variable. It survives updates and
-  is deleted from that computer when the server is removed.
 - Give each action its own plainly named tool, such as `pause` or `launch_app`, that returns the
   device's new state. Mark reads as read-only.
-- Test the server the way its computer will start it: launch the exact `command` and `args` from
-  a small MCP stdio client, list its tools and call a read.
+- Keep pairing credentials in `PLUGIN_DATA`; removing the plugin deletes them from that computer.
 - If the shell reaches the device but the server can't, macOS may need Local Network access for
   Opensteer in System Settings › Privacy & Security › Local Network. Tell the person.
 

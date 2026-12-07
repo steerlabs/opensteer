@@ -31,7 +31,7 @@ import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { PluginPages } from "../apps/host/src/plugins/plugin-pages.js";
 import { registerPluginWebhookRoutes } from "../apps/host/src/plugins/plugin-webhook-routes.js";
-import { AppGateway } from "../apps/host/src/apps/app-gateway.js";
+import { AppGateway, registryPages } from "../apps/host/src/apps/app-gateway.js";
 import { registerAppRoutes } from "../apps/host/src/apps/app-routes.js";
 import { cacheRunPlugins } from "../apps/runner/src/skills/plugin-cache.js";
 import { PluginPackageService } from "../apps/host/src/local-servers/plugin-package-service.js";
@@ -301,11 +301,11 @@ beforeEach(async (testContext) => {
   pages = new PluginPages({
     service,
     assertOwner: (user) => requirePersonalOwner(database, user),
-    access: async (user, plugin) =>
-      (await records.settings(user)).find((row) => row.pluginId === plugin)?.access ?? "all",
+    registry: new PluginRegistryStore(database),
   });
   api = new PluginOwnerApi({
     service,
+    registry: new PluginRegistryStore(database),
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},
@@ -342,6 +342,7 @@ beforeEach(async (testContext) => {
 const freshOwnerApi = () =>
   new PluginOwnerApi({
     service,
+    registry: new PluginRegistryStore(database),
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},
@@ -367,6 +368,7 @@ test("account creation returns its original ID after owner cache loss and an eng
   };
   const failedResponse = new PluginOwnerApi({
     service,
+    registry: new PluginRegistryStore(database),
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},
@@ -915,7 +917,7 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
     apps,
     plugins: pages,
     identity: { isSessionCurrent: async () => true },
-    pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
+    ...registryPages(new PluginRegistryStore(database)),
     signingKey: new Uint8Array(32).fill(8),
     canonicalOrigin: "http://localhost:8799",
     deploymentId: createId("deployment"),
@@ -971,6 +973,15 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
     payload: { version: fixture.version, name: "ticks", input: {} },
   });
   expect(result.json()).toEqual([{ account: fixture.account, source: "page" }]);
+  // Off closes the page by the same check that issues it: no new view, and the open one ends.
+  await records.setAccess(personal.userId, fixture.plugin, "off");
+  await expect(
+    api.reads()["plugins.page.view"]({ pluginId: fixture.plugin, theme: "light" }, context),
+  ).rejects.toMatchObject({ code: "not_found" });
+  expect(
+    (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
+  ).not.toBe(200);
+  await records.setAccess(personal.userId, fixture.plugin, "all");
   for (const path of [subscribePath, versionPath]) {
     const streamed = await service.page(
       {

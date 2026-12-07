@@ -846,8 +846,8 @@ describe("RunnerRuntime", () => {
         // Opensteer's own skills load on every computer; the person's Agent home is not here.
         expect(context.skills?.skills.map((skill) => skill.fullName)).toContain("opensteer:tasks");
         expect(scans).toEqual([]);
-        // Apps are published and run on the Home computer: no guide to this computer's shell.
-        expect(execute.context.agentTools.tools).toContain("app_publish");
+        // Away from the Home computer there is no guide to this computer's shell for plugin servers.
+        expect(execute.context.agentTools.tools).toContain("opensteer_plugin_publish");
         expect(context.platformGuide).toBe(execute.context.agentTools.instructions);
       } finally {
         await runtime.close();

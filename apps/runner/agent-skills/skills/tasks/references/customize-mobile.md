@@ -47,6 +47,9 @@ that launch ends, and the phone opens the standard interface from then on.
 After a Home update, rebase the branch onto the new `sourceRevision`, then export, resolve and
 publish again.
 
+A mobile interface uses plugins the same way as the web one: `callPluginTool` (the `plugins.call`
+RPC) for a plugin's tools and `plugins.page.view` to show its page in a web view.
+
 Use `ui.activate` with `platform: "mobile"` and an older `buildId` to roll back, or
 `buildId: null` for the standard interface. The app asks the Home natively at every launch,
 without running the build, so `buildId: null` reaches a phone however its build behaves: the
