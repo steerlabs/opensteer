@@ -16,7 +16,7 @@ import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { sql, type Kysely } from "kysely";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createId, type DeploymentId, type EnvironmentId } from "@opensteer/core";
 import type { HostConfig } from "@opensteer/config";
 import {
@@ -818,20 +818,21 @@ it("holds the lock a Host takes to start, from its first check until it ends", a
       { unauthenticatedPlain: archive },
       { kind: "restore" },
     ).catch((error: unknown) => error);
-    let refused = false;
-    for (let attempt = 0; attempt < 200 && !refused; attempt += 1) {
-      const lease = await acquireDeploymentAuthorityLease(target.database).catch(
-        (error: unknown) => error,
-      );
-      if (lease instanceof Error) {
-        expect(lease.message).toMatch(/Another Host process already owns/u);
-        refused = true;
-      } else {
-        await (lease as Awaited<ReturnType<typeof acquireDeploymentAuthorityLease>>).close();
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-    }
-    expect(refused).toBe(true);
+    // Wait, without taking it, until the adoption holds the lock; then a Host start is refused.
+    await vi.waitFor(
+      async () => {
+        const held = await sql<{ count: string }>`
+          select count(*)::text as count from pg_locks
+          where locktype = 'advisory' and granted and database = (
+            select oid from pg_database where datname = current_database())
+        `.execute(target.database);
+        expect(held.rows[0]?.count).not.toBe("0");
+      },
+      { timeout: 60_000, interval: 50 },
+    );
+    await expect(acquireDeploymentAuthorityLease(target.database)).rejects.toThrow(
+      /Another Host process already owns/u,
+    );
     archive.destroy(new Error("the archive stopped"));
     expect(await adopting).toBeInstanceOf(Error);
     // Once the adoption ends, the lock is free again.
