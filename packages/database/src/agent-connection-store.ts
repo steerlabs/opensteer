@@ -334,34 +334,39 @@ export class AgentConnectionStore {
           row.accessMode === accessMode &&
           isDeepStrictEqual(row.grant, grant),
       );
-      await revokePluginChildren(
+      // The old bindings end before the successor is written (one live binding per version),
+      // and what they held moves to it: a handover is not a Disconnect.
+      const ended = await markPluginChildrenRevoked(
         tx,
         existing.filter((row) => row.id !== current?.id),
         now,
       );
-      if (current) return;
-      await tx
-        .insertInto("agentConnections")
-        .values({
-          id: `mcn_${randomUUID()}`,
-          userId: input.userId,
-          label: outsideName(plugin.name, 120) || "Plugin",
-          clientName: "Plugin",
-          resource: "opensteer:plugin",
-          createdAt: now,
-          connectedAt: now,
-          expiresAt: bridgeStoredExpiry,
-          lastUsedAt: null,
-          revokedAt: null,
-          grant: jsonValue(grant),
-          consentVersion: 2,
-          pluginId: plugin.id,
-          pluginVersion: version,
-          pluginActivationGeneration: plugin.activationGeneration,
-          parentConnectionId,
-          accessMode,
-        })
-        .execute();
+      const successor = current?.id ?? `mcn_${randomUUID()}`;
+      if (!current)
+        await tx
+          .insertInto("agentConnections")
+          .values({
+            id: successor,
+            userId: input.userId,
+            label: outsideName(plugin.name, 120) || "Plugin",
+            clientName: "Plugin",
+            resource: "opensteer:plugin",
+            createdAt: now,
+            connectedAt: now,
+            expiresAt: bridgeStoredExpiry,
+            lastUsedAt: null,
+            revokedAt: null,
+            grant: jsonValue(grant),
+            consentVersion: 2,
+            pluginId: plugin.id,
+            pluginVersion: version,
+            pluginActivationGeneration: plugin.activationGeneration,
+            parentConnectionId,
+            accessMode,
+          })
+          .execute();
+      await publishEndedConnections(tx, ended, successor);
+      await closeEndedConnectionProposals(tx, ended);
     };
   }
 
