@@ -2579,7 +2579,7 @@
           }
         }
       ],
-      "note": "Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks unless it is the recorded enabler. A schedule without an enabler record cannot fire.",
+      "note": "Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks if another lineage enabled the schedule. A schedule nobody enabled lends no authority, so its firing is declined.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:2583: the plugin engine's own work",

@@ -1102,7 +1102,7 @@ export const commandTable: CommandTable = {
   "plugins.schedule.run": {
     family: "plugins",
     scope: "nameable",
-    // Running a copy early uses its saved enabler's authority. A connection asks without it (X11).
+    // Running a copy early uses its saved enabler's authority; another lineage's asks (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),

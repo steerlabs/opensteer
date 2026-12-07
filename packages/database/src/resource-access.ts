@@ -2975,7 +2975,7 @@ async function commandReach(
       ) {
         // A fresh schedule runs under its enabler. Running an existing copy early still uses
         // its saved enabler's authority, even when another connection requests the firing.
-        // A schedule without that record cannot fire under the requesting connection.
+        // A schedule nobody enabled lends no one's authority: its firing is declined.
         const schedule = await database
           .selectFrom("pluginScheduleAuthority")
           .select("enablerConnectionId")
@@ -2984,9 +2984,7 @@ async function commandReach(
           .executeTakeFirst();
         return {
           ...inReach,
-          ownLineage: schedule
-            ? schedule.enablerConnectionId === connection.agentConnectionId
-            : command.type === "plugins.schedule.configure",
+          ownLineage: !schedule || schedule.enablerConnectionId === connection.agentConnectionId,
         };
       }
       return pluginReach;

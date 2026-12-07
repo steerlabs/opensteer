@@ -1234,7 +1234,9 @@ describeStore("one admission for Home commands", (it) => {
     });
   });
 
-  it("admits personal Runs on plugins published by a connection", async ({ storeFixture }) => {
+  it("admits personal Runs on plugins published by a connection, and any early run of a schedule nobody enabled", async ({
+    storeFixture,
+  }) => {
     const { f, database, connect } = await setup(storeFixture);
     const publisher = await connect({ scope: "everything" });
     const { pluginId } = await publishTestPlugin(database, {
@@ -1278,10 +1280,10 @@ describeStore("one admission for Home commands", (it) => {
       expect.soft(await admit(`run:${f.run.id}`, command), command.type).toMatchObject({
         answer: "now",
       });
-    expect(await admit(`connection:${publisher.id}`, runSchedule)).toMatchObject({
-      answer: "ask",
-      reason: "lineage",
-    });
+    // Nobody enabled this schedule, so its early run borrows no one's authority: the scheduler
+    // declines the firing. Another connection has nothing to ask the person about.
+    const other = await connect({ scope: "everything" });
+    expect(await admit(`connection:${other.id}`, runSchedule)).toMatchObject({ answer: "now" });
   });
 
   it("limits read grants to reads and stops of their own plugin work", async ({ storeFixture }) => {
