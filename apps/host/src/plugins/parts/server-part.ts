@@ -4,10 +4,13 @@ import {
   OpensteerError,
   raisedBeforeEffect,
   refused,
+  threadAccessModeAtMost,
   type ComputerFolder,
   type DeviceId,
   type RunId,
   type RunnerId,
+  type ThreadAccessMode,
+  type ThreadId,
   type UserId,
 } from "@opensteer/core";
 import type { AesGcmSecretVault } from "@opensteer/access/host";
@@ -612,26 +615,38 @@ export class ServerPart {
     this.#notice(stored.ownerId, pluginId);
   }
 
-  async stopConnectionServer(attempt: ServerAttempt): Promise<"ended" | undefined> {
+  async stopTaskServers(taskId: ThreadId, mode: ThreadAccessMode): Promise<void> {
+    for (const row of await this.#options.store.taskStartsAboveMode(taskId, mode)) {
+      const [attempt] = asAttempt(row);
+      if (attempt) await this.stopConnectionServer(attempt);
+    }
+  }
+
+  async stopConnectionServer(
+    attempt: ServerAttempt & { readonly terminalEvidenceAt?: Date | null },
+  ): Promise<"ended" | undefined> {
     const { store } = this.#options;
     if (attempt.backend !== "http-mcp") await store.fenceAttempt(attempt, "stop");
+    let ended = false;
     try {
-      if (attempt.backend === "http") await this.#stopHttp(attempt, undefined, true);
-      else if (!(await this.mcp.stopAttempt(attempt))) throw unknown(stoppedMessage);
-      await this.#confirmAttempt(attempt);
-      const row = (await store.list(attempt.runnerId)).find(
-        ({ pluginId }) => pluginId === attempt.resourceId,
-      );
-      if (row?.staged?.generation === attempt.generation) {
-        await store.finishStage(row.pluginId, attempt.generation, { confirmed: true });
-        this.#staging.delete(row.pluginId);
+      if (!attempt.terminalEvidenceAt) {
+        if (attempt.backend === "http") await this.#stopHttp(attempt, undefined, true);
+        else if (!(await this.mcp.stopAttempt(attempt))) throw unknown(stoppedMessage);
+        await this.#confirmAttempt(attempt);
       }
-      if (row) this.#notice(row.ownerId, row.pluginId);
-      return "ended";
+      ended = true;
     } catch {
       await store.recordContactLost(attempt.id);
-      return undefined;
     }
+    const row = (await store.list(attempt.runnerId)).find(
+      ({ pluginId }) => pluginId === attempt.resourceId,
+    );
+    if (ended && row?.staged?.generation === attempt.generation) {
+      await store.finishStage(row.pluginId, attempt.generation, { confirmed: true });
+      this.#staging.delete(row.pluginId);
+    }
+    if (row) this.#notice(row.ownerId, row.pluginId);
+    return ended ? "ended" : undefined;
   }
 
   async canFetchSnapshot(claims: SnapshotClaims): Promise<boolean> {
@@ -840,6 +855,7 @@ export class ServerPart {
     let next: PluginPlacement;
     let execution: Execution | undefined;
     let starterUnavailable = false;
+    let narrowedStarter: ReturnType<typeof asAttempt>[number] | undefined;
     try {
       if (input) execution = await this.#admit(store.database, input, before.runnerId);
       const fence =
@@ -857,10 +873,6 @@ export class ServerPart {
             execution = await this.#admit(tx, input, before.runnerId);
             return;
           }
-          // Device settings share this mutation fence. Temporary device refusals leave the
-          // existing generation eligible for the next reconcile.
-          await this.availability(before.runnerId, tx);
-          if (this.#options.runnerActivity?.(before.runnerId)?.asleep) throw offline();
           const previous = await new PluginServerStore(tx).startAuthority(
             before.pluginId,
             before.generation,
@@ -873,6 +885,10 @@ export class ServerPart {
               throw notFound();
             return;
           }
+          // Device settings share this mutation fence. Temporary device refusals leave the
+          // existing generation eligible for the next reconcile.
+          await this.availability(before.runnerId, tx);
+          if (this.#options.runnerActivity?.(before.runnerId)?.asleep) throw offline();
           try {
             const admission = await admitCommand(tx, {
               ownerUserId: before.owner,
@@ -887,9 +903,24 @@ export class ServerPart {
                 idempotencyKey: "reconcile",
               },
             });
+            if (!admission.execution) throw notFound();
             // The existing start established approval. Live admission checks reach and holds
             // the connection row through the new attempt.
-            if (admission.answer === "not_found" || !admission.execution) throw notFound();
+            if (
+              (await admitServerPlacement(tx, admission.execution, before.runnerId)).answer ===
+                "not_found" ||
+              admission.answer === "not_found"
+            )
+              throw notFound();
+            if (
+              previous.threadId &&
+              previous.admittedAccessMode &&
+              !threadAccessModeAtMost(previous.admittedAccessMode, admission.execution.mode)
+            ) {
+              // The task change may have committed just before the Home went down.
+              [narrowedStarter] = asAttempt(previous);
+              throw notFound();
+            }
             execution = admission.execution;
           } catch (error) {
             starterUnavailable =
@@ -913,6 +944,10 @@ export class ServerPart {
           : {}),
       });
     } catch (error) {
+      if (narrowedStarter) {
+        await this.stopConnectionServer(narrowedStarter);
+        return;
+      }
       if (
         starterUnavailable &&
         (await store.setLastError(
@@ -952,7 +987,7 @@ export class ServerPart {
       }
       if (submitted) await this.#haltGeneration(server);
       else await this.#confirmAttempt(attempt);
-      if (!input && error instanceof DeviceAccessRefusal) {
+      if (!input && execution?.agentConnection && error instanceof DeviceAccessRefusal) {
         await store.finishStart(server.pluginId, server.generation, {});
         return;
       }
@@ -1506,7 +1541,7 @@ function sameFence(left: PluginServerFence, right: PluginServerFence) {
 
 function asAttempt(
   row: PluginServerAttempt,
-): readonly (ServerAttempt & { readonly connectionId: string | null })[] {
+): readonly (ServerAttempt & Pick<PluginServerAttempt, "connectionId" | "terminalEvidenceAt">)[] {
   if (row.backend === "hosted" || !row.runnerId || !row.runnerBootId || !row.runnerConnectionId)
     return [];
   return [

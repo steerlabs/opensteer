@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { OpensteerError, type AppServerSpec, type RunnerId, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  ThreadAccessModeSchema,
+  threadAccessModeAtMost,
+  type AppServerSpec,
+  type RunnerId,
+  type ThreadAccessMode,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
 import type {
   IntegrationToolCatalog,
   IntegrationToolMaterial,
@@ -158,7 +167,11 @@ function placedServers(database: Kysely<DatabaseSchema>) {
     .select("version.server as descriptor");
 }
 
-function exactAttempt(db: Kysely<DatabaseSchema>, handoff: PluginServerHandoff) {
+function exactAttempt(
+  db: Kysely<DatabaseSchema>,
+  handoff: PluginServerHandoff,
+  includeEnded = false,
+) {
   return db
     .selectFrom("pluginServerAttempts")
     .where("resourceId", "=", handoff.resourceId)
@@ -167,7 +180,7 @@ function exactAttempt(db: Kysely<DatabaseSchema>, handoff: PluginServerHandoff) 
     .where("runnerId", "=", handoff.runnerId)
     .where("runnerBootId", "=", handoff.runnerBootId)
     .where("runnerConnectionId", "=", handoff.runnerConnectionId)
-    .where("terminalEvidenceAt", "is", null);
+    .$if(!includeEnded, (query) => query.where("terminalEvidenceAt", "is", null));
 }
 
 function sameTransport(attempt: PluginServerAttempt, handoff: PluginServerHandoff) {
@@ -560,7 +573,9 @@ export class PluginServerStore {
   async fenceAttempt(handoff: PluginServerHandoff, intent: "preserve" | "stop"): Promise<boolean> {
     return commitPersonalMutation(this.database, async (tx) => {
       const row = await lockedPlacement(tx, handoff.resourceId);
-      const attempt = await exactAttempt(tx, handoff).select("id").executeTakeFirst();
+      const attempt = await exactAttempt(tx, handoff, intent === "stop")
+        .select("id")
+        .executeTakeFirst();
       if (!row || !attempt) return false;
       if (intent === "preserve") await new PluginServerStore(tx).recordContactLost(attempt.id);
       if (
@@ -715,11 +730,35 @@ export class PluginServerStore {
   async startAuthority(pluginId: string, generation: number) {
     return this.database
       .selectFrom("pluginServerAttempts")
-      .select(["connectionId", "threadId"])
+      .selectAll()
       .where("resourceId", "=", pluginId)
       .where("generation", "=", generation)
       .where("backend", "in", ["http", "mcp"])
       .executeTakeFirst();
+  }
+
+  async taskStartsAboveMode(threadId: ThreadId, mode: ThreadAccessMode) {
+    const above = ThreadAccessModeSchema.options.filter(
+      (admitted) => !threadAccessModeAtMost(admitted, mode),
+    );
+    if (!above.length) return [];
+    return this.database
+      .selectFrom("pluginServerAttempts as attempt")
+      .innerJoin("pluginServers as placement", "placement.pluginId", "attempt.resourceId")
+      .selectAll("attempt")
+      .where("attempt.threadId", "=", threadId)
+      .where("attempt.connectionId", "is not", null)
+      .where("attempt.admittedAccessMode", "in", above)
+      .where("attempt.backend", "in", ["http", "mcp"])
+      .where((eb) =>
+        eb.or([
+          eb("attempt.terminalEvidenceAt", "is", null),
+          eb("attempt.generation", "=", eb.ref("placement.generation")),
+          sql<boolean>`attempt.generation = (placement.staged->>'generation')::bigint`,
+        ]),
+      )
+      .orderBy("attempt.id")
+      .execute();
   }
 
   /** The caller admits the command under its connection row lock before staging or starting. */

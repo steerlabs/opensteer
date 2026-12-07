@@ -4561,6 +4561,7 @@ export async function createHostRuntime(
         connections,
         connectionEffects: { stopLineage: driveConnectionCleanups },
         agentOperations: agentSessions,
+        stopTaskPluginServers: (taskId, mode) => servers.stopTaskServers(taskId, mode),
         connectedAgentActivity,
         placePresence,
         passkeys: config.passkeys === true,
