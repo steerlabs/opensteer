@@ -69,7 +69,7 @@ integration("main computer lease", () => {
   it("renews the current instance at the current epoch and records the main computer", async () => {
     const owner = await insertAccount(database);
     const { host, credential } = await insertMacDeployment(database, owner);
-    await endLease(database, host.deploymentId);
+    await endLease(database, host.deploymentId, clock);
     expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(true);
 
     const answer = await lease.renew(bearer(credential), request(host));

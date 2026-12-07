@@ -12,18 +12,19 @@ export const cloudComputerAdoptionMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
     await sql`
       alter table public.cloud_computers
-        add column adopt_deployment_id text references public.deployments(id) on delete set null,
-        add column billing_lapsed_at timestamptz
+        add column if not exists adopt_deployment_id text references public.deployments(id) on delete set null,
+        add column if not exists billing_lapsed_at timestamptz
     `.execute(database);
     await sql`
       alter table public.cloud_computer_checkouts
-        add column adopt_deployment_id text references public.deployments(id) on delete set null
+        add column if not exists adopt_deployment_id text references public.deployments(id) on delete set null
     `.execute(database);
     // A computer already suspended for billing lapsed no later than now.
     await sql`
       update public.cloud_computers
         set billing_lapsed_at = now()
-        where billing_status <> 'active' and tombstoned_at is null and deletion_requested_at is null
+        where billing_status <> 'active' and billing_lapsed_at is null
+          and tombstoned_at is null and deletion_requested_at is null
     `.execute(database);
   },
 };

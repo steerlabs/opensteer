@@ -150,10 +150,11 @@ export async function insertMacDeployment(
 export async function endLease(
   database: Kysely<ControlPlaneDatabaseSchema>,
   deploymentId: DeploymentId,
+  now: Date = new Date(),
 ): Promise<void> {
   await database
     .updateTable("deployments")
-    .set({ leaseExpiresAt: new Date(Date.now() - 1_000) })
+    .set({ leaseExpiresAt: new Date(now.getTime() - 1_000) })
     .where("id", "=", deploymentId)
     .execute();
 }

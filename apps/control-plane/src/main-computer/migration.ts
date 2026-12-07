@@ -23,20 +23,21 @@ export const mainComputerLeaseMigration: Migration = {
     );
     await sql`
       alter table public.deployments
-        add column epoch integer not null default 1 check (epoch >= 1),
-        add column lease_expires_at timestamptz not null default (now() + ${initialLease}),
-        add column main_computer_seen_at timestamptz,
-        add column main_computer_name text
+        add column if not exists epoch integer not null default 1 check (epoch >= 1),
+        add column if not exists lease_expires_at timestamptz not null default (now() + ${initialLease}),
+        add column if not exists main_computer_seen_at timestamptz,
+        add column if not exists main_computer_name text
           check (main_computer_name is null or octet_length(main_computer_name) between 1 and 480),
-        add column main_computer_kind text
+        add column if not exists main_computer_kind text
           check (main_computer_kind is null or main_computer_kind in ('mac', 'cloud-computer')),
+        drop constraint if exists control_plane_deployments_main_computer_check,
         add constraint control_plane_deployments_main_computer_check check (
           (main_computer_seen_at is null) = (main_computer_name is null)
           and (main_computer_name is null) = (main_computer_kind is null)
         )
     `.execute(database);
     await sql`
-      create table public.deployment_former_instances (
+      create table if not exists public.deployment_former_instances (
         deployment_id text not null references public.deployments(id) on delete cascade,
         epoch integer not null check (epoch >= 1),
         host_instance_id text not null,

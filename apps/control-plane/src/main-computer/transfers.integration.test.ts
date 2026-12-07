@@ -345,7 +345,7 @@ integration("moving an Opensteer to another computer", () => {
     await expect(transfers.restore(owner, host.deploymentId)).resolves.toMatchObject({
       status: "lease-active",
     });
-    await endLease(database, host.deploymentId);
+    await endLease(database, host.deploymentId, clock);
     await expect(transfers.restore(owner, host.deploymentId)).rejects.toMatchObject({
       reason: "main-computer-no-backup",
     });
@@ -358,7 +358,7 @@ integration("moving an Opensteer to another computer", () => {
     await backup(credential, host, false);
     clock = new Date(clock.getTime() + 1_000);
     const newest = await backup(credential, host, false);
-    await endLease(database, host.deploymentId);
+    await endLease(database, host.deploymentId, clock);
 
     const opened = await transfers.restore(owner, host.deploymentId);
     expect(opened).toMatchObject({

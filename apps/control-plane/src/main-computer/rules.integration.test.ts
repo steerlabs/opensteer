@@ -193,7 +193,7 @@ integration("main computer rules", () => {
     await expect(transfers.restore(owner, host.deploymentId)).resolves.toMatchObject({
       status: "lease-active",
     });
-    await endLease(database, host.deploymentId);
+    await endLease(database, host.deploymentId, clock);
     const restored = await transfers.restore(owner, host.deploymentId);
     expect(restored.status).toBe("opened");
     // While the restore is open, the old main computer cannot re-acquire its lease.

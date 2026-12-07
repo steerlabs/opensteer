@@ -11,7 +11,7 @@ export const deploymentTransfersMigrationName = "0051_deployment_transfers";
 export const deploymentTransfersMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
     await sql`
-      create table public.deployment_transfers (
+      create table if not exists public.deployment_transfers (
         id text primary key check (id ~ '^dtr_[0-9a-f-]{36}$'),
         deployment_id text not null references public.deployments(id) on delete cascade,
         kind text not null check (kind in ('change', 'restore')),
@@ -40,18 +40,18 @@ export const deploymentTransfersMigration: Migration = {
       )
     `.execute(database);
     await sql`
-      create unique index deployment_transfers_open_idx
+      create unique index if not exists deployment_transfers_open_idx
         on public.deployment_transfers (deployment_id)
         where state in ('preparing', 'ready')
     `.execute(database);
     await sql`
-      create index deployment_transfers_ready_idx
+      create index if not exists deployment_transfers_ready_idx
         on public.deployment_transfers (ready_at)
         where state = 'ready'
     `.execute(database);
     await sql`
       alter table public.deployment_connect_resources
-        add column handoff_operation_id text
+        add column if not exists handoff_operation_id text
     `.execute(database);
   },
 };

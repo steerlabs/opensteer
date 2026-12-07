@@ -13,7 +13,7 @@ export const deploymentBackupsMigrationName = "0050_deployment_backups";
 export const deploymentBackupsMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
     await sql`
-      create table public.deployment_backups (
+      create table if not exists public.deployment_backups (
         id text primary key check (id ~ '^dbk_[0-9a-f-]{36}$'),
         deployment_id text not null references public.deployments(id) on delete cascade,
         account_id text not null,
@@ -38,17 +38,17 @@ export const deploymentBackupsMigration: Migration = {
       )
     `.execute(database);
     await sql`
-      create index deployment_backups_completed_idx
+      create index if not exists deployment_backups_completed_idx
         on public.deployment_backups (deployment_id, completed_at desc)
         where state = 'completed'
     `.execute(database);
     await sql`
-      create index deployment_backups_uploading_idx
+      create index if not exists deployment_backups_uploading_idx
         on public.deployment_backups (created_at)
         where state = 'uploading'
     `.execute(database);
     await sql`
-      create table public.deployment_backup_purges (
+      create table if not exists public.deployment_backup_purges (
         object_key text primary key,
         upload_id text,
         queued_at timestamptz not null,
@@ -56,7 +56,7 @@ export const deploymentBackupsMigration: Migration = {
       )
     `.execute(database);
     await sql`
-      create function public.queue_deployment_backup_purge() returns trigger
+      create or replace function public.queue_deployment_backup_purge() returns trigger
         language plpgsql as $$
       begin
         insert into public.deployment_backup_purges (object_key, upload_id, queued_at)
@@ -65,6 +65,9 @@ export const deploymentBackupsMigration: Migration = {
         return old;
       end
       $$
+    `.execute(database);
+    await sql`
+      drop trigger if exists deployment_backups_queue_purge on public.deployment_backups
     `.execute(database);
     await sql`
       create trigger deployment_backups_queue_purge
