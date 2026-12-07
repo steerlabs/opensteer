@@ -1,4 +1,4 @@
-import { remoteAccessDisconnectWarning, unwrapRpcResult } from "@opensteer/client/host";
+import { unwrapRpcResult } from "@opensteer/client/host";
 import { useClientRead, usePersonalRemoteAccess, useRemoteAccess } from "@opensteer/client/react";
 import { createClientRead } from "@opensteer/client/reads";
 import { sessionActivityLine, settingsSessionRows } from "@opensteer/client/settings";
@@ -92,7 +92,6 @@ function AccountSettingsContent(props: {
   const [accountError, setAccountError] = useState<string | null>(null);
   const [accountWorking, setAccountWorking] = useState(false);
   const accountInFlight = useRef(false);
-  const [privateAddress, setPrivateAddress] = useState<string | null>(null);
   const computerName = snapshot?.identityConfig?.deployment.name ?? null;
   const computer = computerName ?? "This computer";
   const port = useMemo(() => mobileRemoteAccessPort(client), [client]);
@@ -173,11 +172,6 @@ function AccountSettingsContent(props: {
   const act = (row: RemoteAccessRowAction) => {
     if (row.kind === "reload") {
       props.onReload();
-      return;
-    }
-    if (row.kind === "private") {
-      const { view } = remoteAccess;
-      setPrivateAddress(view.state === "on-private" ? (view.address ?? "") : "");
       return;
     }
     const { action } = row;
@@ -381,41 +375,5 @@ function AccountSettingsContent(props: {
       ],
     });
 
-  return (
-    <>
-      <NativeSettingsPage sections={sections} />
-      {privateAddress === null ? null : (
-        <NativeSettingsPage
-          sheet={{ title: "Private network", onClose: () => setPrivateAddress(null) }}
-          sections={[
-            {
-              key: "private",
-              title: "",
-              rows: [
-                {
-                  key: "address",
-                  kind: "input",
-                  label: "https://your-computer.example",
-                  value: privateAddress,
-                  onChange: setPrivateAddress,
-                },
-                {
-                  key: "apply",
-                  kind: "primary",
-                  label: "Use this address",
-                  disabled: !privateAddress.trim().startsWith("https://"),
-                  onPress: () => {
-                    const origin = privateAddress.trim();
-                    setPrivateAddress(null);
-                    remoteAccess.setPrivateNetwork(origin);
-                  },
-                },
-              ],
-              ...(remoteAccess.view.on ? { footer: { text: remoteAccessDisconnectWarning } } : {}),
-            },
-          ]}
-        />
-      )}
-    </>
-  );
+  return <NativeSettingsPage sections={sections} />;
 }
