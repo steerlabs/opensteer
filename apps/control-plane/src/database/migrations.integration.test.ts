@@ -373,6 +373,45 @@ integration("one Opensteer per Account migration", () => {
     `.execute(database);
     expect(owned.rows).toEqual([{ id: deployment("6") }]);
   });
+
+  it("gives a Cloud Computer priority only while it is paid for and running", async () => {
+    // E: a canceled, suspended Cloud Computer, and a Mac active more recently.
+    await sql`
+      insert into public.users(id, display_name, email)
+      values (${account("e")}, 'Person e', 'e@example.test')
+    `.execute(database);
+    await insertDeployment({
+      id: deployment("8"),
+      owner: account("e"),
+      updatedAt: "2026-03-01T00:00:00Z",
+      shape: "personal",
+    });
+    await insertDeployment({
+      id: deployment("9"),
+      owner: account("e"),
+      updatedAt: "2026-06-01T00:00:00Z",
+      shape: "personal",
+    });
+    await sql`
+      insert into public.cloud_computers (
+        id, account_id, generation, state, hostname, region, server_type, release,
+        readiness_started_at, phase, stripe_checkout_id, stripe_customer_id,
+        stripe_subscription_id, stripe_price_id, billing_currency, billing_status,
+        deployment_id, created_at, updated_at
+      ) values (
+        ${`cc_${uuid("e")}`}, ${account("e")}, 1, 'suspended', 'cc-e.home.example.test',
+        'us-central1-a', 'default', '{}'::jsonb, now(), 'ready', 'cs_e', 'cus_e', 'sub_e',
+        'price_1', 'usd', 'canceled', ${deployment("8")}, now(), now()
+      )
+    `.execute(database);
+
+    await oneOpensteerPerAccountMigration.up(database);
+
+    const owned = await sql<{ id: string }>`
+      select id from public.deployments where owner_account_id = ${account("e")}
+    `.execute(database);
+    expect(owned.rows).toEqual([{ id: deployment("9") }]);
+  });
 });
 
 integration("control-plane baseline", () => {

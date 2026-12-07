@@ -87,8 +87,8 @@
 - **The main computer cannot be changed.** Moving Opensteer to another Mac or to a Cloud
   Computer is not built, so an account that has Opensteer on a Mac cannot buy a Cloud Computer.
   The choice exists once, for an account that has none.
-- **An account that had several before this rule keeps one.** Its live Cloud Computer, else the
-  most recently active, stays; the others are unlinked as Unlink would. Their computers keep
+- **An account that had several before this rule keeps one.** Of those its Opensteer list could
+  show, its paid, running Cloud Computer, else the most recently active, stays; the others are unlinked as Unlink would. Their computers keep
   every file on disk and learn of it when the Account stops accepting them.
 - **Signing out on the main computer stops Opensteer there** until someone signs in again:
   agents, automations and other devices stop, and nothing is deleted. A sign-in that ends on its

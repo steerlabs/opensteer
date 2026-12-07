@@ -28,7 +28,7 @@ export const dropDeploymentDirectoryMigration: Migration = {
  *
  * Kept: one the Account's directory lists (a personal Opensteer whose authority
  * is published) before one it does not yet; among those, the Deployment of the
- * Account's live Cloud Computer (paid and always on), else the most recently
+ * Account's Cloud Computer while it is paid for and running, else the most recently
  * active one. A legacy team Deployment is never listed, so it is never kept and
  * never holds the Account's one Opensteer. Recency is the later of the
  * Deployment's `updated_at` and its last Connect liveness observation
@@ -59,11 +59,15 @@ export const oneOpensteerPerAccountMigration: Migration = {
                     'personal'
                   ) = 'personal' desc,
                   deployment.authority_envelope is not null desc,
+                  -- A Cloud Computer leads only while it is paid for and running; a canceled
+                  -- or suspended one is ranked by recency like any other.
                   exists (
                     select 1 from public.cloud_computers computer
                     where computer.deployment_id = deployment.id
                       and computer.tombstoned_at is null
                       and computer.deletion_requested_at is null
+                      and computer.billing_status = 'active'
+                      and computer.state = 'active'
                   ) desc,
                   greatest(deployment.updated_at, connect.observed_at) desc,
                   deployment.created_at desc,
