@@ -11,7 +11,8 @@ import { publishTestPlugin } from "./plugin-publication.test-support.js";
 
 const retentionLimit = 20;
 import { createDatabase } from "./connection.js";
-import { installPersonalMutationHooks } from "./personal-mutation.js";
+import { installPersonalMutationHooks, type PersonalCommitReaction } from "./personal-mutation.js";
+import { requestExpiredCleanups } from "./connection-disconnect.js";
 import { readPersonalTaskPage } from "./personal-task-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -493,4 +494,64 @@ it("preserves a hosted deployment and its links while rolling back the local ver
     const activeAccess = await hosting.access(publisher.userId, [v1.pluginId]);
     expect(activeAccess.map((entry) => entry.id)).toEqual([granted.accessId]);
   });
+});
+
+it("tells the Host a removed plugin's connection ended, in the commit that hides it", async () => {
+  const clone = await cloneTestDatabase("host");
+  const seed = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  const reactions: PersonalCommitReaction[] = [];
+  installPersonalMutationHooks(database, {
+    wake() {},
+    react: (reaction) => void reactions.push(reaction),
+    suspend: () => ({ committed() {}, rolledBack() {} }),
+    onFailure(error) {
+      throw error;
+    },
+  });
+  try {
+    const publisher = await seedPrivatePublisher(seed);
+    const store = new PluginStore(database);
+    const { pluginId } = await publishTestPlugin(database, {
+      threadId: publisher.threadId,
+      runId: publisher.runId,
+      ownerId: publisher.userId,
+      name: "Leaving",
+      publishKey: "v1",
+      pageSource: "pages",
+      pages: { sha256: "a".repeat(64), sizeBytes: 50 },
+    });
+    const connections = new AgentConnectionStore(database);
+    await connections.bindPlugin({
+      userId: publisher.userId,
+      pluginId,
+      version: 1,
+      subject: { kind: "person" },
+      connection: { grant: { scope: "everything" }, accessMode: "full-access" },
+    });
+    const binding = await connections.pluginBinding(publisher.userId, pluginId, 1);
+    reactions.length = 0;
+    await store.markDeleting(publisher.userId, pluginId);
+    // Its connection ended by what the plugin now is: the Host drives its Disconnect at once.
+    expect(reactions).toContainEqual({
+      type: "pluginBindingChanged",
+      ownerUserId: publisher.userId,
+    });
+    expect(await connections.pluginBinding(publisher.userId, pluginId, 1)).toBeUndefined();
+    await requestExpiredCleanups(database);
+    const ended = await database
+      .selectFrom("agentConnections")
+      .select(["revokedAt", "cleanupReason"])
+      .where("id", "=", binding!.id)
+      .executeTakeFirstOrThrow();
+    expect(ended).toMatchObject({ revokedAt: expect.any(Date), cleanupReason: "revoked" });
+    // Hidden once is the removal: hiding it again ends nothing more.
+    reactions.length = 0;
+    await store.markDeleting(publisher.userId, pluginId);
+    expect(reactions).toEqual([]);
+  } finally {
+    await seed.destroy();
+    await database.destroy();
+    await clone.drop();
+  }
 });
