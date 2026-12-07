@@ -85,7 +85,6 @@ export const RawResponseSchema = z.strictObject({
   body: z.string(),
   stream: z.string().optional(),
 });
-export const SourceFilesSchema = files;
 export const CatalogEntrySchema = z.object({
   id,
   package: id,

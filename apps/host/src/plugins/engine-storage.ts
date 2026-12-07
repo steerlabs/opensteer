@@ -141,22 +141,6 @@ export async function engineActiveVersions(
   });
 }
 
-/** A completed install's saved result for this key, or null; read before any source is gathered. */
-export async function engineInstallReceipt(database: Kysely<DatabaseSchema>, key: string) {
-  const present = await sql<{
-    present: boolean;
-  }>`select to_regclass('plugin_engine.opensteer_resource_creations') is not null as present`.execute(
-    database,
-  );
-  if (!present.rows[0]?.present) return null;
-  const { rows } = await sql<{
-    result: unknown;
-  }>`select result from plugin_engine.opensteer_resource_creations where owner = ${pluginOwnerId} and key = ${key} and kind = 'plugin'`.execute(
-    database,
-  );
-  return rows[0]?.result ?? null;
-}
-
 export const engineOAuthAttempt = (sql: SqlClient.SqlClient, connection: string) =>
   sql<{
     id: string;
