@@ -1132,7 +1132,7 @@ describe("the person's plugin API", () => {
             workflow: "w",
             input: { a: 1 },
             key: createHash("sha256")
-              .update(JSON.stringify([ownerId, "plugins.workflow.start", "wk"]))
+              .update(JSON.stringify([ownerId, "plugins.workflow.start", "wk", { kind: "person" }]))
               .digest("hex"),
           },
         },
