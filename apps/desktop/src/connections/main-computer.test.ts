@@ -421,6 +421,21 @@ describe("the reconciler", () => {
     expect(mainComputerStanding(mac.facts).elsewhere?.name).toBe("another computer");
   });
 
+  it("retries a refusal with backoff once the list read after it names nothing elsewhere", async () => {
+    const mac = world();
+    mac.ports.link.mockRejectedValueOnce(
+      Object.assign(new Error("conflict"), { reason: "account-deployment-quota-exceeded" }),
+    );
+    // The read after the refusal drops it: a reservation held the slot.
+    mac.ports.refused.mockImplementationOnce(async () => undefined);
+    await mac.reconciler.nudge();
+    expect(mac.ports.refused).toHaveBeenCalledTimes(1);
+    expect(mac.timers.map((timer) => timer.ms)).toEqual([5_000]);
+    mac.timers[0]!.run();
+    await mac.reconciler.nudge();
+    expect(mac.ports.link).toHaveBeenCalledTimes(2);
+  });
+
   it("retries other failures quietly with growing backoff, ignoring nudges meanwhile", async () => {
     const mac = world();
     mac.ports.link.mockRejectedValueOnce(new Error("network"));

@@ -408,7 +408,8 @@ export interface MainComputerReconcilerPorts {
   recordOwner(owner: AccountWho, current: () => boolean): Promise<void>;
   /**
    * The account refused a second Opensteer for this account and this Mac's Opensteer: remember
-   * it for exactly that pair and read the account's list again.
+   * it for exactly that pair and read the account's list again. A list that then names none of
+   * the account's Opensteers elsewhere drops it again (`facts().refused` reads false).
    */
   refused(scope: { readonly account: AccountWho; readonly deploymentId: string }): Promise<void>;
   log?(event: string, error: unknown): void;
@@ -420,7 +421,9 @@ const maxBackoffMilliseconds = 5 * 60_000;
 /**
  * Runs `nextMainComputerStep` until it says converged or idle. One run at a time: a nudge while
  * a run is going asks for one more pass after it, never a second concurrent one. A failure is
- * retried quietly with backoff; a refusal for a second Opensteer is never retried.
+ * retried quietly with backoff; a refusal for a second Opensteer is never retried while the
+ * account's list names its Opensteer elsewhere, and is retried with backoff while it names none
+ * (a reservation held the slot).
  *
  * Every pass is fenced twice. A generation, bumped by `suspend`, ends a pass for good: Sign out
  * suspends reconciling for its whole length, and nothing a pass started before that is acted on
@@ -616,6 +619,14 @@ export class MainComputerReconciler {
           .catch((cause: unknown) =>
             this.#ports.log?.("desktop.main-computer.refused-refresh-failed", cause),
           );
+        if (!current()) return "progressed";
+        // Unless the list read after it names nothing of the account's elsewhere: then what
+        // held the slot was a reservation (a checkout, another Mac's link on its way) that
+        // expires, and linking is tried again with backoff.
+        if (this.#ports.facts()?.refused === false) {
+          this.#fail(error);
+          return "failed";
+        }
         return "progressed";
       }
       this.#fail(error);

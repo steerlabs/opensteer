@@ -1257,7 +1257,13 @@ export class DeploymentAccessService {
       }
       // Known only for the account it was read for, and only through a projection that applies
       // without failing (`#mainComputerFacts` checks that part, as later reads can fail too).
-      if (read && who && stillFor()) this.#accountList = { catalogRead, owned: outcome.owned, who };
+      if (read && who && stillFor()) {
+        this.#accountList = { catalogRead, owned: outcome.owned, who };
+        // A refusal is remembered only while the account's list names its Opensteer elsewhere:
+        // a known list naming none says a reservation held the slot, and that one expires.
+        const facts = this.#mainComputerFacts();
+        if (facts.accountKnown && facts.ownedElsewhere.length === 0) this.#refusedFor = null;
+      }
       this.#publish();
       return (
         stillFor() &&

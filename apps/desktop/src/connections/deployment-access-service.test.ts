@@ -3156,14 +3156,41 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
+  it("tries again with backoff when a refusal was a reservation, not an Opensteer elsewhere", async () => {
+    // An abandoned checkout or another Mac's expiring link held the slot; the list names none.
+    const mac = mainComputer();
+    mac.link.mockRejectedValueOnce(refusal());
+    await mac.start();
+    expect(mac.link).toHaveBeenCalledTimes(1);
+    expect(mac.service.snapshot().mainComputer?.elsewhere).toBeNull();
+    expect(mac.timers.map(({ ms }) => ms)).toEqual([5_000]);
+    // Once the reservation expired, the retry links this Mac.
+    mac.timers.at(-1)!.run();
+    await settle();
+    await mac.service.mainComputerSettled();
+    expect(mac.link).toHaveBeenCalledTimes(2);
+    expect(mac.service.snapshot().mainComputer?.here).toBe("main");
+    mac.service.dispose();
+  });
+
   it("takes the account refusing a second Opensteer as final: no retry and no loop", async () => {
     const mac = mainComputer();
+    const elsewhere = createId("deployment");
     mac.link.mockRejectedValue(refusal());
+    // The list read after the refusal names the account's Opensteer, on a computer it can't reach.
+    vi.mocked(mac.fixture.ports.directory.syncAccountDeployments).mockImplementation(async () => ({
+      changed: true,
+      owned: [],
+      unavailable:
+        mac.link.mock.calls.length > 0
+          ? [{ deploymentId: elsewhere, name: "Studio", reason: "host-unavailable" as const }]
+          : [],
+    }));
     await mac.start();
     expect(mac.link).toHaveBeenCalledTimes(1);
     expect(mac.timers).toEqual([]);
     expect(mac.service.snapshot().mainComputer).toMatchObject({
-      elsewhere: { deploymentId: null, name: "another computer" },
+      elsewhere: { deploymentId: elsewhere, name: "Studio" },
       here: "unlinked",
     });
     mac.service.networkChanged();
