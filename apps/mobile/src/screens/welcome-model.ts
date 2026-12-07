@@ -120,8 +120,11 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
     const first = unavailableEntries[0];
     if (first !== undefined) {
       const entry = accountDirectoryUnavailablePresentation(first);
-      // Not answering is the main computer asleep; anything else is said by its own reason.
-      const away = first.reason === "host-unavailable" ? mainComputerAwayWords(first.name) : null;
+      // Not answering is the main computer asleep or signed out; anything else is said by its own reason.
+      const away =
+        first.reason === "host-unavailable"
+          ? mainComputerAwayWords(first.name, first.signedOut === true)
+          : null;
       return {
         account: null,
         detail: away?.detail ?? `${entry.detail} ${welcomeCopy.unreachableConnects}`,

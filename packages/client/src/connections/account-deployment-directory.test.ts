@@ -592,6 +592,46 @@ describe("AccountDeploymentDirectoryService", () => {
     });
     await expect(unavailable.readAccountProfile()).resolves.toBeNull();
   });
+
+  it("carries mainComputer.signedOut into the catalog without probing a stopped routed Host", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const catalog = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles });
+    const route = personalAccessRoute("https://studio.connect.opensteer.test", 7);
+    const deployment = {
+      ...personalDirectoryDeployment(route, "ready"),
+      mainComputer: {
+        kind: "mac" as const,
+        name: "Studio Mac",
+        lastSeenAt: "2026-08-11T20:00:00.000Z",
+        signedOut: true,
+      },
+    };
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      expect(url).toBe(
+        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal",
+      );
+      return json({ deployments: [deployment] }, url);
+    });
+    const service = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog,
+      fetch,
+    });
+
+    await expect(service.sync()).resolves.toEqual({
+      ownedDeploymentIds: [personalDeploymentId],
+      syncedDeploymentIds: [personalDeploymentId],
+      unavailable: [],
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const loaded = await catalog.load();
+    expect(loaded.deployments[0]).toMatchObject({
+      accountLivenessExpiresAt: null,
+      mainComputerSignedOut: true,
+    });
+  });
 });
 
 function directoryDeployment(overrides: { hostKeyFingerprint?: string } = {}) {

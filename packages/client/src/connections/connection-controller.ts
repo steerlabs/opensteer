@@ -39,6 +39,8 @@ export interface ConnectionPresentation {
   readonly name: string | null;
   readonly target: "computer";
   readonly route: "same-computer" | "private-network" | "connect" | null;
+  /** True when the Account listing says the main computer signed out. */
+  readonly signedOut?: boolean;
 }
 export interface ClientConnectionState extends ConnectionPresentation {
   readonly phase: ConnectionPhase;
@@ -155,6 +157,9 @@ class SessionConnectionController implements ConnectionController {
       name: options.presentation?.name ?? null,
       target: options.presentation?.target ?? "computer",
       route: options.presentation?.route ?? null,
+      ...(options.presentation?.signedOut !== undefined
+        ? { signedOut: options.presentation.signedOut }
+        : {}),
     };
     if (options.lifecycle)
       this.#disposers.push(

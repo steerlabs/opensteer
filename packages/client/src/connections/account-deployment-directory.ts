@@ -112,6 +112,8 @@ interface DirectoryVerificationFailure {
 export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerificationFailure {
   /** The directory's name for the place, since it never entered the local catalog. */
   readonly name: string;
+  /** True when the Account says the person signed out on this main computer. */
+  readonly signedOut?: boolean;
 }
 
 export interface AccountDeploymentDirectorySync {
@@ -315,7 +317,12 @@ export class AccountDeploymentDirectoryService {
           connections.push(result.connection);
           syncedDeploymentIds.push(result.deploymentId);
         } else {
-          unavailable.push({ ...result, name: batch[index]!.name });
+          const deployment = batch[index]!;
+          unavailable.push({
+            ...result,
+            name: deployment.name,
+            ...(deployment.mainComputer?.signedOut ? { signedOut: true } : {}),
+          });
         }
       }
     }
@@ -554,6 +561,7 @@ export class AccountDeploymentDirectoryService {
     } catch {
       return { deploymentId, reason: "identity-mismatch" };
     }
+    const signedOut = deployment.mainComputer?.signedOut === true;
     try {
       if (deployment.reachability === "routed") {
         const projected = deployment.connectRoute;
@@ -571,6 +579,7 @@ export class AccountDeploymentDirectoryService {
                 },
               ],
               kind: "personal",
+              ...(signedOut ? { mainComputerSignedOut: true } : {}),
               name: deployment.name,
               personalAccessRoute: null,
               preferredEndpointOrigin: null,
@@ -590,10 +599,16 @@ export class AccountDeploymentDirectoryService {
         ) {
           return { deploymentId, reason: "identity-mismatch" };
         }
-        if (!deployment.lastSeenAt || Date.parse(deployment.lastSeenAt.expiresAt) <= Date.now()) {
+        if (
+          signedOut ||
+          !deployment.lastSeenAt ||
+          Date.parse(deployment.lastSeenAt.expiresAt) <= Date.now()
+        ) {
           return {
             connection: DeploymentConnectionInputSchema.parse({
-              accountLivenessExpiresAt: deployment.lastSeenAt?.expiresAt ?? deployment.updatedAt,
+              accountLivenessExpiresAt: signedOut
+                ? null
+                : (deployment.lastSeenAt?.expiresAt ?? deployment.updatedAt),
               authority: authorityEnvelope,
               bootstrapMethods: [],
               endpoints: [
@@ -604,6 +619,7 @@ export class AccountDeploymentDirectoryService {
                 }),
               ],
               kind: "personal",
+              ...(signedOut ? { mainComputerSignedOut: true } : {}),
               name: deployment.name,
               personalAccessRoute: accessRoute,
               preferredEndpointOrigin: null,
@@ -659,6 +675,7 @@ export class AccountDeploymentDirectoryService {
           endpoints: [verified],
           // A Home on its own server is listed at its canonical origin.
           kind: "personal",
+          ...(signedOut ? { mainComputerSignedOut: true } : {}),
           name: deployment.name,
           source,
         }),

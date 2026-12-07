@@ -1129,6 +1129,8 @@ export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.e
   capabilities: z.array(HostCapabilitySchema).max(32).nullable().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
+  /** True when the Account listing says the person signed out on the main computer. */
+  mainComputerSignedOut: z.boolean().optional(),
   source: DeploymentAccessSourceSchema,
   status: DeploymentConnectionStatusSchema,
   /** What the authority that owns this place says about it, attachment aside. */

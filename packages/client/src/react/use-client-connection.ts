@@ -28,16 +28,20 @@ export function useClientConnectionEverReady(connection: ClientConnection | null
 }
 
 /**
- * The words for this connection while its main computer is asleep, or null while it isn't,
- * redrawing only when that changes. Actions that need it say `title` in place of an error.
+ * The words for this connection while its main computer is asleep or signed out, or null while it
+ * isn't, redrawing only when that changes. Actions that need it say `title` in place of an error.
  */
 export function useMainComputerAway(
   connection: ClientConnection | null,
 ): MainComputerAwayWords | null {
   const read = useCallback(() => {
     const state = connection?.getSnapshot();
-    return state && mainComputerAwayFor(state) ? (state.name ?? "") : null;
+    if (!state || !mainComputerAwayFor(state)) return null;
+    return `${state.signedOut ? "1" : "0"}:${state.name ?? ""}`;
   }, [connection]);
-  const name = useSyncExternalStore(connection?.subscribe ?? noConnection, read, read);
-  return useMemo(() => (name === null ? null : mainComputerAwayWords(name)), [name]);
+  const key = useSyncExternalStore(connection?.subscribe ?? noConnection, read, read);
+  return useMemo(
+    () => (key === null ? null : mainComputerAwayWords(key.slice(2), key.startsWith("1:"))),
+    [key],
+  );
 }

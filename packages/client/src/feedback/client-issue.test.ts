@@ -499,10 +499,25 @@ describe("the main computer while it is asleep", () => {
       detail: "Opensteer continues when it wakes.",
       waiting: "Sends when your computer wakes",
     });
+    expect(mainComputerAwayWords("Tim's MacBook Pro", true)).toEqual({
+      title: "Tim's MacBook Pro is signed out",
+      detail: "Sign in on Tim's MacBook Pro to continue.",
+      waiting: "Sends when you sign in on Tim's MacBook Pro",
+    });
+    expect(mainComputerAwayWords(null, true)).toEqual({
+      title: "Your computer is signed out",
+      detail: "Sign in on your computer to continue.",
+      waiting: "Sends when you sign in on your computer",
+    });
   });
 
   it("holds only once the computer can't be reached past the quiet moment", () => {
     expect(mainComputerAwayFor(state)?.title).toBe("Tim's MacBook Pro is asleep");
+    expect(mainComputerAwayFor({ ...state, signedOut: true })).toEqual({
+      title: "Tim's MacBook Pro is signed out",
+      detail: "Sign in on Tim's MacBook Pro to continue.",
+      waiting: "Sends when you sign in on Tim's MacBook Pro",
+    });
     expect(mainComputerAwayFor({ ...state, showInterruption: false })).toBeNull();
     expect(mainComputerAwayFor({ ...state, phase: "ready" })).toBeNull();
     expect(mainComputerAwayFor({ ...state, route: "same-computer" })).toBeNull();
