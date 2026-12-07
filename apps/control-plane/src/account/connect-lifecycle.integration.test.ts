@@ -718,7 +718,7 @@ integration("Opensteer Connect lifecycle PostgreSQL boundary", () => {
     expect(provider.deleteCalls).toBe(0);
   });
 
-  it("does not offer Connect for a cloud Deployment", async () => {
+  it("does not offer Connect for a Home on its own server", async () => {
     const fixture = await deploymentFixture(database, ownerAccountId);
     await database
       .updateTable("deployments")

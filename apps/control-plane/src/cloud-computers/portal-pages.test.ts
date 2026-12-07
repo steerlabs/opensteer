@@ -75,7 +75,7 @@ describe("Cloud Computer website pages", () => {
       state: {
         kind: "computer",
         plan,
-        openHref: null,
+        openAction: null,
         computer: { id, egress: "pending", status: "preparing" },
       },
       refusal: null,
@@ -92,7 +92,7 @@ describe("Cloud Computer website pages", () => {
       state: {
         kind: "computer",
         plan,
-        openHref: null,
+        openAction: null,
         computer: {
           id,
           egress: "assigned",
@@ -118,7 +118,7 @@ describe("Cloud Computer website pages", () => {
       state: {
         kind: "computer",
         plan,
-        openHref: null,
+        openAction: null,
         computer: {
           id,
           egress: "pending",
@@ -139,7 +139,7 @@ describe("Cloud Computer website pages", () => {
       state: {
         kind: "computer",
         plan,
-        openHref: null,
+        openAction: null,
         computer: {
           id,
           egress: "unavailable",

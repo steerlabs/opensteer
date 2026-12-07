@@ -51,7 +51,8 @@ export type CloudComputerLanding =
       readonly kind: "computer";
       readonly plan: Plan;
       readonly computer: Computer;
-      readonly openHref: string | null;
+      /** Where "Open" posts: the Account's sign-in at this Opensteer's stable address. */
+      readonly openAction: string | null;
     };
 
 /** The Account's reason in the app's own words where it has them, else as the Account gave it. */
@@ -220,7 +221,7 @@ export function cloudComputerLandingBody(input: {
         </form></details>`;
   return card(
     head(),
-    `${alert(input.refusal)}${note(input.notice)}${ready}${state.openHref ? `<a class="btn btn--primary btn--block" href="${escapeHtml(state.openHref)}">${escapeHtml(cloudWords("cloud.ready.open"))}</a>` : ""}<ul class="places">${status}${address}${egress}${details(computer)}</ul>
+    `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="places">${status}${address}${egress}${details(computer)}</ul>
     ${deletionNotes(computer.deletion)}
     <h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2>
     <p class="lead">${escapeHtml(cloudComputerPriceLine(state.plan, "en-US").line)}${computer.renewsAt ? `<br>${escapeHtml(cloudWords("cloud.renews", { date: day(computer.renewsAt) }))}` : ""}</p>

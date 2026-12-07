@@ -101,12 +101,19 @@ const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/;
 const challengePattern = /^[A-Za-z0-9_-]{43}$/;
 const RedirectValueSchema = z.string().min(1).max(2048);
 const RedirectSchema = RedirectValueSchema.refine(validRedirect);
-const ClientSchema = z.object({
-  v: z.literal(1),
-  issuer: z.string(),
+const ClientFields = {
   name: z.string().min(1).max(100),
   redirects: z.array(RedirectSchema).min(1).max(5),
-});
+};
+/**
+ * A registered client is named by the Deployment that signed it (v2), so it signs in at every
+ * address Opensteer is reached at, before and after it moves. A v1 client named the issuer it
+ * registered at, which stays accepted wherever this Deployment was reached before.
+ */
+const ClientSchema = z.discriminatedUnion("v", [
+  z.object({ v: z.literal(1), issuer: z.string(), ...ClientFields }),
+  z.object({ v: z.literal(2), deploymentId: z.string(), ...ClientFields }),
+]);
 type Client = z.infer<typeof ClientSchema>;
 const defaultClientName = "MCP client";
 /** A client's own name enters the Home clean, as every name from outside does. */
@@ -219,6 +226,11 @@ interface ConnectionOAuthOptions {
    * computer: a client they registered keeps working, so its agent need not connect again.
    */
   readonly predecessorVerificationKeys?: readonly KeyObject[];
+  /**
+   * The addresses this Deployment was reached at besides the request's own (its own canonical
+   * origin, its earlier Hosts'): a v1 client registered at one of them keeps signing in.
+   */
+  readonly formerOrigins?: readonly string[];
   readonly now?: () => number;
   readonly onMaintenanceChanged?: () => void;
   /**
@@ -353,7 +365,7 @@ export class ConnectionOAuth {
     this.attempts.clear();
   }
 
-  register(origin: string, input: unknown) {
+  register(input: unknown) {
     const parsed = RegistrationSchema.safeParse(input);
     if (!parsed.success) throw new ConnectionOAuthError("invalid_client_metadata");
     const redirects = parsed.data.redirect_uris.filter(
@@ -361,15 +373,15 @@ export class ConnectionOAuth {
     );
     if (!redirects.length) throw new ConnectionOAuthError("invalid_client_metadata");
     const client: Client = {
-      v: 1,
-      issuer: origin + mcpIssuerPath,
+      v: 2,
+      deploymentId: this.#options.deploymentId,
       name: parsed.data.client_name,
       redirects,
     };
     const body = Buffer.from(JSON.stringify(client)).toString("base64url");
     const signature = sign(
       null,
-      Buffer.from(`opensteer-mcp-client-v1.${body}`),
+      Buffer.from(`opensteer-mcp-client-v2.${body}`),
       this.#options.signingKey,
     ).toString("base64url");
     return {
@@ -388,23 +400,32 @@ export class ConnectionOAuth {
       !signature ||
       extra ||
       clientId.length > 16_384 ||
-      !/^[A-Za-z0-9_-]+$/.test(signature) ||
-      ![this.#options.verificationKey, ...(this.#options.predecessorVerificationKeys ?? [])].some(
+      !/^[A-Za-z0-9_-]+$/.test(signature)
+    )
+      throw new ConnectionOAuthError("invalid_client");
+    const signedAs = (version: 1 | 2) =>
+      [this.#options.verificationKey, ...(this.#options.predecessorVerificationKeys ?? [])].some(
         (key) =>
           verify(
             null,
-            Buffer.from(`opensteer-mcp-client-v1.${body}`),
+            Buffer.from(`opensteer-mcp-client-v${version}.${body}`),
             key,
             Buffer.from(signature, "base64url"),
           ),
-      )
-    )
-      throw new ConnectionOAuthError("invalid_client");
+      );
     try {
       const client = ClientSchema.parse(
         JSON.parse(Buffer.from(body, "base64url").toString("utf8")),
       );
-      if (client.issuer !== origin + mcpIssuerPath) throw new Error();
+      if (!signedAs(client.v)) throw new Error();
+      if (client.v === 2 && client.deploymentId !== this.#options.deploymentId) throw new Error();
+      if (
+        client.v === 1 &&
+        ![origin, ...(this.#options.formerOrigins ?? [])].some(
+          (known) => client.issuer === known + mcpIssuerPath,
+        )
+      )
+        throw new Error();
       return { ...client, name: sanitizeClientName(client.name) || defaultClientName };
     } catch {
       throw new ConnectionOAuthError("invalid_client");

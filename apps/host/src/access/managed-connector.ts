@@ -1,0 +1,200 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { connectLivenessRefreshIntervalMilliseconds } from "@opensteer/control-plane-protocol";
+import type { PersonalRemoteAccessService } from "./personal-remote-access-service.js";
+
+/** How long a connector just started has to reach Cloudflare before it counts as offline. */
+const connectorStartupMs = 30_000;
+
+/** Where the Host image carries `cloudflared` (deploy/container/Containerfile). */
+export const managedConnectorBinary = "/usr/local/bin/cloudflared";
+
+/**
+ * A Cloud Computer's connector: `cloudflared` for its Opensteer's Connect route, run beside the
+ * Host the way the Mac app runs it beside a Mac's Host. The Host asks the Account for the tunnel
+ * token with its own deployment credential (`ensureManagedConnect`), hands it to `cloudflared` in
+ * a file only it can read, points the tunnel at itself on loopback, and reports the connector's
+ * liveness to the Account every minute. Closing it (a superseded Host, a Host shutting down)
+ * stops `cloudflared` and removes the token for good; the Account deletes the tunnel itself when
+ * Opensteer moves, so a connector that somehow outlived its Host reaches nothing.
+ */
+export class ManagedConnector {
+  readonly #remoteAccess: Pick<
+    PersonalRemoteAccessService,
+    "ensureManagedConnect" | "publishManagedProjection"
+  >;
+  readonly #binaryPath: string;
+  readonly #directory: string;
+  readonly #localOrigin: string;
+  readonly #spawn: typeof spawn;
+  readonly #fetch: typeof globalThis.fetch;
+  readonly #intervalMs: number;
+  readonly #onError: (error: unknown) => void;
+  #child: { readonly process: ChildProcess; readonly metricsPort: number } | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #running: Promise<void> | undefined;
+  #closed = false;
+
+  constructor(options: {
+    readonly remoteAccess: Pick<
+      PersonalRemoteAccessService,
+      "ensureManagedConnect" | "publishManagedProjection"
+    >;
+    /** The Host's own private directory for the token; nothing else reads it. */
+    readonly directory: string;
+    /** The Host on loopback, inside the VM: the only target the Account's tunnel accepts. */
+    readonly localOrigin: string;
+    readonly binaryPath?: string;
+    readonly spawn?: typeof spawn;
+    readonly fetch?: typeof globalThis.fetch;
+    readonly intervalMs?: number;
+    readonly onError: (error: unknown) => void;
+  }) {
+    this.#remoteAccess = options.remoteAccess;
+    this.#binaryPath = options.binaryPath ?? managedConnectorBinary;
+    this.#directory = options.directory;
+    this.#localOrigin = options.localOrigin;
+    this.#spawn = options.spawn ?? spawn;
+    this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#intervalMs = options.intervalMs ?? connectLivenessRefreshIntervalMilliseconds;
+    this.#onError = options.onError;
+  }
+
+  start(): void {
+    if (this.#closed || this.#running || this.#timer) return;
+    this.#schedule(0);
+  }
+
+  /** Runs one step now: starts the connector when it is not running, then reports its liveness. */
+  async tick(): Promise<void> {
+    if (this.#closed) return;
+    let startedAt: number | undefined;
+    if (!this.#child) {
+      const credential = await this.#remoteAccess.ensureManagedConnect(this.#localOrigin);
+      // Not linked to its Account yet (a Cloud Computer before its claim): nothing to connect.
+      if (!credential || this.#closed) return;
+      await this.#launch(credential.tunnelToken);
+      startedAt = Date.now();
+    }
+    let ready = false;
+    // A connector just started gets a while to reach Cloudflare before it is reported offline.
+    for (;;) {
+      const child = this.#child;
+      ready = child ? await this.#ready(child.metricsPort) : false;
+      if (ready || !child || this.#closed) break;
+      if (startedAt === undefined || Date.now() - startedAt > connectorStartupMs) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (this.#closed) return;
+    await this.#remoteAccess.publishManagedProjection(ready ? "ready" : "offline");
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = undefined;
+    await this.#running?.catch(() => undefined);
+    await this.#stop();
+  }
+
+  #schedule(delayMs: number): void {
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      this.#running = this.tick()
+        .catch((error: unknown) => this.#onError(error))
+        .finally(() => {
+          this.#running = undefined;
+          if (!this.#closed) this.#schedule(this.#intervalMs);
+        });
+    }, delayMs);
+    this.#timer.unref?.();
+  }
+
+  async #launch(tunnelToken: string): Promise<void> {
+    await mkdir(this.#directory, { recursive: true, mode: 0o700 });
+    const tokenFile = this.#tokenFile();
+    await writeFile(tokenFile, tunnelToken, { mode: 0o600 });
+    const metricsPort = await freeLoopbackPort();
+    const child = this.#spawn(
+      this.#binaryPath,
+      [
+        "tunnel",
+        "--no-autoupdate",
+        // The Host is stopping too; long-lived tunnel sockets cannot drain on their own.
+        "--grace-period",
+        "0s",
+        "--loglevel",
+        "warn",
+        "--metrics",
+        `127.0.0.1:${metricsPort}`,
+        "run",
+        "--token-file",
+        tokenFile,
+      ],
+      {
+        cwd: this.#directory,
+        env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" },
+        shell: false,
+        stdio: ["ignore", "ignore", "inherit"],
+      },
+    );
+    const running = { process: child, metricsPort };
+    this.#child = running;
+    const exited = () => {
+      if (this.#child === running) this.#child = undefined;
+    };
+    child.once("exit", exited);
+    child.once("error", (error) => {
+      exited();
+      this.#onError(error);
+    });
+  }
+
+  async #ready(metricsPort: number): Promise<boolean> {
+    try {
+      const response = await this.#fetch(`http://127.0.0.1:${metricsPort}/ready`, {
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(5_000),
+      });
+      await response.body?.cancel();
+      return response.status === 200;
+    } catch {
+      return false;
+    }
+  }
+
+  async #stop(): Promise<void> {
+    const child = this.#child;
+    this.#child = undefined;
+    if (child && child.process.exitCode === null && child.process.signalCode === null) {
+      const exited = new Promise<void>((resolve) => child.process.once("exit", () => resolve()));
+      child.process.kill("SIGTERM");
+      const killed = setTimeout(() => child.process.kill("SIGKILL"), 5_000);
+      await exited;
+      clearTimeout(killed);
+    }
+    await rm(this.#tokenFile(), { force: true });
+  }
+
+  #tokenFile(): string {
+    return join(this.#directory, "tunnel-token");
+  }
+}
+
+async function freeLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() =>
+        typeof address === "object" && address
+          ? resolve(address.port)
+          : reject(new Error("No loopback port was free for the connector's metrics")),
+      );
+    });
+  });
+}

@@ -21,4 +21,10 @@ it("derives local supervision and Remote access from exposure", () => {
     operatorOwnerSetup: true,
     personalRemoteAccess: false,
   });
+  // A Cloud Computer is a main computer: reached at its Connect route like a Mac.
+  expect(hostExposurePolicy("networked", true)).toMatchObject({
+    localOwnerClaim: false,
+    operatorOwnerSetup: true,
+    personalRemoteAccess: true,
+  });
 });

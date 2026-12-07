@@ -82,6 +82,7 @@ import {
 } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
+import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
 import { accountOpensteerSlots } from "../account/account-deployment-capacity.js";
 import { PersonalAccountLinkOperationCipher } from "../account/personal-account-link-operation-crypto.js";
 import { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
@@ -232,6 +233,11 @@ integration("Cloud Computer Account service", () => {
     cipher,
     stripe,
     now: () => now,
+    connectDomain: "connect.test.invalid",
+  });
+  const connectProvider = new MemoryConnectProvider();
+  const connectLifecycle = new ConnectLifecycleService(database, connectProvider, {
+    managedConnectDomain: "connect.test.invalid",
   });
   const kickBootstrap = vi.fn();
   const kickBilling = vi.fn();
@@ -412,18 +418,6 @@ integration("Cloud Computer Account service", () => {
     await migrateControlPlaneToLatest(database);
     const keys = createLocalJWKSet({
       keys: [{ ...(await exportJWK(google.publicKey)), kid: "gke", alg: "RS256" }],
-    });
-    const connectLifecycle = new ConnectLifecycleService(database, {
-      delete: async () => undefined,
-      ensure: async () => {
-        throw new Error("Not used");
-      },
-      readConnectorToken: async () => {
-        throw new Error("Not used");
-      },
-      rotateConnectorToken: async () => {
-        throw new Error("Not used");
-      },
     });
     const deploymentTransfers = new DeploymentTransferService(database, {
       backups: deploymentBackups,
@@ -1067,18 +1061,26 @@ integration("Cloud Computer Account service", () => {
     expect(await claimer(home.fetch).runOnce()).toBe(1);
     expect(claimErrors).toEqual([]);
     expect(home.state.owner).toBe(account.id);
+    // Its address is its Opensteer's stable one, never the VM's own hostname.
     expect((await read()).json()).toMatchObject({
       status: "ready",
-      address: `https://${first!.hostname}`,
+      address: `https://connect-${identity.deploymentId.slice("dep_".length)}.connect.test.invalid`,
       egress: "pending",
     });
-    // Its owner's devices list it as a Home at its own address, signed in with their Account.
+    // Its owner's devices list it as a Mac is listed: routed, linked to their Account, reached at
+    // its Connect route once its Host turns Connect on.
     await expect(directory.listDeployments(account.id)).resolves.toMatchObject([
       {
         id: identity.deploymentId,
-        canonicalOrigin: `https://${first!.hostname}`,
-        reachability: "canonical",
-        authorityEnvelope: { document: { deploymentShape: { kind: "personal" } } },
+        reachability: "routed",
+        accountLink: { subject: account.id },
+        connectRoute: null,
+        authorityEnvelope: {
+          document: {
+            canonicalOrigin: `https://${first!.hostname}`,
+            deploymentShape: { kind: "personal" },
+          },
+        },
       },
     ]);
     await expect(
@@ -4021,6 +4023,28 @@ integration("Cloud Computer Account service", () => {
         database,
         account.id,
       );
+      // Each main computer's Host turns Connect on with its own deployment credential; the
+      // connector runs beside it (the Mac app, or the VM's connector), always at loopback.
+      const provisionConnect = async (credential: string, hostInstanceId: string) =>
+        connectLifecycle.provision(
+          await directory.authenticateHostCredential(bearer(credential)),
+          macHost.deploymentId,
+          {
+            hostInstanceId: hostInstanceId as never,
+            localOrigin: "http://127.0.0.1:4310",
+            operationId: `cop_${randomUUID()}` as never,
+          },
+        );
+      const connectResource = () =>
+        database
+          .selectFrom("deploymentConnectResources")
+          .select(["state", "handoffOperationId", "hostname"])
+          .where("deploymentId", "=", macHost.deploymentId)
+          .executeTakeFirstOrThrow();
+      const stableAddress = `https://connect-${macHost.deploymentId.slice("dep_".length)}.connect.test.invalid`;
+      await expect(provisionConnect(macCredential, macHost.hostInstanceId)).resolves.toMatchObject({
+        routeOrigin: stableAddress,
+      });
       const order = purchase(account.id);
       expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
       expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
@@ -4141,13 +4165,26 @@ integration("Cloud Computer Account service", () => {
         leaseSeconds: number;
       };
       expect(completed.epoch).toBe(2);
+      // The flip cut the Mac's connector off (its tunnel deleted after commit), the Mac's old
+      // credential fetches nothing, and the Cloud Computer's Host gets the very same address.
+      await expect(connectResource()).resolves.toMatchObject({
+        state: "revoked",
+        handoffOperationId: null,
+      });
+      expect(connectProvider.calls.at(-1)).toMatchObject({ call: "delete" });
+      await expect(provisionConnect(macCredential, macHost.hostInstanceId)).rejects.toMatchObject({
+        code: "unauthorized",
+      });
+      await expect(
+        provisionConnect(completed.deploymentCredential, cloudHost.hostInstanceId),
+      ).resolves.toMatchObject({ routeOrigin: stableAddress });
 
       // The Cloud Computer is now ready and listed as this Deployment's computer; the old Mac is superseded.
       expect(await cloud.listForAccount(account.id)).toEqual([
         expect.objectContaining({
           id: bought.id,
           status: "ready",
-          address: `https://${bought.hostname}`,
+          address: `https://connect-${macHost.deploymentId.slice("dep_".length)}.connect.test.invalid`,
           deploymentId: macHost.deploymentId,
         }),
       ]);
@@ -4162,8 +4199,9 @@ integration("Cloud Computer Account service", () => {
           expect.objectContaining({
             id: macHost.deploymentId,
             epoch: 2,
-            reachability: "canonical",
-            canonicalOrigin: `https://${bought.hostname}`,
+            // Still routed: the move kept the one stable address.
+            reachability: "routed",
+            authority: expect.objectContaining({ canonicalOrigin: `https://${bought.hostname}` }),
             mainComputer: expect.objectContaining({ kind: "cloud-computer" }),
           }),
         ],
@@ -4269,6 +4307,20 @@ integration("Cloud Computer Account service", () => {
       });
       expect(backToMac.statusCode).toBe(200);
       expect(backToMac.json()).toMatchObject({ epoch: 3 });
+      // And back: the Cloud Computer's connector is cut off, the Mac keeps the same address.
+      await expect(connectResource()).resolves.toMatchObject({
+        state: "revoked",
+        handoffOperationId: null,
+      });
+      await expect(
+        provisionConnect(completed.deploymentCredential, cloudHost.hostInstanceId),
+      ).rejects.toMatchObject({ code: "unauthorized" });
+      await expect(
+        provisionConnect(
+          (backToMac.json() as { deploymentCredential: string }).deploymentCredential,
+          nextMacHost.hostInstanceId,
+        ),
+      ).resolves.toMatchObject({ routeOrigin: stableAddress });
       expect(kickBilling).toHaveBeenCalled();
 
       // The former Cloud Computer enters deletion; billing reconcile cancels its subscription.

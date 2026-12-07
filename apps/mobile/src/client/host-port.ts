@@ -89,6 +89,8 @@ export type MobileHostPortFactory = (input: {
   readonly oauth: NativeOAuthManager;
   readonly sessions: PersonalSessionStore;
   readonly sessionExchange: HostSessionExchange;
+  /** A Host said Opensteer moved to another computer. */
+  readonly onMoved?: () => void;
 }) => MobileHostPort;
 
 export function createNetworkHostPort(options: {
@@ -106,7 +108,7 @@ export function createNetworkHostPort(options: {
   ) => WebSocketClient;
 }): MobileHostPortFactory {
   const maintenanceNetwork = createMaintenanceNetwork(options);
-  return ({ oauth, sessions, sessionExchange }) => ({
+  return ({ oauth, sessions, sessionExchange, onMoved }) => ({
     credentials: createDeploymentCredentials({ now: options.now, oauth, sessions }),
     clearPersonalStreamCache: async (deploymentId) => {
       await options.streamCache?.(deploymentId).removeDeployment(deploymentId);
@@ -169,6 +171,7 @@ export function createNetworkHostPort(options: {
         ...(clientScope ? { clientScope } : {}),
         ...(options.presence ? { presence: options.presence(cacheDeploymentId) } : {}),
         baseUrl: origin,
+        ...(onMoved ? { onMoved } : {}),
         authorizationHeader: () => authorization.cached(),
         ...(options.browserPreferencesStorage
           ? { browserPreferencesStorage: options.browserPreferencesStorage }

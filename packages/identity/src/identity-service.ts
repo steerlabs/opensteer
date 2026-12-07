@@ -950,7 +950,12 @@ export class IdentityService {
       readonly userAgent: string | null;
     },
   ): Promise<TokenFreeAuthResponse<IssuedPersonalRemoteSession>> {
-    if (!this.#options.localMachineOwner || this.#options.exposure !== "loopback") {
+    // A Mac's Home (its machine owner, on loopback) and a Cloud Computer's (its managed owner)
+    // sign apps in the same way: the Account's grant, exchanged at the Connect route.
+    if (
+      !(this.#options.localMachineOwner && this.#options.exposure === "loopback") &&
+      !this.#options.managedOwner
+    ) {
       throw new OpensteerError({
         code: "not_found",
         message: "Personal remote access is unavailable",
@@ -1049,6 +1054,13 @@ export class IdentityService {
   }
 
   /** Authenticate only a current, generation-fenced Personal HTTPS cookie. */
+  /** The name the Home's own session cookie goes by, which the session lookup reads. */
+  #sessionCookieName(): string {
+    return this.#options.publicOrigin.protocol === "https:"
+      ? personalRemoteCookieName
+      : localSessionCookieName;
+  }
+
   async authenticatePersonalRemoteSession(
     headers: Headers,
     options: { readonly mutation?: boolean } = {},
@@ -1056,7 +1068,7 @@ export class IdentityService {
     const remoteCookie = readCookie(headers.get("cookie"), personalRemoteCookieName);
     if (!remoteCookie) return null;
     const identityHeaders = new Headers(headers);
-    identityHeaders.set("cookie", `${localSessionCookieName}=${remoteCookie}`);
+    identityHeaders.set("cookie", `${this.#sessionCookieName()}=${remoteCookie}`);
     return this.#authenticatePersonalRemoteCredential(identityHeaders, {
       delivery: "cookie",
       // An ambient cookie is attached by the user agent whatever caused the
@@ -1079,7 +1091,7 @@ export class IdentityService {
     // Only the credential: nothing else the request carried — another
     // Deployment's cookie above all — may reach the session lookup.
     const identityHeaders = new Headers({
-      cookie: `${localSessionCookieName}=${encodeURIComponent(credential)}`,
+      cookie: `${this.#sessionCookieName()}=${encodeURIComponent(credential)}`,
     });
     return this.#authenticatePersonalRemoteCredential(identityHeaders, { delivery: "header" });
   }
@@ -1109,8 +1121,11 @@ export class IdentityService {
     ]);
     // Route facts only. A session whose signed route is gone or has rotated is
     // dead for good, so it is deleted here rather than left to be retried.
+    // A session that was never the route's is simply not this credential: an HTTPS Home's own
+    // session cookie carries the same `__Host-` name, and it stays the Home's.
+    if (!remote) return null;
     const routeIntact = personalRemoteRouteIntact(remote, state);
-    if (!remote || !state || !routeIntact) {
+    if (!state || !routeIntact) {
       await this.#database.deleteFrom("authSessions").where("id", "=", session.id).execute();
       return null;
     }

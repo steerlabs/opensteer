@@ -36,7 +36,7 @@ import {
 } from "@opensteer/deployment-authority";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { ConnectLifecycleService } from "../account/connect-lifecycle.js";
-import { personalReachability, verifyHostEnvelope } from "../account/personal-host-proof.js";
+import { verifyHostEnvelope } from "../account/personal-host-proof.js";
 import { abandonDeployment } from "./abandon.js";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
@@ -585,7 +585,6 @@ export class DeploymentTransferService {
         );
       if (placement && authority.canonicalOrigin !== placement.canonicalOrigin)
         throw new ControlPlaneError("bad_request", "The Host origin does not match this computer");
-      const reachability = onCloudComputer ? "canonical" : personalReachability(authority);
       const deploymentCredential = createHostCredential();
       await tx
         .updateTable("deployments")
@@ -595,10 +594,12 @@ export class DeploymentTransferService {
           hostKeyFingerprint: fingerprint as never,
           canonicalOrigin: placement?.canonicalOrigin ?? authority.canonicalOrigin,
           authorityEnvelope: JSON.stringify(envelope),
-          reachability,
+          // Every main computer, Mac or Cloud Computer, is reached at the same Connect address, so
+          // a move never changes where apps, devices and agents find this Opensteer.
+          reachability: "routed",
           oidcClientId: (placement?.oidcClientId ?? null) as never,
-          // A Deployment that arrives on a Mac from a Cloud Computer is linked here from now on.
-          ...(reachability === "routed" && deployment.accountLink === null
+          // A Deployment that was never linked (a Home that ran on its own server) is linked here.
+          ...(deployment.accountLink === null
             ? {
                 accountLink: JSON.stringify({
                   generation: randomBytes(32).toString("base64url"),

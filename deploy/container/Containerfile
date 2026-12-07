@@ -23,6 +23,22 @@ RUN curl --fail --location --show-error --connect-timeout 10 --max-time 300 \
     unzip -q /tmp/build-tools.zip -d /tmp/build-tools && mkdir -p build-tools && \
     mv /tmp/build-tools/android-16 build-tools/36.0.0 && rm /tmp/build-tools.zip
 
+# A Cloud Computer's Host runs this beside itself for its Opensteer's Connect route, as the Mac
+# app runs the same release beside a Mac's Host (scripts/build-desktop-macos.ts).
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS cloudflared
+ARG TARGETARCH
+RUN apt-get update && apt-get install --no-install-recommends --yes ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    case "$TARGETARCH" in \
+      amd64) sum=d33ff2d14475178d2012c2c56beba87389ac5ded27649519f198a7d3134a99db ;; \
+      arm64) sum=e6422b9d4f72d3194bc5a38676f13667c06666523217b842a877d72a80b5ac08 ;; \
+      *) echo "No cloudflared for $TARGETARCH" >&2; exit 1 ;; \
+    esac && \
+    curl --fail --location --show-error --connect-timeout 10 --max-time 300 \
+      "https://github.com/cloudflare/cloudflared/releases/download/2026.10.0/cloudflared-linux-${TARGETARCH}" \
+      -o /cloudflared && \
+    echo "${sum}  /cloudflared" | sha256sum --check --strict
+
 FROM ${CADDY_IMAGE} AS caddy-capability-free
 USER root
 # The upstream binary carries cap_net_bind_service for ports below 1024. This
@@ -425,6 +441,7 @@ ENV OPENSTEER_WEB_DISTRIBUTION_DIRECTORY=/usr/local/share/opensteer/web \
 COPY --from=host-build /output/host ./
 COPY --from=package-stamps /output/host/package.json ./package.json
 COPY --from=runner-native-fs-build --chmod=0555 /output/opensteer-native-fs ./native-fs-helper/opensteer-native-fs
+COPY --from=cloudflared --chmod=0555 /cloudflared /usr/local/bin/cloudflared
 COPY --from=web-build /source/apps/web/dist /usr/local/share/opensteer/web
 # host-build makes the staged runtime packages (sharp's staging makes 0700 directories) and
 # web-build the Web distribution readable by any uid; this only reads, so the release record

@@ -423,6 +423,14 @@ export async function adoptDeployment(
       ...manifest.source.verificationKeys,
     ]).filter((key) => !restored.has(key.spki));
     const origin = config.canonicalOrigin.origin;
+    // Links name Opensteer's stable address when it has one, which the move does not change.
+    const route = await database
+      .selectFrom("personalRemoteAccess")
+      .select("routeOrigin")
+      .where("singletonKey", "=", "personal")
+      .where("mode", "!=", "off")
+      .executeTakeFirst();
+    const linkOrigin = route?.routeOrigin ?? origin;
     const adoption = await completeDeploymentAdoption(
       database,
       {
@@ -442,7 +450,7 @@ export async function adoptDeployment(
         },
         ...(options.promoteRunnerId ? { promoteRunnerId: options.promoteRunnerId } : {}),
         ...(options.completion ? { completion: options.completion } : {}),
-        links: { threadUrl: (threadId) => `${origin}/tasks/${threadId}` },
+        links: { threadUrl: (threadId) => `${linkOrigin}/tasks/${threadId}` },
       },
       options.now?.() ?? new Date(),
     );

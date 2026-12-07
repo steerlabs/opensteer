@@ -24,6 +24,7 @@ import {
   beginDeploymentAdoption,
   databaseIsEmpty,
   deploymentAdoptionUnfinished,
+  deploymentPredecessorPublicOrigins,
   deploymentPredecessorVerificationKeys,
   DeploymentAdoptionUnfinishedError,
   ensureDeployment,
@@ -252,6 +253,10 @@ it(
           algorithm: "Ed25519",
           spki: hostKeys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
         },
+      ]);
+      // And so do MCP clients registered where it was reached.
+      expect(await deploymentPredecessorPublicOrigins(target.database)).toEqual([
+        "http://127.0.0.1:4310",
       ]);
       await expect(
         readFile(join(destination.config.dataDirectory, "keys", "host-private.pem")),

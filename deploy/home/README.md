@@ -66,6 +66,16 @@ To restore on a destination prepared with the same hostname and release:
 3. Run `sudo opensteer-home restore --source-stopped [SNAPSHOT_ID]` (add `--replace` if overwriting a claimed Home; block in-flight claims during cutover).
 4. Move DNS once `sudo opensteer-home status` is healthy.
 
+## Cloud Computer address (managed Homes)
+
+A Cloud Computer is reached at its Opensteer's one stable address, `https://connect-<deployment id>.<connect domain>`, the same address a Mac main computer has, so a Change between them needs no new sign-in.
+The Host supervises the connector itself; there is no extra Compose service:
+
+- The `host` image carries a pinned `cloudflared` at `/usr/local/bin/cloudflared` (`deploy/container/Containerfile`).
+- Once the Home is claimed, the Host asks the Account for the route's token for its own loopback listener (`http://127.0.0.1:<port>`), writes it to a `0600` file under the container's temporary directory (never into the data directory, a backup, or a move), and runs `cloudflared tunnel run --token-file`.
+- The Host reports the route ready or offline from the connector's `/ready` endpoint on a loopback metrics port, every Connect liveness interval.
+- A Host whose computer has been superseded stops the connector at once; the next main computer holds the same address with a new token.
+
 ## Publishing a managed Home release (release owner)
 
 1. Build and push all six `home` images in `deploy/container/docker-bake.hcl` for both `linux/amd64` and `linux/arm64`.

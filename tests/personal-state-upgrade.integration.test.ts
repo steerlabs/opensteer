@@ -328,6 +328,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0162_iphone_device_kind",
       "0165_restore_signs_in_again",
       "0167_main_computer_auto_move_declined",
+      "0169_predecessor_public_origin",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

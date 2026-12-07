@@ -274,6 +274,7 @@ export async function completeDeploymentAdoption(
           epoch: deployment.epoch,
           verificationKeys: jsonValue(input.source.verificationKeys),
           supersededAt: now,
+          publicOrigin: deployment.canonicalOrigin,
         })
         .execute();
       if (input.completion) {
@@ -1053,6 +1054,19 @@ async function rebindMainComputer(
     formerMainRunnerIds: mains.map((main) => main.id),
     promotedRunnerId: promote?.id ?? null,
   };
+}
+
+/** The addresses the Host instances before this one were reached at, where they were recorded. */
+export async function deploymentPredecessorPublicOrigins(
+  database: Kysely<DatabaseSchema>,
+): Promise<readonly string[]> {
+  const rows = await database
+    .selectFrom("deploymentPredecessors")
+    .select("publicOrigin")
+    .where("publicOrigin", "is not", null)
+    .orderBy("epoch")
+    .execute();
+  return rows.flatMap((row) => (row.publicOrigin ? [row.publicOrigin] : []));
 }
 
 /** The public keys the Host instances before this one signed long-lived credentials with. */

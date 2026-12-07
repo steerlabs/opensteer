@@ -81,7 +81,7 @@ import type {
   DeploymentRow,
 } from "./schema.js";
 import {
-  personalReachability,
+  personalReachabilityFits,
   verifyPersonalHostAccessRoute,
 } from "../account/personal-host-proof.js";
 import type { TransferView } from "@opensteer/control-plane-protocol/main-computer";
@@ -1040,7 +1040,7 @@ export class ControlPlaneStore {
         true,
       );
       if (
-        deployment.reachability !== personalReachability(deployment.authorityEnvelope) ||
+        !personalReachabilityFits(deployment.reachability, deployment.authorityEnvelope) ||
         deployment.lifecycle !== "active"
       ) {
         throw new ControlPlaneError("conflict", "Only an active Personal Host can be renamed here");

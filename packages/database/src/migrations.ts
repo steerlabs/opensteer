@@ -102,6 +102,11 @@ import {
   mainComputerAutoMoveMigrationName,
 } from "./main-computer-auto-move-migration.js";
 export { mainComputerAutoMoveMigrationName } from "./main-computer-auto-move-migration.js";
+import {
+  applyPredecessorPublicOrigin,
+  predecessorPublicOriginMigrationName,
+} from "./predecessor-public-origin-migration.js";
+export { predecessorPublicOriginMigrationName } from "./predecessor-public-origin-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import {
@@ -1442,6 +1447,7 @@ export function migrationProvider(options?: {
               [iphoneDeviceKindMigrationName]: { up: applyIphoneDeviceKind },
               [restoreSignInMigrationName]: { up: applyRestoreSignIn },
               [mainComputerAutoMoveMigrationName]: { up: applyMainComputerAutoMove },
+              [predecessorPublicOriginMigrationName]: { up: applyPredecessorPublicOrigin },
             }
           : {}),
       };

@@ -1,4 +1,4 @@
-import { hostname } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { deviceAccess, sameRunnerAuxiliaryFence } from "@opensteer/protocol";
 import { SessionPersonTools } from "../mcp/handlers/session-person.js";
@@ -110,6 +110,7 @@ import {
   reportAgentHomeSkills,
   ensureDeployment,
   assertNoUnfinishedDeploymentAdoption,
+  deploymentPredecessorPublicOrigins,
   deploymentPredecessorVerificationKeys,
 } from "@opensteer/database";
 import { hostExposurePolicy, localMachineOwnerEmail } from "@opensteer/core";
@@ -210,6 +211,7 @@ import { HostedOAuthBrokerClient } from "../access/hosted-oauth-broker-client.js
 import { RemotePersonalAccountGrantVerifier } from "../access/personal-account-grant-verifier.js";
 import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
+import { ManagedConnector } from "../access/managed-connector.js";
 import type { AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
 import { runToolCapabilitiesFor } from "../agents/browser-capability.js";
 import { toolExposureForDriver } from "../mcp/tool-exposure.js";
@@ -529,6 +531,8 @@ export interface HostRuntimeOptions {
   readonly phoneUpdateRelease?: () => AgentPhoneUpdateRelease | null;
   readonly accountControlFetch?: typeof globalThis.fetch;
   readonly accountDirectoryFetch?: typeof globalThis.fetch;
+  /** Where a Cloud Computer's Host finds `cloudflared`; tests point it at a stand-in. */
+  readonly managedConnectorBinary?: string;
   /**
    * Where integrations reach providers and proposal sources; public HTTPS
    * only by default. A journey points it at an upstream of its own.
@@ -625,6 +629,7 @@ export async function createHostRuntime(
   let deviceAskReconciler: DeviceAskReconciler | undefined;
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
   let leaseKeeper: MainComputerLeaseKeeper | undefined;
+  let managedConnector: ManagedConnector | undefined;
   let mainComputerBackups: BackupScheduler | undefined;
   let mainComputerChange: MainComputerChange | undefined;
   try {
@@ -703,9 +708,11 @@ export async function createHostRuntime(
     let apps: AppService | undefined;
     const tabStore = new TabStore(database);
     const toolActivity = new AgentToolActivityStore(database);
+    // The Home's address book, once made, names the address links carry (`linkOrigin`).
+    let linkOrigin = () => config.canonicalOrigin.origin;
     const store = new OpensteerStore(database, {
       ...(options.executionClock ? { executionClock: options.executionClock } : {}),
-      links: { threadUrl: (threadId) => `${config.canonicalOrigin.origin}/tasks/${threadId}` },
+      links: { threadUrl: (threadId) => `${linkOrigin()}/tasks/${threadId}` },
     });
     const realtime = new RealtimeHub();
     let queuePluginSync: (identity?: RunnerIdentity) => void = () => undefined;
@@ -764,7 +771,7 @@ export async function createHostRuntime(
     };
     const links = {
       threadUrl: (threadId: import("@opensteer/core").ThreadId) =>
-        `${config.canonicalOrigin.origin}/tasks/${threadId}`,
+        `${linkOrigin()}/tasks/${threadId}`,
     };
     let react = (_reaction: PersonalCommitReaction): void => undefined;
     let browserTabsChanged = (_tabIds: ReadonlySet<string>): void => undefined;
@@ -883,6 +890,10 @@ export async function createHostRuntime(
       predecessorVerificationKeys: verificationKeySet(
         await deploymentPredecessorVerificationKeys(database),
       ).map(verificationPublicKey),
+      formerOrigins: [
+        deployment.canonicalOrigin,
+        ...(await deploymentPredecessorPublicOrigins(database)),
+      ],
       onMaintenanceChanged: () => connectionMaintenance?.wake(),
       // Coalesced by the OAuth server: a flood of sign-ins is one notice a second.
       onPendingChanged: () => realtime.broadcast({ type: "host.connections-changed" }),
@@ -897,7 +908,7 @@ export async function createHostRuntime(
       ...(directory ? { directory } : {}),
     });
     const triggerStore = new TriggerStore(database);
-    const exposurePolicy = hostExposurePolicy(config.exposure);
+    const exposurePolicy = hostExposurePolicy(config.exposure, config.managedHome !== undefined);
     // The desktop's own claim on a loopback Host; an operator's setup link on a networked Home.
     const localSetupToken = config.identity.localOwnerClaimToken;
     const operatorSetup = config.identity.initialOwnerEnrollment;
@@ -1032,6 +1043,7 @@ export async function createHostRuntime(
       readRoute: async () => (await personalRemoteAccess?.routeOrigin()) ?? null,
       ...(config.appHostSuffix ? { appHostSuffix: config.appHostSuffix } : {}),
     });
+    linkOrigin = () => homeAddresses.linkOrigin();
     const personalAccount = config.personal
       ? new PersonalRemoteAccessService({
           authority: hostAuthority,
@@ -1057,6 +1069,7 @@ export async function createHostRuntime(
             if (!homeAddresses.publish(routeOrigin)) return;
             browser.sendHomeAddresses(homeAddresses.current().toJSON());
           },
+          managed: config.managedHome !== undefined,
         })
       : undefined;
     const personalRemoteAccess = exposurePolicy.personalRemoteAccess ? personalAccount : undefined;
@@ -4912,6 +4925,8 @@ export async function createHostRuntime(
             // The move is done: no more backups from here, nothing more for it to do.
             mainComputerChange?.close();
             mainComputerBackups?.close();
+            // Nobody reaches this computer at Opensteer's address any more.
+            void managedConnector?.close();
             stopWorkConnections();
           },
           onTransfer: (transfer, sentAt) => mainComputerChange?.onTransfer(transfer, sentAt),
@@ -4924,9 +4939,27 @@ export async function createHostRuntime(
         })
       : undefined;
     await leaseKeeper?.start();
+    // A Cloud Computer is reached at its Opensteer's stable address the way a Mac is: through
+    // the Connect route, whose connector runs here beside the Host instead of in the Mac app.
+    managedConnector =
+      config.managedHome && personalRemoteAccess
+        ? new ManagedConnector({
+            remoteAccess: personalRemoteAccess,
+            // Never in the Home's data: the token is this computer's alone and must not travel
+            // with a backup or a move.
+            directory: resolve(tmpdir(), `opensteer-connect-${deployment.id}`),
+            localOrigin: `http://127.0.0.1:${config.port}`,
+            ...(options.managedConnectorBinary
+              ? { binaryPath: options.managedConnectorBinary }
+              : {}),
+            onError: (error) =>
+              app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
+          })
+        : undefined;
     if (!leaseKeeper?.superseded) {
       await mainComputerBackups?.start();
       await mainComputerChange?.resume();
+      managedConnector?.start();
     }
     coordinator.start();
     continuations.start();
@@ -4975,8 +5008,9 @@ export async function createHostRuntime(
       store: triggerStore,
     });
     wakeTriggerSchedules = () => triggerScheduleLoop.wake();
-    // Superseded: the Home's outward connections for work close for good. Runners stay connected
-    // so what already ran can deliver its result and settle; reads keep working.
+    // Superseded: the Home's outward connections for work close for good. The server refuses
+    // every new request but the moved descriptor (`installSupersededGate`); a Runner already
+    // connected stays so what already ran can deliver its result and settle.
     stopWorkConnections = () => {
       agentSessions.stop();
       void Promise.allSettled([
@@ -5073,6 +5107,7 @@ export async function createHostRuntime(
         });
         // First: a removal under way uses the hubs closed below.
         leaseKeeper?.close();
+        await step("connector", () => managedConnector?.close());
         mainComputerChange?.close();
         mainComputerBackups?.close();
         await step("temporary computers", () => temporaryComputers.close());
@@ -5148,6 +5183,7 @@ export async function createHostRuntime(
     };
   } catch (error) {
     leaseKeeper?.close();
+    await managedConnector?.close();
     mainComputerChange?.close();
     mainComputerBackups?.close();
     await closeTemporaryComputers?.();

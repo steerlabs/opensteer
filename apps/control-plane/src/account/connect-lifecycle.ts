@@ -1229,7 +1229,11 @@ function connectAuthority(deployment: DeploymentRow): ConnectAuthority {
   };
 }
 
-function connectHostname(deploymentId: DeploymentId, managedDomain: string): string {
+/**
+ * The one stable Opensteer address of a Deployment: apps, devices and connected agents reach it
+ * here whichever computer is its main computer, so a move changes nothing they hold.
+ */
+export function connectHostname(deploymentId: DeploymentId, managedDomain: string): string {
   return `connect-${deploymentId.slice("dep_".length)}.${managedDomain}`;
 }
 

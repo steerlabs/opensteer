@@ -418,6 +418,7 @@ async function fixture(
     };
   }
   return {
+    deploymentId: deployment.id,
     ...fixture,
     database,
     app,
@@ -703,11 +704,11 @@ integration("external MCP OAuth over HTTP", () => {
     const f = await fixture({ predecessorVerificationKeys: [previous.publicKey] });
     const registeredBefore = (key: KeyObject) =>
       new ConnectionOAuth({
-        deploymentId: createId("deployment"),
+        deploymentId: f.deploymentId,
         store: f.connections,
         signingKey: key,
         verificationKey: previous.publicKey,
-      }).register(origin, { client_name: "Earlier agent", redirect_uris: [redirectUri] }).client_id;
+      }).register({ client_name: "Earlier agent", redirect_uris: [redirectUri] }).client_id;
     const clientId = registeredBefore(previous.privateKey);
     const token = await f.exchange(await f.authorize("approval-required", { clientId }));
     expect(token.statusCode, token.body).toBe(200);
@@ -869,7 +870,7 @@ integration("external MCP OAuth over HTTP", () => {
 
   it("requires signed-in owner consent, protects mutations from CSRF and denies without a connection", async () => {
     const f = await fixture();
-    const registration = f.oauth.register(origin, { redirect_uris: [redirectUri] });
+    const registration = f.oauth.register({ redirect_uris: [redirectUri] });
     const query = new URLSearchParams({
       client_id: registration.client_id,
       response_type: "code",

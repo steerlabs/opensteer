@@ -126,6 +126,7 @@ export async function startControlPlane(
       cloud && stripe
         ? new CloudComputerStore(database, {
             config: cloud,
+            connectDomain: config.connectDomain,
             accountOrigin: config.publicOrigin,
             portalOrigin: config.portalOrigin,
             cipher: new CloudComputerSecretCipher(config.adoptionOperationKey),

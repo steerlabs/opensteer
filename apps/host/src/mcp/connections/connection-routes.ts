@@ -304,10 +304,7 @@ export function registerConnectionRoutes(
       const address = await addressOf(request, origin);
       await admit("register", address);
       oauth.attempts.signInStarted(address);
-      return reply
-        .code(201)
-        .header("cache-control", "no-store")
-        .send(oauth.register(origin, request.body));
+      return reply.code(201).header("cache-control", "no-store").send(oauth.register(request.body));
     });
     routes.get(`${mcpIssuerPath}/authorize`, async (request, reply) => {
       const parameters = new URL(request.url, options.canonicalOrigin).searchParams;

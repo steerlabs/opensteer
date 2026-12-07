@@ -170,6 +170,8 @@ export interface DeploymentPredecessorTable {
   /** Public keys only: what that Host signed long-lived credentials with. */
   verificationKeys: JsonColumn<readonly { readonly algorithm: "Ed25519"; readonly spki: string }[]>;
   supersededAt: Timestamp;
+  /** The address that Host was reached at; null on rows recorded before it was kept. */
+  publicOrigin: string | null;
 }
 
 /**

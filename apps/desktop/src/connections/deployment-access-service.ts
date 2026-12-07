@@ -1723,7 +1723,11 @@ export class DeploymentAccessService {
       .probe(deploymentId, abort.signal)
       .catch((): DeploymentProbeOutcome => "unreachable")
       .then((outcome) => {
-        if (!abort.signal.aborted) this.#probes.set(deploymentId, { at: this.#now(), outcome });
+        if (abort.signal.aborted) return;
+        this.#probes.set(deploymentId, { at: this.#now(), outcome });
+        // Not where the list said: Opensteer may have moved, and the list names where to.
+        if (outcome !== "reachable" && this.#account.status === "signed-in")
+          void this.#refreshDirectory("ambient", "retry");
       })
       .finally(() => {
         if (this.#probing.get(deploymentId)?.abort === abort) this.#probing.delete(deploymentId);

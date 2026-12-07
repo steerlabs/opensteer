@@ -596,6 +596,75 @@ describe("DeploymentCatalogStore", () => {
     ]);
   });
 
+  it("moves a Cloud Computer cached at its own name to its Opensteer's stable address, and keeps it there across a Change", async () => {
+    const files = new MemoryPrivateFilesystem();
+    const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });
+    const routed = (authority: DeploymentConnectionInput["authority"]) => {
+      const route = personalAccessRoute(authority.document, stable);
+      return DeploymentConnectionInputSchema.parse({
+        accountLivenessExpiresAt: null,
+        authority,
+        bootstrapMethods: ["connect-grant"],
+        endpoints: [{ kind: "direct", origin: stable, verifiedAt: "2026-08-11T09:30:00.000Z" }],
+        kind: "personal" as const,
+        name: "Cloud Computer",
+        personalAccessRoute: route,
+        preferredEndpointOrigin: stable,
+        reachability: "routed",
+        source: accountSource,
+      });
+    };
+    const stable = "https://connect-1.connect.opensteer.example";
+    // What an earlier release cached: the Cloud Computer at its own name.
+    const cached = DeploymentConnectionInputSchema.parse({
+      ...deploymentInput({
+        canonicalOrigin: "https://computer-1.cloud.opensteer.example",
+        name: "Cloud Computer",
+      }),
+      endpoints: [
+        {
+          kind: "canonical",
+          origin: "https://computer-1.cloud.opensteer.example",
+          verifiedAt: "2026-08-11T09:00:00.000Z",
+        },
+      ],
+      source: accountSource,
+    });
+    await reconcileAccountDeployments(store, {
+      connections: [cached],
+      directoryDeployments: [accountDeployment(cached)],
+    });
+
+    const cloud = routed(cached.authority);
+    const listed = await reconcileAccountDeployments(store, {
+      connections: [cloud],
+      directoryDeployments: [accountDeployment(cloud)],
+    });
+    expect(listed.deployments).toEqual([
+      expect.objectContaining({ reachability: "routed", preferredEndpointOrigin: stable }),
+    ]);
+
+    // Opensteer moved to a Mac: another Host, the same address.
+    const mac = routed(
+      signDiscovery({
+        ...cached.authority.document,
+        canonicalOrigin: "http://127.0.0.1:4310",
+        hostInstanceId: createId("hostInstance"),
+      }),
+    );
+    const moved = await reconcileAccountDeployments(store, {
+      connections: [mac],
+      directoryDeployments: [accountDeployment(mac)],
+    });
+    expect(moved.deployments).toEqual([
+      expect.objectContaining({
+        authority: mac.authority,
+        preferredEndpointOrigin: stable,
+        reachability: "routed",
+      }),
+    ]);
+  });
+
   it("pins a manual entry to its Host until the user removes and re-adds it", async () => {
     const files = new MemoryPrivateFilesystem();
     const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });

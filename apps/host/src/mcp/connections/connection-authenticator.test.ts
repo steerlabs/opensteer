@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, type DeploymentId } from "@opensteer/core";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { HostAuthenticator } from "../../identity/auth.js";
@@ -178,9 +178,11 @@ describe("stateless MCP registration", () => {
   const store = { requireOwner: async () => undefined } as unknown as AgentConnectionStore;
   /** The client address each sign-in here came from. */
   const address = "198.51.100.1";
-  function oauth() {
+  const deploymentId = createId("deployment");
+  function oauth(options: { deploymentId?: DeploymentId; formerOrigins?: string[] } = {}) {
     return new ConnectionOAuth({
-      deploymentId: createId("deployment"),
+      deploymentId: options.deploymentId ?? deploymentId,
+      ...(options.formerOrigins ? { formerOrigins: options.formerOrigins } : {}),
       store,
       signingKey: pair.privateKey,
       verificationKey: pair.publicKey,
@@ -217,8 +219,8 @@ describe("stateless MCP registration", () => {
     });
   });
 
-  it("survives a Host restart without a client registry and binds registration to its issuer", async () => {
-    const registered = oauth().register(origin, {
+  it("survives a Host restart without a client registry and binds registration to its Deployment", async () => {
+    const registered = oauth().register({
       client_name: "Example",
       redirect_uris: ["https://client.example/cb"],
     });
@@ -233,20 +235,59 @@ describe("stateless MCP registration", () => {
     expect((await oauth().authorize(origin, request, address)).location).toMatch(
       /^\/mcp-authorization\?request=/,
     );
+    // Every address this Opensteer is reached at, its Connect address after a move included.
+    const connect = "https://connect-example.opensteer.test";
+    expect(
+      (
+        await oauth().authorize(
+          connect,
+          { ...request, resource: connect + mcpResourcePath },
+          address,
+        )
+      ).location,
+    ).toMatch(/^\/mcp-authorization\?request=/);
     await expect(
-      oauth().authorize(
-        "https://other.example",
-        {
-          ...request,
-          resource: "https://other.example" + mcpResourcePath,
-        },
-        address,
-      ),
+      oauth({ deploymentId: createId("deployment") }).authorize(origin, request, address),
     ).rejects.toThrow("invalid_client");
     await expect(
       oauth().authorize(
         origin,
         { ...request, client_id: registered.client_id + "tampered" },
+        address,
+      ),
+    ).rejects.toThrow("invalid_client");
+  });
+
+  it("keeps a v1 client at the addresses this Opensteer was reached at, and no other", async () => {
+    const formerly = "https://computer-1.cloud.opensteer.test";
+    const body = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        issuer: formerly + "/oauth/mcp",
+        name: "Earlier agent",
+        redirects: ["https://client.example/cb"],
+      }),
+    ).toString("base64url");
+    const signature = sign(null, Buffer.from(`opensteer-mcp-client-v1.${body}`), pair.privateKey);
+    const connect = "https://connect-example.opensteer.test";
+    const request = {
+      client_id: `${body}.${signature.toString("base64url")}`,
+      redirect_uri: "https://client.example/cb",
+      response_type: "code",
+      resource: connect + mcpResourcePath,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    };
+    await expect(
+      oauth({ formerOrigins: [formerly] }).authorize(connect, request, address),
+    ).resolves.toMatchObject({ location: expect.stringMatching(/^\/mcp-authorization/) });
+    await expect(oauth().authorize(connect, request, address)).rejects.toThrow("invalid_client");
+    // A v1 body under the v2 signature domain is not a client.
+    const relabelled = sign(null, Buffer.from(`opensteer-mcp-client-v2.${body}`), pair.privateKey);
+    await expect(
+      oauth({ formerOrigins: [formerly] }).authorize(
+        connect,
+        { ...request, client_id: `${body}.${relabelled.toString("base64url")}` },
         address,
       ),
     ).rejects.toThrow("invalid_client");
@@ -258,8 +299,8 @@ describe("stateless MCP registration", () => {
       "https://client.example/cb#",
       "javascript:alert(1)",
     ])
-      expect(() => oauth().register(origin, { redirect_uris: [uri] })).toThrow();
-    const client = oauth().register(origin, { redirect_uris: ["http://127.0.0.1/cb"] });
+      expect(() => oauth().register({ redirect_uris: [uri] })).toThrow();
+    const client = oauth().register({ redirect_uris: ["http://127.0.0.1/cb"] });
     const input = {
       client_id: client.client_id,
       redirect_uri: "http://127.0.0.1:54001/cb",
