@@ -110,19 +110,34 @@ function PictureCursors({
         motion.leave(threadId, () => setCursors((value) => without(value, threadId)));
       const view = pictureRef.current;
       const layerRect = layer.getBoundingClientRect();
-      const rect = viewport === layer ? layerRect : viewport.getBoundingClientRect();
+      const box =
+        viewport === layer
+          ? {
+              left: 0,
+              top: 0,
+              width: layer.clientWidth || layerRect.width,
+              height: layer.clientHeight || layerRect.height,
+            }
+          : (() => {
+              const rect = viewport.getBoundingClientRect();
+              const scaleX =
+                layer.clientWidth > 0 && layerRect.width > 0
+                  ? layerRect.width / layer.clientWidth
+                  : 1;
+              const scaleY =
+                layer.clientHeight > 0 && layerRect.height > 0
+                  ? layerRect.height / layer.clientHeight
+                  : 1;
+              return {
+                left: (rect.left - layerRect.left) / scaleX,
+                top: (rect.top - layerRect.top) / scaleY,
+                width: viewport.clientWidth || rect.width / scaleX,
+                height: viewport.clientHeight || rect.height / scaleY,
+              };
+            })();
       const drawnRect =
         view?.header.surfaceId === tabId
-          ? browserPictureContentRect(
-              {
-                left: rect.left - layerRect.left,
-                top: rect.top - layerRect.top,
-                width: rect.width,
-                height: rect.height,
-              },
-              view.header,
-              variant === "viewfinder",
-            )
+          ? browserPictureContentRect(box, view.header, variant === "viewfinder")
           : null;
       // Without this tab's picture there is nothing to point at, and a cursor
       // placed on a guess would glide from it once the picture came.

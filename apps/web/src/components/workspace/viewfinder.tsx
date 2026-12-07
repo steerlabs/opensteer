@@ -353,16 +353,16 @@ function PlaceFinder({
     let pan = Number(image.dataset.pan ?? 0);
     const frameAt = () => {
       if (!frame) return;
-      const { width, height } = image.getBoundingClientRect();
+      const width = box.clientWidth;
+      const height = box.clientHeight;
       const rect = browserPictureContentRect(
-        { left: 0, top: 0, width, height },
+        { left: 0, top: 0, width, height: image.clientHeight },
         frame.header,
         true,
       );
       if (!rect) return;
       const imageHeight = rect.height;
-      const viewHeight = box.getBoundingClientRect().height;
-      const overflow = Math.max(0, imageHeight - viewHeight);
+      const overflow = Math.max(0, imageHeight - height);
       const record = hostClient
         .placeActivity(placeKey)
         .find((activity) => activity.threadId === threadId);
@@ -370,8 +370,8 @@ function PlaceFinder({
       if (overflow === 0) pan = 0;
       else if (pointer?.kind === "point") {
         const y = pointer.y * imageHeight - pan;
-        if (y < viewHeight / 3 || y > (viewHeight * 2) / 3)
-          pan = Math.min(overflow, Math.max(0, pointer.y * imageHeight - viewHeight / 2));
+        if (y < height / 3 || y > (height * 2) / 3)
+          pan = Math.min(overflow, Math.max(0, pointer.y * imageHeight - height / 2));
       } else pan = Math.min(pan, overflow);
       image.dataset.pan = String(pan);
       image.style.transform = `translate3d(0, ${-Math.round(pan)}px, 0)`;

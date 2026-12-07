@@ -93,8 +93,13 @@ export function applyBrowserFrameLayout(
   stage.style.setProperty("--browser-frame-aspect", `${region.width} / ${region.height}`);
   stage.dataset.croppedRight = String(region.width < header.viewportWidth && !!header.capture);
   stage.dataset.croppedBottom = String(region.height < header.viewportHeight && !!header.capture);
-  const { width, height } = stage.getBoundingClientRect();
-  const box = { left: 0, top: 0, width, height };
+  const bounds = stage.getBoundingClientRect();
+  const box = {
+    left: 0,
+    top: 0,
+    width: stage.clientWidth || bounds.width,
+    height: stage.clientHeight || bounds.height,
+  };
   const rect = browserPictureContentRect(box, header, allowUpscale);
   if (!rect) return null;
   for (const [key, value] of Object.entries(rect)) {
