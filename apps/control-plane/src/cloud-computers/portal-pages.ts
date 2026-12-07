@@ -4,6 +4,7 @@ import {
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
   cloudWords,
+  CloudComputerReasonCodeSchema,
   type CloudComputerCopyId,
   type CloudComputerDeletion,
   type CloudComputerListResponse,
@@ -332,9 +333,8 @@ export function cloudComputerRefusal(
   message: string,
   reason?: string,
 ): CloudComputerRefusal {
-  const known = reason?.startsWith("cloud-computer-")
-    ? (reason as CloudComputerReasonCode)
-    : undefined;
+  const parsed = CloudComputerReasonCodeSchema.safeParse(reason);
+  const known: CloudComputerReasonCode | undefined = parsed.success ? parsed.data : undefined;
   const sentence = cloudComputerReasonSentence(known) ?? message;
   const fromReason = cloudComputerReasonNext(known);
   if (fromReason) return { sentence, next: fromReason };

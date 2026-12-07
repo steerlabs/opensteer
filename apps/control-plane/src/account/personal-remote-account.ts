@@ -208,7 +208,17 @@ export class PersonalRemoteAccountService {
         }
         // Counted after the supersede so the slot the stale attempt held is
         // already free for the attempt that replaces it.
-        await requireAccountDeploymentCapacity(transaction, ownerAccountId, { now });
+        const relinkingHomeUnlinkedAt = await homeUnlinkedAt(
+          transaction,
+          ownerAccountId,
+          authority.deploymentId,
+          authorityFingerprint,
+        );
+        await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+          excludingDeploymentId: authority.deploymentId,
+          ...(relinkingHomeUnlinkedAt ? { relinkingHomeUnlinkedAt } : {}),
+          now,
+        });
         await transaction
           .insertInto("personalHostAccountLinkChallenges")
           .values({
@@ -325,8 +335,16 @@ export class PersonalRemoteAccountService {
         ownerAccountId,
         proof,
       });
+      const relinkingHomeUnlinkedAt = await homeUnlinkedAt(
+        transaction,
+        ownerAccountId,
+        authority.deploymentId,
+        challenge.reservedHostKeyFingerprint,
+      );
       await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+        excludingDeploymentId: authority.deploymentId,
         excludingPersonalChallengeId: challengeId,
+        ...(relinkingHomeUnlinkedAt ? { relinkingHomeUnlinkedAt } : {}),
         now,
       });
       await requirePersonalAuthorityAvailable(
@@ -512,8 +530,16 @@ export class PersonalRemoteAccountService {
         });
       }
       const now = new Date();
+      const relinkingHomeUnlinkedAt = await homeUnlinkedAt(
+        transaction,
+        challenge.ownerAccountId,
+        authority.deploymentId,
+        challenge.reservedHostKeyFingerprint,
+      );
       await requireAccountDeploymentCapacity(transaction, challenge.ownerAccountId, {
+        excludingDeploymentId: authority.deploymentId,
         excludingPersonalChallengeId: challenge.challengeId,
+        ...(relinkingHomeUnlinkedAt ? { relinkingHomeUnlinkedAt } : {}),
         now,
       });
       const authorityFingerprint = hostKeyFingerprint(authorityEnvelope.publicKey.spki);
@@ -933,6 +959,29 @@ async function requireAccount(
     .forShare()
     .executeTakeFirst();
   if (!account) throw new ControlPlaneError("not_found", "Account was not found");
+}
+
+/**
+ * When this Account last unlinked this very Home (same Deployment and host key),
+ * while it still keeps the tombstone that says so.
+ */
+async function homeUnlinkedAt(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  ownerAccountId: ControlPlaneAccountId,
+  deploymentId: DeploymentId,
+  authorityFingerprint: string,
+): Promise<Date | undefined> {
+  const unlinked = await transaction
+    .selectFrom("personalHostAccountLinkChallenges")
+    .select("updatedAt")
+    .where("ownerAccountId", "=", ownerAccountId)
+    .where("state", "=", "unlinked")
+    .where("reservedDeploymentId", "=", deploymentId)
+    .where("reservedHostKeyFingerprint", "=", authorityFingerprint)
+    .orderBy("updatedAt", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  return unlinked?.updatedAt;
 }
 
 /** Refuses when any Deployment already holds one of this Host's identities. */

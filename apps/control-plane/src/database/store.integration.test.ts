@@ -10,6 +10,7 @@ import {
   HostAccountAdoptionCompletionGrantClaimsSchema,
   HostAccountAdoptionProofCredentialSchema,
   HostAccountAdoptionProofIdSchema,
+  accountOpensteerCapacity,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import {
@@ -304,9 +305,9 @@ integration("control-plane PostgreSQL boundary", () => {
     });
   });
 
-  it("enforces the 100-Deployment catalog quota before Host adoption", async ({ storeFixture }) => {
+  it("enforces the one-Opensteer capacity before Host adoption", async ({ storeFixture }) => {
     const { database, ownerId } = storeFixture;
-    await insertQuotaDeployments(database, ownerId, 100);
+    await insertQuotaDeployments(database, ownerId, accountOpensteerCapacity);
     const verify = vi.fn();
     const auth = createControlPlaneAuth(database, config);
     const adoptionStore = new ControlPlaneStore(database, publicOrigin, {
@@ -330,7 +331,7 @@ integration("control-plane PostgreSQL boundary", () => {
     const { database, ownerId, memberId, store } = storeFixture;
     const first = await registerFixture(database, ownerId);
     const second = await registerFixture(database, ownerId);
-    await insertQuotaDeployments(database, memberId, 99);
+    // The member has no Opensteer of its own: the first shared membership is its one slot.
     const firstAuthority = await store.authenticateHostCredential(
       `Bearer ${first.registration.hostCredential}`,
     );
@@ -348,7 +349,18 @@ integration("control-plane PostgreSQL boundary", () => {
     ).resolves.toMatchObject({ present: true });
     await expect(
       store.projectDirectoryEntry(secondAuthority, memberId, projection(second.hostInstanceId)),
-    ).rejects.toMatchObject({ code: "conflict" });
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reason: "account-deployment-quota-exceeded",
+      message: "This account already has Opensteer.",
+    });
+    // A membership already present is projected again, never refused against itself.
+    await expect(
+      store.projectDirectoryEntry(firstAuthority, memberId, {
+        ...projection(first.hostInstanceId),
+        generation: 2,
+      }),
+    ).resolves.toMatchObject({ present: true });
     await expect(store.listDeployments(memberId)).resolves.toMatchObject([
       { id: first.deploymentId },
     ]);
@@ -358,7 +370,7 @@ integration("control-plane PostgreSQL boundary", () => {
         .select(({ fn }) => fn.countAll<number>().as("count"))
         .where("ownerAccountId", "=", memberId)
         .executeTakeFirstOrThrow(),
-    ).resolves.toMatchObject({ count: "99" });
+    ).resolves.toMatchObject({ count: "0" });
   });
 
   it("exposes no public route that could rotate, delete, or transfer Host authority", async ({
@@ -643,6 +655,11 @@ integration("control-plane PostgreSQL boundary", () => {
       code: "conflict",
     });
 
+    // One Account has one Opensteer: the first adopted Home leaves before the next is adopted.
+    await database
+      .deleteFrom("deployments")
+      .where("id", "=", request.authority.deploymentId)
+      .executeTakeFirstOrThrow();
     const expiringRequest = adoptionRequest({
       authority: {
         canonicalOrigin: "https://expiring-self-host.example",
@@ -718,17 +735,27 @@ integration("control-plane PostgreSQL boundary", () => {
     const { database, ownerId, store, memberId } = storeFixture;
     const home = await registerFixture(database, ownerId);
     const team = await registerFixture(database, ownerId);
-    for (const fixture of [home, team]) {
-      const authority = await store.authenticateHostCredential(
-        `Bearer ${fixture.registration.hostCredential}`,
-      );
-      await store.projectDirectoryEntry(authority, memberId, {
-        hostInstanceId: fixture.hostInstanceId,
+    const authority = await store.authenticateHostCredential(
+      `Bearer ${home.registration.hostCredential}`,
+    );
+    await store.projectDirectoryEntry(authority, memberId, {
+      hostInstanceId: home.hostInstanceId,
+      generation: 2,
+      present: true,
+      observedAt: new Date().toISOString(),
+    });
+    // The previous release also listed the member on its team server, past today's one slot.
+    await database
+      .insertInto("deploymentDirectoryEntries")
+      .values({
+        accountId: memberId,
+        deploymentId: team.deploymentId,
         generation: 2,
+        observedAt: new Date(),
         present: true,
-        observedAt: new Date().toISOString(),
-      });
-    }
+        updatedAt: new Date(),
+      })
+      .execute();
     // As the previous release stored a team server: its signed shape says "team".
     await sql`update deployments
       set authority_envelope=jsonb_set(authority_envelope,'{document,deploymentShape,kind}','"team"')

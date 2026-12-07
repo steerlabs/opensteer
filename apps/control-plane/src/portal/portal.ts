@@ -881,9 +881,14 @@ function personalLinkScript(parameters: string): string {
   const tell = (kind, result, error) => parent.postMessage({ kind, result, error, nonce: parameters.nonce }, parameters.origin);
   const post = async (path, input) => {
     const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), redirect: 'error' });
-    if (!response.ok) throw new Error('Account linking did not finish.');
+    if (!response.ok) {
+      // The Account's refusal crosses to the app as its reason and sentence.
+      const refused = (await response.json().catch(() => null))?.error;
+      throw { reason: refused?.reason ?? null, message: refused?.message ?? 'Account linking did not finish.' };
+    }
     return response.json();
   };
+  const refusal = (error) => ({ reason: error?.reason ?? null, message: error?.message ?? null });
   window.addEventListener('message', async (event) => {
     if (event.source !== parent || event.origin !== parameters.origin || event.data?.nonce !== parameters.nonce) return;
     if (event.data.kind === 'challenge' && !accepted && !challenge) {
@@ -893,7 +898,7 @@ function personalLinkScript(parameters: string): string {
       show('ready');
     } else if (event.data.kind === 'complete' && accepted && issuedChallengeId && event.data.input?.proof?.document?.challenge?.id === issuedChallengeId) {
       try { const result = await post('/personal-host-link/complete', event.data.input); completed = true; tell('complete', result); show('linked'); setTimeout(() => window.close(), 1500); }
-      catch { tell('complete', null, true); show('failed'); }
+      catch (error) { tell('complete', null, refusal(error)); show('failed'); }
     }
   });
   allow.onclick = async () => {
@@ -902,7 +907,7 @@ function personalLinkScript(parameters: string): string {
     allow.disabled = true;
     show('linking');
     try { const result = await post('/personal-host-link/challenge', challenge); issuedChallengeId = result.challengeId; tell('challenge', result); }
-    catch { tell('challenge', null, true); show('failed'); }
+    catch (error) { tell('challenge', null, refusal(error)); show('failed'); }
   };
   window.addEventListener('pagehide', () => { if (parent && !completed) tell('cancelled'); });
   if (parent) tell('ready'); else show('orphan');

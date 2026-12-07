@@ -34,6 +34,14 @@ describe("Cloud Computer reason codes", () => {
     expect(cloudComputerReasonNext("cloud-computer-deleted")).toBeNull();
   });
 
+  it("says in one plain sentence why an Account with Opensteer elsewhere cannot buy one", () => {
+    expect(
+      `${cloudComputerReasonSentence("account-opensteer-exists")} ${cloudComputerReasonNext("account-opensteer-exists")}`,
+    ).toBe(
+      "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+    );
+  });
+
   it("gives a customer safe explanation for provisioning failures", () => {
     expect(
       cloudComputerSetupIssue("A bootstrap token is required to create this Cloud Computer."),

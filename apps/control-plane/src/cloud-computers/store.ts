@@ -48,6 +48,7 @@ import {
   type CloudComputerBootResponse,
   type CloudComputerDesired,
   type CloudComputerId,
+  accountOpensteerCapacity,
   type CloudComputerReport,
   type CloudComputerView,
   type ManagedBrowserPoolRegistrationRequest,
@@ -75,6 +76,10 @@ import {
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import type { CloudComputerSecretCipher } from "./secret-cipher.js";
 import { ControlPlaneError } from "../server/errors.js";
+import {
+  accountOpensteerSlots,
+  lockAccountDeploymentCapacity,
+} from "../account/account-deployment-capacity.js";
 import {
   createHostCredential,
   createOAuthClientSecret,
@@ -310,6 +315,8 @@ export class CloudComputerStore {
     }
     const outcome = await this.#db.transaction().execute(async (tx) => {
       const now = this.#now();
+      // The Account's one Opensteer slot is reserved here, before payment, never after.
+      await lockAccountDeploymentCapacity(tx, accountId);
       if (!(await lockOwner(tx, accountId, now))) throw missing();
       const attempts = tx
         .selectFrom("cloudComputerCheckouts")
@@ -348,6 +355,7 @@ export class CloudComputerStore {
           throw new ControlPlaneError("conflict", "You already have a checkout in progress.", {
             reason: "cloud-computer-checkout-in-progress",
           });
+        await requireOpensteerSlotForCloudComputer(tx, accountId, requestId, existing, now);
         if (!existing) {
           const target = await tx
             .selectFrom("cloudComputerBackupTargets")
@@ -393,6 +401,7 @@ export class CloudComputerStore {
           throw new ControlPlaneError("conflict", "This checkout expired", {
             reason: "cloud-computer-checkout-expired",
           });
+        await requireOpensteerSlotForCloudComputer(tx, accountId, requestId, existing, now);
         await tx
           .updateTable("cloudComputerCheckouts")
           .where("accountId", "=", accountId)
@@ -3498,6 +3507,36 @@ function needsVm(row: Computer) {
     !row.bootCompletedAt &&
     !row.deploymentId
   );
+}
+
+/**
+ * Refuses a checkout when the Account's one Opensteer is something other than this Account's own
+ * Cloud Computer or this very checkout. Holding the capacity lock, the open checkout it leaves
+ * behind is the slot, so a Personal link cannot take it while payment is pending.
+ */
+async function requireOpensteerSlotForCloudComputer(
+  tx: TransactionDb,
+  accountId: ControlPlaneAccountId,
+  requestId: string,
+  existing: Pick<Computer, "id" | "deploymentId"> | undefined,
+  now: Date,
+) {
+  const held = await accountOpensteerSlots(tx, accountId, {
+    excludingCheckoutRequestId: requestId,
+    ...(existing
+      ? {
+          excludingCloudComputerId: existing.id,
+          ...(existing.deploymentId ? { excludingDeploymentId: existing.deploymentId } : {}),
+        }
+      : {}),
+    now,
+  });
+  if (held >= accountOpensteerCapacity)
+    throw new ControlPlaneError(
+      "conflict",
+      `${cloudWords("cloud.reason.account-opensteer-exists")} ${cloudWords("cloud.next.account-opensteer-exists")}`,
+      { reason: "account-opensteer-exists" },
+    );
 }
 
 async function lockOwner(tx: TransactionDb, accountId: ControlPlaneAccountId, now: Date) {

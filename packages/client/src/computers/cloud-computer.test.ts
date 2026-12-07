@@ -7,6 +7,7 @@ import {
 import { AccountRequestError } from "../connections/account-deployment-directory.js";
 import { MockCloudComputerAccount, mockCloudComputerId } from "../mock/mock-cloud-computers.js";
 import {
+  accountOpensteerElsewhere,
   CloudComputerClient,
   cloudComputerDetail,
   cloudCheckoutWatchMs,
@@ -289,6 +290,45 @@ describe("Cloud Computer Account client", () => {
         { method: "DELETE", body: JSON.stringify({ confirmation: `DELETE:${id}` }) },
       ],
     ]);
+  });
+
+  it("passes the one-Opensteer refusal on in its own plain sentence", () => {
+    expect(
+      cloudComputerFailure(
+        new AccountRequestError({
+          code: "conflict",
+          status: 409,
+          message:
+            "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+          reason: "account-opensteer-exists",
+        }),
+      ),
+    ).toEqual({
+      kind: "refused",
+      message:
+        "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+    });
+  });
+
+  it("knows before checkout when the Account lists Opensteer on another computer", () => {
+    const views = { computers: [{ deploymentId: "dep_cloud" }] } as unknown as Parameters<
+      typeof accountOpensteerElsewhere
+    >[1];
+    expect(accountOpensteerElsewhere([], views)).toBe(false);
+    // A Home this computer reaches that the Account does not list is no Opensteer of the Account.
+    expect(accountOpensteerElsewhere([{ id: "dep_local", accountAccess: null }], views)).toBe(
+      false,
+    );
+    // Its own Cloud Computer is not another computer.
+    expect(accountOpensteerElsewhere([{ id: "dep_cloud", accountAccess: "owner" }], views)).toBe(
+      false,
+    );
+    expect(accountOpensteerElsewhere([{ id: "dep_mac", accountAccess: "owner" }], views)).toBe(
+      true,
+    );
+    expect(accountOpensteerElsewhere([{ id: "dep_shared", accountAccess: "member" }], null)).toBe(
+      true,
+    );
   });
 
   it("reads a failure as signed out, unreachable or the Account's own refusal", () => {

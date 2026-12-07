@@ -298,8 +298,19 @@ export type AccountDeploymentDirectoryEntry = z.infer<typeof AccountDeploymentDi
  * Directory and offline in the other.
  */
 
-/** Maximum active owned and shared Deployments visible to one Account. */
-export const maximumAccountDeployments = 100;
+/**
+ * How many Opensteers (Deployments) one Account may hold: one. The account
+ * service refuses a new one past it; an Account that already held more before
+ * this cap keeps every one it has.
+ */
+export const accountOpensteerCapacity = 1;
+
+/**
+ * The most directory entries one listing returns. It stays above
+ * {@link accountOpensteerCapacity} so Accounts that already hold more than one
+ * Opensteer keep listing all of them.
+ */
+export const maximumAccountDirectoryEntries = 100;
 
 /**
  * What an app declares on `GET /v1/account/deployments` that it understands.
@@ -323,7 +334,7 @@ export function isCanonicalPersonalHome(entry: {
 }
 
 export const ListAccountDeploymentsResponseSchema = z.object({
-  deployments: z.array(AccountDeploymentDirectoryEntrySchema).max(maximumAccountDeployments),
+  deployments: z.array(AccountDeploymentDirectoryEntrySchema).max(maximumAccountDirectoryEntries),
 });
 
 /**

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
+  accountOpensteerElsewhere,
   cloudComputerDeployments,
+  cloudComputerReasonNext,
+  cloudComputerReasonSentence,
   cloudComputerEntryDetail,
   cloudComputerDeleteInput,
   cloudComputerWebsite,
@@ -134,6 +137,11 @@ export function CloudComputerPage() {
       </>
     );
   const { screen } = cloud;
+  // One Account has one Opensteer: one listed elsewhere means checkout would be refused.
+  const elsewhere = accountOpensteerElsewhere(
+    shell.deploymentAccess?.deployments ?? [],
+    cloud.views,
+  );
   // Checkout counts as opened only once the browser took the address.
   const checkout = () => {
     if (!portalOrigin) return;
@@ -188,11 +196,17 @@ export function CloudComputerPage() {
           >
             <SettingsRow title={cloudWords("cloud.changes.detail")} />
           </SettingsGroup>
+          {elsewhere ? (
+            <p className="notice" role="status">
+              {cloudComputerReasonSentence("account-opensteer-exists")}{" "}
+              {cloudComputerReasonNext("account-opensteer-exists")}
+            </p>
+          ) : null}
           <div className="form-actions">
             <Link className="btn" to="/settings/account">
               {cloudWords("cloud.notNow")}
             </Link>
-            {screen.plan ? (
+            {screen.plan && !elsewhere ? (
               <button
                 className="btn btn--primary"
                 disabled={!portalOrigin}

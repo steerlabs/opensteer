@@ -488,6 +488,7 @@ export type CloudComputerOfferResponse = z.infer<typeof CloudComputerOfferRespon
 
 export const CloudComputerReasonCodeSchema = z.enum([
   "cloud-computer-already-exists",
+  "account-opensteer-exists",
   "cloud-computer-no-capacity",
   "cloud-computer-sales-not-open",
   "cloud-computer-billing-problem",

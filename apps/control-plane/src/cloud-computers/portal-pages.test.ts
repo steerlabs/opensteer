@@ -160,6 +160,25 @@ describe("Cloud Computer website pages", () => {
     expect(body).toMatch(/<details class="cloud-computer__confirm" open>/u);
   });
 
+  it("shows an Account with Opensteer elsewhere why it cannot check out, in place", () => {
+    const refusal = cloudComputerRefusal(
+      "conflict",
+      "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+      "account-opensteer-exists",
+    );
+    expect(refusal).toEqual({
+      sentence: "Opensteer already runs on another computer.",
+      next: "Moving it to a Cloud Computer isn’t available yet.",
+    });
+    const body = cloudComputerCheckoutBody({
+      plan,
+      requestId: "00000000-0000-4000-8000-000000000009",
+      refusal,
+    });
+    expect(body).toContain(words(refusal.sentence));
+    expect(body).toContain(words(refusal.next));
+  });
+
   it("explains the next step for each kind of refusal", () => {
     expect(cloudComputerRefusal("unavailable", "Not now").next).toBe(
       cloudWords("cloud.web.next.unavailable"),
