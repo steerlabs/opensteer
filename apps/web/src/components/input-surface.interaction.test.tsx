@@ -336,6 +336,51 @@ describe("request surface connectivity", () => {
     ).toEqual(["Allow", "Not now"]);
   });
 
+  it("turns an approval off while the main computer is asleep, and says why", async () => {
+    const client = shell.hostClient as unknown as HostClient;
+    const control = controlledClientSession();
+    control.change({
+      name: "Studio Mac",
+      phase: "recovering",
+      showInterruption: true,
+      issue: { code: "connection", reason: "unreachable" },
+    });
+    const connection = vi
+      .spyOn(client.connection, "getSnapshot")
+      .mockImplementation(control.connection.getSnapshot);
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    const approval = request({
+      kind: "choice",
+      title: "Continue?",
+      options: [{ id: "yes", label: "Continue", hint: "confirm" }],
+    });
+    try {
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <InputSurface
+              disabled={false}
+              placeholder="Reply…"
+              requests={[approval]}
+              running={false}
+              threadId="thread"
+            />
+          </MemoryRouter>,
+        ),
+      );
+      expect(node.querySelector("fieldset")?.disabled).toBe(true);
+      expect(node.querySelector(".input-surface__away")?.textContent).toBe(
+        "Studio Mac is asleep. Opensteer continues when it wakes.",
+      );
+      await act(async () => node.querySelector<HTMLButtonElement>(".action-rows button")!.click());
+      expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
+    } finally {
+      connection.mockRestore();
+    }
+  });
+
   it("keeps an approval enabled offline, says it wasn't sent, and sends once back online", async () => {
     const node = document.createElement("div");
     document.body.append(node);

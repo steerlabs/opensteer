@@ -10,6 +10,7 @@ import {
   useHostSelector,
   useRequestAsker,
   useRequestPageTab,
+  useMainComputerAway,
 } from "@opensteer/client/react";
 import { workWords } from "@opensteer/client/host";
 import { cardUseTitle } from "@opensteer/client/host";
@@ -176,6 +177,10 @@ export function InputSurface({
   );
   const { done, returnHint } = useHostSelector(hostClient, selectRow, sameFields);
   const quietTasksAvailable = useHostSelector(hostClient, selectQuietTasksAvailable);
+  // While the main computer is asleep nothing can be approved, answered or stopped: the controls
+  // say why instead of failing when pressed. Messages still queue below.
+  const away = useMainComputerAway(hostClient.connection);
+  const awayLine = away ? `${away.title}. ${away.detail}` : null;
   const compactionOffer = useCompactionOffer(
     returnHint,
     `${deploymentId}/${userId}/${threadId}`,
@@ -253,12 +258,17 @@ export function InputSurface({
       {docked ? (
         <RequestStack
           composer
-          disabled={disabled || readOnly}
+          disabled={disabled || readOnly || awayLine !== null}
           items={dock.items}
           onOpen={dock.setOpenId}
           openId={dock.openId}
           threadId={threadId}
         />
+      ) : null}
+      {awayLine && ((docked && dock.items.length > 0) || (answering && asked)) ? (
+        <p className="input-surface__away" role="status">
+          {awayLine}
+        </p>
       ) : null}
       {composerHidden || (docked && dock.composerHidden) ? null : (
         <VoiceDock hidden={voiceHidden} />
@@ -266,7 +276,7 @@ export function InputSurface({
       {answering && asked ? (
         <AnswerField
           composer
-          disabled={disabled || readOnly}
+          disabled={disabled || readOnly || awayLine !== null}
           key={asked.surface.request.id}
           onEscape={
             onEscape ??
