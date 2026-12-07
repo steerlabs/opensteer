@@ -484,14 +484,17 @@ it(
       const target = await emptyDatabase();
       const destination = await computer("target-complete", target.url, bin);
       const env: NodeJS.ProcessEnv = {
-        OPENSTEER_HOST_BIND: "127.0.0.1",
-        OPENSTEER_HOST_PORT: "4310",
-        OPENSTEER_CANONICAL_ORIGIN: destination.config.canonicalOrigin.origin,
-        OPENSTEER_DATA_DIR: destination.config.dataDirectory,
+        OPENSTEER_AUTH_SECRET: "identity-secret-that-is-at-least-thirty-two-bytes",
+        OPENSTEER_DEPLOYMENT_KIND: "personal",
+        OPENSTEER_BIND_ADDRESS: "127.0.0.1",
+        OPENSTEER_PORT: "4310",
+        OPENSTEER_CANONICAL_ORIGIN: "http://127.0.0.1:4310",
+        OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: "a".repeat(32),
+        OPENSTEER_HOST_DATA_DIR: destination.config.dataDirectory,
         OPENSTEER_DATABASE_URL: target.url,
         OPENSTEER_POSTGRES_BIN_DIR: bin,
-        OPENSTEER_PERSONAL_AGENT_HOME: destination.config.personal!.agentHome,
-        OPENSTEER_PERSONAL_ENVIRONMENT_ID: destination.config.personal!.environmentId,
+        OPENSTEER_AGENT_HOME: destination.config.personal!.agentHome,
+        OPENSTEER_HOSTING_ENVIRONMENT_ID: destination.config.personal!.environmentId,
       };
       // Rejects a world-readable token file before touching the database.
       await expect(
