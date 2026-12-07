@@ -249,7 +249,9 @@ describe("MainComputerChange", () => {
         }),
     });
     await change.start(mac);
-    await withTimeout(backupStarted, 5_000, "backup to start");
+    await withTimeout(backupStarted, 5_000, {
+      timeoutError: () => new Error("Timed out waiting for backup to start"),
+    });
     await change.cancel();
     await change.idle();
     expect(account.transfers[0]!.backupId).toBeUndefined();
@@ -271,7 +273,9 @@ describe("MainComputerChange", () => {
         }),
     });
     await change.start(mac);
-    await withTimeout(sealing, 5_000, "sealing to start");
+    await withTimeout(sealing, 5_000, {
+      timeoutError: () => new Error("Timed out waiting for sealing to start"),
+    });
     await change.cancel();
     await change.idle();
     expect(steps).toEqual(["seal:trf_1", "unseal:trf_1"]);
