@@ -69,7 +69,7 @@ import { HostApiCheck } from "../contracts/host-api.ts";
 import { describeBuildCause, RuntimeBuildFailed } from "../contracts/runtime.ts";
 import {
   decodeWorkflowFailure,
-  workflowFailureDetail,
+  workflowFailureFinish,
   workflowFailureMessage,
 } from "../contracts/workflow-errors.ts";
 
@@ -533,10 +533,21 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
     try {
       return await Effect.runPromise(
         Effect.gen({ self: this }, function* () {
-          const prepared = yield* hostRequest(this.env, {
-            operation: "prepare",
-            run: Schema.decodeUnknownSync(WorkflowRunId)(event.payload.run),
-          }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(PreparedWorkflow)));
+          const run = Schema.decodeUnknownSync(WorkflowRunId)(event.payload.run);
+          /** Ends the run with its failure, as the product reads it, then fails this attempt. */
+          const fail = (error: WorkflowFailure) =>
+            Effect.gen({ self: this }, function* () {
+              const finish = workflowFailureFinish(error);
+              if (finish !== undefined)
+                yield* hostRequest(this.env, { operation: "finish", run, result: finish });
+              return yield* error;
+            });
+          // Preparing reads the run's context as each step does: a refusal there ends the run
+          // with that failure, not a bare engine error.
+          const prepared = yield* hostRequest(this.env, { operation: "prepare", run }).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(PreparedWorkflow)),
+            Effect.catch((error) => fail(decodeWorkflowFailure(error))),
+          );
           if (prepared.state === "complete") return prepared.output;
           const { seed, accounts } = prepared;
           const native = <A>(work: () => Promise<A>) =>
@@ -627,20 +638,7 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
                 }),
               }),
             );
-          if (!result.ok) {
-            const detail = workflowFailureDetail(result.error);
-            if (result.error.reason !== "engine" || !result.error.retryable)
-              yield* hostRequest(this.env, {
-                operation: "finish",
-                run: seed.runId,
-                result: {
-                  ok: false,
-                  error: result.error.reason,
-                  ...(detail === undefined ? {} : { detail }),
-                },
-              });
-            return yield* result.error;
-          }
+          if (!result.ok) return yield* fail(result.error);
           yield* hostRequest(this.env, { operation: "finish", run: seed.runId, result });
           return result.output;
         }),
