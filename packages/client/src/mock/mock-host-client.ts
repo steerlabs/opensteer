@@ -11178,15 +11178,21 @@ class MockHostState {
     if (target.kind === "new" && (!target.name || target.name.length > 120))
       throw mockBadRequest("Device name is invalid");
     const prior =
-      target.kind === "existing"
+      target.kind !== "new"
         ? this.snapshot.machines.find(({ id }) => id === target.deviceId)
         : null;
     if (
-      target.kind === "existing" &&
-      (!prior ||
-        prior.selfRunnerId !== null ||
-        (prior.ownership !== "mine" && prior.kind !== "home") ||
-        prior.phoneDisplay?.definitionId !== "iphone-screen")
+      (target.kind === "existing" &&
+        (!prior ||
+          prior.selfRunnerId !== null ||
+          (prior.ownership !== "mine" && prior.kind !== "home") ||
+          prior.phoneDisplay?.definitionId !== "iphone-screen")) ||
+      // The iPhone's own row: the app signed in on it.
+      (target.kind === "phone" &&
+        (!prior ||
+          prior.selfRunnerId === null ||
+          prior.kind !== "phone" ||
+          prior.device?.platform !== "ios"))
     )
       throw new HostClientRequestError({
         code: "forbidden",
@@ -11277,6 +11283,7 @@ class MockHostState {
       ...prior,
       id: deviceId,
       name: target.kind === "new" ? target.name : prior!.name,
+      ...(prior?.kind === "phone" ? { kind: prior.kind } : {}),
       drivers: [primaryDriver],
       computerUse:
         keepExistingActive && prior?.computerUse
@@ -11299,11 +11306,11 @@ class MockHostState {
     const control = enabled
       ? phone.phoneDisplay.control
       : { state: "disabled" as const, reason: { kind: "access-off" as const } };
-    phone.capabilities = withMockCapability(phone.capabilities, "apps", {
-      allowed: enabled,
-      revocable: enabled,
-      ...control,
-    });
+    phone.capabilities = withMockCapability(
+      phone.capabilities?.filter(({ id }) => id !== "iphone-screen"),
+      "apps",
+      { allowed: enabled, revocable: enabled, ...control },
+    );
     phone.phoneDisplay = { ...phone.phoneDisplay, control };
     this.update({
       ...this.snapshot,

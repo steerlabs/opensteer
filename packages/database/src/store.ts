@@ -448,6 +448,10 @@ export class OpensteerStore {
   ) {
     return deviceInventoryStore.listDeviceDrivers(this.#database, input);
   }
+  /** Every live iPhone row of this person: the rows an iPhone screen attach may join or fold. */
+  async iphoneDeviceIds(userId: UserId) {
+    return deviceDriverStore.iphoneDeviceIds(this.#database, userId);
+  }
   async attachIphoneScreen(input: Parameters<typeof deviceDriverStore.attachIphoneScreen>[1]) {
     return deviceDriverStore.attachIphoneScreen(this.#database, input);
   }

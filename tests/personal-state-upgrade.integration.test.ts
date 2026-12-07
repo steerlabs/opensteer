@@ -322,6 +322,8 @@ test("carries a person's work from a database the released Home last migrated th
       "0155_device_use_switch",
       "0156_remove_personal_pairing_codes_contract",
       "0157_drop_account_directory_contract",
+      "0160_auth_session_signed_in_at",
+      "0162_iphone_device_kind",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

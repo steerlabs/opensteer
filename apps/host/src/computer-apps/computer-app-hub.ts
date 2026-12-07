@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import {
   DeviceIdSchema,
   iphoneScreenDefinitionId,
+  isPhoneDisplayDefinitionId,
   OpensteerError,
   type DeviceId,
   type DeviceDriverIdentity,
@@ -582,6 +583,28 @@ export class ComputerAppHub {
     return route ? this.#byRunner.get(route.runnerId) : undefined;
   }
 
+  /**
+   * The device's own Runner when it also has a screen slot: an iPhone whose app is signed in and
+   * whose screen a Mac drives. Its data apps are its own; its display is the screen's.
+   */
+  #selfEntry(target: ComputerTargetId): AttachedIntegrations | undefined {
+    const self = this.#options.drivers
+      ?.bindings()
+      .find((binding) => binding.deviceId === target && binding.role === "self");
+    const entry = self ? this.#byRunner.get(self.runnerId) : undefined;
+    return entry && !this.#closed && Date.parse(entry.stream.streamLeaseExpiresAt) > Date.now()
+      ? entry
+      : undefined;
+  }
+
+  #hasSelf(target: ComputerTargetId): boolean {
+    return (
+      this.#options.drivers
+        ?.bindings()
+        .some((binding) => binding.deviceId === target && binding.role === "self") ?? false
+    );
+  }
+
   #isScreen(target: ComputerTargetId): boolean {
     return (
       this.#options.drivers
@@ -677,7 +700,8 @@ export class ComputerAppHub {
   }
 
   deviceStatus(target: ComputerTargetId): RunnerIntegrationsDeviceStatus | null {
-    const route = this.#cachedRoute(target);
+    if (!this.#isScreen(target)) return null;
+    const route = this.#cachedRoute(target, iphoneScreenDefinitionId);
     return route?.role === "screen"
       ? (this.#byRunner.get(route.runnerId)?.deviceStatuses.get(route.deviceId) ?? null)
       : null;
@@ -1981,8 +2005,14 @@ export class ComputerAppHub {
   /** What one computer reports, or null when it is not attached at all. */
   status(runnerId: ComputerTargetId): readonly MachineAppStatus[] | null {
     const status = this.deviceStatus(runnerId);
-    if (this.#isScreen(runnerId))
-      return status ? [{ definitionId: status.definitionId, operations: status.operations }] : null;
+    const screen = status
+      ? [{ definitionId: status.definitionId, operations: status.operations }]
+      : [];
+    if (this.#isScreen(runnerId) && this.#hasSelf(runnerId)) {
+      const apps = this.#selfEntry(runnerId)?.apps;
+      return apps || status ? [...(apps ?? []), ...screen] : null;
+    }
+    if (this.#isScreen(runnerId)) return status ? screen : null;
     return this.#targetEntry(runnerId)?.apps ?? null;
   }
 
@@ -2556,12 +2586,11 @@ export class ComputerAppHub {
 
   appStatus(runnerId: ComputerTargetId, definitionId: string): MachineAppStatus | null {
     const device = this.deviceStatus(runnerId);
-    if (device)
-      return definitionId === device.definitionId
-        ? { definitionId, operations: device.operations }
-        : null;
-    if (this.#isScreen(runnerId)) return null;
-    const apps = this.#targetEntry(runnerId)?.apps;
+    if (device && definitionId === device.definitionId)
+      return { definitionId, operations: device.operations };
+    const self = this.#hasSelf(runnerId);
+    if (this.#isScreen(runnerId) && !self) return null;
+    const apps = (self ? this.#selfEntry(runnerId) : this.#targetEntry(runnerId))?.apps;
     return apps?.find((app) => app.definitionId === definitionId) ?? null;
   }
 
@@ -2570,9 +2599,14 @@ export class ComputerAppHub {
     runnerId: ComputerTargetId,
     definitionId: string,
   ): "offline" | "connecting" | "absent" | "reported" {
-    const entry = this.#targetEntry(runnerId);
+    const ownApp =
+      this.#hasSelf(runnerId) &&
+      this.#isScreen(runnerId) &&
+      !isPhoneDisplayDefinitionId(definitionId);
+    const entry = ownApp ? this.#selfEntry(runnerId) : this.#targetEntry(runnerId);
     if (!entry) return "offline";
-    if (this.#isScreen(runnerId)) return this.deviceStatus(runnerId) ? "reported" : "connecting";
+    if (this.#isScreen(runnerId) && !ownApp)
+      return this.deviceStatus(runnerId) ? "reported" : "connecting";
     if (!entry.statusReceived) return "connecting";
     return entry.apps.some((app) => app.definitionId === definitionId) ? "reported" : "absent";
   }
@@ -2967,9 +3001,20 @@ export class ComputerAppHub {
     await this.#options.requireAgentAccess?.(runnerId);
   }
   async disableAgentAccess(target: ComputerTargetId): Promise<void> {
-    const entry = this.#targetEntry(target);
-    if (!entry) return;
     const screen = this.#isScreen(target);
+    // An iPhone's own apps stop with its screen: the switch is the device's.
+    if (screen && this.#hasSelf(target)) {
+      const self = this.#selfEntry(target);
+      if (self) await this.#disableAgentAccess(target, self, false);
+    }
+    const entry = this.#targetEntry(target);
+    if (entry) await this.#disableAgentAccess(target, entry, screen);
+  }
+  async #disableAgentAccess(
+    target: ComputerTargetId,
+    entry: AttachedIntegrations,
+    screen: boolean,
+  ): Promise<void> {
     const message = "Agent access to apps was turned off.";
     for (const [requestId, pending] of entry.pending) {
       if (pending.kind === "computer-use") {

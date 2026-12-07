@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createId, DeviceIdSchema } from "@opensteer/core";
 import { DisplayStreamIdSchema } from "@opensteer/protocol";
 
 import { FakeIphoneMacSupport, FakeIphoneNative, fixture, ownerA, ownerB } from "./test-support.js";
@@ -1467,4 +1468,18 @@ it("preserves the phone Wi-Fi setting on remote per-Mac detach via preserveWifiD
   expect(withdrawCall?.params).toMatchObject({ keepPhoneWifiSetting: true });
   expect(await f.store.records()).toEqual([]);
   await connection.close();
+});
+
+it("sets an added iPhone up again for its own row, whose page started setup", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  await expect(f.service.reserve(ownerA, "candidate", crypto.randomUUID())).rejects.toMatchObject({
+    code: "phone-already-added",
+  });
+  const target = { kind: "phone" as const, deviceId: DeviceIdSchema.parse(createId("device")) };
+  await expect(
+    f.service.reserve(ownerA, "candidate", crypto.randomUUID(), undefined, target),
+  ).resolves.toMatchObject({ phase: "reserved", attachTarget: target });
+  expect(await f.store.records()).toHaveLength(1);
 });

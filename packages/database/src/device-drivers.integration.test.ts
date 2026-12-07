@@ -782,3 +782,255 @@ it("refuses adding a second Mac to a legacy Device with NULL identity hash until
     }),
   ).rejects.toMatchObject({ code: "conflict", message: /already-paired Mac/i });
 });
+
+async function iphoneApp(name = "iPhone") {
+  const runnerId = createId("runner");
+  const token = randomUUID();
+  await store.createRunnerEnrollment({
+    allowedModules: ["browser", "integrations"],
+    createdBy: fixture.userId,
+    deviceProfile: "iphone",
+    expiresAt: new Date(Date.now() + 60000),
+    id: `ren_${token}`,
+    idempotencyKey: token,
+    name,
+    requestFingerprint: token,
+    runnerKind: "local",
+    tokenHash: token,
+  });
+  await store.enrollRunnerConnection({
+    descriptor: {
+      ...testRunnerDescriptor({
+        runnerId,
+        runnerKind: "local",
+        name,
+        environmentId: createId("environment"),
+        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+      }),
+      capabilities: [],
+      device: { platform: "ios" as const, form: "phone" as const },
+    },
+    enrollmentTokenHash: token,
+    publicKeyPem: `test-key-${token}`,
+    publicKeyFingerprint: `test-fingerprint-${token}`,
+  });
+  return DeviceIdSchema.parse(await store.requireSelfDeviceId(runnerId));
+}
+function screenAttach(
+  driver: Awaited<ReturnType<typeof mac>>,
+  target:
+    | { kind: "new"; name: string }
+    | { kind: "phone"; deviceId: ReturnType<typeof DeviceIdSchema.parse> },
+  identityHash?: string,
+) {
+  return store.attachIphoneScreen({
+    sessionId,
+    userId: fixture.userId,
+    driverRunnerId: driver.runnerId,
+    driverConnectionGeneration: driver.generation,
+    negotiatedScreenDrivers: 1,
+    idempotencyKey: randomUUID(),
+    ...(identityHash ? { identityHash } : {}),
+    target,
+  });
+}
+const udidHash = (n: number) => String(n).repeat(64).slice(0, 64);
+
+it("lists the iPhone app's own row as a phone", async () => {
+  const phone = await iphoneApp();
+  expect(await store.getDevice(phone)).toMatchObject({ kind: "phone", platform: "ios" });
+});
+
+it("joins a screen to the iPhone's own row: from its page, or as the only iPhone", async () => {
+  const driver = await mac();
+  const phone = await iphoneApp();
+  // The person's only iPhone, never joined to a screen: a new setup is that iPhone.
+  const joined = await screenAttach(driver, { kind: "new", name: "iPhone screen" }, udidHash(1));
+  expect(joined).toEqual({ deviceId: phone, generation: 1 });
+  expect(await store.getDevice(phone)).toMatchObject({ screenIdentityHash: udidHash(1) });
+  expect(
+    (await store.listDeviceDrivers({ deviceId: phone })).map(({ role }) => role).sort(),
+  ).toEqual(["screen", "self"]);
+  // A different iPhone plugged in is not that iPhone.
+  const other = await screenAttach(driver, { kind: "new", name: "Other screen" }, udidHash(2));
+  expect(other.deviceId).not.toBe(phone);
+  await expect(
+    screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(2)),
+  ).rejects.toMatchObject({ code: "conflict" });
+  // A screen of a merged phone detaches as any screen does.
+  expect(
+    await store.detachIphoneScreen({
+      sessionId,
+      userId: fixture.userId,
+      idempotencyKey: randomUUID(),
+      deviceId: phone,
+      expectedGeneration: 1,
+    }),
+  ).toMatchObject({ deviceId: phone, generation: 2, remainingDrivers: 0 });
+});
+
+it("keeps a new setup apart when the person has several iPhones and none is named", async () => {
+  const driver = await mac();
+  await iphoneApp("First");
+  await iphoneApp("Second");
+  const attached = await screenAttach(driver, { kind: "new", name: "iPhone screen" }, udidHash(1));
+  expect((await store.listDeviceDrivers({ deviceId: attached.deviceId })).map((d) => d.role)).toEqual(
+    ["screen"],
+  );
+});
+
+it("folds an earlier screen-only row into the iPhone once the join is known", async () => {
+  const driver = await mac();
+  // Plugged in before the app was ever signed in on it: its own row.
+  const screenOnly = await screenAttach(
+    driver,
+    { kind: "new", name: "iPhone screen" },
+    udidHash(1),
+  );
+  await store.updateDeviceAccessPolicy({
+    deviceId: screenOnly.deviceId,
+    ownerId: fixture.userId,
+    allowDeployment: false,
+    expectedRevision: 1,
+    policy: { ...machineAccessPolicyDefault, browser: false, apps: true },
+  });
+  const tabId = createId("tab");
+  await db
+    .insertInto("personalTabs")
+    .values({
+      id: tabId,
+      ownerId: fixture.userId,
+      kind: "phone",
+      computerId: screenOnly.deviceId,
+      title: "Phone",
+      openedBy: jsonValue("person"),
+    })
+    .execute();
+  const approval = await approveScreen(screenOnly.deviceId);
+  const first = await iphoneApp("Phone A");
+  const second = await iphoneApp("Phone B");
+  // Set up from the phone's own page: the attach names the row it is for.
+  const attached = await screenAttach(driver, { kind: "phone", deviceId: first }, udidHash(1));
+  expect(attached).toEqual({
+    deviceId: first,
+    generation: 1,
+    mergedDeviceIds: [screenOnly.deviceId],
+  });
+  expect((await store.getDevice(screenOnly.deviceId))?.removedAt).not.toBeNull();
+  expect(
+    await store.listDeviceDrivers({ deviceId: screenOnly.deviceId, includeDetached: false }),
+  ).toEqual([]);
+  const listed = await store.listDevices({
+    ownerId: fixture.userId,
+    includeDeployment: true,
+    limit: 100,
+  });
+  expect(listed.devices.map(({ id }) => id)).not.toContain(screenOnly.deviceId);
+  expect(listed.devices.map(({ id }) => id)).toEqual(expect.arrayContaining([first, second]));
+  // The person's screen tab of that iPhone is now the phone's.
+  expect(
+    (
+      await db
+        .selectFrom("personalTabs")
+        .select("computerId")
+        .where("id", "=", tabId)
+        .executeTakeFirstOrThrow()
+    ).computerId,
+  ).toBe(first);
+  // The person's approval of that screen is the phone's.
+  expect(
+    await db
+      .selectFrom("integrationConnections")
+      .select(["deviceId", "status"])
+      .where("id", "=", approval)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ deviceId: first, status: "connected" });
+  // Removing the phone takes its connection and its screen slot together.
+  const removed = await store.removeDevice(first, fixture.userId);
+  expect(removed.removedDeviceIds).toEqual([first]);
+  expect(await store.listDeviceDrivers({ deviceId: first })).toEqual([]);
+  expect(
+    (
+      await db
+        .selectFrom("integrationConnections")
+        .select("status")
+        .where("id", "=", approval)
+        .executeTakeFirstOrThrow()
+    ).status,
+  ).toBe("revoked");
+  expect(await store.runnerForAuthentication(driver.runnerId)).toMatchObject({ revokedAt: null });
+});
+
+async function installIphoneScreenDefinition() {
+  const platform = new IntegrationPlatformStore(db);
+  const definition = IntegrationDefinitionSchema.parse({
+    adapter: "computer",
+    authMethods: [{ id: "computer", kind: "computer", label: "This phone" }],
+    id: "iphone-screen",
+    name: "iPhone screen",
+    provider: "iphone-screen",
+    description: "Phone screen",
+    config: {
+      kind: "display",
+      platforms: ["ios"],
+      accessLabels: { read: "Read", readWrite: "Control" },
+      accessSummaries: { read: "See", readWrite: "Control" },
+      operations: [
+        {
+          name: "observe",
+          title: "Observe",
+          description: "Observe",
+          effect: "read",
+          inputSchema: { type: "object" },
+          outputSchema: null,
+        },
+      ],
+    },
+  });
+  const installationId = createIntegrationId("installation"),
+    serverId = createIntegrationId("server");
+  await platform.install({
+    actorUserId: fixture.userId,
+    requestId: randomUUID(),
+    installation: {
+      id: installationId,
+      name: definition.id,
+      title: definition.name,
+      description: definition.description,
+      manifest: { definition: integrationDefinitionSummary(definition) },
+      provenance: { definitionId: definition.id, maintainedBy: "opensteer" },
+      sourceKind: "built-in",
+      trust: "built-in",
+      status: "active",
+      version: "test",
+    },
+    servers: [
+      {
+        id: serverId,
+        name: "default",
+        status: "active",
+        statusDetail: null,
+        connectionRequirement: { kind: "computer", definitionId: definition.id },
+        transport: { type: "computer", definitionId: definition.id },
+        catalog: { definitions: {}, tools: [] },
+      },
+    ],
+  });
+  return { platform, definition };
+}
+async function approveScreen(deviceId: ReturnType<typeof DeviceIdSchema.parse>) {
+  const { platform, definition } = await installIphoneScreenDefinition();
+  return (
+    await platform.setDeviceComputerConnection({
+      deviceId,
+      actorUserId: fixture.userId,
+      access: "read",
+      app: null,
+      definitionId: definition.id,
+      definitionDigest: integrationDefinitionDigest(definition),
+      createIfMissing: true,
+      requestId: randomUUID(),
+      tools: () => [],
+    })
+  ).connection.id;
+}
