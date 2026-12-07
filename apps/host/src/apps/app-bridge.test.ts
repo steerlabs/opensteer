@@ -45,7 +45,16 @@ function fixture(grant: ConnectionCaller["grant"] = { scope: "everything" }) {
     async () => ({ version: 2, result: { greeting: "Hello" } }),
   );
   const store = { database: {} } as AppBridgeServiceOptions["store"];
+  const dataListeners = new Map<string, Set<() => void>>();
   const service = new AppBridgeService({
+    pluginData: {
+      observe: (pluginId, listener) => {
+        const listeners = dataListeners.get(pluginId) ?? new Set();
+        listeners.add(listener);
+        dataListeners.set(pluginId, listeners);
+        return () => listeners.delete(listener);
+      },
+    },
     store,
     agentTools,
     ownerTools: { callTool },
@@ -71,6 +80,10 @@ function fixture(grant: ConnectionCaller["grant"] = { scope: "everything" }) {
     agentTools,
     callTool,
     realtime,
+    dataListeners,
+    dataChanged: (pluginId: string) => {
+      for (const listener of dataListeners.get(pluginId) ?? []) listener();
+    },
     enable: () => {
       binding = true;
     },
@@ -220,6 +233,21 @@ describe("the plugin page bridge", () => {
       }),
     ).rejects.toMatchObject({ reason: "app-version-changed" });
     expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the page when its own plugin's data changed, with no connection", async () => {
+    const f = fixture();
+    const { write, controller } = await f.openEvents("plugin");
+    f.dataChanged("other_plugin");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(write).toHaveBeenCalledTimes(1);
+    f.dataChanged(appId);
+    f.dataChanged(appId);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write.mock.lastCall?.[0]).toContain('"kinds":["plugin"]');
+    controller.abort();
+    expect(f.dataListeners.get(appId)?.size).toBe(0);
   });
 
   it("debounces subscribed, granted plugin revisions without rereading any list", async () => {

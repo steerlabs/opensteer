@@ -324,7 +324,8 @@ export default opensteer;
 /** Served at `/__opensteer/sdk.d.ts` for agents and editors authoring Opensteer Apps. */
 export const appSdkDts = `// Opensteer App SDK v1 — available globally on window.opensteer inside Opensteer Apps.
 export type OpensteerTheme = "light" | "dark";
-export type OpensteerEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv";
+/** "plugin": this page's own plugin said its data changed. */
+export type OpensteerEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv" | "plugin";
 
 export interface OpensteerAppInfo {
   readonly available: boolean;
