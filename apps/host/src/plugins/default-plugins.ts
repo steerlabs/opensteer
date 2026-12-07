@@ -1,7 +1,9 @@
 import { OpensteerError, type UserId } from "@opensteer/core";
 import type { PluginStore } from "@opensteer/database";
+import { packageFile } from "@opensteer/plugin-engine-app-templates";
 import type { PluginChange } from "@opensteer/protocol";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { defaultPluginSources } from "./default-plugin-source.js";
 import type { SandboxFiles } from "./engine-protocol.js";
 import type { SandboxInstall, SandboxPart } from "./parts/sandbox-part.js";
 
@@ -9,6 +11,25 @@ export interface DefaultPlugin {
   readonly key: string;
   readonly name: string;
   readonly files: SandboxFiles["files"];
+}
+
+/** A plugin the Home installs once, from its source in `apps/host/default-plugins/<key>`. */
+export function defaultPlugin(key: string, name: string): DefaultPlugin {
+  const files = defaultPluginSources[key];
+  if (!files) throw new Error(`This Host carries no source for the default plugin "${key}".`);
+  return {
+    key,
+    name,
+    files: files.map((file) => {
+      if (file.path !== "package.json") return file;
+      // Like every app the Host generates, it declares the exact `apps` release this Host links.
+      const manifest = JSON.parse(file.content) as {
+        readonly name: string;
+        readonly dependencies?: Readonly<Record<string, string>>;
+      };
+      return packageFile(manifest.name, manifest.dependencies);
+    }),
+  };
 }
 
 interface DefaultPluginSeederOptions {
