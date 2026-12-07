@@ -375,6 +375,59 @@ export class ConnectLifecycleService {
   }
 
   /**
+   * Removes at the provider the Connect resources of Deployments that are gone
+   * (`deployment_connect_orphans`), then their record. A failure keeps the
+   * record for the next pass.
+   */
+  async revokeOrphanedResources(
+    onError?: (deploymentId: DeploymentId, error: unknown) => void,
+  ): Promise<number> {
+    const orphans = await this.#database
+      .selectFrom("deploymentConnectOrphans")
+      .select("deploymentId")
+      .orderBy("createdAt", "asc")
+      .orderBy("deploymentId", "asc")
+      .execute();
+    let revoked = 0;
+    for (const { deploymentId } of orphans) {
+      try {
+        const removed = await this.#withDeploymentLock(deploymentId, async (database) => {
+          const orphan = await database
+            .selectFrom("deploymentConnectOrphans")
+            .selectAll()
+            .where("deploymentId", "=", deploymentId)
+            .executeTakeFirst();
+          if (!orphan) return false;
+          await this.#provider.delete({
+            deploymentId,
+            ...(orphan.tunnelId && orphan.dnsRecordId
+              ? {
+                  expected: {
+                    dnsRecordId: orphan.dnsRecordId,
+                    hostname: orphan.hostname,
+                    tunnelId: orphan.tunnelId,
+                    tunnelName: orphan.tunnelName,
+                  },
+                }
+              : {}),
+            hostname: orphan.hostname,
+            ...(orphan.legacyHostname ? { legacyHostname: orphan.legacyHostname } : {}),
+          });
+          await database
+            .deleteFrom("deploymentConnectOrphans")
+            .where("deploymentId", "=", deploymentId)
+            .executeTakeFirstOrThrow();
+          return true;
+        });
+        if (removed) revoked += 1;
+      } catch (error) {
+        onError?.(deploymentId, error);
+      }
+    }
+    return revoked;
+  }
+
+  /**
    * Confirms that a Host-signed Connect route names the exact currently
    * provisioned provider endpoint. Host route generations are deliberately
    * independent from Cloudflare connector-credential generations.

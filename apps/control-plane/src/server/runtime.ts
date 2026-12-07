@@ -362,6 +362,14 @@ export async function startControlPlane(
             "Legacy Connect hostname sweep failed for deployment",
           ),
         )
+        .then(() =>
+          connectLifecycle.revokeOrphanedResources((deploymentId, error) =>
+            server.log.error(
+              { err: error, deploymentId },
+              "Connect resources of an unlinked deployment could not be revoked",
+            ),
+          ),
+        )
         .then(() => undefined)
         .catch((error) => server.log.error({ err: error }, "Legacy Connect hostname sweep failed"))
         .finally(() => {
