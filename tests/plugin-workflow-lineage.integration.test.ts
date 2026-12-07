@@ -574,6 +574,45 @@ test("the person's own start records its starter and runs as it always has", asy
   ]);
 });
 
+test.each(["missing", "steps"])(
+  "separates the person's start of %s from the agent's start with the same key",
+  async (workflow) => {
+    const caller = await connect("full-access");
+    const answer = await send(caller, startCommand());
+    if (answer.status !== "pending") throw new Error("The start did not ask");
+    const idempotencyKey = `command-request:${answer.requestId}`;
+    const personStart = api.command(
+      { ...startCommand(), workflow, idempotencyKey } as never,
+      context,
+    );
+    let personalRun: string | null = null;
+    if (workflow === "missing") await expect(personStart).rejects.toThrow();
+    else personalRun = z.object({ runId: z.string() }).parse(await personStart).runId;
+    const starters = () =>
+      database
+        .selectFrom("pluginWorkflowAuthority")
+        .select(["startKey", "runId", "starterConnectionId"])
+        .where("pluginId", "=", plugin)
+        .execute();
+    expect(await starters()).toEqual([
+      expect.objectContaining({ runId: personalRun, starterConnectionId: null }),
+    ]);
+
+    await approve(answer.requestId);
+    const runId = (await runIds()).find((id) => id !== personalRun);
+    expect.soft(runId).toBeDefined();
+    expect(await starters()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ runId: personalRun, starterConnectionId: null }),
+        expect.objectContaining({ runId, starterConnectionId: caller.connectionId }),
+      ]),
+    );
+    const rows = await starters();
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map(({ startKey }) => startKey)).size).toBe(2);
+  },
+);
+
 test("a saved run with no starter is refused when the engine tries its next step", async () => {
   const caller = await run("full-access");
   beforeFirstStep = async () => {

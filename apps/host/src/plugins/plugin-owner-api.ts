@@ -1,5 +1,6 @@
 import type { Command } from "@opensteer/protocol/command-table";
 import { createHash } from "node:crypto";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 import { ownerManagementResults, EngineWorkflowRunSchema } from "./engine-feature-schemas.js";
@@ -356,7 +357,10 @@ export class PluginOwnerApi {
   /** `commands.dispatch` for plugin commands; the caller has already parsed the command. */
   async command(command: PluginCommand, context: HostApiServerContext, proposal?: CommandProposal) {
     const session = await this.#owner(context);
-    const key = `${session.user.id}:${command.type}:${command.idempotencyKey}`;
+    const key =
+      command.type === "plugins.workflow.start"
+        ? workflowStartKey(session.user.id, command, proposal?.subject)
+        : `${session.user.id}:${command.type}:${command.idempotencyKey}`;
     const existing = this.#recent.get(key);
     if (existing) return existing;
     const run = () => this.#run(command, session.user.id, session.id, proposal);
@@ -676,7 +680,7 @@ export class PluginOwnerApi {
         resourceChanged(command.pluginId, "schedules", "scheduledRuns");
         return { type: command.type };
       case "plugins.workflow.start": {
-        const key = workflowStartKey(userId, command);
+        const key = workflowStartKey(userId, command, subject);
         await this.#options.recordWorkflowStart?.(
           userId,
           subject ?? { kind: "person" },
@@ -782,9 +786,13 @@ function personSession(sessionId: string | null): string {
 }
 
 /** The engine key of a workflow start: the Host's starter record is found by it too. */
-function workflowStartKey(userId: UserId, command: PluginCommand) {
+function workflowStartKey(
+  userId: UserId,
+  command: Extract<PluginCommand, { type: "plugins.workflow.start" }>,
+  subject: AuthoritySubject = { kind: "person" },
+) {
   return createHash("sha256")
-    .update(JSON.stringify([userId, command.type, command.idempotencyKey]))
+    .update(canonicalJson([userId, command.type, command.idempotencyKey, subject]))
     .digest("hex");
 }
 
