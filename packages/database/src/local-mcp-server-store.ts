@@ -75,6 +75,7 @@ export type LocalMcpSecretsUpdate = (current: Buffer | null) => Promise<Buffer |
 
 const declinedSentence =
   "The computer's owner declined running it there. Publish it again with opensteer_plugin_publish to ask again.";
+const stoppedSentence = "Stopped.";
 
 /** The MCP servers a computer runs for its Deployment. */
 export class LocalMcpServerStore {
@@ -163,8 +164,9 @@ export class LocalMcpServerStore {
           runtimeFailed: false,
           runtimeStartKey: null,
           runtimeOwnerAttemptId: running ? (command?.attemptId() ?? null) : null,
-          status: "needs-attention",
-          lastError: running ? "Waiting to start on the computer that runs it." : "Stopped.",
+          // Stopping leaves the registration and its secrets available to its owner.
+          status: running ? "needs-attention" : "active",
+          lastError: running ? "Waiting to start on the computer that runs it." : stoppedSentence,
           generation: eb("generation", "+", 1),
         }))
         .where("pluginId", "=", placementId)
@@ -189,8 +191,8 @@ export class LocalMcpServerStore {
           runtimeFailed: false,
           runtimeStartKey: null,
           runtimeOwnerAttemptId: null,
-          status: "needs-attention",
-          lastError: unknown ? "The previous server start is unconfirmed." : "Stopped.",
+          status: unknown ? "needs-attention" : "active",
+          lastError: unknown ? "The previous server start is unconfirmed." : stoppedSentence,
           generation: eb("generation", "+", 1),
         }))
         .where("pluginId", "=", current.pluginId)
@@ -378,8 +380,8 @@ export class LocalMcpServerStore {
         .set((eb) => ({
           computerId: runnerId,
           version: selectedVersion,
-          status: "needs-attention",
-          lastError: running ? "Waiting to start on the computer that runs it." : "Stopped.",
+          status: running ? "needs-attention" : "active",
+          lastError: running ? "Waiting to start on the computer that runs it." : stoppedSentence,
           desiredState: running ? "running" : "stopped",
           retired: false,
           runtimeRequested: running,

@@ -273,7 +273,15 @@ export class PluginSettingsStore {
     if (!devices.length) return [];
     const servers = await this.database
       .selectFrom(placedRunnerPlugins(this.database).as("server"))
-      .select(["pluginId", "runnerId", "status", "statusDetail", "source", "updatedAt"])
+      .select([
+        "pluginId",
+        "runnerId",
+        "desiredState",
+        "status",
+        "statusDetail",
+        "source",
+        "updatedAt",
+      ])
       .where("server.ownerId", "=", owner)
       .where(
         "server.pluginId",
@@ -311,7 +319,9 @@ export class PluginSettingsStore {
                 }
               : null,
           issue:
-            server?.status !== "active" ? (server?.statusDetail?.slice(0, 1000) ?? null) : null,
+            server && (server.status !== "active" || server.desiredState === "stopped")
+              ? (server.statusDetail?.slice(0, 1000) ?? null)
+              : null,
           setupThreadId,
         };
       }),

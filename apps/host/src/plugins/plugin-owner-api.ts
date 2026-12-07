@@ -372,10 +372,13 @@ function localServerSummary(server: {
   readonly runnerId: RunnerId | null;
   readonly running: boolean;
   readonly status: "active" | "disabled" | "needs-attention";
+  readonly statusDetail: string | null;
 }): PluginServerSummaryView {
+  // Older records used needs-attention for a deliberate stop.
+  const failed = server.status === "needs-attention" && server.statusDetail !== "Stopped.";
   return {
     computerId: server.runnerId,
-    state: server.running ? "running" : server.status === "needs-attention" ? "failed" : "stopped",
+    state: server.running ? "running" : failed ? "failed" : "stopped",
   };
 }
 
