@@ -123,6 +123,8 @@ A plugin without a connection can use only its own storage. To let its page or c
 
 Sandbox code reaches Opensteer through `ctx.opensteer` in tools, schedules, webhooks and workflow steps (`step.do` included; a step's calls are named by the step, so a retried attempt repeats the same calls): `home.tools.list()` and `home.tools.call(name, input, {idempotencyKey?})` call the Home as the plugin's connection, `tools.call(name, input)` runs the plugin's own tool under the current caller, and `changed()` tells the plugin's open pages that its data changed. Without a connection, every Home tool reads as unavailable (`not_found`). A call that needs the person's answer returns `pending` with a `requestId` at once instead of waiting; call again later with the same `idempotencyKey` to read the outcome. Nothing retries for you. A failure throws `OpensteerCallFailed` with its `code`; `outcome_unknown` means the call may have happened, so read before acting again. Pass `idempotencyKey` when the same work can arrive twice (a redelivered webhook).
 
+Plugin tool calls can nest at most eight levels through `tools.call` and Home tool calls. Deeper calls are refused with `resource_exhausted`. Each level allows any number of parallel calls.
+
 ## Verify, update and roll back
 
 Test the published behavior before claiming success: a safe read through `plugin_search` and `plugin_call`, a request to the server's `localUrl` from `opensteer_plugin_list`, or the page itself. Build errors are data: fix the indicated source and publish again.
