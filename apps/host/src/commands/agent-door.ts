@@ -221,7 +221,7 @@ async function threadCommand(
       };
     }
     case "thread.sendMessage":
-      return threads.sendMessage(agent, command, undefined, undefined, door);
+      return threads.sendMessage(agent, command, undefined, door);
     case "thread.inputQueue.resume":
       return { ...(await threads.resume(agent, command, door)), type: command.type };
     case "thread.input.steer":

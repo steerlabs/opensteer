@@ -40,6 +40,7 @@ import {
   PluginServiceError,
   type PluginConsent,
   type PluginInput,
+  type SandboxFiles,
 } from "../../plugins/engine-protocol.js";
 import { keysetPage } from "../../plugins/keyset-page.js";
 import { localNamespace, localToolPath } from "../../plugins/provider-names.js";
@@ -74,7 +75,7 @@ export class PluginToolHandlers {
     exportFiles: (
       caller: AgentCaller,
       directory: string,
-      files: PluginInput<"install"> & { kind: "files" },
+      files: SandboxFiles,
       authorize: () => Promise<void>,
       signal?: AbortSignal,
     ) => Promise<void>;
