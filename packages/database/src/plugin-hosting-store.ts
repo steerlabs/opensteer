@@ -867,8 +867,8 @@ export async function revokePluginAccess(
   return ids;
 }
 
-export function isShareablePage(source: "sandbox" | "pages" | "server" | null | undefined) {
-  return source === "pages" || source === "server";
+export function isShareablePage(pageSource: "sandbox" | "pages" | "server" | null | undefined) {
+  return pageSource === "pages" || pageSource === "server";
 }
 
 export function pluginHostedRecord(

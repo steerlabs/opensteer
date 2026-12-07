@@ -12,6 +12,7 @@ import {
 } from "./plugin-hosting-store.js";
 import {
   PluginServerStore,
+  carryPluginServerCatalogue,
   pluginPlacement,
   type PluginPlacedServer,
   type PluginPlacement,
@@ -1312,42 +1313,11 @@ export class PluginStore {
       const revokedAccess = isShareablePage(version.pageSource)
         ? []
         : await revokePluginAccess(tx, plugin.id);
-      if (prior && sameServer) {
-        await tx
-          .selectFrom("pluginServerTools")
-          .select("id")
-          .where("pluginId", "=", plugin.id)
-          .where("generation", "=", prior.generation)
-          .where("status", "=", "active")
-          .orderBy("id")
-          .forNoKeyUpdate()
-          .execute();
-        await tx
-          .updateTable("pluginServerTools")
-          .set({ version: version.version })
-          .where("pluginId", "=", plugin.id)
-          .where("generation", "=", prior.generation)
-          .where("status", "=", "active")
-          .execute();
-        const defs = await tx
-          .selectFrom("pluginServerToolDefinitions")
-          .selectAll()
-          .where("pluginId", "=", plugin.id)
-          .where("version", "=", prior.version!)
-          .where("generation", "=", prior.generation)
-          .executeTakeFirst();
-        if (defs)
-          await tx
-            .insertInto("pluginServerToolDefinitions")
-            .values({ ...defs, version: version.version })
-            .onConflict((conflict) =>
-              conflict.columns(["pluginId", "version", "generation"]).doUpdateSet({
-                definitions: jsonValue(defs.definitions),
-                updatedAt: defs.updatedAt,
-              }),
-            )
-            .execute();
-      }
+      if (prior && sameServer)
+        await carryPluginServerCatalogue(tx, prior, {
+          version: version.version,
+          generation: prior.generation,
+        });
       await setPluginAuthor(tx, input.ownerId, plugin.id, version.version);
       await bind?.(plugin.id, version.version);
       const mutation = activePersonalMutation(tx);
