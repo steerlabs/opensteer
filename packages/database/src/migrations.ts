@@ -85,6 +85,8 @@ import {
   applyPluginServerAdmission,
   pluginServerAdmissionMigrationName,
 } from "./plugin-server-admission-migration.js";
+import { applyUiUpdates, uiUpdatesMigrationName } from "./ui-updates-migration.js";
+export { uiUpdatesMigrationName } from "./ui-updates-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
@@ -1443,6 +1445,7 @@ export function migrationProvider(options?: {
               [pluginWorkflowAuthorityMigrationName]: { up: applyPluginWorkflowAuthority },
               [uiBuildConnectionsMigrationName]: { up: applyUiBuildConnections },
               [pluginServerAdmissionMigrationName]: { up: applyPluginServerAdmission },
+              [uiUpdatesMigrationName]: { up: applyUiUpdates },
             }
           : {}),
       };

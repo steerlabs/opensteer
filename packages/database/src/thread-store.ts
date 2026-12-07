@@ -236,7 +236,11 @@ export type ThreadInputSource =
       readonly kind: "platform";
       readonly cause: string;
       readonly referenceId?: string;
-      readonly sourceRunId: RunId;
+      /**
+       * The Run this continues. Absent, the Home starts the work on its own, as the first message
+       * of the owner's own top-level task.
+       */
+      readonly sourceRunId?: RunId;
     }
   | {
       /**

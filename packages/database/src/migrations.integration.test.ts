@@ -35,6 +35,7 @@ import {
   personalTeamBaselineName,
   personalCurrentStateMigrationName,
   uiBuildConnectionsMigrationName,
+  uiUpdatesMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -1243,6 +1244,15 @@ describe("fresh personal/team lineage", () => {
       const after = (await ledger()).rows;
       expect(after.map(({ name }) => name)).toEqual(Object.keys(all));
       expect(after.filter(({ name }) => Object.hasOwn(initial, name))).toEqual(before);
+      // 0160 comes after both parents: either one upgrades into the interface update record.
+      expect(before.map(({ name }) => name)).not.toContain(uiUpdatesMigrationName);
+      expect(
+        (
+          await sql<{
+            table: string | null;
+          }>`select to_regclass('public.ui_updates')::text as table`.execute(database)
+        ).rows,
+      ).toEqual([{ table: "ui_updates" }]);
       await migrateToLatest(database);
       expect((await ledger()).rows).toEqual(after);
     },

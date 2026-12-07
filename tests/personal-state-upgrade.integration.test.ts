@@ -328,6 +328,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0156_plugin_workflow_authority",
       "0157_ui_build_connections",
       "0158_plugin_server_admission",
+      "0160_ui_updates",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

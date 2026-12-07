@@ -2273,6 +2273,19 @@ export interface DatabaseSchema {
     /** While active, the connection that made it active; null for the person or their Run. */
     activatorConnectionId: string | null;
   };
+  uiUpdates: {
+    id: string;
+    platform: import("@opensteer/protocol").UiPlatform;
+    /** Why the Home started it, once per platform; null when someone asked for it. */
+    cause: string | null;
+    /** The build it replaces, and that build's connections, which the new build keeps. */
+    buildId: string;
+    publisherConnectionId: string | null;
+    activatorConnectionId: string | null;
+    /** Its task, once started; the Home starts the update while this is null. */
+    threadId: ThreadId | null;
+    createdAt: Timestamp;
+  };
   agentHomeSettings: {
     computerId: RunnerId;
     environmentId: EnvironmentId;

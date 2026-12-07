@@ -205,6 +205,8 @@ export const databaseLockOrder = [
   "plugins",
   "plugin_versions",
   "ui_builds",
+  // An update is recorded and started under its platform's builds.
+  "ui_updates",
   "app_servers",
   "plugin_servers",
   "plugin_server_secrets",

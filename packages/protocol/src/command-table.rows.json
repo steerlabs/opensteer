@@ -1721,6 +1721,29 @@
       }
     },
     {
+      "type": "ui.update",
+      "family": "home",
+      "governs": "interface ← `platform`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "ask",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "It starts the person’s own task, which publishes as their Run. No connection’s Stop or Disconnect reaches that task, so a connection asks (X11). Ask modes ask.",
+      "effect": {
+        "where": "outside",
+        "why": "ui-build-service.ts:453 records the update, then creates its task and queues its first message in later transactions",
+        "ongoing": true
+      }
+    },
+    {
       "type": "personal.remoteAccess.request",
       "family": "home",
       "governs": "Remote access ← `intent`; on widen-other / off narrow",
@@ -3800,6 +3823,7 @@
   ],
   "inputs": {
     "ui.activate platform": "Selects the interface to switch.",
+    "ui.update platform": "Selects the interface to update.",
     "ui.publish activate": "Selects whether the build also becomes active.",
     "ui.publish platform": "Selects the interface build format.",
     "ui.publish runtimeVersions": "Selects the mobile runtimes that can load this build.",

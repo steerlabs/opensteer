@@ -1,3 +1,4 @@
+import { ThreadIdSchema } from "@opensteer/core";
 import { z } from "zod";
 
 export const uiSafeModeCookie = "opensteer-ui-safe-mode";
@@ -28,7 +29,10 @@ export const UiBuildSchema = z.object({
   platform: UiPlatformSchema,
   createdAt: z.iso.datetime(),
   hostApiVersion: z.number().int().positive(),
+  /** The Home serves it: its `hostApiVersion` meets both of the Home's minimums. */
   compatible: z.boolean(),
+  /** Made for an earlier Opensteer than this Home (a lower `hostApiVersion`): `ui.update` rebuilds it. */
+  behind: z.boolean(),
   fileCount: z.number().int().min(1).max(uiBuildMaximumFiles),
   sizeBytes: z.number().int().nonnegative().max(uiBuildMaximumBytes),
   author: z.object({
@@ -65,6 +69,8 @@ export const UiPlatformStateSchema = z.object({
   builds: z.array(UiBuildSchema).max(11),
   /** Mobile only, once a phone has checked in. */
   phoneRuntimeVersions: UiPhoneRuntimeVersionsSchema.optional(),
+  /** The latest task started to update the active build, while that task is still listed. */
+  updateTaskId: ThreadIdSchema.optional(),
 });
 export type UiPlatformState = z.infer<typeof UiPlatformStateSchema>;
 

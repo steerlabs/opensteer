@@ -774,6 +774,37 @@ export async function delegatingConnectionStanding(
 }
 
 /**
+ * Holds the rows of the connections an interface build is recorded for, and says whether every
+ * one still stands (live or waiting). A Disconnect ends a connection under its row and reverts
+ * the builds it holds in the same transaction, so a build recorded for an ended one would outlive
+ * it: the caller records none. Held in the lock order (non-plugin rows, then plugin rows, each by
+ * ID), before any Run or build row.
+ */
+export async function holdStandingConnections(
+  database: Kysely<DatabaseSchema>,
+  ownerUserId: UserId,
+  agentConnectionIds: readonly string[],
+): Promise<boolean> {
+  const ids = [...new Set(agentConnectionIds)];
+  if (!ids.length) return true;
+  const rows = await database
+    .selectFrom("agentConnections")
+    .select(["id", "pluginId"])
+    .where("id", "in", ids)
+    .where("userId", "=", ownerUserId)
+    .execute();
+  if (rows.length !== ids.length) return false;
+  const ordered = rows.toSorted(
+    (a, b) => Number(a.pluginId !== null) - Number(b.pluginId !== null) || (a.id < b.id ? -1 : 1),
+  );
+  for (const { id } of ordered) {
+    const read = await readConnectionStanding(database, ownerUserId, id, true);
+    if (!read || read.state === "ended") return false;
+  }
+  return true;
+}
+
+/**
  * A connection's grant as its standing allows it, from the one statement: the grant while the
  * connection is live, and null otherwise. What a connection may see is decided from this, never
  * from the grant row alone.
@@ -1925,7 +1956,13 @@ export function commandRule(
       .reduce((left, right) => stricter(left, right));
   const shape = row.faces[face];
   if (!shape) return { answer: "not_found" };
-  if (row.personOnHome) return actsAsPersonOnHome(caller);
+  if (row.personOnHome) {
+    const answer = actsAsPersonOnHome(caller);
+    // What it starts is the person's own, beyond any connection's Stop and Disconnect (X11).
+    return answer.answer === "now" && shape.lineage === "person" && caller.connection
+      ? { answer: "ask", reason: "lineage" }
+      : answer;
+  }
   const classes = shape.also ? [shape.class, shape.also] : [shape.class];
   const answer = classes
     .map((effect) => classRule(effect, row.scope, shape, caller))

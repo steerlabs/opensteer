@@ -98,12 +98,13 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `integration.disconnect` | a device-app connection ← `connectionId` | narrow | now | ask | now | now | `dev-admin:50` |
 | `settings.plugin.enabled.set` | a plugin target ← `target`; `false` narrow / `true` approve | narrow / approve | now/ask | ask | now/ask | now/ask | store takes an identity; handler does not pass it (`server.ts:1746`) |
 
-## Remote access, account link, sign-ins (9)
+## Remote access, account link, sign-ins (10)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask. |
 | `ui.activate` | interface ← `platform` | preference | now | ask | now | nf | The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask. |
+| `ui.update` | interface ← `platform` | preference | now | ask | ask | nf | It starts the person’s own task, which publishes as their Run. No connection’s Stop or Disconnect reaches that task, so a connection asks (X11). Ask modes ask. |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | session-bound service (`server.ts:2393`) |
 | `personal.remoteAccess.pairing.create` | a pairing code for another client | widen-other + secret | ask | ask | ask | nf | code never returned to an agent |
 | `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | ask | ask | ask | nf |  |

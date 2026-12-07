@@ -2526,7 +2526,7 @@ function normalizedThreadInputSource(source: ThreadInputSource): ThreadInputSour
               referenceId: source.referenceId,
             }
           : {}),
-        sourceRunId: source.sourceRunId,
+        ...(source.sourceRunId ? { sourceRunId: source.sourceRunId } : {}),
       };
     case "automation":
       return {
@@ -3711,6 +3711,34 @@ async function resolveThreadInputFacts(
       replyTarget: null,
     };
   }
+  const platformAuthor = MessageAuthorSchema.parse({
+    cause: source.cause,
+    kind: "platform",
+    ...(source.referenceId ? { referenceId: source.referenceId } : {}),
+  });
+  if (!source.sourceRunId) {
+    // Work the Home starts on its own begins only the owner's own top-level task.
+    const target = input.targetThread;
+    if (
+      target.createdBy !== input.requestedBy ||
+      target.parentThreadId !== null ||
+      target.originConnectionId !== null
+    )
+      throw new OpensteerError({ code: "forbidden", message: "Platform source is invalid" });
+    return {
+      actorPrincipalId: systemPrincipalId,
+      author: platformAuthor,
+      authoritySource: {
+        cause: source.cause,
+        kind: "platform",
+        ...(source.referenceId ? { referenceId: source.referenceId } : {}),
+        userId: input.requestedBy,
+      },
+      causalChainId: null,
+      kind: "continuation",
+      replyTarget: null,
+    };
+  }
   const sourceRun = await transaction
     .selectFrom("runs")
     .select(["causalChainId", "replyTarget", "requestedBy"])
@@ -3724,15 +3752,7 @@ async function resolveThreadInputFacts(
   }
   return {
     actorPrincipalId: systemPrincipalId,
-    author: MessageAuthorSchema.parse({
-      cause: source.cause,
-      kind: "platform",
-      ...(source.referenceId
-        ? {
-            referenceId: source.referenceId,
-          }
-        : {}),
-    }),
+    author: platformAuthor,
     authoritySource: {
       cause: source.cause,
       kind: "platform",

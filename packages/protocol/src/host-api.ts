@@ -696,6 +696,12 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     platform: UiPlatformSchema,
     buildId: UiBuildIdSchema.nullable().describe("Use null for the standard interface"),
   }),
+  // Starts a task that rebuilds the active interface on this Home's source and publishes it.
+  z.strictObject({
+    type: z.literal("ui.update"),
+    idempotencyKey: idempotencyKeySchema,
+    platform: UiPlatformSchema,
+  }),
   // How many untouched days move the reader's tasks to Done. Needs `quiet-tasks-v1`.
   z.strictObject({
     type: z.literal("viewer.quietTasks.update"),
@@ -1449,6 +1455,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     platform: UiPlatformSchema,
     active: UiBuildSchema.nullable(),
   }),
+  z.object({ type: z.literal("ui.update"), platform: UiPlatformSchema, taskId: ThreadIdSchema }),
   z.object({ quietTaskDays: QuietTaskDaysSchema, type: z.literal("viewer.quietTasks.update") }),
   // `applied` is false when the Account already had a newer name, which `profile` then shows.
   z.object({
