@@ -116,6 +116,7 @@ import {
   reportAgentHomeSkills,
   ensureDeployment,
   assertNoUnfinishedDeploymentAdoption,
+  deploymentPredecessorPublicOrigins,
   deploymentPredecessorVerificationKeys,
 } from "@opensteer/database";
 import { hostExposurePolicy, localMachineOwnerEmail } from "@opensteer/core";
@@ -890,6 +891,10 @@ export async function createHostRuntime(
         (key) =>
           createPublicKey({ key: Buffer.from(key.spki, "base64url"), format: "der", type: "spki" }),
       ),
+      formerOrigins: [
+        deployment.canonicalOrigin,
+        ...(await deploymentPredecessorPublicOrigins(database)),
+      ],
       onMaintenanceChanged: () => connectionMaintenance?.wake(),
       // Coalesced by the OAuth server: a flood of sign-ins is one notice a second.
       onPendingChanged: () => realtime.broadcast({ type: "host.connections-changed" }),

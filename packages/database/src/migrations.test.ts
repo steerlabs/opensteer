@@ -6,6 +6,7 @@ import { dropAccountDirectoryMigrationName } from "./drop-account-directory-migr
 import { mainComputerMigrationName } from "./main-computer-migration.js";
 import { sessionSignedInAtMigrationName } from "./session-signed-in-at-migration.js";
 import { deviceConnectedNoticesMigrationName } from "./device-connected-notices-migration.js";
+import { predecessorPublicOriginMigrationName } from "./predecessor-public-origin-migration.js";
 import { expect, it } from "vitest";
 import {
   browserSourceHealthMigrationName,
@@ -163,6 +164,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     mainComputerMigrationName,
     sessionSignedInAtMigrationName,
     deviceConnectedNoticesMigrationName,
+    predecessorPublicOriginMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

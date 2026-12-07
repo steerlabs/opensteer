@@ -8,6 +8,7 @@ import {
   deviceConnectedNoticesMigrationName,
   dropAccountDirectoryMigrationName,
   mainComputerMigrationName,
+  predecessorPublicOriginMigrationName,
   sessionSignedInAtMigrationName,
 } from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
@@ -197,6 +198,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         mainComputerMigrationName,
         sessionSignedInAtMigrationName,
         deviceConnectedNoticesMigrationName,
+        predecessorPublicOriginMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

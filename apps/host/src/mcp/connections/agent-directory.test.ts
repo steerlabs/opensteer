@@ -113,7 +113,7 @@ function authorize(cache: AgentDirectoryCache) {
     verificationKey: publicKey,
   });
   const redirect = "https://agentpay.example/callback";
-  const client = oauth.register(origin, { redirect_uris: [redirect] });
+  const client = oauth.register({ redirect_uris: [redirect] });
   return oauth
     .authorize(
       origin,
