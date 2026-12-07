@@ -1,6 +1,5 @@
 import { outsideName } from "@opensteer/shared/outsideName";
 import { publishThreadCard } from "./message-visibility.js";
-import { itemView } from "./personal-sync-store.js";
 import { transcriptPreview } from "./transcript-store.js";
 import { commitPersonalMutation, type PersonalMutation } from "./personal-mutation.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -45,6 +44,7 @@ import { withDatabaseTransaction } from "./connection.js";
 import { jsonValue } from "./store-primitives.js";
 import { settleHostedAttempt, type HostedAttemptOutcome } from "./plugin-hosted-attempts.js";
 import { liveAgentConnection } from "./resource-access.js";
+import { renamePluginRecord } from "./plugin-registry-store.js";
 
 export const appPortFirst = 49_152;
 export const appPortCount = 16_384;
@@ -1492,41 +1492,9 @@ export class AppStore {
   }
 
   async rename(ownerId: UserId, appId: AppId, name: string): Promise<void> {
-    const parsed = AppNameSchema.parse(name);
-    const cleanName = outsideName(parsed, 160) || "App";
     await commitPersonalMutation(this.database, async (tx, mutation) => {
       const app = await lockApp(tx, ownerId, appId);
-      await tx
-        .updateTable("plugins")
-        .set({ name: cleanName, updatedAt: mutation.state.now })
-        .where("id", "=", app.id)
-        .execute();
-      await tx
-        .selectFrom("transcriptItems")
-        .select("id")
-        .where("pluginId", "=", app.id)
-        .where("visible", "=", true)
-        .orderBy("id")
-        .forNoKeyUpdate()
-        .execute();
-      const cards = await tx
-        .updateTable("transcriptItems")
-        .set({ view: transcriptPreview({ title: cleanName }), revision: mutation.sequence })
-        .where("pluginId", "=", app.id)
-        .where("visible", "=", true)
-        .returningAll()
-        .execute();
-      for (const card of cards)
-        mutation.change(
-          {
-            scopeKey: `thread:${card.threadId}`,
-            entityKind: "item",
-            entityId: card.id,
-            operation: "upsert",
-          },
-          () => itemView(card),
-        );
-      mutation.bumpResource("tab");
+      await renamePluginRecord(tx, mutation, app.id, name);
     });
   }
 

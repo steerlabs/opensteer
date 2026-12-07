@@ -78,6 +78,11 @@ interface ServerPublication {
   readonly binding?: PluginBindingRequest | undefined;
   readonly expectedPackageId?: string | undefined;
   readonly componentPackageId?: string | undefined;
+  /**
+   * The plugin's display name, as the publisher gave it. Its package takes a slug of it, unique
+   * among the owner's packages, or keeps the one it was first published under.
+   */
+  readonly title?: string | undefined;
 }
 
 export interface LocalServerRegistration {
@@ -369,11 +374,21 @@ export class LocalServerRegistry {
     readonly registration?: ReturnType<typeof registrationResult.parse> | undefined;
   }> {
     const { store, localServers } = this.#options;
-    const name = input.registration.name;
-    const currentPlugin = (await store.plugins.list()).find(
-      (p) => p.name === name && p.installedBy === input.actorUserId,
+    const owned = (await store.plugins.list()).filter(
+      ({ installedBy }) => installedBy === input.actorUserId,
     );
     const expectedPackageId = input.publication?.expectedPackageId;
+    const title = input.publication?.title;
+    const name =
+      title === undefined
+        ? input.registration.name
+        : expectedPackageId === undefined
+          ? availablePackageName(
+              slugify(title),
+              owned.map((plugin) => plugin.name),
+            )
+          : (owned.find(({ id }) => id === expectedPackageId)?.name ?? "");
+    const currentPlugin = owned.find((p) => p.name === name);
     if (expectedPackageId !== undefined && currentPlugin?.id !== expectedPackageId)
       throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
     const componentPackageId = input.publication?.componentPackageId;
@@ -387,7 +402,14 @@ export class LocalServerRegistry {
     // database keeps that one and this registration is refused inside its transaction.
     const pluginId = currentPlugin?.id ?? componentPackageId ?? createIntegrationId("installation");
     const previous = updating ? (await store.installationsForPlugin(pluginId))[0] : undefined;
-    const { computerId: _computer, folder: _folder, ...registration } = input.registration;
+    const {
+      computerId: _computer,
+      folder: _folder,
+      ...registration
+    } = {
+      ...input.registration,
+      name,
+    };
     const plugin = await snapshotLocalServerPackage({
       registration,
       pluginId,
@@ -550,7 +572,11 @@ export class LocalServerRegistry {
               sourceKind: "plugin",
               // A server waiting for its computer's approval is not broken.
               status: servers.length > 0 || plugin.skills.length > 0 ? "active" : "needs-attention",
-              title: pluginDeviceFromManifest(plugin.manifest)?.name ?? plugin.manifest.name,
+              title:
+                pluginDeviceFromManifest(plugin.manifest)?.name ??
+                title ??
+                previous?.title ??
+                plugin.manifest.name,
               trust: "administrator-approved",
               version: null,
             },
@@ -731,6 +757,17 @@ export class LocalServerRegistry {
 }
 
 /** How the engine addresses a namespace in programs: a hyphenated name needs brackets. */
+/** A package name for a new plugin: its slug, numbered past the owner's taken and reserved ones. */
+function availablePackageName(slug: string, taken: readonly string[]): string {
+  const names = new Set([...taken, "opensteer"]);
+  if (!names.has(slug)) return slug;
+  for (let index = 2; ; index++) {
+    const suffix = `-${index}`;
+    const candidate = `${slug.slice(0, 64 - suffix.length).replace(/-+$/u, "")}${suffix}`;
+    if (!names.has(candidate)) return candidate;
+  }
+}
+
 function toolsPath(name: string): string {
   return /^[a-z_$][a-z0-9_$]*$/u.test(name) ? `tools.${name}` : `tools[${JSON.stringify(name)}]`;
 }

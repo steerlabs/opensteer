@@ -409,6 +409,7 @@ it("publishes and manages a server through its registry identity", async () => {
         enginePublishedVersion: vi.fn(),
         admitPublication: vi.fn(),
         packageServer: vi.fn(),
+        rename: vi.fn(),
       },
       servers: {
         requestState: vi.fn(),
@@ -525,6 +526,7 @@ it("publishes an attached MCP server with static pages in the same registration"
         enginePublishedVersion: vi.fn(),
         admitPublication,
         packageServer: vi.fn(async () => ({ id: pluginId, activeVersion: 1 })),
+        rename: vi.fn(),
       },
       servers: {
         requestState: vi.fn(),
@@ -1253,11 +1255,40 @@ describe("one catalogue for every plugin", () => {
     ).rejects.toMatchObject({ code: "not_found" });
   });
 
-  it("takes a sandbox plugin's name from its source", async () => {
-    const { api } = setup();
+  it("renames a server-only or sandbox plugin by its canonical record", async () => {
+    const backend = vi.fn();
+    const rename = vi.fn(async () => undefined);
+    const apps = { rename: vi.fn() };
+    const { api, changed } = setup({
+      published: {
+        apps: apps as never,
+        registry: {
+          backend,
+          engineVersion: vi.fn(),
+          enginePublishedVersion: vi.fn(),
+          admitPublication: vi.fn(),
+          packageServer: vi.fn(),
+          rename,
+        },
+        servers: {} as never,
+        packages: { add: vi.fn(), removePlugin: vi.fn(), removePublishedServer: vi.fn() },
+        deviceRunner: async () => createId("runner"),
+      },
+    });
+    for (const kind of ["local-server", "engine"] as const) {
+      backend.mockResolvedValueOnce({ kind, legacyId: "srv", packageId: "pkg", activeVersion: 1 });
+      await expect(
+        run(api, { type: "plugins.rename", pluginId: "p0", name: "Weekly Reports" }),
+      ).resolves.toEqual({ type: "plugins.rename" });
+      expect(rename).toHaveBeenLastCalledWith(ownerId, "p0", "Weekly Reports");
+      expect(changed).toHaveBeenLastCalledWith(ownerId, { pluginIds: ["p0"] });
+    }
+    expect(apps.rename).not.toHaveBeenCalled();
+    backend.mockResolvedValueOnce(undefined);
     await expect(
-      run(api, { type: "plugins.rename", pluginId: "p0", name: "Renamed" }),
-    ).rejects.toMatchObject({ code: "bad_request" });
+      run(api, { type: "plugins.rename", pluginId: "gone", name: "Weekly Reports" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(rename).toHaveBeenCalledTimes(2);
   });
 
   it("shares, renames and reads the cloud logs of an app-backed plugin under its plugin ID", async () => {
@@ -1302,6 +1333,7 @@ describe("one catalogue for every plugin", () => {
           enginePublishedVersion: vi.fn(),
           admitPublication: vi.fn(),
           packageServer: vi.fn(),
+          rename: vi.fn(),
         },
         servers: {
           requestState: vi.fn(),

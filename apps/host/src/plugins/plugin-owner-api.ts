@@ -156,7 +156,12 @@ export interface PluginOwnerApiOptions {
   readonly published?: {
     readonly registry: Pick<
       PluginRegistryStore,
-      "backend" | "engineVersion" | "packageServer" | "enginePublishedVersion" | "admitPublication"
+      | "backend"
+      | "engineVersion"
+      | "packageServer"
+      | "enginePublishedVersion"
+      | "admitPublication"
+      | "rename"
     > &
       Partial<
         Pick<
@@ -1847,6 +1852,7 @@ export class PluginOwnerApi {
           binding,
           expectedPackageId: existing?.packageId ?? undefined,
           componentPackageId: component?.backendId,
+          ...(component ? {} : { title: command.name }),
         },
       );
       const plugin = await runtime.registry.packageServer(userId, registration.server.pluginId);
@@ -2443,15 +2449,14 @@ export class PluginOwnerApi {
       case "plugins.rename": {
         const runtime = this.#options.published;
         const backend = await runtime?.registry.backend(userId, command.pluginId);
-        if (!runtime || backend?.kind !== "app")
+        if (!runtime || !backend)
           throw raisedBeforeEffect(
-            new OpensteerError({
-              code: "bad_request",
-              message:
-                "This plugin takes its name from its source. Publish a new version with the new name.",
-            }),
+            new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
           );
-        await runtime.apps.rename(userId, backend.legacyId, command.name);
+        // A name is the canonical record's, whatever backs the plugin; an app also retitles its tab.
+        if (backend.kind === "app")
+          await runtime.apps.rename(userId, backend.legacyId, command.name);
+        else await runtime.registry.rename(userId, command.pluginId, command.name);
         this.#options.changed(userId, { pluginIds: [command.pluginId] });
         return { type: command.type };
       }
