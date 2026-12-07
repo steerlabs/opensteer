@@ -8,6 +8,11 @@ import {
   type QueryId,
 } from "kysely";
 import type { ThreadId, UserId } from "@opensteer/core";
+import type { MigrationProvider } from "kysely/migration";
+import {
+  applyPluginPartsContract,
+  pluginPartsContractMigrationName,
+} from "./plugin-parts-contract-migration.js";
 import {
   migrateToLatest,
   migrationProvider,
@@ -121,6 +126,17 @@ export function historicalPluginReaders(database: Kysely<DatabaseSchema>) {
       return result;
     },
   });
+}
+
+export function pluginPartsTestMigrationProvider(): MigrationProvider {
+  return {
+    async getMigrations() {
+      return {
+        ...(await migrationProvider().getMigrations()),
+        [pluginPartsContractMigrationName]: { up: applyPluginPartsContract },
+      };
+    },
+  };
 }
 
 export async function initializePluginHistory(
