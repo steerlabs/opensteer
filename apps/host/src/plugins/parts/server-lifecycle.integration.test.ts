@@ -2,7 +2,7 @@ import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
 import { JSONRPCMessageSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { createId } from "@opensteer/core";
+import { createId, OpensteerError } from "@opensteer/core";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import {
   AgentConnectionStore,
@@ -277,6 +277,7 @@ function publisherOver(
   server: ServerPart,
   stands: {
     readonly install?: PluginPublisherOptions["sandbox"]["install"];
+    readonly activate?: PluginPublisherOptions["sandbox"]["activate"];
     readonly removed?: PluginPublisherOptions["hosting"]["removed"];
     readonly errors?: unknown[];
   } = {},
@@ -297,7 +298,7 @@ function publisherOver(
         (async () => {
           throw new Error("This fixture has no engine");
         }),
-      activate: async () => {},
+      activate: stands.activate ?? (async () => {}),
       remove: async () => {},
     },
     server,
@@ -402,6 +403,85 @@ it("finishes at the next start a removal the Home died in: the server stops, its
   expect(await queuedData(f)).toEqual([{ runnerId: f.home.runnerId, pluginId: "launch-data" }]);
   expect(await pluginRows(f, running.pluginId)).toEqual([]);
   expect(await pluginRows(f, launched)).toEqual([]);
+});
+
+it("leaves the active version's server running when the engine refuses to restore an earlier version", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  // The engine's build and commit, as its deploy transaction makes them.
+  const install: PluginPublisherOptions["sandbox"]["install"] = async ({ commit }) => {
+    await commitPersonalMutation(f.database, (tx) =>
+      f.plugins.commitVersion(tx, {
+        ...commit,
+        namespace: "rolled-back",
+        sandbox: {
+          deploymentId: randomUUID(),
+          buildId: "build",
+          sourceCommit: "commit",
+          sourceRef: "source.json",
+          hasPage: false,
+        },
+        pageSource: commit.pageSource ?? null,
+      }),
+    );
+    return { status: "installed" };
+  };
+  // The refusal the engine gives a version whose migrations the plugin's data has moved past.
+  const refusal = new OpensteerError({
+    code: "conflict",
+    reason: "plugin-version-incompatible",
+    message: "That older version isn't compatible with this plugin's data.",
+  });
+  const publisher = publisherOver(f, f.part, {
+    install,
+    activate: async () => {
+      throw refusal;
+    },
+  });
+  const version = (start: string, pluginId?: string) =>
+    publisher.publish(
+      { owner },
+      {
+        type: "plugins.publish",
+        idempotencyKey: `rolled-back-${start}`,
+        name: "Rolled back",
+        ...(pluginId ? { pluginId } : {}),
+        pageSource: "server",
+        parts: {
+          sandbox: { path: "sandbox" },
+          server: {
+            kind: "start",
+            source: f.home.agentHome.path,
+            sourceOnTarget: true,
+            page: true,
+            targetDeviceId: f.deviceId,
+            start,
+          },
+        },
+      },
+    );
+  const { pluginId } = await version("one");
+  await version("two", pluginId);
+  const running = await f.store.get(owner, pluginId);
+  expect(running).toMatchObject({ version: 2, desiredState: "running" });
+  const started = () => f.dispatches.filter(({ type }) => type === "host.app.start").length;
+  const before = started();
+
+  await expect(
+    publisher.activate(
+      { owner },
+      { type: "plugins.version.activate", pluginId, version: 1, idempotencyKey: "roll-back" },
+    ),
+  ).rejects.toBe(refusal);
+
+  // Version 2 is still the active one, and its server runs again as it did.
+  expect(await f.plugins.get(owner, pluginId)).toMatchObject({ version: { version: 2 } });
+  expect(await f.store.get(owner, pluginId)).toMatchObject({
+    version: 2,
+    desiredState: "running",
+  });
+  expect(started()).toBe(before + 1);
+  expect(f.dispatches.at(-1)?.type).toBe("host.app.start");
 });
 
 it("halts its failed staging generation and resumes the active version at a new generation", async (test) => {

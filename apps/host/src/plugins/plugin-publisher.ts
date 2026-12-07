@@ -335,32 +335,39 @@ export class PluginPublisher {
     const running = current.placement?.desiredState === "running";
     const sameServer = isDeepStrictEqual(current.version!.server, target.server);
     // The running program is not the target version's: it stops, with evidence, before the switch.
-    if (running && !sameServer)
-      await this.#options.server.stop({ ...serverContext(context, command), pluginId });
-    if (target.sandbox)
-      await this.#options.sandbox.activate({
-        pluginId,
-        deploymentId: target.sandbox.deploymentId,
-        expectedVersion: current.version!.version,
-        readmit: async () => void (await admit(this.#options.database)),
-      });
-    else
-      await commitPersonalMutation(this.#options.database, (tx) =>
-        this.#plugins.activateVersion(tx, {
-          ownerId: owner,
+    const restarts = running && !sameServer;
+    const start = () =>
+      this.#options.server.start({ ...serverContext(context, command), pluginId });
+    if (restarts) await this.#options.server.stop({ ...serverContext(context, command), pluginId });
+    try {
+      if (target.sandbox)
+        await this.#options.sandbox.activate({
           pluginId,
-          version: target.version,
+          deploymentId: target.sandbox.deploymentId,
           expectedVersion: current.version!.version,
-          admit: async (inner) => void (await admit(inner)),
-        }),
-      );
+          readmit: async () => void (await admit(this.#options.database)),
+        });
+      else
+        await commitPersonalMutation(this.#options.database, (tx) =>
+          this.#plugins.activateVersion(tx, {
+            ownerId: owner,
+            pluginId,
+            version: target.version,
+            expectedVersion: current.version!.version,
+            admit: async (inner) => void (await admit(inner)),
+          }),
+        );
+    } catch (error) {
+      // The switch did not happen, or may not have: the active version's server runs as it did.
+      if (restarts) await start().catch(this.#options.onError);
+      throw error;
+    }
     // A page the gateway or a server no longer serves: the Home's own visitors end too.
     if (target.pageSource !== "pages" && target.pageSource !== "server")
       this.#options.hosting.endVisits(pluginId);
     this.#options.revoked(pluginId);
     this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
-    if (running && !sameServer && target.server)
-      await this.#options.server.start({ ...serverContext(context, command), pluginId });
+    if (restarts && target.server) await start();
   }
 
   /**
