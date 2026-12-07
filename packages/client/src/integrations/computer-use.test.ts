@@ -42,13 +42,6 @@ const calendar = { bundleId: "com.apple.iCal", displayName: "Calendar", teamId: 
 const studio = { here: false, machineName: "Studio" };
 
 describe("Host-projected phone displays", () => {
-  const unsupported = {
-    supported: false,
-    enabled: false,
-    configurable: false,
-    state: "unsupported",
-    reason: { kind: "unsupported" },
-  };
   const ready = { state: "ready", reason: null };
   function screen() {
     return DeviceMachineSummarySchema.parse({

@@ -3,6 +3,7 @@ import { computerStatus, isServiceMachine } from "./computers.js";
 import type { AuthSessionSummary } from "@opensteer/core";
 import {
   deviceAccess,
+  deviceAllowed,
   isDevicePolicyCapability,
   type DeviceCapability as DeviceCapabilityEntry,
   type DevicePolicyCapability,
@@ -280,7 +281,15 @@ export function deviceCapabilitiesView(machine: MachineSummary): DeviceCapabilit
   const home = isHomeDevice(machine);
   const noun = deviceNoun(machine);
   const useOn = home || !machine.access ? true : deviceAccess(machine.access.policy).use;
-  const allowed = entries
+  // A saved change reaches this viewer's policy before the Home lists the device again: a switch
+  // the policy holds reads from it, so Revoke and an answered ask show at once.
+  const stored = machine.access && !home ? deviceAllowed(machine.access.policy) : null;
+  const current = entries.map((entry) =>
+    stored && isDevicePolicyCapability(entry.id)
+      ? { ...entry, allowed: stored[entry.id], revocable: stored[entry.id] }
+      : entry,
+  );
+  const allowed = current
     .filter((entry) => entry.allowed)
     .map((entry): DeviceAllowedRow => ({
       id: entry.id,
@@ -298,7 +307,7 @@ export function deviceCapabilitiesView(machine: MachineSummary): DeviceCapabilit
             : null,
       protected: entry.protected === true,
     }));
-  const notYet = entries.filter((entry) => !entry.allowed).map((entry) => entry.name);
+  const notYet = current.filter((entry) => !entry.allowed).map((entry) => entry.name);
   const usable = useOn ? allowed.map((row) => row.name) : [];
   return {
     use: home || !machine.access ? null : { label: `Let agents use this ${noun}`, on: useOn },

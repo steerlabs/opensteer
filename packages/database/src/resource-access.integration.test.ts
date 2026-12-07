@@ -594,7 +594,7 @@ describeStore("a grant's covering resources", (it) => {
     expect(await agentsOff()).toBe(true);
     // The connection's standing is its grant, unchanged: the device's switch is its own term, so
     // turning it on again needs no new grant.
-    expect(heldWhileOn.resources.length).toBeGreaterThan(0);
+    expect(heldWhileOn.scope === "selected" && heldWhileOn.resources.length).toBeGreaterThan(0);
     expect(await held(id)).toEqual(heldWhileOn);
     expect(authorizeTarget(await admit(id), { kind: "shell", deviceId: mac })).toBe("read-write");
     expect(

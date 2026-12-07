@@ -121,9 +121,11 @@ export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapabi
   } else if (integrations) {
     // A phone's own integrations are its apps' gate, not screen control.
     entries.push(
-      policyEntry("apps", integrations.ready, {
-        ...(input.apps.length > 0 && !input.main && isDataAppsOnly(input) ? { name: "Apps" } : {}),
-      }),
+      policyEntry(
+        "apps",
+        integrations.ready,
+        input.apps.length > 0 && !input.main && isDataAppsOnly(input) ? { name: "Apps" } : {},
+      ),
     );
   }
   if (shell) {
