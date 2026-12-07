@@ -110,7 +110,8 @@ async function countCanonical(tx: Tx) {
       + (select count(*) from execution_nodes)
       + (select count(*) from delegations)
       + (select count(*) from delegations where result_status <> 'pending')
-      + (select count(*) from apps where thread_id is not null and latest_version > 0 and not deleting)
+      + (select count(*) from plugin_registry_plugins where source->>'kind' = 'app'
+        and thread_id is not null and latest_version > 0 and not deleting)
       as count
   `.execute(tx);
   return result.rows[0]!.count;
@@ -561,7 +562,8 @@ function canonicalSource(kind: Exclude<CanonicalKind, "message" | "request">, ke
     case "app":
       return sql`select id as source_id,thread_id,run_id,created_at,null::text as status,
         null::text as attempt_id,null::text as node_id,left(name,192) as title,true as visible,null::text as preview
-        from apps where id > ${key} and thread_id is not null and latest_version > 0 and not deleting order by id limit ${batchSize}`;
+        from plugin_registry_plugins where id > ${key} and source->>'kind' = 'app'
+          and thread_id is not null and latest_version > 0 and not deleting order by id limit ${batchSize}`;
   }
 }
 
@@ -572,8 +574,9 @@ async function deriveCards(
 ) {
   const page = await sql<{ id: string }>`
       insert into transcript_items(id,thread_id,run_id,attempt_id,node_id,kind,position,visible,is_turn_start,created_at,
-        request_id,execution_node_id,delegation_id,app_id,view)
-      select ${kind}::text || ':' || source_id,thread_id,run_id,attempt_id,node_id,${kind},
+        request_id,execution_node_id,delegation_id,plugin_id,view)
+      select ${kind}::text || ':' || source_id,thread_id,run_id,attempt_id,node_id,
+        ${kind === "app" ? "plugin" : kind},
         case when visible then ${cursor.position}::bigint + row_number() over (order by source_id) end,
         visible,false,created_at,
         case when ${kind}='request' then source_id end,
@@ -796,7 +799,7 @@ async function verifyConversion(tx: Tx, source: Source, cursor: UpgradeCursor) {
           "requestId",
           "executionNodeId",
           "delegationId",
-          "appId",
+          "pluginId",
           "blockId",
           "bindingGeneration",
           "refs",
@@ -838,7 +841,8 @@ async function verifyConversion(tx: Tx, source: Source, cursor: UpgradeCursor) {
         or exists(select 1 from delegations d where not exists(select 1 from transcript_items where id='assignment:'||d.id limit 1) limit 1)
         or exists(select 1 from delegations d where result_status<>'pending'
           and not exists(select 1 from transcript_items where id='delegation:'||d.id limit 1) limit 1)
-        or exists(select 1 from apps a where thread_id is not null and latest_version>0 and not deleting
+        or exists(select 1 from plugin_registry_plugins a where source->>'kind' = 'app'
+          and thread_id is not null and latest_version>0 and not deleting
           and not exists(select 1 from transcript_items where id='app:'||a.id limit 1) limit 1)
         or exists(select 1 from transcript_items i join messages m on m.id=i.message_id
           where i.thread_id<>m.thread_id limit 1)

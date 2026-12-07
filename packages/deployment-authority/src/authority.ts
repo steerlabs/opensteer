@@ -66,8 +66,9 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  * 69 projects server tool receipts by canonical plugin ID with their server selector.
  * 73 binds plugin pages to their own connections and adds owner calls.
  * 74 moves cloud publishing onto plugin commands with exact operation IDs and pinned versions.
- * 75 lists every plugin in one catalogue (pages, servers, shares, numbered versions), adds plugin
- *    tabs and transcript cards, and drops the folder form of plugins.install.
+ * 75 lists every plugin in one catalogue (pages, servers, shares, numbered versions) under one
+ *    set of grants, adds plugin tabs and transcript cards, and drops the folder form of
+ *    plugins.install.
  */
 export const hostApiVersion = 75;
 export const minimumHostApiVersion = 75;

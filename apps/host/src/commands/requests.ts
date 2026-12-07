@@ -994,9 +994,9 @@ export class CommandRequestService {
         return quoted(
           (
             await database
-              .selectFrom("apps")
+              .selectFrom("pluginRegistryPlugins")
               .select("name")
-              .where("id", "=", id as never)
+              .where("id", "=", id)
               .where("ownerId", "=", owner)
               .executeTakeFirst()
           )?.name,

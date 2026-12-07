@@ -81,13 +81,13 @@ describe("what a covering resource covers, as a screen shows it", () => {
     } as const;
     const server = {
       kind: "plugin",
-      target: { kind: "local-server", serverId: "isv_00000000-0000-4000-8000-0000000000ee" },
+      target: { kind: "installed", pluginId: "app_00000000-0000-4000-8000-0000000000ee" },
       deviceId: mac,
     } as const;
     expect(coveringCovers(whole, homed, devices)).toBe(true);
     expect(coveringCovers(whole, away, devices)).toBe(false);
     expect(coveringCovers(whole, macApp, devices)).toBe(true);
-    expect(coveringCovers(whole, server, devices)).toBe(true);
+    expect(coveringCovers(whole, server, devices)).toBe(false);
     expect(coveringCovers(whole, installed, devices)).toBe(false);
     expect(coveringCovers(whole, { kind: "guest-browser", deviceId: mac }, devices)).toBe(true);
     expect(coveringCovers(apps, macApp, devices)).toBe(true);

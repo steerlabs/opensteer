@@ -29,6 +29,7 @@ import { TriggerService } from "../triggers/trigger-service.js";
 import { TabService } from "../tabs/tab-service.js";
 import { AppService } from "../apps/app-service.js";
 import { LocalServerRegistry } from "../local-servers/local-server-registry.js";
+import { CommandTools } from "../mcp/handlers/commands.js";
 import { startBrowserRuntime } from "../browser/browser-runtime.test-support.js";
 import { agentCommandAdmission, agentCommandScope, dispatchCommand } from "./dispatch.js";
 import type { CommandRegistry } from "./registry.js";
@@ -140,6 +141,10 @@ const decided: Readonly<Record<string, string>> = {
     "the test's Home has no address other people can reach: the grant was admitted and then refused there (conflict), as app.start is by the offline apps computer",
   "plugins.remove / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+  "plugins.workflow.start / own-supervised":
+    "the resource-update tool is offered for schedules in Supervised and still requires Full access for workflow actions",
+  "plugins.workflow.stop / own-supervised":
+    "the resource-update tool is offered for schedules in Supervised and still requires Full access for workflow actions",
   "plugins.install / selected-not":
     "differs from the tool at f4d789f84: a grant holding nothing has no tool server today; a new plugin is outside the grant and the door asks for more (the table's (d))",
   "tab.organize (into a new group) / everything":
@@ -561,31 +566,47 @@ async function setUpParity() {
     const pages = {} as Record<Caller, string>;
     const page = async (caller: Caller) => {
       const id = `app_${randomUUID()}` as never;
-      await host.store.database
-        .insertInto("apps")
-        .values({
-          id,
-          computerId: appsComputer.runnerId,
-          ownerId: owner,
-          threadId: null,
-          runId: null,
-          name: `Parity page ${caller}`,
-          creationKey: id,
-          latestVersion: 1,
-        })
-        .execute();
-      await host.store.database
-        .insertInto("appVersions")
-        .values({
-          appId: id,
-          version: 1,
-          sha256: "a".repeat(64),
-          sizeBytes: 10,
-          server: null,
-          createdByRun: full.runId as never,
-          publishKey: id,
-        })
-        .execute();
+      const now = new Date();
+      await host.store.database.transaction().execute(async (tx) => {
+        await tx
+          .insertInto("pluginRegistryPlugins")
+          .values({
+            id,
+            source: { kind: "app", computerId: appsComputer.runnerId },
+            namespace: null,
+            description: null,
+            originConnectionId: null,
+            activeVersion: 1,
+            activeVersionBase: null,
+            ownerId: owner,
+            threadId: null,
+            runId: null,
+            name: `Parity page ${caller}`,
+            createdAt: now,
+            updatedAt: now,
+            creationKey: id,
+            latestVersion: 1,
+          })
+          .execute();
+        await tx
+          .insertInto("pluginRegistryVersions")
+          .values({
+            pluginId: id,
+            version: 1,
+            sandbox: null,
+            pages: { sha256: "a".repeat(64), sizeBytes: 10 },
+            pageSource: "pages",
+            packageDigest: null,
+            packageFormat: null,
+            packageManifest: null,
+            publishCallerKey: null,
+            server: null,
+            createdByRun: full.runId as never,
+            publishKey: id,
+            createdAt: now,
+          })
+          .execute();
+      });
       return (pages[caller] = id);
     };
     /**
@@ -601,7 +622,7 @@ async function setUpParity() {
         .execute();
     };
     /** Its turn back, and the asks the scenario opened declined by the person. */
-    const settleAsks = async () => {
+    const settleAsks = async (commandType = "app.access.%") => {
       await host.store.database
         .updateTable("runs")
         .set({ phase: "turn" })
@@ -611,7 +632,7 @@ async function setUpParity() {
         .selectFrom("requests")
         .select("id")
         .where("status", "=", "pending")
-        .where(sql<string>`command->>'type'`, "like", "app.access.%")
+        .where(sql<string>`command->>'type'`, "like", commandType)
         .execute();
       for (const { id } of asks)
         await asPerson({
@@ -978,14 +999,16 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "plugins.schedule.configure",
         tool: "opensteer_plugin_resource_update",
-        after: () =>
-          plugins.resourcesUpdate(
-            {
-              pluginId: featured.pluginId,
-              change: { action: "schedule.configure", schedule: "tick", enabled: false },
-            } as never,
-            personally,
-          ),
+        before: askAtOnce,
+        after: async () => {
+          await settleAsks("plugins.schedule.configure");
+          await asPerson({
+            type: "plugins.schedule.configure",
+            pluginId: featured.pluginId,
+            schedule: "tick",
+            enabled: false,
+          });
+        },
         args: () => ({
           pluginId: featured.pluginId,
           change: { action: "schedule.configure", schedule: "tick", enabled: true },
@@ -1579,6 +1602,10 @@ export default defineApp({}, { tools: router({ tick }),
       type: "plugins.remove",
       pluginId: (input as { plugin: string }).plugin,
     }));
+    intercept(CommandTools.prototype, "opensteer_command", ([call]) => {
+      const { command } = (call as { input: { command: Record<string, unknown> } }).input;
+      return command.type === "plugins.schedule.configure" ? command : undefined;
+    });
     intercept(plugins, "resourcesUpdate", ([input]) => {
       const { pluginId, change } = input as {
         pluginId: string;
@@ -1586,7 +1613,6 @@ export default defineApp({}, { tools: router({ tick }),
       };
       const { action, key: _key, ...rest } = change;
       const type = {
-        "schedule.configure": "plugins.schedule.configure",
         "workflow.start": "plugins.workflow.start",
         "workflow.stop": "plugins.workflow.stop",
         "webhook.remove": "plugins.webhook.remove",

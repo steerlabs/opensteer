@@ -202,7 +202,7 @@ export async function publishThreadCard(
   mutation: PersonalMutation,
   card: Pick<
     Insertable<TranscriptItemTable>,
-    "id" | "threadId" | "runId" | "kind" | "delegationId" | "appId" | "createdAt" | "view"
+    "id" | "threadId" | "runId" | "kind" | "delegationId" | "pluginId" | "createdAt" | "view"
   >,
   move = false,
 ) {

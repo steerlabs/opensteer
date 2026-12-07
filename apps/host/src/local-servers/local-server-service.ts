@@ -465,7 +465,7 @@ export class LocalServerService {
   async stopConnectionServer(
     attempt: PluginServerHandoff & { readonly id: string },
   ): Promise<"ended" | "contact-lost"> {
-    const serverId = attempt.resourceId as IntegrationServerId;
+    const serverId = (attempt.transportResourceId ?? attempt.resourceId) as IntegrationServerId;
     return this.#computerApps.withRunnerAdmission(attempt.runnerId, async () => {
       const fenced = await this.#store.localMcp.fenceConnectionServer(serverId, attempt.id, false);
       if (fenced) this.clients.dropServer(serverId);

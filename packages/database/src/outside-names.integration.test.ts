@@ -431,7 +431,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
       await database
         .selectFrom("transcriptItems")
         .select("view")
-        .where("appId", "=", published.appId)
+        .where("pluginId", "=", published.appId)
         .execute(),
     );
     // 1. Connected agent's own tool results: task list page, task read, and app list.

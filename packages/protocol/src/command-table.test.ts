@@ -162,10 +162,9 @@ describe("the command table", () => {
     expect(classOf(defaults, { accessMode: "approval-required" })).toBe("preference");
     expect(classOf(defaults, { accessMode: "full-access" })).toBe("the store decides");
     const schedule = "plugins.schedule.configure";
-    expect(classOf(schedule, { enabled: true, approvalMode: "automatic" })).toBe("approve");
-    expect(classOf(schedule, { enabled: false, approvalMode: "automatic" })).toBe("approve");
-    // Left out, the store's default may be automatic (D5); browser approval says it is not.
-    expect(classOf(schedule, { enabled: true })).toBe("approve");
+    expect(classOf(schedule, { enabled: true, approvalMode: "automatic" })).toBe("widen-self");
+    expect(classOf(schedule, { enabled: false, approvalMode: "automatic" })).toBe("narrow");
+    expect(classOf(schedule, { enabled: true })).toBe("widen-self");
     expect(classOf(schedule, { enabled: true, approvalMode: "browser" })).toBe("widen-self");
     expect(classOf(schedule, { enabled: false, approvalMode: "browser" })).toBe("narrow");
     expect(classOf("connection.authorize", { decision: { kind: "deny" } })).toBe("narrow");
@@ -210,13 +209,13 @@ describe("the command table", () => {
     expect(faceOf("trigger.update", { input: { name: "New" } }).fullAccess).toBe(true);
   });
 
-  it("treats a schedule whose approval is left out as one that may approve itself (D5)", () => {
+  it("enables a schedule under the enabler’s lineage regardless of the old approval input", () => {
     const row = commandTable["plugins.schedule.configure"] as unknown as {
       face: (c: unknown) => number;
       faces: readonly { class: string }[];
     };
     const classOf = (input: Record<string, unknown>) => row.faces[row.face(input)]!.class;
-    expect(classOf({ enabled: true })).toBe("approve");
+    expect(classOf({ enabled: true })).toBe("widen-self");
     expect(classOf({ enabled: true, approvalMode: "browser" })).toBe("widen-self");
     expect(classOf({ enabled: false })).toBe("narrow");
   });

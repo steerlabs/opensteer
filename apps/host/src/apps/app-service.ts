@@ -114,6 +114,7 @@ import { DeviceAccessRefusal, requireRunnerDeviceAccess } from "../administratio
 import { answeredMcpError } from "../local-servers/mcp-clients.js";
 import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { isRecord } from "@opensteer/shared/isRecord";
 
 /** Who asks: the person from a client, an agent from its Run, or an automation script. */
 export type AppActor =
@@ -669,6 +670,7 @@ export class AppService {
     expectedVersion: number,
     target: RunnerId,
     operationKey: string,
+    keepActiveVersion = false,
   ): Promise<number> {
     const owner = ownerOf(actor);
     const id = parseAppId(appId);
@@ -677,8 +679,29 @@ export class AppService {
       const scope = { threadId: null, runId: null, userId: owner };
       const callerKey = actor.kind === "command" ? actor.authority.caller.key : `person:${owner}`;
       const publishKey = JSON.stringify(["place", callerKey, id, operationKey]);
+      const placementReceipt = keepActiveVersion
+        ? {
+            requestedBy: owner,
+            type: "plugins.server.place",
+            idempotencyKey: publishKey,
+            authoritySource:
+              actor.kind === "command"
+                ? actor.authority.identity.authoritySource
+                : { kind: "person" },
+            request: { pluginId: id, version: expectedVersion, computerId: target },
+          }
+        : undefined;
       const prepared = await (async () => {
         await this.#admit(actor, {}, placement);
+        if (placementReceipt) {
+          const receipt = await replayAdministrationCommand(
+            this.#options.apps.database,
+            placementReceipt,
+          );
+          const recorded = receipt?.result;
+          if (isRecord(recorded) && typeof recorded.version === "number")
+            return { version: recorded.version };
+        }
         const replay = await this.#options.apps.publication(null, publishKey);
         if (replay) return { version: replay.version };
         const app = await this.#options.apps.get(owner, id);
@@ -695,6 +718,13 @@ export class AppService {
         const home = await this.#options.agentHome();
         let descriptor = server;
         if (!server.snapshotDigest) {
+          if (keepActiveVersion)
+            throw new OpensteerError({
+              code: "conflict",
+              reason: "source-required",
+              message:
+                "Publish a snapshot from Agent home to move this server to another computer.",
+            });
           await this.#admit(actor, {}, { runnerId: home.computerId, purpose: "files" as const });
           descriptor = {
             ...server,
@@ -753,7 +783,8 @@ export class AppService {
           appId: id,
           name: app.name,
           publishKey,
-          expectedVersion: app.latestVersion + 1,
+          expectedVersion: keepActiveVersion ? expectedVersion : app.latestVersion + 1,
+          ...(placementReceipt ? { placementReceipt } : {}),
           ...(app.version.bundle && app.version.sizeBytes !== null
             ? { bundle: { manifest: app.version.bundle, totalBytes: app.version.sizeBytes } }
             : app.version.sha256 && app.version.sizeBytes !== null
@@ -2499,7 +2530,12 @@ export class AppService {
     )
       return "contact-lost";
     try {
-      await this.#halt(attempt.runnerId, appId, attempt.generation, computer.connection);
+      await this.#halt(
+        attempt.runnerId,
+        parseAppId(attempt.transportResourceId ?? appId),
+        attempt.generation,
+        computer.connection,
+      );
       const record = await this.#options.apps.record(appId);
       if (record) this.#options.changed(record.ownerId, [appId], appRuntimeChange);
       return "ended";
@@ -2618,13 +2654,15 @@ export class AppService {
   /**
    * Reconciles the computer's complete desired set before app connects are allowed.
    * A fresh Runner holds no trusted state, so running intent restarts here.
+   * Reports whether the reconciled connection can still be used for publication cleanup.
    */
-  async onRunnerConnected(computerId: RunnerId): Promise<void> {
+  async onRunnerConnected(computerId: RunnerId): Promise<boolean> {
     const connection = this.#options.tunnels.connection(computerId);
-    if (!connection) return;
+    if (!connection) return false;
     const computer: Computer = { connection, synced: this.#reconcile(computerId, connection) };
     this.#computers.set(computerId, computer);
     await computer.synced;
+    return !connection.signal.aborted && this.#computers.get(computerId) === computer;
   }
 
   /** Servers on a lost connection are offline; the Runner's own cleanup stops them. */

@@ -1,5 +1,5 @@
 import type { OpensteerStore } from "@opensteer/database";
-import { requireSelfDeviceId } from "@opensteer/database";
+import { PluginRegistryStore, requireSelfDeviceId } from "@opensteer/database";
 import { normalizeToolError } from "@opensteer/agent-tools";
 import {
   AppIdSchema,
@@ -1034,17 +1034,9 @@ export class TabService implements TabServicePort {
           await this.options.authorize(actor, target, tx);
           await this.options.authorize(actor, write, tx);
           if (target.kind === "app") {
-            const current = await tx
-              .selectFrom("apps")
-              .select([
-                "deleting",
-                "computerId",
-                "latestVersion",
-                "activeVersion",
-                "activeVersionBase",
-              ])
-              .where("id", "=", target.appId)
-              .where("ownerId", "=", ownerId)
+            const current = await new PluginRegistryStore(tx)
+              .placements(ownerId)
+              .where("plugin.id", "=", target.appId)
               .executeTakeFirst();
             if (
               !current ||
@@ -1052,19 +1044,12 @@ export class TabService implements TabServicePort {
               (await requireSelfDeviceId(tx, current.computerId)) !== write.computerId
             )
               notFound();
-            const servedVersion =
-              current.activeVersion !== null && current.activeVersionBase === current.latestVersion
-                ? current.activeVersion
-                : current.latestVersion;
-            if (servedVersion !== appFence!.version) conflict();
-            if (appFence!.generation !== null) {
-              const server = await tx
-                .selectFrom("appServers")
-                .select("generation")
-                .where("appId", "=", target.appId)
-                .executeTakeFirst();
-              if (Number(server?.generation) !== appFence!.generation) conflict();
-            }
+            if (current.activeVersion !== appFence!.version) conflict();
+            if (
+              appFence!.generation !== null &&
+              Number(current.generation) !== appFence!.generation
+            )
+              conflict();
           }
         },
         target,

@@ -877,7 +877,9 @@ export const makeApps = (
               set: { name: renamed.name, slug: renamed.slug },
             })
             .pipe(Effect.mapError(appWriteFailure(renamed)));
-          return yield* project(tx, renamed);
+          const projected = yield* project(tx, renamed);
+          if (lifecycle?.appRenamed) yield* lifecycle.appRenamed(projected);
+          return projected;
         }),
       ).pipe(Effect.withSpan("sdk.apps.rename")),
     remove: (input: Parameters<PluginEngine["apps"]["remove"]>[0]) =>

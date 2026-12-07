@@ -11,12 +11,16 @@ import { TriggerViewSchema } from "@opensteer/triggers/models";
 import { sql, type Kysely } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import { AppStore } from "./app-store.js";
+import { migrateToLatest } from "./migrations.js";
 import { createBrowserProfile } from "./browser-session-store.js";
 import { PERSONAL_TEAM_BASELINE_SQL } from "./baseline-schema.js";
 import { chatRoutesEndMigrationName } from "./chat-routes-end-migration.js";
 import type { LineageAttempt } from "./connection-disconnect.js";
-import { replayMigrations } from "./migration-replay.test-support.js";
+import {
+  historicalPluginSchema,
+  initializePluginHistory,
+  replayMigrations,
+} from "./migration-replay.test-support.js";
 import { removePlatformVerificationMigrationName } from "./platform-verification-removal-migration.js";
 import { chatEndedMessage, lineagePersonalContext } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -78,7 +82,10 @@ async function replayFromChatRoutesEnd(database: Kysely<DatabaseSchema>): Promis
   );
 }
 
-describeStore("the update ends chat routes, and the work they ran keeps what it had", (it) => {
+const describeHistory: typeof describeStore = (name, body) =>
+  describeStore(name, body, initializePluginHistory);
+
+describeHistory("the update ends chat routes, and the work they ran keeps what it had", (it) => {
   it("ties work that ran without personal context to an ended row, keeps the person's own, and cancels what routes queued", async ({
     storeFixture,
   }) => {
@@ -657,6 +664,7 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
 
     // Ordinary Disconnect cleanup sweeps the hidden row: interrupts the running Run with evidence
     // and cancels the pending Request.
+    await migrateToLatest(database);
     const stoppedAttempts: LineageAttempt[] = [];
     const driven = await store.driveConnectionCleanups({
       stopper: {
@@ -822,18 +830,19 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
     );
 
     // 4. apps + transcript_items (app card), triggers, browser_profiles, messages.author
-    const apps = new AppStore(database);
-    const app = await apps.commit({
-      html: { sha256: "0".repeat(64), sizeBytes: 12 },
-      name: "Clean app",
-      publishKey: "routes-end-names-app",
-      scope: {
-        environmentId: running.environmentId,
-        userId: running.userId,
-        runId: running.run.id,
-        threadId: running.threadId,
-      },
-    });
+    const appId = `app_${crypto.randomUUID()}` as const;
+    await sql`insert into apps (id, owner_id, computer_id, thread_id, run_id, name, latest_version)
+    values (${appId}, ${running.userId}, ${running.runnerId}, ${running.threadId}, ${running.run.id}, 'Clean app', 1)`.execute(
+      database,
+    );
+    await sql`insert into app_versions (app_id, version, sha256, size_bytes, publish_key, created_by_run)
+    values (${appId}, 1, ${"0".repeat(64)}, 12, 'routes-end-names-app', ${running.run.id})`.execute(
+      database,
+    );
+    await sql`insert into transcript_items (id, thread_id, run_id, app_id, kind, position, revision,
+    visible, is_turn_start, created_at, view)
+    values (${`app:${appId}`}, ${running.threadId}, ${running.run.id}, ${appId}, 'app',
+      999999, 1, true, false, now(), '{"title":"Clean app"}')`.execute(database);
     const triggers = new TriggerStore(database);
     const { trigger } = await triggers.create({
       actorThreadId: null,
@@ -906,9 +915,9 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
       where id = ${fixture.thread.id}`.execute(database);
     await sql`update threads set title = ${"\u00A0\u2003\u3000"}
       where id = ${running.threadId}`.execute(database);
-    await sql`update apps set name = ${rloWithWriting} where id = ${app.appId}`.execute(database);
+    await sql`update apps set name = ${rloWithWriting} where id = ${appId}`.execute(database);
     await sql`update transcript_items set view = jsonb_set(view, '{title}', to_jsonb(${rloWithWriting}::text))
-      where app_id = ${app.appId} and kind = 'app'`.execute(database);
+      where app_id = ${appId} and kind = 'app'`.execute(database);
     await sql`update triggers set name = ${hundredEmoji} where id = ${trigger.id}`.execute(
       database,
     );
@@ -1000,13 +1009,17 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
     );
     expect(blankThread.title).toBe("Task");
 
-    expect((await apps.get(running.userId, app.appId)).name).toBe(outsideName(rloWithWriting, 160));
-    const appCard = await database
-      .selectFrom("transcriptItems")
-      .select("view")
-      .where("appId", "=", app.appId)
-      .where("kind", "=", "app")
-      .executeTakeFirstOrThrow();
+    expect(
+      await historicalPluginSchema(database)
+        .selectFrom("apps")
+        .select("name")
+        .where("id", "=", appId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ name: outsideName(rloWithWriting, 160) });
+    const appCard = (
+      await sql<{ view: unknown }>`select view from transcript_items
+    where app_id = ${appId} and kind = 'app'`.execute(database)
+    ).rows[0]!;
     expect((appCard.view as { title?: string }).title).toBe(outsideName(rloWithWriting, 160));
 
     const triggerDetail = await triggers.getForOwner(
@@ -1332,6 +1345,7 @@ describeStore("the update ends chat routes, and the work they ran keeps what it 
     expect(ended).not.toBeNull();
 
     // Ordinary Disconnect cleanup sweeps all four waiting/awaiting-approval inputs with zero failures.
+    await migrateToLatest(database);
     const driven = await store.driveConnectionCleanups({
       stopper: { stop: async () => "ended" },
     });

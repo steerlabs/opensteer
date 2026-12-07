@@ -79,9 +79,9 @@ export function engineInventoryEmpty(
     if (relation.rows[0]?.present === false) return true;
     if (kind === "apps" && owner === pluginOwnerId && relation.rows[0]?.registry) {
       const { rows } = await client.query<{ empty: boolean }>(
-        `select not exists (select 1 from public.plugin_registry_ids mapping
-          join public.plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
-          where mapping.kind = 'engine' and not plugin.deleting) as empty`,
+        `select not exists (select 1 from public.plugin_registry_plugins plugin
+          where plugin.source->>'kind' in ('engine', 'catalog', 'files', 'mcp', 'graphql', 'openapi')
+            and not plugin.deleting) as empty`,
       );
       return rows[0]?.empty === true;
     }
@@ -124,11 +124,10 @@ export async function engineActiveVersions(
       schema.registry && owner === pluginOwnerId
         ? await client.query<{ id: string; active_deployment: string | null }>(
             `select plugin.id, version.sandbox->>'deploymentId' as active_deployment
-             from public.plugin_registry_ids mapping
-             join public.plugin_registry_plugins plugin on plugin.id = mapping.plugin_id
+             from public.plugin_registry_plugins plugin
              join public.plugin_registry_versions version
                on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
-             where mapping.kind = 'engine' and version.sandbox is not null and not plugin.deleting`,
+             where version.sandbox is not null and not plugin.deleting`,
           )
         : await client.query<{ id: string; active_deployment: string | null }>(
             `SELECT id, active_deployment FROM plugin_engine.plugin_engine_apps
@@ -323,14 +322,6 @@ export const migrateEngineProduct = (sql: SqlClient.SqlClient) =>
     scope text NOT NULL, consent text NOT NULL, owner_user_id text, local_attempt text, account_binding jsonb
   )`),
       ),
-      Effect.andThen(
-        sql.unsafe(`do $$
-        begin
-          if to_regprocedure('public.install_engine_plugin_registry_adapter()') is not null then
-            perform public.install_engine_plugin_registry_adapter();
-          end if;
-        end $$`),
-      ),
     );
 
 export const unknownEnginePageDeclarations = (
@@ -361,15 +352,14 @@ export const recordEnginePageDeclaration = (
   update public.plugin_registry_versions version
     set sandbox = jsonb_set(version.sandbox, '{hasPage}', to_jsonb(${hasPage}::boolean)),
       page_source = (case when ${hasPage}::boolean then 'sandbox' else null end)
-  from public.plugin_registry_version_ids backend
-  where backend.plugin_id = ${plugin} and backend.legacy_version_id = ${deployment}
-    and (version.plugin_id, version.version) = (backend.plugin_id, backend.version)
+  where version.plugin_id = ${plugin} and version.sandbox is not null
+    and version.sandbox->>'deploymentId' = ${deployment}
     and version.sandbox->'hasPage' = 'null'::jsonb`;
 
 const engineStorageColumns = {
   plugin_engine_apps: ["id", "active_deployment"],
   plugin_engine_accounts: ["id"],
-  plugin_engine_schedules: ["id", "enabled", "active_run", "next_at", "approval_mode"],
+  plugin_engine_schedules: ["id", "enabled", "active_run", "next_at"],
   plugin_engine_scheduled_runs: [
     "id",
     "schedule_id",

@@ -1507,15 +1507,15 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const target = await h.secondComputer();
       // Its Runner's stop is not driven here: the server is recorded stopped, as the stop leaves it.
       await h.database
-        .updateTable("appServers")
+        .updateTable("pluginServers")
         .set({ desiredState: "stopped" })
-        .where("appId", "=", pluginId)
+        .where("pluginId", "=", pluginId)
         .execute();
       const app = await h.apps.get(h.ownerId, pluginId);
       const { generation } = await h.database
-        .selectFrom("appServers")
+        .selectFrom("pluginServers")
         .select("generation")
-        .where("appId", "=", pluginId)
+        .where("pluginId", "=", pluginId)
         .executeTakeFirstOrThrow();
       await h.apps.commit({
         scope: h.scope,
@@ -1569,9 +1569,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       await h.visit(pluginId);
       const links = () =>
         h.database
-          .selectFrom("appAccess")
+          .selectFrom("pluginAccess")
           .select(["id", "revokedAt"])
-          .where("appId", "=", pluginId)
+          .where("pluginId", "=", pluginId)
           .where("externalLink", "is not", null)
           .execute();
       expect(await links()).toMatchObject([{ revokedAt: null }]);

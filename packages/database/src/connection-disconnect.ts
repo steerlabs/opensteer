@@ -5,9 +5,7 @@ import {
   OpensteerError,
   CommandIdSchema,
   ThreadAccessModeSchema,
-  agentGrantAccess,
   type AgentOperationId,
-  agentOperationGrantTarget,
   type AgentOperationTarget,
   type AgentSessionId,
   type BrowserSessionId,
@@ -44,6 +42,8 @@ import {
 } from "./connection-liveness.js";
 import {
   ConnectionWaiting,
+  executionGrantAccess,
+  agentOperationGrantTarget,
   grantAsHeld,
   grantCoverage,
   intersectHeldGrants,
@@ -443,7 +443,7 @@ export async function connectionAttempts(
       const withdrawn = sessionTargets?.some(({ target: operationTarget, effect }) => {
         const target = agentOperationGrantTarget(operationTarget);
         if (target.kind === "device") return false;
-        const access = agentGrantAccess(currentGrant, target);
+        const access = executionGrantAccess(currentGrant, target);
         return !access || (effect === "write" && access !== "read-write");
       });
       return withdrawn ? [attempt] : [];

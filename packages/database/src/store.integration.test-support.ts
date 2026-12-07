@@ -2,7 +2,8 @@ import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 export { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { findActiveBrowserSessionForPerson } from "./browser-session-store.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { sql } from "kysely";
+import { sql, type Kysely } from "kysely";
+import type { DatabaseSchema } from "./schema.js";
 import type {} from "./channel-store.js";
 import {
   createChannelId,
@@ -77,7 +78,9 @@ export interface PersonalRunFixturePort {
     readonly runnerBootId: string;
   }>;
 }
-export async function createStoreFixture() {
+export async function createStoreFixture(
+  initialize?: (database: Kysely<DatabaseSchema>) => Promise<void>,
+) {
   const clone = await cloneTestDatabase("host");
   try {
     const { database } = await ownTestDatabaseProducer(clone.url, async () => {
@@ -88,6 +91,7 @@ export async function createStoreFixture() {
       });
       return { database, close: () => database.destroy() };
     });
+    await initialize?.(database);
     const { OpensteerStore } = await import("./store.js");
     const reactions: import("./personal-mutation.js").PersonalCommitReaction[] = [];
     const commitListeners = new Set<(head: string, scopes: ReadonlySet<string>) => void>();
@@ -809,8 +813,25 @@ const storeTest = it.extend<{ storeFixture: StoreFixture }>({
     await use(fixture);
   },
 });
-export function describeStore(name: string, body: (test: typeof storeTest) => void): void {
-  describe(name, () => body(storeTest));
+export function describeStore(
+  name: string,
+  body: (test: typeof storeTest) => void,
+  initialize?: (database: Kysely<DatabaseSchema>) => Promise<void>,
+): void {
+  describe(name, () =>
+    body(
+      initialize
+        ? storeTest.extend({
+            storeFixture: async ({ task }, use) => {
+              const started = performance.now();
+              const fixture = await createStoreFixture(initialize);
+              recordTestDatabaseSetup(task, started);
+              await use(fixture);
+            },
+          })
+        : storeTest,
+    ),
+  );
 }
 
 export function testReadyHarnessCatalog(harnessInstanceId: HarnessInstanceId) {

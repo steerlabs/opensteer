@@ -31,7 +31,7 @@ import {
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import type { Command } from "@opensteer/protocol/command-table";
-import { sql, type Kysely } from "kysely";
+import { type Kysely } from "kysely";
 import {
   createIntegrationId,
   pluginDeviceFromManifest,
@@ -302,8 +302,6 @@ export class LocalServerRegistry {
       const { result, applied } = await store.administer(administration, async (scoped) => {
         await scoped.plugins.assertCanRemove(pluginId, actor);
         await authorize?.();
-        // Plugin writes precede installation locks, as they do on install and update.
-        await scoped.plugins.remove(pluginId);
         const changes = [];
         for (const installation of installations)
           changes.push(
@@ -313,6 +311,7 @@ export class LocalServerRegistry {
               requestId,
             }),
           );
+        await scoped.plugins.remove(pluginId);
         return { pluginId, changes };
       });
       if (!applied) return;
@@ -508,9 +507,6 @@ export class LocalServerRegistry {
                 );
                 if (bind)
                   applyBinding = async () => {
-                    await sql`set constraints mirror_registry_local_source, mirror_registry_local_secret immediate`.execute(
-                      transaction,
-                    );
                     const plugin = await registry.packageServer(input.actorUserId, pluginId);
                     if (!plugin?.activeVersion) throw refused("not_found", commandNotFoundMessage);
                     await bind(plugin.id, plugin.activeVersion);
@@ -640,15 +636,6 @@ export class LocalServerRegistry {
           const [server] = await store.localMcp.list(mutation.installation.id);
           if (server?.runtimeRequested)
             await localServers.requestState(input.actorUserId, server.id, false);
-          await store.createGrant({
-            ownerUserId: input.actorUserId,
-            createdBy: input.actorUserId,
-            installationId: mutation.installation.id,
-            connectionId: null,
-            access: "read-write",
-            alias: name,
-            isDefault: true,
-          });
         }
       }
       if (unchanged)
@@ -709,6 +696,9 @@ export class LocalServerRegistry {
       await this.#installationDevices(input.installationId),
       async () => {
         await input.authorize?.();
+        for (const server of await store.localMcp.list(input.installationId))
+          if (server.runnerId)
+            await this.#options.localServers.stopForRemoval(input.actorUserId, server.id);
         const removed = await store.uninstall(input);
         await devices.endSessionsForRemovedApps(removed.removedApps);
         return removed;

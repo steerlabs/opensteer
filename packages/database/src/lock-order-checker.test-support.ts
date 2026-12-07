@@ -254,6 +254,13 @@ function classify(sql: string): {
     for (let j = 0; j < i; j++) {
       const token = ts[j]!;
       if (token.depth !== depth) continue;
+      // IS [NOT] DISTINCT FROM compares values without introducing a relation.
+      if (
+        token.text === "from" &&
+        ts[j - 1]?.text === "distinct" &&
+        (ts[j - 2]?.text === "is" || (ts[j - 2]?.text === "not" && ts[j - 3]?.text === "is"))
+      )
+        continue;
       if (["from", "join"].includes(token.text)) {
         inFrom = true;
         const target = relation(ts, j + 1);
@@ -631,7 +638,7 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
       }
       if (
         procedure === "registry_recheck_runner_placement" &&
-        /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set desired_state = 'stopped', retired = true where plugin_id = plugin_key;/u.test(
+        /order by placement\.plugin_id for no key update of placement\s+loop\s+update plugin_servers set desired_state = 'stopped', retired = true(?:,\s*runtime_requested = false, runtime_failed = false, runtime_start_key = null,\s*runtime_owner_attempt_id = null)? where plugin_id = plugin_key;/u.test(
           byName.get(procedure) ?? "",
         )
       )

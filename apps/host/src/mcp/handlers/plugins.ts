@@ -5,10 +5,8 @@ import { requestResult } from "../request-result.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import type { PluginCaller } from "../../plugins/engine-protocol.js";
 import {
-  agentGrantAccess,
   AgentOperationIdSchema,
   agentOperationHoldMs,
-  agentOperationGrantTarget,
   OpensteerError,
   type ThreadAccessMode,
   type ThreadId,
@@ -19,7 +17,12 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { PluginChange, PluginResourceCategory } from "@opensteer/protocol";
-import type { OpensteerStore, PluginAgentStore } from "@opensteer/database";
+import {
+  commandNotFoundMessage,
+  PluginRegistryStore,
+  type OpensteerStore,
+  type PluginAgentStore,
+} from "@opensteer/database";
 import type { AgentToolHandlers, ToolCall } from "./types.js";
 import { requireRun } from "../operations.js";
 import {
@@ -63,6 +66,7 @@ export class PluginToolHandlers {
     localProviders?: Pick<LocalProviders, "providers">;
     authority: PluginAuthority;
     executions: PluginExecutions;
+    command?: NonNullable<AgentToolHandlers["opensteer_command"]>;
     sessions?: () => AgentSessionService;
     store: OpensteerStore;
     settings: PluginAgentStore;
@@ -119,11 +123,11 @@ export class PluginToolHandlers {
     const access = (id: string) => {
       const configured = settings.find((s) => s.pluginId === id)?.access ?? "all";
       if (caller.kind !== "connection" || configured === "off") return configured;
-      const granted = agentGrantAccess(caller.grant, {
-        kind: "plugin",
-        target: pluginGrantTarget(id),
-      });
-      return !granted ? "off" : granted === "read" ? "read-only" : configured;
+      return grantHolds(caller.grant, id, true)
+        ? configured
+        : grantHolds(caller.grant, id, false)
+          ? "read-only"
+          : "off";
     };
     const filter = {
       ...(c.input.hasPage === undefined ? {} : { hasPage: c.input.hasPage }),
@@ -513,11 +517,21 @@ export class PluginToolHandlers {
         .where("state", "=", "completed")
         .executeTakeFirst();
       if (!receipt?.targetGeneration) throw unavailable();
-      const receiptTarget = agentOperationGrantTarget(receipt.target);
+      const receiptTarget = receipt.target.grant;
       if (receiptTarget.kind !== "plugin") throw unavailable();
       const originTarget = canonicalJson(receiptTarget.target);
-      const provider = (await providers()).find(
-        (item) => canonicalJson(pluginGrantTarget(item.id)) === originTarget,
+      const pinnedServerId = receipt.target.serverId
+        ? (
+            await new PluginRegistryStore(o.store.database).serverBackend(
+              caller.userId,
+              receipt.target.serverId,
+            )
+          )?.legacyId
+        : undefined;
+      const provider = (await providers()).find((item) =>
+        receipt.target.serverId
+          ? item.id === `app_server_${pinnedServerId}`
+          : canonicalJson(pluginGrantTarget(item.id)) === originTarget,
       );
       if (provider?.version !== receipt.targetGeneration) throw unavailable();
       continuation = { taskId, row };
@@ -530,8 +544,14 @@ export class PluginToolHandlers {
         readOnly: true,
       };
     }
-    const grant = { kind: "plugin", target: pluginGrantTarget(target.plugin) } as const;
     if (!(await holds(target.plugin, !target.readOnly || continuationWrites))) throw unavailable();
+    const serverId = target.plugin.startsWith("app_server_")
+      ? target.plugin.slice("app_server_".length)
+      : undefined;
+    const registry = new PluginRegistryStore(o.store.database);
+    const pluginId = serverId ? await registry.localServerId(serverId) : target.plugin;
+    if (!pluginId) throw unavailable();
+    const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;
     if (continuation) {
       const { taskId } = continuation;
       let { row } = continuation;
@@ -571,7 +591,12 @@ export class PluginToolHandlers {
       operationKey: call.operationKey,
       tool,
       input: call.input,
-      target: { grant, name: target.name.slice(0, 255), device: null },
+      target: {
+        grant,
+        ...(serverId ? { serverId: pluginId } : {}),
+        name: target.name.slice(0, 255),
+        device: null,
+      },
       targetGeneration: target.version,
       effect: target.readOnly ? "read" : "write",
       calls,
@@ -865,12 +890,27 @@ export class PluginToolHandlers {
         ),
       opensteer_plugin_resource_update: async (c) => {
         const change = c.input.change;
-        if (
-          callerLineage(c.caller) &&
-          (change.action === "workflow.start" ||
-            change.action === "schedule.run" ||
-            (change.action === "schedule.configure" && change.enabled))
-        )
+        if (change.action === "schedule.configure") {
+          if (!o.command)
+            throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+          await c.checkLive?.();
+          return o.command({
+            caller: c.caller,
+            operationKey: c.operationKey,
+            input: {
+              command: {
+                type: "plugins.schedule.configure",
+                pluginId: c.input.pluginId,
+                schedule: change.schedule,
+                enabled: change.enabled,
+              },
+            },
+          });
+        }
+        const lineage = callerLineage(c.caller);
+        if (c.caller.accessMode !== "full-access" || lineage?.grant.scope === "selected")
+          throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+        if (lineage && (change.action === "workflow.start" || change.action === "schedule.run"))
           throw new OpensteerError({
             code: "forbidden",
             message: "Ask the person to start the workflow or schedule themselves.",
@@ -885,15 +925,14 @@ export class PluginToolHandlers {
           c.signal,
         );
         const categories = {
-          "schedule.configure": ["schedules"],
           "schedule.run": ["schedules", "scheduledRuns"],
           "workflow.start": ["workflowRuns"],
           "workflow.stop": ["workflowRuns"],
           "webhook.remove": ["webhooks"],
-        } satisfies Record<typeof c.input.change.action, PluginResourceCategory[]>;
+        } satisfies Record<typeof change.action, PluginResourceCategory[]>;
         o.changed?.(c.caller.userId, {
           pluginIds: [c.input.pluginId],
-          categories: categories[c.input.change.action],
+          categories: categories[change.action],
         });
         return result;
       },

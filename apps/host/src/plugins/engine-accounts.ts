@@ -2,14 +2,18 @@ import type { ResolvedAccounts } from "apps/contracts";
 import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
 export { migrateEngineProduct };
 import { createHash } from "node:crypto";
-import { OpensteerError, UserIdSchema } from "@opensteer/core";
+import { OpensteerError, UserIdSchema, type UserId } from "@opensteer/core";
+import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
+import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
+import { isRecord } from "@opensteer/shared/isRecord";
 import {
   AgentConnectionStore,
-  PluginRegistryStore,
+  type DatabaseSchema,
   type AuthoritySubject,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option, Schema } from "effect";
+import { sql as query, type Transaction } from "kysely";
 import type { SqlClient } from "effect/sql";
 import type { SandboxPublication } from "./engine-protocol.js";
 import {
@@ -83,6 +87,66 @@ const canonical = (value: unknown): string =>
       : field,
   );
 
+/** Keep backend identities stable while writing the Home catalogue in the engine transaction. */
+async function writeEngineIdentity(
+  tx: Transaction<DatabaseSchema>,
+  userId: UserId,
+  app: App,
+  origin?: string,
+  originConnectionId?: string,
+) {
+  const namespace = /^(local|plugin)-/u.test(app.slug)
+    ? `plugin-${app.slug.slice(0, 45)}-${createHash("sha256").update(app.slug).digest("hex").slice(0, 8)}`
+    : app.slug;
+  const now = new Date();
+  const kind =
+    origin && ["catalog", "files", "mcp", "graphql", "openapi"].includes(origin)
+      ? origin
+      : undefined;
+  const current = await tx
+    .selectFrom("pluginRegistryPlugins")
+    .selectAll()
+    .where("id", "=", app.id)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (current) {
+    if (current.ownerId !== userId || current.deleting)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    await tx
+      .updateTable("pluginRegistryPlugins")
+      .set({
+        name: app.name,
+        namespace,
+        updatedAt: now,
+        ...(kind ? { source: query`${JSON.stringify({ ...current.source, kind })}::jsonb` } : {}),
+        ...(current.activeVersion === null && originConnectionId ? { originConnectionId } : {}),
+      })
+      .where("id", "=", app.id)
+      .execute();
+    return current;
+  }
+  return tx
+    .insertInto("pluginRegistryPlugins")
+    .values({
+      id: app.id,
+      ownerId: userId,
+      name: app.name,
+      namespace,
+      description: null,
+      source: query`${JSON.stringify({ kind: kind ?? "engine" })}::jsonb`,
+      originConnectionId: originConnectionId ?? null,
+      threadId: null,
+      runId: null,
+      creationKey: null,
+      activeVersion: null,
+      activeVersionBase: null,
+      createdAt: app.createdAt,
+      updatedAt: now,
+    })
+    .returningAll()
+    .executeTakeFirstOrThrow();
+}
+
 export function engineAccounts(options: {
   sql: SqlClient.SqlClient;
   engine: Effect.Effect<PluginEngine>;
@@ -129,6 +193,25 @@ export function engineAccounts(options: {
         result: unknown;
       }>`select result from opensteer_resource_creations where owner = ${owner} and key = ${key} and kind = ${kind}`,
     ).pipe(Effect.map((rows) => rows[0]));
+  const hostRegistryWrite = (
+    write: (tx: Transaction<DatabaseSchema>, userId: UserId) => Promise<unknown>,
+  ) =>
+    Effect.gen(function* () {
+      const [person] = yield* storage(sql<{ owner_id: string }>`
+      select owner_id from public.personal_settings where singleton_key = 'personal'`);
+      if (!person) return;
+      yield* engineHomeTransaction(sql, (database) =>
+        commitPersonalMutation(
+          database,
+          (tx) => write(tx, UserIdSchema.parse(person.owner_id)),
+          undefined,
+          "non-retrying",
+        ),
+      ).pipe(storage);
+    });
+  const writeIdentity = (app: App) =>
+    hostRegistryWrite((tx, userId) => writeEngineIdentity(tx, userId, app));
+
   const rememberCreation = (kind: CreationKind, result: unknown) =>
     Effect.gen(function* () {
       const creation = yield* Creation;
@@ -658,7 +741,13 @@ export function engineAccounts(options: {
         new Set(accounts.filter((account) => account.owner === owner).map((account) => account.id)),
       ),
     connectionCompleting: () => Effect.void,
-    appCreated: (app) => (app.owner === owner ? Effect.void : Effect.fail(new StorageError())),
+    appCreated: (app) =>
+      app.owner !== owner
+        ? Effect.fail(new StorageError())
+        : app.activeVersion === null
+          ? writeIdentity(app)
+          : Effect.void,
+    appRenamed: writeIdentity,
     validateDeployment: (tools, owner, name) =>
       Effect.gen(function* () {
         const publication = yield* PublishSandbox;
@@ -687,47 +776,6 @@ export function engineAccounts(options: {
             origin: creation?.origin,
           });
           const author = yield* InstallAuthor;
-          if (yield* ActivateSandbox)
-            yield* storage(
-              sql`select public.registry_activate_stopped_component(${app.id}, ${version.id})`,
-            );
-          if (publication) {
-            yield* storage(sql`select public.registry_engine_app(${app.id})`);
-            if (publication.server) {
-              const server = publication.server;
-              const claimed = yield* storage(sql<{ plugin_id: string }>`
-              update public.plugin_server_components component set
-                parent_plugin_id = plugin.id, pending_key = null, restore_version = null
-              from public.plugin_registry_plugins plugin, public.plugin_registry_versions backing
-              where plugin.id = ${app.id} and plugin.owner_id = component.owner_id
-                and component.plugin_id = ${server.componentId} and component.pending_key = ${server.pendingKey}
-                and (component.parent_plugin_id is null or component.parent_plugin_id = plugin.id)
-                and (backing.plugin_id, backing.version) = (component.plugin_id, ${server.version})
-                and backing.server is not null and backing.pruned_at is null
-                and exists (select 1 from public.plugin_servers placement where
-                  (placement.plugin_id, placement.version) = (backing.plugin_id, backing.version)
-                  and placement.desired_state = 'stopped')
-              returning component.plugin_id`);
-              if (!claimed[0]) yield* Effect.fail(new StorageError());
-            }
-            yield* storage(sql`update public.plugin_registry_versions as version set
-              pages = ${publication.pages ? JSON.stringify(publication.pages) : null}::jsonb,
-              page_source = ${publication.pageSource},
-              server_component_id = ${publication.server?.componentId ?? null},
-              server_component_version = ${publication.server?.version ?? null},
-              server_component_tool_names = case when ${publication.server?.componentId ?? null}::text is not null
-                then array(select jsonb_array_elements_text(${JSON.stringify(publication.server?.toolNames ?? [])}::jsonb)) end,
-              server = (select source.server from public.plugin_registry_versions source
-                where (source.plugin_id, source.version) =
-                  (${publication.server?.componentId ?? null}, ${publication.server?.version ?? null})),
-              sandbox = jsonb_set(version.sandbox, '{hasPage}', to_jsonb(${publication.sandboxPage}::boolean))
-            from public.plugin_registry_version_ids as mapping
-            where (version.plugin_id, version.version) = (mapping.plugin_id, mapping.version)
-              and mapping.plugin_id = ${app.id} and mapping.legacy_version_id = ${version.id}`);
-            if (publication.originConnectionId)
-              yield* storage(sql`update public.plugin_registry_plugins set origin_connection_id = ${publication.originConnectionId}
-              where id = ${app.id} and origin_connection_id is null`);
-          }
           yield* storage(sql`insert into public.plugin_agent_settings
             (owner_user_id, plugin_id, access, author, version_authors)
           select personal.owner_id, ${app.id}, 'all', chosen.author,
@@ -742,6 +790,8 @@ export function engineAccounts(options: {
           on conflict (owner_user_id, plugin_id) do update set author = excluded.author,
             version_authors = plugin_agent_settings.version_authors || excluded.version_authors`);
         });
+        const creation = yield* Creation;
+        const activation = yield* ActivateSandbox;
         const declared = publication?.binding;
         const [personal] = yield* storage(sql<{ owner_id: string }>`
           select owner_id from public.personal_settings where singleton_key = 'personal'`);
@@ -770,17 +820,208 @@ export function engineAccounts(options: {
                 subject,
                 connection: declared?.connection,
               });
-              await run(recordDeployment);
-              if (!bind) return;
-              if (!publication) await run(sql`select public.registry_engine_app(${app.id})`);
-              const canonical = await new PluginRegistryStore(tx).enginePublishedVersion(
+              const plugin = await writeEngineIdentity(
+                tx,
                 userId,
-                app.id,
-                version.id,
+                app,
+                creation?.origin,
+                publication?.originConnectionId,
               );
-              if (!canonical)
-                throw new Error("Sandbox activation is absent from the plugin registry");
-              await bind(app.id, canonical.version);
+              const saved = await tx
+                .selectFrom("pluginRegistryVersions")
+                .select(["version", "server", "pageSource"])
+                .where("pluginId", "=", app.id)
+                .where(
+                  query<boolean>`sandbox is not null and sandbox->>'deploymentId' = ${version.id}`,
+                )
+                .executeTakeFirst();
+              const numeric = saved?.version ?? plugin.latestVersion + 1;
+              if (!saved) {
+                const server = publication?.server;
+                const preparation = server
+                  ? await tx
+                      .selectFrom("pluginRegistryVersions as version")
+                      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "version.pluginId")
+                      .innerJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
+                      .select([
+                        "version.server",
+                        "plugin.source",
+                        "placement.generation",
+                        "placement.approvedLaunchDigest",
+                      ])
+                      .where("plugin.id", "=", server.componentId)
+                      .where("plugin.ownerId", "=", userId)
+                      .where("version.version", "=", server.version)
+                      .where("version.prunedAt", "is", null)
+                      .where("placement.desiredState", "=", "stopped")
+                      .where(
+                        query<boolean>`plugin.source->'serverPreparation'->>'key' = ${server.pendingKey}`,
+                      )
+                      .executeTakeFirst()
+                  : undefined;
+                if (server && !preparation?.server) throw new StorageError();
+                let backing = preparation?.server;
+                let approvedLaunchDigest = preparation?.approvedLaunchDigest ?? null;
+                if (backing && backing.kind !== "http" && plugin.activeVersion !== null) {
+                  const previous = await tx
+                    .selectFrom("pluginRegistryVersions")
+                    .select("server")
+                    .where("pluginId", "=", app.id)
+                    .where("version", "=", plugin.activeVersion)
+                    .executeTakeFirst();
+                  if (previous?.server && previous.server.kind !== "http") {
+                    const launch = LocalMcpLaunchSchema.parse(backing.launch);
+                    const retained =
+                      launch.type === "stdio" && previous.server.dataKey
+                        ? { ...launch, pluginId: previous.server.dataKey }
+                        : launch;
+                    if (approvedLaunchDigest === localMcpLaunchDigest(launch))
+                      approvedLaunchDigest = localMcpLaunchDigest(retained);
+                    backing = {
+                      ...backing,
+                      launch: retained,
+                      backendServerId: previous.server.backendServerId,
+                      installationId: previous.server.installationId,
+                      dataKey: previous.server.dataKey,
+                    };
+                  }
+                }
+                await tx
+                  .insertInto("pluginRegistryVersions")
+                  .values({
+                    pluginId: app.id,
+                    version: numeric,
+                    sandbox: query`${JSON.stringify({
+                      deploymentId: version.id,
+                      buildId: version.build,
+                      sourceCommit: version.sourceCommit,
+                      sourceRef: `deployments/${version.id}/source.json`,
+                      hasPage: publication?.sandboxPage ?? null,
+                    })}::jsonb`,
+                    pages: publication?.pages
+                      ? query`${JSON.stringify(publication.pages)}::jsonb`
+                      : null,
+                    server: backing ? query`${JSON.stringify(backing)}::jsonb` : null,
+                    pageSource: publication?.pageSource ?? null,
+                    packageDigest: null,
+                    packageFormat: null,
+                    packageManifest: null,
+                    createdByRun: null,
+                    publishCallerKey: creation?.key
+                      ? query`jsonb_build_array('engine', ${owner}::text)::text`
+                      : null,
+                    publishKey: creation?.key ?? null,
+                    createdAt: version.createdAt,
+                    prunedAt: null,
+                  })
+                  .execute();
+                if (server && preparation) {
+                  const prior = await tx
+                    .selectFrom("pluginServers")
+                    .select(["generation", "desiredState"])
+                    .where("pluginId", "=", app.id)
+                    .forNoKeyUpdate()
+                    .executeTakeFirst();
+                  if (prior?.desiredState === "running") throw new StorageError();
+                  const generation =
+                    Math.max(Number(prior?.generation ?? 0), Number(preparation.generation)) + 1;
+                  if (prior)
+                    await tx.deleteFrom("pluginServers").where("pluginId", "=", app.id).execute();
+                  await tx
+                    .updateTable("pluginServers")
+                    .set({
+                      pluginId: app.id,
+                      version: numeric,
+                      generation,
+                      approvedLaunchDigest,
+                    })
+                    .where("pluginId", "=", server.componentId)
+                    .execute();
+                  await query`insert into plugin_server_secrets (plugin_id, computer_id, sealed_record_id, encrypted_payload, updated_at)
+                    select ${app.id}, computer_id, sealed_record_id, encrypted_payload, updated_at
+                    from plugin_server_secrets where plugin_id = ${server.componentId}
+                    on conflict (plugin_id, computer_id, sealed_record_id) do update set
+                      encrypted_payload = excluded.encrypted_payload,
+                      updated_at = excluded.updated_at`.execute(tx);
+                  const tools = await tx
+                    .selectFrom("pluginServerTools")
+                    .select(["id", "generation"])
+                    .where("pluginId", "=", server.componentId)
+                    .where("version", "=", server.version)
+                    .where("status", "=", "active")
+                    .orderBy("id")
+                    .forNoKeyUpdate()
+                    .execute();
+                  if (tools.length) {
+                    await tx
+                      .updateTable("pluginServerTools")
+                      .set({ pluginId: app.id, version: numeric, generation })
+                      .where(
+                        "id",
+                        "in",
+                        tools.map(({ id }) => id),
+                      )
+                      .execute();
+                    await tx
+                      .updateTable("pluginServerToolDefinitions")
+                      .set({ pluginId: app.id, version: numeric, generation })
+                      .where("pluginId", "=", server.componentId)
+                      .where("version", "=", server.version)
+                      .where("generation", "=", tools[0]!.generation)
+                      .execute();
+                  }
+                  await tx
+                    .updateTable("pluginRegistryPlugins")
+                    .set({
+                      source: query`source || ${JSON.stringify(
+                        backing &&
+                          backing.kind !== "http" &&
+                          isRecord(preparation.source.installation)
+                          ? {
+                              installation: {
+                                ...preparation.source.installation,
+                                id: backing.installationId,
+                              },
+                            }
+                          : {},
+                      )}::jsonb`,
+                    })
+                    .where("id", "=", app.id)
+                    .execute();
+                  await tx
+                    .deleteFrom("pluginRegistryPlugins")
+                    .where("id", "=", server.componentId)
+                    .execute();
+                }
+              }
+              await tx
+                .updateTable("pluginRegistryPlugins")
+                .set({
+                  activeVersion: numeric,
+                  latestVersion: Math.max(plugin.latestVersion, numeric),
+                })
+                .where("id", "=", app.id)
+                .execute();
+              if (numeric !== plugin.activeVersion && (activation || !publication?.server)) {
+                const backing = saved?.server;
+                await tx
+                  .updateTable("pluginServers")
+                  .set(({ eb }) => ({
+                    version: backing ? numeric : null,
+                    ...(backing && backing.kind !== "http" && backing.computerId
+                      ? { computerId: backing.computerId, port: null }
+                      : {}),
+                    desiredState: "stopped",
+                    launchPending: false,
+                    launchDigest: null,
+                    generation: eb("generation", "+", 1),
+                  }))
+                  .where("pluginId", "=", app.id)
+                  .where("desiredState", "=", "stopped")
+                  .execute();
+              }
+              await run(recordDeployment);
+              await bind?.(app.id, numeric);
             },
             undefined,
             "non-retrying",
@@ -799,7 +1040,14 @@ export function engineAccounts(options: {
           ),
         );
       }),
-    appRemoving: () => Effect.void,
+    appRemoving: (app) =>
+      hostRegistryWrite((tx, userId) =>
+        tx
+          .deleteFrom("pluginRegistryPlugins")
+          .where("id", "=", app)
+          .where("ownerId", "=", userId)
+          .execute(),
+      ),
     appAccountConnected: (input) =>
       Effect.gen(function* () {
         const claim =

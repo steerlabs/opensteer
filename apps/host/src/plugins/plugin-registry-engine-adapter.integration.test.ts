@@ -9,6 +9,7 @@ import {
   pluginRegistryMigrationName,
   pluginServerCutoverMigrationName,
   pluginHostedVersionsMigrationName,
+  pluginFinalCutoverMigrationName,
   PluginRegistryStore,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -33,6 +34,16 @@ let database: Kysely<DatabaseSchema>;
  */
 let engine: Kysely<unknown>;
 let registry: PluginRegistryStore;
+
+const stage4 = {
+  async getMigrations() {
+    return Object.fromEntries(
+      Object.entries(await migrationProvider().getMigrations()).filter(
+        ([name]) => name <= pluginHostedVersionsMigrationName,
+      ),
+    );
+  },
+};
 
 const versions = (pluginId: string) =>
   database
@@ -81,7 +92,10 @@ async function createEngineSchema(product: boolean) {
         yield* client.unsafe("CREATE SCHEMA IF NOT EXISTS plugin_engine");
         const storage = yield* makePluginEngineStorage({ provider: "postgresql" });
         yield* storage.migrate;
-        if (product) yield* migrateEngineProduct(client);
+        if (product) {
+          yield* migrateEngineProduct(client);
+          yield* client`select public.install_engine_plugin_registry_adapter()`;
+        }
       }),
     );
   } finally {
@@ -121,6 +135,8 @@ async function owner() {
 }
 
 it("installs on an engine created after the Home migration and frees a renamed plugin's namespace", async () => {
+  await sql.raw(emptyPublicSchema()).execute(database);
+  await migrateToLatest(database, stage4);
   await seedPersonalFixture(database, "/tmp/engine-adapter");
   await createEngineSchema(true);
   expect(
@@ -234,7 +250,7 @@ it("migrates engine tables that predate the product tables, then installs the re
   const id = `app_${randomUUID()}`;
   await engineInstall({ id, name: "Notes", slug: "notes", deployment: "dpl_first" });
 
-  expect((await migrateToLatest(database)).results).toEqual([
+  expect((await migrateToLatest(database, stage4)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
@@ -251,4 +267,8 @@ it("migrates engine tables that predate the product tables, then installs the re
   );
   expect(await versions(id)).toMatchObject([{ version: 1, publishKey: "install-key" }]);
   expect(await registry.get(ownerId, id)).toMatchObject({ source: { kind: "files" } });
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: pluginFinalCutoverMigrationName, direction: "Up", status: "Success" },
+  ]);
+  expect(await versions(id)).toMatchObject([{ version: 1, publishKey: "install-key" }]);
 });

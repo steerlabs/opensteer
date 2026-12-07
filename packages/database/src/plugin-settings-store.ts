@@ -6,7 +6,7 @@ import {
   agentHomeSkillInventory,
   type AgentHomeSkillInventory,
 } from "./agent-home-skill-inventory-store.js";
-import { createId, OpensteerError, type UserId, RunnerIdSchema } from "@opensteer/core";
+import { createId, OpensteerError, type UserId } from "@opensteer/core";
 import { pluginDeviceFromManifest } from "@opensteer/integration-core/models";
 import {
   PluginTargetSchema,
@@ -16,6 +16,8 @@ import {
   type PluginTarget,
   type PluginRow,
 } from "@opensteer/protocol";
+import { placedRunnerPlugins } from "./local-mcp-server-store.js";
+import { packagePlugins } from "./plugin-store.js";
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSchema } from "./schema.js";
@@ -88,43 +90,24 @@ export class PluginSettingsStore {
 
   private async rows(owner: UserId): Promise<PluginRow[]> {
     await requirePersonalOwner(this.database, owner);
-    const [settings, packages, tools, inventory] = await Promise.all([
+    const [settings, packages, inventory] = await Promise.all([
       this.database
         .selectFrom("pluginOwnerSettings")
         .selectAll()
         .where("ownerUserId", "=", owner)
         .execute(),
-      this.database
-        .selectFrom("plugins")
-        // Stage 5 replaces this package selector with one entry per canonical plugin.
-        .innerJoin("pluginRegistryActivePackages as current", "current.id", "plugins.id")
-        .selectAll("plugins")
-        .select("current.manifest")
-        .where(({ not, exists, selectFrom }) =>
-          not(
-            exists(
-              selectFrom("integrationInstallations")
-                .innerJoin(
-                  "integrationServers",
-                  "integrationServers.installationId",
-                  "integrationInstallations.id",
-                )
-                .select("integrationServers.id")
-                .whereRef("integrationInstallations.pluginId", "=", "plugins.id")
-                .where(sql<string>`integration_servers.transport->>'type'`, "=", "runner"),
-            ),
-          ),
+      packagePlugins(this.database)
+        .innerJoin("pluginRegistryVersions as version", (join) =>
+          join
+            .onRef("version.pluginId", "=", "plugin.id")
+            .onRef("version.version", "=", "plugin.activeVersion"),
         )
-        .execute(),
-      this.database
-        .selectFrom("integrationTools")
-        .innerJoin("integrationServers", "integrationServers.id", "integrationTools.serverId")
-        .innerJoin(
-          "integrationInstallations",
-          "integrationInstallations.id",
-          "integrationServers.installationId",
-        )
-        .select("integrationInstallations.pluginId")
+        .select(["plugin.name", "plugin.source"])
+        .select(sql<string>`plugin.source->>'packageId'`.as("id"))
+        .select(sql<Readonly<Record<string, unknown>>>`version.package_manifest`.as("manifest"))
+        .where("plugin.ownerId", "=", owner)
+        .where("version.packageManifest", "is not", null)
+        .where("version.server", "is", null)
         .execute(),
       this.inventory?.(owner) ?? Promise.resolve(null),
     ]);
@@ -153,7 +136,7 @@ export class PluginSettingsStore {
         issues: [],
         contents: {
           skills,
-          tools: tools.filter((tool) => tool.pluginId === plugin.id).length,
+          tools: 0,
         },
         permissions: {
           canEnable: true,
@@ -272,60 +255,64 @@ export class PluginSettingsStore {
     }[],
   ) {
     await requirePersonalOwner(this.database, owner);
-    const packages = await this.database
-      .selectFrom("plugins")
-      .innerJoin("pluginVersions", "pluginVersions.id", "plugins.currentVersionId")
-      .select(["plugins.id", "plugins.setupThreadId", "pluginVersions.manifest"])
+    const packages = await packagePlugins(this.database)
+      .innerJoin("pluginRegistryVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .select(["plugin.id", "plugin.threadId as setupThreadId"])
+      .select([sql<Readonly<Record<string, unknown>>>`version.package_manifest`.as("manifest")])
+      .where("plugin.ownerId", "=", owner)
+      .where("version.packageManifest", "is not", null)
       .execute();
-    const devices = packages.filter((plugin) => pluginDeviceFromManifest(plugin.manifest));
+    const devices = packages.flatMap(({ id, manifest, setupThreadId }) => {
+      const device = pluginDeviceFromManifest(manifest);
+      return device ? [{ pluginId: id, device, setupThreadId }] : [];
+    });
     if (!devices.length) return [];
     const servers = await this.database
-      .selectFrom("integrationServers")
-      .innerJoin(
-        "integrationInstallations",
-        "integrationInstallations.id",
-        "integrationServers.installationId",
-      )
-      .select([
-        "integrationInstallations.pluginId",
-        "integrationServers.transport",
-        "integrationServers.status",
-        "integrationServers.statusDetail",
-        "integrationServers.updatedAt",
-        "integrationInstallations.updatedAt as installationUpdatedAt",
-      ])
+      .selectFrom(placedRunnerPlugins(this.database).as("server"))
+      .select(["pluginId", "runnerId", "status", "statusDetail", "source", "updatedAt"])
+      .where("server.ownerId", "=", owner)
       .where(
-        "integrationInstallations.pluginId",
+        "server.pluginId",
         "in",
-        devices.map((plugin) => plugin.id),
+        devices.map(({ pluginId }) => pluginId),
       )
       .execute();
+    const byPlugin = new Map(servers.map((server) => [server.pluginId, server]));
     return Promise.all(
-      devices.map(async (plugin) => {
-        const own = servers.filter(
-          (row) =>
-            row.pluginId === plugin.id &&
-            (row.status !== "disabled" || row.updatedAt > row.installationUpdatedAt),
-        );
-        const transport = own.find((row) => row.transport.type === "runner")?.transport;
-        const runner =
-          transport?.type === "runner" && typeof transport.runnerId === "string"
-            ? RunnerIdSchema.parse(transport.runnerId)
-            : null;
+      devices.map(async ({ pluginId, device, setupThreadId }) => {
+        let server = byPlugin.get(pluginId);
+        if (server?.status === "disabled") {
+          const installation = server.source.installation;
+          if (
+            typeof installation !== "object" ||
+            installation === null ||
+            !("updatedAt" in installation) ||
+            typeof installation.updatedAt !== "string" ||
+            !(server.updatedAt > new Date(installation.updatedAt))
+          )
+            server = undefined;
+        }
+        const runner = server?.runnerId ?? null;
         const selfDevice = runner ? await getSelfDeviceId(this.database, runner) : null;
         const machine = machines.find((row) => row.id === selfDevice);
         return {
-          pluginId: plugin.id,
-          ...pluginDeviceFromManifest(plugin.manifest)!,
-          computer: machine
-            ? {
-                id: runner!,
-                name: machine.name.slice(0, 120),
-                status: machine.status,
-              }
-            : null,
-          issue: own.find((row) => row.status !== "active")?.statusDetail?.slice(0, 1000) ?? null,
-          setupThreadId: plugin.setupThreadId,
+          pluginId,
+          ...device,
+          computer:
+            machine && runner
+              ? {
+                  id: runner,
+                  name: machine.name.slice(0, 120),
+                  status: machine.status,
+                }
+              : null,
+          issue:
+            server?.status !== "active" ? (server?.statusDetail?.slice(0, 1000) ?? null) : null,
+          setupThreadId,
         };
       }),
     );

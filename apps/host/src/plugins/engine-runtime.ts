@@ -1,4 +1,12 @@
 import {
+  configurePluginSchedule,
+  scheduledExecutionId,
+  findPersonalSettings,
+  type AuthoritySubject,
+  type ScheduledPluginInvocation,
+} from "@opensteer/database";
+import { engineHomeTransaction } from "./engine-home-transaction.js";
+import {
   pluginDetailPreview,
   pluginScheduleApprovalsPageMax,
   type PluginResourceCategory,
@@ -32,6 +40,7 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import {
   Option,
   Result,
+  Context,
   Deferred,
   Effect,
   Exit,
@@ -94,6 +103,8 @@ import { markdownRefusals } from "@opensteer/plugin-engine-sdk/markdown";
 import { memoryRegistry } from "@opensteer/plugin-engine-sdk/testing";
 import {
   startScheduleWorker,
+  type ScheduleDispatch,
+  type ScheduleInvocation,
   ScheduleAccessRevoked,
   deliverEvents,
 } from "@opensteer/plugin-engine-sdk/scheduling";
@@ -184,6 +195,37 @@ const packagedSkills = (files: Schema.Schema.Type<typeof SourceFiles>) =>
       }),
     catch: (error) => (error instanceof Error ? error : new Error("Invalid plugin skill source")),
   });
+
+const scheduleSubject = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("person") }),
+  z.strictObject({ kind: z.literal("binding"), bindingId: z.string() }),
+  z.strictObject({
+    kind: z.literal("connection"),
+    agentConnectionId: z.string(),
+    delegated: z.literal(true).optional(),
+  }),
+]);
+const CurrentScheduleEnabler = Context.Reference<AuthoritySubject | undefined>(
+  "opensteer/ScheduleEnabler",
+  {
+    defaultValue: () => undefined,
+  },
+);
+const scheduledInvocation = ({
+  run,
+  version,
+  tool,
+  input,
+  approvedLegacyRun,
+}: ScheduleInvocation): ScheduledPluginInvocation => ({
+  id: run.id,
+  pluginId: run.app,
+  schedule: run.name,
+  deploymentId: version,
+  tool,
+  input: z.json().parse(input),
+  ...(approvedLegacyRun ? { approvedLegacyRun } : {}),
+});
 
 type Callback = <K extends PluginCallback>(
   operation: K,
@@ -475,6 +517,61 @@ export async function startEngine(
           workflow: (input) =>
             dispatch(input, input.command.operation !== "workflows", nativeRuntime.workflow(input)),
         });
+        const scheduleWork = new Map<
+          string,
+          { stop: Deferred.Deferred<void>; finished: Deferred.Deferred<void> }
+        >();
+        const scheduleDispatch: ScheduleDispatch = {
+          decided: (runs) =>
+            callback("scheduleDecided", {
+              runs: runs.map(({ id, app, name }) => ({ id, pluginId: app, schedule: name })),
+            }).pipe(Effect.mapError(() => new StorageError())),
+          execute: (invocation, operation) =>
+            Effect.gen(function* () {
+              const id = scheduledExecutionId(invocation.run.id);
+              const stop = yield* Deferred.make<void>();
+              const finished = yield* Deferred.make<void>();
+              scheduleWork.set(id, { stop, finished });
+              return yield* Effect.gen(function* () {
+                const admission = yield* callback(
+                  "scheduleAdmit",
+                  scheduledInvocation(invocation),
+                ).pipe(Effect.mapError(() => new StorageError()));
+                if (admission !== "run") return { status: admission };
+                const response = yield* operation.pipe(
+                  Effect.raceFirst(
+                    Deferred.await(stop).pipe(Effect.andThen(Effect.fail(new StorageError()))),
+                  ),
+                );
+                return { status: "ran" as const, response };
+              }).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    scheduleWork.delete(id);
+                  }).pipe(Effect.andThen(Deferred.succeed(finished, undefined)), Effect.asVoid),
+                ),
+              );
+            }),
+          settled: (run) =>
+            callback("scheduleSettled", {
+              runId: run.id,
+              outcome:
+                run.status === "succeeded"
+                  ? "completed"
+                  : run.status === "expired"
+                    ? "expired"
+                    : run.status === "interrupted"
+                      ? "interrupted"
+                      : run.status === "cancelled"
+                        ? "cancelled"
+                        : "failed",
+              answered: run.failure === "McpToolError",
+              reason: run.failure,
+            }).pipe(
+              Effect.asVoid,
+              Effect.mapError(() => new StorageError()),
+            ),
+        };
         const engine = yield* createPluginEngine({
           database,
           secret: Redacted.make(config.secret),
@@ -497,12 +594,25 @@ export async function startEngine(
                 yield* callback("scrubRemovedWorkspacePlugin", { plugin: app }).pipe(
                   Effect.mapError(() => new StorageError()),
                 );
+                yield* accountAdapter.hooks.appRemoving(app);
               }),
-            scheduleApprovalDefault: Effect.map(CurrentPluginRequest, (request) =>
-              request?.operation.startsWith("resources")
-                ? ("browser" as const)
-                : ("automatic" as const),
-            ),
+            scheduleConfigured: ({ app, name, enabled }) =>
+              Effect.gen(function* () {
+                const enabler = yield* CurrentScheduleEnabler;
+                if (!enabler) return yield* new StorageError();
+                return yield* engineHomeTransaction(sql, async (database) => {
+                  const settings = await findPersonalSettings(database);
+                  if (!settings) throw new StorageError();
+                  await configurePluginSchedule(
+                    database,
+                    settings.ownerId,
+                    enabler,
+                    app,
+                    name,
+                    enabled,
+                  );
+                }).pipe(Effect.mapError(() => new StorageError()));
+              }),
             workflowContextResolved: (app, context) =>
               accountAdapter
                 .recheckLinks(app, Redacted.value(context.accounts))
@@ -617,6 +727,7 @@ export async function startEngine(
                 engine,
                 ({ app }) => standing(app, () => new ScheduleAccessRevoked()),
                 { runner: "host", concurrency: 2, pollMilliseconds: 1000 },
+                scheduleDispatch,
               ).pipe(Effect.provideService(Scope.Scope, backgroundScope));
             }
             return true;
@@ -683,6 +794,7 @@ export async function startEngine(
           owner,
           accountAdapter,
           setAgentWorkStopped,
+          scheduleWork,
           wakeWebhookSources,
           catalog,
           readIcon,
@@ -1710,6 +1822,24 @@ export async function startEngine(
               operation === "answer"
                 ? operations.answer.input.parse(raw)
                 : operations.resume.input.parse(raw);
+            if (
+              operation === "cancel" &&
+              input.execution.startsWith("schedule:") &&
+              context.caller === config.owner
+            ) {
+              const pending = composed.scheduleWork.get(input.execution);
+              if (pending) {
+                yield* Deferred.succeed(pending.stop, undefined);
+                yield* Deferred.await(pending.finished);
+              }
+              return {
+                id: input.execution,
+                caller: context.caller,
+                state: "cancelled",
+                interaction: null,
+                drained: true,
+              };
+            }
             const record = executions.get(input.execution);
             if (!record && operation === "cancel") {
               const prior = stoppedExecutions.get(input.execution);
@@ -1888,15 +2018,12 @@ export async function startEngine(
             const input = parsed.change;
             switch (input.action) {
               case "schedule.configure":
-                return yield* manage({
-                  operation: "schedules.configure",
-                  input: {
-                    app,
-                    name: input.schedule,
-                    enabled: input.enabled,
-                    key: parsed.key ?? null,
-                  },
-                });
+                return yield* Effect.fail(
+                  new PluginServiceError(
+                    "invalid",
+                    "Configure schedules through plugins.schedule.configure.",
+                  ),
+                );
               case "schedule.run":
                 return yield* accountAdapter.committed(
                   parsed.key,
@@ -1995,7 +2122,10 @@ export async function startEngine(
           );
         case "schedules.list":
           return decode(ScheduleInputs.list).pipe(Effect.flatMap(engine.schedules.list));
-        case "schedules.configure":
+        case "schedules.configure": {
+          const enabler = scheduleSubject.safeParse(input.input.enabler);
+          if (!enabler.success)
+            return Effect.fail(new PluginServiceError("invalid", "Schedule enabler is required."));
           return accountAdapter.committed(
             typeof input.input.key === "string" ? input.input.key : undefined,
             "schedule-configuration",
@@ -2013,13 +2143,6 @@ export async function startEngine(
                   copy: saved.id,
                   owner,
                   enabled: input.input.enabled === true,
-                  ...(input.input.approvalMode === undefined
-                    ? {}
-                    : {
-                        approvalMode: Schema.decodeUnknownSync(
-                          ScheduleInputs.configure.fields.approvalMode,
-                        )(input.input.approvalMode),
-                      }),
                 });
               const definitions = yield* engine.schedules.definitions({
                 app,
@@ -2037,8 +2160,11 @@ export async function startEngine(
                 ...data,
                 ...(declaration.scope === "app" ? {} : { actor: owner }),
               }).pipe(Effect.flatMap(engine.schedules.configure));
-            }),
+            }).pipe(
+              Effect.provideService(CurrentScheduleEnabler, enabler.data as AuthoritySubject),
+            ),
           );
+        }
         case "schedules.runNow":
           return decode(ScheduleInputs.runNow).pipe(Effect.flatMap(engine.schedules.runNow));
         case "schedules.runs":

@@ -105,6 +105,18 @@ export interface PluginServiceOptions {
     plugins: readonly { id: string; namespace: string }[],
   ) => Promise<void>;
   readonly scrubRemovedWorkspacePlugin?: (plugin: string) => Promise<void>;
+  readonly schedules?: {
+    readonly admit: (
+      input: z.infer<typeof callbackOperations.scheduleAdmit.input>,
+      process?: EngineProcess,
+    ) => Promise<z.infer<typeof callbackOperations.scheduleAdmit.output>>;
+    readonly decided: (
+      runs: z.infer<typeof callbackOperations.scheduleDecided.input>["runs"],
+    ) => Promise<string[]>;
+    readonly settled: (
+      input: z.infer<typeof callbackOperations.scheduleSettled.input>,
+    ) => Promise<void>;
+  };
   readonly onDiagnostic?: (phase: string) => void;
   readonly onState?: (state: PluginServiceState) => void;
 }
@@ -608,6 +620,7 @@ export class PluginService {
       type: "init",
       config: {
         ...this.#config,
+        ...(this.#engine ? { process: this.#engine } : {}),
         ...(this.#options.agentWorkStopped
           ? { agentWorkStopped: this.#options.agentWorkStopped() }
           : {}),
@@ -660,8 +673,12 @@ export class PluginService {
     id: string,
     context: PluginCaller,
     submitting: boolean,
+    scheduledProcess?: EngineProcess,
   ): Promise<PluginExecution | undefined> {
-    const generation = this.#executionChildren.get(id);
+    const generation =
+      scheduledProcess && scheduledProcess.launchId === this.#engine?.launchId
+        ? this.#state.generation
+        : this.#executionChildren.get(id);
     if (generation === undefined) {
       if (submitting)
         return { id, caller: context.caller, state: "cancelled", interaction: null, drained: true };
@@ -797,6 +814,20 @@ export class PluginService {
       } else if (message.operation === "scrubRemovedWorkspacePlugin") {
         await this.#options.scrubRemovedWorkspacePlugin?.(
           callbackOperations.scrubRemovedWorkspacePlugin.input.parse(message.input).plugin,
+        );
+        result = null;
+      } else if (message.operation === "scheduleAdmit") {
+        result =
+          (await this.#options.schedules?.admit(
+            callbackOperations.scheduleAdmit.input.parse(message.input),
+            this.#engine ?? undefined,
+          )) ?? "decline";
+      } else if (message.operation === "scheduleDecided") {
+        const { runs } = callbackOperations.scheduleDecided.input.parse(message.input);
+        result = (await this.#options.schedules?.decided(runs)) ?? runs.map(({ id }) => id);
+      } else if (message.operation === "scheduleSettled") {
+        await this.#options.schedules?.settled(
+          callbackOperations.scheduleSettled.input.parse(message.input),
         );
         result = null;
       } else if (message.operation === "providers")

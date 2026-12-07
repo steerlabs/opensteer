@@ -16,6 +16,8 @@ import {
 } from "@opensteer/core";
 import {
   executionDate,
+  coveredPluginServers,
+  runnerTransportGrantAccess,
   OpensteerStore,
   PluginAgentStore,
   PluginRegistryStore,
@@ -238,22 +240,25 @@ export class PluginAuthority {
     return {
       // It may read the grant itself: it only narrows which apps the engine may list. A device
       // app is shown only as a provider, and providers are what the one rule lends (lentNow).
-      visible: grant.resources.flatMap((resource) =>
-        resource.kind !== "plugin"
-          ? []
-          : [
-              resource.target.kind === "installed"
-                ? resource.target.pluginId
-                : resource.target.kind === "local-server"
-                  ? `app_server_${resource.target.serverId}`
-                  : `app_device_${resource.target.integrationConnectionId}`,
-            ],
-      ),
+      visible: [
+        ...grant.resources.flatMap((resource) => {
+          if (resource.kind !== "plugin") return [];
+          if (resource.target.kind === "installed") return [resource.target.pluginId];
+          if (resource.target.kind === "device-account")
+            return [`app_device_${resource.target.integrationConnectionId}`];
+          return [];
+        }),
+        ...coveredPluginServers(grant).map(({ transportId }) => `app_server_${transportId}`),
+      ],
       access(plugin: string) {
-        return agentGrantAccess(grant, { kind: "plugin", target: pluginGrantTarget(plugin) });
+        return pluginAccess(grant, plugin);
       },
       async grants(settings: Readonly<Record<string, "all" | "read-only" | "off">>) {
-        const installed = await store.database.selectFrom("plugins").select("id").execute();
+        const installed = await store.database
+          .selectFrom("pluginRegistryPlugins")
+          .select("id")
+          .where("ownerId", "=", caller.userId)
+          .execute();
         return Object.fromEntries(
           [
             ...new Set([
@@ -555,13 +560,17 @@ function stoppedComputer(): OpensteerError {
  * plugin_call admits a call by and every listing leaves out what it does not hold by.
  */
 export function grantHolds(grant: AgentGrant, plugin: string, write: boolean): boolean {
-  const access = agentGrantAccess(grant, { kind: "plugin", target: pluginGrantTarget(plugin) });
+  const access = pluginAccess(grant, plugin);
   return access !== null && (!write || access === "read-write");
 }
 
-export function pluginGrantTarget(plugin: string): AgentGrantPluginTarget {
+function pluginAccess(grant: AgentGrant, plugin: string) {
   if (plugin.startsWith("app_server_"))
-    return { kind: "local-server", serverId: plugin.slice("app_server_".length) };
+    return runnerTransportGrantAccess(grant, plugin.slice("app_server_".length));
+  return agentGrantAccess(grant, { kind: "plugin", target: pluginGrantTarget(plugin) });
+}
+
+export function pluginGrantTarget(plugin: string): AgentGrantPluginTarget {
   if (plugin.startsWith("app_device_"))
     return { kind: "device-account", integrationConnectionId: plugin.slice("app_device_".length) };
   return { kind: "installed", pluginId: plugin };

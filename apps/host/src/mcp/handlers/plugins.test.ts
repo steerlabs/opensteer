@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { grantAsHeld } from "@opensteer/database";
 import { agentToolFailureResult } from "@opensteer/agent-tools";
 import { agentToolFailure } from "../agent-tool-failure.js";
 import type { AgentCaller } from "../agent-caller.js";
@@ -186,17 +187,21 @@ describe("plugin_call's reason for a tool that is there but cannot run", () => {
       kind: "connection",
       userId: "usr_test",
       connectionId: "agc_test",
-      grant: {
-        scope: "selected",
-        tasks: false,
-        resources: [
-          {
-            kind: "plugin",
-            target: { kind: "local-server", serverId: provider.slice("app_server_".length) },
-            access,
-          },
-        ],
-      },
+      grant: grantAsHeld(
+        { scope: "selected", tasks: false, resources: [] },
+        {
+          devices: [],
+          homes: [],
+          resources: [],
+          serverParts: [
+            {
+              pluginId: "plugin-fixture",
+              transportId: provider.slice("app_server_".length),
+              access,
+            },
+          ],
+        },
+      ),
     } as unknown as AgentCaller;
     return handlers.plugin_call!({
       caller,

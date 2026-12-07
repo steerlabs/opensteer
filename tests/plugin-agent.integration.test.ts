@@ -282,7 +282,7 @@ function pluginOwner() {
   };
 }
 
-/** The command door, holding the plugin commands an agent sends as the person's own. */
+/** The command door: the plugin commands an agent sends, as the person's own. */
 function pluginCommands() {
   const api = pluginOwnerApi();
   return new CommandTools({
@@ -290,6 +290,7 @@ function pluginCommands() {
     registry: {
       "plugins.version.activate": pluginServerCommandHandler("plugins.version.activate", api),
       "plugins.remove": pluginServerCommandHandler("plugins.remove", api),
+      "plugins.schedule.configure": pluginServerCommandHandler("plugins.schedule.configure", api),
     } as unknown as CommandRegistry,
     requests: () => undefined,
     administration: {} as AdministrationToolHandlers,
@@ -298,8 +299,10 @@ function pluginCommands() {
 }
 
 function createPluginMcp() {
+  const commands = pluginCommands();
   handlers = new PluginToolHandlers({
     sessions: () => sessions,
+    command: (call) => commands.opensteer_command(call),
     service,
     authority,
     executions,
@@ -311,7 +314,6 @@ function createPluginMcp() {
       return exportPluginSource(homeFiles, d, f.files, authorize, signal);
     },
   });
-  const commands = pluginCommands();
   const lookups = {
     ...handlers.handlers(),
     opensteer_plugin_activate: (c: ToolCall<"opensteer_plugin_activate">) =>
@@ -1930,9 +1932,9 @@ test("hold handoff wakes the task; a later Run can resume and another task canno
     },
     onError: (e) => errors.push(e),
   });
-  continuations.start();
-  await vi.waitFor(() => expect(queued).toHaveLength(1), { timeout: 2000 });
+  continuations.notify();
   await continuations.close();
+  expect(queued).toHaveLength(1);
   expect(JSON.stringify(queued)).toContain("plugin_resume");
   const other = await run();
   await expect(call(other, "plugin_resume", { executionId: id })).rejects.toThrow("unavailable");
@@ -3147,7 +3149,6 @@ test("a full-access Run in a connection's lineage cannot start background plugin
     for (const change of [
       { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
       { action: "schedule.run", schedule: "periodic", scheduleId: randomUUID() },
-      { action: "schedule.configure", schedule: "periodic", enabled: true },
     ]) {
       await expect(
         call(caller, "opensteer_plugin_resource_update", { pluginId: plugin, change }),
@@ -3204,7 +3205,11 @@ test("resource updates respect plugin settings and schedule run operations repla
     false,
     configurationKey,
   );
-  expect(configured).toMatchObject({ approvalMode: "browser" });
+  expect(configured).toMatchObject({
+    status: "done",
+    result: { type: "plugins.schedule.configure" },
+  });
+  expect(configured).not.toHaveProperty("approvalMode");
   const { sql } = await import("kysely");
   await sql`update plugin_engine.plugin_engine_schedules set next_at = (now() at time zone 'UTC') + interval '1 hour', revision = 'configured' where app = ${plugin}`.execute(
     database,
@@ -3228,14 +3233,24 @@ test("resource updates respect plugin settings and schedule run operations repla
     database,
   );
   expect(await call(caller, "opensteer_plugin_resource_update", input, false, key)).toEqual(first);
-  await service.manage(
-    {
-      operation: "schedules.configure",
-      input: { app: plugin, name: "periodic", enabled: true, approvalMode: "automatic" },
-    },
-    ownerContext,
-  );
+  await expect(
+    service.manage(
+      {
+        operation: "schedules.configure",
+        input: { app: plugin, name: "periodic", enabled: true },
+      },
+      ownerContext,
+    ),
+  ).rejects.toThrow("Schedule enabler is required.");
   await records.setAccess(personal.userId, plugin, "read-only");
+  const disabled = await call(caller, "opensteer_plugin_resource_update", {
+    pluginId: plugin,
+    change: { action: "schedule.configure", schedule: "periodic", enabled: false },
+  });
+  expect(disabled).toMatchObject({
+    status: "done",
+    result: { type: "plugins.schedule.configure" },
+  });
   await expect(
     call(caller, "opensteer_plugin_resource_update", {
       pluginId: plugin,
@@ -3254,13 +3269,7 @@ test("resource updates respect plugin settings and schedule run operations repla
         approvalMode: "browser",
       },
     }),
-  ).rejects.toThrow();
-  await expect(
-    call(caller, "opensteer_plugin_resource_update", {
-      pluginId: plugin,
-      change: { action: "schedule.configure", schedule: "periodic", enabled: false },
-    }),
-  ).resolves.toMatchObject({ enabled: false, approvalMode: "automatic" });
+  ).rejects.toMatchObject({ issues: [expect.objectContaining({ keys: ["approvalMode"] })] });
 });
 
 test.each(["cloud", "resource"] as const)(

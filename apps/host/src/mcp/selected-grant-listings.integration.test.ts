@@ -15,7 +15,13 @@ import {
   type BrowserProfileId,
   type UserId,
 } from "@opensteer/core";
-import { PluginAgentStore, type OpensteerStore } from "@opensteer/database";
+import {
+  connectionGrantsAsHeld,
+  IntegrationPlatformStore,
+  PluginAgentStore,
+  PluginRegistryStore,
+  type OpensteerStore,
+} from "@opensteer/database";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
 import { AgentSessionService } from "../agent-sessions/agent-session-service.js";
 import { requireDeviceAccess } from "../administration/device-access.js";
@@ -24,8 +30,12 @@ import { TabToolHandlers } from "./handlers/tabs.js";
 import { SessionPersonTools } from "./handlers/session-person.js";
 import type { TabServicePort } from "../tabs/ports.js";
 import { authorizeTabTarget, tabReadAuthority } from "../tabs/tab-authority.js";
-import { createIntegrationId } from "@opensteer/integration-core";
-import { describeStore, enrollTestRunner } from "@opensteer/database/test-support/store";
+import { createIntegrationId, type IntegrationServerId } from "@opensteer/integration-core";
+import {
+  describeStore,
+  enrollTestRunner,
+  type StoreFixture,
+} from "@opensteer/database/test-support/store";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
 import { expect, vi } from "vitest";
@@ -53,6 +63,48 @@ function selectedCaller(userId: UserId, connectionId: string, grant: AgentGrant)
     userId,
     accessMode: "full-access",
   };
+}
+
+async function seedRunnerListing(
+  database: StoreFixture["database"],
+  fixture: Awaited<ReturnType<StoreFixture["startRunFixture"]>>,
+  id: IntegrationServerId,
+  title: string,
+) {
+  await new IntegrationPlatformStore(database).install({
+    actorUserId: fixture.userId,
+    requestId: id,
+    installation: {
+      id: createIntegrationId("installation"),
+      name: title.toLowerCase().replace(/\s/gu, "-"),
+      title,
+      description: "",
+      sourceKind: "plugin",
+      trust: "administrator-approved",
+      manifest: {},
+      provenance: {},
+      status: "active",
+      version: null,
+    },
+    servers: [
+      {
+        id,
+        name: "tools",
+        transport: {
+          type: "runner",
+          runnerId: fixture.runnerId,
+          launch: { type: "stdio", command: "node", args: [], env: {}, cwd: "/tmp" },
+        },
+        connectionRequirement: { kind: "none" },
+        status: "active",
+        statusDetail: null,
+        catalog: { definitions: {}, tools: [] },
+      },
+    ],
+  });
+  const pluginId = await new PluginRegistryStore(database).localServerId(id);
+  if (!pluginId) throw new Error("The server has no registry plugin");
+  return pluginId;
 }
 /** Nothing in `output` names any of `hidden`, in any field. */
 function names(output: unknown, hidden: readonly string[]) {
@@ -1003,10 +1055,11 @@ describeStore("a selected grant's listings show only what it names", (it) => {
   it("opensteer_plugin_list: only the local servers the grant names", async ({ storeFixture }) => {
     const f = await storeFixture.startRunFixture("listing-local-servers");
     const [shown, hidden] = [createIntegrationId("server"), createIntegrationId("server")];
+    const shownPlugin = await seedRunnerListing(storeFixture.database, f, shown, "Shown server");
     // The registry's inventory as PluginOwnerApi reads it: each published server with the
     // provider its tools are reached by. The handler's grant cut decides what is visible.
     const inventory = [
-      { id: "plg_shown", name: "Shown server", provider: `app_server_${shown}` },
+      { id: shownPlugin, name: "Shown server", provider: `app_server_${shown}` },
       { id: "plg_hidden", name: "Hidden server", provider: `app_server_${hidden}` },
     ].map((row) => ({
       ...row,
@@ -1022,24 +1075,23 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         visible: (pluginId: string, provider: string | null) => boolean,
       ) => inventory.filter((row) => visible(row.id, row.provider)),
       agentVersions: async () => [{ version: 1, active: true }],
-      removeAsAgent: async () => false,
       engineVersion: async () => undefined,
     };
     const grant: AgentGrant = {
       scope: "selected",
       tasks: false,
       resources: [
-        { kind: "plugin", target: { kind: "local-server", serverId: shown }, access: "read" },
+        { kind: "plugin", target: { kind: "installed", pluginId: shownPlugin }, access: "read" },
       ],
     };
     const listInstalled = vi.fn(async () => []);
     const plugins = new PluginToolHandlers({
       authority: new PluginAuthority({
         store: storeFixture.store,
-        settings: { settings: async () => [] } as never,
+        settings: new PluginAgentStore(storeFixture.database),
         owner: async () => f.userId,
       }),
-      service: { list: listInstalled } as never,
+      service: { list: listInstalled, state: () => ({ status: "ready" }) } as never,
       localProviders: {
         providers: async () => [
           {
@@ -1080,7 +1132,8 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       nextCursor: null,
     });
     expect(names(discovered, [hidden, "Hidden server", "hidden-server"])).toEqual([]);
-    expect(listInstalled).not.toHaveBeenCalled();
+    expect(listInstalled).toHaveBeenCalledOnce();
+    const [held] = await connectionGrantsAsHeld(storeFixture.database, f.userId, [grant]);
     const listed = await plugins.list({
       caller: {
         kind: "run",
@@ -1091,7 +1144,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         claims: {} as never,
         agentConnection: {
           agentConnectionId: agent.id,
-          grant,
+          grant: held!,
           grantRevision: 1,
           consentVersion: 1,
           accessMode: "full-access",
@@ -1113,6 +1166,12 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     const url = await serveMcp(storeFixture);
     const shownServer = createIntegrationId("server");
     const hiddenServer = createIntegrationId("server");
+    const shownPlugin = await seedRunnerListing(
+      storeFixture.database,
+      f,
+      shownServer,
+      "Shown server",
+    );
     const grant: AgentGrant = {
       scope: "selected",
       tasks: false,
@@ -1120,7 +1179,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         { kind: "plugin", target: { kind: "installed", pluginId: "app_shown" }, access: "read" },
         {
           kind: "plugin",
-          target: { kind: "local-server", serverId: shownServer },
+          target: { kind: "installed", pluginId: shownPlugin },
           access: "read",
         },
       ],

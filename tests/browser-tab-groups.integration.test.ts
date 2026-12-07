@@ -27,19 +27,46 @@ integration("mixed workspace layout", () => {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    await f.database
-      .insertInto("apps")
-      .values({
-        id: app.appId,
-        ownerId: f.ownerId,
-        computerId: f.runnerId,
-        name: app.name,
-        threadId: null,
-        runId: null,
-        creationKey: null,
-        latestVersion: 1,
-      })
-      .execute();
+    await f.database.transaction().execute(async (tx) => {
+      await tx
+        .insertInto("pluginRegistryPlugins")
+        .values({
+          id: app.appId,
+          ownerId: f.ownerId,
+          source: { kind: "app", computerId: f.runnerId },
+          namespace: null,
+          description: null,
+          activeVersion: app.version,
+          activeVersionBase: null,
+          originConnectionId: null,
+          name: app.name,
+          createdAt: new Date(app.createdAt),
+          updatedAt: new Date(app.updatedAt),
+          threadId: null,
+          runId: null,
+          creationKey: null,
+          latestVersion: app.version,
+        })
+        .execute();
+      await tx
+        .insertInto("pluginRegistryVersions")
+        .values({
+          pluginId: app.appId,
+          version: app.version,
+          pages: { sha256: "0".repeat(64), sizeBytes: 10 },
+          pageSource: "pages",
+          server: null,
+          sandbox: null,
+          packageDigest: null,
+          packageFormat: null,
+          packageManifest: null,
+          createdByRun: null,
+          publishCallerKey: null,
+          publishKey: null,
+          createdAt: new Date(app.createdAt),
+        })
+        .execute();
+    });
     let agentHoldingPhone = true;
     let acquired: NativeTargetAcquiredHandler | undefined;
     const native: NativeTabTargetsPort = {

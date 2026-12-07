@@ -118,6 +118,7 @@ export function pluginServerCommandHandler(
   if (
     type !== "plugins.publish" &&
     type !== "plugins.connection.set" &&
+    type !== "plugins.schedule.configure" &&
     type !== "plugins.server.start" &&
     type !== "plugins.server.stop" &&
     type !== "plugins.server.place" &&

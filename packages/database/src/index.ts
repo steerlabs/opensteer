@@ -40,6 +40,7 @@ export {
 } from "./operation-budget.js";
 
 export * from "./resource-access.js";
+export { placedRunnerPlugins } from "./local-mcp-server-store.js";
 export * from "./run-personal-context.js";
 export * from "./command-attempts.js";
 export * from "./plugin-server-attempts.js";
@@ -132,6 +133,7 @@ export type {
   AppServerTable,
 } from "./schema.js";
 export * from "./plugin-agent-store.js";
+export * from "./plugin-schedule-store.js";
 
 export * from "./device-inventory-store.js";
 export * from "./device-driver-store.js";

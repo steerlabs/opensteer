@@ -1509,12 +1509,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "name": "plugin_resources",
   },
   {
-    "access": "settings",
+    "access": "write",
     "callers": [
       "run",
       "program",
     ],
-    "description": "Configure or run a schedule, start or stop a workflow, or remove a webhook subscription. Read plugin_resources for exact names and IDs. Reuse the workflow start key only to recover the same start.",
+    "description": "Configure a declared schedule through your task's mode. At Full access, also run a schedule now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -2213,32 +2213,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                                         "required": [
                                           "kind",
                                           "pluginId",
-                                        ],
-                                        "type": "object",
-                                      },
-                                      {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "kind": {
-                                            "const": "local-server",
-                                            "type": "string",
-                                          },
-                                          "serverId": {
-                                            "anyOf": [
-                                              {
-                                                "pattern": "^isv_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                                "type": "string",
-                                              },
-                                              {
-                                                "pattern": "^app_[0-9a-f-]{36}$",
-                                                "type": "string",
-                                              },
-                                            ],
-                                          },
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "serverId",
                                         ],
                                         "type": "object",
                                       },

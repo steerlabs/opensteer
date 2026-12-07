@@ -9,10 +9,7 @@ import {
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import {
-  IntegrationServerTransportSchema,
-  type IntegrationToolMaterial,
-} from "@opensteer/integration-core/models";
+import { type IntegrationToolMaterial } from "@opensteer/integration-core/models";
 import {
   localMcpLaunchSecrets,
   LocalMcpLaunchSchema,
@@ -24,7 +21,7 @@ import {
 } from "@opensteer/integration-core/ids";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { replaceServerToolsInTransaction } from "./integration-platform-stores.js";
+import { replaceRunnerPluginTools } from "./integration-platform-stores.js";
 import { machineOwnershipIn } from "./machine-ownership.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
@@ -120,12 +117,10 @@ export class LocalMcpServerStore {
 
   async isStaged(serverId: IntegrationServerId): Promise<boolean> {
     const row = await this.#database
-      .selectFrom("pluginRegistryIds as id")
-      .innerJoin("pluginServerComponents as component", "component.pluginId", "id.pluginId")
-      .select("component.pluginId")
-      .where("id.kind", "=", "local-server")
-      .where("id.legacyId", "=", serverId)
-      .where("component.pendingKey", "is not", null)
+      .selectFrom(placedRunnerPlugins(this.#database).as("server"))
+      .select("server.pluginId")
+      .where("server.id", "=", serverId)
+      .where("server.preparing", "=", true)
       .executeTakeFirst();
     return row !== undefined;
   }
@@ -148,9 +143,10 @@ export class LocalMcpServerStore {
     await commitPersonalMutation(this.#database, async (tx) => {
       await command?.readmit(tx);
       if (runnerId) await lockComputer(tx, runnerId);
-      await lockServer(tx, serverId);
+      const placementId = await lockServer(tx, serverId);
       const current = (await records(tx, await serverRows(tx, serverId)))[0];
       if (
+        !placementId ||
         !current ||
         current.runnerId !== runnerId ||
         (removing
@@ -159,17 +155,19 @@ export class LocalMcpServerStore {
       )
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
       await tx
-        .updateTable("integrationServers")
+        .updateTable("pluginServers")
         .set((eb) => ({
+          desiredState: running ? "running" : "stopped",
+          retired: false,
           runtimeRequested: running,
           runtimeFailed: false,
           runtimeStartKey: null,
           runtimeOwnerAttemptId: running ? (command?.attemptId() ?? null) : null,
           status: "needs-attention",
-          statusDetail: running ? "Waiting to start on the computer that runs it." : "Stopped.",
-          toolGeneration: eb("toolGeneration", "+", 1),
+          lastError: running ? "Waiting to start on the computer that runs it." : "Stopped.",
+          generation: eb("generation", "+", 1),
         }))
-        .where("id", "=", serverId)
+        .where("pluginId", "=", placementId)
         .execute();
       await command?.record(tx, current.toolGeneration + 1);
     });
@@ -178,24 +176,24 @@ export class LocalMcpServerStore {
   async fenceConnectionServer(serverId: IntegrationServerId, attemptId: string, unknown: boolean) {
     return commitPersonalMutation(this.#database, async (tx) => {
       const current = await tx
-        .selectFrom("integrationServers")
-        .select("runtimeOwnerAttemptId")
-        .where("id", "=", serverId)
-        .forNoKeyUpdate()
+        .selectFrom("pluginServers")
+        .select(["pluginId", "runtimeOwnerAttemptId"])
+        .where("pluginId", "=", (await lockServer(tx, serverId)) ?? "")
         .executeTakeFirst();
       if (current?.runtimeOwnerAttemptId !== attemptId) return false;
       await tx
-        .updateTable("integrationServers")
+        .updateTable("pluginServers")
         .set((eb) => ({
+          desiredState: "stopped",
           runtimeRequested: false,
           runtimeFailed: false,
           runtimeStartKey: null,
           runtimeOwnerAttemptId: null,
           status: "needs-attention",
-          statusDetail: unknown ? "The previous server start is unconfirmed." : "Stopped.",
-          toolGeneration: eb("toolGeneration", "+", 1),
+          lastError: unknown ? "The previous server start is unconfirmed." : "Stopped.",
+          generation: eb("generation", "+", 1),
         }))
-        .where("id", "=", serverId)
+        .where("pluginId", "=", current.pluginId)
         .execute();
       return true;
     });
@@ -204,7 +202,7 @@ export class LocalMcpServerStore {
   async abandonServerStreams(current?: PluginServerFence, detached = false) {
     let query = this.#database
       .selectFrom("pluginServerAttempts")
-      .select(["id", "resourceId"])
+      .select(["id", "resourceId", "transportResourceId"])
       .where("backend", "=", "mcp")
       .where("terminalEvidenceAt", "is", null);
     if (current)
@@ -212,7 +210,11 @@ export class LocalMcpServerStore {
         .where("runnerId", "=", current.runnerId)
         .where("runnerConnectionId", detached ? "=" : "<>", current.runnerConnectionId);
     for (const attempt of await query.orderBy("id").execute()) {
-      await this.fenceConnectionServer(attempt.resourceId as IntegrationServerId, attempt.id, true);
+      await this.fenceConnectionServer(
+        (attempt.transportResourceId ?? attempt.resourceId) as IntegrationServerId,
+        attempt.id,
+        true,
+      );
       await this.recordConnectionServerContactLost(attempt.id);
     }
   }
@@ -226,7 +228,7 @@ export class LocalMcpServerStore {
       .selectFrom("pluginServerAttempts")
       .selectAll()
       .where("backend", "=", "mcp")
-      .where("resourceId", "=", serverId)
+      .where("transportResourceId", "=", serverId)
       .where("generation", "<=", throughGeneration)
       .where("terminalEvidenceAt", "is", null)
       .orderBy("id")
@@ -271,17 +273,11 @@ export class LocalMcpServerStore {
       if ((await admitServerPlacement(tx, execution, attempt.runnerId)).answer !== "now")
         throw changedServer();
       const server = await tx
-        .selectFrom("integrationServers as server")
-        .innerJoin("pluginRegistryIds as mapping", (join) =>
-          join.on("mapping.kind", "=", "local-server").onRef("mapping.legacyId", "=", "server.id"),
-        )
-        .innerJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
-        .select("server.id")
-        .where("server.id", "=", serverId)
-        .where("server.runtimeOwnerAttemptId", "=", attemptId)
-        .where("placement.desiredState", "=", "running")
-        .whereRef("placement.generation", "=", "server.toolGeneration")
-        .forShare("server")
+        .selectFrom("pluginServers")
+        .select("pluginId")
+        .where("pluginId", "=", (await lockServer(tx, serverId)) ?? "")
+        .where("runtimeOwnerAttemptId", "=", attemptId)
+        .where("desiredState", "=", "running")
         .executeTakeFirst();
       if (!server) throw changedServer();
     });
@@ -319,18 +315,16 @@ export class LocalMcpServerStore {
         : undefined;
       await options.readmit?.(tx);
       for (const computer of computers) await lockComputer(tx, computer);
-      await lockServer(tx, serverId);
+      if (pluginId) await lockPlugin(tx, pluginId);
+      const placementId = await lockServer(tx, serverId);
       const current = (await records(tx, await serverRows(tx, serverId)))[0];
       const placement = await tx
-        .selectFrom("pluginRegistryIds as mapping")
-        .innerJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
-        .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
-        .select("placement.version")
-        .where("mapping.kind", "=", "local-server")
-        .where("mapping.legacyId", "=", serverId)
-        .where("plugin.ownerId", "=", owner)
+        .selectFrom("pluginServers")
+        .select("version")
+        .where("pluginId", "=", placementId ?? "")
         .executeTakeFirst();
       if (
+        !placementId ||
         current?.runnerId !== named.runnerId ||
         current.runtimeRequested ||
         placement?.version !== version
@@ -344,29 +338,60 @@ export class LocalMcpServerStore {
       const retained = await this.retainedVersion(owner, serverId, options.activate ?? version, tx);
       if (options.activate !== undefined && retained.runnerId !== runnerId) throw changedServer();
       const running = options.running === true;
+      let selectedVersion = retained.version;
+      if (retained.runnerId !== runnerId && !retained.sandbox) {
+        const plugin = await registry.get(owner, placementId);
+        if (!plugin) throw changedServer();
+        selectedVersion = plugin.latestVersion + 1;
+        await tx
+          .insertInto("pluginRegistryVersions")
+          .values({
+            pluginId: placementId,
+            version: selectedVersion,
+            createdAt: new Date(),
+            pages: retained.pages ? jsonValue(retained.pages) : null,
+            pageSource: retained.pageSource,
+            sandbox: null,
+            server: jsonValue({ ...retained.server, computerId: runnerId }),
+            packageDigest: retained.packageDigest,
+            packageFormat: retained.packageFormat,
+            packageManifest: retained.packageManifest ? jsonValue(retained.packageManifest) : null,
+            createdByRun: retained.createdByRun,
+            publishCallerKey: null,
+            publishKey: null,
+            prunedAt: null,
+          })
+          .execute();
+        await tx
+          .updateTable("pluginRegistryPlugins")
+          .set({ latestVersion: selectedVersion })
+          .where("id", "=", placementId)
+          .execute();
+      }
       await tx
-        .updateTable("integrationServers")
+        .updateTable("pluginRegistryPlugins")
+        .set({ activeVersion: selectedVersion })
+        .where("id", "=", placementId)
+        .execute();
+      await tx
+        .updateTable("pluginServers")
         .set((eb) => ({
-          transport: jsonValue({ type: "runner", runnerId, launch: retained.launch }),
-          runtimeVersion: retained.version,
+          computerId: runnerId,
+          version: selectedVersion,
           status: "needs-attention",
-          statusDetail: running ? "Waiting to start on the computer that runs it." : "Stopped.",
+          lastError: running ? "Waiting to start on the computer that runs it." : "Stopped.",
+          desiredState: running ? "running" : "stopped",
+          retired: false,
           runtimeRequested: running,
           runtimeStartKey: null,
           runtimeOwnerAttemptId: options.start?.attemptId() ?? null,
           runtimeFailed: false,
-          toolGeneration: eb("toolGeneration", "+", 1),
+          generation: eb("generation", "+", 1),
         }))
-        .where("id", "=", serverId)
+        .where("pluginId", "=", placementId)
         .execute();
       await options.start?.record(tx, current.toolGeneration + 1);
-      if (bind && pluginId) {
-        await sql`set constraints mirror_registry_local_source, mirror_registry_local_secret immediate`.execute(
-          tx,
-        );
-        const plugin = await registry.get(owner, pluginId);
-        if (plugin?.activeVersion) await bind(pluginId, plugin.activeVersion);
-      }
+      if (bind && pluginId) await bind(pluginId, selectedVersion);
     });
   }
 
@@ -377,12 +402,10 @@ export class LocalMcpServerStore {
     db = this.#database,
   ) {
     const retained = await db
-      .selectFrom("pluginRegistryIds as mapping")
-      .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "mapping.pluginId")
+      .selectFrom("pluginRegistryPlugins as plugin")
       .innerJoin("pluginRegistryVersions as version", "version.pluginId", "plugin.id")
       .selectAll("version")
-      .where("mapping.kind", "=", "local-server")
-      .where("mapping.legacyId", "=", serverId)
+      .where(sql<boolean>`version.server->>'backendServerId' = ${serverId}`)
       .where("plugin.ownerId", "=", owner)
       .where("plugin.deleting", "=", false)
       .where("version.version", "=", version)
@@ -409,9 +432,19 @@ export class LocalMcpServerStore {
     const runnerId = named.runnerId;
     await commitPersonalMutation(this.#database, async (tx) => {
       if (runnerId) await lockComputer(tx, runnerId);
-      await lockServer(tx, serverId);
+      const pluginId = await new PluginRegistryStore(tx).localServerId(serverId);
+      if (pluginId)
+        await tx
+          .selectFrom("pluginRegistryPlugins")
+          .select("id")
+          .where("id", "=", pluginId)
+          // FOR UPDATE: This deletion also cascades to the plugin's versions.
+          .forUpdate()
+          .executeTakeFirst();
+      const placementId = await lockServer(tx, serverId);
       const current = (await records(tx, await serverRows(tx, serverId)))[0];
       if (
+        !placementId ||
         !current ||
         current.runnerId !== runnerId ||
         !(await this.#ownsServer(tx, owner, serverId))
@@ -422,19 +455,22 @@ export class LocalMcpServerStore {
           code: "conflict",
           message: "The server was started while removal was pending.",
         });
-      await tx.deleteFrom("integrationServers").where("id", "=", serverId).execute();
+      await tx.deleteFrom("pluginServers").where("pluginId", "=", placementId).execute();
+      await tx
+        .deleteFrom("pluginRegistryPlugins")
+        .where("id", "=", placementId)
+        .where(sql<boolean>`source->>'kind' is distinct from 'engine'`)
+        .execute();
     });
   }
 
   async #ownsServer(tx: Transaction<DatabaseSchema>, owner: UserId, id: IntegrationServerId) {
     return Boolean(
       await tx
-        .selectFrom("pluginRegistryIds as mapping")
-        .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "mapping.pluginId")
-        .select("plugin.id")
-        .where("mapping.kind", "=", "local-server")
-        .where("mapping.legacyId", "=", id)
-        .where("plugin.ownerId", "=", owner)
+        .selectFrom(placedRunnerPlugins(tx).as("server"))
+        .select("server.pluginId")
+        .where("server.id", "=", id)
+        .where("server.ownerId", "=", owner)
         .executeTakeFirst(),
     );
   }
@@ -448,9 +484,9 @@ export class LocalMcpServerStore {
           message: "The server placement changed before opening.",
         });
       const result = await tx
-        .updateTable("integrationServers")
+        .updateTable("pluginServers")
         .set({ runtimeStartKey: key })
-        .where("id", "=", server.id)
+        .where("pluginId", "=", current.pluginId)
         .where("runtimeStartKey", "is", null)
         .executeTakeFirst();
       if (result.numUpdatedRows === 0n)
@@ -465,31 +501,29 @@ export class LocalMcpServerStore {
   async fenceUnconfirmedStarts(runnerId?: RunnerId) {
     await commitPersonalMutation(this.#database, async (tx) => {
       const pending = await tx
-        .selectFrom("integrationServers")
-        .select("id")
+        .selectFrom("pluginServers")
+        .select("pluginId")
         .where("runtimeStartKey", "is not", null)
-        .$if(runnerId !== undefined, (qb) =>
-          qb.where((eb) => eb.ref("transport", "->>").key("runnerId"), "=", runnerId!),
-        )
-        .orderBy("id")
-        // FOR NO KEY UPDATE: settle abandoned starts in server ID order.
+        .$if(runnerId !== undefined, (qb) => qb.where("computerId", "=", runnerId!))
+        .orderBy("pluginId")
         .forNoKeyUpdate()
         .execute();
       if (!pending.length) return;
       await tx
-        .updateTable("integrationServers")
+        .updateTable("pluginServers")
         .set({
           runtimeStartKey: null,
           runtimeOwnerAttemptId: null,
+          desiredState: "stopped",
           runtimeRequested: false,
           runtimeFailed: false,
           status: "needs-attention",
-          statusDetail: "The previous server start is unconfirmed.",
+          lastError: "The previous server start is unconfirmed.",
         })
         .where(
-          "id",
+          "pluginId",
           "in",
-          pending.map(({ id }) => id),
+          pending.map(({ pluginId }) => pluginId),
         )
         .execute();
     });
@@ -516,9 +550,9 @@ export class LocalMcpServerStore {
     const runnerId = named.runnerId;
     return commitPersonalMutation(this.#database, async (transaction) => {
       await lockComputer(transaction, runnerId);
-      await lockServer(transaction, input.serverId);
+      const placementId = await lockServer(transaction, input.serverId);
       const server = (await records(transaction, await serverRows(transaction, input.serverId)))[0];
-      if (!server || server.runnerId !== runnerId || server.status === "disabled") {
+      if (!placementId || !server || server.runnerId !== runnerId || server.status === "disabled") {
         throw new OpensteerError({ code: "not_found", message: "That server isn't installed." });
       }
       const ownership = await machineOwnershipIn(transaction, runnerId);
@@ -534,17 +568,19 @@ export class LocalMcpServerStore {
           message: "Its plugin changed just now. Try again.",
         });
       }
-      await replaceSecrets(transaction, server.id, runnerId, input.secrets, now);
+      await replaceRunnerSecrets(transaction, placementId, server.id, runnerId, input.secrets, now);
       // Corrected input can start the person's failed launch. An explicit stop or a lost
       // launch clears this eligibility, and a connected agent must ask for its own start.
       await transaction
-        .updateTable("integrationServers")
+        .updateTable("pluginServers")
         .set((eb) => ({
+          desiredState: "running",
+          retired: false,
           runtimeRequested: true,
           runtimeFailed: false,
-          toolGeneration: eb("toolGeneration", "+", 1),
+          generation: eb("generation", "+", 1),
         }))
-        .where("id", "=", server.id)
+        .where("pluginId", "=", placementId)
         .where("runtimeFailed", "=", true)
         .where("runtimeOwnerAttemptId", "is", null)
         .execute();
@@ -571,10 +607,12 @@ export class LocalMcpServerStore {
   /** One server's sealed secrets for the computer that runs it, or null when it has none there. */
   async secrets(serverId: IntegrationServerId, runnerId: RunnerId): Promise<Buffer | null> {
     const row = await this.#database
-      .selectFrom("integrationServerSecrets")
-      .select("encryptedPayload")
-      .where("serverId", "=", serverId)
-      .where("runnerId", "=", runnerId)
+      .selectFrom(placedRunnerPlugins(this.#database).as("server"))
+      .innerJoin("pluginServerSecrets as secrets", "secrets.pluginId", "server.pluginId")
+      .select("secrets.encryptedPayload")
+      .where("server.id", "=", serverId)
+      .where("secrets.computerId", "=", runnerId)
+      .where("secrets.sealedRecordId", "=", serverId)
       .executeTakeFirst();
     return row?.encryptedPayload ?? null;
   }
@@ -595,21 +633,24 @@ export class LocalMcpServerStore {
       const server = await lockedRunning(transaction, input.serverId, input.launchDigest);
       if (!server || (input.startKey !== undefined && server.runtimeStartKey !== input.startKey))
         return false;
-      await replaceServerToolsInTransaction(transaction, {
+      await replaceRunnerPluginTools(transaction, {
         now,
+        pluginId: server.pluginId,
+        version: server.version,
+        generation: server.toolGeneration + 1,
         serverId: input.serverId,
         catalog: { definitions: {}, tools: input.tools },
       });
       await transaction
-        .updateTable("integrationServers")
+        .updateTable("pluginServers")
         .set({
           status: "active",
-          statusDetail: null,
-          toolGeneration: server.toolGeneration + 1,
+          lastError: null,
+          generation: server.toolGeneration + 1,
           updatedAt: now,
           runtimeStartKey: null,
         })
-        .where("id", "=", input.serverId)
+        .where("pluginId", "=", server.pluginId)
         .execute();
       return true;
     });
@@ -633,18 +674,18 @@ export class LocalMcpServerStore {
         return;
       if (input.failedAttemptId && server.runtimeOwnerAttemptId !== input.failedAttemptId) return;
       await transaction
-        .updateTable("integrationServers")
+        .updateTable("pluginServers")
         .set({
           status: "needs-attention",
-          statusDetail: input.detail.slice(0, 1_000),
+          lastError: input.detail.slice(0, 1_000),
           updatedAt: input.now ?? new Date(),
           runtimeStartKey: null,
           runtimeFailed: input.failedLaunch === true && server.runtimeOwnerAttemptId === null,
           ...(input.unknown || input.failedAttemptId || input.stop
-            ? { runtimeRequested: false, runtimeOwnerAttemptId: null }
+            ? { desiredState: "stopped", runtimeRequested: false, runtimeOwnerAttemptId: null }
             : {}),
         })
-        .where("id", "=", input.serverId)
+        .where("pluginId", "=", server.pluginId)
         .execute();
       if (input.failedAttemptId) {
         const attempt = await pluginServerAttempt(transaction, input.failedAttemptId);
@@ -656,63 +697,70 @@ export class LocalMcpServerStore {
 
 type ServerRow = Awaited<ReturnType<typeof serverRows>>[number];
 
-async function serverRows(
-  database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
+/** The current Runner server part, joined to its durable placement and generation. */
+export function placedRunnerPlugins(database: Kysely<DatabaseSchema>) {
+  return database
+    .selectFrom("pluginServers as placement")
+    .innerJoin("pluginRegistryPlugins as plugin", "plugin.id", "placement.pluginId")
+    .innerJoin("pluginRegistryVersions as version", (join) =>
+      join
+        .onRef("version.pluginId", "=", "placement.pluginId")
+        .onRef("version.version", "=", "placement.version"),
+    )
+    .select([
+      "plugin.ownerId",
+      "plugin.name as installationTitle",
+      "placement.pluginId",
+      "placement.status",
+      "placement.lastError as statusDetail",
+      "placement.desiredState",
+      "placement.runtimeStartKey",
+      "placement.runtimeOwnerAttemptId",
+      "placement.approvedLaunchDigest",
+      "placement.computerId as runnerId",
+      "version.version",
+      "plugin.source",
+      "plugin.createdAt",
+      "placement.updatedAt",
+    ])
+    .select([
+      sql<string>`coalesce(plugin.source->>'packageName', plugin.name)`.as("pluginName"),
+      sql<IntegrationServerId>`version.server->>'backendServerId'`.as("id"),
+      sql<IntegrationInstallationId>`version.server->>'installationId'`.as("installationId"),
+      sql<string>`version.server->>'serverName'`.as("name"),
+      sql<LocalMcpLaunch>`version.server->'launch'`.as("launch"),
+      sql<
+        Readonly<Record<string, unknown>>
+      >`coalesce(version.server->'connectionRequirement', '{"kind":"none"}'::jsonb)`.as(
+        "connectionRequirement",
+      ),
+      sql<number>`placement.generation::integer`.as("toolGeneration"),
+      sql<boolean>`plugin.source ? 'serverPreparation'`.as("preparing"),
+    ])
+    .where(sql<boolean>`version.server->>'kind' in ('stdio', 'attach')`);
+}
+
+function serverRows(
+  database: Kysely<DatabaseSchema>,
   serverId?: IntegrationServerId,
   installationId?: IntegrationInstallationId,
 ) {
   let query = database
-    .selectFrom("integrationServers")
-    .innerJoin(
-      "integrationInstallations",
-      "integrationInstallations.id",
-      "integrationServers.installationId",
-    )
-    .leftJoin("plugins", "plugins.id", "integrationInstallations.pluginId")
-    .leftJoin("pluginRegistryIds as mapping", (join) =>
-      join
-        .on("mapping.kind", "=", "local-server")
-        .onRef("mapping.legacyId", "=", "integrationServers.id"),
-    )
-    .leftJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
-    .select([
-      "integrationInstallations.title as installationTitle",
-      "plugins.name as pluginName",
-      "integrationServers.approvedLaunchDigest",
-      "integrationServers.id",
-      "integrationServers.installationId",
-      "integrationServers.name",
-      "integrationServers.status",
-      "integrationServers.statusDetail",
-      "integrationServers.toolGeneration",
-      "integrationServers.runtimeStartKey",
-      "integrationServers.runtimeOwnerAttemptId",
-      "integrationServers.transport",
-      "placement.desiredState",
-      "placement.computerId as placementRunnerId",
-      "placement.generation as placementGeneration",
-    ])
-    .where(({ ref }) => ref("integrationServers.transport", "->>").key("type"), "=", "runner")
-    .orderBy("integrationServers.id", "asc");
-  if (serverId !== undefined) query = query.where("integrationServers.id", "=", serverId);
+    .selectFrom(placedRunnerPlugins(database).as("server"))
+    .selectAll()
+    .orderBy("server.id");
+  if (serverId !== undefined) query = query.where("server.id", "=", serverId);
   if (installationId !== undefined)
-    query = query.where("integrationServers.installationId", "=", installationId);
+    query = query.where("server.installationId", "=", installationId);
   return query.execute();
 }
 
 async function records(
-  database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
+  database: Kysely<DatabaseSchema>,
   rows: readonly ServerRow[],
 ): Promise<readonly LocalMcpServerRecord[]> {
-  const servers = rows.flatMap((row) => {
-    const transport = IntegrationServerTransportSchema.parse(row.transport);
-    return transport.type === "runner" ? [{ row, transport }] : [];
-  });
-  const runnerIds = [
-    ...new Set(
-      servers.flatMap(({ transport }) => (transport.runnerId ? [transport.runnerId] : [])),
-    ),
-  ];
+  const servers = rows.map((row) => ({ row, launch: LocalMcpLaunchSchema.parse(row.launch) }));
+  const runnerIds = [...new Set(servers.map(({ row }) => row.runnerId))];
   const computers = new Map(
     runnerIds.length === 0
       ? []
@@ -730,18 +778,15 @@ async function records(
             .execute()
         ).map((row) => [row.id, row] as const),
   );
-  return servers.map(({ row, transport }) => {
-    const running =
-      row.desiredState === "running" &&
-      row.placementRunnerId === transport.runnerId &&
-      Number(row.placementGeneration) === row.toolGeneration;
+  return servers.map(({ row, launch }) => {
+    const running = row.desiredState === "running";
     return {
       approvedLaunchDigest: row.approvedLaunchDigest,
       id: row.id,
       installationId: row.installationId,
       installationTitle: row.installationTitle,
-      launch: transport.launch,
-      launchDigest: localMcpLaunchDigest(transport.launch),
+      launch,
+      launchDigest: localMcpLaunchDigest(launch),
       runtimeRequested: running,
       runtimeStartKey: running ? row.runtimeStartKey : null,
       runtimeOwnerAttemptId: running ? row.runtimeOwnerAttemptId : null,
@@ -749,9 +794,9 @@ async function records(
       running,
       name: row.name,
       pluginName: row.pluginName,
-      runnerId: transport.runnerId,
-      deviceId: transport.runnerId ? (computers.get(transport.runnerId)?.deviceId ?? null) : null,
-      runnerName: transport.runnerId ? (computers.get(transport.runnerId)?.name ?? null) : null,
+      runnerId: row.runnerId,
+      deviceId: row.runnerId ? (computers.get(row.runnerId)?.deviceId ?? null) : null,
+      runnerName: row.runnerId ? (computers.get(row.runnerId)?.name ?? null) : null,
       status: row.status,
       statusDetail: row.statusDetail,
       declined: row.status === "disabled" && row.statusDetail === declinedSentence,
@@ -771,83 +816,83 @@ async function lockComputer(
     .executeTakeFirst();
 }
 
-async function lockServer(
-  transaction: Transaction<DatabaseSchema>,
-  serverId: IntegrationServerId,
-): Promise<void> {
+async function lockServer(transaction: Transaction<DatabaseSchema>, serverId: IntegrationServerId) {
+  const placement = await transaction
+    .selectFrom("pluginServers as placement")
+    .innerJoin("pluginRegistryVersions as version", (join) =>
+      join
+        .onRef("version.pluginId", "=", "placement.pluginId")
+        .onRef("version.version", "=", "placement.version"),
+    )
+    .select("placement.pluginId")
+    .where(sql<boolean>`version.server->>'backendServerId' = ${serverId}`)
+    .forNoKeyUpdate("placement")
+    .executeTakeFirst();
+  return placement?.pluginId;
+}
+
+async function lockPlugin(transaction: Transaction<DatabaseSchema>, pluginId: string) {
   await transaction
-    .selectFrom("integrationServers")
+    .selectFrom("pluginRegistryPlugins")
     .select("id")
-    .where("id", "=", serverId)
+    .where("id", "=", pluginId)
     .forNoKeyUpdate()
     .executeTakeFirst();
 }
 
-/**
- * The server, locked, while it is still enabled, launched as `launchDigest`
- * says and approved so; null once a reinstall, a decline or a new approval
- * moved on from what its computer ran.
- */
 async function lockedRunning(
   transaction: Transaction<DatabaseSchema>,
   serverId: IntegrationServerId,
   launchDigest: string,
 ) {
+  const pluginId = await lockServer(transaction, serverId);
+  if (!pluginId) return null;
   const server = await transaction
-    .selectFrom("integrationServers as server")
-    .innerJoin("pluginRegistryIds as mapping", (join) =>
-      join.on("mapping.kind", "=", "local-server").onRef("mapping.legacyId", "=", "server.id"),
-    )
-    .innerJoin("pluginServers as placement", "placement.pluginId", "mapping.pluginId")
-    .select([
-      "server.status",
-      "server.toolGeneration",
-      "server.transport",
-      "server.runtimeStartKey",
-      "server.runtimeOwnerAttemptId",
-    ])
-    .where("server.id", "=", serverId)
-    .where("placement.desiredState", "=", "running")
-    .whereRef("placement.generation", "=", "server.toolGeneration")
-    .forNoKeyUpdate("server")
+    .selectFrom(placedRunnerPlugins(transaction).as("server"))
+    .selectAll()
+    .where("server.pluginId", "=", pluginId)
+    .where("server.desiredState", "=", "running")
+    .where("server.status", "!=", "disabled")
     .executeTakeFirst();
-  if (!server || server.status === "disabled") {
-    return null;
-  }
-  const transport = IntegrationServerTransportSchema.parse(server.transport);
-  return transport.type === "runner" && localMcpLaunchDigest(transport.launch) === launchDigest
+  return server && localMcpLaunchDigest(LocalMcpLaunchSchema.parse(server.launch)) === launchDigest
     ? server
     : null;
 }
 
-/** What was entered for another computer is not kept for this one. */
-export async function replaceSecrets(
+export async function replaceRunnerSecrets(
   transaction: Transaction<DatabaseSchema>,
-  serverId: IntegrationServerId,
-  runnerId: RunnerId,
+  pluginId: string,
+  sealedRecordId: IntegrationServerId,
+  computerId: RunnerId,
   update: LocalMcpSecretsUpdate,
   now: Date,
 ): Promise<void> {
   const current = await transaction
-    .selectFrom("integrationServerSecrets")
-    .select(["encryptedPayload", "runnerId"])
-    .where("serverId", "=", serverId)
+    .selectFrom("pluginServerSecrets")
+    .select("encryptedPayload")
+    .where("pluginId", "=", pluginId)
+    .where("computerId", "=", computerId)
+    .where("sealedRecordId", "=", sealedRecordId)
     .executeTakeFirst();
-  const next = await update(current?.runnerId === runnerId ? current.encryptedPayload : null);
+  const next = await update(current?.encryptedPayload ?? null);
   if (next === null) {
-    if (current) {
+    if (current)
       await transaction
-        .deleteFrom("integrationServerSecrets")
-        .where("serverId", "=", serverId)
+        .deleteFrom("pluginServerSecrets")
+        .where("pluginId", "=", pluginId)
+        .where("computerId", "=", computerId)
+        .where("sealedRecordId", "=", sealedRecordId)
         .execute();
-    }
     return;
   }
   await transaction
-    .insertInto("integrationServerSecrets")
-    .values({ encryptedPayload: next, runnerId, serverId, updatedAt: now })
+    .insertInto("pluginServerSecrets")
+    .values({ pluginId, computerId, sealedRecordId, encryptedPayload: next, updatedAt: now })
     .onConflict((conflict) =>
-      conflict.column("serverId").doUpdateSet({ encryptedPayload: next, runnerId, updatedAt: now }),
+      conflict.columns(["pluginId", "computerId", "sealedRecordId"]).doUpdateSet({
+        encryptedPayload: next,
+        updatedAt: now,
+      }),
     )
     .execute();
 }

@@ -567,8 +567,8 @@ integration("workspace tabs", () => {
   it("rolls back opens and new groups at the shared workspace caps", async () => {
     const { tabs, database, ownerId, computerId, write } = await fixture();
     const ids = Array.from({ length: 1000 }, () => id());
-    await sql`insert into personal_tabs(id,owner_id,kind,computer_id,title,app_id,opened_by)
-      select value->>'id',${ownerId},'app',${computerId},'App',value->>'appId','"person"'::jsonb
+    await sql`insert into personal_tabs(id,owner_id,kind,computer_id,title,plugin_id,opened_by)
+      select value->>'id',${ownerId},'plugin',${computerId},'App',value->>'appId','"person"'::jsonb
       from jsonb_array_elements(${JSON.stringify(ids.map((id) => ({ id, appId: `app_${randomUUID()}` })))}::jsonb) value`.execute(
       database,
     );

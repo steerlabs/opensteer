@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { AppIdSchema } from "./apps.js";
 import { ComputerAppBundleIdSchema, ComputerAppTeamIdSchema } from "./computer-app.js";
 import { DeviceIdSchema, PhoneDisplayDefinitionIdSchema } from "./devices.js";
 import { BrowserProfileIdSchema, BrowserSourceIdSchema } from "./ids.js";
@@ -19,11 +18,6 @@ export const agentGrantMaxResources = 64;
 export const AgentGrantPluginTargetSchema = z.discriminatedUnion("kind", [
   /** An installed plugin, by its stable package key. */
   z.strictObject({ kind: z.literal("installed"), pluginId: z.string().min(1).max(200) }),
-  /** One local MCP server. */
-  z.strictObject({
-    kind: z.literal("local-server"),
-    serverId: z.union([integrationId("isv"), AppIdSchema]),
-  }),
   /** One device data account, such as Calendar on one phone. */
   z.strictObject({
     kind: z.literal("device-account"),
@@ -115,7 +109,6 @@ export const AgentGrantSchema: z.ZodType<AgentGrant, unknown> =
 export const AgentGrantPluginTargetViewSchema = z.discriminatedUnion("kind", [
   z.object(AgentGrantPluginTargetSchema.options[0].shape),
   z.object(AgentGrantPluginTargetSchema.options[1].shape),
-  z.object(AgentGrantPluginTargetSchema.options[2].shape),
 ]);
 export const AgentGrantAppIdentityViewSchema = z.discriminatedUnion("kind", [
   z.object(AgentGrantAppIdentitySchema.options[0].shape),
@@ -172,8 +165,6 @@ export function agentGrantPluginTargetKey(target: AgentGrantPluginTarget): strin
   switch (target.kind) {
     case "installed":
       return `installed:${target.pluginId}`;
-    case "local-server":
-      return `local-server:${target.serverId}`;
     case "device-account":
       return `device-account:${target.integrationConnectionId}`;
   }

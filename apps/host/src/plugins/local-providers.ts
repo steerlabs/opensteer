@@ -108,7 +108,11 @@ export class LocalProviders {
 
   async #components(owner: UserId, plugin?: string) {
     const rows = await this.#options.registry?.componentProviders(owner, plugin);
-    return new Map((rows ?? []).map((row) => [`app_server_${row.legacyId}`, row]));
+    return new Map(
+      (rows ?? [])
+        .filter(({ sandbox }) => sandbox !== null)
+        .map((row) => [`app_server_${row.legacyId}`, row]),
+    );
   }
 
   async providers(context: PluginCaller): Promise<PluginHostProvider[]> {
@@ -421,6 +425,13 @@ export class LocalProviders {
    */
   async owned(owner: UserId, id?: string) {
     const { providers } = await this.#list({ kind: "owner", userId: owner }, id);
+    const pluginIds = new Map(
+      providers.some(({ transport }) => transport === "runner")
+        ? (await this.#options.registry?.componentProviders(owner, id))?.map(
+            (row) => [row.legacyId, row.id] as const,
+          )
+        : undefined,
+    );
     const phonesByName = new Map<string, Map<DeviceId, Date>>();
     for (const { computer, phoneAddedAt } of providers) {
       if (!computer || !phoneAddedAt) continue;
@@ -440,6 +451,7 @@ export class LocalProviders {
       const suffix = setup ? ` · Setup ${setup}` : "";
       return {
         id: entry.id,
+        pluginId: pluginIds.get(entry.serverId),
         kind: entry.kind,
         name: entry.slug,
         title: `${entry.name.slice(0, 240 - suffix.length)}${suffix}`,
@@ -459,17 +471,20 @@ export class LocalProviders {
       await this.#options.store.listCallableTools({ ownerUserId: owner, kind: "person" })
     ).find((entry) => entry.server.id === backend.legacyId && entry.tool.name === tool);
     if (!callable) return undefined;
-    return (
-      args: Record<string, unknown>,
-      recordOwnerHandoff: NonNullable<ToolCaller["authorizeAtHandoff"]>,
-      signal: AbortSignal,
-    ) =>
-      this.#options.localServers.callTool(
-        callable,
-        args,
-        { kind: "person", run: null, recordOwnerHandoff },
-        signal,
-      );
+    return {
+      readOnly: integrationToolEffect(callable.tool.annotations) === "read",
+      call: (
+        args: Record<string, unknown>,
+        recordOwnerHandoff: NonNullable<ToolCaller["authorizeAtHandoff"]>,
+        signal: AbortSignal,
+      ) =>
+        this.#options.localServers.callTool(
+          callable,
+          args,
+          { kind: "person", run: null, recordOwnerHandoff },
+          signal,
+        ),
+    };
   }
 
   #withToolBlockers(

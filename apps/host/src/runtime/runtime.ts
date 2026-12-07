@@ -97,7 +97,10 @@ import { AgentHomeFiles } from "../threads/agent-home-files.js";
 import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import { HostOutputImageStore } from "../threads/host-output-images.js";
 import {
+  admitPluginSchedule,
   findPersonalSettings,
+  scheduleRequestsDecided,
+  settlePluginSchedule,
   personalSettings,
   reportAgentHomeSettings,
   reportAgentHomeSkills,
@@ -1802,6 +1805,24 @@ export async function createHostRuntime(
       owner: "personal",
       agentWorkStopped: hostingComputerStopped,
       authorize: (input, signal) => pluginAuthority.authorize(input, signal),
+      schedules: {
+        admit: async (input, process) => {
+          const settings = await findPersonalSettings(database);
+          if (!settings) return "decline";
+          try {
+            return await admitPluginSchedule(database, settings.ownerId, input, process);
+          } catch (error) {
+            app.log.error(
+              { err: error, scheduleRunId: input.id },
+              "Scheduled plugin admission failed",
+            );
+            throw error;
+          }
+        },
+        decided: (runs) => scheduleRequestsDecided(database, runs),
+        settled: ({ runId, outcome, answered, reason }) =>
+          settlePluginSchedule(database, runId, outcome, answered, reason),
+      },
       oauthConfiguration: (linked) =>
         pluginOAuth ? pluginOAuth.configuration(linked) : Promise.resolve({ clients: [] }),
       oauthBroker: (operation, input) => {
@@ -3165,7 +3186,7 @@ export async function createHostRuntime(
             tabs?.changed();
             void apps
               ?.onRunnerConnected(identity.runnerId)
-              .then(() => settlePluginPublications?.())
+              .then((appConnected) => (appConnected ? settlePluginPublications?.() : undefined))
               .catch((error) => app.log.warn({ err: error }, "App reconciliation failed"));
             notices.notify({ runnerId: identity.runnerId });
             // macOS applies a Full Disk Access grant only once the app has quit
@@ -4076,6 +4097,7 @@ export async function createHostRuntime(
       authority: pluginAuthority,
       executions: pluginExecutions,
       sessions: () => agentSessions,
+      command: (call) => commandTools.opensteer_command(call),
       store,
       settings: pluginAgentStore,
       removed: (plugin) => pluginPages.forget(plugin),
@@ -4194,6 +4216,21 @@ export async function createHostRuntime(
       },
       onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
     });
+    const commandTools = new CommandTools({
+      database,
+      reads: () => personReadHandlers,
+      registry: agentCommandRegistry(
+        administration.service,
+        triggerTools,
+        apps,
+        ui,
+        pluginOwnerApi,
+      ),
+      requests: () => commandRequestsForTools,
+      sessions: agentSessions,
+      administration,
+      secretDigestKey: commandSecretDigestKey,
+    });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
       connectedAgentActivity,
       connectionPasswords: () => {
@@ -4221,21 +4258,7 @@ export async function createHostRuntime(
       store,
       handlers: agentToolHandlers({
         administration,
-        commands: new CommandTools({
-          database,
-          reads: () => personReadHandlers,
-          registry: agentCommandRegistry(
-            administration.service,
-            triggerTools,
-            apps,
-            ui,
-            pluginOwnerApi,
-          ),
-          requests: () => commandRequestsForTools,
-          sessions: agentSessions,
-          administration,
-          secretDigestKey: commandSecretDigestKey,
-        }),
+        commands: commandTools,
         plugins: pluginTools,
         tabs: new TabToolHandlers(tabs, agentSessions, (owner, grant) =>
           grantedDeviceApprovals(store.database, owner, grant),

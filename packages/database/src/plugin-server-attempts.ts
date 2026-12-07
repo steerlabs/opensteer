@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RunnerId } from "@opensteer/core";
 import type { Command } from "@opensteer/protocol/command-table";
-import type { Kysely, Selectable } from "kysely";
+import { sql, type Kysely, type Selectable } from "kysely";
 import { OpensteerError } from "@opensteer/core";
 import { admitCommand, commandNotFoundMessage, type AuthoritySubject } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -15,6 +15,7 @@ export interface PluginServerFence {
 export interface PluginServerHandoff extends PluginServerFence {
   readonly backend: "http" | "mcp" | "http-mcp";
   readonly resourceId: string;
+  readonly transportResourceId?: string | null;
   readonly generation: number;
 }
 
@@ -27,10 +28,29 @@ export async function recordPluginServerHandoff(
 ) {
   const connection = execution.agentConnection;
   if (!connection) return;
+  const resourceId =
+    handoff.backend === "mcp"
+      ? (
+          await tx
+            .selectFrom("pluginServers as placement")
+            .innerJoin("pluginRegistryVersions as version", (join) =>
+              join
+                .onRef("version.pluginId", "=", "placement.pluginId")
+                .onRef("version.version", "=", "placement.version"),
+            )
+            .select("placement.pluginId")
+            .where(sql<boolean>`version.server->>'backendServerId' = ${handoff.resourceId}`)
+            .where("placement.computerId", "=", handoff.runnerId)
+            .where("placement.generation", "=", handoff.generation)
+            .executeTakeFirstOrThrow()
+        ).pluginId
+      : handoff.resourceId;
   await tx
     .insertInto("pluginServerAttempts")
     .values({
       ...handoff,
+      resourceId,
+      transportResourceId: handoff.resourceId === resourceId ? null : handoff.resourceId,
       id,
       connectionId: connection.agentConnectionId,
       admittedGrantRevision: connection.grantRevision,
@@ -68,7 +88,12 @@ export async function confirmPluginServerStop(
     .updateTable("pluginServerAttempts")
     .set({ terminalEvidenceAt: new Date() })
     .where("backend", "in", stop.backend === "http" ? ["http", "http-mcp"] : [stop.backend])
-    .where("resourceId", "=", stop.resourceId)
+    .where((eb) =>
+      eb.or([
+        eb("resourceId", "=", stop.resourceId),
+        eb("transportResourceId", "=", stop.transportResourceId ?? stop.resourceId),
+      ]),
+    )
     .where("generation", exact ? "=" : "<=", stop.generation)
     .where("runnerId", "=", stop.runnerId)
     .where("runnerBootId", "=", stop.runnerBootId)

@@ -2702,7 +2702,7 @@
       "governs": "a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow",
       "faces": [
         {
-          "when": "enabled: true with approvalMode browser",
+          "when": "enabled: true",
           "class": "widen-self",
           "answers": {
             "a": "now",
@@ -2720,27 +2720,13 @@
             "c": "now",
             "d": "now"
           }
-        },
-        {
-          "when": "approvalMode automatic, or enabled with approvalMode left out",
-          "class": "approve",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
         }
       ],
       "step": "A",
-      "note": "runs only; a connection lineage is refused today (`pauth:331`) → B for (c)(d); review G2: automatic approval lifts the browser approval (`apps/host/src/plugins/plugin-owner-api.ts:1150-1159`); review D5: left out, the store's default may be automatic; the lead's ruling on D0a: your own agent at Full access makes it now, with today's default, and below Full access and every connection ask",
-      "stepFor": {
-        "c": "B",
-        "d": "B"
-      },
+      "note": "Enabling follows the enabler’s lineage. Each firing uses the enabler’s current mode, limited by the mode at configure. Disabling narrows.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1150: the plugin engine's own work",
+        "why": "plugin-owner-api.ts:1818: persistent work under the enabler’s lineage",
         "ongoing": true
       }
     },
@@ -4330,8 +4316,8 @@
     "plugins.account.link scope": "same class",
     "plugins.account.link consent.credential": "same class",
     "plugins.account.unlink scope": "same class",
-    "plugins.schedule.configure enabled": "face: true widen-self (only with approvalMode browser), false narrow",
-    "plugins.schedule.configure approvalMode": "face: automatic approve; omitted while enabled: approve, since the store's default on the person's path is automatic (apps/host/src/plugins/engine-runtime.ts:480-484, plugin-owner-api.ts:1150-1159)",
+    "plugins.schedule.configure enabled": "face: true widen-self with lineage, false narrow",
+    "plugins.schedule.configure approvalMode": "ignored; firing uses the enabler’s current mode and ceiling",
     "plugins.schedule.answer action": "face: accept approve (points at the approval), decline narrow",
     "plugins.workflow.start input": "same class",
     "plugins.webhook.setup.complete state": "same class",

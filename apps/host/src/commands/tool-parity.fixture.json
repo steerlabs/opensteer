@@ -120,21 +120,21 @@
   },
   "plugins.schedule.configure": {
     "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
+    "own-supervised": "asked",
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
   },
   "plugins.workflow.start": {
     "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
+    "own-supervised": "not_found",
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
   },
   "plugins.workflow.stop": {
     "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
+    "own-supervised": "not_found",
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"

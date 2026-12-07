@@ -1712,7 +1712,9 @@ it("reports a failed plugin build to the person and the connected agent that ask
         ]),
       },
     });
-    expect(await host.store.database.selectFrom("plugins").select("id").execute()).toEqual([]);
+    expect(
+      await host.store.database.selectFrom("pluginRegistryPlugins").select("id").execute(),
+    ).toEqual([]);
     const askAgain = async (name: string) => {
       const result = await client.callTool({
         name: "opensteer_command",
@@ -1826,7 +1828,7 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
         resources: [
           {
             kind: "plugin",
-            target: { kind: "local-server", serverId: `isv_${randomUUID()}` },
+            target: { kind: "installed", pluginId: `app_${randomUUID()}` },
             access: "read",
           },
         ],
@@ -1886,7 +1888,7 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
       const partial = await client.callTool({ name: "discover", arguments: {} });
       expect(partial.isError, JSON.stringify(partial.content)).not.toBe(true);
       expect(partial.structuredContent).toMatchObject({ items: expect.any(Array) });
-      if (index < 2)
+      if (index < 3)
         expect(partial.structuredContent).toHaveProperty(
           "next",
           "Installed plugins are currently unavailable.",

@@ -8,8 +8,8 @@ import {
   readPluginSnapshot,
   readVerifiedPluginSnapshot,
 } from "@opensteer/agent-plugins";
+import { placedRunnerPlugins } from "@opensteer/database";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
-import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -121,7 +121,7 @@ integration("local servers as plugin tools", () => {
             await database
               .selectFrom("pluginServerAttempts")
               .selectAll()
-              .where("resourceId", "=", input.serverId)
+              .where("transportResourceId", "=", input.serverId)
               .executeTakeFirstOrThrow(),
           ).toMatchObject({
             id: input.owner?.id,
@@ -151,16 +151,14 @@ integration("local servers as plugin tools", () => {
       } finally {
         opening.mockRestore();
       }
-      const server = await database
-        .selectFrom("integrationServers")
-        .selectAll()
-        .executeTakeFirstOrThrow();
+      const server = await placedRunnerPlugins(database).executeTakeFirstOrThrow();
       expect(server.status).toBe("active");
       expect(
         await database
-          .selectFrom("integrationTools")
+          .selectFrom("pluginServerTools")
           .select("name")
-          .where("serverId", "=", server.id)
+          .where("pluginId", "=", server.pluginId)
+          .where("version", "=", server.version)
           .where("name", "=", "status")
           .executeTakeFirstOrThrow(),
       ).toEqual({ name: "status" });
@@ -169,16 +167,16 @@ integration("local servers as plugin tools", () => {
         const attempt = await database
           .selectFrom("pluginServerAttempts")
           .selectAll()
-          .where("resourceId", "=", server.id)
+          .where("resourceId", "=", server.pluginId)
           .executeTakeFirstOrThrow();
         expect(attempt.terminalEvidenceAt).toBeInstanceOf(Date);
         expect(attempt.contactLostAt).toBeNull();
       });
       expect(
         await database
-          .selectFrom("integrationServers")
+          .selectFrom("pluginServers")
           .select("runtimeRequested")
-          .where("id", "=", server.id)
+          .where("pluginId", "=", server.pluginId)
           .executeTakeFirstOrThrow(),
       ).toEqual({ runtimeRequested: false });
     },
@@ -422,8 +420,11 @@ integration("local servers as plugin tools", () => {
     // What migration 0036 leaves when one person had two plugins of one name: the later is
     // renamed, while its package manifest still says the old name.
     await host.store.database
-      .updateTable("plugins")
-      .set({ name: "twin-000000bb" })
+      .updateTable("pluginRegistryPlugins")
+      .set({
+        name: "twin-000000bb",
+        source: sql`jsonb_set(source, '{packageName}', '"twin-000000bb"'::jsonb)`,
+      })
       .where("name", "=", "twin")
       .execute();
     await add("http://127.0.0.1:12352/mcp");
@@ -483,51 +484,47 @@ integration("local servers as plugin tools", () => {
       );
     const installed = await vi.waitFor(
       async () => {
-        const row = await database
-          .selectFrom("integrationServers")
-          .select(["id", "installationId", "status", "transport"])
-          .executeTakeFirstOrThrow();
+        const row = await placedRunnerPlugins(database).executeTakeFirstOrThrow();
         expect(row.status, "The server was not discovered").toBe("active");
         return row;
       },
       { timeout: 15_000 },
     );
-    await dispatch(host, {
-      type: "integration.grant.create",
-      input: {
-        access: "read-write",
-        alias: "TV",
-        connectionId: null,
-        installationId: installed.installationId,
-        isDefault: true,
-      },
-    });
     await callable();
 
     // As a release before package formats were recorded left it: the same files, stored and
     // allowed under that release's digest of them, which no reader accepts now.
     const packages = join(host.runtime.localServers.options.dataDirectory, "plugins/data/packages");
-    const transport = installed.transport as { launch: LocalMcpLaunch };
-    const digest = transport.launch.packageDigest!;
+    const digest = installed.launch.packageDigest!;
     const files = await readPluginSnapshot(join(packages, digest));
     const hash = createHash("sha256");
     for (const file of files.toSorted((left, right) => left.path.localeCompare(right.path)))
       hash.update(file.path).update("\0").update(String(file.mode)).update("\0").update(file.bytes);
     const earlier = hash.digest("hex");
     await rename(join(packages, digest), join(packages, earlier));
-    const launch = { ...transport.launch, packageDigest: earlier };
+    const launch = { ...installed.launch, packageDigest: earlier };
     await database
-      .updateTable("pluginVersions")
-      .set({ digest: earlier, packageFormat: null })
-      .where("digest", "=", digest)
+      .updateTable("pluginRegistryVersions")
+      .set({
+        packageDigest: earlier,
+        packageFormat: null,
+        server: sql`jsonb_set(jsonb_set(server, '{launch,packageDigest}', to_jsonb(${earlier}::text)), '{snapshotDigest}', to_jsonb(${earlier}::text))`,
+      })
+      .where("pluginId", "=", installed.pluginId)
+      .where("version", "=", installed.version)
       .execute();
-    await sql`update integration_installations
-      set provenance = jsonb_set(provenance, '{snapshotDigest}', to_jsonb(${earlier}::text))
-      where id = ${installed.installationId}`.execute(database);
-    await sql`update integration_servers
-      set transport = jsonb_set(transport, '{launch,packageDigest}', to_jsonb(${earlier}::text)),
-        approved_launch_digest = ${localMcpLaunchDigest(launch)}
-      where id = ${installed.id}`.execute(database);
+    await database
+      .updateTable("pluginRegistryPlugins")
+      .set({
+        source: sql`jsonb_set(source, '{installation,provenance,snapshotDigest}', to_jsonb(${earlier}::text))`,
+      })
+      .where("id", "=", installed.pluginId)
+      .execute();
+    await database
+      .updateTable("pluginServers")
+      .set({ approvedLaunchDigest: localMcpLaunchDigest(launch) })
+      .where("pluginId", "=", installed.pluginId)
+      .execute();
 
     // What the upgraded Host does as it starts.
     const service = host.runtime.localServers.options.localServers as LocalServerService;
@@ -539,14 +536,19 @@ integration("local servers as plugin tools", () => {
       files.length,
     );
     expect(
-      await database.selectFrom("pluginVersions").select(["digest", "packageFormat"]).execute(),
+      await database
+        .selectFrom("pluginRegistryVersions")
+        .select(["packageDigest as digest", "packageFormat"])
+        .execute(),
     ).toEqual(
       expect.arrayContaining([
         { digest: earlier, packageFormat: null },
         { digest, packageFormat: pluginPackageFormat },
       ]),
     );
-    expect(await database.selectFrom("pluginVersions").select("id").execute()).toHaveLength(2);
+    expect(
+      await database.selectFrom("pluginRegistryVersions").select("version").execute(),
+    ).toHaveLength(2);
     expect(await registrations.list()).toMatchObject({
       servers: [{ name: "tv", state: "approved" }],
     });
@@ -621,94 +623,49 @@ integration("local servers as plugin tools", () => {
         device: { name: "Living room TV", kind: "tv" },
       }),
     ).toEqual(added);
-    expect(await host.store.database.selectFrom("plugins").select("id").execute()).toHaveLength(1);
     expect(
-      await host.store.database.selectFrom("pluginVersions").select("id").execute(),
+      await host.store.database.selectFrom("pluginRegistryPlugins").select("id").execute(),
+    ).toHaveLength(1);
+    expect(
+      await host.store.database.selectFrom("pluginRegistryVersions").select("version").execute(),
     ).toHaveLength(1);
     expect(
       await host.runtime.localServers.options.store.listComputerAppSetupRequests(host.ownerId),
     ).toEqual([]);
     const installation = await vi.waitFor(
       async () => {
-        const row = await host.store.database
-          .selectFrom("integrationServers")
-          .select(["id", "installationId", "status"])
-          .executeTakeFirst();
+        const row = await placedRunnerPlugins(host.store.database).executeTakeFirst();
         expect(row?.status, "The server was not discovered").toBe("active");
         return row!;
       },
       { timeout: 15_000 },
     );
-    const blocked = await gateway.call("plugin_search", {
-      namespace: /"([^"]+)"/u.exec(pair)?.[1],
-    });
-    // Its saved tools are listed; its namespace says once why none can be called yet, asking
-    // for what its changes need. A tool carries a reason only where its own differs from the
-    // app's, as its call says it (pluginToolReason): the read asks for reading only. Pin moved
-    // with 2601faaec: before it, the read's item said nothing while its call asked for "read".
-    expect(blocked).toMatchObject({
-      items: expect.arrayContaining([expect.objectContaining({ path: pair })]),
-      namespaces: [
-        {
-          blocked: {
-            code: "access_required",
-            message: expect.any(String),
-            next: "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
-          },
-        },
-      ],
-      unavailableApps: [],
-    });
-    const items = blocked.items as { path: string; blocked?: { code: string; next: string } }[];
-    expect(items.find((item) => item.path === pair)?.blocked).toBeUndefined();
-    expect(items.filter((item) => item.blocked).map((item) => item.path)).toEqual([
-      pair.replace(/\.pair$/u, ".status"),
-    ]);
-    expect(items.find((item) => item.blocked)?.blocked).toMatchObject({
-      code: "access_required",
-      next: "Ask the person to allow read access to this server in Plugins in Opensteer.",
-    });
     await dispatch(host, {
-      type: "integration.grant.create",
-      input: {
-        access: "read",
-        alias: "TV",
-        connectionId: null,
-        installationId: installation.installationId,
-        isDefault: true,
-      },
+      type: "plugins.access.set",
+      pluginId: installation.pluginId,
+      access: "off",
     });
+    await expectPluginSettingRefusal(gateway, /"([^"]+)"/u.exec(pair)![1]!, pair, {}, "Off");
+    await dispatch(host, {
+      type: "plugins.access.set",
+      pluginId: installation.pluginId,
+      access: "read-only",
+    });
+    const statusBeforePair = pair.replace(/\.pair$/u, ".status");
     const readable = await gateway.call("plugin_search", {
       namespace: /"([^"]+)"/u.exec(pair)?.[1],
     });
     expect(
-      (readable.items as { path: string; blocked?: unknown }[]).find((item) => item.path === pair),
-    ).toMatchObject({
-      blocked: {
-        code: "access_required",
-        next: "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
-      },
-    });
-    expect(
-      (readable.items as { path: string; blocked?: unknown }[]).find((item) =>
-        item.path.endsWith(".status"),
+      (readable.items as { path: string; blocked?: unknown }[]).find(
+        ({ path }) => path === statusBeforePair,
       ),
     ).not.toHaveProperty("blocked");
-    expect(
-      JSON.stringify(await gateway.callRaw("plugin_call", { calls: { path: pair, input: {} } })),
-    ).toContain(
-      "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
-    );
+    await expectPluginSettingRefusal(gateway, /"([^"]+)"/u.exec(pair)![1]!, pair, {}, "Read-only");
     await expect(readFile(join(work, "calls"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await dispatch(host, {
-      type: "integration.grant.create",
-      input: {
-        access: "read-write",
-        alias: "TV",
-        connectionId: null,
-        installationId: installation.installationId,
-        isDefault: true,
-      },
+      type: "plugins.access.set",
+      pluginId: installation.pluginId,
+      access: "all",
     });
     expect(await registrations.list()).toMatchObject({
       servers: [{ name: "tv", state: "approved", device: { name: "Living room TV" } }],
@@ -734,14 +691,14 @@ integration("local servers as plugin tools", () => {
     ] as const) {
       await dispatch(host, {
         type: "plugins.access.set",
-        pluginId: `app_server_${installation.id}`,
+        pluginId: installation.pluginId,
         access,
       });
       await expectPluginSettingRefusal(gateway, namespace, path, {}, label);
     }
     await dispatch(host, {
       type: "plugins.access.set",
-      pluginId: `app_server_${installation.id}`,
+      pluginId: installation.pluginId,
       access: "all",
     });
 
@@ -828,13 +785,10 @@ integration("local servers as plugin tools", () => {
       await withTimeout(entered.promise, 10000, {
         timeoutError: () => new Error("Call did not enter the session queue"),
       });
-      const serverRow = await host.store.database
-        .selectFrom("integrationServers")
-        .select("id")
-        .executeTakeFirstOrThrow();
+      const serverRow = await placedRunnerPlugins(host.store.database).executeTakeFirstOrThrow();
       await dispatch(host, {
         type: "plugins.access.set",
-        pluginId: `app_server_${serverRow.id}`,
+        pluginId: serverRow.pluginId,
         access: "off",
       });
       releaseTurn.resolve();
@@ -845,7 +799,7 @@ integration("local servers as plugin tools", () => {
       expect(await readFile(join(work, "calls"), "utf8")).toBe(beforeQueued);
       await dispatch(host, {
         type: "plugins.access.set",
-        pluginId: `app_server_${serverRow.id}`,
+        pluginId: serverRow.pluginId,
         access: "all",
       });
     } finally {
@@ -1009,9 +963,7 @@ integration("local servers as plugin tools", () => {
     expect(await registrations.list()).toEqual({ servers: [] });
     const after = await gateway.call("plugin_search", { query: "pair" });
     expect(after.items).toEqual([]);
-    expect(
-      await host.store.database.selectFrom("integrationServers").select("id").execute(),
-    ).toEqual([]);
+    expect(await placedRunnerPlugins(host.store.database).execute()).toEqual([]);
     // The Mac that ran it deletes its data when it confirms; delivery is the existing removal path.
     expect(
       await host.store.database.selectFrom("runnerPluginDataRemovals").select("runnerId").execute(),

@@ -56,6 +56,7 @@ import type { AdministrationService } from "../administration/administration-ser
 import { AppService } from "../apps/app-service.js";
 import { RunnerRegistry } from "@opensteer/orchestration";
 import { sql } from "kysely";
+import { z } from "zod";
 import {
   closed,
   connectCallerMachine,
@@ -342,7 +343,7 @@ integration("MCP servers on a computer", () => {
     } finally {
       thrownInstall.mockRestore();
     }
-    expect(await db.selectFrom("pluginServerComponents").selectAll().execute()).toEqual([]);
+    expect(await registry.pendingServerComponents()).toEqual([]);
     expect(await packages.options.store.localMcp.list()).toEqual([]);
 
     // Reconstruct a Home that shut down after writing the verified backing and before
@@ -654,6 +655,9 @@ integration("MCP servers on a computer", () => {
             name: "status",
             inputSchema: { type: "object" },
             annotations: { readOnlyHint: true },
+          }, {
+            name: "unspecified",
+            inputSchema: { type: "object" },
           }] } : {
             content: [{ type: "text", text: "managed-http-ready " + status(params) }]
           };
@@ -819,6 +823,47 @@ integration("MCP servers on a computer", () => {
           caseName,
         ).toContain("managed-http-ready");
       }
+      if (!composite) {
+        const executions = () =>
+          db
+            .selectFrom("pluginExecutions")
+            .select(["id", "state", "engineUnsent"])
+            .where("ownerCallDigest", "is not", null)
+            .orderBy("id")
+            .execute();
+        const ownerCall = (tool: string) =>
+          testRpcData(
+            host.origin,
+            "plugins.call",
+            {
+              pluginId,
+              tool,
+              input: {},
+              idempotencyKey: randomUUID(),
+            },
+            { headers: host.ownerHeaders },
+          );
+        const before = await executions();
+        const read = await ownerCall("status");
+        expect(read.result).not.toHaveProperty("executionId");
+        expect(await executions()).toEqual(before);
+        const effect = await ownerCall("unspecified");
+        expect(effect.result).toMatchObject({
+          executionId: expect.any(String),
+        });
+        expect(effect.result).toMatchObject({ status: "completed" });
+        const executionId = z.object({ executionId: z.string() }).parse(effect.result).executionId;
+        expect(await executions()).toEqual(
+          [
+            ...before,
+            {
+              id: executionId,
+              state: "completed",
+              engineUnsent: null,
+            },
+          ].sort((a, b) => String(a.id).localeCompare(String(b.id))),
+        );
+      }
       if (composite) {
         const getBackend = () => registry.serverBackend(host.ownerId, pluginId);
         const initial = (await getBackend())!;
@@ -874,8 +919,9 @@ integration("MCP servers on a computer", () => {
           crash.mockRestore();
         }
         expect(await registry.pendingServerComponents()).toMatchObject([
-          { parentPluginId: pluginId, restoreVersion: initial.runtimeVersion },
+          { parentPluginId: pluginId, pluginId: expect.not.stringMatching(pluginId) },
         ]);
+        expect(await getBackend()).toMatchObject({ activeVersion: initial.runtimeVersion });
         await runner.reconnect();
         await waitForCondition(async () => (await registry.pendingServerComponents()).length === 0);
         expect(await getBackend()).toMatchObject({
@@ -1105,7 +1151,7 @@ integration("MCP servers on a computer", () => {
     });
     expect(
       await packages.options.store.localMcp.get(
-        IntegrationServerIdSchema.parse(attempt.resourceId),
+        IntegrationServerIdSchema.parse(attempt.transportResourceId),
       ),
     ).toBeNull();
     expect(await packages.list(host.ownerId)).toEqual([]);
@@ -1272,7 +1318,7 @@ integration("MCP servers on a computer", () => {
     await packages.removePublishedServer(
       { userId: host.ownerId },
       {
-        serverId: IntegrationServerIdSchema.parse(running.resourceId),
+        serverId: IntegrationServerIdSchema.parse(running.transportResourceId),
         packageId: backend!.packageId,
       },
       "remove-working",
@@ -1318,7 +1364,7 @@ integration("MCP servers on a computer", () => {
     const unconfirmedDiscovery = await state(false).executeTakeFirstOrThrow();
     expect(
       await packages.options.store.localMcp.get(
-        IntegrationServerIdSchema.parse(unconfirmedDiscovery.resourceId),
+        IntegrationServerIdSchema.parse(unconfirmedDiscovery.transportResourceId),
       ),
     ).toMatchObject({ runtimeRequested: false, runtimeOwnerAttemptId: null });
     await stopAsPerson(unknownTarget.output.pluginId);
@@ -1391,7 +1437,7 @@ integration("MCP servers on a computer", () => {
     });
     expect(
       await db
-        .selectFrom("plugins")
+        .selectFrom("pluginRegistryPlugins")
         .select("id")
         .where("name", "=", "offline-launch-fixture")
         .execute(),
@@ -1420,7 +1466,7 @@ integration("MCP servers on a computer", () => {
     ).toBeUndefined();
     expect(
       await packages.options.store.localMcp.get(
-        IntegrationServerIdSchema.parse(unretired.resourceId),
+        IntegrationServerIdSchema.parse(unretired.transportResourceId),
       ),
     ).toBeNull();
   }, 60_000);
@@ -1438,11 +1484,7 @@ integration("MCP servers on a computer", () => {
       const fixture = await pluginFixture(work);
       const host = await startPrivateMachineHost(databaseUrl, { remoteAccess: true });
       // What the Host held for the server, written beside a failure.
-      serverState = async () =>
-        host.store.database
-          .selectFrom("integrationServers")
-          .select(["approvedLaunchDigest", "id", "status", "statusDetail"])
-          .execute();
+      serverState = () => host.runtime.localServers.options.store.localMcp.list();
       const closers: (() => Promise<void>)[] = [() => host.close()];
       closeCurrent = async () => {
         for (const close of closers) await close().catch(() => undefined);
@@ -1501,11 +1543,13 @@ integration("MCP servers on a computer", () => {
       await expectNoLaunchReview();
       await waitForCondition(async () => (await serverRow(host)).status === "active", 30_000);
       const tools = await host.store.database
-        .selectFrom("integrationTools")
-        .select("name")
-        .where("serverId", "=", server.id)
-        .where("status", "=", "active")
-        .orderBy("name", "asc")
+        .selectFrom("pluginServerTools as tool")
+        .innerJoin("pluginServers as server", "server.pluginId", "tool.pluginId")
+        .select("tool.name")
+        .whereRef("tool.version", "=", "server.version")
+        .whereRef("tool.generation", "=", "server.generation")
+        .where("tool.status", "=", "active")
+        .orderBy("tool.name", "asc")
         .execute();
       expect(tools.map(({ name }) => name)).toEqual([
         "crash",
@@ -1569,22 +1613,6 @@ integration("MCP servers on a computer", () => {
         title: "Take a note",
       });
       closers.unshift(() => run.complete());
-      await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          idempotencyKey: "local-mcp-grant",
-          input: {
-            access: "read-write",
-            alias: "Notes on Studio Mac",
-            connectionId: null,
-            installationId: server.installationId,
-            isDefault: true,
-          },
-          type: "integration.grant.create",
-        },
-        { headers: host.ownerHeaders },
-      );
       const gateway = await integrationGateway(run.integrationTools);
       closers.unshift(() => gateway.close());
       const listed = async () =>
@@ -1896,9 +1924,9 @@ integration("MCP servers on a computer", () => {
       );
       await started("hunter2");
       const sealed = await host.store.database
-        .selectFrom("integrationServerSecrets")
+        .selectFrom("pluginServerSecrets")
         .select("encryptedPayload")
-        .where("serverId", "=", server.id)
+        .where("sealedRecordId", "=", server.id)
         .executeTakeFirstOrThrow();
       expect(sealed.encryptedPayload.includes("hunter2")).toBe(false);
       const listed = JSON.stringify(
@@ -1979,14 +2007,21 @@ integration("MCP servers on a computer", () => {
       // Registered again exactly so: nothing changes and nothing is asked.
       const before = await serverRow(host);
       const versions = await host.store.database
-        .selectFrom("pluginVersions")
-        .select("id")
+        .selectFrom("pluginRegistryVersions")
+        .select(["pluginId", "version"])
+        .orderBy("pluginId")
+        .orderBy("version")
         .execute();
       await install("unchanged");
       expect(await serverRow(host)).toEqual(before);
-      expect(await host.store.database.selectFrom("pluginVersions").select("id").execute()).toEqual(
-        versions,
-      );
+      expect(
+        await host.store.database
+          .selectFrom("pluginRegistryVersions")
+          .select(["pluginId", "version"])
+          .orderBy("pluginId")
+          .orderBy("version")
+          .execute(),
+      ).toEqual(versions);
       expect(
         await host.store.database
           .selectFrom("computerAppSetupRequests")
@@ -2011,8 +2046,8 @@ integration("MCP servers on a computer", () => {
         await declare(["RENAMED_PASSWORD"]);
         expect(
           await host.store.database
-            .selectFrom("integrationServerSecrets")
-            .select("serverId")
+            .selectFrom("pluginServerSecrets")
+            .select("sealedRecordId")
             .execute(),
         ).toEqual([]);
         await setSecrets({ RENAMED_PASSWORD: "renamed" });
@@ -2027,8 +2062,8 @@ integration("MCP servers on a computer", () => {
         );
         expect(
           await host.store.database
-            .selectFrom("integrationServerSecrets")
-            .select("serverId")
+            .selectFrom("pluginServerSecrets")
+            .select("sealedRecordId")
             .execute(),
         ).toEqual([]);
         expect(
@@ -2048,8 +2083,8 @@ integration("MCP servers on a computer", () => {
       });
       expect(
         await host.store.database
-          .selectFrom("integrationServerSecrets")
-          .select("serverId")
+          .selectFrom("pluginServerSecrets")
+          .select("sealedRecordId")
           .execute(),
       ).toEqual([]);
     },
@@ -2132,11 +2167,12 @@ server.connect(new StdioServerTransport());
 }
 
 async function serverRow(host: MachineAccessHost) {
-  return host.store.database
-    .selectFrom("integrationServers")
-    .select(["id", "installationId", "status", "statusDetail", "transport"])
-    .where(({ ref }) => ref("transport", "->>").key("type"), "=", "runner")
-    .executeTakeFirstOrThrow();
+  const [server] = await host.runtime.localServers.options.store.localMcp.list();
+  if (!server) throw new Error("The installed Runner server is unavailable");
+  return {
+    ...server,
+    transport: { type: "runner", runnerId: server.runnerId, launch: server.launch },
+  };
 }
 
 async function readPid(file: string): Promise<number | null> {
