@@ -520,3 +520,75 @@ it("keeps the earlier version when the sandbox does not build after the server s
     ]),
   );
 }, 480_000);
+
+it("lets a connection granted only the computer use a plugin's server tools, and nothing else of the plugin", async (test) => {
+  const home = await publishingHome(test);
+  const { host, device } = home;
+  const { pluginId } = await home.published("Composite", { sandbox: "plain", server: "start" });
+  expect(await home.call(pluginId, "ping")).toMatchObject(pinged);
+  expect(await home.call(pluginId, "count")).toMatchObject(counted(7));
+
+  const whole = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => whole.close());
+  const onDevice = await connectAgent(host, {
+    scope: "selected",
+    tasks: true,
+    resources: [{ kind: "device", deviceId: device.id }],
+  });
+  test.onTestFinished(() => onDevice.close());
+  type Agent = Awaited<ReturnType<typeof connectAgent>>;
+  /** What the agent finds inside the plugin, by kind. */
+  const inside = async (agent: Agent) =>
+    z
+      .object({ items: z.array(z.object({ id: z.string(), kind: z.string() })) })
+      .parse((await agent.call("discover", { id: "tools.composite" })).structuredContent)
+      .items.map(({ id, kind }) => (kind === "tool" ? id : kind))
+      .sort();
+  const call = async (agent: Agent, tool: string) =>
+    (
+      await agent.call("plugin_call", {
+        calls: { path: `tools.composite.${tool}`, input: {} },
+        operationKey: randomUUID(),
+      })
+    ).structuredContent;
+  const answered = (value: unknown) => ({
+    status: "completed",
+    result: { execution: { ok: true, value: { ok: true, value } } },
+  });
+  const notFound = {
+    error: { code: "not_found", message: "That item is unavailable.", next: null },
+  };
+
+  // The whole Home: the sandbox's tool and its document beside the server's tools.
+  expect(await inside(whole)).toEqual([
+    "document",
+    "tools.composite.count",
+    "tools.composite.ping",
+    "tools.composite.write_without_reply",
+  ]);
+  expect(await call(whole, "count")).toMatchObject(answered(7));
+  expect(await call(whole, "ping")).toMatchObject(answered("from the real Runner"));
+
+  // The computer alone: the server that runs there, and nothing of the sandbox. The sandbox's
+  // tool reads like a tool the plugin never had, and the plugin is not the connection's to change.
+  expect(await inside(onDevice)).toEqual([
+    "tools.composite.ping",
+    "tools.composite.write_without_reply",
+  ]);
+  expect(await call(onDevice, "ping")).toMatchObject(answered("from the real Runner"));
+  expect(await call(onDevice, "count")).toEqual(notFound);
+  expect(await call(onDevice, "a-tool-it-never-had")).toEqual(notFound);
+  expect(
+    (
+      await onDevice.call("opensteer_command", {
+        command: {
+          type: "plugins.rename",
+          pluginId,
+          name: "Renamed from the computer",
+          idempotencyKey: randomUUID(),
+        },
+      })
+    ).structuredContent,
+  ).toEqual(notFound);
+  expect(await home.rows("Composite")).toEqual([{ id: pluginId, activeVersion: 1 }]);
+}, 240_000);
