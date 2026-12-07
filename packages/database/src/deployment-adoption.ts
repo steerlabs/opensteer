@@ -137,7 +137,9 @@ async function discardAdoptedObjects(transaction: Transaction<DatabaseSchema>): 
     select c.relname as name, c.relkind as kind from pg_class c
     where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
       and ${outsideExtensions("pg_class", "c.oid")}
+    order by c.relkind = 'S', c.relname
   `.execute(transaction);
+  // Tables first: a sequence a column owns goes with its table.
   const dropRelation: Record<string, string> = {
     r: "table",
     p: "table",
