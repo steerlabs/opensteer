@@ -82,13 +82,20 @@ export class PluginCatalogue {
     limit: number = pluginsInstalledPageMax,
   ): Promise<{ items: CatalogueRow[]; cursor: string | null }> {
     const scope = createHash("sha256")
-      .update(JSON.stringify([filter.hasPage ?? null, filter.query?.toLocaleLowerCase() ?? null]))
+      .update(
+        JSON.stringify([
+          filter.hasPage ?? null,
+          filter.query?.toLocaleLowerCase() ?? null,
+          filter.slug ?? null,
+        ]),
+      )
       .digest("base64url")
       .slice(0, 22);
     const after = cursor === undefined ? undefined : readCursor(cursor, scope);
     const page = await this.#options.plugins.inventoryPage(owner, {
       ...(filter.hasPage === undefined ? {} : { hasPage: filter.hasPage }),
       ...(filter.query ? { query: filter.query } : {}),
+      ...(filter.slug === undefined ? {} : { slug: filter.slug }),
       ...(after ? { cursor: after } : {}),
       limit,
     });

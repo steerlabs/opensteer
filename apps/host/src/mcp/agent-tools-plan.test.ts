@@ -12,6 +12,7 @@ it("keeps the plan stable across tasks and invalidates a warm plan when instruct
   const ordinary = agentToolsPlanForRun(input);
   expect(RunAgentToolsPlanSchema.parse(ordinary)).toEqual(ordinary);
   expect(ordinary.skills).toContain("opensteer:memory");
+  expect(ordinary.skills).toContain("opensteer:home-setup");
   expect(agentToolsPlanForRun({ ...input, token: "next" }).toolsRevision).toBe(
     ordinary.toolsRevision,
   );

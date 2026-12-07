@@ -3,6 +3,10 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DictationController } from "@opensteer/client/dictation";
+import { MockHostClient } from "@opensteer/client/mock";
+import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
+import { createThreadDraftStore, newTaskDraftKey } from "../client/thread-drafts.js";
+import { homeDraftId } from "../home/home-draft.js";
 import {
   layoutPanes,
   layoutPhones,
@@ -78,7 +82,11 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: () => ({}) },
   useFocusEffect: () => undefined,
-  useNavigation: () => ({ dispatch: () => undefined, navigate: () => undefined }),
+  useNavigation: () => ({
+    addListener: () => () => undefined,
+    dispatch: () => undefined,
+    navigate: () => undefined,
+  }),
   useIsFocused: () => true,
 }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
@@ -162,12 +170,16 @@ vi.mock("../ui/notifications-context.js", () => ({
 }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
 vi.mock("../ui/cellular.js", () => ({ useCellular: () => false }));
+vi.mock("../ui/ai-sharing.js", () => ({
+  authorizeAiSharing: async () => true,
+  useAiSharing: () => null,
+}));
 /** What the person has typed, when a case has typed something. */
 const typed = vi.hoisted(() => ({ text: null as string | null }));
 vi.mock("../ui/mobile-client-context.js", async (actual) => ({
   ...(await actual<typeof import("../ui/mobile-client-context.js")>()),
   useMobileClient: () => ({
-    drafts: {
+    drafts: liveDrafts ?? {
       getVersion: () => 0,
       readDictatedText: () => null,
       readDraft: () => (typed.text === null ? null : { text: typed.text }),
@@ -178,6 +190,7 @@ vi.mock("../ui/mobile-client-context.js", async (actual) => ({
       },
     },
   }),
+  useMobileState: () => ({ rows: [] }),
 }));
 
 // The list Home's card leads to is not drawn here; only the card is.
@@ -189,14 +202,19 @@ vi.mock("../threads/task-row.js", () => ({ TaskRowView: () => null, taskTextInse
 vi.mock("../thread/connected-agent-line.js", () => ({ ConnectedAgentLine: () => null }));
 vi.mock("../top-level.js", () => ({ openTopLevel: () => null }));
 
-const { HeldNewTaskPane } = await import("./new-task.js");
+const { HeldNewTaskPane, NewTaskPane } = await import("./new-task.js");
 const { NeedsYouCardView } = await import("./needs-you.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
+let liveClient: MockHostClient | null = null;
+let liveDrafts: ReturnType<typeof createThreadDraftStore> | null = null;
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
+  liveClient?.dispose();
+  liveClient = null;
+  liveDrafts = null;
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
   typed.text = null;
@@ -205,6 +223,16 @@ afterEach(() => {
 const heading = "What do you want to get done?";
 const cardTitle = "Book flights and a hotel for the Lisbon offsite with the whole design team";
 const cardAsk = "Approve paying for the refundable fares before the prices change on Friday?";
+const suggestions = [
+  {
+    id: "flight",
+    title: "Find a flight",
+    detail: "Kyoto, mid-March",
+    text: "Find a flight to Kyoto in mid-March under $1,200 and hold the best two options",
+  },
+  { id: "notes", title: "Review notes", detail: "Pick out next steps", text: "Review my notes" },
+  { id: "week", title: "Plan the week", detail: "Use my calendar", text: "Plan my week" },
+];
 
 /**
  * How Home stands on a pane. Beside the vertical bar, UIKit stands the Menu in the bar, Home's
@@ -221,13 +249,44 @@ function posture(phone: LayoutPhone) {
 async function home(
   phone: LayoutPhone,
   fontScale: number,
-  options: { readonly text?: string; readonly waiting?: number } = {},
+  options: { readonly live?: boolean; readonly text?: string; readonly waiting?: number } = {},
 ): Promise<{ readonly container: HTMLElement; readonly frames: Frames }> {
   geometry.insets = phone.insets;
   geometry.frame = phone.window;
   Object.assign(layoutWindow, phone.window, { fontScale });
   typed.text = options.text ?? null;
+  if (options.live) {
+    liveClient = new MockHostClient({
+      latencyMs: 0,
+      suggestions: { setup: "done", items: suggestions },
+    });
+    liveDrafts = createThreadDraftStore({
+      filePath: "/private/drafts.json",
+      now: () => new Date("2026-11-11T10:00:00Z"),
+      privateFiles: new MemoryPrivateFilesystem(),
+    });
+    await Promise.all([liveClient.load(), liveDrafts.load()]);
+    if (options.text !== undefined) {
+      const { deploymentId, user } = liveClient.getSnapshot();
+      await liveDrafts.writeDraft(
+        deploymentId!,
+        user!.id,
+        newTaskDraftKey(homeDraftId),
+        options.text,
+      );
+    }
+  }
   const { paneTop, topInset } = posture(phone);
+  const waiting =
+    options.waiting === undefined ? undefined : (
+      <NeedsYouCardView
+        ask={cardAsk}
+        count={options.waiting}
+        onMore={() => undefined}
+        onOpen={() => undefined}
+        title={cardTitle}
+      />
+    );
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -236,27 +295,27 @@ async function home(
     root.render(
       <View style={{ height: phone.window.height, paddingTop: paneTop, width: phone.window.width }}>
         <View style={{ flex: 1 }}>
-          <HeldNewTaskPane
-            avoidKeyboard
-            connection={null}
-            deploymentId="dep_mock"
-            name="Studio Mac"
-            topInset={topInset}
-            userId={"usr_mock" as never}
-            {...(options.waiting === undefined
-              ? {}
-              : {
-                  waiting: (
-                    <NeedsYouCardView
-                      ask={cardAsk}
-                      count={options.waiting}
-                      onMore={() => undefined}
-                      onOpen={() => undefined}
-                      title={cardTitle}
-                    />
-                  ),
-                })}
-          />
+          {liveClient === null ? (
+            <HeldNewTaskPane
+              avoidKeyboard
+              connection={null}
+              deploymentId="dep_mock"
+              name="Studio Mac"
+              topInset={topInset}
+              userId={"usr_mock" as never}
+              waiting={waiting}
+            />
+          ) : (
+            <NewTaskPane
+              autoFocus={false}
+              avoidKeyboard
+              deploymentId={liveClient.getSnapshot().deploymentId!}
+              hostClient={liveClient}
+              onStarted={() => false}
+              topInset={topInset}
+              waiting={waiting}
+            />
+          )}
         </View>
       </View>,
     ),
@@ -451,10 +510,13 @@ describe("Home's stage", () => {
   for (const phone of layoutPanes)
     for (const fontScale of layoutTextSizes)
       it(`stands at the optical centre within its insets on ${phone.name} at text size ${fontScale}`, async () => {
-        const { container, frames } = await home(phone, fontScale);
+        const { container, frames } = await home(phone, fontScale, { live: true });
         expect(frames.settled, "the layout never comes to rest").toBe(true);
         expect(
-          textFaults(frames, { column: readingColumn(phone) }),
+          textFaults(frames, {
+            column: readingColumn(phone),
+            preview: (words) => words === "Mac mini · Opensteer",
+          }),
           "a text a person reads is broken or cut",
         ).toEqual([]);
         const { paneTop, topInset, verticalBar } = posture(phone);
@@ -464,6 +526,8 @@ describe("Home's stage", () => {
         const bar = frames.frame(byTestId(container, "composer-bar"));
         const title = frames.frame(textElement(container, heading));
         const safe = { left: phone.insets.left, right: phone.window.width - phone.insets.right };
+
+        expect(overlaps(title, frames.frame(dock)), "the dock covers the heading").toBe(false);
 
         // The bar's clearance is counted once: the stage starts 12 points under the pane's top,
         // past the status bar only where Home has no row over it.
@@ -528,23 +592,46 @@ describe("Home's stage", () => {
           expect(dock.contains(starters), "the ways to begin stand over the screen").toBe(false);
           expect(frames.frame(starters).y).toBeGreaterThan(bottom(invitation));
         }
+        let previousBottom = frames.frame(starters).y;
+        for (const { detail, title } of suggestions) {
+          const pick = starters.querySelector(`[aria-label="${title}, ${detail}"]`)!;
+          const dismiss = starters.querySelector(`[aria-label="Dismiss ${title}"]`)!;
+          const row = frames.frame(pick.parentElement!);
+          const target = frames.frame(dismiss);
+          expect(row.width).toBeCloseTo(frames.frame(starters).width, 1);
+          expect(row.y).toBeGreaterThanOrEqual(previousBottom - 0.5);
+          expect(target.width).toBeGreaterThanOrEqual(44);
+          expect(target.height).toBeGreaterThanOrEqual(44);
+          if (fontScale < 2) {
+            expect(target.x).toBeGreaterThanOrEqual(right(frames.frame(pick)) - 0.5);
+          } else {
+            expect(target.y).toBeGreaterThanOrEqual(bottom(frames.frame(pick)) - 0.5);
+            expect(right(target)).toBeCloseTo(right(row) - 1, 1);
+            expect(readableAboveDock(frames, dismiss, dock)).toBe(true);
+            expect(readableAboveDock(frames, textElement(pick, detail), dock)).toBe(true);
+          }
+          previousBottom = bottom(row);
+        }
       });
 });
 
 describe("Home's composer", () => {
   for (const phone of layoutPanes)
     it(`opens for a draft and leaves the ways to begin behind on ${phone.name}`, async () => {
-      const { container, frames } = await home(phone, 1, { text: "Find flights to Lisbon" });
+      const { container, frames } = await home(phone, 1, {
+        live: true,
+        text: "Find flights to Lisbon",
+      });
       expect(frames.settled, "the layout never comes to rest").toBe(true);
       expect(frames.frame(byTestId(container, "composer-bar")).height).toBeGreaterThan(48.5);
       // Open, the bar shows which AI the task would start on.
-      expect(textElement(container, "Choose AI")).toBeTruthy();
+      expect(textElement(container, "GPT-5.6-Sol")).toBeTruthy();
       expect(container.querySelector('[data-testid="starters"]')).toBeNull();
     });
 
   for (const phone of layoutPanes)
     it(`opens as the field takes the keyboard on ${phone.name}`, async () => {
-      const { container } = await home(phone, 1);
+      const { container } = await home(phone, 1, { live: true });
       expect(container.querySelector('[aria-label="Add a reference"]')).toBeNull();
       const field = container.querySelector("textarea");
       if (!field) throw new Error("No field");
@@ -557,13 +644,11 @@ describe("Home's composer", () => {
     });
 
   it("puts a way to begin in the field, and sends nothing", async () => {
-    const { container } = await home(layoutPhones[0]!, 1);
+    const { container } = await home(layoutPhones[0]!, 1, { live: true });
     const starter = container.querySelector('[aria-label="Find a flight, Kyoto, mid-March"]');
     if (!starter) throw new Error(`No starter: ${container.textContent ?? ""}`);
     await act(async () => (starter as HTMLElement).click());
-    expect(typed.text).toBe(
-      "Find a flight to Kyoto in mid-March under $1,200 and hold the best two options",
-    );
+    expect(container.querySelector("textarea")?.value).toBe(suggestions[0]!.text);
     expect(container.textContent).not.toMatch(/Not started|Couldn/u);
   });
 });

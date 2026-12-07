@@ -33,16 +33,16 @@
   "runGuide.background-job.personalContext.false.bytes": 8742,
   "runGuide.voice.personalContext.true.bytes": 9181,
   "runGuide.voice.personalContext.false.bytes": 8733,
-  "runPlan.full-access.injectedTextBytes": 11622,
+  "runPlan.full-access.injectedTextBytes": 11816,
   "runPlan.full-access.advertisedSchemaBytes": 64198,
-  "runPlan.limited.injectedTextBytes": 11622,
+  "runPlan.limited.injectedTextBytes": 11816,
   "runPlan.limited.advertisedSchemaBytes": 61960,
-  "runPlan.limited-codex.injectedTextBytes": 10882,
+  "runPlan.limited-codex.injectedTextBytes": 11076,
   "runPlan.limited-codex.advertisedSchemaBytes": 61960,
   "runPlan.no-personal-context.injectedTextBytes": 7644,
   "runPlan.no-personal-context.advertisedSchemaBytes": 43394,
-  "bundledSkills.catalogBytes": 2442,
-  "bundledSkills.bodyBytes": 28573,
-  "bundledSkills.referenceBytes": 109986,
-  "bundledSkills.openaiMetadataBytes": 2598
+  "bundledSkills.catalogBytes": 2636,
+  "bundledSkills.bodyBytes": 32530,
+  "bundledSkills.referenceBytes": 111033,
+  "bundledSkills.openaiMetadataBytes": 2817
 }

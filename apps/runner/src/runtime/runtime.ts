@@ -16,7 +16,7 @@ import { RunFileError, type RunFileAccess } from "../attachments/run-files.js";
 import { AppServerManager } from "../apps/app-server-manager.js";
 import { VoiceCalls } from "../voice/voice-calls.js";
 
-import { appHostingGuide } from "@opensteer/agent-tools";
+import { appHostingGuide, isOpensteerPersonalContextSkill } from "@opensteer/agent-tools";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import { hostCommandPlatform } from "@opensteer/shared/command";
 import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
@@ -3912,7 +3912,7 @@ export class RunnerRuntime {
         bundled: planAgentSkills(
           this.#agentSkills,
           context.agentTools.skills.filter(
-            (skill) => context.personalContext || skill !== "opensteer:memory",
+            (skill) => context.personalContext || !isOpensteerPersonalContextSkill(skill),
           ),
         ),
         integration: runSkills.skills,

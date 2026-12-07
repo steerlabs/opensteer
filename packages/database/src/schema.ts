@@ -2670,6 +2670,7 @@ export type PendingCommandRow = CommandRow & {
 };
 
 export interface PersonalSettingsTable {
+  defaultPlugins: Generated<Record<string, { pluginId: string }>>;
   idleCompactionPolicy: Generated<import("@opensteer/core").IdleCompactionPolicy>;
   singletonKey: "personal";
   ownerId: UserId;

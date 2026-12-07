@@ -24,6 +24,7 @@ import {
 import { TabService } from "../tabs/tab-service.js";
 import { OwnerProfileService } from "../administration/owner-profile.js";
 import { MemoryPassService } from "../agents/memory-pass-service.js";
+import { DefaultPluginSeeder } from "../plugins/default-plugins.js";
 import { createId } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -325,6 +326,13 @@ it.skipIf(Boolean(reportPath))(
         return own.exit(() => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>);
       });
     close.unshift(() => reconciling.mockRestore());
+    const reconcileDefaults = DefaultPluginSeeder.prototype.reconcile;
+    const seeding = vi
+      .spyOn(DefaultPluginSeeder.prototype, "reconcile")
+      .mockImplementation(function (this: DefaultPluginSeeder) {
+        return own.exit(() => reconcileDefaults.call(this));
+      });
+    close.unshift(() => seeding.mockRestore());
     // The execution coordinator's dispatch loop (`ExecutionCoordinator`, reading
     // `OpensteerStore.listPendingCommands` each pass) is work the start leaves running too: a
     // pass runs where it was woken, and its read is counted on no path of the start. The fixture once held

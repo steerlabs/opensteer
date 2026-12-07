@@ -38,7 +38,14 @@ import {
 } from "@opensteer/protocol";
 import { IntegrationAuthorizationAttemptIdSchema } from "@opensteer/integration-core";
 import { prepareAppHtml } from "@opensteer/shared/appFrame";
+import { z } from "zod";
 import { HostClientRequestError } from "../host/client.js";
+import {
+  homeSuggestionsSlug,
+  parseHomeSuggestions,
+  type HomeSuggestion,
+} from "../host/home-suggestions.js";
+import type { MockHostClientOptions } from "./mock-host-client.js";
 import { mockNotesServer } from "./mock-integration-fixtures.js";
 import { mockIphoneRunnerId } from "./mock-places.js";
 import { MockProgrammableApps } from "./mock-programmable-apps.js";
@@ -836,6 +843,106 @@ function refusal(code: "not_found" | "conflict" | "bad_request", message: string
   });
 }
 
+const suggestionsPluginId = `plg_${homeSuggestionsSlug}`;
+const suggestionId = z.string().min(1).max(64);
+const suggestionSetup = z.enum(["offered", "started", "done", "dismissed"]);
+const suggestionItem = z.strictObject({
+  id: suggestionId,
+  title: z.string().max(120),
+  detail: z.string().max(200),
+  text: z.string().max(4000),
+  expiresAt: z.iso.datetime({ offset: true }).optional(),
+});
+const suggestionTools = ["get", "upsert", "remove", "dismiss", "setSetup"];
+
+function mockSuggestions(
+  seed: NonNullable<MockHostClientOptions["suggestions"]>,
+  changed: (change: PluginChange) => void,
+) {
+  let setup = seed.setup ?? "offered";
+  let items = new Map((seed.items ?? []).map((item) => [item.id, { ...item }]));
+  const dismissed = new Set<string>();
+  const emit = () => changed({ dataPluginIds: [suggestionsPluginId] });
+
+  function run(tool: string, input: unknown) {
+    switch (tool) {
+      case "get": {
+        z.strictObject({}).parse(input);
+        return {
+          setup,
+          items: parseHomeSuggestions({ setup, items: [...items.values()] }).items.map((item) => ({
+            ...item,
+          })),
+        };
+      }
+      case "upsert": {
+        const args = z.strictObject({ items: z.array(suggestionItem).max(24) }).parse(input);
+        const updated = new Map<string, HomeSuggestion>();
+        const saved: string[] = [];
+        const skipped: string[] = [];
+        for (const { id, expiresAt, ...fields } of args.items) {
+          if (dismissed.has(id)) skipped.push(id);
+          else {
+            saved.push(id);
+            updated.set(id, { id, ...fields, ...(expiresAt === undefined ? {} : { expiresAt }) });
+            items.delete(id);
+          }
+        }
+        const now = Date.now();
+        const ordered = [...updated].sort(([a], [b]) => a.localeCompare(b)).concat([...items]);
+        const unexpired = ordered.filter(
+          ([, item]) => item.expiresAt === undefined || Date.parse(item.expiresAt) > now,
+        );
+        items = new Map(unexpired.slice(0, 24));
+        if (saved.length || unexpired.length < ordered.length) emit();
+        return { saved, skipped };
+      }
+      case "remove": {
+        const { ids } = z.strictObject({ ids: z.array(suggestionId) }).parse(input);
+        const removed = ids.filter((id) => items.delete(id));
+        if (removed.length) emit();
+        return { removed };
+      }
+      case "dismiss": {
+        const { id } = z.strictObject({ id: suggestionId }).parse(input);
+        items.delete(id);
+        dismissed.add(id);
+        emit();
+        return { dismissed: id };
+      }
+      case "setSetup": {
+        const { state } = z.strictObject({ state: suggestionSetup }).parse(input);
+        setup = state;
+        emit();
+        return { setup };
+      }
+      default:
+        throw refusal("not_found", "That item is unavailable.");
+    }
+  }
+
+  return (tool: string, input: unknown) => {
+    try {
+      const value = run(tool, input);
+      const data = {
+        status: "completed",
+        execution: { ok: true, value: { ok: true, value }, toolCalls: [] },
+      };
+      return rpcSuccess({
+        version: 1,
+        result:
+          tool === "get"
+            ? data
+            : { executionId: `owner:${crypto.randomUUID()}`, status: "completed", data },
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError)
+        throw refusal("bad_request", "Invalid suggestion arguments.");
+      throw error;
+    }
+  };
+}
+
 /** Where `plugins.page.view` says the mock plugin page is; `MockPlugins.pageUrl` draws it. */
 export const mockPluginPagePath = "/mock-plugin-page";
 
@@ -851,6 +958,7 @@ export class MockPlugins {
   readonly #changed: (change?: PluginChange) => void;
   readonly #accountLinked: (target: PluginRequirementTarget) => void;
   readonly #onPluginRemoved: ((pluginId: string) => void) | undefined;
+  readonly #suggestions: ReturnType<typeof mockSuggestions> | undefined;
   #started: Promise<void> | undefined;
   #nextId = 0;
   #shareAccessCount = 0;
@@ -929,6 +1037,7 @@ export class MockPlugins {
     readonly accountLinked: (target: PluginRequirementTarget) => void;
     readonly onPluginRemoved?: (pluginId: string) => void;
     readonly scenario?: MockPluginScenario;
+    readonly suggestions?: MockHostClientOptions["suggestions"];
   }) {
     this.#changed = options.changed;
     this.#accountLinked = options.accountLinked;
@@ -947,6 +1056,27 @@ export class MockPlugins {
         : this.scenario === "many"
           ? [...seedPlugins(), ...manyPlugins()]
           : seedPlugins();
+    if (options.suggestions) {
+      this.#suggestions = mockSuggestions(options.suggestions, this.#changed);
+      this.plugins.push({
+        id: suggestionsPluginId,
+        name: "Suggestions",
+        author: "agent",
+        access: "all",
+        activeVersion: "ver_suggestions_1",
+        versions: [
+          { id: "ver_suggestions_1", createdAt: "2026-11-01T08:00:00.000Z", author: "agent" },
+        ],
+        requirements: [],
+        links: [],
+        tools: suggestionTools.map((name) => ({ name, description: "", readOnly: name === "get" })),
+        skills: [],
+        schedules: [],
+        workflows: [],
+        webhooks: [],
+        hasPage: false,
+      });
+    }
     this.accounts = this.scenario === "empty" ? [] : [...seedAccounts];
     this.engine =
       this.scenario === "unavailable"
@@ -1289,6 +1419,7 @@ export class MockPlugins {
           (query === "" || plugin.name.toLocaleLowerCase().includes(query)),
       )
       .map((plugin) => this.summary(plugin))
+      .filter(({ slug }) => filter?.slug === undefined || slug === filter.slug)
       .sort(
         (a, b) =>
           a.name.toLocaleLowerCase().localeCompare(b.name.toLocaleLowerCase()) ||
@@ -1606,10 +1737,19 @@ export class MockPlugins {
 
   reads(): Pick<HostApiHandlers, MockPluginReadKey> {
     const filterScope = (filter?: PluginsInstalledFilter) =>
-      `installed:${filter?.hasPage === undefined ? "all" : String(filter.hasPage)}:${filter?.query?.trim().toLocaleLowerCase() ?? ""}`;
+      `installed:${JSON.stringify([filter?.hasPage, filter?.query?.trim().toLocaleLowerCase(), filter?.slug])}`;
     return {
-      "plugins.call": async () => {
-        throw refusal("not_found", "That item is unavailable.");
+      "plugins.call": async ({ pluginId, version, tool, input }) => {
+        const plugin = pluginId === suggestionsPluginId ? this.find(pluginId) : undefined;
+        if (
+          !this.#suggestions ||
+          !plugin ||
+          plugin.access === "off" ||
+          plugin.activeVersion === null ||
+          (version !== undefined && version !== 1)
+        )
+          throw refusal("not_found", "That item is unavailable.");
+        return this.#suggestions(tool, input);
       },
       "plugins.page.view": async ({ pluginId }) => {
         const plugin = this.find(pluginId);
@@ -1633,7 +1773,7 @@ export class MockPlugins {
               plugin.name.toLocaleLowerCase().includes(filter.query.trim().toLocaleLowerCase())),
         );
         // Non-sandbox plugins and local device tools never wait on the sandbox engine.
-        if (this.engine.status !== "ready" && matchingSandbox) {
+        if (filter.slug === undefined && this.engine.status !== "ready" && matchingSandbox) {
           if (this.scenario === "error") await this.#ready();
           if (this.engine.status !== "unavailable" && !this.#started)
             void this.#ready().then(
@@ -1655,20 +1795,16 @@ export class MockPlugins {
           });
         }
         const page = mockPage(
-          this.installedOrder(filter, this.engine.status === "ready"),
+          this.installedOrder(filter, filter.slug !== undefined || this.engine.status === "ready"),
           filterScope(filter),
           undefined,
           pluginsInstalledPageMax,
         );
         return rpcSuccess({ engine: this.engine, plugins: page.items, cursor: page.cursor, local });
       },
-      "plugins.installed.page": async ({ cursor, hasPage, query }) => {
-        const filter: PluginsInstalledFilter = {
-          ...(hasPage !== undefined ? { hasPage } : {}),
-          ...(query !== undefined ? { query } : {}),
-        };
+      "plugins.installed.page": async ({ cursor, ...filter }) => {
         const page = mockPage(
-          this.installedOrder(filter, this.engine.status === "ready"),
+          this.installedOrder(filter, filter.slug !== undefined || this.engine.status === "ready"),
           filterScope(filter),
           cursor,
           pluginsInstalledPageMax,
