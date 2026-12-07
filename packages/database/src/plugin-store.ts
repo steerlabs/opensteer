@@ -1,5 +1,7 @@
+import type { PluginHostedRecord } from "./plugin-hosting-store.js";
+import type { PluginPlacement, PluginServerDescriptor, PluginStagedServer } from "./plugin-server-store.js";
 import { findPersonalSettings, requirePersonalOwner } from "./personal-settings-store.js";
-import { AgentConnectionStore } from "./agent-connection-store.js";
+import { AgentConnectionStore, type PluginBindingRequest } from "./agent-connection-store.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -9,10 +11,11 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import {
   administrationCommand,
   type AdministrationCommandIdentity,
+  type CommandIdentity,
 } from "./administration-command.js";
 import { createHash } from "node:crypto";
-import { sql, type Kysely, type Transaction } from "kysely";
-import { OpensteerError, type UserId, type RunnerId, type ThreadId } from "@opensteer/core";
+import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { OpensteerError, type UserId, type RunnerId, type RunId, type ThreadId } from "@opensteer/core";
 import type { DatabaseSchema, PluginStaticPages } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 import { placedRunnerPlugins } from "./local-mcp-server-store.js";
@@ -55,7 +58,7 @@ export function packagePlugins(database: Kysely<DatabaseSchema>, packageId?: str
     );
 }
 
-export class PluginStore {
+export class PluginPackageStore {
   private readonly database: Kysely<DatabaseSchema>;
   constructor(database: Kysely<DatabaseSchema>) {
     this.database = database;
@@ -589,4 +592,190 @@ async function insertPackageVersion(
       prunedAt: null,
     })
     .execute();
+}
+
+export const pluginListLimit = 500;
+
+export type PluginSandbox = NonNullable<Selectable<DatabaseSchema["pluginVersions"]>["sandbox"]>;
+export type PluginPageSource = Selectable<DatabaseSchema["pluginVersions"]>["pageSource"];
+
+export interface PluginParts {
+  readonly sandbox?: PluginSandbox | null;
+  readonly pages?: PluginStaticPages | null;
+  readonly server?: PluginServerDescriptor | null;
+  readonly pageSource: PluginPageSource;
+}
+
+export type PluginVersion = Omit<Selectable<DatabaseSchema["pluginVersions"]>, "server"> & {
+  readonly server: PluginServerDescriptor | null;
+};
+
+export interface PluginRecord extends Selectable<DatabaseSchema["plugins"]> {
+  readonly version: PluginVersion | null;
+  readonly placement: PluginPlacement | null;
+  readonly hosted: PluginHostedRecord | null;
+  readonly shared: boolean;
+  readonly access: "all" | "off";
+  readonly author: "catalog" | "agent";
+}
+
+export interface PluginInventoryItem {
+  readonly id: string;
+  readonly name: string;
+  readonly namespace: string | null;
+  readonly description: string | null;
+  readonly version: number;
+  readonly activationGeneration: number;
+  readonly sandbox: boolean;
+  readonly pages: boolean;
+  readonly server: boolean;
+  readonly pageSource: PluginPageSource;
+  readonly placement: PluginPlacement | null;
+  readonly hosted: Pick<PluginHostedRecord, "status" | "kind"> | null;
+  readonly shared: boolean;
+  readonly access: "all" | "off";
+  readonly author: "catalog" | "agent";
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export interface PluginInventoryCursor {
+  readonly name: string;
+  readonly id: string;
+}
+
+export interface PluginInventoryInput {
+  readonly hasPage?: boolean;
+  readonly query?: string;
+  readonly cursor?: PluginInventoryCursor;
+  readonly limit: number;
+  readonly pluginIds?: readonly string[];
+}
+
+export interface PluginInventoryPage {
+  readonly items: readonly PluginInventoryItem[];
+  readonly nextCursor: PluginInventoryCursor | null;
+}
+
+export interface PluginCommitReceipt {
+  readonly pluginId: string;
+  readonly version: number;
+  readonly activationGeneration: number;
+  readonly retiredServer: PluginPlacement | null;
+  readonly revokedAccess: readonly string[];
+}
+
+export interface PluginReserveInput {
+  readonly ownerId: UserId;
+  readonly pluginId?: string;
+  readonly name: string;
+  readonly callerKey: string;
+  readonly publishKey: string;
+  readonly source: Readonly<Record<string, unknown>>;
+  readonly namespace?: string | null;
+  readonly description?: string | null;
+  readonly threadId?: ThreadId | null;
+  readonly runId?: RunId | null;
+  readonly originConnectionId?: string | null;
+  readonly admit?: PluginAdmission;
+}
+
+export type PluginReservation =
+  | { readonly kind: "replay"; readonly receipt: PluginCommitReceipt }
+  | {
+      readonly kind: "reserved";
+      readonly pluginId: string;
+      readonly expectedVersion: number | null;
+    };
+
+export type PluginAdmission = (tx: Transaction<DatabaseSchema>) => Promise<void>;
+
+export interface PluginCommitInput extends PluginParts {
+  readonly ownerId: UserId;
+  readonly pluginId: string;
+  readonly expectedVersion: number | null;
+  readonly callerKey: string;
+  readonly publishKey: string;
+  readonly name: string;
+  readonly description?: string | null;
+  readonly source?: Readonly<Record<string, unknown>>;
+  readonly runId?: RunId | null;
+  readonly author?: "catalog" | "agent";
+  readonly stagedServer?: PluginStagedServer;
+  readonly binding?: Omit<PluginBindingRequest, "userId" | "pluginId">;
+  readonly identity?: CommandIdentity;
+  readonly admit?: PluginAdmission;
+}
+
+export interface PluginActivateInput {
+  readonly ownerId: UserId;
+  readonly pluginId: string;
+  readonly version: number;
+  readonly expectedVersion: number;
+  readonly binding?: Omit<PluginBindingRequest, "userId" | "pluginId">;
+  readonly identity?: CommandIdentity;
+  readonly admit?: PluginAdmission;
+}
+
+export class PluginStore {
+  constructor(readonly database: Kysely<DatabaseSchema>) {}
+
+  async reserve(_input: PluginReserveInput): Promise<PluginReservation> {
+    throw new Error("Plugin store contract");
+  }
+
+  async commitVersion(
+    _tx: Transaction<DatabaseSchema>,
+    _input: PluginCommitInput,
+  ): Promise<PluginCommitReceipt> {
+    throw new Error("Plugin store contract");
+  }
+
+  async activateVersion(
+    _tx: Transaction<DatabaseSchema>,
+    _input: PluginActivateInput,
+  ): Promise<PluginCommitReceipt> {
+    throw new Error("Plugin store contract");
+  }
+
+  async inventoryPage(_owner: UserId, _input: PluginInventoryInput): Promise<PluginInventoryPage> {
+    throw new Error("Plugin store contract");
+  }
+
+  async get(_owner: UserId, _pluginId: string, _version?: number): Promise<PluginRecord | null> {
+    throw new Error("Plugin store contract");
+  }
+
+  async versions(_owner: UserId, _pluginId: string): Promise<PluginVersion[]> {
+    throw new Error("Plugin store contract");
+  }
+
+  async rename(
+    _owner: UserId,
+    _pluginId: string,
+    _name: string,
+    _identity?: CommandIdentity,
+  ): Promise<void> {
+    throw new Error("Plugin store contract");
+  }
+
+  async markDeleting(_owner: UserId, _pluginId: string, _admit?: PluginAdmission): Promise<void> {
+    throw new Error("Plugin store contract");
+  }
+
+  async remove(
+    _owner: UserId,
+    _pluginId: string,
+    _options?: { readonly draft?: boolean; readonly identity?: CommandIdentity },
+  ): Promise<boolean> {
+    throw new Error("Plugin store contract");
+  }
+
+  async drafts(_owner: UserId): Promise<readonly string[]> {
+    throw new Error("Plugin store contract");
+  }
+
+  async referencedDigests(): Promise<readonly string[]> {
+    throw new Error("Plugin store contract");
+  }
 }

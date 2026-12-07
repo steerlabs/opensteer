@@ -8,7 +8,7 @@ import { createDatabase } from "./connection.js";
 import { migrateToLatest } from "./migrations.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
-import { PluginStore } from "./plugin-store.js";
+import { PluginPackageStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
@@ -533,9 +533,9 @@ it("keeps registry state across migration reruns with no mirror writers installe
   ).toEqual([{ app: null, engine: null }]);
 });
 
-it("stores local package register and update through PluginStore", async () => {
+it("stores local package register and update through PluginPackageStore", async () => {
   const id = createIntegrationId("installation");
-  const plugins = new PluginStore(database);
+  const plugins = new PluginPackageStore(database);
   await plugins.install({
     id,
     name: "notes-package",
