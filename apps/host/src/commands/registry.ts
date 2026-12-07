@@ -16,7 +16,11 @@ import {
 } from "../devices/device-routes.js";
 import { handlePluginOAuthCommand, isPluginOAuthCommand } from "../plugins/plugin-oauth-routes.js";
 import type { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
-import { isPluginCommand, type PluginOwnerApi } from "../plugins/plugin-owner-api.js";
+import {
+  isPluginCommand,
+  pluginCommandsAdmittedAtEffect,
+  type PluginOwnerApi,
+} from "../plugins/plugin-owner-api.js";
 import {
   handleBrowserSourceCommand,
   isBrowserSourceCommand,
@@ -49,6 +53,12 @@ export interface PersonCommandHandler<K extends CommandType> {
  */
 export interface ActorCommandHandler<K extends CommandType> {
   readonly accepts: "any";
+  /**
+   * Its store does not admit the agent again in the effect's own transaction: the door records
+   * the attempt under its last admission before it acts, whatever its effect, so a Disconnect
+   * meanwhile waits for it and nothing runs for a caller that may no longer act.
+   */
+  readonly record?: true;
   run(
     actor: Actor,
     command: Command<K>,
@@ -104,46 +114,29 @@ export function createCommandRegistry(families: CommandFamilies): CommandRegistr
   const registry: Partial<Record<CommandType, CommandHandler<CommandType>>> = {};
   for (const type of Object.keys(commandTable) as CommandType[])
     registry[type] = uiCommandHandler(type, families.ui) ??
-      pluginServerCommandHandler(type, families.plugins) ?? {
+      pluginCommandHandler(type, families.plugins) ?? {
         accepts: "person",
         run: familyHandler(type, families),
       };
   return registry as CommandRegistry;
 }
 
-export function pluginServerCommandHandler(
+/** Every plugin command, for the person and for agents the door admitted. */
+export function pluginCommandHandler(
   type: CommandType,
   plugins: PluginOwnerApi | undefined,
 ): ActorCommandHandler<CommandType> | undefined {
-  if (
-    type !== "plugins.publish" &&
-    type !== "plugins.connection.set" &&
-    type !== "plugins.schedule.configure" &&
-    type !== "plugins.server.start" &&
-    type !== "plugins.server.stop" &&
-    type !== "plugins.server.place" &&
-    type !== "plugins.hosted.deploy" &&
-    type !== "plugins.hosted.cancel" &&
-    type !== "plugins.hosted.remove" &&
-    type !== "plugins.share.grant" &&
-    type !== "plugins.share.revoke" &&
-    type !== "plugins.version.activate" &&
-    type !== "plugins.remove"
-  )
-    return;
+  if (!isPluginCommand({ type })) return;
   return {
     accepts: "any",
+    ...(pluginCommandsAdmittedAtEffect.has(type) ? {} : { record: true as const }),
     run(actor, command, { authority, context }) {
       if (!plugins)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-      const lifecycle = command as Command<typeof type>;
+      const plugin = command as PluginCommand;
       return authority
-        ? plugins.serverCommand(lifecycle, authority)
-        : plugins.command(
-            lifecycle,
-            context!,
-            actor.kind === "person" ? actor.proposal : undefined,
-          );
+        ? plugins.agentCommand(plugin, authority)
+        : plugins.command(plugin, context!, actor.kind === "person" ? actor.proposal : undefined);
     },
   };
 }
@@ -196,12 +189,6 @@ function familyHandler(
           command as Command<"computer.view.close" | "computer.view.renew">,
         ),
       } as HostApiCommandOutput;
-    };
-  if (isPluginCommand(probe))
-    return async (_actor, command, context) => {
-      if (!families.plugins)
-        throw new OpensteerError({ code: "not_found", message: "Plugins are unavailable." });
-      return families.plugins.command(command as PluginCommand, context);
     };
   if (isBrowserSourceCommand(probe))
     return (_actor, command, context) =>

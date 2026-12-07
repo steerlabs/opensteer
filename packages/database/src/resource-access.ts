@@ -47,7 +47,6 @@ import {
 import { deviceAccess } from "@opensteer/protocol";
 import {
   commandFace,
-  commandFaceStep,
   commandGovernedKinds,
   commandRow,
   type Command,
@@ -1206,6 +1205,30 @@ async function ownedThread(database: Kysely<DatabaseSchema>, id: ThreadId, owner
  * May this admitted execution touch this concrete resource? The grant's ceiling only: the
  * owner's own approval, its access level and the Device switch are intersected by the caller.
  */
+/**
+ * The person's switch on a plugin, Off or All, read here and nowhere else. Off: for every agent the
+ * plugin is nothing at all (its tools, its page, its schedules, its engine's calls). All: the grant
+ * and the task's mode decide, at the door, as for anything else the Home holds.
+ */
+export function pluginsOff(database: Kysely<DatabaseSchema>, ownerId: UserId) {
+  return database
+    .selectFrom("pluginAgentSettings as switch")
+    .select("switch.pluginId")
+    .where("switch.ownerUserId", "=", ownerId)
+    .where("switch.access", "=", "off");
+}
+/** Whether the person left this plugin on (All); see `pluginsOff`. */
+export async function pluginOn(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  pluginId: string,
+): Promise<boolean> {
+  const off = await pluginsOff(database, ownerId)
+    .where("switch.pluginId", "=", pluginId)
+    .executeTakeFirst();
+  return off === undefined;
+}
+
 export function authorizeTarget(
   execution: Pick<ExecutionAuthority, "actor" | "agentConnection">,
   target: ExecutionGrantTarget,
@@ -1810,15 +1833,7 @@ function executionAccessCeiling(execution: Pick<ExecutionAuthority, "mode" | "su
 export type CommandAnswer = "now" | "ask" | "not_found";
 /** Why an agent is asked rather than let through; nothing here is shown to a connection. */
 export type CommandAskReason =
-  | "widens-other"
-  | "grant"
-  | "approval"
-  | "secret"
-  | "identity"
-  | "mode"
-  | "session"
-  | "step"
-  | "lineage";
+  "widens-other" | "grant" | "approval" | "secret" | "identity" | "mode" | "lineage";
 
 /** A caller as the command rule reads it. The person never reaches the rule. */
 export interface CommandRuleCaller {
@@ -1874,9 +1889,13 @@ export function commandRule(
   if (!shape) return { answer: "not_found" };
   if (row.personOnHome) return actsAsPersonOnHome(caller);
   const classes = shape.also ? [shape.class, shape.also] : [shape.class];
-  return classes
+  const answer = classes
     .map((effect) => classRule(effect, row.scope, shape, caller))
     .reduce((left, right) => stricter(left, right));
+  // Answering an ask the person has is their own input: the agent is pointed at that ask.
+  return answer.answer === "now" && row.answersAsk?.faces.includes(face)
+    ? { answer: "ask", reason: "approval" }
+    : answer;
 }
 
 /**
@@ -1916,10 +1935,7 @@ function classRule(
   }
   switch (effect) {
     case "approve":
-      // A schedule your own Full agent makes asks no less than its task, which asks nothing.
-      return face.ownFullAccess && !connection && caller.mode === "full-access"
-        ? { answer: "now" }
-        : { answer: "ask", reason: "approval" };
+      return { answer: "ask", reason: "approval" };
     case "widen-other":
       return { answer: "ask", reason: "widens-other" };
     case "secret":
@@ -1928,7 +1944,6 @@ function classRule(
       return { answer: "ask", reason: "identity" };
     default:
   }
-  if (face.personSession) return { answer: "ask", reason: "session" };
   // What goes on after the command, unless it is in the caller's own lineage, gives another
   // lineage more than it holds and is out of reach of the caller's Stop and Disconnect: the person
   // is asked. For your own agents too (T1): a program put on the computer to run as a connected
@@ -1943,11 +1958,7 @@ function classRule(
   if (selected && (effect === "destroy" || (effect === "widen-self" && scope === "new")))
     return { answer: "ask", reason: "grant" };
   if (caller.mode === "full-access") return { answer: "now" };
-  if (
-    (face.readWrite === true || (face.readWrite === "connections" && connection)) &&
-    caller.mode !== "auto"
-  )
-    return { answer: "ask", reason: "mode" };
+  if (face.readWrite && caller.mode !== "auto") return { answer: "ask", reason: "mode" };
   // Below Full access the person is asked for every effect outside the caller's own task work.
   const ownTaskWork =
     scope === "task" &&
@@ -2007,8 +2018,7 @@ export function commandSubject(callerKey: string): AuthoritySubject {
  * connection row's `FOR SHARE`: its execution as `admitExecution` reads it (binding, every mode
  * in its lineage, and the effective grant read in the same statement), then the
  * governed thing itself (the task it belongs to and that task's lineage and mode, a profile in
- * the grant, its own session), then the rule. A handler not yet written for agents turns its
- * `now` into `ask` (its step).
+ * the grant, its own session), then the rule.
  *
  * The face is the input's, or the store's when it reports one (`stored`). With `awaitingStore`,
  * at commit before the store has looked, a command only the store can tell passes if some face of
@@ -2158,15 +2168,11 @@ export async function admitCommand(
     ownWork: reach.ownWork,
     ...(reach.ownLineage === undefined ? {} : { ownLineage: reach.ownLineage }),
   };
-  const steps = { connection: connection !== null, selected: scope === "selected" };
-  const decide = (at: number | undefined): CommandAdmission => {
-    const rule = commandRule(row, at, caller);
-    if (rule.answer !== "now") return { ...rule, face: at, execution };
-    const faces = at === undefined ? row.faces.map((_, index) => index) : [at];
-    if (faces.some((index) => commandFaceStep(row, index, steps) !== "A"))
-      return { answer: "ask", reason: "step", face: at, execution };
-    return { answer: "now", face: at, execution };
-  };
+  const decide = (at: number | undefined): CommandAdmission => ({
+    ...commandRule(row, at, caller),
+    face: at,
+    execution,
+  });
   // A face only stored state can tell, read by the Home from that state where it can (the kind of
   // the Request an answer is for), never taken from the caller.
   const known = face ?? (input.stored ? undefined : reach.face);

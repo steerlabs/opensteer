@@ -14,6 +14,7 @@ import { jsonValue } from "./store-primitives.js";
 import { packagePluginId } from "./plugin-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
+  pluginsOff,
   admitExecution,
   admitPluginHomeSource,
   commandNotFoundMessage,
@@ -184,7 +185,6 @@ export class PluginRegistryStore {
       backendId,
       kind,
       pendingKey: key,
-      restoreVersion: null,
     };
     const pluginId = kind === "app" ? backendId : packagePluginId(backendId);
     const now = new Date();
@@ -229,7 +229,6 @@ export class PluginRegistryStore {
         sql<string>`plugin.source->'serverPreparation'->>'backendId'`.as("backendId"),
         sql<"app" | "local-server">`plugin.source->'serverPreparation'->>'kind'`.as("kind"),
         sql<string>`plugin.source->'serverPreparation'->>'key'`.as("pendingKey"),
-        sql<null>`null`.as("restoreVersion"),
       ])
       .where(sql<boolean>`plugin.source ? 'serverPreparation'`)
       .execute();
@@ -482,17 +481,7 @@ export class PluginRegistryStore {
             ),
         ),
       )
-      .where(({ not, exists, selectFrom }) =>
-        not(
-          exists(
-            selectFrom("pluginAgentSettings as settings")
-              .select("settings.pluginId")
-              .whereRef("settings.pluginId", "=", "plugin.id")
-              .whereRef("settings.ownerUserId", "=", "plugin.ownerId")
-              .where("settings.access", "=", "off"),
-          ),
-        ),
-      )
+      .where("plugin.id", "not in", pluginsOff(this.database, owner))
       .executeTakeFirst();
     return row?.version ? { version: row.version, generation: row.generation } : undefined;
   }

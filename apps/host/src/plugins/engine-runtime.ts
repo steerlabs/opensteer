@@ -2213,8 +2213,6 @@ export async function startEngine(
           }).pipe(Effect.map((page) => page.runs));
         case "schedules.approval":
           return decode(ScheduleInputs.approval).pipe(Effect.flatMap(engine.schedules.approval));
-        case "schedules.answer":
-          return decode(ScheduleInputs.answer).pipe(Effect.flatMap(engine.schedules.answer));
         case "workflows.list":
           return linked(WorkflowApp, engine.apps.workflows.list);
         case "workflowRuns.start":

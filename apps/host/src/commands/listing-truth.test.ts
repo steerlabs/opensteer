@@ -79,24 +79,38 @@ const sample = (type: CommandType) =>
     idempotencyKey: "k",
   }) as unknown as HostApiCommand;
 
-/**
- * The agents' own registry, with an administration service that only says it ran.
- */
-const registry = agentCommandRegistry(
-  {
-    execute: async (_caller: unknown, command: { readonly type: string }) => ({
-      type: command.type,
-    }),
-  } as unknown as AdministrationService,
-  undefined,
-  {
-    command: async (_actor, command) => ({
-      type: "ui.activate",
-      platform: command.platform,
-      active: null,
-    }),
-  },
-);
+/** Every family stands in by saying it ran: what is checked here is the door, not the family. */
+const ran = async (...args: readonly unknown[]) => {
+  const command = args.find(
+    (arg): arg is { readonly type: string } =>
+      typeof arg === "object" && arg !== null && "type" in arg && "idempotencyKey" in arg,
+  );
+  return { type: command?.type } as never;
+};
+const ranFor = <T extends string>(...methods: readonly T[]) =>
+  Object.fromEntries(methods.map((method) => [method, ran])) as unknown as Record<T, never>;
+
+/** The agents' own registry, as the Host wires it, with every family a stand-in. */
+const registry = agentCommandRegistry({
+  administration: ranFor("execute") as unknown as AdministrationService,
+  automations: ranFor("execute"),
+  ui: ranFor("command"),
+  plugins: ranFor("command", "agentCommand") as never,
+  tabs: ranFor("command"),
+  threads: ranFor(
+    "create",
+    "write",
+    "sendMessage",
+    "resume",
+    "steer",
+    "cancel",
+    "move",
+    "configure",
+    "interrupt",
+  ),
+  requests: ranFor("answerRequest"),
+  owner: () => async (_userId, command) => ({ type: command.command.type }) as never,
+});
 
 /** The door with the rule as admission, for a thing in or outside the caller's own lineage. */
 function door(agent: AgentCaller, own: boolean): AgentCommandDoor {
@@ -157,7 +171,6 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
         const { answer } = commandMark(
           type,
           { scope: grant?.scope ?? null, mode: agent.accessMode },
-          registry,
           face,
         );
         const marked = new Set(answer === "now or ask" ? ["now", "ask"] : [answer]);
@@ -172,30 +185,17 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     expect(wrong).toEqual([]);
   });
 
-  it("keeps an ask for want of an agent handler apart from an ask of the rule", () => {
-    // A connected agent with everything at Full access: the commands the rule would run now that
-    // still ask, because their handler is the person's until a later step. Making a browser
-    // profile left this list when its handler began admitting an agent itself (75, from 76).
-    // Sharing an app by link asks by rule (52 to 53): a link outlives a connection's Disconnect.
-    // Starting an app left this list (75 to 74): an app is Home-wide, so a connection is never in
-    // its lineage and the rule asks, before any handler is reached.
-    // Installing an AI engine asks by rule (53 to 54): it runs the vendor's installer on the
-    // work location's Runner.
-    // A plugin's cloud publish asks by rule (58 to 59), as starting its server does: it keeps
-    // running past Disconnect, so a plugin outside the connection's lineage is asked. It, its
-    // cancel and its removal wait here (77 to 80) like the other plugin commands, because this
-    // registry is given no plugin handler.
-    const waiting = types.filter((type) =>
-      commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
-        "no agent handler yet",
-      ),
+  it("asks only by the rule: nothing the rule runs now waits for an agent handler", () => {
+    // A connected agent with everything at Full access. Every command the rule may run now has a
+    // handler that takes the agent (the step column is gone); what still asks is the rule's own
+    // ask: secrets, account sign-in, identity, raising a mode, and answering a Request.
+    const mark = (type: CommandType) =>
+      commandMark(type, { scope: "everything", mode: "full-access" }).answer;
+    const waiting = types.filter(
+      (type) => mark(type) !== "ask" && registry[type].accepts !== "any",
     );
-    const byRule = types.filter((type) =>
-      commandMark(type, { scope: "everything", mode: "full-access" }, registry).asks.includes(
-        "by rule",
-      ),
-    );
-    expect(waiting.length).toBeGreaterThan(0);
+    const byRule = types.filter((type) => mark(type) !== "now");
+    expect(waiting).toEqual([]);
     expect({ waiting: waiting.length, byRule: byRule.length }).toMatchSnapshot();
   });
 });

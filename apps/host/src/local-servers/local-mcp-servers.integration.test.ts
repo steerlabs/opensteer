@@ -1116,7 +1116,7 @@ integration("MCP servers on a computer", () => {
     const door = agentCommandDoor({
       database: db,
       secretDigestKey: Buffer.alloc(32),
-      registry: agentCommandRegistry({} as AdministrationService, undefined, undefined, plugins),
+      registry: agentCommandRegistry({ administration: {} as AdministrationService, plugins }),
     });
     const publish = (name: string) => ({
       type: "plugins.publish" as const,

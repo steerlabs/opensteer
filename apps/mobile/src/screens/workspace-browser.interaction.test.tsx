@@ -2073,6 +2073,27 @@ describe("a plugin page open as a tab", () => {
     expect(webView()?.getAttribute("data-uri")).toContain(pluginId);
   });
 
+  it("links a stopped plugin tab to its settings without activating it", async () => {
+    state.extraTabs = [
+      {
+        ...budget(),
+        state: "unavailable",
+        unavailableCode: "plugin-stopped",
+        unavailableReason: "This plugin's server is stopped.",
+      },
+    ];
+    const { container } = await setup({ tabId: "tab_budget" });
+    expect(container.textContent).toContain("This plugin's server is stopped.");
+    expect(container.textContent).toContain("Close tab");
+    await pressAsync(container, "Plugin settings");
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "PluginDetail",
+      params: { deploymentId: "deployment-a", pluginId },
+      type: "PUSH",
+    });
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+  });
+
   it("carries the Tabs button in its bar, as every tab's bar does", async () => {
     await openApp();
     const bar = header();

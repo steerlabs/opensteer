@@ -197,11 +197,13 @@ function tabTargetAuthority(
       return false;
     if (actor.kind === "person" && "id" in target && required === "read") return true;
     let computerId = "computerId" in target ? target.computerId : undefined;
+    let pluginId: string | undefined;
     if (target.kind === "plugin") {
       const plugin = (await (plugins ??= pluginRows.execute())).find(
         (plugin) => plugin.id === target.pluginId,
       );
       if (!plugin || plugin.deleting) return false;
+      pluginId = plugin.id;
       computerId = await new OpensteerStore(database).requireSelfDeviceId(plugin.computerId);
     } else if (profileId) {
       const profile = (await (profiles ??= profileRows.execute())).find(
@@ -282,19 +284,21 @@ function tabTargetAuthority(
       }
       return false;
     }
-    const key = `${target.kind}:${profileId ?? computerId ?? "guest"}:${required}`;
+    const key = `${target.kind}:${pluginId ?? profileId ?? computerId ?? "guest"}:${required}`;
     let allowed = resources.get(key);
     if (!allowed) {
       allowed = resolveResourceAccess(database, {
         ownerUserId: ownerId,
         ...scope(actor),
         explicitAccess: "read-write",
-        // A Guest page is that computer's Guest browser; a mini-app has no selected resource kind.
+        // A Guest page is that computer's Guest browser; a plugin's page is that plugin.
         grantTarget: profileId
           ? { kind: "browser-profile", profileId }
-          : target.kind === "page" && computerId
-            ? { kind: "guest-browser", deviceId: computerId }
-            : { kind: "device" },
+          : pluginId
+            ? { kind: "plugin", target: { kind: "installed", pluginId } }
+            : target.kind === "page" && computerId
+              ? { kind: "guest-browser", deviceId: computerId }
+              : { kind: "device" },
       }).then(({ access }) => Boolean(access && (required === "read" || access === "read-write")));
       resources.set(key, allowed);
     }

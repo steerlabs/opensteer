@@ -78,7 +78,8 @@ const idempotencyKey = z.string().trim().min(1).max(255);
 const json = z.json();
 const jsonObject = z.record(z.string(), z.json());
 
-export const PluginAccessSchema = z.enum(["all", "read-only", "off"]);
+/** The person's switch on a plugin for agents: Off, or All (the grant and the mode decide). */
+export const PluginAccessSchema = z.enum(["all", "off"]);
 export type PluginAccess = z.infer<typeof PluginAccessSchema>;
 export const PluginAuthorSchema = z.enum(["catalog", "agent"]);
 export type PluginAuthor = z.infer<typeof PluginAuthorSchema>;
@@ -666,7 +667,7 @@ export const pluginReads = {
   },
 } as const;
 
-const pluginInstallSourceSchema = z.discriminatedUnion("kind", [
+export const PluginInstallSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("catalog"), catalogId: name }),
   z.strictObject({
     kind: z.enum(["mcp", "openapi", "graphql"]),
@@ -738,7 +739,7 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("plugins.install"),
     idempotencyKey,
-    source: pluginInstallSourceSchema,
+    source: PluginInstallSourceSchema,
   }),
   z.strictObject({
     type: z.literal("plugins.version.activate"),
@@ -872,12 +873,13 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     schedule: name,
     enabled: z.boolean(),
   }),
+  /** Runs a declared schedule once now, outside its timing. */
   z.strictObject({
-    type: z.literal("plugins.schedule.answer"),
+    type: z.literal("plugins.schedule.run"),
     idempotencyKey,
     pluginId: PluginIdSchema,
-    runId: name,
-    action: z.enum(["accept", "decline"]),
+    schedule: name,
+    scheduleId: name,
   }),
   z.strictObject({
     type: z.literal("plugins.workflow.start"),
@@ -967,7 +969,7 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("plugins.account.link") }),
   z.object({ type: z.literal("plugins.account.unlink") }),
   z.object({ type: z.literal("plugins.schedule.configure") }),
-  z.object({ type: z.literal("plugins.schedule.answer") }),
+  z.object({ type: z.literal("plugins.schedule.run") }),
   z.object({ type: z.literal("plugins.workflow.start"), runId: name }),
   z.object({ type: z.literal("plugins.workflow.stop") }),
   z.object({ type: z.literal("plugins.webhook.setup.complete") }),

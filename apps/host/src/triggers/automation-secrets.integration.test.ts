@@ -118,7 +118,10 @@ describeStore("automation secrets through the one door", (it) => {
     });
     const commandTools = new CommandTools({
       database,
-      registry: agentCommandRegistry({} as AdministrationService, handlers),
+      registry: agentCommandRegistry({
+        administration: {} as AdministrationService,
+        automations: handlers,
+      }),
       requests: () => commandRequests,
       administration: {} as AdministrationToolHandlers,
       secretDigestKey: Buffer.alloc(32, 0x33),

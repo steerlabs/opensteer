@@ -132,7 +132,6 @@ export const EngineWebhookSetupSchema = z.discriminatedUnion("step", [
 
 export const ownerManagementResults = {
   "schedules.configure": EngineScheduleSettingsSchema,
-  "schedules.answer": EngineScheduledRunSchema,
   "workflowRuns.start": EngineWorkflowRunSchema,
   "workflowRuns.stop": EngineWorkflowRunSchema,
   "webhooks.remove": EngineWebhookSchema,

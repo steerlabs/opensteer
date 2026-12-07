@@ -1715,7 +1715,7 @@ describeStore("app lifecycle admission", (it) => {
     });
     const door = agentCommandDoor({
       database,
-      registry: agentCommandRegistry({} as AdministrationService, undefined, undefined, plugins),
+      registry: agentCommandRegistry({ administration: {} as AdministrationService, plugins }),
       secretDigestKey: Buffer.alloc(32),
     });
     const command = (idempotencyKey: string, source = ".") => ({
@@ -1880,7 +1880,7 @@ describeStore("app lifecycle admission", (it) => {
       };
       const door = agentCommandDoor({
         database,
-        registry: agentCommandRegistry({} as AdministrationService, undefined, undefined, plugins),
+        registry: agentCommandRegistry({ administration: {} as AdministrationService, plugins }),
         secretDigestKey: Buffer.alloc(32),
       });
       await b.service.onRunnerConnected(f.runnerId);

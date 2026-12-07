@@ -1845,22 +1845,22 @@ export default defineApp({}, { tools: router({ tick }),
           expect(refused.status, "an agent's credential on the person's command route").toBe(401);
         }
 
-        // Every step-A command has a scenario, or a reason no tool performs it, or is owed by name.
+        // Every command some agent runs now has a scenario, or a reason no tool performs it, or is
+        // owed by name.
         const covered = new Set(
           scenarios.flatMap((scenario) => scenario.command?.("own-full").type ?? []),
         );
-        const stepA = (
+        const runsNow = (
           expectedRows.rows as readonly {
             type: string;
-            step: string;
-            faces: readonly { step?: string }[];
+            faces: readonly { answers: Readonly<Record<string, string>> }[];
           }[]
         )
-          .filter((row) => row.step === "A" || row.faces.some((face) => face.step === "A"))
+          .filter((row) => row.faces.some((face) => Object.values(face.answers).includes("now")))
           .map((row) => row.type);
         expect(
-          stepA.filter((type) => !covered.has(type) && !withoutTool[type] && !owed[type]),
-          "step-A commands with no scenario, no reason and no owed entry",
+          runsNow.filter((type) => !covered.has(type) && !withoutTool[type] && !owed[type]),
+          "commands an agent runs now with no scenario, no reason and no owed entry",
         ).toEqual([]);
         expect(
           Object.keys({ ...withoutTool, ...owed }).filter((type) => covered.has(type)),

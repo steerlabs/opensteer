@@ -166,8 +166,10 @@ export const TabUnavailableCodeSchema = z.enum([
   "paused",
   "protected",
   "runtime-failed",
-  "app-stopped",
-  "app-failed",
+  "plugin-off",
+  "plugin-stopped",
+  "plugin-failed",
+  "plugin-no-page",
 ]);
 export type TabUnavailableCode = z.infer<typeof TabUnavailableCodeSchema>;
 export const TabSchema = z

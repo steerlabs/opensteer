@@ -30,6 +30,7 @@ export function AppTab({
   const theme = useAppTheme();
   const { plugin } = usePlugin(hostClient, pluginId);
   const unavailable = place.unavailableReason;
+  const recovery = unavailableNext(place.tab.unavailableCode);
   const { view, failed, retry, reopen } = useAppView(
     hostClient,
     pluginId ?? "",
@@ -56,7 +57,11 @@ export function AppTab({
       {unavailable ? (
         <div className="place-state" role="status">
           <p className="place-state__title">{unavailable}</p>
-          <p className="place-state__detail">Start the server in plugin settings.</p>
+          {pluginId !== null && recovery ? (
+            <p className="place-state__detail">
+              {recovery} <Link to={pluginPath(pluginId)}>Settings → Plugins</Link>.
+            </p>
+          ) : null}
         </div>
       ) : view && pluginId !== null ? (
         <AppFrame
@@ -77,6 +82,20 @@ export function AppTab({
       )}
     </section>
   );
+}
+
+/** What the person can do about a plugin page that cannot show: only where something helps. */
+function unavailableNext(code: PlaceItem["tab"]["unavailableCode"]): string | null {
+  switch (code) {
+    case "plugin-off":
+      return "Turn it on in";
+    case "plugin-stopped":
+      return "Start the server in";
+    case "plugin-failed":
+      return "Check the server in";
+    default:
+      return null;
+  }
 }
 
 function AppTabBar({

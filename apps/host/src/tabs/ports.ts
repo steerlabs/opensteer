@@ -19,6 +19,8 @@ import type {
   ComputerView,
   TabBootstrap,
   TabCloseResult,
+  TabCommand,
+  TabCommandResult,
   TabGroupUpdateInput,
   TabListInput,
   TabListResult,
@@ -75,7 +77,7 @@ export interface TabServicePort {
     input: TabGroupUpdateInput,
     key: string,
   ): Promise<{ group: TabGroup }>;
-  deleteGroup(ownerId: UserId, groupId: TabGroupId, key: string): Promise<{ layout: TabLayout }>;
+  deleteGroup(actor: TabActor, groupId: TabGroupId, key: string): Promise<{ layout: TabLayout }>;
   closeGroup(
     actor: TabActor,
     groupId: TabGroupId,
@@ -83,6 +85,8 @@ export interface TabServicePort {
     readmit?: unknown,
     only?: readonly TabId[],
   ): Promise<TabCloseResult & { groupClosed: boolean; layout: TabLayout }>;
+  /** A tab command as the person by id, or as an agent's actor after the command door. */
+  executeCommand(by: UserId | TabActor, command: TabCommand): Promise<TabCommandResult>;
   get(ownerId: UserId, tabId: TabId): Promise<Tab>;
   bootstrap(ownerId: UserId, maxBytes: number): Promise<TabBootstrap>;
   requireOpenPage(claims: RunToolScope, tabId: TabId): Promise<PageAgentBinding>;
@@ -91,13 +95,13 @@ export interface TabServicePort {
   pluginsChanged(pluginIds: readonly string[]): void;
 }
 export interface PluginTabPort {
-  /** A plugin's page as its tab shows it; null when the plugin has no page now (or is Off). */
+  /** A plugin's page as its tab shows it, `off` while the person has it Off; null with no page. */
   page(
     ownerId: UserId,
     pluginId: string,
   ): Promise<{
     readonly name: string;
-    readonly state: "open" | "stopped" | "failed" | "offline";
+    readonly state: "open" | "off" | "stopped" | "failed" | "offline";
   } | null>;
 }
 export interface AppTabPort {

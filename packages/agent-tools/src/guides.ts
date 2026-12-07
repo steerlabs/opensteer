@@ -161,6 +161,11 @@ export function connectionInstructionsFor(
     ...(names.has("opensteer_commands")
       ? ["opensteer_commands lists what you can change in Opensteer itself."]
       : []),
+    ...(names.has("opensteer_command")
+      ? [
+          'To show the person a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.',
+        ]
+      : []),
   ].join("\n");
 }
 

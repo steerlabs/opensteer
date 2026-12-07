@@ -372,12 +372,10 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       };
       const door = agentCommandDoor({
         database,
-        registry: agentCommandRegistry(
-          {} as AdministrationService,
-          undefined,
-          undefined,
-          plugins(),
-        ),
+        registry: agentCommandRegistry({
+          administration: {} as AdministrationService,
+          plugins: plugins(),
+        }),
         secretDigestKey: Buffer.alloc(32),
       });
       return {

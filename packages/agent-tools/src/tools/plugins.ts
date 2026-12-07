@@ -1,5 +1,5 @@
 import { BlockedSchema } from "@opensteer/core";
-import { PluginCommandSchema } from "@opensteer/protocol";
+import { PluginCommandSchema, PluginInstallSourceSchema } from "@opensteer/protocol";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
 import { opensteer_command } from "./commands.js";
@@ -193,20 +193,8 @@ export const opensteer_plugin_install = defineAgentTool({
   callers: ["run", "program"],
   description:
     "Install from a catalog ID or an MCP, OpenAPI or GraphQL URL. Use opensteer_plugin_publish for your own code. Installation leaves accounts unlinked. Build errors and import warnings are returned with the result.",
-  input: z.strictObject({
-    source: z.enum(["catalog", "mcp", "openapi", "graphql"]),
-    catalogId: id.optional(),
-    url: z.url().optional(),
-    name: id.optional(),
-  }),
-  output: z.object({
-    status: z.enum(["installed", "build-error"]),
-    plugin: object.optional(),
-    version: object.optional(),
-    error: object.optional(),
-    warnings: z.array(z.string()).optional(),
-    next: z.string().optional(),
-  }),
+  input: z.strictObject({ source: PluginInstallSourceSchema }),
+  output: opensteer_command.output,
 });
 const publishCommand = PluginCommandSchema.options[0];
 export const opensteer_plugin_publish = defineAgentTool({
@@ -349,7 +337,7 @@ export const opensteer_plugin_resource_update = defineAgentTool({
   callers: ["run", "program"],
   openWorld: true,
   description:
-    "Configure a declared schedule through your task's mode. At Full access, also run a schedule now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
+    "Configure or run a declared schedule, start or stop a workflow, or remove a webhook subscription; your task's mode decides whether the person is asked. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
   input: z.strictObject({
     pluginId: id,
     change: z.discriminatedUnion("action", [

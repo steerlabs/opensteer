@@ -1,6 +1,5 @@
 import {
   pluginEmptyToolsText,
-  answerPluginScheduledRun,
   configurePluginSchedule,
   pluginAccessChoices,
   pluginAuthorText,
@@ -170,32 +169,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
                 kind: "status",
                 tone: "attention",
                 label: `${run.schedule} is waiting for you${run.expiresAt ? ` until ${when(run.expiresAt)}` : ""}`,
-                ...(run.approval
-                  ? {
-                      detail: `It wants to run ${run.approval.tool} with exactly:\n${JSON.stringify(run.approval.arguments, null, 2)}`,
-                    }
-                  : {}),
-              },
-              {
-                key: `${run.id}:approve`,
-                kind: "button",
-                label: "Approve",
-                disabled: action.pending !== null,
-                onPress: () =>
-                  action.run(`accept:${run.id}`, () =>
-                    answerPluginScheduledRun(host, pluginId, run.id, "accept").then(runs.reload),
-                  ),
-              },
-              {
-                key: `${run.id}:decline`,
-                kind: "button",
-                label: "Decline",
-                destructive: true,
-                disabled: action.pending !== null,
-                onPress: () =>
-                  action.run(`decline:${run.id}`, () =>
-                    answerPluginScheduledRun(host, pluginId, run.id, "decline").then(runs.reload),
-                  ),
+                detail: `${run.approval ? `It wants to run ${run.approval.tool} with exactly:\n${JSON.stringify(run.approval.arguments, null, 2)}\n` : ""}Answer it in Needs you.`,
               },
             ]),
             ...(runs.more

@@ -318,7 +318,7 @@ beforeEach(async (testContext) => {
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},
-    changed: () => states.emit("ownerChanged"),
+    changed: (_owner, change) => states.emit("ownerChanged", change),
     pages,
     webhooks: { service, origin: () => service.webhookOrigin() },
   });
@@ -621,37 +621,8 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
   if (!approved) throw new Error("The pending scheduled run was missing");
   expect(approved.id).toBe(first);
   expect(approved.approval).toEqual({ tool: "reviewed", arguments: { source: "reviewed" } });
-  const scheduledChange = onBackground(
-    () => api.reads()["plugins.schedule.runs"]({ pluginId: fixture.plugin }, context),
-    (page) =>
-      page.ok && page.data.runs.some((run) => run.id === first && run.status === "succeeded"),
-  );
-  await api.command(
-    {
-      type: "plugins.schedule.answer",
-      pluginId: fixture.plugin,
-      runId: approved.id,
-      action: "accept",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
-  await scheduledChange;
-  const secondFiring = await legacyFiring();
-  const declined = await runs(fixture.plugin, "awaiting-approval");
-  expect(declined.id).toBe(secondFiring);
-  expect(declined.id).not.toBe(approved.id);
-  await api.command(
-    {
-      type: "plugins.schedule.answer",
-      pluginId: fixture.plugin,
-      runId: declined.id,
-      action: "decline",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
-  await runs(fixture.plugin, "denied");
+  // A waiting scheduled run is answered as the Request it opened (`request.respond`), the one
+  // answer path; the plugin's page only shows that it waits.
   // History that outgrows one IPC message still reads: the newest page, each row bounded.
   const prefix = randomUUID();
   await sql`INSERT INTO plugin_engine.plugin_engine_scheduled_runs
@@ -661,16 +632,14 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
       scheduled_at - n * interval '1 minute', started_at - n * interval '1 minute', finished_at,
       null, null, repeat('x', 40000), runner, revision, null
     FROM plugin_engine.plugin_engine_scheduled_runs, generate_series(1, 60) n
-    WHERE id = ${declined.id}`.execute(database);
+    WHERE id = ${first}`.execute(database);
   const history = await api.reads()["plugins.schedule.runs"]({ pluginId: fixture.plugin }, context);
   if (!history.ok) throw new Error("A long schedule history did not read");
   expect(history.data.runs).toHaveLength(50);
-  expect(history.data.runs.map(({ id }) => id)).toContain(declined.id);
+  expect(history.data.runs.map(({ id }) => id)).toContain(first);
   expect(Math.max(...history.data.runs.map((run) => run.failure?.length ?? 0))).toBe(1000);
-  expect(history.data.pending).toEqual([]);
-  const thirdFiring = await legacyFiring();
-  const pending = await runs(fixture.plugin, "awaiting-approval");
-  expect(pending.id).toBe(thirdFiring);
+  expect(history.data.pending?.map(({ id }) => id)).toEqual([first]);
+  const pending = approved;
   await sql`UPDATE plugin_engine.plugin_engine_scheduled_runs
     SET started_at = started_at - interval '1 day' WHERE id = ${pending.id}`.execute(database);
   const accountLink = {
@@ -700,16 +669,6 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     },
   ]);
   await service.linkAccount({ ...accountLink, consent }, owner);
-  await api.command(
-    {
-      type: "plugins.schedule.answer",
-      pluginId: fixture.plugin,
-      runId: pending.id,
-      action: "decline",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
   // An agent pages the whole history on start time, which never changes.
   const agentRuns: string[] = [];
   let scheduleCursor: string | undefined;
@@ -841,15 +800,50 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     owner,
   );
   expect(second.status, JSON.stringify(second)).toBe("installed");
-  await api.command(
-    {
-      type: "plugins.version.activate",
-      pluginId: fixture.plugin,
-      version: 1,
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
+  // An engine-backed activation names the plugin, and reloads its page, as every backing does.
+  const activated: unknown[] = [];
+  const recordActivation = (change: unknown) => activated.push(change);
+  states.on("ownerChanged", recordActivation);
+  try {
+    await api.command(
+      {
+        type: "plugins.version.activate",
+        pluginId: fixture.plugin,
+        version: 1,
+        idempotencyKey: randomUUID(),
+      },
+      context,
+    );
+  } finally {
+    states.off("ownerChanged", recordActivation);
+  }
+  expect(activated).toEqual([{ pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] }]);
+  // Off takes the open page away at once: the notice reloads it, and the page reads as Off.
+  const turned: unknown[] = [];
+  const recordAccess = (change: unknown) => turned.push(change);
+  states.on("ownerChanged", recordAccess);
+  try {
+    for (const access of ["off", "all"] as const) {
+      await api.command(
+        {
+          type: "plugins.access.set",
+          pluginId: fixture.plugin,
+          access,
+          idempotencyKey: randomUUID(),
+        },
+        context,
+      );
+      expect(await api.pageState(personal.userId, fixture.plugin)).toMatchObject({
+        state: access === "off" ? "off" : "open",
+      });
+    }
+  } finally {
+    states.off("ownerChanged", recordAccess);
+  }
+  expect(turned).toEqual([
+    { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
+    { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
+  ]);
   expect((await api.detail(personal.userId, fixture.plugin)).plugin.activeVersion).toBe(
     fixture.version,
   );

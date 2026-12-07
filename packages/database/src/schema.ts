@@ -2207,7 +2207,7 @@ export interface DatabaseSchema {
   pluginAgentSettings: {
     ownerUserId: UserId;
     pluginId: string;
-    access: "all" | "read-only" | "off";
+    access: "all" | "off";
     author: "catalog" | "agent";
     versionAuthors: JsonColumn<Record<string, "catalog" | "agent">>;
   };

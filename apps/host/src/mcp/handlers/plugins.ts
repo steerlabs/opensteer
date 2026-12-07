@@ -1,4 +1,4 @@
-import { grantHolds, pluginCaller, pluginGrantTarget } from "../../plugins/plugin-authority.js";
+import { grantHolds, pluginGrantTarget } from "../../plugins/plugin-authority.js";
 import { parseToolPath } from "@opensteer/plugin-engine-mcp";
 import { pluginTargetBlocked } from "../../plugins/target-blocked.js";
 import { requestResult } from "../request-result.js";
@@ -16,7 +16,7 @@ import {
   type Blocked,
   type UserId,
 } from "@opensteer/core";
-import type { PluginChange, PluginResourceCategory } from "@opensteer/protocol";
+import type { PluginChange } from "@opensteer/protocol";
 import {
   commandNotFoundMessage,
   PluginRegistryStore,
@@ -37,7 +37,6 @@ import type { PluginOwnerApi } from "../../plugins/plugin-owner-api.js";
 import { pluginInputNext, type PluginExecutions } from "../../plugins/plugin-executions.js";
 import type { LocalProviders } from "../../plugins/local-providers.js";
 import {
-  operations,
   PluginServiceError,
   type PluginConsent,
   type PluginInput,
@@ -674,27 +673,6 @@ export class PluginToolHandlers {
     }
     return result;
   }
-  async install(c: ToolCall<"opensteer_plugin_install">) {
-    const context = this.options.authority.admit(c.caller);
-    await this.options.authority.assert(context, "install");
-    const i = c.input;
-    const key = JSON.stringify([
-      c.caller.userId,
-      c.caller.key,
-      "opensteer_plugin_install",
-      c.operationKey,
-    ]);
-    const input = operations.install.input.parse({
-      ...(i.source === "catalog"
-        ? { kind: "catalog", id: i.catalogId }
-        : { kind: i.source, url: i.url, name: i.name }),
-      key,
-    });
-    await c.checkLive?.();
-    const result = await this.options.service.install(input, context, c.signal);
-    if (result.status === "installed") this.options.changed?.(c.caller.userId);
-    return result;
-  }
   async export(c: ToolCall<"opensteer_plugin_export">) {
     const context = this.options.authority.admit(c.caller);
     const version =
@@ -723,6 +701,12 @@ export class PluginToolHandlers {
     };
   }
   /** The engine's version ID of a numbered version; one it does not run reads as not there. */
+  /** A Home change, as the same command through the one door (rule 2). */
+  #door(c: Parameters<NonNullable<PluginToolHandlers["options"]["command"]>>[0]) {
+    if (!this.options.command)
+      throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+    return this.options.command(c);
+  }
   async #engineVersion(userId: UserId, pluginId: string, version: number) {
     const id = await this.options.owner().engineVersion(userId, pluginId, version);
     if (!id) throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
@@ -888,53 +872,43 @@ export class PluginToolHandlers {
           o.authority.admit(c.caller),
           c.signal,
         ),
+      // Background work changes the Home: each change is its command, through the one door,
+      // where the task's mode decides whether it runs now or the person is asked.
       opensteer_plugin_resource_update: async (c) => {
         const change = c.input.change;
-        if (change.action === "schedule.configure") {
-          if (!o.command)
-            throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
-          await c.checkLive?.();
-          return o.command({
-            caller: c.caller,
-            operationKey: c.operationKey,
-            input: {
-              command: {
-                type: "plugins.schedule.configure",
-                pluginId: c.input.pluginId,
-                schedule: change.schedule,
-                enabled: change.enabled,
-              },
-            },
-          });
-        }
-        const lineage = callerLineage(c.caller);
-        if (c.caller.accessMode !== "full-access" || lineage?.grant.scope === "selected")
-          throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
-        if (lineage && (change.action === "workflow.start" || change.action === "schedule.run"))
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Ask the person to start the workflow or schedule themselves.",
-          });
+        const pluginId = c.input.pluginId;
         await c.checkLive?.();
-        const result = await o.service.resourcesUpdate(
-          {
-            ...c.input,
-            key: JSON.stringify([c.caller.userId, pluginCaller(c.caller).caller, c.operationKey]),
+        return this.#door({
+          ...c,
+          ...(change.action === "workflow.start" ? { operationKey: change.key } : {}),
+          input: {
+            command:
+              change.action === "schedule.configure"
+                ? {
+                    type: "plugins.schedule.configure",
+                    pluginId,
+                    schedule: change.schedule,
+                    enabled: change.enabled,
+                  }
+                : change.action === "schedule.run"
+                  ? {
+                      type: "plugins.schedule.run",
+                      pluginId,
+                      schedule: change.schedule,
+                      scheduleId: change.scheduleId,
+                    }
+                  : change.action === "workflow.start"
+                    ? {
+                        type: "plugins.workflow.start",
+                        pluginId,
+                        workflow: change.workflow,
+                        input: change.input,
+                      }
+                    : change.action === "workflow.stop"
+                      ? { type: "plugins.workflow.stop", pluginId, runId: change.runId }
+                      : { type: "plugins.webhook.remove", pluginId, webhookId: change.webhookId },
           },
-          o.authority.admit(c.caller),
-          c.signal,
-        );
-        const categories = {
-          "schedule.run": ["schedules", "scheduledRuns"],
-          "workflow.start": ["workflowRuns"],
-          "workflow.stop": ["workflowRuns"],
-          "webhook.remove": ["webhooks"],
-        } satisfies Record<typeof change.action, PluginResourceCategory[]>;
-        o.changed?.(c.caller.userId, {
-          pluginIds: [c.input.pluginId],
-          categories: categories[change.action],
         });
-        return result;
       },
       plugin_search: async (c) => {
         const context = o.authority.admit(c.caller);
@@ -957,7 +931,13 @@ export class PluginToolHandlers {
           ? this.#directExecution(c.caller, c)
           : o.executions.resume(c.caller, c.input.executionId, c.signal),
       opensteer_plugin_list: (c) => this.list(c),
-      opensteer_plugin_install: (c) => this.install(c),
+      opensteer_plugin_install: async (c) => {
+        await c.checkLive?.();
+        return this.#door({
+          ...c,
+          input: { command: { type: "plugins.install", source: c.input.source } },
+        });
+      },
       opensteer_plugin_export: (c) => this.export(c),
       plugin_account_request: (c) => this.#accountRequest(c),
     };

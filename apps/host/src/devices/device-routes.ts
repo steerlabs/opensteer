@@ -173,20 +173,54 @@ export async function handleDeviceCommand(
   context: HostApiServerContext,
 ): Promise<HostApiCommandOutput> {
   const store = options.devices.store;
-  const owner = (await requirePersonalSession(context, store.connections)).user.id;
-  const result = await executeDeviceCommand(options, command, context);
-  options.pluginsChanged?.([owner]);
+  const session = await requirePersonalSession(context, store.connections);
+  return deviceCommand(options, command, {
+    userId: session.user.id,
+    sessionId: session.id,
+    requestId: context.requestId,
+    // An allowed setup may carry secrets: the person's session must still be this one.
+    reauthorize: async () => {
+      const current = await options.authenticator.authenticateSession(context.headers, {
+        mutation: true,
+      });
+      await store.connections.assertOwner(current.user.id);
+      if (current.id !== session.id || current.user.id !== session.user.id)
+        throw new OpensteerError({
+          code: "unauthorized",
+          message: "Your session changed. Review this approval again.",
+        });
+    },
+  });
+}
+
+/** Who sends a device command: the person on their session, or an agent the door admitted. */
+export interface DeviceCommandOwner {
+  readonly userId: UserId;
+  /** Null for an agent, which never answers the person's own ask (an allowed setup). */
+  readonly sessionId: string | null;
+  readonly requestId: string;
+  readonly reauthorize?: () => Promise<void>;
+}
+
+export async function deviceCommand(
+  options: DeviceRpcOptions,
+  command: DeviceCommand,
+  owner: DeviceCommandOwner,
+): Promise<HostApiCommandOutput> {
+  const result = await executeDeviceCommand(options, command, owner);
+  options.pluginsChanged?.([owner.userId]);
   return result;
 }
 
 async function executeDeviceCommand(
   options: DeviceRpcOptions,
   command: DeviceCommand,
-  context: HostApiServerContext,
+  owner: DeviceCommandOwner,
 ): Promise<HostApiCommandOutput> {
   const store = options.devices.store;
   const approvals = options.devices.computerAppApprovals;
-  const session = await requirePersonalSession(context, store.connections);
+  const session = { id: owner.sessionId ?? undefined, user: { id: owner.userId } };
+  const context = { requestId: owner.requestId };
   if (isDeviceAdministrationCommand(command))
     return executeDeviceAdministration(
       { devices: options.devices },
@@ -248,15 +282,12 @@ async function executeDeviceCommand(
         actorUserId: session.user.id,
         requestId: context.requestId,
         authorize: async () => {
-          const current = await options.authenticator.authenticateSession(context.headers, {
-            mutation: true,
-          });
-          await store.connections.assertOwner(current.user.id);
-          if (current.id !== session.id || current.user.id !== session.user.id)
+          if (!owner.reauthorize)
             throw new OpensteerError({
-              code: "unauthorized",
-              message: "Your session changed. Review this approval again.",
+              code: "internal",
+              message: "A setup is the person's answer",
             });
+          await owner.reauthorize();
         },
       });
       return { type: command.type };

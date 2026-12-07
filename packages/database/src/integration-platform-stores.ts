@@ -30,6 +30,7 @@ import {
 } from "./local-mcp-server-store.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
+  pluginsOff,
   connectionStandsAsAdmitted,
   grantedDeviceApprovals,
   type GrantedDeviceApproval,
@@ -2420,11 +2421,6 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
           .onRef("tool.version", "=", "server.version")
           .onRef("tool.generation", "=", "server.toolGeneration"),
       )
-      .leftJoin("pluginAgentSettings as settings", (join) =>
-        join
-          .onRef("settings.pluginId", "=", "server.pluginId")
-          .onRef("settings.ownerUserId", "=", "server.ownerId"),
-      )
       .selectAll("server")
       .select([
         "tool.id as toolId",
@@ -2433,21 +2429,20 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
         "tool.description",
         "tool.annotations",
         "tool.schemaDigest",
-        "settings.access as pluginAccess",
       ])
       .where("server.ownerId", "=", ownerId)
       .where("server.status", "=", "active")
       .where("server.desiredState", "=", "running")
       .where("tool.status", "=", "active")
-      .where("settings.access", "is distinct from", "off")
+      .where("server.pluginId", "not in", pluginsOff(this.database, ownerId))
       .orderBy("server.name")
       .orderBy("tool.name")
       .execute();
     return rows.flatMap((row) => {
       const installation = IntegrationInstallationSchema.safeParse(row.source.installation).data;
       if (!installation || installation.status !== "active") return [];
-      const access = row.pluginAccess === "read-only" ? ("read" as const) : ("read-write" as const);
-      if (access === "read" && integrationToolEffect(row.annotations) !== "read") return [];
+      // A plugin left on is All: the grant and the mode decide each call, at the door.
+      const access = "read-write" as const;
       return [
         {
           installation,

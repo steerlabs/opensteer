@@ -1,3 +1,4 @@
+import type { OwnerCommandRun } from "../commands/owner-commands.js";
 import { sameRunnerAuxiliaryFence } from "@opensteer/protocol";
 import { stopPluginServerAttempt } from "./plugin-server-stopper.js";
 import { SessionPersonTools } from "../mcp/handlers/session-person.js";
@@ -145,6 +146,7 @@ import {
   type EnvironmentId,
   type RunId,
   type RunnerId,
+  type AgentSessionId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -598,6 +600,8 @@ export async function createHostRuntime(
   let commandRequestsForTools: CommandRequestService | undefined;
   // The person's read handlers, handed over when the server builds them; read by the state tool.
   let personReadHandlers: Readonly<Record<string, unknown>> | undefined;
+  // The owner's own commands the agents' door runs for an admitted agent, once the server is up.
+  let ownerCommandRun: OwnerCommandRun | undefined;
   let executionLeaseLoop: DeadlineDrain | undefined;
   let finishLoop: DeadlineDrain | undefined;
   let connectionMaintenance: DeadlineDrain | undefined;
@@ -4149,6 +4153,7 @@ export async function createHostRuntime(
       cancelPlugin: (owner, plugin) =>
         pluginExecutions?.cancelPlugin(owner, plugin) ?? Promise.resolve(),
       changed: pluginsChanged,
+      pagePublished: () => personalTelemetry?.emitFeature("app_publish"),
     });
     pluginTabPages = pluginOwnerApi;
     await pluginOwnerApi.recoverServerPublications();
@@ -4230,10 +4235,32 @@ export async function createHostRuntime(
       },
       onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
     });
+    const tabTools = new TabToolHandlers(
+      tabs,
+      agentSessions,
+      (owner, grant) => grantedDeviceApprovals(store.database, owner, grant),
+      async (sessionId) =>
+        (
+          await database
+            .selectFrom("agentSessions")
+            .select("threadId")
+            .where("id", "=", sessionId as AgentSessionId)
+            .executeTakeFirst()
+        )?.threadId,
+    );
     const commandTools = new CommandTools({
       database,
       reads: () => personReadHandlers,
-      registry: agentCommandRegistry(administration.service, triggerTools, ui, pluginOwnerApi),
+      registry: agentCommandRegistry({
+        administration: administration.service,
+        automations: triggerTools,
+        ui,
+        plugins: pluginOwnerApi,
+        tabs: tabTools,
+        threads: threadService,
+        requests: productHandlers,
+        owner: () => ownerCommandRun,
+      }),
       requests: () => commandRequestsForTools,
       sessions: agentSessions,
       administration,
@@ -4268,9 +4295,7 @@ export async function createHostRuntime(
         administration,
         commands: commandTools,
         plugins: pluginTools,
-        tabs: new TabToolHandlers(tabs, agentSessions, (owner, grant) =>
-          grantedDeviceApprovals(store.database, owner, grant),
-        ),
+        tabs: tabTools,
         discoverSources: { tabs, browserSources, store },
         browser: new BrowserToolHandlers({
           sessions: agentSessions,
@@ -4503,6 +4528,9 @@ export async function createHostRuntime(
         commandRequests,
         personReads: (handlers) => {
           personReadHandlers = handlers;
+        },
+        ownerCommands: (run) => {
+          ownerCommandRun = run;
         },
         connections,
         connectionEffects: { stopLineage: driveConnectionCleanups },

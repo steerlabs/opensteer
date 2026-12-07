@@ -27,7 +27,6 @@ import {
 } from "@opensteer/protocol";
 import {
   commandAgentOutput,
-  commandFaceStep,
   commandRow,
   commandTable,
   type CommandAnsweredAsk,
@@ -238,13 +237,16 @@ export async function dispatchCommand(
   command = parsed.data as HostApiCommand;
   const admission = await door.admit(actor, command, holder);
   if (admission.answer === "not_found") throw notFound();
-  const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
-  const runsNow =
-    admission.answer === "now" &&
-    handler.accepts === "any" &&
-    agentRunsNow(row, admission.face, handler, holder?.scope ?? null);
+  const runsNow = admission.answer === "now";
   assertNoSecretPaths(row, command, runsNow);
   if (runsNow) {
+    // Every type the rule can run has the agents' handler (`listing-truth.test.ts` holds it).
+    const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
+    if (handler.accepts !== "any")
+      throw new OpensteerError({
+        code: "internal",
+        message: `No agent handler for ${command.type}`,
+      });
     // One subject from here on: the one the door just admitted, read again at every later step.
     const subject = admission.execution?.subject;
     if (!subject)
@@ -256,6 +258,7 @@ export async function dispatchCommand(
     const readmit = door.readmit;
     const effect = await runCommandEffect({
       row,
+      record: handler.record === true,
       attempts: door.attempts,
       attempt: {
         requestedBy: actor.userId,
@@ -292,8 +295,7 @@ export async function dispatchCommand(
       : undefined;
   const ask: CommandAsk = {
     status: "ask",
-    // A `now` whose handler is still the person's waits for the person too.
-    reason: admission.answer === "now" ? "step" : (admission.reason ?? "step"),
+    reason: admission.reason ?? "mode",
     ...(answers ? { answers } : {}),
   };
   // An ask about an ask is not a new ask: the agent is pointed at the one the person has.
@@ -309,24 +311,6 @@ export async function dispatchCommand(
   )
     return { ...proposed, outcome: { status: "done", result: { type: command.type } } };
   return proposed.status === "pending" ? { ...proposed, reason: ask.reason } : proposed;
-}
-
-/**
- * Whether a `now` of the rule runs at once for an agent: its face is built for agents (step A
- * for this caller) and its handler is written for agents. Otherwise it waits for the person,
- * "no agent handler yet". The listing marks a command with this same answer.
- */
-export function agentRunsNow(
-  row: CommandRow,
-  face: number | undefined,
-  handler: { readonly accepts: string },
-  scope: "everything" | "selected" | null,
-): boolean {
-  if (handler.accepts !== "any") return false;
-  const caller = { connection: scope !== null, selected: scope === "selected" };
-  // Where only the store can tell the face, every face it may be must be built for agents.
-  const faces = face === undefined ? row.faces.map((_, index) => index) : [face];
-  return faces.every((index) => commandFaceStep(row, index, caller) === "A");
 }
 
 /** What a handler written for agents is given: the identity its store admits at commit. */

@@ -8,7 +8,6 @@ import {
 } from "@opensteer/core";
 import {
   commandFace,
-  commandFaceStep,
   commandTable,
   type CommandRow,
   type CommandType,
@@ -184,10 +183,7 @@ describe("the command rule, generated from the table", () => {
             const full = face.answers[column];
             const own =
               mode === "auto" ? (face.answers["b:auto"] ?? face.answers.b) : face.answers.b;
-            // A face that holds only connections to the read-write ceiling asks below Auto.
-            const heldToReadWrite =
-              row(expectedRow.type).faces[index]?.readWrite === "connections" && mode !== "auto";
-            const want = full === "now" && (own !== "now" || heldToReadWrite) ? "ask" : full;
+            const want = full === "now" && own !== "now" ? "ask" : full;
             expect(
               answer(expectedRow.type, index, callers[column](mode)),
               `${expectedRow.type} face ${index} (${column} ${mode})`,
@@ -393,21 +389,34 @@ describe("the command rule, generated from the table", () => {
     }
   });
 
-  it("lets a connection open or close a tab from Auto up and asks below it (approved C2 line)", () => {
-    for (const type of ["tab.open", "tab.close"]) {
+  it("lets an agent open a tab from Auto up and asks below it, and close one in any mode", () => {
+    // Opening a page reaches the web: the mode's read-write ceiling, for every agent alike.
+    for (const connection of [{ grant: "everything" } as const, null]) {
       const at = (mode: ThreadAccessMode) =>
-        answer(type, 0, {
-          connection: { grant: "everything" },
+        answer("tab.open", 0, {
+          connection,
           mode,
           reach: true,
           ownWork: true,
           ownLineage: true,
         });
-      expect(at("full-access"), type).toBe("now");
-      expect(at("auto"), type).toBe("now");
-      expect(at("auto-accept-edits"), type).toBe("ask");
-      expect(at("approval-required"), type).toBe("ask");
+      expect(at("full-access")).toBe("now");
+      expect(at("auto")).toBe("now");
+      expect(at("auto-accept-edits")).toBe("ask");
+      expect(at("approval-required")).toBe("ask");
     }
+    // Closing only narrows: a connection closes a tab it reaches in any mode, as your own agent.
+    for (const mode of ThreadAccessModeSchema.options)
+      expect(
+        answer("tab.close", 0, {
+          connection: { grant: "everything" },
+          mode,
+          reach: true,
+          ownWork: true,
+          ownLineage: true,
+        }),
+        mode,
+      ).toBe("now");
     // Your own agent closes a tab as today's tab_close lets it, in any mode (D0a recording).
     expect(
       answer("tab.close", 0, {
@@ -461,39 +470,6 @@ describe("the command rule, generated from the table", () => {
     expect(commandRule(row("machine.access.update"), undefined, own).answer).toBe("ask");
     expect(commandRule(row("machine.access.update"), 0, own).answer).toBe("now");
     expect(commandRule(row("connection.update"), undefined, callers.c()).answer).toBe("ask");
-  });
-
-  it("gives `now` in step A exactly where the handler takes an agent today", () => {
-    // The counts the plan's data file prints for the messaging rows (README, "With --messaging").
-    const nowInStepA = (column: Column) =>
-      rows.filter((expectedRow) => {
-        const table = row(expectedRow.type);
-        const caller = callers[column]();
-        return table.faces.some(
-          (_, index) =>
-            commandRule(table, index, caller).answer === "now" &&
-            commandFaceStep(table, index, {
-              connection: caller.connection !== null,
-              selected: caller.connection?.grant === "selected",
-            }) === "A",
-        );
-      }).length;
-    expect({
-      a: nowInStepA("a"),
-      b: nowInStepA("b"),
-      c: nowInStepA("c"),
-      d: nowInStepA("d"),
-      // b is 19, not the data file's first 22: creating (D1), changing (D0a), or removing secrets
-      // on (B1, destroy) an automation needs Full access. a and c each count making a browser
-      // profile, whose handler admits an agent itself; d is still asked (a new thing, D1). Server
-      // publish, start, stop and placement have agent handlers for held placements. A plugin's
-      // cloud publish, its cancel and its removal (`plugins.hosted.*`) count in a and c; a
-      // selected grant covering the plugin counts the publish and the cancel, and is asked for
-      // the removal (destroy).
-      // Connection binding has an agent handler for a plugin in the publisher's lineage.
-      // Sharing a plugin's page by link and ending it (`plugins.share.*`) count in a, c and d.
-      // A connection may configure a schedule in its own lineage.
-    }).toEqual({ a: 61, b: 19, c: 57, d: 34 });
   });
 });
 

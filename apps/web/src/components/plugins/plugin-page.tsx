@@ -4,7 +4,6 @@ import { Link, useNavigate } from "react-router";
 import {
   activatePluginVersion,
   pluginEmptyToolsText,
-  answerPluginScheduledRun,
   configurePluginSchedule,
   pluginAccessChoices,
   pluginAuthorText,
@@ -579,36 +578,7 @@ function SchedulesSection({
               </pre>
             </>
           ) : null}
-          <div className="action-buttons">
-            <button
-              className="btn btn--ghost"
-              disabled={action.pending !== null}
-              onClick={() =>
-                action.run(`decline:${run.id}`, () =>
-                  answerPluginScheduledRun(hostClient, pluginId, run.id, "decline").then(
-                    runs.reload,
-                  ),
-                )
-              }
-              type="button"
-            >
-              Decline
-            </button>
-            <button
-              className="btn btn--primary"
-              disabled={action.pending !== null}
-              onClick={() =>
-                action.run(`accept:${run.id}`, () =>
-                  answerPluginScheduledRun(hostClient, pluginId, run.id, "accept").then(
-                    runs.reload,
-                  ),
-                )
-              }
-              type="button"
-            >
-              Approve
-            </button>
-          </div>
+          <p className="settings-footnote">Answer it in Needs you.</p>
         </div>
       ))}
       {runs.more ? (

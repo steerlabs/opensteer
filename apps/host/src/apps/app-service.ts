@@ -28,7 +28,6 @@ import {
   type AppListItem,
   type AppPublishInput,
   type AppServerSpec,
-  type AppVersionSummary,
   type ComputerFolder,
   type RunnerId,
   type UserId,
@@ -2361,33 +2360,17 @@ export class AppService {
     return () => this.#bridgeRevocations.delete(listener);
   }
 
-  async listVersions(ownerId: UserId, appId: string): Promise<AppVersionSummary[]> {
-    return this.#options.apps.listVersions(ownerId, appId);
-  }
-
-  async prepareRollback(ownerId: UserId, appId: string, version: number, component = true) {
-    const id = parseAppId(appId);
-    const app = await this.#options.apps.validateRollback(ownerId, id, version, component);
-    if (app.server && (component || app.server.desiredState === "running")) {
-      await this.stop({ kind: "person", ownerId }, id, { requireStop: true });
-    }
-  }
-
   async rollback(
     ownerId: UserId,
     appId: string,
     version: number,
-    options: { readonly component?: boolean } = {},
   ): Promise<App & { access: AppAccessView }> {
     const id = parseAppId(appId);
     return this.#locks.run(id, async () => {
-      await this.prepareRollback(ownerId, id, version, options.component ?? false);
-      const { revokedAccess } = await this.#options.apps.rollback(
-        ownerId,
-        id,
-        version,
-        options.component,
-      );
+      const app = await this.#options.apps.validateRollback(ownerId, id, version, false);
+      if (app.server?.desiredState === "running")
+        await this.stop({ kind: "person", ownerId }, id, { requireStop: true });
+      const { revokedAccess } = await this.#options.apps.rollback(ownerId, id, version);
       if (revokedAccess.length) this.#endVisits(id, revokedAccess);
       this.#endBridge(id);
       this.#options.changed(ownerId, [id], appRuntimeChange);

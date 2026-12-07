@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { OpensteerError } from "@opensteer/core";
+import { OpensteerError, type UserId } from "@opensteer/core";
 import { IntegrationAuthorizationAttemptIdSchema } from "@opensteer/integration-core";
 import {
   rpcSuccess,
@@ -79,7 +79,8 @@ export async function handlePluginOAuthCommand(
         type: command.type,
       };
     case "plugin.authorization.cancel":
-      return { ...(await oauth.cancel(command.attemptId, owner)), type: command.type };
+    case "plugin.oauthApp.remove":
+      return ownerPluginOAuthCommand(oauth, owner, command);
     case "plugin.oauthApp.save":
       return {
         type: command.type,
@@ -91,13 +92,27 @@ export async function handlePluginOAuthCommand(
           },
         ),
       };
-    case "plugin.oauthApp.remove":
-      await oauth.options.plugins.removeOAuthApp(
-        { client: command.client },
-        { caller: "personal", mode: "automatic" },
-      );
-      return { type: command.type };
   }
+}
+
+/** A sign-in cancelled or an OAuth app removed, as the owner: the person, or an admitted agent. */
+export async function ownerPluginOAuthCommand(
+  service: PluginOAuthService | undefined,
+  owner: UserId,
+  command: Extract<
+    PluginOAuthCommand,
+    { type: "plugin.authorization.cancel" | "plugin.oauthApp.remove" }
+  >,
+): Promise<HostApiCommandOutput> {
+  const oauth = required(service);
+  await oauth.assertOwner(owner);
+  if (command.type === "plugin.authorization.cancel")
+    return { ...(await oauth.cancel(command.attemptId, owner)), type: command.type };
+  await oauth.options.plugins.removeOAuthApp(
+    { client: command.client },
+    { caller: "personal", mode: "automatic" },
+  );
+  return { type: command.type };
 }
 export function registerPluginOAuthRoutes(
   app: FastifyInstance,

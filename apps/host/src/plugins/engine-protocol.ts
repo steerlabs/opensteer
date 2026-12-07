@@ -241,7 +241,6 @@ const management = z.enum([
   "schedules.runNow",
   "schedules.runs",
   "schedules.approval",
-  "schedules.answer",
   "workflows.list",
   "workflowRuns.start",
   "workflowRuns.list",

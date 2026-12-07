@@ -1,8 +1,8 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`the listing tells the truth about dispatch (ruling 2) > keeps an ask for want of an agent handler apart from an ask of the rule 1`] = `
+exports[`the listing tells the truth about dispatch (ruling 2) > asks only by the rule: nothing the rule runs now waits for an agent handler 1`] = `
 {
-  "byRule": 58,
-  "waiting": 82,
+  "byRule": 87,
+  "waiting": 0,
 }
 `;

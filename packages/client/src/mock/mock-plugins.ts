@@ -356,7 +356,7 @@ export interface MockPlugin {
   id: string;
   name: string;
   author: "catalog" | "agent";
-  access: "all" | "read-only" | "off";
+  access: "all" | "off";
   activeVersion: string | null;
   versions: { id: string; createdAt: string; author: "catalog" | "agent" }[];
   requirements: MockRequirement[];
@@ -565,7 +565,7 @@ function seedPlugins(): MockPlugin[] {
       id: "plg_stripe",
       name: "Stripe",
       author: "catalog",
-      access: "read-only",
+      access: "all",
       activeVersion: "ver_stripe_1",
       versions: [{ id: "ver_stripe_1", createdAt: "2026-11-10T08:00:00.000Z", author: "catalog" }],
       requirements: [
@@ -2229,22 +2229,12 @@ export class MockPlugins {
         this.#changed({ pluginIds: [command.pluginId], categories: ["schedules"] });
         return { type: command.type };
       }
-      case "plugins.schedule.answer": {
-        const run = this.#runs.find((entry) => entry.id === command.runId);
-        if (!run || run.status !== "awaiting-approval")
-          throw refusal("conflict", "That run isn't waiting anymore.");
-        this.#runs = this.#runs.map((entry) =>
-          entry.id === run.id
-            ? {
-                ...entry,
-                status: command.action === "accept" ? "succeeded" : "denied",
-                approval: null,
-              }
-            : entry,
-        );
-        this.#changed({ pluginIds: [command.pluginId], categories: ["scheduledRuns"] });
+      case "plugins.schedule.run":
+        this.#changed({
+          pluginIds: [command.pluginId],
+          categories: ["schedules", "scheduledRuns"],
+        });
         return { type: command.type };
-      }
       case "plugins.workflow.start": {
         const runId = this.#id("wfr");
         this.#workflowRuns[command.pluginId] = [

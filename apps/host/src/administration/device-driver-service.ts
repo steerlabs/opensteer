@@ -28,14 +28,14 @@ export class DeviceDriverService {
   }
 
   async execute(
-    actor: { readonly userId: UserId; readonly sessionId: AuthSessionId },
+    actor: { readonly userId: UserId; readonly sessionId: AuthSessionId | null },
     command: IphoneScreenAttachCommand | IphoneScreenDetachCommand,
   ) {
     await requirePersonalOwner(this.store.database, actor.userId);
     const change = async () => {
       const result =
         command.type === "iphone.screen.attach"
-          ? await this.#attach(actor, command)
+          ? await this.#attach(personSession(actor), command)
           : await this.store.detachIphoneScreen({
               ...actor,
               idempotencyKey: command.idempotencyKey,
@@ -81,4 +81,18 @@ export class DeviceDriverService {
       target: command.target,
     });
   }
+}
+
+/** Pairing a phone's screen names a physical device: only the person's own session does it. */
+function personSession(actor: {
+  readonly userId: UserId;
+  readonly sessionId: AuthSessionId | null;
+}) {
+  const { sessionId } = actor;
+  if (!sessionId)
+    throw new OpensteerError({
+      code: "forbidden",
+      message: "Screen driver setup requires the owner's signed-in session.",
+    });
+  return { userId: actor.userId, sessionId };
 }

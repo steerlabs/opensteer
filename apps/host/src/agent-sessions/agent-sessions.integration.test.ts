@@ -205,6 +205,7 @@ async function setUp(
     updateGroup: unexpectedTabOperation,
     deleteGroup: unexpectedTabOperation,
     closeGroup: unexpectedTabOperation,
+    executeCommand: unexpectedTabOperation,
     get: unexpectedTabOperation,
     bootstrap: unexpectedTabOperation,
     requireOpenPage: unexpectedTabOperation,

@@ -120,6 +120,8 @@ function selectPageSource<P extends PageSource>(
  * personal owner; no caller context ever comes from a client.
  */
 const owner: PluginCaller = { caller: "personal", mode: "automatic" };
+/** The plugin's record and its served page changed: its open tabs and views reload. */
+const pageChange = (pluginId: string) => ({ pluginIds: [pluginId], viewPluginIds: [pluginId] });
 type LocalTool = Omit<PluginLocalToolView, "access" | "toolCount" | "readOnlyToolCount">;
 
 type Service = Pick<
@@ -143,6 +145,7 @@ type Service = Pick<
   | "linkAccount"
   | "unlinkAccount"
   | "manage"
+  | "resourcesUpdate"
 >;
 
 export interface PluginOwnerApiOptions {
@@ -188,7 +191,6 @@ export interface PluginOwnerApiOptions {
       | "revokeAccess"
       | "hostedLogs"
       | "rollback"
-      | "prepareRollback"
       | "publish"
       | "place"
       | "preparePages"
@@ -240,11 +242,13 @@ export interface PluginOwnerApiOptions {
   readonly cancelPlugin?: (owner: UserId, plugin: string) => Promise<void>;
   /** Tells the owner's clients to reread what they show. */
   readonly changed: (owner: UserId, change?: PluginChange) => void;
+  /** A published version has a page: counted, anonymously, as the `app_publish` feature. */
+  readonly pagePublished?: () => void;
 }
 
 const settingsRow = z.object({
   pluginId: z.string(),
-  access: z.enum(["all", "read-only", "off"]),
+  access: z.enum(["all", "off"]),
   author: z.enum(["catalog", "agent"]),
   versionAuthors: z.record(z.string(), z.enum(["catalog", "agent"])),
 });
@@ -774,13 +778,23 @@ export class PluginOwnerApi {
    * owner's plugins it reads as not found.
    */
   /**
-   * A plugin's page as its tab shows it, from the one page check: none when it is Off or its
-   * active version has no page; open unless a server serves the page and is not running.
+   * A plugin's page as its tab shows it, from the one page check: `off` while the person has a
+   * plugin with a page Off, none when its active version has no page; open unless a server serves
+   * the page and is not running.
    */
   async pageState(userId: UserId, pluginId: string) {
-    if (!(await this.#options.registry.pageActivation(userId, pluginId))) return null;
-    const [row] = await this.#options.registry.inventory(userId, pluginId);
+    const [[row], activation] = await Promise.all([
+      this.#options.registry.inventory(userId, pluginId),
+      this.#options.registry.pageActivation(userId, pluginId),
+    ]);
     if (!row) return null;
+    if (!activation) {
+      if (!row.hasPage) return null;
+      const settings = await this.#options.settings.settings(userId);
+      return settings.some((entry) => entry.pluginId === pluginId && entry.access === "off")
+        ? { name: row.name, state: "off" as const }
+        : null;
+    }
     // Static pages and a sandbox's page are always open; a server's page follows the server.
     if (row.pageSource === null || row.pageSource === "pages" || row.pageSource === "sandbox")
       return { name: row.name, state: "open" as const };
@@ -935,11 +949,9 @@ export class PluginOwnerApi {
       backgroundUnavailable:
         row?.access === "off"
           ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
-          : row?.access === "read-only"
-            ? "This plugin is read-only. Its schedules, webhooks and workflows cannot run."
-            : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
-              ? "Review and link the changed account declaration before this plugin can run."
-              : null,
+          : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
+            ? "Review and link the changed account declaration before this plugin can run."
+            : null,
       webhookUnavailable: await this.#webhookIssue(
         detail.webhooks.map((webhook) => webhook.callbackUrl),
       ),
@@ -1465,7 +1477,12 @@ export class PluginOwnerApi {
         });
       },
       "plugins.workflow.runs": async (input, context) => {
-        await this.#owner(context);
+        const session = await this.#owner(context);
+        // Workflows run only in a sandbox: a plugin without one truthfully has none.
+        const [row] = await this.#options.registry.inventory(session.user.id, input.pluginId);
+        if (!row)
+          throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+        if (!row.sandbox) return rpcSuccess({ runs: [], cursor: null });
         const page = EngineWorkflowRunPageSchema.parse(
           await this.#call(
             service.manage(
@@ -1562,19 +1579,12 @@ export class PluginOwnerApi {
     return result;
   }
 
-  async serverCommand(
-    command:
-      | ServerCommand
-      | PublishCommand
-      | PlaceCommand
-      | HostedCommand
-      | ShareCommand
-      | ConnectionCommand
-      | RemoveCommand
-      | ActivateCommand
-      | Command<"plugins.schedule.configure">,
-    authority: CommandAuthority,
-  ) {
+  /**
+   * An agent's plugin command, after the door admitted it: as the subject the door admitted. A
+   * command with its own authority on the effect (a publish, a placement, a connection) hands it
+   * on; any other acts as the owner, its attempt recorded by the door under that admission.
+   */
+  async agentCommand(command: PluginCommand, authority: CommandAuthority) {
     const userId = authority.caller.userId;
     const run = async (): Promise<PluginCommandResult> => {
       if (command.type === "plugins.publish") return this.#publish(command, userId, authority);
@@ -1607,10 +1617,12 @@ export class PluginOwnerApi {
         command.type === "plugins.hosted.remove"
       )
         return this.#hosted(command, userId, authority);
-      return this.#serverState(userId, command, authority);
+      if (command.type === "plugins.server.start" || command.type === "plugins.server.stop")
+        return this.#serverState(userId, command, authority);
+      return this.#run(command, userId, null);
     };
     const queueKey =
-      command.pluginId ??
+      ("pluginId" in command && command.pluginId) ||
       (command.type === "plugins.publish" && publicationKey(command, userId, authority));
     return queueKey ? this.#versions.run(queueKey, run) : run();
   }
@@ -1708,6 +1720,7 @@ export class PluginOwnerApi {
       (await runtime?.registry.serverBackend?.(userId, command.pluginId)) ??
       (await runtime?.registry.backend(userId, command.pluginId));
     const starting = command.type === "plugins.server.start";
+    // An app's store announces its own start and stop; a server's is announced here.
     if (runtime && backend?.kind === "app") {
       await runtime.apps[starting ? "start" : "stop"](
         authority ? { kind: "command", authority, command } : { kind: "person", ownerId: userId },
@@ -1720,12 +1733,12 @@ export class PluginOwnerApi {
         starting,
         ...(authority ? ([{ authority, command }] as const) : []),
       );
+      this.#options.changed(userId, pageChange(command.pluginId));
     } else {
       throw raisedBeforeEffect(
         new OpensteerError({ code: "not_found", message: "That item is unavailable." }),
       );
     }
-    this.#options.changed(userId);
     return { type: command.type } as const;
   }
 
@@ -1784,6 +1797,13 @@ export class PluginOwnerApi {
           binding,
         );
     this.#options.bindingChanged?.(userId);
+    const { pagePublished } = this.#options;
+    // Counting is never part of the publication: a failed read only goes uncounted.
+    if (pagePublished)
+      void this.#options.registry
+        .inventory(userId, result.pluginId)
+        .then(([row]) => row?.hasPage && pagePublished())
+        .catch(() => {});
     return result;
   }
 
@@ -1865,7 +1885,7 @@ export class PluginOwnerApi {
           code: "conflict",
           message: "The published server version is unavailable.",
         });
-      this.#options.changed(userId);
+      this.#options.changed(userId, pageChange(plugin.id));
       return { type: command.type, pluginId: plugin.id, version: plugin.activeVersion };
     }
     if (server && !server.page && !server.mcpPath)
@@ -1888,11 +1908,7 @@ export class PluginOwnerApi {
           },
       command.idempotencyKey,
       {
-        appId: component
-          ? component.restoreVersion === null
-            ? undefined
-            : component.backendId
-          : command.pluginId,
+        appId: component ? undefined : command.pluginId,
         name: command.name,
         ...(server ? { path: server.source, start: server.start } : { path: pages!.path }),
       },
@@ -1912,7 +1928,7 @@ export class PluginOwnerApi {
           ? { pluginBinding: binding }
           : {},
     );
-    this.#options.changed(userId);
+    // The app's store announces its own publication.
     return { type: command.type, pluginId: result.appId, version: result.version };
   }
 
@@ -2070,7 +2086,7 @@ export class PluginOwnerApi {
         message:
           "The plug-in engine committed the sandbox but its registry version is unavailable.",
       });
-    this.#options.changed(userId);
+    this.#options.changed(userId, pageChange(result.plugin.id));
     return { type: command.type, pluginId: result.plugin.id, version: version.version };
   }
 
@@ -2120,19 +2136,13 @@ export class PluginOwnerApi {
         component.pendingKey,
       );
     const backend = await registry.componentBackend?.(component.ownerId, component.pluginId);
-    if (backend) {
-      const { ownerId } = component;
-      const { restoreVersion } = component;
-      if (restoreVersion === null) {
-        await this.#removeBackend(runtime, ownerId, backend, `${component.pendingKey}:abandon`);
-      } else {
-        if (backend.activeVersion && backend.activeVersion !== restoreVersion) {
-          await this.#activateBackend(runtime, ownerId, backend, restoreVersion, true);
-        } else {
-          await this.#stopBackend(runtime, ownerId, backend);
-        }
-      }
-    }
+    if (backend)
+      await this.#removeBackend(
+        runtime,
+        component.ownerId,
+        backend,
+        `${component.pendingKey}:abandon`,
+      );
     await registry.abandonServerComponent?.(component);
     return true;
   }
@@ -2160,14 +2170,12 @@ export class PluginOwnerApi {
   async #activateBackend(
     runtime: NonNullable<PluginOwnerApiOptions["published"]>,
     ownerId: UserId,
+    pluginId: string,
     backend: { kind: string; legacyId: string; activeVersion: number | null },
     version: number,
-    component = false,
   ): Promise<boolean> {
     if (backend.kind === "app") {
-      await (component
-        ? runtime.apps.rollback(ownerId, backend.legacyId, version, { component })
-        : runtime.apps.rollback(ownerId, backend.legacyId, version));
+      await runtime.apps.rollback(ownerId, backend.legacyId, version);
       return true;
     }
     if (backend.kind !== "local-server" || !backend.activeVersion) return false;
@@ -2177,7 +2185,7 @@ export class PluginOwnerApi {
       backend.activeVersion,
       version,
     );
-    if (!component) this.#options.changed(ownerId);
+    this.#options.changed(ownerId, pageChange(pluginId));
     return true;
   }
 
@@ -2189,7 +2197,7 @@ export class PluginOwnerApi {
     if (
       runtime &&
       backend &&
-      (await this.#activateBackend(runtime, userId, backend, command.version))
+      (await this.#activateBackend(runtime, userId, command.pluginId, backend, command.version))
     )
       return { type: command.type };
     const versionId = await this.#options.registry.engineVersion(
@@ -2203,7 +2211,7 @@ export class PluginOwnerApi {
     await this.#call(
       this.#options.service.activate({ plugin: command.pluginId, version: versionId }, owner),
     );
-    this.#options.changed(userId);
+    this.#options.changed(userId, pageChange(command.pluginId));
     return { type: command.type };
   }
 
@@ -2233,7 +2241,7 @@ export class PluginOwnerApi {
       ? ({ kind: "command", authority, command } as const)
       : ({ kind: "person", ownerId: userId } as const);
     const readmit = authority ? () => this.#readmit(userId, authority, command) : undefined;
-    const changed = () => this.#options.changed(userId, { pluginIds: [command.pluginId] });
+    const changed = () => this.#options.changed(userId, pageChange(command.pluginId));
     if (runtime) {
       const backend = await runtime.registry.backend(userId, command.pluginId);
       if (backend?.kind === "engine") {
@@ -2376,7 +2384,8 @@ export class PluginOwnerApi {
   async #run(
     command: PluginCommand,
     userId: UserId,
-    sessionId: string,
+    /** The person's session; null for an agent the door admitted, which links no account. */
+    sessionId: string | null,
     proposal?: CommandProposal,
   ): Promise<PluginCommandResult> {
     const { service, settings } = this.#options;
@@ -2502,7 +2511,8 @@ export class PluginOwnerApi {
           throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
         await settings.setAccess(userId, pluginId, command.access);
         if (command.access === "off") await this.#options.cancelPlugin?.(userId, pluginId);
-        changed();
+        // Off takes the page away, and On brings it back.
+        this.#options.changed(userId, pageChange(pluginId));
         return { type: command.type, access: command.access };
       }
       case "plugins.account.create": {
@@ -2519,7 +2529,11 @@ export class PluginOwnerApi {
           ),
         );
         if (command.link)
-          await this.#link({ ...command.link, accountId: account.id }, userId, sessionId);
+          await this.#link(
+            { ...command.link, accountId: account.id },
+            userId,
+            personSession(sessionId),
+          );
         changed();
         return {
           type: command.type,
@@ -2541,7 +2555,7 @@ export class PluginOwnerApi {
         return { type: command.type };
       }
       case "plugins.account.link":
-        await this.#link(command, userId, sessionId);
+        await this.#link(command, userId, personSession(sessionId));
         changed();
         return { type: command.type };
       case "plugins.account.unlink":
@@ -2566,9 +2580,23 @@ export class PluginOwnerApi {
           creationKey,
           userId,
         );
-      case "plugins.schedule.answer":
-        await manage("schedules.answer", { run: command.runId, action: command.action });
-        resourceChanged(command.pluginId, "scheduledRuns");
+      case "plugins.schedule.run":
+        // The engine's own record of this key: the same run again is the same run, never another.
+        await this.#call(
+          service.resourcesUpdate(
+            {
+              pluginId: command.pluginId,
+              change: {
+                action: "schedule.run",
+                schedule: command.schedule,
+                scheduleId: command.scheduleId,
+              },
+              key: createHash("sha256").update(creationKey).digest("hex"),
+            },
+            owner,
+          ),
+        );
+        resourceChanged(command.pluginId, "schedules", "scheduledRuns");
         return { type: command.type };
       case "plugins.workflow.start": {
         const run = EngineWorkflowRunSchema.parse(
@@ -2639,6 +2667,34 @@ export class PluginOwnerApi {
       settlementSessionId: sessionId,
     });
   }
+}
+
+/**
+ * The plugin commands whose effect admits an agent again where it is written (a publish, a
+ * placement, a connection, a share): every other agent's plugin command acts as the owner, its
+ * attempt recorded by the door under the last admission.
+ */
+export const pluginCommandsAdmittedAtEffect: ReadonlySet<string> = new Set([
+  "plugins.publish",
+  "plugins.remove",
+  "plugins.version.activate",
+  "plugins.share.grant",
+  "plugins.share.revoke",
+  "plugins.schedule.configure",
+  "plugins.connection.set",
+  "plugins.server.place",
+  "plugins.hosted.deploy",
+  "plugins.hosted.cancel",
+  "plugins.hosted.remove",
+  "plugins.server.start",
+  "plugins.server.stop",
+]);
+
+/** Linking an account is the person's own consent: only their session gives it. */
+function personSession(sessionId: string | null): string {
+  if (sessionId === null)
+    throw new OpensteerError({ code: "internal", message: "Linking an account needs the person" });
+  return sessionId;
 }
 
 export function isPluginCommand(command: { type: string }): command is PluginCommand {

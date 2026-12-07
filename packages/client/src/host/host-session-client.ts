@@ -3448,6 +3448,9 @@ export class HttpHostClient {
         });
       };
       this.#pluginResourceReleases = [
+        // A plugin change the Host announces names its plugins in `host.plugins-changed`. The
+        // `plugin` resource moves with a stored change that names none (such as a setting or an
+        // outdated Runner), so it rereads every plugin.
         this.#resources.watch("plugin", () => {
           const revision = this.#resources.revision("plugin");
           if (revision === undefined) return;

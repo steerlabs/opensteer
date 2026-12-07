@@ -23,10 +23,15 @@ import type { DatabaseSchema } from "./schema.js";
 
 export interface IphoneScreenActor {
   readonly userId: UserId;
-  readonly sessionId: AuthSessionId;
+  /**
+   * The person's signed-in session. Only a detach may have none: an agent the door admitted
+   * detaches as the owner, since it only ends what the screen driver could do.
+   */
+  readonly sessionId: AuthSessionId | null;
   readonly idempotencyKey: string;
 }
 export interface AttachIphoneScreenInput extends IphoneScreenActor {
+  readonly sessionId: AuthSessionId;
   readonly driverRunnerId: RunnerId;
   readonly driverConnectionGeneration: number;
   /** Supplied by the Host only after the authenticated integrations welcome negotiated version 1. */
@@ -72,6 +77,15 @@ async function requirePerson(transaction: Transaction<DatabaseSchema>, input: Ip
     .select(["id", "deploymentShape"])
     .where("singletonKey", "=", "primary")
     .executeTakeFirstOrThrow();
+  if (input.sessionId === null) {
+    const user = await transaction
+      .selectFrom("users")
+      .select("disabledAt")
+      .where("id", "=", input.userId)
+      .executeTakeFirst();
+    if (!user || user.disabledAt !== null) throw refused();
+    return deployment.id;
+  }
   const session = await transaction
     .selectFrom("authSessions")
     .innerJoin("users", "users.id", "authSessions.userId")
@@ -390,7 +404,7 @@ export async function detachIphoneScreen(
         return { deviceId: input.deviceId, generation, remainingDrivers };
       },
     );
-    await requestSettlementActor(transaction, input.userId, input.sessionId);
+    await requestSettlementActor(transaction, input.userId, input.sessionId ?? undefined);
     return result;
   });
 }
