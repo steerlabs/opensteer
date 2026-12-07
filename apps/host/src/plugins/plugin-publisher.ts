@@ -15,17 +15,19 @@ import {
   type AgentConnectionStore,
   type AuthoritySubject,
   type DatabaseSchema,
+  type PluginAdmission,
   type PluginCommitReceipt,
   type PluginPageSource,
   type PluginPlacedServer,
+  type PluginReservation,
   type PluginStore,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import type { PluginChange } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import type { PluginCommand } from "@opensteer/protocol/plugins";
-import type { Kysely } from "kysely";
-import type { CommandProposal } from "../commands/actor.js";
+import type { Kysely, Transaction } from "kysely";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import type { SandboxCommit } from "./engine-protocol.js";
@@ -50,10 +52,11 @@ type Place = Extract<PluginCommand, { type: "plugins.server.place" }>;
 export interface PublisherContext {
   readonly owner: UserId;
   /** An agent's command the door admitted; absent on the person's own session. */
-  readonly authority?: CommandAuthority | undefined;
-  /** The person's approval of an agent's ask, admitted again where it is written. */
-  readonly proposal?: CommandProposal | undefined;
-  readonly signal?: AbortSignal | undefined;
+  readonly authority?: CommandAuthority;
+  /** The agent whose ask the person approved, and its admission where the change is written. */
+  readonly subject?: AuthoritySubject;
+  readonly readmit?: PluginAdmission;
+  readonly signal?: AbortSignal;
 }
 
 export interface PluginPublisherOptions {
@@ -63,7 +66,7 @@ export interface PluginPublisherOptions {
   readonly sandbox: Pick<SandboxPart, "source" | "install" | "activate" | "remove">;
   readonly server: Pick<
     ServerPart,
-    "stage" | "halt" | "start" | "stop" | "place" | "remove" | "reconcile"
+    "stage" | "halt" | "start" | "stop" | "place" | "remove"
   >;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
@@ -80,8 +83,10 @@ export interface PluginPublisherOptions {
 
 const notFound = () =>
   raisedBeforeEffect(new OpensteerError({ code: "not_found", message: commandNotFoundMessage }));
-const outcomeUnknown = (message: string) =>
-  new OpensteerError({ code: "conflict", reason: "outcome_unknown", message });
+const sandboxStays = () =>
+  invalidPublication(
+    "This plugin has a sandbox. Publish it with one, or remove the plugin and publish a new one.",
+  );
 const beforeEffect = <T>(work: Promise<T>): Promise<T> =>
   work.catch((error: unknown) => {
     throw error instanceof Error ? raisedBeforeEffect(error) : error;
@@ -131,29 +136,30 @@ export class PluginPublisher {
     const key = publishKey(context, command);
     // Agent home's files are read for a sandbox or pages part; a server admits its own placement.
     const admit = this.#admission(context, command, Boolean(sandbox || pages));
-    const { execution, binding, reservation } = await beforeEffect(
+    const { execution, binding, reserve, reservation } = await beforeEffect(
       (async () => {
         const execution = await admit(this.#options.database);
+        if (!sandbox && command.pluginId) await this.#keepsSandbox(owner, command.pluginId);
         const binding = await this.#options.connections?.preparePluginBinding({
           userId: owner,
           pluginId: command.pluginId,
           subject: subjectOf(context),
           connection: command.connection,
         });
-        const originConnectionId =
-          binding?.originConnectionId ?? execution.agentConnection?.agentConnectionId ?? null;
-        const reservation = await this.#plugins.reserve({
-          ownerId: owner,
-          ...(command.pluginId ? { pluginId: command.pluginId } : {}),
-          name: command.name,
-          ...key,
-          source: { origin: "files" },
-          threadId: execution.threadId,
-          runId: execution.runId,
-          originConnectionId,
-          admit: async (tx) => void (await admit(tx)),
-        });
-        return { execution, binding, reservation };
+        const reserve = () =>
+          this.#plugins.reserve({
+            ownerId: owner,
+            ...(command.pluginId ? { pluginId: command.pluginId } : {}),
+            name: command.name,
+            ...key,
+            source: { origin: "files" },
+            threadId: execution.threadId,
+            runId: execution.runId,
+            originConnectionId:
+              binding?.originConnectionId ?? execution.agentConnection?.agentConnectionId ?? null,
+            admit: async (tx) => void (await admit(tx)),
+          });
+        return { execution, binding, reserve, reservation: await reserve() };
       })(),
     );
     if (reservation.kind === "replay") return this.#published(context, reservation.receipt);
@@ -219,7 +225,7 @@ export class PluginPublisher {
           throw invalidPublication(
             buildErrorMessage(installed.error, "The sandbox did not build.").slice(0, 1_800),
           );
-        receipt = await this.#receipt(owner, key);
+        receipt = await this.#committed(reserve);
       } else {
         receipt = await commitPersonalMutation(this.#options.database, (tx) =>
           this.#plugins.commitVersion(tx, {
@@ -232,14 +238,13 @@ export class PluginPublisher {
       }
     } catch (error) {
       // An engine that committed and then lost its reply did publish: the receipt says so.
-      const landed = await this.#plugins.receipt(owner, key.callerKey, key.publishKey).catch(() => {
-        throw outcomeUnknown("Opensteer could not confirm whether this version was published.");
-      });
+      const landed = await this.#landed(reserve);
       if (landed) return this.#published(context, landed);
       await this.#abandon(owner, pluginId, staged);
-      if (staged && error instanceof OpensteerError && error.reason !== "outcome_unknown")
-        throw confirmedCommandFailure(error);
-      throw error;
+      // The staged server ran and is confirmed stopped: the publish failed after an effect.
+      throw staged && error instanceof Error && !(error instanceof OperationOutcomeUnknown)
+        ? confirmedCommandFailure(error)
+        : error;
     }
     return this.#published(context, receipt);
   }
@@ -252,7 +257,8 @@ export class PluginPublisher {
     const { owner } = context;
     const key = publishKey(context, command);
     const { source } = command;
-    const reservation = await beforeEffect(
+    const admit = this.#admission(context, command, false);
+    const reserve = () =>
       this.#plugins.reserve({
         ownerId: owner,
         // The engine names a catalog plugin when it reads the entry; the commit writes that name.
@@ -262,8 +268,9 @@ export class PluginPublisher {
           source.kind === "catalog"
             ? { origin: "catalog", catalogId: source.catalogId }
             : { origin: source.kind, url: source.url },
-      }),
-    );
+        admit: async (tx) => void (await admit(tx)),
+      });
+    const reservation = await beforeEffect(reserve());
     if (reservation.kind === "replay")
       return { pluginId: reservation.receipt.pluginId, status: "installed" };
     const { pluginId, nextVersion } = reservation;
@@ -282,6 +289,7 @@ export class PluginPublisher {
           ...key,
           name: source.kind === "catalog" ? source.catalogId : source.name,
         },
+        readmit: async () => void (await admit(this.#options.database)),
       });
       if (installed.status !== "installed") {
         await this.#abandon(owner, pluginId);
@@ -290,10 +298,7 @@ export class PluginPublisher {
       this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
       return { pluginId, ...installed };
     } catch (error) {
-      const landed = await this.#plugins.receipt(owner, key.callerKey, key.publishKey).catch(() => {
-        throw outcomeUnknown("Opensteer could not confirm whether this plugin was installed.");
-      });
-      if (landed) {
+      if (await this.#landed(reserve)) {
         this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
         return { pluginId, status: "installed" };
       }
@@ -323,8 +328,10 @@ export class PluginPublisher {
       })(),
     );
     if (target.version === current.version!.version) return;
+    if (current.version!.sandbox && !target.sandbox) throw sandboxStays();
     const running = current.placement?.desiredState === "running";
     const sameServer = isDeepStrictEqual(current.version!.server, target.server);
+    // The running program is not the target version's: it stops, with evidence, before the switch.
     if (running && !sameServer)
       await this.#options.server.stop({ ...serverContext(context, command), pluginId });
     if (target.sandbox)
@@ -372,35 +379,25 @@ export class PluginPublisher {
       })(),
     );
     if (versions.some((version) => version.sandbox))
-      await this.#options.sandbox.remove(pluginId, async () => void (await admit(this.#options.database)));
-    await this.#plugins.markDeleting(owner, pluginId, async (tx) => void (await admit(tx)));
+      await this.#options.sandbox.remove(
+        pluginId,
+        async () => void (await admit(this.#options.database)),
+      );
+    else await this.#plugins.markDeleting(owner, pluginId, async (tx) => void (await admit(tx)));
     this.#options.hosting.endVisits(pluginId);
     this.#options.revoked(pluginId);
     this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
     await this.#options.cancelPlugin?.(owner, pluginId);
     await this.#options.hosting.removed(pluginId);
-    await this.#options.server.remove({ ...serverContext(context, command), pluginId }).catch(() => {
-      throw outcomeUnknown(
-        "Opensteer could not confirm this plugin's server stopped. The plugin is hidden and its removal finishes when its computer reconnects.",
-      );
-    });
+    await this.#options.server.remove({ ...serverContext(context, command), pluginId });
     await this.#plugins.remove(owner, pluginId);
   }
 
   /** Moves the server part to another computer; the store answers the version it now runs. */
   async place(context: PublisherContext, command: Place): Promise<{ version: number }> {
     const { owner } = context;
-    const runnerId = await beforeEffect(
-      (async () => {
-        const plugin = await this.#plugins.get(owner, command.pluginId);
-        if (!plugin?.version?.server) throw notFound();
-        if (plugin.version.version !== command.version)
-          throw new OpensteerError({ code: "conflict", message: "The server's version changed." });
-        const runnerId = await this.#options.deviceRunner(command.targetDeviceId);
-        if (!runnerId) throw notFound();
-        return runnerId;
-      })(),
-    );
+    const runnerId = await beforeEffect(this.#options.deviceRunner(command.targetDeviceId));
+    if (!runnerId) throw notFound();
     const placed = await this.#options.server.place({
       ...serverContext(context, command),
       pluginId: command.pluginId,
@@ -423,8 +420,10 @@ export class PluginPublisher {
   async collectGarbage(owner: UserId, graceMs?: number): Promise<void> {
     for (const pluginId of await this.#plugins.drafts(owner))
       await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
-    for (const pluginId of await this.#plugins.deleting(owner))
+    for (const pluginId of await this.#plugins.deleting(owner)) {
+      await this.#options.hosting.removed(pluginId);
       await this.#plugins.remove(owner, pluginId).catch(() => false);
+    }
     const referenced = () => this.#plugins.referencedDigests();
     await this.#options.pages.collectGarbage(
       {
@@ -433,6 +432,14 @@ export class PluginPublisher {
       },
       graceMs,
     );
+  }
+
+  /**
+   * The engine keeps an app's schedules, webhooks and tools for as long as the app exists, and
+   * has no way to switch one off: a plugin whose active version has a sandbox keeps one.
+   */
+  async #keepsSandbox(owner: UserId, pluginId: string): Promise<void> {
+    if ((await this.#plugins.get(owner, pluginId))?.version?.sandbox) throw sandboxStays();
   }
 
   /** The engine builds the source and commits `commit` in its deploy transaction. */
@@ -444,36 +451,33 @@ export class PluginPublisher {
       readonly name?: string;
       readonly commit: SandboxCommit;
       readonly serverTools?: readonly string[];
-      readonly readmit?: () => Promise<void>;
+      readonly readmit: () => Promise<void>;
     },
   ) {
-    const { proposal } = context;
-    const readmit =
-      input.readmit ??
-      (proposal?.readmit ? () => proposal.readmit!(this.#options.database) : undefined);
+    const { callerKey, publishKey: key } = publishKey(context, command);
     return this.#options.sandbox.install({
       ...input,
-      key: JSON.stringify([
-        context.authority?.caller.key ?? context.owner,
-        command.type,
-        command.idempotencyKey,
-      ]),
-      ...(readmit ? { readmit } : {}),
+      key: JSON.stringify([callerKey, command.type, key]),
       ...(context.signal ? { signal: context.signal } : {}),
     });
   }
 
-  async #receipt(
-    owner: UserId,
-    key: { readonly callerKey: string; readonly publishKey: string },
-  ): Promise<PluginCommitReceipt> {
-    const receipt = await this.#plugins.receipt(owner, key.callerKey, key.publishKey);
+/** The receipt of this publish when it committed, whether or not its reply arrived. */
+  async #landed(reserve: () => Promise<PluginReservation>): Promise<PluginCommitReceipt | null> {
+    const again = await reserve().catch(() => {
+      throw new OperationOutcomeUnknown(
+        "Opensteer could not confirm whether this version was published.",
+      );
+    });
+    return again.kind === "replay" ? again.receipt : null;
+  }
+
+  async #committed(reserve: () => Promise<PluginReservation>): Promise<PluginCommitReceipt> {
+    const receipt = await this.#landed(reserve);
     if (!receipt)
-      throw new OpensteerError({
-        code: "conflict",
-        message:
-          "The plug-in engine committed the sandbox but its registry version is unavailable.",
-      });
+      throw new OperationOutcomeUnknown(
+        "The plugin engine installed the sandbox but its version is not in the registry.",
+      );
     return receipt;
   }
 
@@ -481,10 +485,7 @@ export class PluginPublisher {
   async #published(context: PublisherContext, receipt: PluginCommitReceipt) {
     const { pluginId } = receipt;
     const retired = receipt.retiredServer && serverGeneration(receipt.retiredServer);
-    if (retired)
-      await this.#options.server.halt(retired).catch(() => {
-        throw outcomeUnknown("The computer did not confirm the previous server stopped.");
-      });
+    if (retired) await this.#options.server.halt(retired);
     if (receipt.revokedAccess.length)
       this.#options.hosting.endVisits(pluginId, receipt.revokedAccess);
     this.#options.revoked(pluginId);
@@ -493,31 +494,28 @@ export class PluginPublisher {
   }
 
   /**
-   * A publish that did not commit: its staged server is halted with evidence, the earlier
-   * version's server starts again by the computer's ordinary reconcile, and a plugin that never
-   * had a version loses its reserved row.
+   * A publish that did not commit. Halting its staged server confirms the stop and starts the
+   * earlier version's server again; a plugin that never had a version loses its reserved row.
    */
   async #abandon(owner: UserId, pluginId: string, staged?: StagedServer): Promise<void> {
-    if (staged) {
-      await this.#options.server.halt(staged).catch(() => {
-        throw outcomeUnknown("The unpublished server could not be confirmed stopped.");
-      });
-      void this.#options.server.reconcile(staged.runnerId).catch(() => undefined);
-    }
+    if (staged) await this.#options.server.halt(staged);
     await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
   }
 
   /**
    * The asker's standing for this command, read where it is called and again in the transaction
-   * that writes: what they held may have narrowed. `homeSource` adds the Files switch, for a
-   * part read out of Agent home.
+   * that writes: what they held may have narrowed. `homeSource` adds the Files switch of the
+   * hosting computer, for a part read out of Agent home.
    */
   #admission(context: PublisherContext, command: Command, homeSource: boolean) {
     return async (database: Kysely<DatabaseSchema>) => {
+      context.signal?.throwIfAborted();
+      if (database.isTransaction && context.readmit)
+        await context.readmit(database as Transaction<DatabaseSchema>);
       const subject = subjectOf(context);
-      await context.proposal?.readmit?.(database);
+      // A person's approval stands in for the agent's own command rule; its standing still holds.
       const execution =
-        subject.kind === "person"
+        subject.kind === "person" || (context.readmit && !context.authority)
           ? await admitExecution(database, { ownerUserId: context.owner, subject })
           : await admitPluginServerCommand(database, context.owner, subject, command);
       if (
@@ -525,14 +523,14 @@ export class PluginPublisher {
         (await admitPluginHomeSource(database, execution, this.#options.runnerActivity)).answer !==
           "now"
       )
-        throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+        throw notFound();
       return execution;
     };
   }
 }
 
 function subjectOf(context: PublisherContext): AuthoritySubject {
-  return context.authority?.subject ?? context.proposal?.subject ?? { kind: "person" };
+  return context.authority?.subject ?? context.subject ?? { kind: "person" };
 }
 
 /** The same command from the same asker is the same publish, whatever it names. */
@@ -544,18 +542,14 @@ function publishKey(context: PublisherContext, command: Publish | Install) {
 }
 
 function serverContext(context: PublisherContext, command: Command) {
-  return {
-    owner: context.owner,
-    command,
-    ...(context.authority ? { authority: context.authority } : {}),
-    ...(context.signal ? { signal: context.signal } : {}),
-  };
+  return { ...context, command };
 }
 
 /** A placement the commit retired, as the server part halts it; nothing to halt without one. */
 function serverGeneration(placed: PluginPlacedServer): ServerGeneration | null {
   if (!placed.descriptor || placed.version === null) return null;
   return {
+    owner: placed.ownerId,
     pluginId: placed.pluginId,
     runnerId: placed.computerId,
     version: placed.version,

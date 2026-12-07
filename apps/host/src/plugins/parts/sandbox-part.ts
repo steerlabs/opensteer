@@ -97,6 +97,7 @@ export class SandboxPart {
     readonly pluginId: string;
     readonly deploymentId: string;
     readonly expectedVersion: number;
+    readonly readmit?: () => Promise<void>;
   }): Promise<void> {
     await this.#options.service
       .activate(
@@ -106,13 +107,20 @@ export class SandboxPart {
           expectedVersion: input.expectedVersion,
         },
         owner,
+        undefined,
+        input.readmit,
       )
       .catch(this.#options.mapError);
   }
 
-  /** Removes the engine's app with its storage; its registry row goes in the same transaction. */
-  async remove(pluginId: string): Promise<void> {
-    await this.#options.service.remove({ plugin: pluginId }, owner).catch(this.#options.mapError);
+  /**
+   * Removes the engine's app with its storage, and in the same transaction hides the plugin
+   * (`appRemoving` in `engine-accounts.ts`): an engine refusal leaves the plugin as it was.
+   */
+  async remove(pluginId: string, readmit?: () => Promise<void>): Promise<void> {
+    await this.#options.service
+      .remove({ plugin: pluginId }, owner, undefined, readmit)
+      .catch(this.#options.mapError);
   }
 }
 

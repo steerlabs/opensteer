@@ -799,10 +799,12 @@ export function engineAccounts(options: {
           ),
         );
       }),
+    // The plugin is hidden in the transaction that removes its sandbox, so an engine refusal
+    // leaves it as it was. The publisher then stops its server and deletes the row.
     appRemoving: (app) =>
-      hostRegistryWrite((tx, userId) =>
-        tx.deleteFrom("plugins").where("id", "=", app).where("ownerId", "=", userId).execute(),
-      ),
+      hostRegistryWrite(async (tx, userId) => {
+        if (await new PluginStore(tx).owner(app)) await new PluginStore(tx).markDeleting(userId, app);
+      }),
     appAccountConnected: (input) =>
       Effect.gen(function* () {
         const claim =
