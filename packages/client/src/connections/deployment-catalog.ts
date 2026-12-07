@@ -105,18 +105,7 @@ const RoutedAddressesSchema = {
   preferredEndpointOrigin: ConnectionOriginSchema.nullable().optional(),
   reachability: z.literal("routed"),
 };
-/**
- * This Account's relation to a listed Deployment, which is what decides whether
- * dropping the Account listing is this person's move at all: an owner removes
- * the Deployment from the computer that runs it, so the Account refuses to hide
- * it. Deliberately not called `access` — that word is live routing everywhere
- * else in the Desktop connection stack.
- */
-export const AccountAccessSchema = z.enum(["owner", "member"]);
-export type AccountAccess = z.infer<typeof AccountAccessSchema>;
-
 const deploymentConnectionInputCommon = {
-  accountAccess: AccountAccessSchema.nullable(),
   /**
    * The signed envelope, not the bare document: the document alone carries no
    * key material, so the Host key a stored entry is pinned to — and therefore
@@ -160,9 +149,6 @@ export const DeploymentConnectionSchema = z
     z.strictObject({
       ...deploymentConnectionInputCommon,
       ...CanonicalAddressesSchema,
-      // Defaulted, not required, because a catalog written before the Desktop
-      // recorded the Account relation still has to load.
-      accountAccess: AccountAccessSchema.nullable().default(null),
       createdAt: IsoDateTimeSchema,
       lastUsedAt: IsoDateTimeSchema.nullable(),
       preferredEndpointOrigin: ConnectionOriginSchema.nullable().default(null),
@@ -171,7 +157,6 @@ export const DeploymentConnectionSchema = z
     z.strictObject({
       ...deploymentConnectionInputCommon,
       ...RoutedAddressesSchema,
-      accountAccess: AccountAccessSchema.nullable().default(null),
       accountLivenessExpiresAt: IsoDateTimeSchema.nullable().default(null),
       createdAt: IsoDateTimeSchema,
       lastUsedAt: IsoDateTimeSchema.nullable(),
@@ -531,7 +516,6 @@ export async function verifyPersonalAccessEndpoint(options: {
 }
 
 export function deploymentConnectionFromVerifiedEndpoints(input: {
-  readonly accountAccess: AccountAccess | null;
   readonly accountLivenessExpiresAt?: string | null;
   readonly endpoints: readonly VerifiedHostEndpoint[];
   readonly kind: DeploymentDisplayKind;
@@ -552,7 +536,6 @@ export function deploymentConnectionFromVerifiedEndpoints(input: {
     ...(input.accountLivenessExpiresAt === undefined
       ? {}
       : { accountLivenessExpiresAt: input.accountLivenessExpiresAt }),
-    accountAccess: input.accountAccess,
     authority: canonical.discoveryEnvelope,
     bootstrapMethods: canonical.bootstrapMethods,
     capabilities: canonical.capabilities,
@@ -566,7 +549,6 @@ export function deploymentConnectionFromVerifiedEndpoints(input: {
 }
 
 export function deploymentConnectionFromVerifiedPersonalRoute(input: {
-  readonly accountAccess: AccountAccess | null;
   readonly accountLivenessExpiresAt?: string | null;
   readonly name: string;
   readonly source: DeploymentConnectionSource;
@@ -586,7 +568,6 @@ export function deploymentConnectionFromVerifiedPersonalRoute(input: {
     ...(input.accountLivenessExpiresAt === undefined
       ? {}
       : { accountLivenessExpiresAt: input.accountLivenessExpiresAt }),
-    accountAccess: input.accountAccess,
     authority: verified.authority,
     bootstrapMethods: verified.bootstrapMethods,
     capabilities: verified.capabilities,
@@ -611,7 +592,7 @@ const deploymentCatalogFields = {
  * This routing cache is disposable. Compatible older shapes migrate on read;
  * membership intent belongs to the native lifecycle owner.
  */
-const deploymentCatalogSchemaVersion = 5;
+const deploymentCatalogSchemaVersion = 6;
 
 /** Stored exactly as it is held in memory — there is no second shape on disk. */
 export const DeploymentCatalogSchema = z
@@ -774,11 +755,11 @@ export class DeploymentCatalogStore {
         typeof decoded !== "object" ||
         decoded === null ||
         !("schemaVersion" in decoded) ||
-        decoded.schemaVersion !== 4
+        (decoded.schemaVersion !== 4 && decoded.schemaVersion !== 5)
       )
         return emptyDeploymentCatalog();
       const migrated = DeploymentCatalogSchema.safeParse({
-        ...decoded,
+        ...withoutAccountRelation(decoded),
         schemaVersion: deploymentCatalogSchemaVersion,
       });
       return migrated.success ? migrated.data : emptyDeploymentCatalog();
@@ -1057,20 +1038,6 @@ export class DeploymentCatalogStore {
           retained[existingIndex] = next;
         }
       }
-      // The Account relation is directory truth, and it is the only thing that
-      // decides whether this computer may drop a listing — so it is refreshed
-      // on every row this Account sourced, including the ones no route could be
-      // verified for this round and the locally supervised one.
-      for (const [index, stored] of retained.entries()) {
-        if (!sameConnectionSource(stored.source, source)) continue;
-        const directory = directoryById.get(stored.authority.document.deploymentId);
-        if (!directory || directory.access === stored.accountAccess) continue;
-        retained[index] = DeploymentConnectionSchema.parse({
-          ...stored,
-          accountAccess: directory.access,
-          updatedAt: latestIsoDateTime(now, stored.lastUsedAt),
-        });
-      }
       const selectedDeploymentId =
         catalog.selectedDeploymentId !== null &&
         retained.some(
@@ -1228,7 +1195,6 @@ function sameConnectionDefinition(
     stored.appHostSuffix !== candidate.appHostSuffix ||
     stored.reachability !== candidate.reachability ||
     stored.name !== candidate.name ||
-    stored.accountAccess !== candidate.accountAccess ||
     !sameConnectionSource(stored.source, candidate.source) ||
     (candidate.preferredEndpointOrigin !== undefined &&
       stored.preferredEndpointOrigin !== candidate.preferredEndpointOrigin) ||
@@ -1422,6 +1388,19 @@ export function isVisiblyNotPersonal(row: unknown): boolean {
  * a row is left out, its selection moves to the first Home left, and the rest of
  * the catalog reads as before. The next write keeps the catalog without it.
  */
+/** Versions 4 and 5 recorded an Account relation per row; every listed row is now the owner's. */
+function withoutAccountRelation(decoded: object): object {
+  if (!("deployments" in decoded) || !Array.isArray(decoded.deployments)) return decoded;
+  return {
+    ...decoded,
+    deployments: decoded.deployments.map((row: unknown) => {
+      if (typeof row !== "object" || row === null || !("accountAccess" in row)) return row;
+      const { accountAccess: _accountAccess, ...rest } = row;
+      return rest;
+    }),
+  };
+}
+
 function withoutRetiredDeployments(decoded: unknown): unknown {
   if (typeof decoded !== "object" || decoded === null || !("deployments" in decoded))
     return decoded;

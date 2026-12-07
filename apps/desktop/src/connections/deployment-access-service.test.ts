@@ -52,80 +52,6 @@ describe("DeploymentAccessService", () => {
     service.dispose();
   });
 
-  it("removes an Account row through the directory without using local catalog removal", async () => {
-    const target = deployment({ accountAccess: "member", source: "account" });
-    const fixture = fakePorts({ deployments: [target] });
-    const service = new DeploymentAccessService(fixture.ports);
-    await service.initialize();
-    fixture.emitAccount(signedInAccount());
-    await settle();
-    vi.mocked(fixture.ports.directory.removeFromAccount).mockClear();
-    vi.mocked(fixture.ports.directory.syncAccountDeployments).mockClear();
-
-    await service.removeFromAccount(target.id);
-
-    expect(fixture.ports.directory.removeFromAccount).toHaveBeenCalledWith(target.id);
-    expect(fixture.ports.directory.syncAccountDeployments).toHaveBeenCalledWith(
-      "required",
-      "manual",
-    );
-    service.dispose();
-  });
-
-  it("refuses to hide an Account row this Account owns, whatever its route", async () => {
-    // On the computer that does not run it, an owner's Deployment is an
-    // ordinary Account row — and the Account still answers a conflict, so the
-    // move must not be offered here either.
-    const owned = deployment({ accountAccess: "owner", source: "account" });
-    const shared = deployment({ accountAccess: "member", source: "account" });
-    const fixture = fakePorts({ deployments: [owned, shared] });
-    const service = new DeploymentAccessService(fixture.ports);
-    await service.initialize();
-    fixture.emitAccount(signedInAccount());
-    await settle();
-    vi.mocked(fixture.ports.directory.removeFromAccount).mockClear();
-
-    await expect(service.removeFromAccount(owned.id)).rejects.toThrow("removeFromAccount");
-    expect(fixture.ports.directory.removeFromAccount).not.toHaveBeenCalled();
-
-    await service.removeFromAccount(shared.id);
-
-    expect(fixture.ports.directory.removeFromAccount).toHaveBeenCalledWith(shared.id);
-    service.dispose();
-  });
-
-  it("drops an unreachable listing this Account only belongs to, never one it owns", async () => {
-    const owned = {
-      accountAccess: "owner" as const,
-      deploymentId: createId("deployment"),
-      name: "Studio Mac",
-      reason: "identity-mismatch" as const,
-    };
-    const shared = {
-      accountAccess: "member" as const,
-      deploymentId: createId("deployment"),
-      name: "Old Laptop",
-      reason: "identity-mismatch" as const,
-    };
-    const fixture = fakePorts({ directoryUnavailable: [owned, shared] });
-    vi.spyOn(fixture.ports.account, "currentState").mockResolvedValueOnce(signedInAccount());
-    const service = new DeploymentAccessService(fixture.ports);
-    await service.initialize();
-    await settle();
-
-    // The Account rejects hiding a Deployment its owner is signed in to, so
-    // the Desktop must not offer the move in the first place.
-    await expect(service.removeFromAccount(owned.deploymentId)).rejects.toThrow(
-      "removeFromAccount",
-    );
-    expect(fixture.ports.directory.removeFromAccount).not.toHaveBeenCalled();
-
-    await service.removeFromAccount(shared.deploymentId);
-
-    expect(fixture.ports.directory.removeFromAccount).toHaveBeenCalledWith(shared.deploymentId);
-    service.dispose();
-  });
-
   it("keeps main attachment one-shot until the renderer requests another attempt", async () => {
     const target = deployment();
     const fixture = fakePorts({ deployments: [target] });
@@ -1643,7 +1569,6 @@ describe("DeploymentAccessService", () => {
   it("carries directory entries it could not verify, with the reason, into the snapshot", async () => {
     const unreachable = [
       {
-        accountAccess: "member" as const,
         deploymentId: createId("deployment"),
         name: "Studio Mac",
         reason: "host-unavailable" as const,
@@ -1674,7 +1599,6 @@ describe("DeploymentAccessService", () => {
   it("drops unreachable directory entries when the Account signs out", async () => {
     const unreachable = [
       {
-        accountAccess: "member" as const,
         deploymentId: createId("deployment"),
         name: "Studio Mac",
         reason: "identity-mismatch" as const,
@@ -1994,28 +1918,6 @@ describe("DeploymentAccessService", () => {
       service.dispose();
     });
 
-    it("removes each Home asked from the account, in order, and the same Home once", async () => {
-      const a = deployment({ accountAccess: "member", name: "A", source: "account" });
-      const b = deployment({ accountAccess: "member", name: "B", source: "account" });
-      const { fixture, service } = await listing([a, b], true);
-      const remove = vi.mocked(fixture.ports.directory.removeFromAccount);
-      remove.mockClear();
-      const [first, second] = held(remove, 2);
-      const removingA = service.removeFromAccount(a.id);
-      const removingAAgain = service.removeFromAccount(a.id);
-      const removingB = service.removeFromAccount(b.id);
-      await settle();
-      expect(remove.mock.calls.map(([id]) => id)).toEqual([a.id]);
-      first!.resolve(undefined);
-      await expect(removingA).resolves.toBeUndefined();
-      await expect(removingAAgain).resolves.toBeUndefined();
-      await settle();
-      expect(remove.mock.calls.map(([id]) => id)).toEqual([a.id, b.id]);
-      second!.resolve(undefined);
-      await expect(removingB).resolves.toBeUndefined();
-      service.dispose();
-    });
-
     it("opens a Home after a route added for another, never taking that route's outcome as its own", async () => {
       const a = deployment({ name: "A" });
       const b = deployment({ name: "B" });
@@ -2033,96 +1935,11 @@ describe("DeploymentAccessService", () => {
       expect(fixture.select).toHaveBeenCalledExactlyOnceWith(b.id);
       service.dispose();
     });
-
-    it("runs a removal and an open of the same Home in the order asked, each for itself", async () => {
-      const a = deployment({
-        accountAccess: "member",
-        connect: { livenessExpiresAt: "2026-10-20T20:01:30.000Z" },
-        name: "A",
-        source: "account",
-      });
-      // Removal first, then the open waits its turn.
-      {
-        const { fixture, service } = await listing([a], true);
-        const remove = vi.mocked(fixture.ports.directory.removeFromAccount);
-        const [removal] = held(remove, 1);
-        const removing = service.removeFromAccount(a.id);
-        const opening = service.select(a.id);
-        await settle();
-        expect(fixture.select).not.toHaveBeenCalled();
-        removal!.resolve(undefined);
-        await removing;
-        await expect(opening).resolves.toBeUndefined();
-        expect(fixture.select).toHaveBeenCalledExactlyOnceWith(a.id);
-        service.dispose();
-      }
-      // The removal takes the Home off the list, as the account does: the open that waited
-      // behind it finds nothing to open and is refused as not there, never run against it.
-      {
-        const { fixture, service } = await listing([a], true);
-        const remove = vi.mocked(fixture.ports.directory.removeFromAccount);
-        const [removal] = held(remove, 1);
-        const removing = service.removeFromAccount(a.id);
-        const opening = service.select(a.id);
-        await settle();
-        fixture.replaceCatalog({ deployments: [], selectedDeploymentId: null });
-        removal!.resolve(undefined);
-        await removing;
-        const refused = await opening.catch((error: unknown) => error);
-        expect(refused).toBeInstanceOf(DeploymentAccessRefusal);
-        expect((refused as DeploymentAccessRefusal).words).toBe(
-          "A is no longer in your Opensteers.",
-        );
-        expect(fixture.select).not.toHaveBeenCalled();
-        expect(service.snapshot().deployments).toEqual([]);
-        service.dispose();
-      }
-      // The open finishes first and its Home leaves the list: the removal that waited is told so.
-      {
-        const { fixture, service } = await listing([a], true);
-        const remove = vi.mocked(fixture.ports.directory.removeFromAccount);
-        remove.mockClear();
-        const [open] = held(fixture.select, 1);
-        const opening = service.select(a.id);
-        const removing = service.removeFromAccount(a.id);
-        await settle();
-        fixture.replaceCatalog({ deployments: [], selectedDeploymentId: null });
-        open!.resolve({ deployments: [], revision: 9, selectedDeploymentId: null });
-        await opening.catch(() => undefined);
-        await expect(removing).rejects.toEqual(
-          new DeploymentAccessRefusal("A is no longer in your Opensteers."),
-        );
-        expect(remove).not.toHaveBeenCalled();
-        service.dispose();
-      }
-      // Open first, then the removal waits its turn.
-      {
-        const { fixture, service } = await listing([a], true);
-        const remove = vi.mocked(fixture.ports.directory.removeFromAccount);
-        remove.mockClear();
-        const [open] = held(fixture.select, 1);
-        const opening = service.select(a.id);
-        const removing = service.removeFromAccount(a.id);
-        await settle();
-        expect(remove).not.toHaveBeenCalled();
-        open!.resolve(await fixture.ports.catalog.read());
-        await opening;
-        await expect(removing).resolves.toBeUndefined();
-        expect(remove).toHaveBeenCalledExactlyOnceWith(a.id);
-        service.dispose();
-      }
-    });
   });
 
-  /*
-   * What the place list may claim. Every case below is a way the list could
-   * tell a person something untrue: a computer that is fine shown as offline,
-   * a list from an expired sign-in shown as current, a guess shown as a fact.
-   */
   describe("what the place list can claim", () => {
     const otherMac = (connect: { readonly livenessExpiresAt: string | null } | null) =>
       deployment({
-        accountAccess: "owner",
         connect,
         kind: "personal",
         name: "Studio Mac",
@@ -2183,7 +2000,6 @@ describe("DeploymentAccessService", () => {
     it("opens an account's one Cloud Computer after the sign-in once it answers, and not when it does not", async () => {
       for (const outcome of ["reachable", "unreachable"] as const) {
         const cloud = deployment({
-          accountAccess: "owner",
           name: "Cloud Computer",
           source: "account",
         });
@@ -2406,7 +2222,6 @@ describe("DeploymentAccessService", () => {
 
     it("reopens a Cloud Computer the person is in without the Account: it signs in at its own address", async () => {
       const cloud = deployment({
-        accountAccess: "owner",
         name: "Cloud Computer",
         source: "account",
       });
@@ -2590,7 +2405,6 @@ describe("DeploymentAccessService", () => {
       const server = deployment({ name: "Studio server", source: "account" });
       const unreachable = [
         {
-          accountAccess: "member" as const,
           deploymentId: server.id,
           name: "Studio server",
           reason: "host-unavailable" as const,
@@ -2638,7 +2452,6 @@ describe("DeploymentAccessService", () => {
     it("tells a sleeping computer from one whose remote access is off, and offers neither as openable", async () => {
       const asleep = otherMac({ livenessExpiresAt: "2026-10-20T19:58:00.000Z" });
       const closed = deployment({
-        accountAccess: "owner",
         attachmentKey: null,
         kind: "personal",
         name: "Office Mac",
@@ -2671,13 +2484,11 @@ describe("DeploymentAccessService", () => {
       // A Cloud Computer is listed by the Account but reached natively at its
       // canonical origin: no Connect route and no Account lease, ever.
       const reached = deployment({
-        accountAccess: "owner",
         name: "Cloud Computer",
         routes: [{ kind: "canonical", origin: "https://host.example.test" }],
         source: "account",
       });
       const silent = deployment({
-        accountAccess: "owner",
         name: "Linux Home",
         routes: [{ kind: "canonical", origin: "https://host.example.test" }],
         source: "account",
@@ -2720,7 +2531,6 @@ describe("DeploymentAccessService", () => {
       const server = deployment({ name: "Studio server", source: "account" });
       const unreachable = [
         {
-          accountAccess: "member" as const,
           deploymentId: server.id,
           name: "Studio server",
           reason: "host-unavailable" as const,
@@ -3008,7 +2818,6 @@ function fakePorts(
       connect: vi.fn(async () => catalog),
     },
     directory: {
-      removeFromAccount: vi.fn(async () => undefined),
       syncAccountDeployments: vi.fn(async () => ({
         changed: true,
         owned: options.directoryOwned ?? [],
@@ -3118,7 +2927,6 @@ const personalLinkStatus = {
 
 function deployment(
   overrides: {
-    readonly accountAccess?: "owner" | "member" | null;
     readonly attachmentKey?: string | null;
     readonly id?: string;
     readonly kind?: "personal";
@@ -3159,7 +2967,6 @@ function deployment(
   });
   return {
     ...summary,
-    accountAccess: overrides.accountAccess ?? null,
     accountOwner:
       overrides.accountOwner !== undefined
         ? overrides.accountOwner
@@ -3325,7 +3132,6 @@ describe("the main computer", () => {
 
   it("never links when the account's Opensteer runs on another computer, and offers adding this Mac", async () => {
     const cloud = deployment({
-      accountAccess: "owner",
       lastUsedAt: "2026-10-01T00:00:00.000Z",
       name: "Cloud Computer",
       source: "account",
@@ -3450,7 +3256,6 @@ describe("the main computer", () => {
 
   it("adds a Mac with its own account-less Opensteer to the account's, keeping that one's files and never starting it again", async () => {
     const cloud = deployment({
-      accountAccess: "owner",
       name: "Cloud Computer",
       source: "account",
     });
@@ -3479,13 +3284,11 @@ describe("the main computer", () => {
 
   it("keeps every Opensteer of a legacy account with several listed, naming the one used last", async () => {
     const older = deployment({
-      accountAccess: "owner",
       lastUsedAt: "2026-01-01T00:00:00.000Z",
       name: "Old Mac",
       source: "account",
     });
     const newer = deployment({
-      accountAccess: "owner",
       lastUsedAt: "2026-09-01T00:00:00.000Z",
       name: "Studio",
       source: "account",
@@ -3754,7 +3557,6 @@ describe("the main computer", () => {
   describe("Add this Mac", () => {
     const owned = (overrides: Parameters<typeof deployment>[0] = {}) =>
       deployment({
-        accountAccess: "owner",
         name: "Cloud Computer",
         source: "account",
         ...overrides,
@@ -3766,13 +3568,6 @@ describe("the main computer", () => {
       await mac.start();
       const stranger = createId("deployment");
       await expect(mac.service.addThisMac(stranger)).rejects.toBeInstanceOf(
-        DeploymentAccessRefusal,
-      );
-      // Someone else's Opensteer, listed but not the account's own, is no target either.
-      const theirs = deployment({ accountAccess: "member", name: "Team Mac", source: "account" });
-      mac.fixture.emitCatalog({ deployments: [cloud, theirs], selectedDeploymentId: null });
-      await settle();
-      await expect(mac.service.addThisMac(theirs.id)).rejects.toBeInstanceOf(
         DeploymentAccessRefusal,
       );
       expect(mac.storedMarks()).toBeNull();
@@ -3867,7 +3662,7 @@ describe("the main computer", () => {
   });
 
   it("treats a list read whose catalog projection failed as unknown, and links nothing", async () => {
-    const cloud = deployment({ accountAccess: "owner", name: "Cloud Computer", source: "account" });
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
     const mac = mainComputer();
     // The directory sync finds the account's Opensteer elsewhere, but the catalog read that
     // would project it fails: the old, empty catalog must not read as "nothing elsewhere".
@@ -3928,7 +3723,6 @@ describe("the main computer", () => {
     /** This Mac's own Opensteer as the catalog lists it, as the account's list names it. */
     const listedHere = (owner: { readonly issuer: string; readonly subject: string }) =>
       deployment({
-        accountAccess: "owner",
         accountOwner: owner,
         id: readyPersonalStatus.deploymentId,
         name: "Studio Mac",

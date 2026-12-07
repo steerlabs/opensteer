@@ -159,7 +159,6 @@ export const desktopBridgeChannels = {
   readAgentPhoneArtifact: "opensteer.desktop.agent-phone.artifact.read",
   reauthorize: "opensteer.desktop.access.reauthorize",
   refreshDirectory: "opensteer.desktop.access.refresh-directory",
-  removeFromAccount: "opensteer.desktop.access.remove-from-account",
   retry: "opensteer.desktop.access.retry",
   select: "opensteer.desktop.access.select",
   sendHostWebSocket: "opensteer.desktop.host.websocket.send",

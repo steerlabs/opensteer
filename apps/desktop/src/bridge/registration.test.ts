@@ -359,7 +359,7 @@ describe("desktop bridge", () => {
     );
     expect(
       Object.values(desktopBridgeChannels).filter((channel) => channel.includes(".access.")),
-    ).toHaveLength(17);
+    ).toHaveLength(16);
     const notificationChannels = new Set<string>([
       desktopBridgeChannels.integrationAuthorizationReturn,
       desktopBridgeChannels.mcpAuthorization,
@@ -870,7 +870,6 @@ function accessOperationMocks() {
     linkPersonal: operation(),
     reauthorize: operation(),
     refreshDirectory: operation(),
-    removeFromAccount: operation(),
     retry: operation(),
     select: operation(),
     signIn: operation(),

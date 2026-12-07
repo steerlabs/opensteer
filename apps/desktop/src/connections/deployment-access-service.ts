@@ -65,7 +65,6 @@ interface DirectorySyncOutcome {
 }
 
 export interface DirectoryPort {
-  removeFromAccount(deploymentId: string): Promise<void>;
   syncAccountDeployments(
     mode: "ambient" | "required",
     trigger: "account-change" | "check" | "manual" | "network" | "retry" | "startup" | "wake",
@@ -171,8 +170,7 @@ const checkedAnswerLifetimeMilliseconds = 60_000;
  */
 type ForegroundRequest =
   | {
-      readonly kind:
-        "create-personal" | "direct-connect" | "open-deployment" | "remove-from-account";
+      readonly kind: "create-personal" | "direct-connect" | "open-deployment";
       readonly target: string;
     }
   | { readonly kind: "account-sign-in"; readonly target: "reauthorize" | "sign-in" }
@@ -687,43 +685,6 @@ export class DeploymentAccessService {
       if (!last || now - last.at >= checkFloorMilliseconds) checks.push(this.#probe(deployment.id));
     }
     await Promise.all(checks);
-  }
-
-  async removeFromAccount(deploymentId: string): Promise<void> {
-    this.#assertActive();
-    this.#assertRemovable(deploymentId);
-    const name = this.#nameOf(deploymentId);
-    await this.#simpleOperation(
-      { kind: "remove-from-account", target: deploymentId },
-      async () => {
-        // What it waited behind may have signed out or dropped the row.
-        if (!this.#listed(deploymentId)) throw new DeploymentAccessRefusal(homeGoneSentence(name));
-        this.#assertRemovable(deploymentId);
-        await this.#ports.directory.removeFromAccount(deploymentId);
-        return this.#refreshDirectory("required", "manual");
-      },
-      () => undefined,
-    );
-  }
-
-  #assertRemovable(deploymentId: string): void {
-    if (this.#account.status !== "signed-in") throw operationUnavailable("removeFromAccount");
-    const deployment = this.#catalog.deployments.find(({ id }) => id === deploymentId);
-    // Dropping an Account listing is a member's preference. An owner's listing
-    // is removed where the Deployment runs, so the Account rejects hiding it —
-    // the same rule holds for a listing this computer could not verify.
-    const unavailable = this.#unavailable.some(
-      (entry) => entry.deploymentId === deploymentId && entry.accountAccess === "member",
-    );
-    if (
-      !unavailable &&
-      (!deployment ||
-        deployment.source !== "account" ||
-        deployment.onThisComputer ||
-        deployment.accountAccess !== "member")
-    ) {
-      throw operationUnavailable("removeFromAccount");
-    }
   }
 
   /**
@@ -1816,14 +1777,12 @@ export class DeploymentAccessService {
                 deployment.source === "account" &&
                 !deployment.onThisComputer &&
                 deployment.id !== local?.deploymentId &&
-                deployment.accountAccess === "owner" &&
                 (!deployment.accountOwner || sameIdentity(deployment.accountOwner, who)),
             )
             .map(({ id, lastUsedAt, name }) => ({ deploymentId: id, lastUsedAt, name })),
           ...this.#unavailable
             .filter(
               (entry) =>
-                entry.accountAccess === "owner" &&
                 entry.deploymentId !== local?.deploymentId &&
                 !this.#catalog.deployments.some(({ id }) => id === entry.deploymentId),
             )

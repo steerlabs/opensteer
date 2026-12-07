@@ -1,7 +1,6 @@
 import {
   AccountDeploymentDirectoryEntrySchema,
   ControlPlaneAccountIdSchema,
-  maximumAccountDirectoryEntries,
   type AccountDeploymentDirectoryEntry,
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/control-plane-protocol";
@@ -115,7 +114,6 @@ describe("AccountDeploymentDirectoryService", () => {
     expect(reconcileAccountDeployments).toHaveBeenCalledWith({
       connections: [
         {
-          accountAccess: "owner",
           authority: signDiscovery(discovery),
           bootstrapMethods: ["password"],
           capabilities: [],
@@ -177,8 +175,8 @@ describe("AccountDeploymentDirectoryService", () => {
       authorityEnvelope: signDiscovery(discovery),
     });
     const signed = signDiscovery(discovery);
-    // As a release that served team servers listed one; enough of them to pass the list limit.
-    const retired = Array.from({ length: maximumAccountDirectoryEntries }, () => {
+    // As a release that served team servers listed them; more than the list may hold.
+    const retired = Array.from({ length: 3 }, () => {
       const id = createId("deployment");
       return {
         ...entry,
@@ -468,9 +466,7 @@ describe("AccountDeploymentDirectoryService", () => {
     await expect(service.sync()).resolves.toEqual({
       ownedDeploymentIds: [deploymentId],
       syncedDeploymentIds: [],
-      unavailable: [
-        { accountAccess: "owner", deploymentId, name: "Home", reason: "identity-mismatch" },
-      ],
+      unavailable: [{ deploymentId, name: "Home", reason: "identity-mismatch" }],
     });
     expect(reconcileAccountDeployments).toHaveBeenCalledWith({
       connections: [],
@@ -505,42 +501,6 @@ describe("AccountDeploymentDirectoryService", () => {
     await expect(
       service({ authority: compatible.authority, bootstrapMethods: ["password"] }).sync(),
     ).resolves.toMatchObject({ unavailable: [{ deploymentId, reason: "host-too-old" }] });
-  });
-
-  it("carries the Account's access on an entry it could not verify", async () => {
-    // Access decides the one move left on an unreachable listing, so it has to
-    // survive verification failure — the entry never reaches the catalog.
-    const reconcileAccountDeployments = vi.fn();
-    const fetch = vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
-      return url.includes("/v1/account/deployments")
-        ? json(
-            {
-              deployments: [
-                directoryDeployment({
-                  access: "member",
-                  hostKeyFingerprint: `sha256:${"b".repeat(43)}`,
-                }),
-              ],
-            },
-            url,
-          )
-        : json(testHostDescriptor(signDiscovery(discovery), ["password"]), url);
-    });
-    const service = new AccountDeploymentDirectoryService({
-      accountOrigin: "https://accounts.opensteer.test",
-      authorization: accountAuthorization(),
-      catalog: { reconcileAccountDeployments },
-      fetch,
-    });
-
-    await expect(service.sync()).resolves.toEqual({
-      ownedDeploymentIds: [],
-      syncedDeploymentIds: [],
-      unavailable: [
-        { accountAccess: "member", deploymentId, name: "Home", reason: "identity-mismatch" },
-      ],
-    });
   });
 
   it("requires Account authorization, bounds responses, and serializes concurrent sync", async () => {
@@ -588,12 +548,9 @@ describe("AccountDeploymentDirectoryService", () => {
   });
 });
 
-function directoryDeployment(
-  overrides: { access?: "member" | "owner"; hostKeyFingerprint?: string } = {},
-) {
+function directoryDeployment(overrides: { hostKeyFingerprint?: string } = {}) {
   const authority = discovery;
   return AccountDeploymentDirectoryEntrySchema.parse({
-    access: overrides.access ?? "owner",
     authorityEnvelope: signDiscovery(authority),
     authority: {
       canonicalOrigin: authority.canonicalOrigin,
@@ -617,7 +574,6 @@ function personalDirectoryDeployment(
 ): AccountDeploymentDirectoryEntry {
   const reachable = state === "offline" || state === "ready";
   return AccountDeploymentDirectoryEntrySchema.parse({
-    access: "owner",
     accountLink: {
       generation: "a".repeat(43),
       issuer: accountSource.issuer,

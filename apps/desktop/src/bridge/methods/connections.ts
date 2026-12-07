@@ -7,7 +7,6 @@ import {
   DesktopAddThisMacResultSchema,
   DesktopConnectPrivateDeploymentInputSchema,
   DesktopCreatePersonalDeploymentInputSchema,
-  DesktopRemoveAccountDeploymentInputSchema,
   DesktopSelectDeploymentInputSchema,
 } from "@opensteer/protocol/desktop";
 import {
@@ -97,13 +96,6 @@ export const handleCheckDeployments = (context: DesktopBridgeContext): DesktopBr
 
 export const handleRefreshDirectory = (context: DesktopBridgeContext): DesktopBridgeHandler =>
   accessOperation(context, () => context.options.access.refreshDirectory());
-
-export const handleRemoveFromAccount = (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  accessOperation(context, (input) =>
-    context.options.access.removeFromAccount(
-      DesktopRemoveAccountDeploymentInputSchema.parse(input).deploymentId,
-    ),
-  );
 
 export const handleRetry = (context: DesktopBridgeContext): DesktopBridgeHandler =>
   accessOperation(context, () => context.options.access.retry());

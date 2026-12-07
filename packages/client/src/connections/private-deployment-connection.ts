@@ -41,7 +41,6 @@ export class PrivateDeploymentConnectionService {
       const verified = await verifyDeploymentAddress({ fetch: this.#fetch, origin: parsed.origin });
       await this.#catalog.upsertAndSelect(
         deploymentConnectionFromVerifiedEndpoints({
-          accountAccess: null,
           endpoints: [verified],
           kind: verified.kind,
           name: addressDeploymentName(parsed.origin),
@@ -57,7 +56,6 @@ export class PrivateDeploymentConnectionService {
       protocol: "maintenance-v1",
     });
     const connection = deploymentConnectionFromVerifiedPersonalRoute({
-      accountAccess: null,
       name: computerName(parsed.origin),
       source: { kind: "manual" },
       verified: discoveredRoute,

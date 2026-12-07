@@ -122,7 +122,6 @@ import type {
   DesktopPrepareIntegrationAuthorizationReturnResult,
   DesktopPickFolderResult,
   DesktopRequestFullDiskAccessResult,
-  DesktopRemoveAccountDeploymentInput,
   DesktopAddThisMacInput,
   DesktopBadgeCountInput,
   DesktopNotificationResult,
@@ -187,7 +186,6 @@ import {
   DesktopPrepareIntegrationAuthorizationReturnInputSchema,
   DesktopPrepareIntegrationAuthorizationReturnResultSchema,
   DesktopRequestFullDiskAccessResultSchema,
-  DesktopRemoveAccountDeploymentInputSchema,
   DesktopAddThisMacInputSchema,
   DesktopAddThisMacResultSchema,
   DesktopBadgeCountInputSchema,
@@ -1137,11 +1135,6 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
   reauthorize: () => invokeAccess(desktopBridgeChannels.reauthorize),
   checkDeployments: () => invokeAccess(desktopBridgeChannels.checkDeployments),
   refreshDirectory: () => invokeAccess(desktopBridgeChannels.refreshDirectory),
-  removeFromAccount: (input: DesktopRemoveAccountDeploymentInput) =>
-    invokeAccess(
-      desktopBridgeChannels.removeFromAccount,
-      DesktopRemoveAccountDeploymentInputSchema.parse(input),
-    ),
   linkPersonal: () => invokeAccess(desktopBridgeChannels.linkPersonal),
   retry: () => invokeAccess(desktopBridgeChannels.retry),
   requestFullDiskAccess: async () =>

@@ -316,19 +316,11 @@ describe("Cloud Computer Account client", () => {
     >[1];
     expect(accountOpensteerElsewhere([], views)).toBe(false);
     // A Home this computer reaches that the Account does not list is no Opensteer of the Account.
-    expect(accountOpensteerElsewhere([{ id: "dep_local", accountAccess: null }], views)).toBe(
-      false,
-    );
+    expect(accountOpensteerElsewhere([{ id: "dep_local", source: "manual" }], views)).toBe(false);
     // Its own Cloud Computer is not another computer.
-    expect(accountOpensteerElsewhere([{ id: "dep_cloud", accountAccess: "owner" }], views)).toBe(
-      false,
-    );
-    expect(accountOpensteerElsewhere([{ id: "dep_mac", accountAccess: "owner" }], views)).toBe(
-      true,
-    );
-    expect(accountOpensteerElsewhere([{ id: "dep_shared", accountAccess: "member" }], null)).toBe(
-      true,
-    );
+    expect(accountOpensteerElsewhere([{ id: "dep_cloud", source: "account" }], views)).toBe(false);
+    expect(accountOpensteerElsewhere([{ id: "dep_mac", source: "account" }], views)).toBe(true);
+    expect(accountOpensteerElsewhere([{ id: "dep_mac", source: "account" }], null)).toBe(true);
   });
 
   it("reads a failure as signed out, unreachable or the Account's own refusal", () => {
