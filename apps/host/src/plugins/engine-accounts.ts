@@ -3,17 +3,10 @@ import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-s
 export { migrateEngineProduct };
 import { createHash } from "node:crypto";
 import { OpensteerError, UserIdSchema, type UserId } from "@opensteer/core";
-import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
-import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
-import { isRecord } from "@opensteer/shared/isRecord";
-import {
-  AgentConnectionStore,
-  type DatabaseSchema,
-  type AuthoritySubject,
-} from "@opensteer/database";
+import { PluginStore, type DatabaseSchema } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option, Schema } from "effect";
-import { sql as query, type Transaction } from "kysely";
+import type { Transaction } from "kysely";
 import type { SqlClient } from "effect/sql";
 import type { SandboxPublication } from "./engine-protocol.js";
 import {

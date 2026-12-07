@@ -140,6 +140,7 @@ import {
   InstallAuthor,
   PublishSandbox,
   ActivateSandbox,
+  SandboxPage,
   migrateEngineProduct,
 } from "./engine-accounts.js";
 import {
@@ -1105,8 +1106,14 @@ export async function startEngine(
                 let files: Schema.Schema.Type<typeof SourceFiles>;
                 let origin: AppCopyOrigin | undefined;
                 let name: string | undefined;
-                let app: AppId | undefined;
                 let warnings: string[] | undefined;
+                // The plugin the Host reserved: an engine app that has this ID takes the new
+                // version, and otherwise the app is made under it.
+                const id = AppId.make(input.publication.commit.pluginId);
+                const app = yield* engine.apps.get({ app: id, owner }).pipe(
+                  Effect.map(() => id),
+                  Effect.catchTag("AppNotFound", () => Effect.succeed(undefined)),
+                );
                 if (input.kind === "files") {
                   if (!Schema.is(SourceFiles)(input.files))
                     return {
@@ -1119,7 +1126,6 @@ export async function startEngine(
                     };
                   files = Schema.decodeUnknownSync(SourceFiles)(input.files);
                   name = input.name;
-                  app = input.plugin === undefined ? undefined : AppId.make(input.plugin);
                 } else if (input.kind === "catalog") {
                   const prepared = yield* catalog.prepare({ entry: input.id });
                   files = prepared.files;
@@ -1186,14 +1192,13 @@ export async function startEngine(
                 // A catalog install keeps where it came from: the document's address and SHA-256.
                 const deployed = Effect.gen(function* () {
                   return origin === undefined
-                    ? yield* engine.apps.deploy({
-                        owner,
-                        ...(app === undefined ? { name: name ?? "Plugin" } : { app }),
-                        files,
-                      })
+                    ? yield* app === undefined
+                      ? engine.apps.deployAs({ owner, id, name: name ?? "Plugin", files })
+                      : engine.apps.deploy({ owner, app, files })
                     : yield* engine.apps
-                        .copy({
+                        .copyAs({
                           owner,
+                          id,
                           name: name ?? "Plugin",
                           from: { files, origin, activation: "deploy" },
                         })
@@ -1219,9 +1224,10 @@ export async function startEngine(
                     InstallAuthor,
                     input.kind === "catalog" ? "catalog" : "agent",
                   ),
+                  Effect.provideService(PublishSandbox, input.publication),
                   Effect.provideService(
-                    PublishSandbox,
-                    input.kind === "files" ? input.publication : undefined,
+                    SandboxPage,
+                    files.some((file) => file.path === "ui/index.html"),
                   ),
                   Effect.map((result) => ({
                     status: "installed" as const,
@@ -1387,7 +1393,9 @@ export async function startEngine(
                 version: VersionId.make(input.version),
                 owner,
               })
-              .pipe(Effect.provideService(ActivateSandbox, true));
+              .pipe(
+                Effect.provideService(ActivateSandbox, { expectedVersion: input.expectedVersion }),
+              );
             yield* reconcileEnginePage(app, VersionId.make(input.version));
             yield* publishTools(app);
             return activated;

@@ -373,7 +373,11 @@ export const operations = {
   },
   export: { input: z.strictObject({ plugin: id, version: id.optional() }), output: files },
   versions: { input: plugin, output: z.array(VersionSchema) },
-  activate: { input: z.strictObject({ plugin: id, version: id }), output: JsonSchema },
+  activate: {
+    /** `expectedVersion` is the registry version the Host expects this activation to replace. */
+    input: z.strictObject({ plugin: id, version: id, expectedVersion: z.number().int().positive() }),
+    output: JsonSchema,
+  },
   remove: { input: plugin, output: JsonSchema },
   accounts: { input: z.strictObject({}), output: z.array(AccountSchema) },
   createApiKeyAccount: {
