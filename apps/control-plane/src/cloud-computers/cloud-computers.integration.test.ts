@@ -231,6 +231,7 @@ integration("Cloud Computer Account service", () => {
     portalOrigin,
     cipher,
     stripe,
+    transfersAvailable: true,
     now: () => now,
   });
   const kickBootstrap = vi.fn();
@@ -5126,6 +5127,47 @@ integration("Cloud Computer Account service", () => {
       ).resolves.toEqual([{ id: mac }]);
       expect(await slots(account.id)).toBe(1);
       await expect(cloud.claimDue()).resolves.toBeUndefined();
+    });
+
+    it("refuses a Mac owner's checkout before Stripe when transfers are not configured", async () => {
+      const noTransferStripe = {
+        ...stripe,
+        checkout: vi.fn(stripe.checkout),
+      };
+      const noTransfers = new CloudComputerStore(database, {
+        backupKeyVault: { ...vault, destroy: eraseKey },
+        purgeBackupStep: purge,
+        onBillingAttention: billingAttention,
+        config,
+        accountOrigin: publicOrigin,
+        portalOrigin,
+        cipher,
+        stripe: noTransferStripe,
+        now: () => now,
+      });
+      await noTransfers.checkOffer();
+      const account = await createAccount();
+      await insertMacDeployment(database, account.id);
+
+      await expect(noTransfers.checkout(account.id, randomUUID())).rejects.toMatchObject({
+        code: "unavailable",
+        reason: "cloud-computer-sales-not-open",
+      });
+      expect(noTransferStripe.checkout).not.toHaveBeenCalled();
+      expect(
+        await database
+          .selectFrom("cloudComputerCheckouts")
+          .select("requestId")
+          .where("accountId", "=", account.id)
+          .execute(),
+      ).toEqual([]);
+      expect(
+        await database
+          .selectFrom("cloudComputerBackupTargets")
+          .select("checkoutKey")
+          .where("checkoutKey", "is not", null)
+          .execute(),
+      ).toEqual([]);
     });
 
     it("never creates two Cloud Computers or two Opensteers when two purchases race", async () => {

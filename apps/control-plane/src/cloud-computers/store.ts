@@ -187,6 +187,8 @@ interface StoreOptions {
   readonly backupKeyVault?: BackupKeyVault;
   readonly purgeBackupStep?: BackupPurgeStep;
   readonly onBillingAttention?: (message: string) => void;
+  /** Whether the Account has deployment backup/transfer storage wired for moves onto Cloud Computers. */
+  readonly transfersAvailable?: boolean;
   /** Where Stripe's checkout and billing pages send the person back. */
   readonly returnUrl?: URL;
 }
@@ -324,6 +326,12 @@ export class CloudComputerStore {
           existing,
           now,
         );
+        if (adopts && !this.#options.transfersAvailable)
+          throw new ControlPlaneError(
+            "unavailable",
+            "Moving Opensteer to a Cloud Computer is not available right now",
+            { reason: "cloud-computer-sales-not-open" },
+          );
         if (!existing) {
           const target = await tx
             .selectFrom("cloudComputerBackupTargets")
@@ -370,7 +378,19 @@ export class CloudComputerStore {
           throw new ControlPlaneError("conflict", "This checkout expired", {
             reason: "cloud-computer-checkout-expired",
           });
-        await requireOpensteerSlotForCloudComputer(tx, accountId, requestId, existing, now);
+        const adopts = await requireOpensteerSlotForCloudComputer(
+          tx,
+          accountId,
+          requestId,
+          existing,
+          now,
+        );
+        if (adopts && !this.#options.transfersAvailable)
+          throw new ControlPlaneError(
+            "unavailable",
+            "Moving Opensteer to a Cloud Computer is not available right now",
+            { reason: "cloud-computer-sales-not-open" },
+          );
         await tx
           .updateTable("cloudComputerCheckouts")
           .where("accountId", "=", accountId)
@@ -706,6 +726,15 @@ export class CloudComputerStore {
           else await defer();
           return;
         }
+        if (
+          !existing.deploymentId &&
+          !existing.adoptDeploymentId &&
+          owned &&
+          !this.#options.transfersAvailable
+        ) {
+          await refund();
+          return;
+        }
         const billing = billingStatus(subscription);
         const now = this.#now();
         await tx
@@ -731,6 +760,10 @@ export class CloudComputerStore {
           .set({ status: "completed", stripeSessionId: checkout.id })
           .executeTakeFirst();
         await releaseCheckoutTarget(tx, accountId, requestId);
+        return;
+      }
+      if (owned && !this.#options.transfersAvailable) {
+        await refund();
         return;
       }
       const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);

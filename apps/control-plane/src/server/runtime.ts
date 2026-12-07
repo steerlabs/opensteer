@@ -133,6 +133,7 @@ export async function startControlPlane(
             portalOrigin: config.portalOrigin,
             cipher: cloudCipher,
             stripe,
+            transfersAvailable: Boolean(config.deploymentBackups),
             returnUrl: new URL(cloudComputerPortalPath, config.portalOrigin),
             onBillingAttention: (message) =>
               logAccountEvent(logger ?? console, "account.billing.failed", {}, message),
