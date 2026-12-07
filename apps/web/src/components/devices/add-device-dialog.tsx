@@ -1,6 +1,7 @@
 import { DeploymentIdSchema } from "@opensteer/core";
 import { useId, useState } from "react";
 import { usePersonalRemoteAccess } from "@opensteer/client/react";
+import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { useShell } from "../app-shell.js";
 import { AddPhoneDialog } from "../computers/add-phone-dialog.js";
 import { Dialog } from "../dialog.js";
@@ -249,9 +250,14 @@ function AddPhone({
   readonly onAgentPhone: () => void;
   readonly onIphoneScreen: () => void;
 }) {
-  const { snapshot } = useShell();
+  const { deploymentAccess, snapshot } = useShell();
+  const places = useDesktopPlaces();
   const portal = snapshot.identityConfig?.portalOrigin ?? null;
-  const link = portal && snapshot.deploymentId ? phoneOpenUrl(portal, snapshot.deploymentId) : null;
+  const signInProvider = (places?.snapshot ?? deploymentAccess)?.account.signInProvider ?? null;
+  const link =
+    portal && snapshot.deploymentId
+      ? phoneOpenUrl(portal, snapshot.deploymentId, signInProvider)
+      : null;
   const [copied, setCopied] = useState(false);
   return (
     <div className="add-device__panel">

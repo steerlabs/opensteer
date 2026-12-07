@@ -64,8 +64,22 @@ describe("shellPerson", () => {
   it("on the desktop follows the Account: its email, the Home's owner name", () => {
     const local = user({ email: localMachineOwnerEmail, displayName: "You" });
     expect(
-      shellPerson({ account: signedIn, desktop: true, user: local, ownerProfile: profile("Tim") }),
-    ).toMatchObject({ name: "Tim", email: "tim@desktop.test", image: null });
+      shellPerson({
+        account: { ...signedIn, signInProvider: "apple" },
+        desktop: true,
+        user: local,
+        ownerProfile: profile("Tim"),
+      }),
+    ).toMatchObject({
+      name: "Tim",
+      email: "tim@desktop.test",
+      image: null,
+      signInProvider: "apple",
+    });
+    expect(
+      shellPerson({ account: signedIn, desktop: true, user: local, ownerProfile: profile("Tim") })
+        ?.signInProvider,
+    ).toBeUndefined();
     // Before the owner profile arrives the placeholder owner never shows as "You".
     expect(
       shellPerson({ account: signedIn, desktop: true, user: local, ownerProfile: null })?.name,
