@@ -91,6 +91,11 @@ function openDatabase(config: HostConfig) {
   });
 }
 
+/** A fresh archive id in the manifest's format. */
+export function newArchiveId(): string {
+  return `arc_${randomUUID()}`;
+}
+
 export interface DeploymentExportResult {
   readonly manifest: ArchiveManifest;
   readonly report: ArchiveWriteReport;
@@ -109,6 +114,8 @@ export async function exportDeployment(
     /** Where this computer's Agent home is, when it differs from the path the Home recorded. */
     readonly agentHome?: string;
     readonly hostVersion?: string;
+    /** The archive's id, when the caller named it to the Account before the export began. */
+    readonly archiveId?: string;
     readonly now?: () => Date;
   },
 ): Promise<DeploymentExportResult> {
@@ -148,7 +155,7 @@ export async function exportDeployment(
     const manifest: ArchiveManifest = {
       format: 1,
       deploymentId: deployment.id,
-      archiveId: `arc_${randomUUID()}`,
+      archiveId: options.archiveId ?? newArchiveId(),
       createdAt: (options.now?.() ?? new Date()).toISOString(),
       quiesced: options.quiesced,
       source: {

@@ -73,6 +73,16 @@ describe("configuration", () => {
     ).toBe("/opt/postgres/bin");
   });
 
+  it("is a Mac main computer only when the desktop app says so, and never on a server", () => {
+    expect(parseHostConfig(localHostEnvironment).mainComputer).toBeUndefined();
+    expect(
+      parseHostConfig({ ...localHostEnvironment, OPENSTEER_MAIN_COMPUTER: "mac" }).mainComputer,
+    ).toBe("mac");
+    expect(() =>
+      parseHostConfig({ ...localHostEnvironment, OPENSTEER_MAIN_COMPUTER: "server" }),
+    ).toThrow();
+  });
+
   it("allows production HTTP only for an exact loopback Personal Host", () => {
     const personal = {
       ...localHostEnvironment,
@@ -1087,6 +1097,7 @@ describe("networked Personal Home", () => {
     });
     // Pooled only from its boot answer's flag; a Cloud Computer without it is an ordinary Home.
     expect(config.managedHome?.browserPool).toBeUndefined();
+    expect(config.mainComputer).toBe("cloud-computer");
     expect(
       parseHostConfig({ ...managed, OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true" }).managedHome
         ?.browserPool,

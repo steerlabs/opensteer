@@ -22,7 +22,8 @@ export type AutomationFailureReason =
   | "watch-crash-loop"
   | "watch-halted"
   | "outcome-unknown"
-  | "skipped-after-restore";
+  | "skipped-after-restore"
+  | "skipped-overdue";
 
 /**
  * Records, in the transaction that ended it, that an automation stopped

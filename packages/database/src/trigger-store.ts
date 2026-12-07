@@ -67,6 +67,7 @@ import {
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import {
   connectionIsWaiting,
+  homeWorkHeld,
   lineagePersonalContext,
   liveDelegatingConnection,
   meetsConnectionFloor,
@@ -2457,6 +2458,8 @@ export class TriggerStore {
       // As the claim: a paused chat's or Stop-held anchor's schedule is not due, so the loop neither spins nor backs off.
       .where((eb) => eb.not(triggerChatHeld()))
       .where((eb) => eb.not(triggerAnchorStopHeld()))
+      // Nor is any while this Home may not start work; the loop is woken when it may.
+      .where((eb) => eb.not(homeWorkHeld()))
       .executeTakeFirst();
     return row?.next ? new Date(row.next) : null;
   }
@@ -2497,7 +2500,9 @@ export class TriggerStore {
         .where(executableProgram)
         // A paused chat's or Stop-held anchor's schedule does not fire: no occurrence, no move, no pause, no error.
         .where((eb) => eb.not(triggerChatHeld()))
-        .where((eb) => eb.not(triggerAnchorStopHeld()));
+        .where((eb) => eb.not(triggerAnchorStopHeld()))
+        // Nor does any while this Home may not start work (lease, seal, moved).
+        .where((eb) => eb.not(homeWorkHeld()));
     const candidate = await dueSchedules(this.#database)
       .select("triggers.id")
       .limit(1)
@@ -2583,6 +2588,24 @@ export class TriggerStore {
         const source = TriggerSourceSchema.parse(revision.source);
         if (source.kind !== "schedule") throw new Error("Schedule Trigger revision is invalid");
         const scheduledFor = trigger.nextFireAt;
+        const lateBy = now.getTime() - scheduledFor.getTime();
+        // Due more than a day ago (the computer slept, the Home waited for its lease or was
+        // sealed): nothing of it runs now; the schedule goes on from its next time and says once
+        // what it skipped.
+        if (lateBy > scheduleSkippedAfterMs) {
+          const next = resumedScheduleFireAt(source.schedule, now);
+          await transaction
+            .updateTable("triggers")
+            .set({ nextFireAt: next, updatedAt: new Date() })
+            .where("id", "=", trigger.id)
+            .execute();
+          await recordAutomationFailure(transaction, {
+            detail: `Opensteer could not start anything for more than a day, so runs due from ${scheduledFor.toISOString()} until ${now.toISOString()} were skipped; ${next ? `it runs next at ${next.toISOString()}` : "it has no later run"}.`,
+            reason: "skipped-overdue",
+            triggerId: trigger.id,
+          });
+          return {};
+        }
         // T10 / AA8: One firing at a time. When a schedule comes due while a firing is running,
         // enqueue ONE waiting pending firing (if none is waiting yet) and emit a one-time overrun
         // notice; further due times collapse into that single waiting firing.
@@ -2606,6 +2629,8 @@ export class TriggerStore {
                 scheduledFor: scheduledFor.toISOString(),
               },
             },
+            null,
+            lateBy > scheduleRanLateAfterMs,
           );
           occurrence = enqueued.occurrence;
         }
@@ -3770,6 +3795,7 @@ async function enqueueOccurrence(
   sourceKey: string,
   input: Pick<TriggerScriptEvent, "payload" | "source">,
   webhookBody: Buffer | null = null,
+  ranLate = false,
 ): Promise<{
   readonly occurrence: TriggerOccurrence;
   readonly wasDuplicate: boolean;
@@ -3875,6 +3901,7 @@ async function enqueueOccurrence(
       triggerId: trigger.id,
       updatedAt: now,
       ...(webhookBody ? { webhookBody } : {}),
+      ...(ranLate ? { ranLate } : {}),
     })
     .returningAll()
     .executeTakeFirstOrThrow();
@@ -4313,6 +4340,11 @@ async function principalIdForUser(transaction: Transaction<DatabaseSchema>, user
 function validateSource(source: TriggerSource): void {
   if (source.kind === "schedule") validateTriggerSchedule(source.schedule);
 }
+/** A scheduled run that starts more than this after it was due ran late. */
+export const scheduleRanLateAfterMs = 5 * 60 * 1_000;
+/** A scheduled run due more than this long ago is skipped, not run. */
+export const scheduleSkippedAfterMs = 24 * 60 * 60 * 1_000;
+
 export function resumedScheduleFireAt(
   schedule: Extract<
     TriggerSource,
@@ -4401,6 +4433,7 @@ function occurrenceFromRow(
     exitCode: row.exitCode,
     id: row.id,
     outputPrunedAt: row.outputPrunedAt?.toISOString() ?? null,
+    ...(row.ranLate ? { ranLate: true } : {}),
     result: row.result,
     revisionId: row.revisionId,
     ...(row.frameSentAt !== undefined ? { sent: row.frameSentAt !== null } : {}),

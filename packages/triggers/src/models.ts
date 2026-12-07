@@ -220,6 +220,8 @@ export const TriggerOccurrenceSchema = z.strictObject({
   exitCode: z.number().int().nullable(),
   id: TriggerOccurrenceIdSchema,
   outputPrunedAt: IsoDateTimeSchema.nullable().optional(),
+  /** A scheduled run that started more than a few minutes after it was due. */
+  ranLate: z.literal(true).optional(),
   result: z.unknown().nullable(),
   revisionId: TriggerRevisionIdSchema,
   sent: z.boolean().optional(),

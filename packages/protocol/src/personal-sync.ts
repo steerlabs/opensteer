@@ -349,6 +349,26 @@ const counts = z.object({
   needsYouCount: z.int().nonnegative(),
   unreadTaskCount: z.int().nonnegative(),
 });
+/**
+ * Why this Opensteer is or is not starting work on its main computer, and its backups and move.
+ * Absent on an Opensteer that is not on an Opensteer account (a Home on its own server).
+ * `waiting-to-confirm`: it could not reach the account for too long and starts nothing until it
+ * does; `moving`: it is moving to another computer; `moved`: it now runs on another computer.
+ */
+export const MainComputerStatusSchema = z.object({
+  state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
+  lastBackupAt: z.iso.datetime().nullable(),
+  backingUp: z.boolean(),
+  change: z
+    .discriminatedUnion("step", [
+      z.object({ step: z.literal("preparing") }),
+      z.object({ step: z.literal("backing-up"), fraction: z.number().min(0).max(1) }),
+      z.object({ step: z.literal("waiting-for-other-computer") }),
+    ])
+    .nullable(),
+});
+export type MainComputerStatus = z.infer<typeof MainComputerStatusSchema>;
+
 export const personalShellSettledTasks = 25;
 export const PersonalShellSnapshotSchema = z.object({
   deploymentId: DeploymentIdSchema,
@@ -378,6 +398,8 @@ export const PersonalShellSnapshotSchema = z.object({
   nextBefore: z.string().max(4096).nullable(),
   /** Bounded counts: each window counts at most 10,000 (draw more as "10,000+"). */
   taskCounts: z.object({ active: z.int().nonnegative(), open: z.int().nonnegative() }),
+  /** Absent on a Home without an Opensteer account, and from older Homes. */
+  mainComputer: MainComputerStatusSchema.optional(),
 });
 
 export const PersonalNetworkShellSnapshotSchema = PersonalShellSnapshotSchema.extend({

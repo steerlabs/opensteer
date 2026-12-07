@@ -32,6 +32,7 @@ import {
 import {
   admitAgentOperation,
   admitExecution,
+  assertHomeMayStartWork,
   askForAgentOperation,
   beginAgentSession,
   connectionEndReason,
@@ -480,6 +481,10 @@ export class AgentSessionService {
     this.#sweeping = true;
     this.#sweeper.start();
   }
+  /** The operations this process handed off and is still running. */
+  runningOperationIds(): ReadonlySet<string> {
+    return new Set(this.#running.keys());
+  }
   /** Settles once every operation handed off in this process has recorded its outcome. */
   async drain(): Promise<void> {
     await Promise.allSettled([...this.#running.values()].map(({ result }) => result));
@@ -559,6 +564,7 @@ export class AgentSessionService {
         },
       );
     }
+    if (operation.effect !== "read") await assertHomeMayStartWork(this.#store.database);
     const { session, created } = await beginAgentSession(this.#store.database, {
       userId: operation.ownerUserId,
       agentConnectionId: operation.agentConnectionId,
@@ -889,6 +895,8 @@ export class AgentSessionService {
     operation: Pick<DirectOperation<unknown>, "ownerUserId" | "target" | "effect">,
     bindingId: string,
   ): Promise<ExecutionAuthority> {
+    // A direct effect is work this Home starts: refused, before anything, while it may not.
+    if (operation.effect !== "read") await assertHomeMayStartWork(this.#store.database);
     return admitExecution(this.#store.database, {
       ownerUserId: operation.ownerUserId,
       subject: { kind: "binding", bindingId },
