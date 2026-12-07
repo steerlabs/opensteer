@@ -5,25 +5,21 @@ import type { PluginAdmission } from "./plugin-store.js";
 import type { PluginServerHandoff } from "./plugin-server-attempts.js";
 import type { DatabaseSchema } from "./schema.js";
 
-export type PluginServerDescriptor =
+export type PluginServerDescriptor = {
+  readonly transportId?: string;
+  readonly dataKey?: string | null;
+} & (
+  | { readonly kind: "start"; readonly spec: AppServerSpec }
   | {
-      readonly kind: "http";
-      readonly source: "in-place" | "package";
-      readonly page: boolean;
-      readonly spec: AppServerSpec;
-      readonly transportId?: string;
+      readonly kind: "launch";
+      readonly launch: Extract<LocalMcpLaunch, { type: "stdio" }>;
+      readonly snapshotDigest?: string | null;
     }
   | {
-      readonly kind: "stdio" | "attach";
-      readonly source: "package";
-      readonly page: false;
-      readonly launch: LocalMcpLaunch;
-      readonly dataKey: string | null;
-      readonly serverName: string;
-      readonly transportId?: string;
-      readonly snapshotDigest: string | null;
-      readonly connectionRequirement?: Readonly<Record<string, unknown>>;
-    };
+      readonly kind: "attach";
+      readonly launch: Extract<LocalMcpLaunch, { type: "streamable-http" }>;
+    }
+);
 
 export type PluginPlacement = Pick<
   Selectable<DatabaseSchema["pluginServers"]>,
@@ -58,6 +54,7 @@ export interface PluginPlacementInput {
   readonly descriptor: PluginServerDescriptor;
   readonly expectedGeneration?: number | null;
   readonly admit?: PluginAdmission;
+  readonly handoff?: (tx: Transaction<DatabaseSchema>, placement: PluginPlacement) => Promise<void>;
 }
 
 export interface PluginServerTransition {
@@ -73,7 +70,11 @@ export interface PluginServerTransition {
 export type PluginServerAttempt = Selectable<DatabaseSchema["pluginServerAttempts"]>;
 
 export class PluginServerStore {
-  constructor(readonly database: Kysely<DatabaseSchema>) {}
+  readonly database: Kysely<DatabaseSchema>;
+
+  constructor(database: Kysely<DatabaseSchema>) {
+    this.database = database;
+  }
 
   async get(_ownerId: UserId, _pluginId: string): Promise<PluginPlacedServer | null> {
     throw new Error("Plugin server store contract");
@@ -99,18 +100,20 @@ export class PluginServerStore {
     throw new Error("Plugin server store contract");
   }
 
-  async setLastError(_pluginId: string, _generation: number, _error: string | null): Promise<boolean> {
+  async setLastError(
+    _pluginId: string,
+    _generation: number,
+    _error: string | null,
+  ): Promise<boolean> {
     throw new Error("Plugin server store contract");
   }
 
-  async attempts(
-    _filter: {
-      readonly pluginId?: string;
-      readonly computerId?: RunnerId;
-      readonly generation?: number;
-      readonly connectionId?: string;
-    },
-  ): Promise<PluginServerAttempt[]> {
+  async attempts(_filter: {
+    readonly pluginId?: string;
+    readonly computerId?: RunnerId;
+    readonly generation?: number;
+    readonly connectionId?: string;
+  }): Promise<PluginServerAttempt[]> {
     throw new Error("Plugin server store contract");
   }
 

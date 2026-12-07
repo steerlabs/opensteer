@@ -1,5 +1,9 @@
 import type { PluginHostedRecord } from "./plugin-hosting-store.js";
-import type { PluginPlacement, PluginServerDescriptor, PluginStagedServer } from "./plugin-server-store.js";
+import type {
+  PluginPlacement,
+  PluginServerDescriptor,
+  PluginStagedServer,
+} from "./plugin-server-store.js";
 import { findPersonalSettings, requirePersonalOwner } from "./personal-settings-store.js";
 import { AgentConnectionStore, type PluginBindingRequest } from "./agent-connection-store.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
@@ -15,7 +19,13 @@ import {
 } from "./administration-command.js";
 import { createHash } from "node:crypto";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
-import { OpensteerError, type UserId, type RunnerId, type RunId, type ThreadId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type UserId,
+  type RunnerId,
+  type RunId,
+  type ThreadId,
+} from "@opensteer/core";
 import type { DatabaseSchema, PluginStaticPages } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 import { placedRunnerPlugins } from "./local-mcp-server-store.js";
@@ -718,7 +728,11 @@ export interface PluginActivateInput {
 }
 
 export class PluginStore {
-  constructor(readonly database: Kysely<DatabaseSchema>) {}
+  readonly database: Kysely<DatabaseSchema>;
+
+  constructor(database: Kysely<DatabaseSchema>) {
+    this.database = database;
+  }
 
   async reserve(_input: PluginReserveInput): Promise<PluginReservation> {
     throw new Error("Plugin store contract");

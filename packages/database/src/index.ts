@@ -169,7 +169,29 @@ export * from "./command-proposal-reach.js";
 export * from "./home-problems.js";
 export * from "./plugin-registry-store.js";
 export { PluginStore, pluginListLimit } from "./plugin-store.js";
-export type { PluginActivateInput, PluginAdmission, PluginCommitInput, PluginCommitReceipt, PluginInventoryCursor, PluginInventoryInput, PluginInventoryItem, PluginInventoryPage, PluginPageSource, PluginParts, PluginRecord, PluginReservation, PluginReserveInput, PluginSandbox, PluginVersion } from "./plugin-store.js";
+export type {
+  PluginActivateInput,
+  PluginAdmission,
+  PluginCommitInput,
+  PluginCommitReceipt,
+  PluginInventoryCursor,
+  PluginInventoryInput,
+  PluginInventoryItem,
+  PluginInventoryPage,
+  PluginPageSource,
+  PluginParts,
+  PluginRecord,
+  PluginReservation,
+  PluginReserveInput,
+  PluginSandbox,
+  PluginVersion,
+} from "./plugin-store.js";
 export * from "./plugin-server-store.js";
 export { PluginHostingStore } from "./plugin-hosting-store.js";
-export type { PluginAccessGrant, PluginAccessRecord, PluginHostedRecord, PluginHostedSource, PluginKvEntry } from "./plugin-hosting-store.js";
+export type {
+  PluginAccessGrant,
+  PluginAccessRecord,
+  PluginHostedRecord,
+  PluginHostedSource,
+  PluginKvEntry,
+} from "./plugin-hosting-store.js";
