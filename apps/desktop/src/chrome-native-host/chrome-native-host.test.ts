@@ -4,7 +4,7 @@ import { connect } from "node:net";
 import { arch, platform } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
+import { DeploymentIdSchema } from "@opensteer/core";
 import {
   opensteerChromeExtensionOrigin,
   opensteerChromeNativeHostName,
@@ -41,13 +41,6 @@ function encodeChromeNativeFrame(value: unknown): Buffer {
   const header = Buffer.alloc(4);
   header.writeUInt32LE(body.byteLength, 0);
   return Buffer.concat([header, body]);
-}
-
-function decodeChromeNativeFrame(buffer: Buffer): unknown {
-  if (buffer.byteLength < 4) throw new Error("truncated native frame");
-  const length = buffer.readUInt32LE(0);
-  if (buffer.byteLength !== 4 + length) throw new Error("unexpected native frame length");
-  return JSON.parse(buffer.subarray(4).toString("utf8")) as unknown;
 }
 
 describe("chrome native messaging manifests", () => {
@@ -157,20 +150,22 @@ describe("chrome native messaging manifests", () => {
 
 describe("createChromeNativeConnectHandler", () => {
   const deploymentId = DeploymentIdSchema.parse("dep_11111111-1111-4111-8111-111111111111");
-  const deviceId = DeviceIdSchema.parse("rnr_22222222-2222-4222-8222-222222222222");
+  const bindDeviceSession = vi.fn(async () => {});
 
   it("refuses when signed out or not connected to Opensteer", async () => {
     const pair = vi.fn();
     const signedOut = createChromeNativeConnectHandler({
+      bindDeviceSession,
       computerName: async () => "Test Mac",
       isSignedIn: async () => false,
       pair,
-      resolveLocalTarget: async () => ({ deploymentId, deviceId }),
+      resolveLocalTarget: async () => ({ deploymentId, place: "device" as const }),
     });
     expect(await signedOut()).toEqual({ ok: false, reason: "not-signed-in" });
     expect(pair).not.toHaveBeenCalled();
 
     const disconnected = createChromeNativeConnectHandler({
+      bindDeviceSession,
       computerName: async () => "Test Mac",
       isSignedIn: async () => true,
       pair,
@@ -180,13 +175,14 @@ describe("createChromeNativeConnectHandler", () => {
     expect(pair).not.toHaveBeenCalled();
   });
 
-  it("dispatches browser.source.pair bound to this Mac's deviceId and returns the invitation", async () => {
+  it("binds a device Mac's sign-in, then dispatches browser.source.pair naming no device", async () => {
     const pair = vi.fn(async () => ({ invitation: "opensteer-browser-source:signed-inv" }));
     const handler = createChromeNativeConnectHandler({
+      bindDeviceSession,
       computerName: async () => "Tim's MacBook Pro",
       isSignedIn: async () => true,
       pair,
-      resolveLocalTarget: async () => ({ deploymentId, deviceId }),
+      resolveLocalTarget: async () => ({ deploymentId, place: "device" as const }),
     });
     expect(await handler()).toEqual({
       defaultName: "Chrome on Tim's MacBook Pro",
@@ -195,13 +191,31 @@ describe("createChromeNativeConnectHandler", () => {
     });
     expect(pair).toHaveBeenCalledWith({
       deploymentId,
-      deviceId,
       idempotencyKey: expect.stringMatching(/^chrome-native:/u),
     });
+    expect(bindDeviceSession).toHaveBeenCalledWith(deploymentId);
+    expect(bindDeviceSession.mock.invocationCallOrder[0]!).toBeLessThan(
+      pair.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("asks the main computer's Home without binding: it is on this Mac", async () => {
+    const bind = vi.fn(async () => {});
+    const pair = vi.fn(async () => ({ invitation: "opensteer-browser-source:main" }));
+    const handler = createChromeNativeConnectHandler({
+      bindDeviceSession: bind,
+      computerName: async () => "Mac",
+      isSignedIn: async () => true,
+      pair,
+      resolveLocalTarget: async () => ({ deploymentId, place: "main" }),
+    });
+    expect(await handler()).toMatchObject({ ok: true });
+    expect(bind).not.toHaveBeenCalled();
   });
 
   it("maps unauthorized errors to not-signed-in and other errors to unavailable", async () => {
     const unauthorized = createChromeNativeConnectHandler({
+      bindDeviceSession,
       computerName: async () => "Mac",
       isSignedIn: async () => true,
       pair: async () => {
@@ -211,24 +225,25 @@ describe("createChromeNativeConnectHandler", () => {
           retryable: false,
         });
       },
-      resolveLocalTarget: async () => ({ deploymentId, deviceId }),
+      resolveLocalTarget: async () => ({ deploymentId, place: "device" as const }),
     });
     expect(await unauthorized()).toEqual({ ok: false, reason: "not-signed-in" });
 
     const offline = createChromeNativeConnectHandler({
+      bindDeviceSession,
       computerName: async () => "Mac",
       isSignedIn: async () => true,
       pair: async () => {
         throw new Error("Host unreachable");
       },
-      resolveLocalTarget: async () => ({ deploymentId, deviceId }),
+      resolveLocalTarget: async () => ({ deploymentId, place: "device" as const }),
     });
     expect(await offline()).toEqual({ ok: false, reason: "unavailable" });
   });
 });
 
 describe.skipIf(platform() !== "darwin")("ChromeNativeHostServer with real macOS helper", () => {
-  it("accepts the registered helper binary over a 0600 socket and rejects other local processes", async () => {
+  it("serves a 0600 socket that refuses other local processes and a helper no browser started", async () => {
     const helperPath = bundledChromeNativeHostPath({
       arch: arch(),
       developmentRoot: repoRoot,
@@ -277,31 +292,32 @@ describe.skipIf(platform() !== "darwin")("ChromeNativeHostServer with real macOS
       expect(onConnect).not.toHaveBeenCalled();
       expect(rejected.length).toBe(1);
 
-      // 2. Connection through the real registered Go helper succeeds end-to-end.
-      const helperOutput = await new Promise<Buffer>((resolve, reject) => {
-        const child = spawn(helperPath!, [opensteerChromeExtensionOrigin], {
-          env: { ...process.env, OPENSTEER_CHROME_NATIVE_SOCKET: socketPath },
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        const stdoutChunks: Buffer[] = [];
-        let stderr = "";
-        child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-        child.stderr.on("data", (chunk: Buffer) => {
-          stderr += chunk.toString("utf8");
-        });
-        child.once("error", reject);
-        child.once("close", (code) => {
-          if (code !== 0) reject(new Error(`helper exited ${String(code)}: ${stderr}`));
-          else resolve(Buffer.concat(stdoutChunks));
-        });
-        child.stdin.end(encodeChromeNativeFrame({ type: "connect", version: 1 }));
-      });
-      expect(decodeChromeNativeFrame(helperOutput)).toEqual({
-        defaultName: "Chrome on Test Mac",
-        invitation: "opensteer-browser-source:real-helper-ok",
-        ok: true,
-      });
-      expect(onConnect).toHaveBeenCalledTimes(1);
+      // 2. The real helper, started by this Node process rather than a browser, relays nothing:
+      // a same-user process cannot obtain an invitation by launching it. (A browser-started
+      // helper is proved end to end by the Chrome journey test.)
+      const refusal = await new Promise<{ code: number | null; stderr: string; out: number }>(
+        (resolve, reject) => {
+          const child = spawn(helperPath!, [opensteerChromeExtensionOrigin], {
+            env: { ...process.env, OPENSTEER_CHROME_NATIVE_SOCKET: socketPath },
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          const stdoutChunks: Buffer[] = [];
+          let stderr = "";
+          child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+          child.stderr.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+          });
+          child.once("error", reject);
+          child.once("close", (code) =>
+            resolve({ code, stderr, out: Buffer.concat(stdoutChunks).byteLength }),
+          );
+          child.stdin.end(encodeChromeNativeFrame({ type: "connect", version: 1 }));
+        },
+      );
+      expect(refusal.code).toBe(1);
+      expect(refusal.stderr).toContain("not a supported browser");
+      expect(refusal.out).toBe(0);
+      expect(onConnect).not.toHaveBeenCalled();
     } finally {
       await server.close();
     }

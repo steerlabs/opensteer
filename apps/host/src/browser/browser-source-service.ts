@@ -8,7 +8,6 @@ import {
   browserSessionClosedReason,
   isLoopbackHostname,
   type BrowserSourceId,
-  type DeviceId,
   type Request,
   type RequestId,
   type RunId,
@@ -52,6 +51,7 @@ import {
 import type {
   BrowserSignInActor,
   BrowserSignInReceipt,
+  BrowserSourcePairingCaller,
   BrowserSiteGrantRecord,
   BrowserSourceRecord,
   BrowserSourceStore,
@@ -86,6 +86,8 @@ const maxPairChallengesPerAddress = 30;
 const drainPageSize = 64;
 /** The first wire whose peers read frames tolerantly; wire-4 peers keep today's strict schemas. */
 const tolerantWire = 5;
+/** The refusal of a connection retired only for belonging to no device. */
+const connectAgainReason = "connect-again";
 
 type AgentCopyInput = {
   readonly ownerId: UserId;
@@ -202,17 +204,10 @@ export class BrowserSourceService {
   readonly #drains = new Map<UserId, Promise<void>>();
   readonly #calls = new Map<string, number[]>();
   readonly #heartbeat: ReturnType<typeof setInterval>;
-  readonly #pairingDevice:
-    | ((ownerId: UserId, requestedDeviceId?: DeviceId | null) => Promise<DeviceId | undefined>)
-    | undefined;
   readonly #refusesSite: (site: string) => Promise<boolean>;
   #closed = false;
 
   constructor(options: {
-    readonly pairingDevice?: (
-      ownerId: UserId,
-      requestedDeviceId?: DeviceId | null,
-    ) => Promise<DeviceId | undefined>;
     readonly deploymentId: DeploymentId;
     readonly store: BrowserSourceStore;
     readonly requests: SignInRequests;
@@ -230,7 +225,6 @@ export class BrowserSourceService {
     readonly onError?: (error: unknown) => void;
     readonly now?: () => number;
   }) {
-    this.#pairingDevice = options.pairingDevice;
     this.#deploymentId = options.deploymentId;
     this.#store = options.store;
     this.#requests = options.requests;
@@ -257,19 +251,21 @@ export class BrowserSourceService {
     this.#heartbeat.unref?.();
   }
 
-  /** `route` is the remote destination the invitation lists, if any. */
+  /**
+   * `route` is the remote destination the invitation lists, if any. The connection belongs to
+   * the device the store derives from `caller`, never one the caller names.
+   */
   async createPairing(input: {
     readonly ownerId: UserId;
+    readonly caller: BrowserSourcePairingCaller;
     readonly route: PersonalHostAccessRouteEnvelope | null;
     readonly replaceSourceId?: BrowserSourceId | null;
-    readonly deviceId?: DeviceId | null;
   }): Promise<{ readonly code: string; readonly expiresAt: string; readonly pairingId: string }> {
     const code = randomBytes(32).toString("base64url");
     const pairingId = randomUUID();
     const expiresAt = new Date(this.#now() + pairingLifetimeMs);
-    const deviceId = await this.#pairingDevice?.(input.ownerId, input.deviceId ?? null);
     await this.#store.createPairing({
-      ...(deviceId ? { deviceId } : {}),
+      caller: input.caller,
       codeHash: digest(code),
       ownerId: input.ownerId,
       expiresAt,
@@ -464,7 +460,7 @@ export class BrowserSourceService {
             clearTimeout(helloTimer);
             this.#sourceReady(connected);
           })
-          .catch((error: unknown) => this.#rejectHandshake(socket, error, challenge));
+          .catch((error: unknown) => this.#rejectHandshake(socket, error, challenge, tolerant));
         return;
       }
       if (message.type === "source.hello" || message.type === "source.challenge") {
@@ -719,7 +715,8 @@ export class BrowserSourceService {
       site,
       deploymentId: target.deploymentId,
     });
-    const sources = await this.#store.list(input.ownerId);
+    // Only Chrome on a device that lends to agents is inspected or used for an agent.
+    const sources = await this.#store.list(input.ownerId, { forAgents: true });
     const candidates = grant ? [] : await this.#candidates(sources, site);
     if (!this.#admitCall(input.runId, sessionId, site)) return unavailable(site, "rate-limited");
     if (candidates.length > 0 && candidates.every((candidate) => candidate.status === "no-state"))
@@ -756,7 +753,7 @@ export class BrowserSourceService {
     const asked = await ask();
     // A Chrome that connected after `candidates` may have run its check before
     // this Request was stored; check again for it.
-    const connectedSince = (await this.#store.list(input.ownerId)).some(
+    const connectedSince = (await this.#store.list(input.ownerId, { forAgents: true })).some(
       (source) =>
         this.#isConnected(source.id) &&
         !candidates.some(
@@ -847,7 +844,10 @@ export class BrowserSourceService {
     if (await this.#refusesSite(site)) return problem("not-allowed", site, null);
     const deliverDecision = input.decision;
     const delivered = await this.#inTurn(`request\0${request.id}`, async () => {
-      const source = await this.#store.get(deliverDecision.sourceId, input.ownerId);
+      // The sign-in goes into an agent's session, so the source's device must lend to agents.
+      const source = await this.#store.get(deliverDecision.sourceId, input.ownerId, {
+        forAgents: true,
+      });
       if (!source) {
         throw new OpensteerError({
           code: "not_found",
@@ -951,7 +951,7 @@ export class BrowserSourceService {
         ownerId,
         sourceId,
       });
-      const sources = await this.#store.list(ownerId);
+      const sources = await this.#store.list(ownerId, { forAgents: true });
       const ready = sources.find((source) => source.id === sourceId);
       if (!ready) return;
       for (const request of page) {
@@ -1041,7 +1041,10 @@ export class BrowserSourceService {
     ownerId: UserId,
     site: string,
   ): Promise<BrowserSignInRequestResponse | null> {
-    const candidates = await this.#candidates(await this.#store.list(ownerId), site);
+    const candidates = await this.#candidates(
+      await this.#store.list(ownerId, { forAgents: true }),
+      site,
+    );
     if (
       candidates.length === 0 ||
       !candidates.every((candidate) => candidate.status === "no-state")
@@ -1353,6 +1356,7 @@ export class BrowserSourceService {
       return problem("session-closed", site, null);
     }
     const fence = await this.#store.fence({
+      forAgents: input.actor !== "owner",
       ownerId: input.ownerId,
       rememberSite: input.rememberSite,
       requestId: input.requestId,
@@ -1542,13 +1546,22 @@ export class BrowserSourceService {
     socket.close(1008, "Source route changed");
   }
 
-  #sourceUnauthorized(socket: WebSocket): void {
+  /** `connectAgain` only to a wire >= 5 peer: a wire-4 extension reads the frame strictly. */
+  #sourceUnauthorized(socket: WebSocket, connectAgain = false): void {
     if (socket.readyState !== WebSocket.OPEN) return;
     socket.send(
-      JSON.stringify({
-        type: "source.error",
-        code: "source-unauthorized",
-      } satisfies BrowserSourceHostMessage),
+      JSON.stringify(
+        connectAgain
+          ? ({
+              type: "source.error",
+              code: "source-unauthorized",
+              connectAgain: true,
+            } satisfies BrowserSourceHostFrame)
+          : ({
+              type: "source.error",
+              code: "source-unauthorized",
+            } satisfies BrowserSourceHostMessage),
+      ),
     );
     socket.close(1008, "Browser source authorization ended");
   }
@@ -1557,6 +1570,7 @@ export class BrowserSourceService {
     socket: WebSocket,
     error: unknown,
     challenge: BrowserSourceChallenge | null,
+    tolerant = false,
   ): void {
     if (
       error instanceof OpensteerError &&
@@ -1569,8 +1583,12 @@ export class BrowserSourceService {
     }
     if (error instanceof OpensteerError && error.code === "forbidden") {
       if (error.message === "Invalid source credential") {
-        this.#log("browser_source.rejected", { reason: "source-unauthorized" });
-        this.#sourceUnauthorized(socket);
+        const connectAgain = tolerant && error.reason === connectAgainReason;
+        this.#log("browser_source.rejected", {
+          reason: "source-unauthorized",
+          ...(connectAgain ? { connectAgain } : {}),
+        });
+        this.#sourceUnauthorized(socket, connectAgain);
         return;
       }
       this.#log("browser_source.rejected", { reason: "forbidden" });
@@ -1595,9 +1613,17 @@ export class BrowserSourceService {
     wire: WireNegotiation,
   ): Promise<SourceSocket | null> {
     await this.#admitDestination(destination, ingressOrigin);
-    const source = await this.#store.authenticate(digest(message.token));
+    const tokenHash = digest(message.token);
+    const source = await this.#store.authenticate(tokenHash);
     if (!source || source.id !== message.sourceId)
-      throw new OpensteerError({ code: "forbidden", message: "Invalid source credential" });
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "Invalid source credential",
+        // Ended only for belonging to no device: Chrome connects again through its Mac.
+        ...(!source && (await this.#store.retiredWithoutDevice(tokenHash))
+          ? { reason: connectAgainReason }
+          : {}),
+      });
     if (!(await this.#store.claimDestination({ sourceId: source.id, ...destination })))
       throw new OpensteerError({ code: "forbidden", message: "Browser source route changed" });
     if (wire.kind !== "negotiated" || message.version !== wire.wire) {

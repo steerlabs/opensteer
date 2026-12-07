@@ -34,6 +34,8 @@ const ConnectionSchema = z.object({
         "update-required",
       ]),
       version: z.number().int().positive().optional(),
+      /** Ended by the Home only for belonging to no device: connecting again is expected. */
+      connectAgain: z.literal(true).optional(),
     })
     .optional(),
   connectedAt: z.number().int().nonnegative(),
@@ -278,6 +280,57 @@ export async function removeConnection(sourceId: string): Promise<Connection | n
     const removed = connections.find((item) => item.sourceId === sourceId) ?? null;
     await writeConnections(connections.filter((item) => item.sourceId !== sourceId));
     return removed;
+  });
+}
+
+const disconnectedKey = "disconnected";
+const DisconnectedSchema = z.array(
+  z.object({ deploymentId: DeploymentIdSchema, at: z.number().int().nonnegative() }),
+);
+
+/**
+ * Remembers the person's Disconnect of this Opensteer in this Chrome profile, so Chrome does not
+ * connect it again by itself, across restarts, until the person chooses Connect.
+ */
+export async function rememberDisconnect(deploymentId: string): Promise<void> {
+  await serialize(async () => {
+    const stored = await chrome.storage.local.get([disconnectedKey]);
+    const parsed = DisconnectedSchema.safeParse(stored[disconnectedKey] ?? []);
+    const kept = parsed.success
+      ? parsed.data.filter((item) => item.deploymentId !== deploymentId)
+      : [];
+    await chrome.storage.local.set({
+      [disconnectedKey]: [
+        ...kept,
+        { deploymentId: DeploymentIdSchema.parse(deploymentId), at: Date.now() },
+      ].slice(-maximumConnections),
+    });
+  });
+}
+
+/** The person chose Connect: Chrome may connect by itself again. */
+export async function forgetDisconnects(): Promise<void> {
+  await serialize(async () => {
+    await chrome.storage.local.set({ [disconnectedKey]: [] });
+  });
+}
+
+/**
+ * Whether Chrome may ask the Opensteer app on this Mac for a connection by itself. Not after the
+ * person disconnected an Opensteer here (an unreadable record counts as one), and not while a
+ * connection the Home ended waits for the person: Disconnect in Opensteer, or its Mac removed.
+ * The app's Opensteer is known only once it answers, and asking creates a connection link, so
+ * either withholds every automatic ask until the person chooses Connect.
+ */
+export async function mayConnectByItself(): Promise<boolean> {
+  return await serialize(async () => {
+    const stored = await chrome.storage.local.get([disconnectedKey]);
+    const disconnected = DisconnectedSchema.safeParse(stored[disconnectedKey] ?? []);
+    if (!disconnected.success || disconnected.data.length > 0) return false;
+    const { connections } = await readState();
+    return !connections.some(
+      (item) => item.held?.state === "ended" && item.held.connectAgain !== true,
+    );
   });
 }
 

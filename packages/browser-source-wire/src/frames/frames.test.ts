@@ -59,6 +59,16 @@ describe("tolerant readers", () => {
     expect(readHostMessage(frame({ ...proof, wire: 0 }))).toBeNull();
   });
 
+  it("reads whether an ended connection may connect again, which a wire-4 peer refuses", () => {
+    const ended = { type: "source.error", code: "source-unauthorized", connectAgain: true };
+    expect(readHostMessage(frame(ended))).toEqual(ended);
+    expect(BrowserSourceHostMessageV4Schema.safeParse(ended).success).toBe(false);
+    expect(readHostMessage(frame({ type: "source.error", code: "source-unauthorized" }))).toEqual({
+      type: "source.error",
+      code: "source-unauthorized",
+    });
+  });
+
   it("reads an unknown status as unsupported", () => {
     expect(
       readClientMessage(frame({ type: "source.inspect.result", operationId, status: "later" })),

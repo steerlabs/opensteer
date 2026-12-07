@@ -1,5 +1,10 @@
 import { createChannelId, type ChannelConversationId } from "@opensteer/channel-core";
-import { BrowserSessionIdSchema, createId, type RequestPresentation } from "@opensteer/core";
+import {
+  BrowserSessionIdSchema,
+  createId,
+  type DeviceId,
+  type RequestPresentation,
+} from "@opensteer/core";
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
@@ -651,6 +656,8 @@ describeStore("locks are taken in their stable order when many rows move at once
         ownerId: run.userId,
         name: "Mac Chrome",
         tokenHash: `hash-${sourceId}`,
+        // A live connection belongs to a device: here the main computer's.
+        deviceId: sql<DeviceId>`(select id from devices where kind = 'home' and removed_at is null)`,
       })
       .execute();
     const browserSession = await store.createBrowserSession({

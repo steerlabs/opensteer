@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import {
   OpensteerError,
   createId,
+  type AuthSessionId,
   type BrowserSourceId,
   type DeviceId,
   type RequestId,
@@ -24,6 +25,7 @@ import type {
 } from "@opensteer/protocol/browser-sources";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
+import { deviceLendsToAgents } from "./resource-access.js";
 import {
   browserSignInRequestDeliverableInTransaction,
   fulfilBrowserSignInRequestInTransaction,
@@ -61,6 +63,16 @@ export interface BrowserSiteGrantRecord {
 }
 
 export type BrowserSignInActor = "agent" | "owner" | "request";
+
+/**
+ * What the Home verified about whoever asks for a Chrome connection, and nothing the caller
+ * chose: the sign-in it presented, and whether the request reached a Home on this same Mac
+ * through its loopback origin.
+ */
+export interface BrowserSourcePairingCaller {
+  readonly sessionId: AuthSessionId | null;
+  readonly onThisMac: boolean;
+}
 
 export interface BrowserSignInReceipt {
   readonly id: string;
@@ -135,15 +147,16 @@ export class BrowserSourceStore {
     readonly ownerId: UserId;
     readonly expiresAt: Date;
     readonly canonicalOrigin: string;
-    readonly deviceId?: DeviceId;
+    readonly caller: BrowserSourcePairingCaller;
     readonly remoteOrigin: string | null;
     readonly remoteGeneration: number | null;
     readonly replaceSourceId?: BrowserSourceId | null;
     readonly pairingId?: string | null;
-  }): Promise<void> {
-    await commitPersonalMutation(this.#database, async (transaction) => {
+  }): Promise<{ readonly deviceId: DeviceId }> {
+    return commitPersonalMutation(this.#database, async (transaction) => {
       await lockPairings(transaction, input.ownerId);
       const now = new Date();
+      const deviceId = await pairingDevice(transaction, input.ownerId, input.caller);
       if (input.replaceSourceId) {
         const target = await transaction
           .selectFrom("browserSources")
@@ -159,10 +172,22 @@ export class BrowserSourceStore {
           });
         }
       }
-      await transaction
-        .deleteFrom("browserSourcePairings")
+      const stale = await transaction
+        .selectFrom("browserSourcePairings")
+        .select("codeHash")
         .where("expiresAt", "<", new Date(now.getTime() - 24 * 60 * 60_000))
+        .orderBy("codeHash", "asc")
+        .forUpdate()
         .execute();
+      if (stale.length > 0)
+        await transaction
+          .deleteFrom("browserSourcePairings")
+          .where(
+            "codeHash",
+            "in",
+            stale.map(({ codeHash }) => codeHash),
+          )
+          .execute();
       const active = await transaction
         .selectFrom("browserSourcePairings")
         .select("codeHash")
@@ -185,13 +210,14 @@ export class BrowserSourceStore {
           expiresAt: input.expiresAt,
           consumedAt: null,
           canonicalOrigin: input.canonicalOrigin,
-          deviceId: input.deviceId ?? null,
+          deviceId,
           remoteOrigin: input.remoteOrigin,
           remoteGeneration: input.remoteGeneration,
           replaceSourceId: input.replaceSourceId ?? null,
           pairingId: input.pairingId ?? null,
         })
         .executeTakeFirstOrThrow();
+      return { deviceId };
     });
   }
 
@@ -244,14 +270,14 @@ export class BrowserSourceStore {
       if (!pairing) throw invalidPairing();
       if (pairing.ownerId !== prospective.ownerId) throw new Error("Pairing owner changed");
       await assertPersonalOwner(transaction, pairing.ownerId);
-      if (pairing.deviceId) {
-        const device = await transaction
-          .selectFrom("devices")
-          .select("removedAt")
-          .where("id", "=", pairing.deviceId)
-          .executeTakeFirst();
-        if (!device || device.removedAt !== null) throw invalidPairing();
-      }
+      // Every connection belongs to the device its pairing was made for, while it is one.
+      if (!pairing.deviceId) throw invalidPairing();
+      const device = await transaction
+        .selectFrom("devices")
+        .select("removedAt")
+        .where("id", "=", pairing.deviceId)
+        .executeTakeFirst();
+      if (!device || device.removedAt !== null) throw invalidPairing();
       await sql`select pg_advisory_xact_lock(hashtextextended(${`browser-sources-owner:${pairing.ownerId}`}, 0))`.execute(
         transaction,
       );
@@ -336,7 +362,7 @@ export class BrowserSourceStore {
           lastSeenAt: null,
           pairedOrigin: input.origin,
           pairedRouteGeneration: input.routeGeneration,
-          deviceId: pairing.deviceId ?? null,
+          deviceId: pairing.deviceId,
           extensionVersion: null,
           extensionInstallType: null,
           unsupportedVersionAt: null,
@@ -399,6 +425,21 @@ export class BrowserSourceStore {
   }
 
   /**
+   * Whether this token's connection was ended only because it belonged to no device (0153):
+   * such a Chrome may connect again through its Mac's app by itself.
+   */
+  async retiredWithoutDevice(tokenHash: string): Promise<boolean> {
+    const row = await this.#database
+      .selectFrom("browserSources")
+      .select("id")
+      .where("tokenHash", "=", tokenHash)
+      .where("revokedAt", "is not", null)
+      .where("deviceId", "is", null)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /**
    * Whether the source is bound to the destination its token was presented on.
    * A source paired before binding existed binds to the first one; concurrent
    * first connections race on one conditional write, so only one can win.
@@ -427,7 +468,14 @@ export class BrowserSourceStore {
     );
   }
 
-  async list(ownerId: UserId): Promise<readonly BrowserSourceRecord[]> {
+  /**
+   * The owner's live connections. `forAgents` keeps only those whose device lends to agents
+   * (`deviceLendsToAgents`): any other reads to an agent's sign-in as if it were not connected.
+   */
+  async list(
+    ownerId: UserId,
+    options?: { readonly forAgents?: boolean },
+  ): Promise<readonly BrowserSourceRecord[]> {
     return this.#database
       .selectFrom("browserSources")
       .innerJoin("users", "users.id", "browserSources.ownerId")
@@ -435,12 +483,19 @@ export class BrowserSourceStore {
       .where("browserSources.ownerId", "=", ownerId)
       .where("browserSources.revokedAt", "is", null)
       .where("users.disabledAt", "is", null)
+      .$if(options?.forAgents === true, (query) =>
+        query.where(deviceLendsToAgents(sql.ref("browserSources.deviceId"))),
+      )
       .orderBy("browserSources.createdAt", "asc")
       .orderBy("browserSources.id", "asc")
       .execute();
   }
 
-  async get(sourceId: BrowserSourceId, ownerId: UserId): Promise<BrowserSourceRecord | null> {
+  async get(
+    sourceId: BrowserSourceId,
+    ownerId: UserId,
+    options?: { readonly forAgents?: boolean },
+  ): Promise<BrowserSourceRecord | null> {
     return (
       (await this.#database
         .selectFrom("browserSources")
@@ -450,6 +505,9 @@ export class BrowserSourceStore {
         .where("browserSources.ownerId", "=", ownerId)
         .where("browserSources.revokedAt", "is", null)
         .where("users.disabledAt", "is", null)
+        .$if(options?.forAgents === true, (query) =>
+          query.where(deviceLendsToAgents(sql.ref("browserSources.deviceId"))),
+        )
         .executeTakeFirst()) ?? null
     );
   }
@@ -647,8 +705,10 @@ export class BrowserSourceStore {
    * immediately before the import so every later commit step is expected to
    * succeed: the source must be the same live connection that exported, the
    * personal deployment must still be available, a standing sign-in must still be allowed,
-   * a Request must still be pending with its authority intact, and a sign-in
-   * that remembers a new site must fit the owner's limit of allowed sites.
+   * a Request must still be pending with its authority intact, a sign-in
+   * for an agent's session must still come from a device that lends to agents,
+   * and a sign-in that remembers a new site must fit the owner's limit of
+   * allowed sites.
    */
   async fence(input: {
     readonly ownerId: UserId;
@@ -657,6 +717,8 @@ export class BrowserSourceStore {
     readonly deploymentId: DeploymentId;
     readonly site: string;
     readonly sessionId: string;
+    /** Anything but the owner's own sign-in: the source's device must lend to agents. */
+    readonly forAgents: boolean;
     readonly requireGrant: boolean;
     readonly rememberSite: boolean;
     readonly requestId: RequestId | null;
@@ -672,6 +734,9 @@ export class BrowserSourceStore {
         .where("browserSources.ownerId", "=", input.ownerId)
         .where("browserSources.revokedAt", "is", null)
         .where("users.disabledAt", "is", null)
+        .$if(input.forAgents, (query) =>
+          query.where(deviceLendsToAgents(sql.ref("browserSources.deviceId"))),
+        )
         .executeTakeFirst();
       if (!source || source.generation !== input.sourceGeneration) return "source-changed";
       if (!(await personalDeploymentUsable(transaction, input.ownerId, input.deploymentId))) {
@@ -820,6 +885,60 @@ function invalidPairing(): OpensteerError {
   return new OpensteerError({
     code: "forbidden",
     message: "This connection link was already used or has expired.",
+  });
+}
+
+/**
+ * The device a new Chrome connection belongs to, from what the Home verified about the caller:
+ * the device its sign-in is bound to (by that device's key, `bindDeviceSession`), or, for a
+ * sign-in bound to none, the main computer when the request reached a Home on this same Mac
+ * through its loopback origin. Anything else has no device, and is refused.
+ */
+async function pairingDevice(
+  transaction: Transaction<DatabaseSchema>,
+  ownerId: UserId,
+  caller: BrowserSourcePairingCaller,
+): Promise<DeviceId> {
+  const session = caller.sessionId
+    ? await transaction
+        .selectFrom("authSessions")
+        .select("deviceId")
+        .where("id", "=", caller.sessionId)
+        .where("userId", "=", ownerId)
+        .executeTakeFirst()
+    : undefined;
+  // A sign-in the Home no longer has (ended, or its device removed) lends no device at all.
+  if (caller.sessionId && !session) throw chromeDeviceUnknown();
+  const device = session?.deviceId
+    ? await transaction
+        .selectFrom("devices")
+        .select("id")
+        .where("id", "=", session.deviceId)
+        .where("removedAt", "is", null)
+        .where((eb) =>
+          eb.or([
+            eb.and([eb("ownerKind", "=", "user"), eb("ownerUserId", "=", ownerId)]),
+            eb("ownerKind", "=", "deployment"),
+          ]),
+        )
+        .executeTakeFirst()
+    : caller.onThisMac
+      ? await transaction
+          .selectFrom("devices")
+          .select("id")
+          .where("kind", "=", "home")
+          .where("removedAt", "is", null)
+          .executeTakeFirst()
+      : undefined;
+  if (!device) throw chromeDeviceUnknown();
+  return device.id;
+}
+
+function chromeDeviceUnknown(): OpensteerError {
+  return new OpensteerError({
+    code: "forbidden",
+    reason: "chrome-device-unknown",
+    message: "Connect Chrome from the Opensteer app on the Mac where Chrome is.",
   });
 }
 

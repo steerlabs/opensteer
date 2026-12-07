@@ -5,7 +5,8 @@ import {
   testReadyHarnessCatalog,
   personalBrowserRepository,
 } from "@opensteer/database/test-support/store";
-import { createId, DeviceIdSchema, type UserId } from "@opensteer/core";
+import { createId, DeviceIdSchema, type DeviceId, type UserId } from "@opensteer/core";
+import { sql } from "kysely";
 import {
   AgentConnectionStore,
   BrowserSourceStore,
@@ -630,6 +631,8 @@ describeStore("MCP administration", (it) => {
         tokenHash: "a".repeat(64),
         revokedAt: null,
         lastSeenAt: null,
+        // A live connection belongs to a device: here the main computer's.
+        deviceId: sql<DeviceId>`(select id from devices where kind = 'home' and removed_at is null)`,
       })
       .execute();
     const site = {

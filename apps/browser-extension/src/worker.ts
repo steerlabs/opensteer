@@ -42,9 +42,12 @@ import {
   addConnection,
   dailyNewSiteBudget,
   budgetWindowMs,
+  forgetDisconnects,
   loadConnection,
   loadConnections,
+  mayConnectByItself,
   recentNewShares,
+  rememberDisconnect,
   removeConnection,
   restrictCredentialStorage,
   updateConnection,
@@ -75,7 +78,6 @@ let pairingInProgress = false;
 /** Settles when the pairing in progress has ended. */
 let pairingEnded: Promise<void> = Promise.resolve();
 let nativeState: NativeConnectState = "idle";
-let pausedAutoConnect = false;
 let cachedInstallType: Promise<BrowserExtensionInstallType | undefined> | null = null;
 
 function extensionVersion(): string | undefined {
@@ -437,12 +439,17 @@ async function hold(
   current: Link,
   generation: number,
   state: HeldState,
+  connectAgain = false,
 ): Promise<void> {
   if (generation !== current.generation) return;
   clearReconnect(current);
   dropSocket(current, state, "Stopped by Opensteer");
   const marker: Partial<Connection> = {
-    held: { state, ...(state === "update-required" ? { version: browserSourceWireCurrent } : {}) },
+    held: {
+      state,
+      ...(state === "update-required" ? { version: browserSourceWireCurrent } : {}),
+      ...(connectAgain ? { connectAgain: true as const } : {}),
+    },
   };
   const changed = await updateConnection(
     connection.sourceId,
@@ -506,7 +513,13 @@ async function receive(
     }
     const refused = refusal(message);
     if (refused === "host-outdated") pause(current, generation, refused);
-    else await hold(connection, current, generation, refused);
+    else {
+      const connectAgain =
+        message.code === "source-unauthorized" && "connectAgain" in message && message.connectAgain;
+      await hold(connection, current, generation, refused, connectAgain === true);
+      // Ended only for belonging to no device: connect again through this Mac's app now.
+      if (connectAgain === true) void connectViaNativeHost().catch(() => undefined);
+    }
     return;
   }
   if (message.type === "source.proof") {
@@ -886,23 +899,29 @@ async function existingFor(invitation: BrowserSourceInvitation): Promise<Connect
  */
 async function connectViaNativeHost(options?: { readonly force?: boolean }): Promise<void> {
   if (pairingInProgress) {
-    await pairingEnded;
-    return;
-  }
-  if (!options?.force) {
-    if (pausedAutoConnect) return;
-    if (hasWorkingConnection(await loadConnections())) {
-      nativeState = "idle";
+    if (!options?.force) {
+      await pairingEnded;
       return;
     }
+    // The person's Connect waits out an automatic pass, which may have declined, then pairs.
+    while (pairingInProgress) await pairingEnded;
   }
+  // Take the pairing before any await, so two wake-ups (install, startup, alarm) never both pair.
   pairingInProgress = true;
-  nativeState = "connecting";
   let endPairing = () => {};
   pairingEnded = new Promise((resolve) => {
     endPairing = resolve;
   });
   try {
+    if (!options?.force) {
+      // The person's Disconnect, and an end the Home made, hold until the person chooses Connect.
+      if (!(await mayConnectByItself())) return;
+      if (hasWorkingConnection(await loadConnections())) {
+        nativeState = "idle";
+        return;
+      }
+    }
+    nativeState = "connecting";
     const reply = await requestNativeInvitation();
     if (!reply.ok) {
       nativeState = "needs-desktop";
@@ -977,7 +996,7 @@ async function handle(request: UiRequest): Promise<unknown> {
     case "ui.status":
       return await status();
     case "ui.connect.local":
-      pausedAutoConnect = false;
+      await forgetDisconnects();
       await connectViaNativeHost({ force: true });
       return await status();
     case "ui.site.stop":
@@ -1012,9 +1031,11 @@ async function handle(request: UiRequest): Promise<unknown> {
       return await status();
     }
     case "ui.disconnect": {
-      pausedAutoConnect = true;
       nativeState = "idle";
-      // Forget first so no reconnect (alarm or backoff) can pick it up again.
+      // Remember it first, then forget the connection, so no reconnect (alarm, backoff, or a
+      // restarted service worker) can pick it up again until the person chooses Connect.
+      const disconnecting = await loadConnection(request.sourceId);
+      if (disconnecting) await rememberDisconnect(disconnecting.deploymentId);
       await removeConnection(request.sourceId);
       const current = links.get(request.sourceId);
       if (current) {
@@ -1082,11 +1103,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 chrome.runtime.onStartup.addListener(() => {
-  pausedAutoConnect = false;
   void connectAll({ ensureLocal: true }).catch(() => undefined);
 });
 chrome.runtime.onInstalled.addListener(() => {
-  pausedAutoConnect = false;
   void restrictCredentialStorage()
     .then(() => connectAll({ ensureLocal: true }))
     .catch(() => undefined);
