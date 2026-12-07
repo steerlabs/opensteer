@@ -2514,13 +2514,14 @@ async function commandReach(
           placement: command.type === "plugins.publish" || hosted,
         })
       : undefined;
-  // A missing plugin reads as outside the grant. A new plugin belongs to the caller's lineage.
   if (resource.kind === "plugin" && resource.id !== null && !plugin) return outOfReach;
   const pluginReach = {
     ...inReach,
+    // The person's agents act in the Home's lineage. A connection owns what it publishes.
     ownLineage:
+      !connection ||
       resource.id === null ||
-      plugin?.originConnectionId === (connection?.agentConnectionId ?? null),
+      plugin?.originConnectionId === connection.agentConnectionId,
   };
   const target = grantTargetOf(resource);
   const namedAccess = target && authorizeTarget(execution, target);
@@ -2966,6 +2967,7 @@ async function commandReach(
       if (!reach) return outOfReach;
       if (resource.task !== undefined) return task(resource.task);
       if (resource.kind !== "plugin") return inReach;
+      if (!connection) return pluginReach;
       if (command.type === "plugins.workflow.start") return { ...inReach, ownLineage: true };
       if (
         command.type === "plugins.schedule.run" ||
@@ -2973,6 +2975,7 @@ async function commandReach(
       ) {
         // A fresh schedule runs under its enabler. Running an existing copy early still uses
         // its saved enabler's authority, even when another connection requests the firing.
+        // A schedule without that record cannot fire under the requesting connection.
         const schedule = await database
           .selectFrom("pluginScheduleAuthority")
           .select("enablerConnectionId")
@@ -2982,7 +2985,7 @@ async function commandReach(
         return {
           ...inReach,
           ownLineage: schedule
-            ? schedule.enablerConnectionId === (connection?.agentConnectionId ?? null)
+            ? schedule.enablerConnectionId === connection.agentConnectionId
             : command.type === "plugins.schedule.configure",
         };
       }

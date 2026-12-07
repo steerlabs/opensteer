@@ -127,7 +127,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `plugins.publish` | a plugin ← its proposed parts | widen-self | now | ask | now | now | A held placement can publish in the caller’s own lineage. |
+| `plugins.publish` | a plugin ← its proposed parts | widen-self | now | ask | now | now | A held placement can publish in the caller’s own lineage. For the person’s own agents, that includes plugins published by a connection. |
 | `plugins.connection.set` | a plugin ← `pluginId` | narrow / widen-self | now | ask | now | now | The publisher's live grant and effective mode bound the plugin connection. |
 | `plugins.rename` | a plugin ← `pluginId` | preference | now | ask | now | now | Any plugin's name, whatever backs it; its package and tool names keep their slug |
 | `plugins.share.grant` | a plugin ← `pluginId` | widen-self | now | ask | ask | ask | Anyone with the hosted link can open the page. The link survives the publisher's Stop and Disconnect, so even the publishing connection asks (X11). |
@@ -147,8 +147,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |
 | `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | today's `plugin_account_request` |
 | `plugins.account.unlink` | same | narrow | now | ask | now | now |  |
-| `plugins.schedule.configure` | a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow | widen-self / narrow | now | ask | now | now | A fresh schedule runs under its enabler. Re-enabling a schedule from another lineage asks. Each firing uses the recorded enabler's authority, limited by the mode at configure time. |
-| `plugins.schedule.run` | a plugin scheduled run | widen-self | now | ask | now | now | Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks if the schedule was enabled by another lineage. |
+| `plugins.schedule.configure` | a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow | widen-self / narrow | now | ask | now | now | A fresh schedule runs under its enabler. A connection asks before re-enabling a schedule from another lineage. Each firing uses the recorded enabler's authority, limited by the mode at configure time. |
+| `plugins.schedule.run` | a plugin scheduled run | widen-self | now | ask | now | now | Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks unless it is the recorded enabler. A schedule without an enabler record cannot fire. |
 | `plugins.workflow.start` | a plugin workflow run | widen-self | now | ask | now | now | A connection needs write access. Workflow steps run under the recorded starter's authority, including on someone else's plugin. |
 | `plugins.workflow.stop` | same ← `runId` | narrow | now | ask | now | now | lineage B |
 | `plugins.webhook.remove` | a webhook | narrow | now | ask | now | now | lineage B |

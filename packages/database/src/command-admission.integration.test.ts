@@ -1234,6 +1234,56 @@ describeStore("one admission for Home commands", (it) => {
     });
   });
 
+  it("admits personal Runs on plugins published by a connection", async ({ storeFixture }) => {
+    const { f, database, connect } = await setup(storeFixture);
+    const publisher = await connect({ scope: "everything" });
+    const { pluginId } = await publishTestPlugin(database, {
+      ownerId: f.userId,
+      name: "Connection plugin",
+      publishKey: randomUUID(),
+      originConnectionId: publisher.id,
+      pages: { sha256: "a".repeat(64), sizeBytes: 10 },
+      pageSource: "pages",
+    });
+    const idempotencyKey = randomUUID();
+    const runSchedule = {
+      type: "plugins.schedule.run",
+      pluginId,
+      schedule: "unconfigured",
+      scheduleId: "copy",
+      idempotencyKey,
+    } as const;
+    const commands: Command[] = [
+      { type: "plugins.version.activate", pluginId, version: 1, idempotencyKey },
+      {
+        type: "plugins.webhook.setup.complete",
+        pluginId,
+        webhookId: "hook",
+        revision: "revision",
+        state: {},
+        idempotencyKey,
+      },
+      {
+        type: "plugins.publish",
+        pluginId,
+        name: "Connection plugin",
+        parts: { pages: { path: "site" } },
+        idempotencyKey,
+      },
+      runSchedule,
+    ];
+    const admit = (key: string, command: Command) =>
+      admitCommand(database, { ownerUserId: f.userId, subject: commandSubject(key), command });
+    for (const command of commands)
+      expect.soft(await admit(`run:${f.run.id}`, command), command.type).toMatchObject({
+        answer: "now",
+      });
+    expect(await admit(`connection:${publisher.id}`, runSchedule)).toMatchObject({
+      answer: "ask",
+      reason: "lineage",
+    });
+  });
+
   it("limits read grants to reads and stops of their own plugin work", async ({ storeFixture }) => {
     const { f, database, connect } = await setup(storeFixture);
     await seedRetainedPackage(database, {

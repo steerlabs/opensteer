@@ -2066,7 +2066,7 @@
           }
         }
       ],
-      "note": "A held placement can publish in the caller’s own lineage.",
+      "note": "A held placement can publish in the caller’s own lineage. For the person’s own agents, that includes plugins published by a connection.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1114 publishes source and records a connected server before Runner handoff",
@@ -2556,7 +2556,7 @@
           }
         }
       ],
-      "note": "A fresh schedule runs under its enabler. Re-enabling a schedule from another lineage asks. Each firing uses the recorded enabler's authority, limited by the mode at configure time.",
+      "note": "A fresh schedule runs under its enabler. A connection asks before re-enabling a schedule from another lineage. Each firing uses the recorded enabler's authority, limited by the mode at configure time.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1818: persistent work under the enabler’s lineage",
@@ -2579,7 +2579,7 @@
           }
         }
       ],
-      "note": "Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks if the schedule was enabled by another lineage.",
+      "note": "Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks unless it is the recorded enabler. A schedule without an enabler record cannot fire.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:2583: the plugin engine's own work",
