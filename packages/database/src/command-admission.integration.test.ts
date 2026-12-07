@@ -8,7 +8,13 @@ import {
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import type { Command, CommandType } from "@opensteer/protocol/command-table";
+import {
+  commandFace,
+  type Command,
+  type CommandRow,
+  type CommandType,
+} from "@opensteer/protocol/command-table";
+import { sampleCommand } from "@opensteer/protocol/test-support/command-samples";
 import { expect, vi } from "vitest";
 import pg from "pg";
 import {
@@ -1040,9 +1046,7 @@ describeStore("one admission for Home commands", (it) => {
     expect(await activate(`connection:${withIt.id}`)).toBe("ask");
   });
 
-  it("holds a plugin's name and its page's share links to a grant that writes the plugin", async ({
-    storeFixture,
-  }) => {
+  it("refuses every write face on a plugin shared for reading only", async ({ storeFixture }) => {
     const { f, database, connect } = await setup(storeFixture);
     await seedRetainedPackage(database, {
       ownerId: f.userId,
@@ -1058,31 +1062,49 @@ describeStore("one admission for Home commands", (it) => {
       });
     const reads = await granted("read");
     const writes = await granted("read-write");
-    const commands = [
-      { type: "plugins.rename", pluginId: "board", name: "Board" },
-      { type: "plugins.share.grant", pluginId: "board", kind: "link" },
-      { type: "plugins.share.revoke", pluginId: "board" },
-    ];
-    const answers = async (key: string) =>
-      Promise.all(
-        commands.map(
-          async (command) =>
-            (
-              await admitCommand(database, {
-                ownerUserId: f.userId,
-                subject: commandSubject(key),
-                command: { ...command, idempotencyKey: randomUUID() } as never,
-              })
-            ).answer,
-        ),
-      );
-    // Reading a plugin never ends or widens who may open its page: outside, like no plugin.
-    expect(await answers(`connection:${reads.id}`)).toEqual([
-      "not_found",
-      "not_found",
-      "not_found",
-    ]);
-    expect(await answers(`connection:${writes.id}`)).not.toContain("not_found");
+    const commands = (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
+      const row = commandTable[type] as CommandRow;
+      if (row.scope !== "nameable") return [];
+      const sample = sampleCommand(type).command;
+      const command = {
+        ...sample,
+        pluginId: "board",
+        ...(sample.type === "plugin.authorization.prepare"
+          ? { input: { ...sample.input, plugin: "board" } }
+          : {}),
+      } as Command;
+      const governed = row.governs(command as never);
+      return governed.kind === "plugin" && governed.id === "board" ? [command] : [];
+    });
+    const admit = (connectionId: string, command: Command) =>
+      admitCommand(database, {
+        ownerUserId: f.userId,
+        subject: commandSubject(`connection:${connectionId}`),
+        command,
+      });
+    commands.push({
+      type: "plugins.access.set",
+      pluginId: "board",
+      access: "off",
+      idempotencyKey: randomUUID(),
+    });
+    expect(commands.map(({ type }) => type)).toContain("plugins.share.grant");
+    for (const command of commands) {
+      const row = commandTable[command.type] as CommandRow;
+      const face = commandFace(command);
+      if (face !== undefined && row.faces[face]?.class === "read") {
+        await expect(admit(reads.id, command)).resolves.toMatchObject({ answer: "now" });
+      } else {
+        await expect.soft(admit(reads.id, command), command.type).rejects.toMatchObject({
+          code: "forbidden",
+          message: "This plugin is shared for reading only.",
+        });
+      }
+    }
+    for (const type of ["plugins.rename", "plugins.share.grant", "plugins.share.revoke"] as const) {
+      const command = commands.find((command) => command.type === type)!;
+      await expect(admit(writes.id, command)).resolves.not.toMatchObject({ answer: "not_found" });
+    }
   });
 
   it("refuses at commit when the governed task's mode rises or a tab moves out of the grant", async ({

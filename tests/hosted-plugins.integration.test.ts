@@ -1498,21 +1498,16 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
       });
       await reader.owns(pluginId);
-      expect(await reader.answer(deploy("reader"))).toBe("not_found");
-      expect(await reader.answer(remove("reader-remove"))).toBe("not_found");
+      expect(await reader.answer(deploy("reader"))).toBe("forbidden");
+      expect(await reader.answer(remove("reader-remove"))).toBe("forbidden");
+      expect(await reader.answer(cancel("reader-cancel"))).toBe("forbidden");
       // Nothing reached the cloud, and the publish is still in flight.
       expect(h.traffic.slice(before)).toEqual([]);
       expect(await h.attempts(pluginId)).toMatchObject([
         { id: inFlight.operationId, terminalEvidenceAt: null },
       ]);
 
-      // Cancelling only narrows: its own lineage still in its grant may, even reading only.
-      expect(await reader.answer(cancel("reader-cancel"))).toBe("done");
-      upload.release();
-      h.setHook(undefined);
-      expect((await h.settledAttempt(inFlight.operationId)).outcome).toBe("cancelled");
-
-      // A grant that writes the plugin publishes it.
+      // Its own lineage can cancel and publish when it holds write access.
       const writer = await h.agent({
         scope: "selected",
         tasks: false,
@@ -1521,6 +1516,10 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         ],
       });
       await writer.owns(pluginId);
+      expect(await writer.answer(cancel("writer-cancel"))).toBe("done");
+      upload.release();
+      h.setHook(undefined);
+      expect((await h.settledAttempt(inFlight.operationId)).outcome).toBe("cancelled");
       // Its first pin reads Agent home, which a selected grant never reaches; the version the
       // person pinned above ships again without it.
       expect(await writer.answer({ ...deploy("writer"), version: 1 })).toBe("done");

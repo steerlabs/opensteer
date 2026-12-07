@@ -2076,6 +2076,8 @@ export async function admitCommand(
       ));
     if (!principalHoldsCommand(execution, input.command.type))
       return { execution, reach: outOfReach, unavailable: true };
+    const governed = (row.governs as (command: Command) => CommandResource)(input.command);
+    const reach = await commandReach(transaction, execution, row, governed, input.command, face);
     if (
       (input.command.type === "plugins.publish" ||
         input.command.type === "plugins.connection.set") &&
@@ -2087,8 +2089,6 @@ export async function admitCommand(
       )
     )
       return { execution, reach: outOfReach, unavailable: true };
-    const governed = (row.governs as (command: Command) => CommandResource)(input.command);
-    const reach = await commandReach(transaction, execution, row, governed, input.command);
     // A plugin the person turned Off refuses every agent command about it, as its tools do; only
     // the switch itself is the rule's to decide.
     if (
@@ -2443,6 +2443,7 @@ async function commandReach(
   row: CommandRow,
   resource: CommandResource,
   command: Command,
+  face: number | undefined,
 ): Promise<CommandReach> {
   const connection = execution.agentConnection;
   const scope = effectiveGrantScope(execution);
@@ -2458,6 +2459,18 @@ async function commandReach(
     !(await namesPlugin(database, owner, resource.id, command.type === "plugins.access.set"))
   )
     return outOfReach;
+  const target = grantTargetOf(resource);
+  const namedAccess = target && authorizeTarget(execution, target);
+  if (
+    namedAccess === "read" &&
+    row.faces.some(
+      ({ class: effect, also }, index) =>
+        (face === undefined || index === face) && (effect !== "read" || also !== undefined),
+    )
+  ) {
+    const name = resource.kind === "plugin" ? "This plugin" : "This item";
+    throw forbidden(`${name} is shared for reading only.`);
+  }
   if (command.type === "plugins.connection.set") {
     const plugin = await database
       .selectFrom("plugins")
@@ -2516,27 +2529,12 @@ async function commandReach(
       ownLineage: plugin.originConnectionId === (connection?.agentConnectionId ?? null),
     };
   }
-  // Renaming a plugin or sharing its page changes it, ending a share too: a grant that only
-  // reads the plugin holds none of them, and reads them like a plugin it does not name.
-  if (
-    selected &&
-    (command.type === "plugins.rename" ||
-      command.type === "plugins.share.grant" ||
-      command.type === "plugins.share.revoke") &&
-    authorizeTarget(execution, {
-      kind: "plugin",
-      target: { kind: "installed", pluginId: command.pluginId },
-    }) !== "read-write"
-  )
-    return outOfReach;
   if (
     command.type === "plugins.hosted.deploy" ||
     command.type === "plugins.hosted.cancel" ||
     command.type === "plugins.hosted.remove"
   ) {
-    // Deploying or removing the cloud copy writes the plugin. Lineage decides whether the
-    // `lineage` face asks. Cancelling narrows: its own lineage still in its grant may cancel,
-    // as may a grant that writes the plugin.
+    // The cloud copy requires write access to the plugin. Lineage decides whether the face asks.
     const plugin = await database
       .selectFrom("plugins as plugin")
       .leftJoin("pluginServers as placement", "placement.pluginId", "plugin.id")
@@ -2559,16 +2557,7 @@ async function commandReach(
       plugin.id,
       plugin.computerId ?? null,
     );
-    // Its own lineage counts only while the grant still reaches the plugin: a grant narrowed away
-    // from it leaves it outside, as not there.
-    const ownInGrant =
-      ownLineage &&
-      authorizeTarget(execution, {
-        kind: "plugin",
-        target: { kind: "installed", pluginId: plugin.id },
-      }) !== null;
-    if (command.type === "plugins.hosted.cancel" ? !ownInGrant && !writes : !writes)
-      return outOfReach;
+    if (!writes) return outOfReach;
     if (command.type === "plugins.hosted.deploy") {
       // The first cloud publish of a version that runs in place reads its folder in Agent home:
       // the Files switch, standing and grant decide, exactly as for a publish.
@@ -2986,8 +2975,7 @@ async function commandReach(
     }
     default: {
       // A new thing (no id yet) has nothing to be outside of; an existing one is named or not.
-      const reach =
-        row.scope === "new" && resource.id === null ? true : granted(grantTargetOf(resource));
+      const reach = !selected || (row.scope === "new" && resource.id === null) || !!namedAccess;
       if (!reach) return outOfReach;
       return resource.task === undefined ? inReach : task(resource.task);
     }
