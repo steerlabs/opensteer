@@ -1,9 +1,11 @@
+import { applyDeviceConnectedNotices } from "./device-connected-notices-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
 import { deploymentTransferMigrationName } from "./deployment-transfer-migration.js";
 import {
   assignmentCancellationMigrationName,
+  deviceConnectedNoticesMigrationName,
   dropAccountDirectoryMigrationName,
 } from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
@@ -190,6 +192,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         deviceUseSwitchMigrationName,
         removePersonalPairingCodesMigrationName,
         dropAccountDirectoryMigrationName,
+        deviceConnectedNoticesMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
@@ -967,6 +970,7 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
     // store enrolls it, and it names whether a computer is temporary: that one later column is
     // added here as 0140 adds it (idempotent, so 0140 still runs below); 0125 does not read it.
     await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
+    await applyDeviceConnectedNotices(database);
     const removedRunnerId = createId("runner");
     await enrollTestRunner(store, {
       createdBy: owner.userId,

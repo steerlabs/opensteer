@@ -1,8 +1,10 @@
 import { outsideName } from "@opensteer/shared/outsideName";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import {
+  cancelRemovedDeviceRequestsInTransaction,
   lockDeviceRemovalInTransaction,
   clearRemovedDeviceStopsInTransaction,
+  revokeDeviceBrowserSiteGrantsInTransaction,
   revokeDeviceBrowserSourcesInTransaction,
 } from "./device-removal-store.js";
 import {
@@ -19,7 +21,6 @@ import {
 import { upsertSelfDeviceInTransaction, getSelfDeviceId } from "./device-inventory-store.js";
 import { isDeepStrictEqual } from "node:util";
 import { canonicalRunnerPublicKeyPem } from "@opensteer/runner-auth";
-import { cancelPending } from "./request-cancellation.js";
 import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
 
 import { lockBrowserProfile } from "./browser-profile-storage-store.js";
@@ -533,8 +534,7 @@ async function requireRunnerIsRevocable(
   ) {
     throw new OpensteerError({
       code: "forbidden",
-      message:
-        "This computer runs the Deployment itself and cannot be removed: it is the Home, with its Host, its data and Agent home",
+      message: "Change the main computer first, or sign out.",
     });
   }
 }
@@ -1388,12 +1388,27 @@ export async function revokeRunner(
           .where("claimOwner", "=", runnerId)
           .where("status", "=", "leased")
           .execute(databaseOperationOptions());
+        const cancelledDeviceRequestIds = await cancelRemovedDeviceRequestsInTransaction(
+          transaction,
+          {
+            deviceIds: deviceEffects.removedDeviceIds,
+            runnerIds: [runnerId],
+            closedBrowserSessions,
+            resolvedAt: revokedAt,
+          },
+        );
         await finishRunnerBrowserProfileRemoval(
           transaction,
           runnerId,
           deletedBrowserProfiles,
           revokedAt,
         );
+        const revokedSiteGrantCount = await revokeDeviceBrowserSiteGrantsInTransaction(
+          transaction,
+          deviceEffects.removedDeviceIds,
+          revokedAt,
+        );
+        if (revokedSiteGrantCount > 0) mutation.bumpResource("browser-profile");
         await transaction
           .updateTable("runnerEnrollments")
           .set({ expiresAt: new Date(0) })
@@ -1402,18 +1417,6 @@ export async function revokeRunner(
           )
           .where("consumedAt", "is", null)
           .execute();
-        const deviceRequests = await transaction
-          .selectFrom("requests")
-          .select("id")
-          .where("kind", "=", "device.access")
-          .where("status", "=", "pending")
-          .where(sql<string>`payload->>'machineId'`, "=", runnerId)
-          .execute();
-        const cancelledDeviceRequestIds = await cancelPending(transaction, {
-          requestIds: deviceRequests.map((row) => row.id),
-          reason: "resource-deleted",
-          resolvedAt: revokedAt,
-        });
         if (lockedOccurrences.length > 0) {
           const lockedCommands = await transaction
             .selectFrom("commands")

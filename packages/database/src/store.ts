@@ -432,6 +432,17 @@ export class OpensteerStore {
   async listDevices(input: Parameters<typeof deviceInventoryStore.listDevices>[1]) {
     return deviceInventoryStore.listDevices(this.#database, input);
   }
+  async listRemovedDevices(input: Parameters<typeof deviceInventoryStore.listRemovedDevices>[1]) {
+    return deviceInventoryStore.listRemovedDevices(this.#database, input);
+  }
+  async listDeviceConnectedNotices(ownerId: UserId, now?: Date) {
+    return deviceInventoryStore.listDeviceConnectedNotices(this.#database, ownerId, now);
+  }
+  async dismissDeviceConnectedNotice(
+    input: Parameters<typeof deviceInventoryStore.dismissDeviceConnectedNotice>[1],
+  ) {
+    return deviceInventoryStore.dismissDeviceConnectedNotice(this.#database, input);
+  }
   async getSelfDeviceId(input: Parameters<typeof deviceInventoryStore.getSelfDeviceId>[1]) {
     return deviceInventoryStore.getSelfDeviceId(this.#database, input);
   }

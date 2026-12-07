@@ -16,6 +16,7 @@ object PreviewNotification {
       "request-opened" -> "Opensteer needs you"
       "reply-published" -> "Opensteer replied"
       "run-failed" -> "Opensteer couldn't finish"
+      "device-connected" -> "A new device connected"
       "team-message" -> "New team message"
       "team-notice" -> "New team notice"
       "team-agent-needs-you" -> "Your agent needs you"

@@ -969,7 +969,7 @@ describe("rpc envelope", () => {
     const removeDevice = vi.fn(async () => {
       throw new OpensteerError({
         code: "forbidden",
-        message: "This computer runs the Deployment itself and cannot be removed",
+        message: "Change the main computer first, or sign out.",
       });
     });
     const revokeLiveRunner = vi.fn(async () => undefined);
@@ -992,7 +992,7 @@ describe("rpc envelope", () => {
       });
       expect(response.statusCode).toBe(403);
       expect(response.json()).toMatchObject({
-        error: { message: expect.stringContaining("runs the Deployment itself") },
+        error: { message: "Change the main computer first, or sign out." },
       });
       // Nothing live is torn down when the durable refusal stands.
       expect(revokeLiveRunner).not.toHaveBeenCalled();

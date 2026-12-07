@@ -646,6 +646,16 @@ describe.runIf(process.platform === "darwin")("PasswordsService end to end", () 
     harness.record();
   });
 
+  it("erases saved passwords and cards through the broker when this Mac is removed", async () => {
+    const harness = await serviceHarness("erase vault");
+
+    await harness.service.eraseVault();
+    expect(harness.broker.received("vault.erase")).toEqual([
+      expect.objectContaining({ params: {} }),
+    ]);
+    harness.record();
+  });
+
   it("refuses a development broker on a release desktop, and checks the install again next time", async () => {
     const harness = await serviceHarness("wrong build", {
       brokerDevelopment: true,

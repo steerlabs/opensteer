@@ -3,6 +3,7 @@ import {
   NotificationPreviewKeySchema,
   OpensteerError,
   type AuthSessionId,
+  type DeviceId,
   type UserId,
 } from "@opensteer/core";
 import type {
@@ -74,6 +75,10 @@ export class NotificationPreviewService {
       }
     }
     return keys;
+  }
+
+  async deviceInstallationIds(userId: UserId, deviceId: DeviceId): Promise<readonly string[]> {
+    return this.options.store.deviceInstallationIds(userId, deviceId);
   }
 }
 

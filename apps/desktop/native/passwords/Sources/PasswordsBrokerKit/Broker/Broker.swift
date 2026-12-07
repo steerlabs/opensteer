@@ -257,6 +257,9 @@ public final class Broker: IPCServerDelegate {
         guard let status = self.status else { throw self.unavailableFailure }
         self.reply(call, status.json(protocolVersion: version))
       }
+    case .vaultErase:
+      try Wire.empty(params)
+      whenExamined(call) { self.eraseVault(call: call) }
     case .windowOpen:
       try Wire.empty(params)
       reply(call, Wire.emptyResult)
@@ -1300,6 +1303,38 @@ public final class Broker: IPCServerDelegate {
     agentSignInsSetting = await vault.agentSignIns()
     personFillSetting = await vault.personFill()
     personSaveSetting = await vault.personSave()
+    await readContents()
+    publish()
+  }
+
+  private func eraseVault(call: HeldCall) {
+    Task { @MainActor in
+      do {
+        try await self.eraseVault()
+        self.reply(call, Wire.emptyResult)
+      } catch {
+        self.reply(
+          call,
+          failure: Wire.Failure(.internal, "Opensteer Passwords could not erase saved passwords."))
+      }
+    }
+  }
+
+  /// Erases saved passwords, cards, grants, and protected keys when this Mac is removed.
+  public func eraseVault() async throws {
+    for transaction in Array(transactions.values) {
+      end(
+        transaction, outcome: nil,
+        failure: Wire.Failure(.unavailable, "Saved passwords on this Mac were erased."))
+    }
+    endVisit()
+    endImport()
+    dropSaves()
+    apply(try await vault.erase())
+    agentSignInsSetting = await vault.agentSignIns()
+    personFillSetting = await vault.personFill()
+    personSaveSetting = await vault.personSave()
+    await activity.clear()
     await readContents()
     publish()
   }

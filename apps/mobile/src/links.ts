@@ -1,5 +1,6 @@
 import {
   opensteerMobileClient,
+  parseMobileDevicesDeepLink,
   parseMobileOpenDeepLink,
   parseMobileNeedsYouDeepLink,
   parseMobileThreadDeepLink,
@@ -25,6 +26,7 @@ import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
  * answer it, and the person still chooses Allow or Deny.
  */
 export type ApplicationLinkOutcome =
+  | { readonly kind: "devices"; readonly deploymentId: string }
   | { readonly kind: "needs-you"; readonly deploymentId: string }
   | { readonly kind: "ignore" }
   | {
@@ -53,6 +55,15 @@ export function resolveApplicationLink(
           detail:
             "That agent wants to connect to a computer this phone isn’t signed in to. Sign in, then start again from the agent.",
           kind: "unknown-deployment",
+        };
+  const devices = parseMobileDevicesDeepLink(url);
+  if (devices)
+    return knownDeploymentIds.includes(devices.deploymentId)
+      ? { kind: "devices", deploymentId: devices.deploymentId }
+      : {
+          kind: "unknown-deployment",
+          detail:
+            "Those devices are on an Opensteer this phone isn’t signed in to. Sign in, then try again.",
         };
   const needsYou = parseMobileNeedsYouDeepLink(url);
   if (needsYou)

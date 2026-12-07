@@ -89,6 +89,7 @@ final class WireFixtureTests: XCTestCase {
       Wire.Method.cardApprove.rawValue: [cardApproval],
       Wire.Method.cardRelease.rawValue: Wire.CardField.allCases.map(cardRelease),
       Wire.Method.status.rawValue: [.object([:])],
+      Wire.Method.vaultErase.rawValue: [.object([:])],
       Wire.Method.windowOpen.rawValue: [.object([:])],
       Wire.Method.signInProbe.rawValue: [Wire.ProbeParams(site: "https://github.com").json],
       Wire.Method.signInRequest.rawValue: [request.json],
@@ -151,6 +152,7 @@ final class WireFixtureTests: XCTestCase {
         Wire.Status(vault: .ready, agentSignIns: true, personFill: true, personSave: true).json(protocolVersion: 9),
         Wire.Status(vault: .notSetUp, agentSignIns: false).json(protocolVersion: 9),
       ],
+      Wire.Method.vaultErase.rawValue: [Wire.emptyResult],
       Wire.Method.windowOpen.rawValue: [Wire.emptyResult],
       Wire.Method.signInProbe.rawValue: Wire.Availability.allCases.map(\.json),
       Wire.Method.signInRequest.rawValue: [
@@ -271,7 +273,7 @@ final class WireFixtureTests: XCTestCase {
           XCTAssertTrue(Wire.supportedProtocolVersions.contains(try Wire.HelloParams(json: params).protocolVersion))
         case .saveBegin: XCTAssertNoThrow(try Wire.SaveBeginParams(json: params))
         case .saveCommit, .saveCancel: XCTAssertNoThrow(try Wire.TransactionParams(json: params))
-        case .status, .windowOpen: XCTAssertNoThrow(try Wire.empty(params))
+        case .status, .vaultErase, .windowOpen: XCTAssertNoThrow(try Wire.empty(params))
         case .signInProbe:
           XCTAssertEqual(try Wire.ProbeParams(json: params).site, "https://github.com")
         case .signInRequest:

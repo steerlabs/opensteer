@@ -2,7 +2,9 @@ import { buildMobileTabDeepLink, parseMobileTabDeepLink } from "./deep-links.js"
 import { TabIdSchema } from "./ids.js";
 import { describe, expect, it } from "vitest";
 import {
+  buildMobileDevicesDeepLink,
   buildMobileNeedsYouDeepLink,
+  parseMobileDevicesDeepLink,
   parseMobileNeedsYouDeepLink,
   buildMobileThreadDeepLink,
   parseMobileOpenDeepLink,
@@ -154,6 +156,20 @@ it("accepts only a taskless personal Needs you destination", () => {
     link.replace(":/", "://attacker.invalid/"),
   ])
     expect(parseMobileNeedsYouDeepLink(invalid)).toBeNull();
+});
+
+it("accepts only a Devices destination", () => {
+  const link = buildMobileDevicesDeepLink(deploymentId);
+  expect(parseMobileDevicesDeepLink(link)).toEqual({ deploymentId });
+  for (const invalid of [
+    `${link}?device=1`,
+    `${link}#section`,
+    `${link}/extra`,
+    link.replace("devices", "needs-you"),
+    link.replace(deploymentId, "unknown"),
+    link.replace(":/", "://attacker.invalid/"),
+  ])
+    expect(parseMobileDevicesDeepLink(invalid)).toBeNull();
 });
 
 it("round trips a stable tab destination without route credentials or runtime IDs", () => {

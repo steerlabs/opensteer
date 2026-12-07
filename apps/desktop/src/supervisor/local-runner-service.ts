@@ -200,6 +200,7 @@ export interface LocalRunnerServiceDependencies {
   readonly clearDeploymentSession?: (deploymentId: DeploymentId) => Promise<void>;
   readonly allowDeployment?: (deploymentId: DeploymentId) => Promise<void>;
   readonly profileErasure?: DesktopBrowserProfileErasure;
+  readonly erasePasswords?: () => Promise<void>;
   /**
    * Starts this computer's browser for one enrolled Deployment. It
    * is optional because a headless desktop build runs agents without a
@@ -354,6 +355,7 @@ export class LocalRunnerService {
   /** One session-loss transition per Deployment at a time; overlapping reports join it. */
   readonly #sessionLosses = new Map<DeploymentId, Promise<void>>();
   readonly #profileErasure: DesktopBrowserProfileErasure;
+  readonly #erasePasswords: (() => Promise<void>) | undefined;
   readonly #config: DesktopConfiguration;
   readonly #browser: LocalRunnerServiceDependencies["browser"];
   readonly #computerUse: LocalRunnerServiceDependencies["computerUse"];
@@ -398,6 +400,7 @@ export class LocalRunnerService {
     this.#browser = dependencies.browser;
     this.#profileErasure =
       dependencies.profileErasure ?? new DesktopBrowserProfileErasure(config.dataDirectory);
+    this.#erasePasswords = dependencies.erasePasswords;
     this.#computerUse = dependencies.computerUse;
     this.#computerName = dependencies.computerName ?? computerName;
     this.#fork = dependencies.fork;
@@ -2406,12 +2409,17 @@ export class LocalRunnerService {
     await slot.browserShutdown;
     await slot.computerUseShutdown;
     await this.#profileErasure.erase(deploymentId, slot.browserHeld ? "held" : "stopped");
+    await this.#erasePasswords?.();
     await rm(this.#deploymentDataDirectory(deploymentId), { force: true, recursive: true });
     await syncDirectory(path.dirname(this.#deploymentDataDirectory(deploymentId)));
     this.#resetIdentity(slot);
     slot.detail = detail;
     slot.state = "disabled";
     this.#emit();
+  }
+
+  runnerIdFor(deploymentId: DeploymentId): string | null {
+    return this.#runners.get(deploymentId)?.runnerId ?? null;
   }
 
   #slot(deploymentId: DeploymentId): RunnerSlot {

@@ -83,6 +83,10 @@ import {
   sessionSignedInAtMigrationName,
 } from "./session-signed-in-at-migration.js";
 export { sessionSignedInAtMigrationName } from "./session-signed-in-at-migration.js";
+  applyDeviceConnectedNotices,
+  deviceConnectedNoticesMigrationName,
+} from "./device-connected-notices-migration.js";
+export { deviceConnectedNoticesMigrationName } from "./device-connected-notices-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import {
@@ -1418,6 +1422,7 @@ export function migrationProvider(options?: {
               [removePersonalPairingCodesMigrationName]: { up: applyRemovePersonalPairingCodes },
               [dropAccountDirectoryMigrationName]: { up: applyDropAccountDirectory },
               [sessionSignedInAtMigrationName]: { up: applySessionSignedInAt },
+              [deviceConnectedNoticesMigrationName]: { up: applyDeviceConnectedNotices },
             }
           : {}),
       };

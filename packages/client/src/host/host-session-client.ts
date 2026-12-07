@@ -8,7 +8,12 @@ import {
 import { homeFailureText } from "./failure-text.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { deviceAccess, unsupportedVersionCloseCode } from "@opensteer/protocol";
-import type { PluginChange, PluginResourceCategory } from "@opensteer/protocol";
+import type {
+  PluginChange,
+  PluginResourceCategory,
+  RemovedDeviceSummary,
+} from "@opensteer/protocol";
+import { removedDeviceForEnvironment, removedDeviceLabel } from "./execution-computers.js";
 import {
   clientLoginId,
   clientScopeKey,
@@ -1421,7 +1426,12 @@ export class HttpHostClient {
     if (viewer !== this.#viewerGeneration || this.#disposed) return result;
     if ("thread" in result && "asOfSequence" in result) {
       const thread = this.#threadState.reconcile(
-        toThreadSummary(result.thread, this.#snapshot.environments, this.#snapshot.harnesses),
+        toThreadSummary(
+          result.thread,
+          this.#snapshot.environments,
+          this.#snapshot.harnesses,
+          this.#snapshot.removedDevices,
+        ),
         result.asOfSequence,
       );
       this.#update({ ...this.#snapshot, threads: upsertThread(this.#snapshot.threads, thread) });
@@ -1802,7 +1812,12 @@ export class HttpHostClient {
         // A detail row always carries its whole Thread, nested or listed: never a shell row's.
         const thread = this.#threadState.reconcile(
           {
-            ...toThreadSummary(row.thread, this.#snapshot.environments, this.#snapshot.harnesses),
+            ...toThreadSummary(
+              row.thread,
+              this.#snapshot.environments,
+              this.#snapshot.harnesses,
+              this.#snapshot.removedDevices,
+            ),
             // The published revision: an open connected agent's task reads its activity again
             // when it moves, as for an operation refused with nothing sent.
             revision: row.revision,
@@ -2623,9 +2638,18 @@ export class HttpHostClient {
       // A list read can start before a switch's receipt. Keep the newer policy and
       // take live details, including sessions, from the list that just arrived.
       const previous = new Map(this.#snapshot.machines.map(({ id, access }) => [id, access]));
+      const relabel = (thread: ThreadSummary): ThreadSummary => {
+        if (snapshot.environments.some((env) => env.id === thread.environmentId)) return thread;
+        const removed = removedDeviceForEnvironment(thread.environmentId, snapshot.removedDevices);
+        if (!removed) return thread;
+        const label = removedDeviceLabel(removed.name);
+        return thread.runnerLabel === label ? thread : { ...thread, runnerLabel: label };
+      };
+      const threadsChanged = snapshot.threads.some((thread) => relabel(thread) !== thread);
       snapshot = {
         ...snapshot,
         machineRevision: this.#snapshot.machineRevision + 1,
+        ...(threadsChanged ? { threads: snapshot.threads.map(relabel) } : {}),
         machines: snapshot.machines.map((machine) => {
           const access = previous.get(machine.id);
           if (!access || !machine.access || machine.access.revision >= access.revision)
@@ -2801,6 +2825,12 @@ export class HttpHostClient {
             data.machines,
             (row) => row.id,
           ),
+          ...(!append && data.notices !== undefined
+            ? { deviceConnectedNotices: data.notices }
+            : {}),
+          ...(!append && data.removedDevices !== undefined
+            ? { removedDevices: data.removedDevices }
+            : {}),
         };
       case "harness":
         return {
@@ -3674,7 +3704,12 @@ export class HttpHostClient {
     );
     return (
       this.#snapshot.threads.find(({ id }) => id === result.thread.id) ??
-      toThreadSummary(result.thread, this.#snapshot.environments, this.#snapshot.harnesses)
+      toThreadSummary(
+        result.thread,
+        this.#snapshot.environments,
+        this.#snapshot.harnesses,
+        this.#snapshot.removedDevices,
+      )
     );
   }
 
@@ -3742,6 +3777,7 @@ export class HttpHostClient {
         result.thread,
         this.#snapshot.environments,
         this.#snapshot.harnesses,
+        this.#snapshot.removedDevices,
       );
       if (generation === this.#viewerGeneration)
         renamed = this.#threadState.reconcile(renamed, result.asOfSequence);
@@ -3812,6 +3848,7 @@ export class HttpHostClient {
       result.thread,
       this.#snapshot.environments,
       this.#snapshot.harnesses,
+      this.#snapshot.removedDevices,
     );
     {
       await this.#rememberQuietly(
@@ -3846,6 +3883,7 @@ export class HttpHostClient {
       result.thread,
       this.#snapshot.environments,
       this.#snapshot.harnesses,
+      this.#snapshot.removedDevices,
     );
     await this.#rememberQuietly({ accessMode }, origin);
     return this.#snapshot.threads.find(({ id }) => id === threadId) ?? updated;
@@ -4663,7 +4701,12 @@ export class HttpHostClient {
       if (row && BigInt(row.revision) > asOf) return [this.#shellEntry(row)];
       const { originConnectionId, externalWork, work, ...task } = entry;
       const thread = {
-        ...toThreadSummary(entry.thread, this.#snapshot.environments, this.#snapshot.harnesses),
+        ...toThreadSummary(
+          entry.thread,
+          this.#snapshot.environments,
+          this.#snapshot.harnesses,
+          this.#snapshot.removedDevices,
+        ),
         work: work ?? idleTaskWork,
         ...(originConnectionId ? { originConnectionId } : {}),
         ...(externalWork ? { externalWork } : {}),
@@ -4849,7 +4892,12 @@ export class HttpHostClient {
     if (generation !== this.#viewerGeneration) return;
     this.#mergeVisits([result.thread]);
     const thread = this.#threadState.reconcile(
-      toThreadSummary(result.thread, this.#snapshot.environments, this.#snapshot.harnesses),
+      toThreadSummary(
+        result.thread,
+        this.#snapshot.environments,
+        this.#snapshot.harnesses,
+        this.#snapshot.removedDevices,
+      ),
       result.asOfSequence,
     );
     this.#update({
@@ -5929,6 +5977,8 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     quietTaskDays: null,
     identityConfig: null,
     machines: [],
+    deviceConnectedNotices: [],
+    removedDevices: [],
     ownerProfile: null,
     revision: 0,
     session: "checking",
@@ -6030,8 +6080,12 @@ function toThreadSummary(
   thread: Thread,
   environments: readonly EnvironmentSummary[],
   harnesses: readonly HarnessSummary[],
+  removedDevices?: readonly RemovedDeviceSummary[],
 ): ThreadSummary {
   const environment = environments.find((item) => item.id === thread.environmentId);
+  const removed = environment
+    ? null
+    : removedDeviceForEnvironment(thread.environmentId, removedDevices);
   const harness = harnesses.find((item) => item.id === thread.harnessInstanceId);
   return {
     returnHint: thread.returnHint,
@@ -6055,7 +6109,9 @@ function toThreadSummary(
     parentThreadId: thread.parentThreadId,
     pendingRequests: thread.pendingRequests,
     purpose: thread.purpose,
-    runnerLabel: environment?.name ?? "Unavailable work location",
+    runnerLabel:
+      environment?.name ??
+      (removed ? removedDeviceLabel(removed.name) : "Unavailable work location"),
     ...(thread.startedByOther ? { startedByOther: true } : {}),
     status: thread.status,
     work: idleTaskWork,
@@ -6202,6 +6258,31 @@ export function rpcErrorStatus(code: string): number {
 }
 export function mutationIdempotencyKey(prefix: string): string {
   return `${prefix}:${globalThis.crypto.randomUUID()}`;
+}
+
+export async function removeOtherDevice(
+  hostClient: Pick<HostClient, "dispatch">,
+  machineId: string,
+): Promise<void> {
+  const result = await hostClient.dispatch({
+    idempotencyKey: mutationIdempotencyKey(`device-remove:${machineId}`),
+    machineId: DeviceIdSchema.parse(machineId),
+    type: "machine.revoke",
+  });
+  if (result.type !== "machine.revoke") throw new Error("Removing it didn’t finish.");
+}
+
+export async function dismissDeviceConnectedNotice(
+  hostClient: Pick<HostClient, "dispatch">,
+  machineId: string,
+): Promise<void> {
+  const result = await hostClient.dispatch({
+    idempotencyKey: mutationIdempotencyKey(`device-notice-dismiss:${machineId}`),
+    machineId: DeviceIdSchema.parse(machineId),
+    type: "machine.notice.dismiss",
+  });
+  if (result.type !== "machine.notice.dismiss")
+    throw new Error("Dismissing the notice didn’t finish.");
 }
 
 export { HostClientRequestError as HostHttpError } from "./client.js";

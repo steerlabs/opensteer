@@ -549,6 +549,7 @@ function FieldInput(props: {
  */
 export function Notice(props: {
   readonly action?: { readonly label: string; readonly onPress: () => void };
+  readonly secondaryAction?: { readonly label: string; readonly onPress: () => void };
   /** Its sentence; one that holds an address comes as parts (`sentence-parts.ts`). */
   readonly detail: string | readonly SentencePart[];
   readonly title: string;
@@ -567,8 +568,23 @@ export function Notice(props: {
       ) : (
         <AddressSentence parts={props.detail} role="secondary" tone="soft" />
       )}
-      {props.action === undefined ? null : (
-        <SecondaryButton label={props.action.label} onPress={props.action.onPress} />
+      {props.action === undefined &&
+      props.secondaryAction === undefined ? null : props.secondaryAction === undefined ? (
+        <SecondaryButton label={props.action!.label} onPress={props.action!.onPress} />
+      ) : (
+        <View style={styles.noticeActions}>
+          {props.action === undefined ? null : (
+            <View style={styles.noticeActionButton}>
+              <SecondaryButton label={props.action.label} onPress={props.action.onPress} />
+            </View>
+          )}
+          <View style={styles.noticeActionButton}>
+            <SecondaryButton
+              label={props.secondaryAction.label}
+              onPress={props.secondaryAction.onPress}
+            />
+          </View>
+        </View>
       )}
     </View>
   );
@@ -744,6 +760,8 @@ const styles = StyleSheet.create({
     gap: space[8],
     padding: space[14],
   },
+  noticeActions: { flexDirection: "row", gap: space[8] },
+  noticeActionButton: { flex: 1 },
   noticeDanger: { backgroundColor: color.redWash, borderColor: color.redLine },
   noticeNeutral: { ...material.plate },
   primaryButton: {

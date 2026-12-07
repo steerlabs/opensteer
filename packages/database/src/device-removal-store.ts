@@ -8,9 +8,11 @@ import {
   type BrowserSourceId,
   type DeviceId,
   type DeviceDriverIdentity,
+  type RequestId,
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
+import type { BrowserSessionId, MachineAccessPolicy } from "@opensteer/protocol";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { cancelPending } from "./request-cancellation.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
@@ -19,6 +21,17 @@ import { revokeRunner } from "./runner-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
+
+const removedDeviceAccessPolicy: MachineAccessPolicy = {
+  use: false,
+  browser: false,
+  apps: false,
+  agents: false,
+  reach: "nobody",
+  commands: false,
+  shares: [],
+  forwarding: false,
+};
 
 export async function lockDeviceRemovalInTransaction(
   transaction: Transaction<DatabaseSchema>,
@@ -117,10 +130,16 @@ export async function lockDeviceRemovalInTransaction(
       generation,
     });
   }
+  const removedAt = new Date();
   for (const id of removedDeviceIds.sort()) {
     await transaction
       .updateTable("devices")
-      .set({ removedAt: new Date(), updatedAt: new Date() })
+      .set({
+        removedAt,
+        accessPolicy: jsonValue(removedDeviceAccessPolicy),
+        accessPolicyRevision: sql<number>`access_policy_revision + 1`,
+        updatedAt: removedAt,
+      })
       .where("id", "=", id)
       .where("removedAt", "is", null)
       .execute();
@@ -130,12 +149,20 @@ export async function lockDeviceRemovalInTransaction(
       const generation = bumpGeneration(id, row.role);
       await transaction
         .updateTable("deviceDrivers")
-        .set({ generation, detachedAt: new Date(), updatedAt: new Date() })
+        .set({ generation, detachedAt: removedAt, updatedAt: removedAt })
         .where("deviceId", "=", id)
         .where("role", "=", row.role)
         .where("runnerId", "=", row.runnerId)
         .execute();
     }
+  }
+  if (removedDeviceIds.length) {
+    await transaction
+      .updateTable("deviceConnectedNotices")
+      .set({ dismissedAt: removedAt })
+      .where("deviceId", "in", [...removedDeviceIds].sort())
+      .where("dismissedAt", "is", null)
+      .execute();
   }
   return { removedDeviceIds, detachedDeviceBindings };
 }
@@ -187,6 +214,97 @@ export async function revokeDeviceBrowserSourcesInTransaction(
     )
     .execute();
   return sources;
+}
+
+/**
+ * Revokes every active Chrome per-site grant whose preferred source belonged to one of the
+ * removed devices. Runs after `browser_profile_deletions` (lock-order rank 240).
+ */
+export async function revokeDeviceBrowserSiteGrantsInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  deviceIds: readonly DeviceId[],
+  revokedAt: Date,
+): Promise<number> {
+  if (!deviceIds.length) return 0;
+  const deviceSources = await transaction
+    .selectFrom("browserSources")
+    .select("id")
+    .where("deviceId", "in", [...deviceIds])
+    .execute();
+  if (!deviceSources.length) return 0;
+  const sourceIds = deviceSources.map((row) => row.id);
+  const grants = await transaction
+    .selectFrom("browserSiteGrants")
+    .select("id")
+    .where("preferredSourceId", "in", sourceIds)
+    .where("revokedAt", "is", null)
+    .orderBy("id", "asc")
+    .forNoKeyUpdate()
+    .execute();
+  if (!grants.length) return 0;
+  await transaction
+    .updateTable("browserSiteGrants")
+    .set({ revokedAt })
+    .where(
+      "id",
+      "in",
+      grants.map((row) => row.id),
+    )
+    .execute();
+  return grants.length;
+}
+
+/**
+ * Cancels every pending device-scoped approval Request (device access, Full Disk Access,
+ * saved-password / card sign-ins on this device, and browser sign-ins for its closed sessions).
+ */
+export async function cancelRemovedDeviceRequestsInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  input: {
+    readonly deviceIds: readonly DeviceId[];
+    readonly runnerIds: readonly RunnerId[];
+    readonly closedBrowserSessions: readonly BrowserSessionId[];
+    readonly resolvedAt: Date;
+  },
+): Promise<readonly RequestId[]> {
+  const machineIds = [...new Set<string>([...input.deviceIds, ...input.runnerIds])];
+  const sessionIds = [...new Set<string>(input.closedBrowserSessions)];
+  if (!machineIds.length && !sessionIds.length) return [];
+  const pending = await transaction
+    .selectFrom("requests")
+    .select("id")
+    .where("status", "=", "pending")
+    .where((eb) =>
+      eb.or([
+        ...(machineIds.length
+          ? [
+              eb.and([
+                eb("kind", "in", ["device.access", "machine.full-disk-access"]),
+                eb(sql<string>`payload->>'machineId'`, "in", machineIds),
+              ]),
+              eb.and([
+                eb("kind", "=", "browser.password-sign-in"),
+                eb(sql<string>`payload->>'runnerId'`, "in", machineIds),
+              ]),
+            ]
+          : []),
+        ...(sessionIds.length
+          ? [
+              eb.and([
+                eb("kind", "=", "browser.sign-in"),
+                eb(sql<string>`payload->>'sessionId'`, "in", sessionIds),
+              ]),
+            ]
+          : []),
+      ]),
+    )
+    .execute();
+  if (!pending.length) return [];
+  return cancelPending(transaction, {
+    requestIds: pending.map((row) => row.id),
+    reason: "resource-deleted",
+    resolvedAt: input.resolvedAt,
+  });
 }
 export async function clearRemovedDeviceStopsInTransaction(
   transaction: Transaction<DatabaseSchema>,
@@ -252,26 +370,27 @@ export async function removeDevice(
             metadata: jsonValue({ kind: device.kind }),
           })
           .execute();
+      const revokedAt = new Date();
       const revokedBrowserSources = await revokeDeviceBrowserSourcesInTransaction(
         transaction,
         [deviceId],
-        new Date(),
+        revokedAt,
       );
-      if (revokedBrowserSources.length) mutation.bumpResource("browser-profile");
       await clearRemovedDeviceStopsInTransaction(transaction, [deviceId]);
       const revoked = await revokeComputerConnectionsInTransaction(transaction, { deviceId });
-      const pending = await transaction
-        .selectFrom("requests")
-        .select("id")
-        .where("kind", "=", "device.access")
-        .where("status", "=", "pending")
-        .where(sql<string>`payload->>'machineId'`, "=", deviceId)
-        .execute();
-      const cancelledRequestIds = await cancelPending(transaction, {
-        requestIds: pending.map((r) => r.id),
-        reason: "resource-deleted",
-        resolvedAt: new Date(),
+      const cancelledRequestIds = await cancelRemovedDeviceRequestsInTransaction(transaction, {
+        deviceIds: [deviceId],
+        runnerIds: [],
+        closedBrowserSessions: [],
+        resolvedAt: revokedAt,
       });
+      const revokedSiteGrantCount = await revokeDeviceBrowserSiteGrantsInTransaction(
+        transaction,
+        [deviceId],
+        revokedAt,
+      );
+      if (revokedBrowserSources.length || revokedSiteGrantCount > 0)
+        mutation.bumpResource("browser-profile");
       await transaction
         .selectFrom("authSessions")
         .select("id")

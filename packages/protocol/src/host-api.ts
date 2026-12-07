@@ -502,6 +502,14 @@ export const DeviceMachineSessionBindCommandSchema = z.strictObject({
   proof: DeviceSessionBindingProofSchema,
 });
 export type DeviceMachineSessionBindCommand = z.infer<typeof DeviceMachineSessionBindCommandSchema>;
+export const DeviceMachineNoticeDismissCommandSchema = z.strictObject({
+  type: z.literal("machine.notice.dismiss"),
+  idempotencyKey: idempotencyKeySchema,
+  machineId: DeviceIdSchema,
+});
+export type DeviceMachineNoticeDismissCommand = z.infer<
+  typeof DeviceMachineNoticeDismissCommandSchema
+>;
 
 const AgentOperationPageSchema = z.object({
   operations: z.array(AgentOperationViewSchema).max(100),
@@ -874,6 +882,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   DeviceMachineRevokeCommandSchema,
   DeviceMachineRenameCommandSchema,
+  DeviceMachineNoticeDismissCommandSchema,
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     machineId: RunnerIdSchema,
@@ -1500,6 +1509,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ tabId: TabIdSchema, type: z.literal("harness.authentication.browse") }),
   z.object({ type: z.literal("machine.revoke") }),
   z.object({ type: z.literal("machine.rename") }),
+  z.object({ type: z.literal("machine.notice.dismiss") }),
   z.object({ type: z.literal("machine.session.bind") }),
   z.discriminatedUnion("outcome", [
     z.object({

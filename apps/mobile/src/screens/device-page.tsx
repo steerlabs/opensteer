@@ -37,6 +37,7 @@ import {
   canRespondToRequests,
   computerTargetId,
   mutationIdempotencyKey,
+  removeOtherDevice,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
@@ -109,6 +110,46 @@ export function DevicePageScreen({ route }: Props): ReactNode {
   );
 }
 
+export function isThisPhoneDevice(
+  enrollment:
+    | { readonly state: string; readonly deploymentId: string; readonly runnerId?: string }
+    | null
+    | undefined,
+  deploymentId: string,
+  machineId: string,
+): boolean {
+  return (
+    enrollment?.state === "enrolled" &&
+    enrollment.runnerId === machineId &&
+    enrollment.deploymentId === deploymentId
+  );
+}
+
+/** Shared remove confirmation + command for removing another device on mobile. */
+export function confirmRemoveOtherDevice(input: {
+  readonly hostClient: HostClient;
+  readonly machine: Parameters<typeof deviceRemoval>[0];
+  readonly profiles: Parameters<typeof deviceRemoval>[1]["profiles"];
+  readonly run: (work: () => Promise<unknown>) => void;
+  readonly onRemoved?: () => void;
+}): void {
+  const removal = deviceRemoval(input.machine, {
+    noun: thisPhoneNoun,
+    profiles: input.profiles,
+    thisDevice: false,
+  });
+  if (!removal) return;
+  confirmDestructive({
+    title: removal.title,
+    message: removal.message,
+    confirm: "Remove",
+    onConfirm: () =>
+      input.run(() =>
+        removeOtherDevice(input.hostClient, input.machine.id).then(() => input.onRemoved?.()),
+      ),
+  });
+}
+
 function DevicePage(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
@@ -129,10 +170,7 @@ function DevicePage(props: {
   const iphoneController = useIphoneApps();
   const iphone = useIphoneAppsState(iphoneController);
   const enrollment = iphone.snapshot.enrollment;
-  const thisDevice =
-    enrollment?.state === "enrolled" &&
-    enrollment.runnerId === props.machineId &&
-    enrollment.deploymentId === props.deploymentId;
+  const thisDevice = isThisPhoneDevice(enrollment, props.deploymentId, props.machineId);
   const screenMac = machine === null ? null : phoneScreenMac(machine);
   const canRespond = useHostSelector(props.hostClient, canRespondToRequests);
   const apps = useComputerUseData(props.hostClient);
@@ -581,13 +619,7 @@ function DevicePage(props: {
           destructive: true,
           onPress: () =>
             way(removeCopy, () =>
-              props.hostClient
-                .dispatch({
-                  idempotencyKey: mutationIdempotencyKey("device-remove"),
-                  machineId: machine.id,
-                  type: "machine.revoke",
-                })
-                .then(() => navigation.goBack()),
+              removeOtherDevice(props.hostClient, machine.id).then(() => navigation.goBack()),
             ),
         },
       ],
@@ -989,30 +1021,29 @@ function DevicePage(props: {
                   kind: "button" as const,
                   label: removal.label,
                   destructive: true,
-                  onPress: () =>
+                  onPress: () => {
+                    if (!thisDevice) {
+                      confirmRemoveOtherDevice({
+                        hostClient: props.hostClient,
+                        machine,
+                        profiles,
+                        run,
+                        onRemoved: () => navigation.goBack(),
+                      });
+                      return;
+                    }
                     confirmDestructive({
                       title: removal.title,
                       message: removal.message,
-                      confirm: thisDevice ? "Sign out and remove" : "Remove",
+                      confirm: "Sign out and remove",
                       onConfirm: () => {
-                        if (thisDevice) {
-                          void client
-                            .signOut(props.deploymentId)
-                            .then(resetToDeployments)
-                            .catch(() => setSignOutFailed(true));
-                          return;
-                        }
-                        run(() =>
-                          props.hostClient
-                            .dispatch({
-                              idempotencyKey: mutationIdempotencyKey("device-remove"),
-                              machineId: machine.id,
-                              type: "machine.revoke",
-                            })
-                            .then(() => navigation.goBack()),
-                        );
+                        void client
+                          .signOut(props.deploymentId)
+                          .then(resetToDeployments)
+                          .catch(() => setSignOutFailed(true));
                       },
-                    }),
+                    });
+                  },
                 },
               ],
             },

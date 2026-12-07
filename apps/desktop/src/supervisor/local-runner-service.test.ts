@@ -2625,6 +2625,41 @@ describe("LocalRunnerService", () => {
     },
   );
 
+  it("erases saved passwords and cards when this Mac is removed, and retries if erasure fails once", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://revoked-passwords.opensteer.test");
+    let attempts = 0;
+    const erasePasswords = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("broker busy");
+    });
+    const running = fixture(await configuration(directory), targets, () => 0, undefined, {
+      erasePasswords,
+    });
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+
+    child.emit("message", { type: "runner.worker.revoked" });
+    await eventually(() => hasStopMessage(child));
+    child.emit("exit", 0);
+    await eventually(() => erasePasswords.mock.calls.length === 1);
+
+    // A transient passwords erasure failure leaves erasePending true so the next reconcile retries it.
+    await eventually(async () => {
+      await running.service.reconcile().catch(() => undefined);
+      return erasePasswords.mock.calls.length === 2;
+    });
+    await eventually(
+      async () =>
+        (await running.service.status(target.deploymentId)).runner.detail ===
+        "This Mac was removed from this Deployment.",
+    );
+  });
+
   it("waits for an in-flight profile erasure before shutdown resolves", async () => {
     const directory = await temporaryDirectory();
     const targets = mutableTargetAuthority();
@@ -3443,6 +3478,7 @@ function fixture(
     readonly clearDeploymentSession?: LocalRunnerServiceDependencies["clearDeploymentSession"];
     readonly computerUse?: LocalRunnerServiceDependencies["computerUse"];
     readonly profileErasure?: DesktopBrowserProfileErasure;
+    readonly erasePasswords?: LocalRunnerServiceDependencies["erasePasswords"];
     /** A worker that answers neither the stop message nor the kill. */
     readonly stubborn?: boolean;
     readonly stopTimeouts?: LocalRunnerServiceDependencies["stopTimeouts"];
@@ -3486,6 +3522,7 @@ function fixture(
     ...(browser ? { browser } : {}),
     computerName: async () => "Studio Mac",
     ...(options.profileErasure ? { profileErasure: options.profileErasure } : {}),
+    ...(options.erasePasswords ? { erasePasswords: options.erasePasswords } : {}),
     ...(options.computerUse ? { computerUse: options.computerUse } : {}),
     fork,
     inspectIdentity: async (dataDirectory: string) => readTestIdentity(dataDirectory),

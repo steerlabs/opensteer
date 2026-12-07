@@ -1,5 +1,6 @@
 import { canonicalBase64urlBytes, canonicalBase64urlByteLength } from "@opensteer/shared/base64url";
 import { z } from "zod";
+import { DeviceIdSchema } from "./devices.js";
 import {
   MessageIdSchema,
   NotificationIdSchema,
@@ -17,7 +18,12 @@ export const PersonMessageSchema = z
   .refine((s) => s.isWellFormed(), "Message must be valid Unicode")
   .refine((s) => !s.includes("\u0000"), "Message must not contain NUL");
 
-export const NotificationKindSchema = z.enum(["reply-published", "request-opened", "run-failed"]);
+export const NotificationKindSchema = z.enum([
+  "reply-published",
+  "request-opened",
+  "run-failed",
+  "device-connected",
+]);
 export type NotificationKind = z.infer<typeof NotificationKindSchema>;
 
 /** The longest publication window the Account accepts, including previous-release Hosts. */
@@ -39,6 +45,7 @@ export const notificationBodyMaxCharacters = 180;
  */
 export const NotificationViewSchema = z.object({
   body: z.string().min(1).max(notificationBodyMaxCharacters),
+  deviceId: DeviceIdSchema.nullable().optional(),
   id: NotificationIdSchema,
   kind: NotificationKindSchema,
   messageId: MessageIdSchema.nullable(),

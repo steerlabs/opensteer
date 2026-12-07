@@ -17,6 +17,7 @@ import {
   OpensteerError,
   requestTitleText,
   type ContentPart,
+  type DeviceId,
   type EventId,
   type MessageId,
   type NotificationId,
@@ -31,6 +32,7 @@ import {
 import { plainTextExcerpt } from "@opensteer/shared/plainTextExcerpt";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { runWasStopped } from "./run-grants.js";
+import { deviceConnectedNoticeLifetimeMs } from "./device-inventory-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import type { PersonalCommitReaction } from "./personal-mutation.js";
 import { requestFromRow } from "./request-persistence.js";
@@ -39,6 +41,7 @@ import { requestFromRow } from "./request-persistence.js";
 export interface NotificationPublication {
   readonly title: string;
   readonly body: string;
+  readonly deviceId?: DeviceId | null | undefined;
   readonly eventId: EventId;
   readonly expiresAt: Date;
   readonly id: NotificationId;
@@ -91,7 +94,7 @@ export function requestNotificationAudience(input: {
 }
 
 export type NotificationTransition =
-  | Extract<PersonalCommitReaction, { type: "requestChanged" | "runFinished" }>
+  | Extract<PersonalCommitReaction, { type: "requestChanged" | "runFinished" | "deviceConnected" }>
   | {
       readonly type: "replyPublished";
       readonly runId: RunId;
@@ -129,7 +132,9 @@ export class NotificationStore {
               ? candidate.messageId
               : candidate.kind === "request-opened"
                 ? candidate.requestId
-                : candidate.runId;
+                : candidate.kind === "device-connected"
+                  ? candidate.deviceId
+                  : candidate.runId;
           if (!subjectId)
             throw new OpensteerError({
               code: "internal",
@@ -146,15 +151,16 @@ export class NotificationStore {
           const id = NotificationIdSchema.parse(
             `ntf_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
           );
-          const { connectionId, ...view } = candidate;
+          const { connectionId, deviceId, ...view } = candidate;
           return {
             userId: candidate.userId,
             sequence: candidate.sequence,
             connectionId,
             view: NotificationViewSchema.parse({
               ...view,
+              ...(deviceId ? { deviceId } : {}),
               id,
-              threadId: change.threadId,
+              threadId: change.type === "deviceConnected" ? null : change.threadId,
             }),
           };
         }),
@@ -210,6 +216,21 @@ export class NotificationStore {
       }
       case "run-failed":
         return null;
+      case "device-connected": {
+        if (!entry.deviceId) return "Notification names no device";
+        const cutoff = new Date(this.#now().getTime() - deviceConnectedNoticeLifetimeMs);
+        const active = await this.#database
+          .selectFrom("deviceConnectedNotices")
+          .innerJoin("devices", "devices.id", "deviceConnectedNotices.deviceId")
+          .select("deviceConnectedNotices.deviceId")
+          .where("deviceConnectedNotices.deviceId", "=", entry.deviceId)
+          .where("deviceConnectedNotices.ownerUserId", "=", entry.userId)
+          .where("deviceConnectedNotices.dismissedAt", "is", null)
+          .where("deviceConnectedNotices.connectedAt", ">", cutoff)
+          .where("devices.removedAt", "is", null)
+          .executeTakeFirst();
+        return active ? null : "Device connected notice is no longer active";
+      }
     }
   }
 
@@ -307,6 +328,7 @@ export class NotificationStore {
 }
 interface NotificationCandidate {
   readonly connectionId: string | null;
+  readonly deviceId?: DeviceId | null;
   readonly occurredAt: string;
   readonly sequence: string;
   readonly body: string;
@@ -323,6 +345,7 @@ async function candidatesFor(
   transaction: Transaction<DatabaseSchema>,
   change: NotificationTransition,
 ): Promise<readonly NotificationCandidate[]> {
+  if (change.type === "deviceConnected") return deviceConnectedCandidates(transaction, change);
   if (change.type === "requestChanged") return requestCandidates(transaction, change);
   if (change.type === "replyPublished")
     return replyCandidates(transaction, change, change.messageId, change.addressedToUserId);
@@ -362,6 +385,49 @@ async function candidatesFor(
     run.completedAt.toISOString(),
     run.revision,
   );
+}
+
+async function deviceConnectedCandidates(
+  transaction: Transaction<DatabaseSchema>,
+  change: Extract<NotificationTransition, { type: "deviceConnected" }>,
+): Promise<readonly NotificationCandidate[]> {
+  const row = await transaction
+    .selectFrom("deviceConnectedNotices")
+    .innerJoin("devices", "devices.id", "deviceConnectedNotices.deviceId")
+    .innerJoin("users", "users.id", "deviceConnectedNotices.ownerUserId")
+    .select([
+      "deviceConnectedNotices.deviceId",
+      "deviceConnectedNotices.ownerUserId",
+      "deviceConnectedNotices.deviceName as recordedName",
+      "deviceConnectedNotices.connectedAt",
+      "devices.name as deviceName",
+    ])
+    .where("deviceConnectedNotices.deviceId", "=", change.deviceId)
+    .where("deviceConnectedNotices.ownerUserId", "=", change.ownerUserId)
+    .where("deviceConnectedNotices.dismissedAt", "is", null)
+    .where("devices.removedAt", "is", null)
+    .where("users.disabledAt", "is", null)
+    .executeTakeFirst();
+  if (!row) return [];
+  const name = row.deviceName || row.recordedName;
+  const body =
+    plainTextExcerpt(`${name} connected`, notificationBodyMaxCharacters) ??
+    "A new device connected";
+  return [
+    {
+      body,
+      connectionId: null,
+      deviceId: row.deviceId,
+      kind: "device-connected",
+      messageId: null,
+      occurredAt: row.connectedAt.toISOString(),
+      requestId: null,
+      runId: null,
+      sequence: "0",
+      title: "Opensteer",
+      userId: row.ownerUserId,
+    },
+  ];
 }
 
 async function requestCandidates(
@@ -416,7 +482,7 @@ async function requestCandidates(
 /** A reply alerts only the person the Run answers directly. */
 async function replyCandidates(
   transaction: Transaction<DatabaseSchema>,
-  change: Pick<NotificationTransition, "threadId" | "runId">,
+  change: { readonly threadId: ThreadId; readonly runId: RunId | null },
   replyMessageId: MessageId,
   addressed?: UserId,
 ): Promise<readonly NotificationCandidate[]> {
@@ -472,7 +538,7 @@ async function replyCandidates(
 }
 async function failureCandidates(
   transaction: Transaction<DatabaseSchema>,
-  change: Pick<NotificationTransition, "threadId" | "runId">,
+  change: { readonly threadId: ThreadId; readonly runId: RunId | null },
   body: string,
   occurredAt: string,
   sequence: string,
@@ -504,7 +570,7 @@ async function failureCandidates(
  */
 async function personAnswered(
   transaction: Transaction<DatabaseSchema>,
-  change: Pick<NotificationTransition, "threadId" | "runId">,
+  change: { readonly threadId: ThreadId; readonly runId: RunId | null },
   addressedToUserId?: UserId,
 ): Promise<{
   readonly title: string;

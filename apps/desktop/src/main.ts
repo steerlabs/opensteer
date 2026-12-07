@@ -1106,6 +1106,7 @@ async function runDesktop(
     // Bind, retire and leave reach a Home the way the window does, with its own sign-in.
     hostApi: (deploymentId) => ownerHost(deploymentId),
     profileErasure,
+    erasePasswords: () => passwords.eraseVault(),
     log: reportEvent,
     browser: (input) =>
       startThisMacBrowser({
@@ -1776,6 +1777,7 @@ async function runDesktop(
       return selected ? DeploymentIdSchema.parse(selected) : null;
     },
     isEnabled: (deploymentId) => notificationPreferences.isEnabled(deploymentId),
+    localDeviceId: (deploymentId) => localRunner.runnerIdFor(deploymentId),
     onNotification: (deploymentId) => onMainNotification(deploymentId),
     presenter: notificationPresenter,
     transport: hostTransport,

@@ -20,6 +20,8 @@ import {
   canRespondToRequests,
   fullAccessOnThisMac,
   mutationIdempotencyKey,
+  removeOtherDevice,
+  type HostClient,
 } from "@opensteer/client/host";
 import {
   ownsComputerApps,
@@ -230,6 +232,75 @@ export function deviceRemovalCopy(input: {
       .join(" "),
     confirm: "Remove",
   };
+}
+
+/** Shared remove confirmation dialog for removing another device from this Opensteer. */
+export function DeviceRemoveDialog({
+  hostClient,
+  machine,
+  profiles,
+  onClose,
+  onRemoved,
+  onError,
+}: {
+  readonly hostClient: HostClient;
+  readonly machine: Pick<
+    MachineSummary,
+    "id" | "name" | "status" | "selfRunnerId" | "capabilities"
+  >;
+  readonly profiles: Parameters<typeof deviceRemovalProfiles>[1];
+  readonly onClose: () => void;
+  readonly onRemoved?: () => void;
+  readonly onError?: (message: string) => void;
+}) {
+  const titleId = useId();
+  const [removing, setRemoving] = useState(false);
+  const copy = deviceRemovalCopy({ machine, thisDevice: false, profiles });
+
+  const confirm = async () => {
+    setRemoving(true);
+    try {
+      await act(
+        hostClient,
+        { label: "remove this device", done: "removed", happened: "this device was removed" },
+        () => removeOtherDevice(hostClient, machine.id),
+      );
+      await hostClient.refresh();
+      onClose();
+      onRemoved?.();
+    } catch (reason) {
+      const message = failureWords(reason);
+      if (message) onError?.(message);
+      onClose();
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      footer={
+        <>
+          <button className="btn btn--ghost" disabled={removing} onClick={onClose} type="button">
+            Cancel
+          </button>
+          <button
+            className="btn btn--danger"
+            disabled={removing}
+            onClick={() => void confirm()}
+            type="button"
+          >
+            {removing ? "Removing…" : copy.confirm}
+          </button>
+        </>
+      }
+      labelledBy={titleId}
+      onClose={onClose}
+      title={<span id={titleId}>{copy.title}</span>}
+    >
+      <p>{copy.body}</p>
+    </Dialog>
+  );
 }
 
 function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
@@ -491,20 +562,11 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         );
         return;
       }
-      const result = await act(
+      await act(
         hostClient,
         { label: "remove this device", done: "removed", happened: "this device was removed" },
-        () =>
-          hostClient.dispatch({
-            idempotencyKey: mutationIdempotencyKey(`device-remove:${machine.id}`),
-            machineId: machine.id,
-            type: "machine.revoke",
-          }),
+        () => removeOtherDevice(hostClient, machine.id),
       );
-      if (result.type !== "machine.revoke") {
-        setError("Removing it didn’t finish.");
-        return;
-      }
       await hostClient.refresh();
       void navigate(devicesRoute);
     } catch (reason) {

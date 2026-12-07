@@ -9,7 +9,11 @@ import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import type { NotificationPublication } from "@opensteer/database";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
 import { z } from "zod";
-import { buildMobileThreadDeepLink, buildMobileNeedsYouDeepLink } from "@opensteer/core";
+import {
+  buildMobileDevicesDeepLink,
+  buildMobileThreadDeepLink,
+  buildMobileNeedsYouDeepLink,
+} from "@opensteer/core";
 import type { NotificationPreviewService } from "./notification-preview-service.js";
 import { sealNotificationPreview } from "./notification-preview.js";
 const maximumResponseBytes = 4 * 1_024;
@@ -25,7 +29,8 @@ export interface NotificationPublicationTarget {
   readonly hostCredential: string;
 }
 export interface NotificationPublicationClientOptions {
-  readonly previews?: Pick<NotificationPreviewService, "keys">;
+  readonly previews?: Pick<NotificationPreviewService, "keys"> &
+    Partial<Pick<NotificationPreviewService, "deviceInstallationIds">>;
   readonly deploymentId: DeploymentId;
   readonly fetch?: typeof globalThis.fetch;
   readonly hostInstanceId: HostInstanceId;
@@ -91,15 +96,24 @@ export class NotificationPublicationClient {
       };
     input.signal.throwIfAborted();
     const deepLink =
-      entry.threadId === null
-        ? buildMobileNeedsYouDeepLink(this.#deploymentId)
-        : buildMobileThreadDeepLink({
-            deploymentId: this.#deploymentId,
-            threadId: entry.threadId,
-            messageId: entry.kind === "reply-published" ? entry.messageId : null,
-            requestId: entry.kind === "request-opened" ? entry.requestId : null,
-          });
-    const keys = (await this.#previews?.keys(entry.userId, input.recipientAccountIds)) ?? [];
+      entry.kind === "device-connected"
+        ? buildMobileDevicesDeepLink(this.#deploymentId)
+        : entry.threadId === null
+          ? buildMobileNeedsYouDeepLink(this.#deploymentId)
+          : buildMobileThreadDeepLink({
+              deploymentId: this.#deploymentId,
+              threadId: entry.threadId,
+              messageId: entry.kind === "reply-published" ? entry.messageId : null,
+              requestId: entry.kind === "request-opened" ? entry.requestId : null,
+            });
+    const excludeInstallationIds =
+      entry.kind === "device-connected" && entry.deviceId
+        ? ((await this.#previews?.deviceInstallationIds?.(entry.userId, entry.deviceId)) ?? [])
+        : [];
+    const excluded = new Set(excludeInstallationIds);
+    const keys = (
+      (await this.#previews?.keys(entry.userId, input.recipientAccountIds)) ?? []
+    ).filter((key) => !excluded.has(key.installationId));
     const previews = keys.map((key) => ({
       accountId: key.accountId,
       installationId: key.installationId,
@@ -126,6 +140,7 @@ export class NotificationPublicationClient {
     const request: HostNotificationPublication = HostNotificationPublicationSchema.parse({
       deploymentId: this.#deploymentId,
       eventId: entry.eventId,
+      ...(excludeInstallationIds.length ? { excludeInstallationIds } : {}),
       expiresAt: entry.expiresAt.toISOString(),
       hostInstanceId: this.#hostInstanceId,
       kind: entry.kind,

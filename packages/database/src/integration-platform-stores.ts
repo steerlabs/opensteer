@@ -496,6 +496,26 @@ export async function revokeComputerConnectionsInTransaction(
         : { definitionId: connection.integrationDefinitionId }),
     });
   })();
+  if ("deviceId" in selector || "runnerId" in selector) {
+    const targetDeviceId =
+      "deviceId" in selector ? selector.deviceId : DeviceIdSchema.parse(selector.runnerId);
+    const policies = await transaction
+      .selectFrom("computerUsePolicies")
+      .select(["deploymentId", "ownerUserId", "runnerId"])
+      .where("runnerId", "=", targetDeviceId)
+      .orderBy("deploymentId", "asc")
+      .orderBy("ownerUserId", "asc")
+      .orderBy("runnerId", "asc")
+      // FOR UPDATE: device removal deletes its automatic app-approval policy.
+      .forUpdate()
+      .execute();
+    if (policies.length > 0) {
+      await transaction
+        .deleteFrom("computerUsePolicies")
+        .where("runnerId", "=", targetDeviceId)
+        .execute();
+    }
+  }
   const connectionIds = connections.map(({ id }) => id);
   const now = new Date();
   if (connectionIds.length > 0) {

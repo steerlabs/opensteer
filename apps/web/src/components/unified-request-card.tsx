@@ -12,7 +12,12 @@ import {
   type Request,
   type RequestSettlement,
 } from "@opensteer/core";
-import { mutationIdempotencyKey, requestDecision } from "@opensteer/client/host";
+import {
+  mutationIdempotencyKey,
+  removedDeviceForId,
+  removedDeviceLabel,
+  requestDecision,
+} from "@opensteer/client/host";
 import { turnOnDeviceAccess } from "@opensteer/client/computers";
 import { deviceAccess, isDevicePolicyCapability, type MachineSummary } from "@opensteer/protocol";
 import { capabilityName } from "./devices/device-access.js";
@@ -241,8 +246,12 @@ export function UnifiedRequestAction({
   }
 
   const deviceId = settlement.deviceId ?? null;
-  const deviceName = settlement.deviceName ?? "this device";
   const machine = deviceId ? snapshot.machines.find((entry) => entry.id === deviceId) : undefined;
+  const removedDevice =
+    !machine && deviceId ? removedDeviceForId(deviceId, snapshot.removedDevices) : null;
+  const deviceName = removedDevice
+    ? removedDeviceLabel(removedDevice.name)
+    : (settlement.deviceName ?? "this device");
   const evalState = machine ? evaluationStateForMachine(machine) : null;
   const needs = settlement.needs ?? [];
   const onThisDevice = deviceId !== null && desktopBridge !== null && hereId === deviceId;

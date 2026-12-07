@@ -560,6 +560,7 @@ const migrationProvider = {
       [dropDeploymentDirectoryMigrationName]: dropDeploymentDirectoryMigration,
       [oneOpensteerPerAccountMigrationName]: oneOpensteerPerAccountMigration,
       "0048_auth_session_sign_in_provider": authSessionSignInProviderMigration,
+      "0049_device_connected_notifications": deviceConnectedNotificationsMigration,
     };
   },
 };
@@ -892,5 +893,17 @@ export const authSessionSignInProviderMigration: Migration = {
         add column if not exists sign_in_provider text
           check (sign_in_provider is null or sign_in_provider in ('apple', 'google'))
     `.execute(database);
+/** Allow device-connected push alerts (threadless, targeting the Devices page). */
+export const deviceConnectedNotificationsMigration: Migration = {
+  async up(database) {
+    for (const table of ["notification_publications", "notification_deliveries"]) {
+      await sql`alter table ${sql.table(table)}
+      drop constraint ${sql.id(`${table}_kind_check`)},
+      add constraint ${sql.id(`${table}_kind_check`)} check(kind in ('reply-published','request-opened','run-failed','device-connected','report-published','run-completed','run-interrupted','team-message','team-agent-needs-you','team-agent-completed','team-notice','team-ready')),
+      drop constraint ${sql.id(`${table}_target_check`)},
+      add constraint ${sql.id(`${table}_target_check`)} check((kind like 'team-%' and thread_id is null and team_target is not null) or (kind in ('device-connected','request-opened') and thread_id is null and team_target is null) or (kind not like 'team-%' and kind <> 'device-connected' and thread_id is not null and team_target is null))`.execute(
+        database,
+      );
+    }
   },
 };

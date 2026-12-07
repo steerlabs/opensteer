@@ -9,6 +9,7 @@ import {
   appServerControls,
   appStatus,
   markColorPaint,
+  resolveDeviceDisplayName,
   sameAppOrigin,
   type AppStatus,
   type HostClient,
@@ -232,13 +233,17 @@ const AppRow = memo(function AppRow(props: {
   const { app, hostClient, list, surfaces } = props;
   const busy = props.pending !== null;
   const [naming, setNaming] = useState<string | null>(null);
-  // Which computer runs it is worth saying only once there is more than one.
+  // Which computer runs it is worth saying only once there is more than one, or if removed.
   const selectComputer = useCallback(
-    (snapshot: HostSnapshot) =>
-      snapshot.machines.length > 1
-        ? (snapshot.machines.find((machine) => machine.id === app.computerId)?.name ??
-          "Removed computer")
-        : null,
+    (snapshot: HostSnapshot) => {
+      const name = resolveDeviceDisplayName({
+        deviceId: app.computerId,
+        machines: snapshot.machines,
+        removedDevices: snapshot.removedDevices,
+      });
+      if (name && name.endsWith(" (removed)")) return name;
+      return snapshot.machines.length > 1 ? (name ?? "Removed computer") : null;
+    },
     [app.computerId],
   );
   const computer = useHostSelector(hostClient, selectComputer);

@@ -2789,6 +2789,12 @@ export async function createHostServer(
           }),
         );
         return { type: command.type };
+      case "machine.notice.dismiss":
+        await dependencies.store.dismissDeviceConnectedNotice({
+          deviceId: command.machineId,
+          ownerId: userId,
+        });
+        return { type: command.type };
       case "machine.access.update": {
         const deviceId =
           "deviceId" in command

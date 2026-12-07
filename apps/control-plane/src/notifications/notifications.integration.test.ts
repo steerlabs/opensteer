@@ -1,4 +1,4 @@
-import { notificationCollapseId } from "./notification-message.js";
+import { notificationCollapseId, notificationMessage } from "./notification-message.js";
 import {
   ControlPlaneAccountIdSchema,
   HostNotificationPublicationSchema,
@@ -609,6 +609,50 @@ integration("control-plane notification boundary", () => {
     await expect(
       reached(publication({ kind: "run-completed", requestId: null, runId: createId("run") })),
     ).resolves.toBe("install-outcomes01");
+  });
+
+  it("delivers device-connected push alerts to other phones and excludes the newly connected installation", async () => {
+    await registerPhone({
+      accountId: ownerId,
+      approvalsEnabled: true,
+      installationId: "install-existing-01",
+      runOutcomesEnabled: false,
+    });
+    await registerPhone({
+      accountId: ownerId,
+      approvalsEnabled: true,
+      installationId: "install-newphone-02",
+      runOutcomesEnabled: true,
+    });
+    const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
+    const published = HostNotificationPublicationSchema.parse({
+      deploymentId,
+      eventId: createId("event"),
+      excludeInstallationIds: ["install-newphone-02"],
+      expiresAt: new Date(now.getTime() + 120_000).toISOString(),
+      hostInstanceId,
+      kind: "device-connected",
+      notificationId: createId("notification"),
+      occurredAt: now.toISOString(),
+      recipientAccountIds: [ownerId],
+      requestId: null,
+      runId: null,
+      schemaVersion: 1,
+      sequence: "0",
+      threadId: null,
+    });
+    await expect(notifications.ingest(authority, published)).resolves.toEqual({ deliveries: 1 });
+    const claimed = await notifications.claimDueDeliveries({ now });
+    expect(claimed).toHaveLength(1);
+    expect(claimed[0]?.installationId).toBe("install-existing-01");
+    const message = notificationMessage({
+      deploymentId: claimed[0]!.deploymentId,
+      kind: claimed[0]!.kind,
+      requestId: claimed[0]!.requestId,
+      threadId: claimed[0]!.threadId,
+    });
+    expect(message.data.deepLink).toBe(`com.opensteer.mobile:/deployments/${deploymentId}/devices`);
+    expect(message.body).toBe("A new device connected");
   });
 
   it("drops a publication whose freshness window has already closed", async () => {

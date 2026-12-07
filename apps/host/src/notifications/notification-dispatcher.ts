@@ -58,6 +58,7 @@ interface PublicationAttempt {
 }
 
 const replyPushGraceMilliseconds = 5_000;
+const deviceConnectedPushGraceMilliseconds = 3_000;
 const retryDelays = [1_000, 2_000, 4_000, 8_000, 16_000] as const;
 
 /** Best-effort alerts belong to this process; the conversation remains durable. */
@@ -203,6 +204,8 @@ export class NotificationDispatcher {
     try {
       if (entry.kind === "reply-published")
         await (this.#options.wait ?? delay)(replyPushGraceMilliseconds, signal);
+      else if (entry.kind === "device-connected")
+        await (this.#options.wait ?? delay)(deviceConnectedPushGraceMilliseconds, signal);
       await withTimeout(
         this.#options.ready,
         Math.max(0, entry.expiresAt.getTime() - this.#now().getTime()),

@@ -4,6 +4,7 @@ import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type {
   AgentSessionId,
   DeploymentId,
+  DeviceId,
   EnvironmentId,
   ExecutionNodeId,
   MessageId,
@@ -12,6 +13,7 @@ import type {
   RunId,
   RunnerId,
   ThreadId,
+  UserId,
 } from "@opensteer/core";
 import {
   PersonalChangeSchema,
@@ -122,6 +124,11 @@ export type PersonalCommitReaction =
   | { readonly type: "deadlinesChanged" }
   | { readonly type: "grantsRevoked"; readonly grants: readonly RevokedRunGrant[] }
   | { readonly type: "runnerRevoked"; readonly runnerId: RunnerId }
+  | {
+      readonly type: "deviceConnected";
+      readonly deviceId: DeviceId;
+      readonly ownerUserId: UserId;
+    }
   | { readonly type: "triggerSchedulesChanged" }
   | { readonly type: "triggerPaused" }
   | { readonly type: "watchesChanged"; readonly environmentId: EnvironmentId }
@@ -694,10 +701,8 @@ export type PersonalMutation = Pick<
 >;
 
 /** The Personal mutation this transaction commits, if it is one. */
-export function activePersonalMutation(
-  tx: PersonalMutationTransaction,
-): PersonalMutation | undefined {
-  return active.get(tx);
+export function activePersonalMutation(tx: Kysely<DatabaseSchema>): PersonalMutation | undefined {
+  return active.get(tx as PersonalMutationTransaction);
 }
 
 export function markOwnWorkChanged(tx: PersonalMutationTransaction, threadId: ThreadId) {

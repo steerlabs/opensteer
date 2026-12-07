@@ -10,11 +10,14 @@ import type { EnvironmentSummary, HarnessSummary } from "./client.js";
 import {
   executionComputerForEnvironment,
   executionComputers,
+  removedDeviceLabel,
   resolveComposerEnvironmentId,
   resolveComposerExecution,
+  resolveDeviceDisplayName,
   selectionForExecutionComputer,
   showTaskComputerLabel,
 } from "./execution-computers.js";
+import { visibleDeviceConnectedNotices } from "../computers/computers.js";
 import { threadPlacementOptions } from "./thread-placement.js";
 
 function makeEnvironment(
@@ -502,6 +505,81 @@ describe("executionComputers", () => {
       name: "Old MacBook",
       online: false,
     });
+    const removedDeviceId = "dev_11111111-1111-4111-8111-111111111111" as never;
+    const removedEnvId = "env_22222222-2222-4222-8222-222222222222" as never;
+    const removedDevices = [
+      {
+        id: removedDeviceId,
+        name: "Tim's iMac",
+        runnerId: null,
+        environmentIds: [removedEnvId],
+        removedAt: "2026-12-01T00:00:00.000Z",
+      },
+    ];
+    expect(
+      executionComputerForEnvironment({
+        environmentId: removedEnvId,
+        environments: [homeEnv],
+        fallbackName: "Unavailable work location",
+        machines: [],
+        removedDevices,
+      }),
+    ).toMatchObject({
+      canExecuteTasks: false,
+      detail: "Removed",
+      name: "Tim's iMac (removed)",
+    });
+    expect(removedDeviceLabel("Tim's iMac")).toBe("Tim's iMac (removed)");
+    expect(removedDeviceLabel("Tim's iMac (removed)")).toBe("Tim's iMac (removed)");
+    expect(
+      resolveDeviceDisplayName({
+        deviceId: removedDeviceId,
+        machines: [],
+        removedDevices,
+      }),
+    ).toBe("Tim's iMac (removed)");
+    expect(
+      visibleDeviceConnectedNotices(
+        [
+          {
+            deviceId: removedDeviceId,
+            name: "Tim's iMac",
+            connectedAt: "2026-12-06T00:00:00.000Z",
+          },
+          {
+            deviceId: "dev_33333333-3333-4333-8333-333333333333" as never,
+            name: "Old Mac",
+            connectedAt: "2026-11-20T00:00:00.000Z",
+          },
+        ],
+        removedDeviceId,
+        new Date("2026-12-07T00:00:00.000Z"),
+      ),
+    ).toEqual([]);
+    expect(
+      visibleDeviceConnectedNotices(
+        [
+          {
+            deviceId: removedDeviceId,
+            name: "Tim's iMac",
+            connectedAt: "2026-12-06T00:00:00.000Z",
+          },
+          {
+            deviceId: "dev_33333333-3333-4333-8333-333333333333" as never,
+            name: "Old Mac",
+            connectedAt: "2026-11-20T00:00:00.000Z",
+          },
+        ],
+        "dev_99999999-9999-4999-8999-999999999999",
+        new Date("2026-12-07T00:00:00.000Z"),
+      ),
+    ).toEqual([
+      {
+        deviceId: removedDeviceId,
+        name: "Tim's iMac",
+        connectedAt: "2026-12-06T00:00:00.000Z",
+      },
+    ]);
   });
 
   it("resolves composer environment from explicit pick, remembered selection, or Home default", () => {
