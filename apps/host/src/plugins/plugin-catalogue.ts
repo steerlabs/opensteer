@@ -181,15 +181,13 @@ export class PluginCatalogue {
     ]);
     const versions = rows
       .filter((row) => row.prunedAt === null)
-      .map(
-        (row): PluginVersionView => ({
-          version: row.version,
-          id: row.sandbox?.deploymentId ?? String(row.version),
-          createdAt: row.createdAt.toISOString(),
-          active: row.version === plugin?.activeVersion,
-          author: row.author,
-        }),
-      );
+      .map((row): PluginVersionView => ({
+        version: row.version,
+        id: row.sandbox?.deploymentId ?? String(row.version),
+        createdAt: row.createdAt.toISOString(),
+        active: row.version === plugin?.activeVersion,
+        author: row.author,
+      }));
     const result = keysetPage(versions, versionKey, {
       scope: `versions/${pluginId}`,
       ...(page.cursor ? { cursor: page.cursor } : {}),

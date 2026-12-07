@@ -4,9 +4,7 @@ import { OpensteerError } from "@opensteer/core";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
 import type { SandboxFiles } from "./engine-protocol.js";
 
-export async function pluginSourceFiles(
-  directory: string,
-): Promise<SandboxFiles> {
+export async function pluginSourceFiles(directory: string): Promise<SandboxFiles> {
   const files: SandboxFiles["files"][number][] = [];
   const visit = async (path: string, prefix: string) => {
     for (const entry of await readdir(path, { withFileTypes: true })) {
