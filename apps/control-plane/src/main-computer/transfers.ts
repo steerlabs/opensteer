@@ -441,11 +441,13 @@ export class DeploymentTransferService {
         open?.target === null || open === undefined
           ? null
           : TransferTargetSchema.parse(open.target);
+      const targetedHere =
+        open?.kind === "restore" ||
+        (target?.kind === "cloud-computer" && target.computerId === computerId);
+      if (!open || open.state !== "ready" || !targetedHere) return undefined;
       if (
-        !open ||
-        open.state !== "ready" ||
-        target?.kind !== "cloud-computer" ||
-        target.computerId !== computerId
+        open.kind === "restore" &&
+        !(await deploymentTakeover(tx, deploymentId, this.#now()))?.allowed
       )
         return undefined;
       const transfer = await lockTransfer(tx, open.id, deploymentId);
