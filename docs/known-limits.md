@@ -18,6 +18,12 @@
   shows no `share`.
 - **A batch of direct plugin calls uses one runtime.** Call a composite plugin's sandbox tools
   and server tools in separate operations.
+- **A plugin keeps its sandbox once it has one.** Publishing or activating a later version
+  without a sandbox is refused, because the engine cannot switch a sandbox off while its
+  schedules, webhooks and tools exist. Remove the plugin to drop its sandbox.
+- **Disconnecting an agent does not end what a plugin does with its own connection.** What a
+  plugin does with its own connection is ended by disconnecting the plugin, not the agent that
+  called its tool.
 - **Opensteer can stop what happens next, not undo what was done.** That includes everything the
   person's own agents did for a connected agent with `tasks`, and anything an agent copied out.
 - **What a confirmed Stop proves.** A confirmed Stop proves that the engine and every process of
