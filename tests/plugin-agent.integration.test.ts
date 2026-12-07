@@ -27,6 +27,7 @@ import {
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
+  PluginStore,
   type PluginExecutionRecord,
   TriggerStore,
   AgentConnectionStore,
@@ -2484,6 +2485,94 @@ test("removing a Workspace plugin scrubs resolved account Requests and completed
     expect((await store.requests.get(unsettled.id))?.presentation).toMatchObject({
       title: "Plugin data expired",
     });
+  } finally {
+    await maintenance.close();
+  }
+});
+
+test("retention still names a Workspace plugin removed before its versions had numbers, by the deployments its author map lists", async () => {
+  const caller = await run();
+  const installed = await service.install(
+    {
+      kind: "files",
+      name: "Workspace removed earlier fixture",
+      files: pluginFixtureFiles(1, ["calendarmcp.googleapis.com"]),
+      publication: await home.publication("Workspace removed earlier fixture"),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error("Workspace fixture did not install");
+  const pluginId = installed.plugin.id;
+  const canary = "Synthetic private Workspace content";
+  // Its other account's Request names no Workspace site: only the plugin's ID ties it to Workspace.
+  const { request } = await store.requests.create({
+    callId: "removed-earlier-account",
+    kind: "plugin.account",
+    mode: "durable",
+    originatingRunId: caller.claims.runId,
+    originatingThreadId: caller.thread.id,
+    requestedBy: caller.userId,
+    requiredActor: "owner",
+    payload: {
+      kind: "plugin.account",
+      plugin: pluginId,
+      requirement: "other-account",
+      scope: "user",
+      consent: { digest: "c".repeat(64), sites: ["api.fixture.invalid"], credential: "sealed" },
+    },
+    presentation: {
+      kind: "external",
+      title: "Another account",
+      detail: canary,
+      subject: { kind: "plugin.account", id: pluginId },
+    },
+  });
+  // The Home as an earlier removal left it: the engine's app and the plugin's row both gone, its
+  // deployments kept as history, and the author map still listing them by deployment.
+  await service.remove({ plugin: pluginId }, ownerContext);
+  expect(await new PluginStore(database).remove(caller.userId, pluginId)).toBe(true);
+  expect(
+    await database
+      .selectFrom("pluginVersions")
+      .select("version")
+      .where("pluginId", "=", pluginId)
+      .execute(),
+  ).toEqual([]);
+  await database
+    .insertInto("pluginAgentSettings")
+    .values({
+      ownerUserId: caller.userId,
+      pluginId,
+      access: "all",
+      author: "agent",
+      versionAuthors: jsonValue({ [installed.version.id]: "agent" }),
+    })
+    .onConflict((c) =>
+      c
+        .columns(["ownerUserId", "pluginId"])
+        .doUpdateSet({ versionAuthors: jsonValue({ [installed.version.id]: "agent" }) }),
+    )
+    .execute();
+  await store.requests.settlePluginRequest({
+    requestId: request.id,
+    decision: "declined",
+    resolvedBy: caller.userId,
+  });
+  await database
+    .updateTable("requests")
+    .set({ createdAt: new Date(Date.now() - 8 * 24 * 60 * 60_000) })
+    .where("id", "=", request.id)
+    .execute();
+  expect(JSON.stringify(await store.requests.get(request.id))).toContain(canary);
+  const maintenance = createPluginExecutions(service);
+  try {
+    await maintenance.startWorkspacePayloadRetention(7);
+    const receipt = await store.requests.get(request.id);
+    expect(receipt).toMatchObject({
+      status: "declined",
+      presentation: { title: "Plugin data expired" },
+    });
+    expect(JSON.stringify(receipt)).not.toContain(canary);
   } finally {
     await maintenance.close();
   }
