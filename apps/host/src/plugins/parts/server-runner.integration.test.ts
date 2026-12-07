@@ -377,7 +377,7 @@ async function startRunner(
   const token = await enrollmentToken(host, {
     name,
     allowedModules: ["agents", "integrations"],
-    idempotencyKey: name,
+    idempotencyKey: `runner-${name.toLowerCase().replaceAll(" ", "-")}`,
   });
   const fixtureHome = join(work, "home");
   const fixtureTemp = join(work, "temp");
