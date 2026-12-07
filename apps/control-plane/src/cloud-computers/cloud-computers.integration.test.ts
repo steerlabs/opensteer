@@ -1017,7 +1017,6 @@ integration("Cloud Computer Account service", () => {
     await expect(directory.listDeployments(account.id)).resolves.toMatchObject([
       {
         id: identity.deploymentId,
-        access: "owner",
         canonicalOrigin: `https://${first!.hostname}`,
         reachability: "canonical",
         authorityEnvelope: { document: { deploymentShape: { kind: "personal" } } },

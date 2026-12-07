@@ -500,7 +500,7 @@ integration("hosted OAuth broker durable boundary", () => {
       const appFinish = mode !== "session";
       const { database, now, deploymentId, store } = storeFixture;
       let brokerNow = now;
-      const memberId = storeFixture.accountId;
+      const ownerId = storeFixture.accountId;
       const binding = (await store.deploymentBinding(deploymentId))!;
       const oauth = brokerProviderFixture("google").oauth;
       const exchange = Promise.withResolvers<Response>();
@@ -544,7 +544,7 @@ integration("hosted OAuth broker durable boundary", () => {
           clientSurface: appFinish ? "desktop" : "web",
           ...(appFinish ? { finish: "app" as const } : {}),
           binding: {
-            accountSubject: { issuer: "https://accounts.opensteer.test", subject: memberId },
+            accountSubject: { issuer: "https://accounts.opensteer.test", subject: ownerId },
             accountLinkGeneration: "g".repeat(43),
             requirementDigest: "r".repeat(43),
             deploymentAuthorityDigest: hostedOAuthDeploymentAuthorityDigest(binding),
@@ -555,8 +555,10 @@ integration("hosted OAuth broker durable boundary", () => {
       );
       const ticket = new URL(created.launchUrl).searchParams.get("ticket")!;
       if (!appFinish) {
+        // Anyone but the owner is refused, and the attempt stays ready for the owner.
+        const strangerId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
         await expect(
-          broker.launchAuthorization(storeFixture.accountId, attemptId, ticket),
+          broker.launchAuthorization(strangerId, attemptId, ticket),
         ).rejects.toMatchObject({ refusalReason: "account-mismatch" });
         expect(await broker.inspectLaunch(attemptId, ticket)).toMatchObject({ status: "ready" });
         expect((await store.getAttemptForHost(deploymentId, attemptId, now))!.status).toBe(
@@ -564,7 +566,7 @@ integration("hosted OAuth broker durable boundary", () => {
         );
       }
       const authorizationUrl = new URL(
-        await broker.launchAuthorization(appFinish ? null : memberId, attemptId, ticket),
+        await broker.launchAuthorization(appFinish ? null : ownerId, attemptId, ticket),
       );
       expect(await broker.inspectLaunch(attemptId, ticket)).toEqual({ status: "used" });
       expect(await broker.inspectLaunch(attemptId, "X".repeat(43))).toEqual({ status: "invalid" });

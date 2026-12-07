@@ -2159,6 +2159,7 @@ integration("notification decision boundary", () => {
         storeFixture;
       const fixture = await createFixture("no-account", true);
       await database.deleteFrom("authAccounts").where("userId", "=", fixture.ownerId).execute();
+      await database.deleteFrom("personalRemoteAccountLink").execute();
       await appendRunFailed(fixture);
       expect((await decideCommitted(fixture)).decided).toHaveLength(1);
       await expect(notifications.accountSubjects(fixture.ownerId)).resolves.toEqual([]);

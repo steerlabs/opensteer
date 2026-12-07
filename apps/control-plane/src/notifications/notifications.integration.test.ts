@@ -219,7 +219,6 @@ integration("control-plane notification boundary", () => {
         notification_publications,
         notification_deliveries,
         notification_devices,
-        deployment_directory_entries,
         deployment_credentials,
         deployments,
         users
@@ -360,7 +359,7 @@ integration("control-plane notification boundary", () => {
       { accountId: ownerId, installationId, preview },
     ]);
     const sent = await sendDue();
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(2);
     expect(sent.filter((input) => input.message.data.preview !== undefined)).toHaveLength(1);
     expect(
       sent.find((input) => input.message.data.preview !== undefined)?.message.data,
@@ -944,7 +943,10 @@ integration("control-plane notification boundary", () => {
 
   it("reaches every device the owner registered", async () => {
     for (let index = 0; index < 16; index += 1) {
-      await registerPhone({ accountId: ownerId, installationId: `install-fan-${index}` });
+      await registerPhone({
+        accountId: ownerId,
+        installationId: `install-fan-${String(index).padStart(6, "0")}`,
+      });
     }
     const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
 

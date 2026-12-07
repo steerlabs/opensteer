@@ -256,7 +256,7 @@ integration("Personal remote Account PostgreSQL boundary", () => {
         await app.close();
       }
       await expect(directory.listDeployments(ownerA)).resolves.toMatchObject([
-        { access: "owner", id: host.authority.deploymentId, lifecycle: "active" },
+        { id: host.authority.deploymentId, lifecycle: "active" },
       ]);
       await expect(service.completeLink(ownerA, request)).rejects.toMatchObject({
         code: "conflict",
@@ -623,7 +623,6 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     // Clients reach it at its own address, as they reach a team; there is no route.
     await expect(directory.listDeployments(ownerA)).resolves.toMatchObject([
       {
-        access: "owner",
         canonicalOrigin: home,
         id: host.authority.deploymentId,
         reachability: "canonical",
@@ -794,7 +793,7 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     };
     await service.activateLink(`Bearer ${openCompletion(second).hostCredential}`, secondActivation);
     await expect(directory.listDeployments(ownerB)).resolves.toMatchObject([
-      { access: "owner", id: host.authority.deploymentId, lifecycle: "active" },
+      { id: host.authority.deploymentId, lifecycle: "active" },
     ]);
   });
 
