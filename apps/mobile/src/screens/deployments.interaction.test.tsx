@@ -364,7 +364,6 @@ describe("DeploymentsScreen", () => {
         status: "ready",
         unavailable: [
           {
-            accountAccess: "owner",
             deploymentId: dep1,
             name: "Tim's MacBook Pro",
             reason: "host-unavailable",

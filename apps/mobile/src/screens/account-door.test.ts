@@ -111,7 +111,7 @@ describe("Deployments presentation", () => {
     ).toBe("unreachable");
   });
 
-  it("shows the chooser when more than one openable entry exists or when pushed from Account", () => {
+  it("lists entries when more than one openable entry is still held", () => {
     const first = row();
     const second = row({
       deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000002"),
@@ -121,15 +121,6 @@ describe("Deployments presentation", () => {
       deploymentsPresentation({
         directoryStatus: "ready",
         hasAccountIdentity: true,
-        rows: [first, second],
-        unavailableCount: 0,
-      }),
-    ).toBe("list");
-    expect(
-      deploymentsPresentation({
-        directoryStatus: "ready",
-        hasAccountIdentity: true,
-        pushed: true,
         rows: [first, second],
         unavailableCount: 0,
       }),

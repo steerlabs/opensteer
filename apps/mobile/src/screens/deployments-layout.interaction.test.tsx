@@ -389,16 +389,13 @@ describe("a failure line above the Homes list", () => {
       });
 });
 
-/*
- * The list of Homes' bar, decided by whether the list can go back. What can go wrong: pushed from
- * a Home's own page it keeps the root's Settings beside Back, or as the root it loses Settings.
- */
+/* The list of Homes' bar: it is only ever the stack's root, so it always carries Settings. */
 describe("the list of Homes' bar", () => {
-  function bar(canGoBack: boolean) {
+  function bar() {
     const navigate = vi.fn();
-    const options = deploymentsOptions({ navigation: { canGoBack: () => canGoBack, navigate } });
+    const options = deploymentsOptions({ navigation: { navigate } });
     const items = (side: "unstable_headerLeftItems" | "unstable_headerRightItems") =>
-      (options[side]?.({ canGoBack }) ?? []) as readonly {
+      (options[side]?.({ canGoBack: false }) ?? []) as readonly {
         readonly label: string;
         readonly onPress: () => void;
       }[];
@@ -406,7 +403,7 @@ describe("the list of Homes' bar", () => {
   }
 
   it("carries Settings and no Add button as the stack's root, under the large title", () => {
-    const { items, navigate, options } = bar(false);
+    const { items, navigate, options } = bar();
     expect(options).toMatchObject({
       headerLargeTitle: true,
       title: "Choose where to open Opensteer",
@@ -415,12 +412,5 @@ describe("the list of Homes' bar", () => {
     expect(items("unstable_headerRightItems")).toEqual([]);
     items("unstable_headerLeftItems")[0]!.onPress();
     expect(navigate.mock.calls).toEqual([["Settings"]]);
-  });
-
-  it("leaves the native Back and no Add button where it was pushed, with no Settings", () => {
-    const { items, options } = bar(true);
-    expect(options.headerLeft).toBeUndefined();
-    expect(items("unstable_headerLeftItems")).toEqual([]);
-    expect(items("unstable_headerRightItems")).toEqual([]);
   });
 });

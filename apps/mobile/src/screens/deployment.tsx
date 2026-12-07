@@ -10,7 +10,6 @@ import { failureWords } from "../ui/client-feedback.js";
 import { useHostValue, useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
 import { useAttachedHost } from "./deployment-gate.js";
-import { deploymentsTitle } from "./deployments-title.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { signOutAccountInOrder } from "./settings-model.js";
@@ -19,13 +18,12 @@ export type DeploymentScreenProps = StaticScreenProps<{ readonly deploymentId: s
 
 /** Where a row of the Account screen leads; every row pushes a page. */
 export type AccountDestination =
-  | { readonly name: "Deployments" }
   | { readonly name: "Settings"; readonly deploymentId: string }
   | { readonly name: "SettingsDevices"; readonly deploymentId: string };
 
 /**
  * The Account screen opened from the drawer footer: avatar, name, email, Devices, Settings,
- * the legacy chooser only when this phone has more than one entry, and Sign out.
+ * and Sign out.
  *
  * Renders without waiting for the main computer to be reachable so signing out or switching
  * still works while the main computer is asleep or offline.
@@ -116,9 +114,6 @@ export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
 
   const open = (to: AccountDestination): void => {
     switch (to.name) {
-      case "Deployments":
-        navigation.dispatch(StackActions.push("Deployments"));
-        return;
       case "Settings":
         navigation.dispatch(StackActions.push("Settings", { deploymentId: to.deploymentId }));
         return;
@@ -136,7 +131,6 @@ export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
         canSignOut,
         deploymentId,
         error,
-        hasSeveral: rows.length > 1,
         onOpen: open,
         onSignIn: signIn,
         onSignOut: signOut,
@@ -153,7 +147,6 @@ export function accountScreenSections(input: {
   readonly canSignOut: boolean;
   readonly deploymentId: string;
   readonly error: string | null;
-  readonly hasSeveral: boolean;
   readonly onOpen: (to: AccountDestination) => void;
   readonly onSignIn: () => void;
   readonly onSignOut: () => void;
@@ -219,18 +212,6 @@ export function accountScreenSections(input: {
           opens: true,
           onPress: () => input.onOpen({ name: "Settings", deploymentId: input.deploymentId }),
         },
-        ...(input.hasSeveral
-          ? [
-              {
-                key: "chooser",
-                kind: "button" as const,
-                label: deploymentsTitle,
-                symbol: "list.bullet" as const,
-                opens: true,
-                onPress: () => input.onOpen({ name: "Deployments" }),
-              },
-            ]
-          : []),
       ],
     },
   ];

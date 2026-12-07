@@ -834,7 +834,6 @@ it("walks a Mac app to a Home its Account lists at a canonical origin, up to thi
     const catalog = DeploymentCatalogSchema.parse({
       deployments: [
         {
-          accountAccess: "owner",
           authority: descriptor.authority,
           bootstrapMethods: descriptor.bootstrapMethods,
           capabilities: descriptor.capabilities,

@@ -31,15 +31,9 @@ export interface NotificationSettingsActionModel extends SettingsActionBase {
   readonly kind: "open-settings" | "request-permission" | "retry-notifications";
 }
 
-export interface DeploymentSettingsActionModel extends SettingsActionBase {
-  readonly kind: "switch-deployment";
-}
-
-export type SettingsActionModel =
-  AccountSettingsActionModel | DeploymentSettingsActionModel | NotificationSettingsActionModel;
+export type SettingsActionModel = AccountSettingsActionModel | NotificationSettingsActionModel;
 
 export interface DeploymentSettingsModel {
-  readonly action: DeploymentSettingsActionModel;
   /** The deployment's identity mark, or null when none is selected to draw. */
   readonly mark: DeploymentMark | null;
   readonly status: string;
@@ -115,14 +109,12 @@ type AccountState = DesktopAccountAuthState["account"];
 export function deploymentSettingsModel(row: DeploymentRow | null): DeploymentSettingsModel {
   if (row === null) {
     return {
-      action: { disabled: false, kind: "switch-deployment", label: "Choose" },
       mark: null,
       status: "Choose where your work is running.",
       title: "No main computer selected",
     };
   }
   return {
-    action: { disabled: false, kind: "switch-deployment", label: "Switch" },
     mark: deploymentMark(row),
     status: deploymentStatusLabel(row.status),
     title: row.name,

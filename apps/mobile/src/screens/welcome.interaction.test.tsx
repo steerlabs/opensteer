@@ -233,7 +233,6 @@ describe("Welcome and root states", () => {
             signedInAs: "alex@example.com",
             unavailable: [
               {
-                accountAccess: "owner",
                 deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
                 name: "Tim's MacBook Pro",
                 reason: "host-unavailable",

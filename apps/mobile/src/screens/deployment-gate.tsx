@@ -99,12 +99,10 @@ export function DeploymentGate(props: {
       })
       .finally(() => setWorking(false));
   };
-  // Back on a route a person came to; Switch computer where this is the root and more than one exists.
+  // Back on a route a person came to.
   const away: ConnectionGateButton | null = navigation.canGoBack()
     ? { label: "Back", onPress: () => navigation.goBack() }
-    : rows.length > 1
-      ? { label: "Switch computer", onPress: () => navigation.navigate("Deployments") }
-      : null;
+    : null;
   const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
   const insets = useContentInsets();
   // The safe-area provider stands outside the stack: under an opaque bar its top inset is still the

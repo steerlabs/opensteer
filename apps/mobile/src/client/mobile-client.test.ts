@@ -1572,7 +1572,6 @@ describe("MobileClient Account directory state", () => {
     });
     const unavailable = [
       {
-        accountAccess: "owner" as const,
         deploymentId: DeploymentIdSchema.parse(serverId),
         name: "Unavailable Host",
         reason: "host-unavailable" as const,
@@ -1605,7 +1604,6 @@ describe("MobileClient Account directory state", () => {
       readonly ownedDeploymentIds: readonly never[];
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly {
-        readonly accountAccess: "owner";
         readonly deploymentId: ReturnType<typeof DeploymentIdSchema.parse>;
         readonly name: string;
         readonly reason: "host-unavailable";
@@ -1628,7 +1626,6 @@ describe("MobileClient Account directory state", () => {
       syncedDeploymentIds: [],
       unavailable: [
         {
-          accountAccess: "owner",
           deploymentId: DeploymentIdSchema.parse(serverId),
           name: "Prior Account Host",
           reason: "host-unavailable",
@@ -3993,7 +3990,6 @@ describe("pending computer destination", () => {
                 {
                   deploymentId: DeploymentIdSchema.parse(serverId),
                   name: "Mac",
-                  accountAccess: "owner",
                   reason: "host-unavailable",
                 },
               ]
