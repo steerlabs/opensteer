@@ -193,7 +193,7 @@ describe("the plugin page bridge", () => {
     await expect(f.rpc("tasks.list")).rejects.toMatchObject({ reason: "unknown-method" });
   });
 
-  it("bounds in-flight calls at the shared entry until Home tools settle", async () => {
+  it("answers own tools while twelve Home calls are in flight", async () => {
     const f = fixture();
     f.enable();
     const result =
@@ -201,13 +201,15 @@ describe("the plugin page bridge", () => {
         Awaited<ReturnType<AppBridgeServiceOptions["agentTools"]["callInternalToolResult"]>>
       >();
     f.agentTools.callInternalToolResult.mockReturnValue(result.promise);
-    const pending = Array.from({ length: 8 }, () => f.rpc("home.tools.call", toolInput));
-    await expect(f.rpc("tools.call", { name: "greet", input: {} })).rejects.toMatchObject({
-      reason: "plugin-tool-concurrency-limit",
+    const pending = Array.from({ length: 12 }, () => f.rpc("home.tools.call", toolInput));
+    await expect(f.rpc("tools.call", { name: "greet", input: {} })).resolves.toEqual({
+      greeting: "Hello",
     });
     expect(await f.rpc("kv.get", { key: "draft" })).toEqual({ entry: null });
-    result.resolve({ structuredContent: { requests: [] }, content: [] });
-    await Promise.all(pending);
+    expect(f.agentTools.callInternalToolResult).toHaveBeenCalledTimes(pending.length);
+    const answer = { structuredContent: { requests: [] }, content: [] };
+    result.resolve(answer);
+    expect(await Promise.all(pending)).toEqual(pending.map(() => answer));
     expect(await f.rpc("tools.call", { name: "greet", input: {} })).toEqual({ greeting: "Hello" });
   });
 
