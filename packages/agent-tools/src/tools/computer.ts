@@ -107,8 +107,8 @@ export const computer_access_request = defineAgentTool({
   input: z.strictObject({
     computerId: DeviceIdSchema.describe("Computer or phone from the refusal or computer_list."),
     access: z
-      .union([z.enum(["browser", "apps", "files", "commands"]), z.literal("full_disk_access")])
-      .describe("The capability id the device reports."),
+      .enum(["browser", "apps", "files", "commands", "full_disk_access"])
+      .describe("The capability id the device reports, or full_disk_access."),
     reason: z.string().trim().min(1).max(500).describe("Why this task needs that access."),
     operationKey: OperationKeySchema.optional(),
   }),
