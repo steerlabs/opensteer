@@ -76,6 +76,16 @@ it("seeds Suggestions once and serves its tools, data notices and idle inventory
   expect((await list("suggestions")).plugins).toMatchObject([
     { id: pluginId, name: "Suggestions", version: 1 },
   ]);
+  // Agents find these tools by what they say (discover, plugin_search), so each says what it does
+  // rather than the framework's "Query get" or "Mutate upsert".
+  const { tools } = await testRpcData(origin, "plugins.tools.list", { pluginId }, auth);
+  expect(
+    Object.fromEntries(
+      tools.map(({ name, readOnly }) => [name.replace(/^tools\./u, ""), readOnly]),
+    ),
+  ).toEqual({ get: true, upsert: false, remove: false, dismiss: false, setSetup: false });
+  for (const { name, description } of tools)
+    expect(description, name).not.toMatch(/^(?:Query|Mutate) \S+$/u);
   const call = suggestionsCall(host, pluginId);
   expect(await call("get")).toEqual({ setup: "offered", items: [] });
   const realtime = await openRealtime(host, ownerHeaders, []);
