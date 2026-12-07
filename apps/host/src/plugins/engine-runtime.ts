@@ -89,6 +89,7 @@ import {
   SourceFiles,
   publicFileKey,
   CurrentActor,
+  InvocationStep,
   ToolApprovalTtlMs,
   RepositoryHost,
   WorkflowHost,
@@ -346,7 +347,7 @@ export async function startEngine(
             engineHomeCall(
               home,
               { app, build },
-              { invocation: `workflow:${run}:${step}` },
+              { invocation: `workflow:${run}:${step}`, workflowRun: run },
               seq,
               command,
             ),
@@ -524,15 +525,17 @@ export async function startEngine(
         ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
+            const step = yield* InvocationStep;
+            const workflowRun = step?.split(":", 1)[0];
             if (request && request.context.caller !== config.owner) {
               yield* check({
                 ...request.context,
                 operation: request.operation,
-                ...(action === "workflow" ? { write: true } : {}),
+                ...(action === "workflow" ? { write: true, execution: request.execution } : {}),
                 ...(action !== "deploy" || request.plugin ? { plugin } : {}),
               });
             } else if (action === "workflow") {
-              yield* standing(plugin);
+              yield* standing(plugin, undefined, workflowRun);
             }
             if (!workflow) return;
             const scheduled = yield* CurrentScheduledExecution;
@@ -545,7 +548,11 @@ export async function startEngine(
                 runId: workflow.run,
                 ...(workflow.inherited ? {} : { startKey: workflow.key }),
                 ...(executionId ? { executionId } : {}),
-                personal: !scheduled && (!request || request.context.caller === config.owner),
+                ...(workflowRun ? { workflowRun } : {}),
+                personal:
+                  !scheduled &&
+                  !workflowRun &&
+                  (!request || request.context.caller === config.owner),
               });
             });
           }).pipe(Effect.orDie);
@@ -1092,6 +1099,7 @@ export async function startEngine(
           pluginId: z.string().optional(),
           plugin: z.string().optional(),
           execution: z.string().optional(),
+          executionId: z.string().optional(),
           publication: z
             .object({ commit: z.object({ pluginId: z.string(), nextVersion: z.number() }) })
             .optional(),
@@ -1122,7 +1130,13 @@ export async function startEngine(
             );
           return yield* composed.setAgentWorkStopped(operations.agentWork.input.parse(raw).stopped);
         }
-        const permission = yield* authorize(context, authorityOperation, plugin, fields.execution);
+        const id = fields.executionId;
+        const permission = yield* authorize(
+          context,
+          authorityOperation,
+          plugin,
+          fields.execution ?? (id?.startsWith("owner:") ? id : undefined),
+        );
         switch (operation) {
           case "health":
             return { pid: process.pid, rss: process.memoryUsage().rss, startupMs };
@@ -1962,7 +1976,7 @@ export async function startEngine(
             if (
               operation === "cancel" &&
               input.execution.startsWith("schedule:") &&
-              context.caller === config.owner
+              (context.caller === config.owner || context.caller === input.execution)
             ) {
               const pending = composed.scheduleWork.get(input.execution);
               if (pending) {

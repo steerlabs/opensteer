@@ -400,11 +400,12 @@ export class PluginAgentStore {
       .executeTakeFirst();
   }
   async insert(input: Insertable<DatabaseSchema["pluginExecutions"]>) {
-    await this.database
+    return this.database
       .insertInto("pluginExecutions")
       .values(input)
       .onConflict((c) => c.column("id").doNothing())
-      .execute();
+      .returning("id")
+      .executeTakeFirst();
   }
   attachInteraction(
     transaction: Transaction<DatabaseSchema>,

@@ -7,34 +7,17 @@
  */
 import { createHash } from "node:crypto";
 import { OpensteerError, type UserId } from "@opensteer/core";
-import { PluginStore, type OpensteerStore } from "@opensteer/database";
-import type { HomeCallInput, HomeCallResult, PluginCaller } from "./engine-protocol.js";
-import { pluginOwnerId } from "./engine-protocol.js";
+import { PluginAgentStore, PluginStore, type OpensteerStore } from "@opensteer/database";
+import type { HomeCallInput, HomeCallResult } from "./engine-protocol.js";
 import type { EngineProcess } from "./engine-process.js";
 import type { PluginHomeTools } from "./plugin-home-tools.js";
-import { callOwnPluginTool, type OwnPluginToolPrincipal } from "./plugin-own-tools.js";
+import { callOwnPluginTool } from "./plugin-own-tools.js";
 
 export interface PluginHomeCallsOptions {
   readonly database: OpensteerStore["database"];
   readonly homeTools: Pick<PluginHomeTools, "list" | "call">;
-  /** The owner-call path: a plugin's declared tool, its server part's included. */
-  readonly callOwner: (
-    owner: UserId,
-    input: Parameters<OwnPluginToolPrincipal["call"]>[0],
-    signal: AbortSignal | undefined,
-    generation: number,
-    admit?: (write: boolean) => Promise<boolean>,
-  ) => Promise<{ readonly result: unknown }>;
-  /**
-   * Whether an execution's own caller may still call this plugin with a tool of this effect, as
-   * the engine asks before each dispatch. An own-tool call under that caller is never broader.
-   */
-  readonly mayCall: (
-    caller: PluginCaller,
-    plugin: string,
-    execution: string,
-    write: boolean,
-  ) => Promise<boolean>;
+  /** The direct own-tool path, under the current invocation. */
+  readonly callOwner: import("./plugin-executions.js").PluginExecutions["callOwner"];
   /** The engine process now serving the Home's plugins. */
   readonly engineProcess: () => EngineProcess | null;
 }
@@ -128,21 +111,14 @@ export class PluginHomeCalls {
             ),
           );
         case "tools.call": {
-          // Under the invocation's own authority: the owner's (an owner call, a webhook delivery,
-          // a workflow step), or the execution's caller, only while that caller may still call
-          // this plugin with the called tool's own effect: a read needs read, a write needs write.
-          const caller =
-            execution && execution.caller !== pluginOwnerId
-              ? { caller: execution.caller, mode: execution.mode }
-              : undefined;
-          const admit =
-            caller && execution
-              ? (write: boolean) => this.#options.mayCall(caller, input.plugin, execution.id, write)
-              : undefined;
           const result = await callOwnPluginTool(
             {
               call: (call, callSignal, generation) =>
-                this.#options.callOwner(owner, call, callSignal, generation, admit),
+                this.#options.callOwner(owner, call, callSignal, generation, {
+                  ...(execution ? { execution } : {}),
+                  ...(input.execution ? { executionId: input.execution } : {}),
+                  ...(input.workflowRun ? { workflowRun: input.workflowRun } : {}),
+                }),
             },
             input.plugin,
             input.name ?? "",
@@ -166,20 +142,7 @@ export class PluginHomeCalls {
    * ended, was stopped, or belongs to an engine that is gone. A read the owner makes keeps no row.
    */
   async #execution(owner: UserId, id: string) {
-    const row = await this.#options.database
-      .selectFrom("pluginExecutions")
-      .select([
-        "id",
-        "ownerUserId",
-        "caller",
-        "mode",
-        "state",
-        "engineUnsent",
-        "engineProcess",
-        "terminalEvidenceAt",
-      ])
-      .where("id", "=", id)
-      .executeTakeFirst();
+    const row = await new PluginAgentStore(this.#options.database).execution(id);
     if (!row) return id.startsWith("owner:") ? undefined : null;
     const engine = this.#options.engineProcess();
     if (

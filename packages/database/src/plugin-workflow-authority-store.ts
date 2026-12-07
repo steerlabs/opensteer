@@ -14,6 +14,7 @@ import {
   authorizeTarget,
   pluginOn,
   type AuthoritySubject,
+  type ExecutionAuthority,
 } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 
@@ -85,6 +86,7 @@ export async function recordWorkflowRun(
     readonly runId: string;
     readonly startKey?: string;
     readonly executionId?: string;
+    readonly workflowRun?: string;
     readonly personal: boolean;
   },
 ) {
@@ -109,19 +111,36 @@ export async function recordWorkflowRun(
       .executeTakeFirstOrThrow();
     return;
   }
-  const execution = executionId
+  const starter = input.workflowRun
     ? await database
-        .selectFrom("pluginExecutions")
-        .select(["connectionId", "admittedGrantRevision", "threadId", "admittedAccessMode"])
-        .where("id", "=", executionId)
-        .where("ownerUserId", "=", ownerId)
-        .where("state", "=", "running")
-        .where("terminalEvidenceAt", "is", null)
+        .selectFrom("pluginWorkflowAuthority")
+        .select([
+          "starterConnectionId as connectionId",
+          "admittedGrantRevision",
+          "starterThreadId as threadId",
+          "modeCeiling as admittedAccessMode",
+        ])
+        .where("runId", "=", input.workflowRun)
+        .where("pluginId", "=", pluginId)
         .executeTakeFirst()
-    : undefined;
-  if (!execution?.admittedAccessMode && !input.personal)
+    : executionId
+      ? await database
+          .selectFrom("pluginExecutions")
+          .select(["connectionId", "admittedGrantRevision", "threadId", "admittedAccessMode"])
+          .where("id", "=", executionId)
+          .where("ownerUserId", "=", ownerId)
+          .where("state", "=", "running")
+          .where("terminalEvidenceAt", "is", null)
+          .executeTakeFirst()
+      : undefined;
+  const mode =
+    starter?.admittedAccessMode ??
+    (input.personal
+      ? (await admitExecution(database, { ownerUserId: ownerId, subject: { kind: "person" } })).mode
+      : undefined);
+  if (!mode)
     throw new OpensteerError({ code: "forbidden", message: workflowStarterRefusedMessage });
-  await lockStarter(database, ownerId, execution?.connectionId);
+  await lockStarter(database, ownerId, starter?.connectionId);
   await database
     .insertInto("pluginWorkflowAuthority")
     .values({
@@ -129,10 +148,10 @@ export async function recordWorkflowRun(
       pluginId,
       startKey: null,
       runId,
-      starterConnectionId: execution?.connectionId ?? null,
-      admittedGrantRevision: execution?.admittedGrantRevision ?? null,
-      starterThreadId: execution?.threadId ?? null,
-      modeCeiling: execution?.admittedAccessMode ?? "full-access",
+      starterConnectionId: starter?.connectionId ?? null,
+      admittedGrantRevision: starter?.admittedGrantRevision ?? null,
+      starterThreadId: starter?.threadId ?? null,
+      modeCeiling: mode,
       createdAt: new Date(),
     })
     .execute();
@@ -151,15 +170,19 @@ export function admitWorkflowStep(
   ownerId: UserId,
   pluginId: string,
   runId: string,
-): Promise<"run" | "refused"> {
-  const admit = async (tx: Tx): Promise<"run" | "refused"> => {
+): Promise<{
+  execution: ExecutionAuthority;
+  mode: ThreadAccessMode;
+  threadId: ThreadId | null;
+} | null> {
+  const admit = async (tx: Tx) => {
     const record = await tx
       .selectFrom("pluginWorkflowAuthority")
       .selectAll()
       .where("runId", "=", runId)
       .where("pluginId", "=", pluginId)
       .executeTakeFirst();
-    if (!record) return "refused";
+    if (!record) return null;
     await lockStarter(tx, ownerId, record.starterConnectionId).catch(() => undefined);
     const execution = await admitExecution(tx, {
       ownerUserId: ownerId,
@@ -171,9 +194,8 @@ export function admitWorkflowStep(
         return null;
       throw error;
     });
-    if (!execution || authorizeTarget(execution, target(pluginId)) !== "read-write")
-      return "refused";
-    if (!(await pluginOn(tx, ownerId, pluginId))) return "refused";
+    if (!execution || authorizeTarget(execution, target(pluginId)) !== "read-write") return null;
+    if (!(await pluginOn(tx, ownerId, pluginId))) return null;
     const taskMode = record.starterThreadId
       ? await currentTaskMode(tx, ownerId, record.starterThreadId)
       : null;
@@ -182,14 +204,16 @@ export function admitWorkflowStep(
       record.modeCeiling,
       ...(taskMode ? [taskMode] : []),
     );
-    return threadAccessModeAtMost(record.modeCeiling, mode) ? "run" : "refused";
+    return threadAccessModeAtMost(record.modeCeiling, mode)
+      ? { execution, mode, threadId: record.starterThreadId }
+      : null;
   };
   return database.isTransaction ? admit(database as Tx) : database.transaction().execute(admit);
 }
 
 /** A task's access mode as it stands now; null when the task is gone. */
 export async function currentTaskMode(
-  tx: Tx,
+  tx: Db,
   ownerId: UserId,
   threadId: ThreadId,
 ): Promise<ThreadAccessMode | null> {

@@ -21,6 +21,7 @@ export interface HomeInvocation {
   readonly invocation: string;
   /** The `plugin_executions` row the invocation serves, when it has one. */
   readonly execution?: string;
+  readonly workflowRun?: string;
 }
 
 /**
@@ -31,7 +32,11 @@ export interface HomeInvocation {
 export const homeInvocation = (webhook: boolean) =>
   Effect.gen(function* () {
     const step = yield* InvocationStep;
-    if (step !== undefined) return { invocation: `workflow:${step}` } satisfies HomeInvocation;
+    if (step !== undefined)
+      return {
+        invocation: `workflow:${step}`,
+        workflowRun: step.split(":", 1)[0]!,
+      } satisfies HomeInvocation;
     const run = yield* InvocationRun;
     if (run !== undefined) {
       const execution = scheduledExecutionId(run);
@@ -98,6 +103,7 @@ export const engineHomeCall = (
         plugin: target.app,
         deployment: stamped,
         ...(identity.execution === undefined ? {} : { execution: identity.execution }),
+        ...(identity.workflowRun === undefined ? {} : { workflowRun: identity.workflowRun }),
         invocation: identity.invocation,
         seq: command.method === "home.tools.list" ? 0 : seq,
         method: command.method,

@@ -187,6 +187,7 @@ export function admitPluginSchedule(
         return "decline";
 
       const id = scheduledExecutionId(input.id);
+      const caller = authority.enablerConnectionId || authority.enablerThreadId ? id : "personal";
       const previous = await tx
         .selectFrom("pluginExecutions")
         .selectAll()
@@ -219,6 +220,8 @@ export function admitPluginSchedule(
             handoff: true,
             engineUnsent: null,
             admittedAccessMode: mode,
+            caller,
+            threadId: authority.enablerThreadId,
             engineProcess: engineProcess ? jsonValue(engineProcess) : null,
             updatedAt: now,
           })
@@ -290,7 +293,7 @@ export function admitPluginSchedule(
             connectionId: authority.enablerConnectionId,
             admittedAccessMode: mode,
             admittedGrantRevision: revision,
-            caller: "personal",
+            caller,
             mode: "automatic",
             state: "waiting",
             engineUnsent: true,
@@ -318,7 +321,7 @@ export function admitPluginSchedule(
           connectionId: authority.enablerConnectionId,
           admittedAccessMode: mode,
           admittedGrantRevision: revision,
-          caller: "personal",
+          caller,
           mode: "automatic",
           state: "running",
           engineUnsent: null,

@@ -509,10 +509,14 @@ it("settles the owner's unconfirmed server write as unknown and replays its rece
     plugins: f.plugins,
     authority,
   });
+  const handedOff = Promise.withResolvers<void>();
+  const lostReply = Promise.withResolvers<void>();
   const write = vi.spyOn(f.part.mcp, "call").mockImplementation(async (call) => {
     expect(call).toMatchObject({ name: toolName, effect: "write", subject: { kind: "person" } });
     if (!call.recordOwnerHandoff) throw new Error("Expected the owner execution's handoff");
     await withPersonalTransaction(f.database, call.recordOwnerHandoff);
+    handedOff.resolve();
+    await lostReply.promise;
     throw new OperationOutcomeUnknown("The write left the Home without a reply.");
   });
   test.onTestFinished(() => write.mockRestore());
@@ -533,7 +537,15 @@ it("settles the owner's unconfirmed server write as unknown and replays its rece
     },
   });
   const input = { pluginId, version: 1, tool: toolName, input: {}, idempotencyKey: "owner-write" };
-  const receipt = await executions.callOwner(owner, input);
+  const work = executions.callOwner(owner, input);
+  try {
+    await handedOff.promise;
+    // Stopping the engine cannot confirm what a server has already received.
+    expect.soft(await executions.stopAgentWork()).toBe(false);
+  } finally {
+    lostReply.resolve();
+  }
+  const receipt = await work;
   expect(receipt).toMatchObject({ version: 1, result: { status: "unknown" } });
   const { executionId } = receipt.result;
   if (typeof executionId !== "string") throw new Error("Expected the owner execution ID");

@@ -4373,18 +4373,7 @@ export async function createHostRuntime(
     pluginHomeCalls = new PluginHomeCalls({
       database,
       homeTools: new PluginHomeTools(database, agentTools),
-      callOwner: (owner, input, signal, generation, admit) =>
-        pluginExecutions!.callOwner(owner, input, signal, generation, admit),
-      mayCall: async (caller, plugin, execution, write) =>
-        (
-          await pluginAuthority.authorize({
-            ...caller,
-            operation: "call",
-            plugin,
-            write,
-            execution,
-          })
-        ).allowed,
+      callOwner: (...input) => pluginExecutions!.callOwner(...input),
       engineProcess: () => pluginService?.currentEngine() ?? null,
     });
     const transcriptFileServices = createTranscriptFileServices({

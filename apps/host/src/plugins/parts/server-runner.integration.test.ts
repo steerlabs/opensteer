@@ -473,4 +473,27 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
     }),
   ).toEqual(relayed);
   expect(await writes()).toBe(3);
+
+  const connectionAttempts = () =>
+    db
+      .selectFrom("pluginServerAttempts")
+      .select(["id", "connectionId", "admittedGrantRevision", "admittedAccessMode"])
+      .where("resourceId", "=", pluginId)
+      .where("backend", "=", "http-mcp")
+      .where("connectionId", "=", agent.id)
+      .execute();
+  const before = new Set((await connectionAttempts()).map(({ id }) => id));
+  const connected = await agent.call("plugin_call", {
+    calls: { path: `${namespace}.relay`, input: {} },
+    operationKey: "connected-relay",
+  });
+  expect(connected.structuredContent).toMatchObject({ status: "completed" });
+  expect(await writes()).toBe(4);
+  expect((await connectionAttempts()).filter(({ id }) => !before.has(id))).toEqual([
+    expect.objectContaining({
+      connectionId: agent.id,
+      admittedGrantRevision: 1,
+      admittedAccessMode: "full-access",
+    }),
+  ]);
 }, 240_000);

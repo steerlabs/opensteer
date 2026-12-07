@@ -14,6 +14,7 @@ import type { ServerPart } from "./parts/server-part.js";
 import type { DeviceId, UserId } from "@opensteer/core";
 import {
   commandNotFoundMessage,
+  type AuthoritySubject,
   type IntegrationPlatformStore,
   type IntegrationRequester,
   pluginListLimit,
@@ -475,7 +476,13 @@ export class HostProviders {
     });
   }
 
-  async ownerServerTool(owner: UserId, pluginId: string, version: number, tool: string) {
+  async ownerServerTool(
+    owner: UserId,
+    pluginId: string,
+    version: number,
+    tool: string,
+    subject: AuthoritySubject = { kind: "person" },
+  ) {
     const { servers, serverStore } = this.#options;
     const row = (await serverStore.tools(owner, pluginId)).find(
       (entry) => entry.version === version && entry.name === tool,
@@ -496,7 +503,7 @@ export class HostProviders {
           name: tool,
           arguments: args,
           signal,
-          subject: { kind: "person" },
+          subject,
           authorize,
           recordOwnerHandoff,
           effect: readOnly ? "read" : "write",
