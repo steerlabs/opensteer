@@ -410,8 +410,8 @@ export const PluginCatalogPageViewSchema = z.object({
   cursor: z.string().max(2_048).nullable(),
   /**
    * Whether the Host could read the catalog. `unavailable`: it can't be reached
-   * right now, `items` is empty and asking again later may list it. An older
-   * Host omits it.
+   * right now, `items` holds only the Home's own defaults the person does not
+   * have, and asking again later may list it. An older Host omits it.
    */
   catalog: z.enum(["listed", "unavailable"]).optional(),
 });
