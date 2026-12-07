@@ -18,6 +18,7 @@ import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions } from "./machine-store.js";
 import { repairPersonalStateInMigration } from "./personal-mutation.js";
+import { requestExpiredCleanups } from "./connection-disconnect.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
@@ -239,6 +240,10 @@ async function settleInFlightWork(
   // the waiting ones too. A change's source was sealed and sent nothing after its archive.
   const restored = input.kind === "restore";
 
+  // First, from a backup, everything that signs in to this Opensteer from outside signs in
+  // again: what was ended after the backup is not in it.
+  if (restored) await signInAgainAfterRestore(database, step, input, now);
+
   // Messages to chats, before anything below writes new ones.
   await step((transaction) => settleChatDeliveries(transaction, input.kind, now));
   // Messages from chats the old Home may have taken in after the backup.
@@ -430,6 +435,141 @@ async function settleChatIngress(transaction: Transaction<DatabaseSchema>, now: 
       rows.map(({ id }) => id),
     )
     .execute();
+}
+
+/**
+ * After a restore, everything that authenticates to this Opensteer from outside signs in again,
+ * because whatever ended it after the backup is not in the backup:
+ *
+ * - each connected agent's tokens end as its idle expiry ends them (the connection, its name and
+ *   grant stay, shown as needing a new sign-in), its Disconnect set recorded first;
+ * - every person's session ends;
+ * - every device's Runner is refused until its owner, signed in again, binds a new session to it
+ *   with the device's own key (`machine.session.bind`); a device nobody signs in on has to be
+ *   added again. Its row, name, switches and allowed capabilities stay;
+ * - every Chrome extension pairs again, and no setup code or enrollment issued before the backup
+ *   is redeemed.
+ */
+async function signInAgainAfterRestore(
+  database: Kysely<DatabaseSchema>,
+  step: ReturnType<typeof settlementStep>,
+  input: DeploymentAdoptionInput,
+  now: Date,
+) {
+  const connections = await database
+    .selectFrom("agentConnections")
+    .select("id")
+    .where("bridgeAccountId", "is", null)
+    .where("revokedAt", "is", null)
+    .where("expiresAt", ">", now)
+    .orderBy("id")
+    .execute();
+  // Expiry is the end a token is checked against, so each connection stops signing in here.
+  for (const { id } of connections)
+    await step(async (transaction) => {
+      await transaction
+        .selectFrom("agentConnections")
+        .select("id")
+        .where("id", "=", id)
+        .forNoKeyUpdate()
+        .execute();
+      await transaction
+        .updateTable("agentConnections")
+        .set({ expiresAt: now })
+        .where("id", "=", id)
+        .where("expiresAt", ">", now)
+        .execute();
+    });
+  // Then each one's Disconnect set and the end of its tokens, as an expiry records them.
+  await requestExpiredCleanups(database, now);
+
+  await step(async (transaction) => {
+    const runners = await transaction
+      .selectFrom("runners")
+      .select("id")
+      .where("revokedAt", "is", null)
+      .$if(input.promoteRunnerId !== undefined, (query) =>
+        query.where("id", "!=", input.promoteRunnerId!),
+      )
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+    if (runners.length > 0)
+      await transaction
+        .updateTable("runners")
+        .set({
+          // What a connection was handed under the old generation is stale.
+          connectionGeneration: sql`connection_generation + 1`,
+          signInRequiredAt: now,
+          updatedAt: now,
+        })
+        .where(
+          "id",
+          "in",
+          runners.map(({ id }) => id),
+        )
+        .execute();
+  });
+  await step(async (transaction) => {
+    const pairings = await transaction
+      .selectFrom("browserSourcePairings")
+      .select("codeHash")
+      .where("consumedAt", "is", null)
+      .where("expiresAt", ">", now)
+      .orderBy("codeHash")
+      .forNoKeyUpdate()
+      .execute();
+    if (pairings.length > 0)
+      await transaction
+        .updateTable("browserSourcePairings")
+        .set({ expiresAt: now })
+        .where(
+          "codeHash",
+          "in",
+          pairings.map(({ codeHash }) => codeHash),
+        )
+        .execute();
+    const sources = await transaction
+      .selectFrom("browserSources")
+      .select("id")
+      .where("revokedAt", "is", null)
+      .where("tokenHash", "not like", "signed-out:%")
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+    if (sources.length > 0)
+      await transaction
+        .updateTable("browserSources")
+        .set({
+          generation: sql`generation + 1`,
+          tokenHash: sql`'signed-out:' || token_hash`,
+          updatedAt: now,
+        })
+        .where(
+          "id",
+          "in",
+          sources.map(({ id }) => id),
+        )
+        .execute();
+  });
+  await step(async (transaction) => {
+    const sessions = await transaction
+      .selectFrom("authSessions")
+      .select("id")
+      .orderBy("id")
+      // FOR UPDATE: every session is deleted below.
+      .forUpdate()
+      .execute();
+    if (sessions.length > 0)
+      await transaction
+        .deleteFrom("authSessions")
+        .where(
+          "id",
+          "in",
+          sessions.map(({ id }) => id),
+        )
+        .execute();
+  });
 }
 
 /**

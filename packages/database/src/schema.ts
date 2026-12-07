@@ -554,6 +554,12 @@ interface RunnerTable {
   enrolledAt: Timestamp;
   lastSeenAt: NullableTimestamp;
   revokedAt: NullableTimestamp;
+  /**
+   * Set when Opensteer was restored from a backup: the Runner is refused until its owner, signed
+   * in again, binds a new session to it with its own key. A device nobody signs in on is added
+   * again instead.
+   */
+  signInRequiredAt: Generated<Date | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }

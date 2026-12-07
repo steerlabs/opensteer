@@ -251,11 +251,21 @@ async function activateRunnerConnection(
       "publicKeyFingerprint",
       "publicKeyPem",
       "revokedAt",
+      "signInRequiredAt",
       "capabilities",
     ])
     .where("id", "=", descriptor.runnerId)
     .forNoKeyUpdate()
     .executeTakeFirst(databaseOperationOptions());
+  if (existing && !existing.revokedAt && existing.signInRequiredAt) {
+    // Opensteer was restored from a backup, which cannot know whether this device was removed
+    // after it: its owner signs in again on it and binds that session to it first.
+    throw new OpensteerError({
+      code: "forbidden",
+      message: runnerSignInRequiredMessage,
+      reason: runnerSignInRequiredReason,
+    });
+  }
   if (existing?.revokedAt) {
     // Said apart from the refusal below, and reached when a revocation lands
     // between the read that classified this connection and this transaction.
@@ -612,6 +622,9 @@ export const personalRemoteAccessRefusedReason = "personal-remote-access-off";
  * that did not verify — is a reason to try again.
  */
 export const runnerIdentityRevokedReason = "runner-identity-revoked";
+export const runnerSignInRequiredReason = "runner-sign-in-required";
+export const runnerSignInRequiredMessage =
+  "Opensteer was restored from a backup. Sign in to Opensteer on this device again to keep using it; a device nobody signs in on has to be added again.";
 
 /**
  * The discriminator on a refusal of an enrollment token whose time ran out

@@ -82,6 +82,14 @@ export async function bindDeviceSession(
       .set({ deviceId })
       .where("id", "=", input.sessionId)
       .execute();
+    // The owner signed in on this device and it proved its own key: after a restore, that is
+    // what lets its Runner in again.
+    await transaction
+      .updateTable("runners")
+      .set({ signInRequiredAt: null })
+      .where("id", "=", input.machineId)
+      .where("signInRequiredAt", "is not", null)
+      .execute();
   });
 }
 

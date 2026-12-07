@@ -971,6 +971,10 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
     // store enrolls it, and it names whether a computer is temporary: that one later column is
     // added here as 0140 adds it (idempotent, so 0140 still runs below); 0125 does not read it.
     await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
+    // So does whether it has to be signed in again after a restore, as 0165 adds it.
+    await sql`alter table runners add column if not exists sign_in_required_at timestamptz`.execute(
+      database,
+    );
     const removedRunnerId = createId("runner");
     await enrollTestRunner(store, {
       createdBy: owner.userId,

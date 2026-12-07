@@ -2222,7 +2222,7 @@ export { runnerAdvertisesItsEnvironmentBinding } from "./runner-store.js";
 export { personalComputerGrantRefusal } from "./runner-store.js";
 export { personalRemoteAccessRequiredRefusal } from "./runner-store.js";
 export { personalRemoteAccessRefusedReason } from "./runner-store.js";
-export { runnerIdentityRevokedReason } from "./runner-store.js";
+export { runnerIdentityRevokedReason, runnerSignInRequiredReason } from "./runner-store.js";
 export { runnerEnrollmentExpiredReason } from "./runner-store.js";
 export { personalComputerGrant, phoneRunnerGrant } from "./runner-store.js";
 export type { MachineAccessTargetRecord } from "./machine-store.js";

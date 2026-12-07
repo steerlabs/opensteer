@@ -1,9 +1,13 @@
-import { randomUUID } from "node:crypto";
-import { createId, runTerminationUnprovenCode } from "@opensteer/core";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createId, runTerminationUnprovenCode, type AuthSessionId } from "@opensteer/core";
+import { createDeviceSessionBindingSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { expect } from "vitest";
+import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase } from "./connection.js";
 import { completeDeploymentAdoption } from "./deployment-adoption.js";
+import { personalComputerGrant } from "./runner-store.js";
+import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { threadPathLinks } from "./store-primitives.js";
 import {
   describeStore,
@@ -69,6 +73,84 @@ async function stop(f: StoreFixture, threadId: string, userId: string) {
   } as const;
   const scope = await f.store.taskStopScope(input as never);
   return f.store.stopTask(input as never, new Set(scope.threadIds));
+}
+
+async function session(f: StoreFixture, userId: string) {
+  const id = createId("authSession");
+  await f.database
+    .insertInto("authSessions")
+    .values({
+      id,
+      userId: userId as never,
+      token: randomUUID(),
+      deviceLabel: "Test",
+      userAgent: null,
+      ipAddress: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      lastSeenAt: new Date(),
+      expiresAt: new Date(Date.now() + 600_000),
+      absoluteExpiresAt: new Date(Date.now() + 1_200_000),
+    })
+    .execute();
+  return id;
+}
+
+/** A Mac of the owner's, enrolled with a key this test holds. */
+async function ownersDevice(f: StoreFixture, userId: string) {
+  const keys = generateKeyPairSync("ed25519");
+  const runnerId = createId("runner");
+  const publicKeyPem = keys.publicKey.export({ format: "pem", type: "spki" }).toString();
+  const id = `ren_${randomUUID()}`;
+  await f.store.createRunnerEnrollment({
+    allowedModules: personalComputerGrant,
+    createdBy: userId as never,
+    expiresAt: new Date(Date.now() + 600_000),
+    id,
+    idempotencyKey: id,
+    name: "Laptop",
+    requestFingerprint: id,
+    runnerKind: "local",
+    tokenHash: `sha256:${id}`,
+    preparedIdentity: { runnerId, publicKeyPem },
+  });
+  const descriptor = testRunnerDescriptor({
+    environmentId: createId("environment"),
+    modules: { integrations: { platform: "darwin" } },
+    name: "Laptop",
+    runnerId,
+    runnerKind: "local",
+  });
+  await f.store.enrollRunnerConnection({
+    descriptor,
+    enrollmentTokenHash: `sha256:${id}`,
+    publicKeyPem,
+    publicKeyFingerprint: `sha256:${createHash("sha256").update(publicKeyPem).digest("base64url")}`,
+  });
+  const deploymentId = (
+    await f.database.selectFrom("deployments").select("id").executeTakeFirstOrThrow()
+  ).id;
+  return {
+    runnerId,
+    descriptor,
+    bind: (sessionId: AuthSessionId) => {
+      const issuedAt = new Date().toISOString();
+      return f.store.bindDeviceSession({
+        machineId: runnerId,
+        sessionId,
+        userId: userId as never,
+        proof: {
+          issuedAt,
+          signature: createDeviceSessionBindingSignature(keys.privateKey, {
+            deploymentId,
+            runnerId,
+            sessionId,
+            issuedAt,
+          }),
+        },
+      });
+    },
+  };
 }
 
 describeStore("adopting a Deployment", (test) => {
@@ -321,5 +403,85 @@ describeStore("adopting a Deployment", (test) => {
         .execute(),
     ).toEqual([{ reason: "skipped-after-move" }]);
   });
+
+  for (const kind of ["change", "restore"] as const)
+    test(`after a ${kind}, what signs in from outside ${kind === "restore" ? "signs in again" : "keeps working"}`, async ({
+      storeFixture: f,
+    }) => {
+      const task = await f.createRunFixture(`adopt-sign-in-${kind}`);
+      await f.enablePersonalRemoteAccess();
+      const connections = new AgentConnectionStore(f.database);
+      const tokenHash = `sha256:agent-${kind}`;
+      const { connection } = await connections.createToken({
+        userId: task.userId,
+        connectionId: `mcn_${randomUUID()}`,
+        label: "Script",
+        accessMode: "approval-required",
+        grant: { scope: "everything" },
+        tokenHash,
+      });
+      expect(await connections.authenticate(tokenHash)).not.toBeNull();
+      const personSession = await session(f, task.userId);
+      const device = await ownersDevice(f, task.userId);
+
+      await adopt(f, kind);
+
+      if (kind === "change") {
+        expect(await connections.authenticate(tokenHash)).not.toBeNull();
+        expect(
+          await f.database
+            .selectFrom("authSessions")
+            .select("id")
+            .where("id", "=", personSession)
+            .execute(),
+        ).toHaveLength(1);
+        await expect(
+          f.store.authenticateRunnerConnection(device.descriptor),
+        ).resolves.toBeDefined();
+        return;
+      }
+      // The agent's tokens end; its connection, name and grant stay, needing a new sign-in.
+      expect(await connections.authenticate(tokenHash)).toBeNull();
+      expect(
+        await f.database
+          .selectFrom("agentConnections")
+          .select(["label", "revokedAt", "cleanupReason", "grant"])
+          .where("id", "=", connection.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({
+        label: "Script",
+        revokedAt: null,
+        cleanupReason: "expired",
+        grant: { scope: "everything" },
+      });
+      expect(
+        await f.database.selectFrom("agentConnectionTokens").select("tokenHash").execute(),
+      ).toEqual([]);
+      // Every person signs in again.
+      expect(await f.database.selectFrom("authSessions").select("id").execute()).toEqual([]);
+      // The device stays, with its name and switches, but its Runner is refused until the
+      // owner, signed in again, binds a new session to it with the device's own key.
+      expect(
+        await f.database
+          .selectFrom("runners")
+          .select(["name", "revokedAt"])
+          .where("id", "=", device.runnerId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ name: "Laptop", revokedAt: null });
+      expect(
+        await f.database
+          .selectFrom("devices")
+          .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
+          .select("devices.removedAt")
+          .where("deviceDrivers.runnerId", "=", device.runnerId)
+          .where("deviceDrivers.role", "=", "self")
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ removedAt: null });
+      await expect(f.store.authenticateRunnerConnection(device.descriptor)).rejects.toMatchObject({
+        reason: "runner-sign-in-required",
+      });
+      await device.bind(await session(f, task.userId));
+      await expect(f.store.authenticateRunnerConnection(device.descriptor)).resolves.toBeDefined();
+    });
 
 });
