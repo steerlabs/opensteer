@@ -31,6 +31,8 @@ import {
   type PluginStagedServer,
   type ServerComputerActivity,
 } from "@opensteer/database";
+import { createIntegrationId } from "@opensteer/integration-core/ids";
+import { standaloneToolSchema } from "@opensteer/integration-core/tool-schemas";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
 import {
@@ -195,33 +197,17 @@ export class ServerPart {
           (await this.#plugins.versions(input.owner, input.pluginId)).find(
             (version) => version.server,
           )?.server;
-        const draft = await this.#describe(input, runnerId);
-        const descriptor = {
-          ...draft,
-          ...(history?.transportId ? { transportId: history.transportId } : {}),
-          ...(history?.dataKey ? { dataKey: history.dataKey } : {}),
-        };
+        const descriptor = await this.#describe(input, runnerId);
+        if (descriptor.kind !== "start")
+          descriptor.launch.pluginId = history?.dataKey ?? input.pluginId;
         prepared = {
           runnerId,
           before,
-          descriptor:
-            descriptor.kind === "start"
-              ? descriptor
-              : descriptor.kind === "launch"
-                ? {
-                    ...descriptor,
-                    launch: {
-                      ...descriptor.launch,
-                      pluginId: descriptor.dataKey ?? input.pluginId,
-                    },
-                  }
-                : {
-                    ...descriptor,
-                    launch: {
-                      ...descriptor.launch,
-                      pluginId: descriptor.dataKey ?? input.pluginId,
-                    },
-                  },
+          descriptor: {
+            ...descriptor,
+            ...(history?.transportId ? { transportId: history.transportId } : {}),
+            ...(history?.dataKey ? { dataKey: history.dataKey } : {}),
+          },
         };
       } catch (error) {
         throw raisedBeforeEffect(asFailure(error));
@@ -710,15 +696,44 @@ export class ServerPart {
     const previous = currentGeneration(before);
     this.#staging.add(server.pluginId);
     let opening = false;
+    let restore = false;
     try {
-      if (previous && !before!.retired)
+      if (previous && !before!.retired) {
         await this.#haltGeneration(previous, moving ? "prepared" : undefined);
+        restore = true;
+      }
       const stopped = {
         ...server,
         computerId: runnerId,
         desiredState: "stopped" as const,
         tools: [],
       };
+      if (!attempt && previous) {
+        const rows = await store.tools(previous.owner, previous.pluginId);
+        const definitions =
+          (await store.toolDefinitions(
+            previous.owner,
+            previous.pluginId,
+            previous.version,
+            previous.generation,
+          )) ?? {};
+        return {
+          ...stopped,
+          tools: rows.map((row) => ({
+            id: createIntegrationId("tool"),
+            connectionId: null,
+            title: row.title,
+            name: row.name,
+            description: row.description,
+            inputSchema: standaloneToolSchema(row.inputSchema, definitions),
+            outputSchema: row.outputSchema
+              ? standaloneToolSchema(row.outputSchema, definitions)
+              : null,
+            annotations: row.annotations,
+            status: "active" as const,
+          })),
+        };
+      }
       if (!attempt) return stopped;
       try {
         await this.secrets.values(server);
@@ -733,10 +748,10 @@ export class ServerPart {
       return { ...server, computerId: runnerId, tools };
     } catch (error) {
       try {
-        if (opening || !attempt) await this.#haltStaged(server);
+        if (opening || !attempt) await this.#haltStaged(server, restore);
         else {
           await this.#confirmAttempt(attempt);
-          await this.#clearStage(server, true);
+          await this.#clearStage(server, restore);
         }
       } finally {
         this.#staging.delete(server.pluginId);

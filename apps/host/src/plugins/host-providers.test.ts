@@ -5,7 +5,7 @@ import { HostProviders, type HostProvidersOptions } from "./host-providers.js";
 const owner = createId("user");
 const computerId = createId("runner");
 const pluginId = "app_11111111-1111-4111-8111-111111111111";
-const transportId = "srv_22222222-2222-4222-8222-222222222222";
+const transportId = "isv_22222222-2222-4222-8222-222222222222";
 const context = { caller: "test-run", mode: "automatic" } as const;
 
 it.each(["start", "launch", "attach"] as const)(
