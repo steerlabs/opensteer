@@ -16,7 +16,6 @@ import {
   type PluginTarget,
   type PluginRow,
 } from "@opensteer/protocol";
-import { placedRunnerPlugins } from "./local-mcp-server-store.js";
 import { packagePlugins } from "./plugin-store.js";
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
@@ -272,19 +271,18 @@ export class PluginSettingsStore {
     });
     if (!devices.length) return [];
     const servers = await this.database
-      .selectFrom(placedRunnerPlugins(this.database).as("server"))
-      .select([
-        "pluginId",
-        "runnerId",
-        "desiredState",
-        "status",
-        "statusDetail",
-        "source",
-        "updatedAt",
-      ])
-      .where("server.ownerId", "=", owner)
+      .selectFrom("pluginServers as placement")
+      .innerJoin("plugins as plugin", (join) =>
+        join
+          .onRef("plugin.id", "=", "placement.pluginId")
+          .onRef("plugin.activeVersion", "=", "placement.version"),
+      )
+      .select(["placement.pluginId", "placement.computerId as runnerId", "placement.lastError"])
+      .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .where("placement.retired", "=", false)
       .where(
-        "server.pluginId",
+        "placement.pluginId",
         "in",
         devices.map(({ pluginId }) => pluginId),
       )
@@ -292,18 +290,7 @@ export class PluginSettingsStore {
     const byPlugin = new Map(servers.map((server) => [server.pluginId, server]));
     return Promise.all(
       devices.map(async ({ pluginId, device, setupThreadId }) => {
-        let server = byPlugin.get(pluginId);
-        if (server?.status === "disabled") {
-          const installation = server.source.installation;
-          if (
-            typeof installation !== "object" ||
-            installation === null ||
-            !("updatedAt" in installation) ||
-            typeof installation.updatedAt !== "string" ||
-            !(server.updatedAt > new Date(installation.updatedAt))
-          )
-            server = undefined;
-        }
+        const server = byPlugin.get(pluginId);
         const runner = server?.runnerId ?? null;
         const selfDevice = runner ? await getSelfDeviceId(this.database, runner) : null;
         const machine = machines.find((row) => row.id === selfDevice);
@@ -318,10 +305,7 @@ export class PluginSettingsStore {
                   status: machine.status,
                 }
               : null,
-          issue:
-            server && (server.status !== "active" || server.desiredState === "stopped")
-              ? (server.statusDetail?.slice(0, 1000) ?? null)
-              : null,
+          issue: server?.lastError?.slice(0, 1000) ?? null,
           setupThreadId,
         };
       }),
