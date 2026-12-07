@@ -33,11 +33,7 @@ import {
   type DeploymentAdoptionReport,
 } from "@opensteer/database";
 import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
-import {
-  noFollowFlag,
-  setPrivateDirectoryMode,
-  syncDirectory,
-} from "@opensteer/shared/privateFiles";
+import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
 import type { Kysely } from "kysely";
 import { loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
@@ -289,6 +285,7 @@ export async function adoptDeployment(
       });
     for (const directory of Object.values(directories)) await assertEmptyDirectory(directory);
     await assertAbsent(keyPath);
+    await assertCredentialKeyFolder(keyPath);
     const known = new Set(Object.keys(await migrationProvider().getMigrations()));
     const localMajor = await serverMajor(database);
     const { manifest, credentialKey } = await unpackArchive(archive, async (manifest) => {
@@ -388,9 +385,29 @@ export async function adoptDeployment(
   }
 }
 
-async function writeCredentialKey(keyPath: string, key: Buffer): Promise<void> {
+/**
+ * The folder the credential key goes in: one that does not exist yet is made private; an existing
+ * one is never changed, and one that other users can write is refused.
+ */
+export async function assertCredentialKeyFolder(keyPath: string): Promise<void> {
+  const folder = dirname(keyPath);
+  const stat = await lstat(folder).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!stat) return;
+  if (!stat.isDirectory())
+    throw new OpensteerError({ code: "conflict", message: `${folder} is not a folder` });
+  if (process.platform !== "win32" && (stat.mode & 0o022) !== 0)
+    throw new OpensteerError({
+      code: "conflict",
+      message: `Other users can write in ${folder}; put the credential key in a private folder`,
+    });
+}
+
+export async function writeCredentialKey(keyPath: string, key: Buffer): Promise<void> {
+  await assertCredentialKeyFolder(keyPath);
   await mkdir(dirname(keyPath), { recursive: true, mode: 0o700 });
-  await setPrivateDirectoryMode(dirname(keyPath));
   const handle = await open(
     keyPath,
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
