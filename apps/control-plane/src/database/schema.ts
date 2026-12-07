@@ -293,6 +293,30 @@ export interface DeploymentTable {
 }
 
 /** A Host instance this Deployment moved away from, kept only to answer it `superseded`. */
+export interface DeploymentBackupTable {
+  id: string;
+  deploymentId: DeploymentId;
+  accountId: ControlPlaneAccountId;
+  epoch: number;
+  archiveId: string;
+  quiesced: boolean;
+  state: "uploading" | "completed";
+  objectKey: string;
+  uploadId: string | null;
+  wrappedKey: string;
+  manifest: JsonValue | null;
+  sizeBytes: ColumnType<string | null, number | null, number | null>;
+  createdAt: ColumnType<Date, Date | string, Date | string>;
+  completedAt: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+export interface DeploymentBackupPurgeTable {
+  objectKey: string;
+  uploadId: string | null;
+  queuedAt: ColumnType<Date, Date | string, Date | string>;
+  attemptedAt: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
 export interface DeploymentFormerInstanceTable {
   deploymentId: DeploymentId;
   epoch: number;
@@ -575,6 +599,8 @@ export interface ControlPlaneDatabaseSchema {
   deployments: DeploymentTable;
   deploymentCredentials: DeploymentCredentialTable;
   deploymentFormerInstances: DeploymentFormerInstanceTable;
+  deploymentBackups: DeploymentBackupTable;
+  deploymentBackupPurges: DeploymentBackupPurgeTable;
   hostedOAuthBrokerAttempts: HostedOAuthBrokerAttemptTable;
   hostedOAuthBrokerRefreshes: HostedOAuthBrokerRefreshTable;
   deploymentConnect: DeploymentConnectTable;

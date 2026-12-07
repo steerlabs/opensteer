@@ -35,6 +35,10 @@ import {
   mainComputerLeaseMigration,
   mainComputerLeaseMigrationName,
 } from "../main-computer/migration.js";
+import {
+  deploymentBackupsMigration,
+  deploymentBackupsMigrationName,
+} from "../main-computer/backup-migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -564,6 +568,7 @@ const migrationProvider = {
       [dropDeploymentDirectoryMigrationName]: dropDeploymentDirectoryMigration,
       [oneOpensteerPerAccountMigrationName]: oneOpensteerPerAccountMigration,
       [mainComputerLeaseMigrationName]: mainComputerLeaseMigration,
+      [deploymentBackupsMigrationName]: deploymentBackupsMigration,
     };
   },
 };

@@ -46,6 +46,9 @@ import { PostHogTelemetryForwarder } from "../telemetry/posthog-forwarder.js";
 import { ControlPlaneTelemetryStore } from "../telemetry/telemetry-store.js";
 import { HostedAppsPublishingBridge } from "../hosted-apps/publish-token.js";
 import { MainComputerLeaseStore } from "../main-computer/lease.js";
+import { DeploymentBackupService } from "../main-computer/backups.js";
+import { S3BackupStorage } from "../main-computer/backup-storage.js";
+import { GoogleKmsBackupKeyring, LocalBackupKeyring } from "../main-computer/keyring.js";
 
 const operationResultCleanupIntervalMilliseconds = 5 * 60 * 1_000;
 
@@ -188,6 +191,17 @@ export async function startControlPlane(
       redirectUri: portalCallbackUri(config.portalOrigin),
       scopes: portalOAuthScopes,
     });
+    const backupConfig = config.deploymentBackups;
+    const deploymentBackups = backupConfig
+      ? new DeploymentBackupService(database, {
+          keyring:
+            backupConfig.keyring.kind === "google-kms"
+              ? new GoogleKmsBackupKeyring(backupConfig.keyring.keyName)
+              : new LocalBackupKeyring(backupConfig.keyring.key),
+          storage: new S3BackupStorage(backupConfig.storage),
+          prefix: backupConfig.storage.prefix,
+        })
+      : undefined;
     const server = await createControlPlaneServer(
       {
         ...(appleSignIn ? { appleSignIn } : {}),
@@ -197,7 +211,10 @@ export async function startControlPlane(
         connectLifecycle,
         ...(hostedOAuthBroker ? { hostedOAuthBroker } : {}),
         agentDirectory: new AgentDirectoryStore(database),
-        mainComputer: { lease: new MainComputerLeaseStore(database) },
+        mainComputer: {
+          lease: new MainComputerLeaseStore(database),
+          ...(deploymentBackups ? { backups: deploymentBackups } : {}),
+        },
         ...(cloud && cloudComputers
           ? {
               cloudComputers: {
@@ -354,6 +371,22 @@ export async function startControlPlane(
     backupTimer?.unref();
     runBackupErasure();
 
+    let deploymentBackupPass: Promise<void> | undefined;
+    const runDeploymentBackupSweep = () => {
+      if (deploymentBackupPass || !deploymentBackups) return;
+      deploymentBackupPass = deploymentBackups
+        .sweep((error) => server.log.error({ err: error }, "Deployment backup erasure is pending"))
+        .catch((error) => server.log.error({ err: error }, "Deployment backup sweep failed"))
+        .finally(() => {
+          deploymentBackupPass = undefined;
+        });
+    };
+    const deploymentBackupTimer = deploymentBackups
+      ? setInterval(runDeploymentBackupSweep, 60_000)
+      : undefined;
+    deploymentBackupTimer?.unref();
+    runDeploymentBackupSweep();
+
     let legacySweepPass: Promise<void> | undefined;
     const runLegacySweep = () => {
       if (legacySweepPass) return;
@@ -391,8 +424,10 @@ export async function startControlPlane(
           clearInterval(cleanup);
           clearInterval(billingTimer);
           clearInterval(backupTimer);
+          clearInterval(deploymentBackupTimer);
           await billingPass;
           await backupPass;
+          await deploymentBackupPass;
           await legacySweepPass;
           await cloudComputerClaimer?.close();
           await notificationDelivery?.close();

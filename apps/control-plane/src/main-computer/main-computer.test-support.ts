@@ -28,7 +28,7 @@ export function newAccountId(): ControlPlaneAccountId {
 }
 
 export async function resetDatabase(database: Kysely<ControlPlaneDatabaseSchema>): Promise<void> {
-  await sql`truncate table deployments, personal_host_account_link_challenges, users cascade`.execute(
+  await sql`truncate table deployments, deployment_backup_purges, personal_host_account_link_challenges, users cascade`.execute(
     database,
   );
 }

@@ -879,7 +879,25 @@ export class ControlPlaneStore {
       .orderBy("deployments.updatedAt", "desc")
       .execute();
     const now = new Date();
-    return rows.map((row) => accountDeploymentDirectoryEntry(row, now));
+    const backups = rows.length
+      ? await this.#database
+          .selectFrom("deploymentBackups")
+          .select(["deploymentId", (eb) => eb.fn.max("completedAt").as("completedAt")])
+          .where(
+            "deploymentId",
+            "in",
+            rows.map((row) => row.id),
+          )
+          .where("state", "=", "completed")
+          .groupBy("deploymentId")
+          .execute()
+      : [];
+    const lastBackup = new Map(backups.map((row) => [row.deploymentId, row.completedAt]));
+    return rows.map((row) =>
+      accountDeploymentDirectoryEntry(row, now, {
+        lastBackupAt: lastBackup.get(row.id) ?? null,
+      }),
+    );
   }
 
   /** Reads the Account's own current-protocol Deployment. */
@@ -1569,9 +1587,15 @@ function accountDeployment(row: DeploymentSelection): AccountDeployment {
   });
 }
 
+/** What the directory says of a Deployment beyond its own row. */
+interface DirectoryMainComputerFacts {
+  readonly lastBackupAt: Date | null;
+}
+
 function accountDeploymentDirectoryEntry(
   row: DeploymentSelection,
   now: Date,
+  facts: DirectoryMainComputerFacts,
 ): AccountDeploymentDirectoryEntry {
   if (row.authorityEnvelope === null) throw new Error("Host authority is not published");
   const connectRoute = row.connectAccessRoute;
@@ -1587,7 +1611,7 @@ function accountDeploymentDirectoryEntry(
           }
         : null,
     leaseExpired: leaseRunOut(row.leaseExpiresAt, now),
-    lastBackupAt: null,
+    lastBackupAt: facts.lastBackupAt?.toISOString() ?? null,
     transfer: null,
     authority: {
       canonicalOrigin: row.canonicalOrigin,
