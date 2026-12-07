@@ -239,10 +239,14 @@ export class PluginPublisher {
         );
       }
     } catch (error) {
-      // An engine that committed and then lost its reply did publish: the receipt says so.
-      const landed = await this.#landed(owner, key);
+      // An engine that committed and then lost its reply did publish: the receipt says so. Its
+      // commit can still land until the halt closes the staged server to it, so that reads again.
+      let landed = await this.#landed(owner, key);
+      if (!landed) {
+        await this.#abandon(owner, pluginId, staged);
+        if (staged) landed = await this.#landed(owner, key);
+      }
       if (landed) return this.#published(context, landed);
-      await this.#abandon(owner, pluginId, staged);
       // A staged server ran and is confirmed stopped: a refusal the Home understood is a known
       // failure. Anything else stays as it was thrown, and reads unknown.
       throw staged && error instanceof OpensteerError && error.reason !== "outcome_unknown"

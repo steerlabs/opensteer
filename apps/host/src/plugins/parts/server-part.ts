@@ -354,7 +354,8 @@ export class ServerPart {
       const current = await this.#options.store.get(server.owner, server.pluginId);
       if (current?.staged?.generation === server.generation) {
         await this.#haltStaged(server);
-      } else {
+      } else if (current?.generation !== server.generation || current.retired) {
+        // The active generation is no caller's to halt: the publish that staged it committed.
         await this.#haltGeneration(server);
       }
       this.#staging.delete(server.pluginId);
@@ -788,12 +789,13 @@ export class ServerPart {
   }
 
   async #haltStaged(server: ServerGeneration, restore = true) {
-    const { store } = this.#options;
+    // Closed to its commit before anything stops: a stage the commit promoted meanwhile is the
+    // active generation, and stays as it runs.
+    if (!(await this.#options.store.fenceStage(server.pluginId, server.generation))) return;
     const attempts = await this.#attempts({
       pluginId: server.pluginId,
       generation: server.generation,
     });
-    for (const attempt of attempts) await store.fenceAttempt(attempt);
     if (attempts.length) await this.#haltGeneration(server);
     await this.#clearStage(server, restore);
   }

@@ -530,6 +530,17 @@ export class PluginServerStore {
     });
   }
 
+  /** Closes a staged generation to its commit. False once the placement stages another, or none. */
+  async fenceStage(pluginId: string, generation: number): Promise<boolean> {
+    const fenced = await this.database
+      .updateTable("pluginServers")
+      .set({ staged: sql`staged || '{"fenced":true}'::jsonb` })
+      .where("pluginId", "=", pluginId)
+      .where(sql<boolean>`(staged->>'generation')::bigint = ${generation}`)
+      .executeTakeFirst();
+    return fenced.numUpdatedRows > 0n;
+  }
+
   async fenceAttempt(handoff: PluginServerHandoff): Promise<boolean> {
     return commitPersonalMutation(this.database, async (tx) => {
       const row = await lockedPlacement(tx, handoff.resourceId);

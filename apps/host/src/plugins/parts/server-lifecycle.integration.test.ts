@@ -31,17 +31,20 @@ import { expect, it, vi, type TestContext } from "vitest";
 import { pluginPartsTestMigrationProvider } from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
+import { isConfirmedCommandFailure } from "../../commands/command-effect.js";
 import { SignedTokenService } from "../../identity/host-keys.js";
 import { HostProviders } from "../host-providers.js";
 import { PluginAuthority } from "../plugin-authority.js";
 import { PluginExecutions } from "../plugin-executions.js";
 import { PluginService } from "../plugin-service.js";
+import { PluginServiceError } from "../engine-protocol.js";
 import { PluginTunnel } from "../plugin-tunnel.js";
 import type { ComputerAppHub } from "../../computer-apps/computer-app-hub.js";
 import { createPluginChangeNotices } from "../../runtime/plugin-change-notices.js";
 import { ServerMcp } from "./server-mcp.js";
 import { PluginPublisher, type PluginPublisherOptions } from "../plugin-publisher.js";
 import { ServerPart, type ServerCommandContext, type StagedServer } from "./server-part.js";
+import { hostError } from "./sandbox-part.js";
 import { ServerSources } from "./server-source.js";
 
 async function fixture(test: TestContext) {
@@ -482,6 +485,139 @@ it("leaves the active version's server running when the engine refuses to restor
   });
   expect(started()).toBe(before + 1);
   expect(f.dispatches.at(-1)?.type).toBe("host.app.start");
+});
+
+/**
+ * A publish of a sandbox and a server whose engine reply is lost, as a cancelled or killed engine
+ * loses it. `engine` is the engine's own commit of that publish, run when the test says so.
+ */
+async function replyLost(f: Awaited<ReturnType<typeof fixture>>) {
+  const owner = f.home.userId;
+  let lose = false;
+  let engine: (() => Promise<unknown>) | undefined;
+  const install: PluginPublisherOptions["sandbox"]["install"] = async ({ commit }) => {
+    const commits = () =>
+      commitPersonalMutation(f.database, (tx) =>
+        f.plugins.commitVersion(tx, {
+          ...commit,
+          namespace: "reply-lost",
+          sandbox: {
+            deploymentId: randomUUID(),
+            buildId: "build",
+            sourceCommit: "commit",
+            sourceRef: "source.json",
+            hasPage: false,
+          },
+          pageSource: commit.pageSource ?? null,
+        }),
+      );
+    if (lose) {
+      engine = commits;
+      return hostError(
+        new PluginServiceError(
+          "cancelled",
+          "Plugin operation cancelled; earlier calls may have taken effect",
+        ),
+      );
+    }
+    await commits();
+    return { status: "installed" };
+  };
+  const publisher = publisherOver(f, f.part, { install });
+  const version = (start: string, pluginId?: string) =>
+    publisher.publish(
+      { owner },
+      {
+        type: "plugins.publish",
+        idempotencyKey: `reply-lost-${start}`,
+        name: "Reply lost",
+        ...(pluginId ? { pluginId } : {}),
+        pageSource: "server",
+        parts: {
+          sandbox: { path: "sandbox" },
+          server: {
+            kind: "start",
+            source: f.home.agentHome.path,
+            sourceOnTarget: true,
+            page: true,
+            targetDeviceId: f.deviceId,
+            start,
+          },
+        },
+      },
+    );
+  const { pluginId } = await version("one");
+  expect(await f.store.get(owner, pluginId)).toMatchObject({ version: 1, desiredState: "running" });
+  lose = true;
+  return {
+    pluginId,
+    second: () => version("two", pluginId),
+    /** The engine's commit, once: it lands whenever its transaction does, reply or no reply. */
+    commits: async () => {
+      const commit = engine;
+      engine = undefined;
+      return commit?.();
+    },
+    stops: (generation: number) =>
+      f.dispatches.filter((sent) => sent.type === "host.app.stop" && sent.generation === generation)
+        .length,
+  };
+}
+
+it.for([
+  ["after the publisher looked for its receipt", "published"],
+  ["after the halt read the placement", "placement"],
+] as const)(
+  "keeps the server of a publish whose reply was lost running when its commit lands %s",
+  async ([, lands], test) => {
+    const f = await fixture(test);
+    const owner = f.home.userId;
+    const lost = await replyLost(f);
+    if (lands === "published") {
+      const published = f.plugins.published.bind(f.plugins);
+      vi.spyOn(f.plugins, "published").mockImplementation(async (input) => {
+        const receipt = await published(input);
+        await lost.commits();
+        return receipt;
+      });
+    } else {
+      const get = f.store.get.bind(f.store);
+      vi.spyOn(f.store, "get").mockImplementation(async (...input) => {
+        const row = await get(...input);
+        await lost.commits();
+        return row;
+      });
+    }
+
+    const outcome = await lost.second().catch((error: unknown) => error);
+
+    const placed = await f.store.get(owner, lost.pluginId);
+    expect(await f.plugins.get(owner, lost.pluginId)).toMatchObject({ version: { version: 2 } });
+    // The generation that became the active one was never told to stop.
+    expect(placed).toMatchObject({ version: 2, desiredState: "running", staged: null });
+    expect(lost.stops(placed!.generation)).toBe(0);
+    // The version committed: the publish says so, and never that it is known to have failed.
+    expect(outcome).toEqual({ pluginId: lost.pluginId, version: 2 });
+  },
+);
+
+it("refuses the late commit of a publish whose reply was lost once its staged server was halted", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const lost = await replyLost(f);
+  const error = await lost.second().then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  // The staged generation is closed to its commit and confirmed stopped: a known failure.
+  expect(isConfirmedCommandFailure(error)).toBe(true);
+  await expect(lost.commits()).rejects.toMatchObject({ code: "conflict" });
+  expect(await f.plugins.get(owner, lost.pluginId)).toMatchObject({ version: { version: 1 } });
+  expect(await f.store.get(owner, lost.pluginId)).toMatchObject({
+    version: 1,
+    desiredState: "running",
+    staged: null,
+  });
 });
 
 it("halts its failed staging generation and resumes the active version at a new generation", async (test) => {
