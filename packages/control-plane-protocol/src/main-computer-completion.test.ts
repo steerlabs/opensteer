@@ -1,74 +1,67 @@
-import { generateKeyPairSync, sign } from "node:crypto";
-import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
-import {
-  HostDiscoveryDocumentSchema,
-  hostDiscoverySigningBytes,
-} from "@opensteer/deployment-authority";
 import { describe, expect, it } from "vitest";
 import {
   HostTransferCompleteRequestSchema,
   HostTransferCompleteResponseSchema,
   hostTransferCompletePath,
+  mainComputerTransferProofSigningBytes,
+  type MainComputerTransferProofDocument,
 } from "./main-computer-completion.js";
 
-function signedProof(canonicalOrigin: string) {
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const document = HostDiscoveryDocumentSchema.parse({
-    canonicalOrigin,
-    deploymentId: DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd"),
-    hostInstanceId: HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd"),
-    hostKey: { algorithm: "Ed25519" },
-    deploymentShape: { kind: "personal" },
-  });
-  return {
-    document,
-    publicKey: {
-      algorithm: "Ed25519" as const,
-      spki: publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
-    },
-    signature: sign(null, hostDiscoverySigningBytes(document), privateKey).toString("base64url"),
-  };
-}
+const document: MainComputerTransferProofDocument = {
+  purpose: "opensteer-main-computer-transfer",
+  transferId: "trf_1",
+  deploymentId: "dep_01234567-89ab-4cde-8f01-23456789abcd" as never,
+  fromEpoch: 1,
+  hostInstanceId: "hst_01234567-89ab-4cde-8f01-23456789abcd" as never,
+  completionTokenSha256: "h".repeat(43),
+  issuedAt: "2026-01-01T00:00:00.000Z",
+  expiresAt: "2026-01-01T00:04:00.000Z",
+};
+const request = {
+  completionToken: `otc_${"t".repeat(43)}`,
+  authorityEnvelope: { document: {}, signature: "s" },
+  proof: { document, signature: "s".repeat(86) },
+  mainComputer: { kind: "mac", name: "Studio Mac" },
+};
 
 describe("main-computer transfer completion protocol", () => {
-  it("builds the transfer completion path and validates loopback and cloud-computer requests", () => {
+  it("builds the completion path and signs every field of the proof in one fixed order", () => {
     expect(hostTransferCompletePath("trf_1/a")).toBe("/v1/host/transfers/trf_1%2Fa/complete");
+    expect(new TextDecoder().decode(mainComputerTransferProofSigningBytes(document))).toBe(
+      `opensteer-main-computer-transfer-v1\0${JSON.stringify([
+        "opensteer-main-computer-transfer",
+        "trf_1",
+        document.deploymentId,
+        1,
+        document.hostInstanceId,
+        document.completionTokenSha256,
+        document.issuedAt,
+        document.expiresAt,
+      ])}`,
+    );
+  });
 
-    for (const [origin, kind] of [
-      ["http://127.0.0.1:4310", "mac"],
-      ["https://home.opensteer.example", "cloud-computer"],
-    ] as const) {
-      const parsed = HostTransferCompleteRequestSchema.parse({
-        completionToken: "tok_secret_completion",
-        hostInstanceId: "hst_01234567-89ab-4cde-8f01-23456789abcd",
-        epoch: 2,
-        proof: signedProof(origin),
-        mainComputer: { kind, name: "Studio Mac" },
-      });
-      expect(parsed.epoch).toBe(2);
-      expect(parsed.mainComputer.kind).toBe(kind);
-    }
-
+  it("accepts a completion for a Mac or a Cloud Computer and refuses loose shapes", () => {
+    for (const kind of ["mac", "cloud-computer"] as const)
+      expect(
+        HostTransferCompleteRequestSchema.parse({
+          ...request,
+          mainComputer: { kind, name: "Studio Mac" },
+        }).mainComputer.kind,
+      ).toBe(kind);
     expect(
-      HostTransferCompleteRequestSchema.safeParse({
-        completionToken: "tok_secret_completion",
-        hostInstanceId: "hst_01234567-89ab-4cde-8f01-23456789abcd",
+      HostTransferCompleteRequestSchema.safeParse({ ...request, completionToken: "tok_secret" })
+        .success,
+    ).toBe(false);
+    expect(HostTransferCompleteRequestSchema.safeParse({ ...request, epoch: 2 }).success).toBe(
+      false,
+    );
+    expect(
+      HostTransferCompleteResponseSchema.safeParse({
+        deploymentCredential: `osc_${"c".repeat(43)}`,
         epoch: 1,
-        proof: signedProof("http://127.0.0.1:4310"),
-        mainComputer: { kind: "mac", name: "Studio Mac" },
+        leaseSeconds: 3600,
       }).success,
     ).toBe(false);
-
-    expect(
-      HostTransferCompleteResponseSchema.parse({
-        deploymentCredential: "cred_new_host",
-        epoch: 2,
-        leaseSeconds: 3600,
-      }),
-    ).toEqual({
-      deploymentCredential: "cred_new_host",
-      epoch: 2,
-      leaseSeconds: 3600,
-    });
   });
 });

@@ -107,9 +107,11 @@ export function signMainComputerTransferProof(
   });
   return {
     document,
-    signature: sign(null, mainComputerTransferProofSigningBytes(document), keys.privateKey).toString(
-      "base64url",
-    ),
+    signature: sign(
+      null,
+      mainComputerTransferProofSigningBytes(document),
+      keys.privateKey,
+    ).toString("base64url"),
   };
 }
 
