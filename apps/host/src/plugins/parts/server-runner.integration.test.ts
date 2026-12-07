@@ -42,7 +42,7 @@ const answer = (req) => {
     case "tools/list":
       return { tools: [{
         name: "ping", inputSchema: { type: "object" }, annotations: { readOnlyHint: true },
-      }, ...(process.env.WRITE_LOG ? [{
+      }, ...(process.env.PORT && process.env.PLUGIN_DATA ? [{
         name: "write_without_reply", inputSchema: { type: "object" },
         annotations: { readOnlyHint: false },
       }] : [])] };
@@ -103,7 +103,8 @@ require("node:http").createServer(async (request, reply) => {
       stream?.write("event: message\ndata: " + JSON.stringify({ jsonrpc: "2.0", method }) + "\n\n");
   }
   if (req.method === "tools/call" && req.params.name === "write_without_reply") {
-    require("node:fs").appendFileSync(process.env.WRITE_LOG, "wrote\n");
+    const log = require("node:path").join(process.env.PLUGIN_DATA, "writes.txt");
+    require("node:fs").appendFileSync(log, "wrote\n");
     reply.destroy();
     return;
   }
@@ -156,9 +157,8 @@ it("publishes and disconnects all server variants and preserves data until remov
 
   // Attach to an independent loopback program so stopping start is not evidence about attach.
   const port = await freePort();
-  const writeLog = join(work, "attached-writes.txt");
   const attached = spawn(process.execPath, [join(source, "plugin.cjs")], {
-    env: { PORT: String(port), WRITE_LOG: writeLog },
+    env: { PORT: String(port) },
     stdio: "ignore",
   });
   const ownedAttach = ownChild(attached);
@@ -287,7 +287,10 @@ it("publishes and disconnects all server variants and preserves data until remov
     attempts.every(({ runnerBootId, runnerConnectionId }) => runnerBootId && runnerConnectionId),
   ).toBe(true);
 
-  const discovery = await agent.call("discover", { query: "Runner attach" });
+  // The HTTP reply can disappear while the same server generation stays available for replay.
+  const held = publishedIds.get("start")!;
+  const oldData = join(device.dataDirectory, "plugin-data", held);
+  const discovery = await agent.call("discover", { query: "Runner start" });
   const { items } = z
     .object({ items: z.array(z.object({ id: z.string() })) })
     .parse(discovery.structuredContent);
@@ -312,7 +315,7 @@ it("publishes and disconnects all server variants and preserves data until remov
     status: "unknown",
     replayed: true,
   });
-  expect(await readFile(writeLog, "utf8")).toBe("wrote\n");
+  expect(await readFile(join(oldData, "writes.txt"), "utf8")).toBe("wrote\n");
 
   const ended = await host.api["commands.dispatch"]({
     type: "connection.revoke",
@@ -340,9 +343,7 @@ it("publishes and disconnects all server variants and preserves data until remov
     },
     { timeout: 15_000 },
   );
-  const held = publishedIds.get("start")!;
   const launched = publishedIds.get("launch")!;
-  const oldData = join(device.dataDirectory, "plugin-data", held);
   const launchData = join(
     device.dataDirectory,
     "private",
