@@ -334,9 +334,9 @@ export class MainComputerMove {
     if (answer.status === "lease-active") {
       this.#waiting = { deploymentId, until: answer.leaseEndsAt };
       this.#emit();
-      this.#schedule(Math.max(1_000, Date.parse(answer.leaseEndsAt) - this.#now()), () =>
-        this.#askAgain(deploymentId),
-      );
+      this.#schedule(Math.max(1_000, Date.parse(answer.leaseEndsAt) - this.#now()), () => {
+        void this.#askAgain(deploymentId);
+      });
       return;
     }
     this.#waiting = null;
@@ -401,7 +401,9 @@ export class MainComputerMove {
     } catch (error) {
       this.#ports.log?.("desktop.main-computer-move.restore-retry-failed", error);
       // Unknown: asked again shortly, never assumed refused.
-      this.#schedule(firstRetryMilliseconds, () => this.#askAgain(deploymentId));
+      this.#schedule(firstRetryMilliseconds, () => {
+        void this.#askAgain(deploymentId);
+      });
     }
   }
 
@@ -645,6 +647,6 @@ export class MainComputerMove {
   }
 
   #emit(): void {
-    for (const listener of [...this.#listeners]) listener();
+    for (const listener of new Set(this.#listeners)) listener();
   }
 }

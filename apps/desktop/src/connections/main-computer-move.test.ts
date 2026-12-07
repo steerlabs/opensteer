@@ -188,7 +188,7 @@ function world() {
         crash("download");
       },
       async removeAttempt(transferId) {
-        for (const key of [...state.secrets.keys()])
+        for (const key of Array.from(state.secrets.keys()))
           if (key.startsWith(`${transferId}/`)) state.secrets.delete(key);
         state.archives.delete(transferId);
         state.steps.push("remove-attempt");

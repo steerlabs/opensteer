@@ -1,5 +1,5 @@
 import { createWriteStream } from "node:fs";
-import { chmod, lstat, mkdir, rm, truncate } from "node:fs/promises";
+import { lstat, mkdir, rm, truncate } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -9,7 +9,11 @@ import {
   replacePrivateFileAtomically,
 } from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
-import { syncDirectory } from "@opensteer/shared/privateFiles";
+import {
+  setPrivateDirectoryMode,
+  setPrivateFileMode,
+  syncDirectory,
+} from "@opensteer/shared/privateFiles";
 import { MoveRecordSchema, type MoveFilesPort, type MoveRecord } from "./main-computer-move.js";
 
 const recordName = "main-computer-move.v1.json";
@@ -101,7 +105,7 @@ export class NativeMoveFiles implements MoveFilesPort {
       },
     );
     await pipeline(counted, output, { signal });
-    await chmod(file, 0o600);
+    await setPrivateFileMode(file);
     if (written !== sizeBytes)
       throw new Error("The download ended before all of Opensteer arrived.");
   }
@@ -120,8 +124,8 @@ export class NativeMoveFiles implements MoveFilesPort {
   async #ensureAttempt(transferId: string): Promise<void> {
     const directory = this.#attempt(transferId);
     await mkdir(directory, { mode: 0o700, recursive: true });
-    await chmod(path.dirname(directory), 0o700);
-    await chmod(directory, 0o700);
+    await setPrivateDirectoryMode(path.dirname(directory));
+    await setPrivateDirectoryMode(directory);
   }
 }
 
