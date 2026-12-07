@@ -1,6 +1,5 @@
 import {
   pluginEmptyToolsText,
-  activatePluginVersion,
   answerPluginScheduledRun,
   configurePluginSchedule,
   pluginAccessChoices,
@@ -41,7 +40,7 @@ import {
   usePluginWorkflowRuns,
 } from "@opensteer/client/react";
 import { presentClientIssue, type ClientIssue } from "@opensteer/client/feedback";
-import type { HostClient } from "@opensteer/client/host";
+import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useState, type ReactNode } from "react";
@@ -54,6 +53,8 @@ import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { pluginFormRows, type PluginFormAnswers } from "./plugin-form-rows.js";
+import { usePluginServerSections } from "./plugin-server-sections.js";
+import { usePluginShareSections } from "./plugin-share-sections.js";
 import { engineSection, pluginTone, usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
 import { addressDetail } from "../ui/sentence-parts.js";
@@ -99,6 +100,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
   const [pageOpen, setPageOpen] = useState(false);
   const closePage = useCallback(() => setPageOpen(false), []);
   const [webhook, setWebhook] = useState<string | null>(null);
+  const [naming, setNaming] = useState(false);
   const runs = usePluginScheduleRuns(host, pluginId);
   const workflowRuns = usePluginWorkflowRuns(host, pluginId);
   const data = detail.data;
@@ -155,33 +157,9 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
                         pluginId: pluginId,
                         schedule: schedule.name,
                         enabled: on,
-                        ...(settings ? { approvalMode: settings.approvalMode } : {}),
                       }),
                     ),
                 },
-                ...(enabled
-                  ? [
-                      {
-                        key: `${schedule.name}:mode`,
-                        kind: "chips" as const,
-                        label: "When it runs",
-                        value: settings?.approvalMode ?? "automatic",
-                        choices: [
-                          { value: "automatic", label: "On its own" },
-                          { value: "browser", label: "Ask me" },
-                        ],
-                        onChange: (value: string) =>
-                          action.run(`mode:${schedule.name}`, () =>
-                            configurePluginSchedule(host, {
-                              pluginId: pluginId,
-                              schedule: schedule.name,
-                              enabled: true,
-                              approvalMode: value as "automatic" | "browser",
-                            }),
-                          ),
-                      },
-                    ]
-                  : []),
               ];
             }),
             ...runs.pending.flatMap((run): NativeSettingsRow[] => [
@@ -239,6 +217,17 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
           ],
         }
       : null;
+  const server = usePluginServerSections({
+    host,
+    deploymentId,
+    pluginId,
+    name: data?.plugin.name ?? "this plugin",
+    server: data?.server ?? null,
+  });
+  const sharing = usePluginShareSections({
+    host,
+    plugin: data ?? { plugin: { id: pluginId, name: "" }, share: null, hosted: null },
+  });
   if (!data) {
     const notice = engineSection(engine);
     return (
@@ -312,6 +301,15 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
               detail: warning,
             }))
           : []),
+        {
+          key: "rename",
+          kind: "button" as const,
+          label: "Rename",
+          detail: plugin.name,
+          opens: true,
+          disabled: action.pending !== null,
+          onPress: () => setNaming(true),
+        },
         ...(data.page
           ? [
               {
@@ -347,6 +345,8 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
       ],
       footer: { text: pluginAccessChoices.find(({ value }) => value === current)!.detail },
     },
+    ...server.sections,
+    ...sharing.sections,
   ];
   if (data.requirements.length)
     sections.push({
@@ -528,7 +528,9 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
         ...versions.items.map((version): NativeSettingsRow => ({
           key: version.id,
           kind: "button" as const,
-          label: version.createdAt ? when(version.createdAt) : version.id,
+          label: version.createdAt
+            ? `Version ${version.version} · ${when(version.createdAt)}`
+            : `Version ${version.version}`,
           detail: version.active
             ? `In use · ${pluginAuthorText(version.author)}`
             : pluginAuthorText(version.author),
@@ -543,7 +545,12 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
                   text: "Use this version",
                   onPress: () =>
                     action.run("activate", () =>
-                      activatePluginVersion(host, plugin.id, version.id),
+                      host.dispatch({
+                        type: "plugins.version.activate",
+                        pluginId: plugin.id,
+                        version: version.version,
+                        idempotencyKey: mutationIdempotencyKey("plugins.version.activate"),
+                      }),
                     ),
                 },
               ],
@@ -583,6 +590,16 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
   return (
     <>
       <NativeSettingsPage sections={sections} />
+      {server.sheet}
+      {sharing.sheet}
+      {naming ? (
+        <RenamePlugin
+          host={host}
+          name={plugin.name}
+          onClose={() => setNaming(false)}
+          pluginId={plugin.id}
+        />
+      ) : null}
       {starting ? (
         <StartWorkflow
           host={host}
@@ -603,7 +620,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
             hostClient={host}
             onOpen={closePage}
           >
-            <AppFrame client={host} appId={data.page.reference.pluginId} kind="plugin" />
+            <AppFrame client={host} pluginId={data.page.reference.pluginId} />
           </ConversationLinksProvider>
         </Sheet>
       ) : null}
@@ -619,6 +636,58 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
         />
       ) : null}
     </>
+  );
+}
+
+function RenamePlugin(props: {
+  host: HostClient;
+  name: string;
+  onClose: () => void;
+  pluginId: string;
+}) {
+  const [name, setName] = useState(props.name);
+  const action = usePluginAction(props.host, `rename:${props.pluginId}`, "rename it", "renamed");
+  const trimmed = name.trim();
+  const save = () =>
+    trimmed === props.name
+      ? props.onClose()
+      : action.run("rename", async () => {
+          await props.host.dispatch({
+            type: "plugins.rename",
+            pluginId: props.pluginId,
+            name: trimmed,
+            idempotencyKey: mutationIdempotencyKey("plugins.rename"),
+          });
+          props.onClose();
+        });
+  return (
+    <NativeSettingsPage
+      sheet={{ title: "Rename", onClose: props.onClose }}
+      sections={[
+        {
+          key: "name",
+          title: "",
+          rows: [
+            {
+              key: "name",
+              kind: "input",
+              label: "Name",
+              value: name,
+              onChange: setName,
+              onSubmit: save,
+            },
+            {
+              key: "save",
+              kind: "primary",
+              label: action.pending ? "Saving…" : "Save",
+              disabled: trimmed === "" || trimmed.length > 160 || action.pending !== null,
+              onPress: save,
+            },
+          ],
+          ...(action.footer ? { footer: action.footer } : {}),
+        },
+      ]}
+    />
   );
 }
 

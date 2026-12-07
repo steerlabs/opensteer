@@ -1,26 +1,21 @@
 import {
   installPlugin,
-  pluginAccessChoices,
   pluginCatalogInstalled,
   pluginCatalogListView,
   pluginCatalogReader,
   pluginEngineNotice,
   pluginInstalledGroups,
-  pluginInstalledReader,
   agentHomeSkills,
-  pluginLocalToolAddress,
-  pluginLocalToolDetail,
-  pluginLocalToolSource,
-  pluginLocalToolSummary,
   pluginStatusView,
-  readInstalledPlugins,
-  readPluginLocalTool,
-  setPluginAccess,
   type PluginCatalogEntryView,
-  type PluginLocalToolView,
   type PluginTone,
 } from "@opensteer/client/plugins";
-import { useDebouncedValue, usePagedList, usePluginEngine } from "@opensteer/client/react";
+import {
+  useDebouncedValue,
+  usePagedList,
+  usePluginEngine,
+  usePluginsList,
+} from "@opensteer/client/react";
 import {
   isHostRefusal,
   mutationIdempotencyKey,
@@ -34,7 +29,6 @@ import {
 } from "@opensteer/client/integrations";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
-import { Alert } from "react-native";
 import { DeviceAppSetupSheet } from "./device-app-setup-sheet.js";
 import { clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
 import { settingsFooter, useScreenAction } from "../ui/client-feedback.js";
@@ -47,7 +41,7 @@ import type {
   NativeSettingsSection,
   NativeSettingsTone,
 } from "./native-settings-page.types.js";
-import { useLocalServerSections } from "./local-server-sections.js";
+import { useInstalledPlugins } from "./use-installed-plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
 
 type Params = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -121,9 +115,8 @@ export function engineSection(
 }
 
 /**
- * Settings → Plugins on a phone. Opening it is one read of the installed list's
- * first page, which also carries the local tools and never waits for the engine;
- * the catalog loads only when opened.
+ * Settings → Plugins on a phone: every plugin, whether it has a page, a server or neither. Opening
+ * it is one read of the installed list's first page; the catalog loads only when opened.
  */
 export function PluginsScreen({ route }: Params): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
@@ -136,35 +129,31 @@ export function PluginsScreen({ route }: Params): ReactNode {
 
 function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
   const navigation = useNavigation();
-  const installed = usePluginRead(
-    host,
-    () => readInstalledPlugins(host),
-    "plugins-installed",
-    "plugins",
-  );
-  const engine = usePluginEngine(host, installed.data?.engine ?? null);
+  // Every plugin, whether it has a page, a server or neither.
+  const installed = useInstalledPlugins(host);
+  const read = installed.state;
+  const loaded = read.engine !== null;
+  const engine = usePluginEngine(host, read.engine);
   const [adding, setAdding] = useState(false);
-  const cursor = installed.data?.cursor ?? null;
-  // Plugins past the first page load only when asked for, from where it ended.
-  const [showingMore, setShowingMore] = useState<string | null>(null);
-  const more = usePagedList(
-    cursor && showingMore === cursor ? pluginInstalledReader(host, cursor) : null,
-    `installed-more:${cursor}`,
-    host,
-  );
-  const moreCursor = showingMore === cursor ? more.nextCursor : cursor;
   const sections: NativeSettingsSection[] = [];
   const notice = engineSection(engine);
   if (notice) sections.push(notice);
-  if (installed.error && !installed.data)
+  if (read.error && !loaded)
     sections.push({
       key: "error",
       title: "Plugins",
-      rows: [{ key: "error", kind: "status", tone: "bad", label: installed.error }],
+      rows: [
+        { key: "error", kind: "status", tone: "bad", label: read.error },
+        {
+          key: "retry",
+          kind: "button",
+          label: "Try again",
+          onPress: () => void installed.list.reload(),
+        },
+      ],
     });
-  const first = installed.data?.plugins;
-  const plugins = first && showingMore === cursor ? [...first, ...more.items] : first;
-  if ((!installed.data && !installed.error) || (first === null && engine?.status !== "unavailable"))
+  const plugins = installed.plugins;
+  if ((!loaded && !read.error) || (loaded && plugins === null && engine?.status !== "unavailable"))
     sections.push({
       key: "loading",
       title: "Plugins",
@@ -193,8 +182,14 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
           key: plugin.id,
           kind: "button",
           label: plugin.name,
-          detail:
-            plugin.author === "agent" ? `${status.label} · Written by an agent` : status.label,
+          detail: [
+            status.label,
+            plugin.hasPage ? "Page" : null,
+            plugin.server ? "Server" : null,
+            plugin.author === "agent" ? "Written by an agent" : null,
+          ]
+            .filter(Boolean)
+            .join(" · "),
           opens: true,
           mark: {
             definitionId: plugin.slug,
@@ -205,7 +200,7 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
         } satisfies NativeSettingsRow;
       }),
     });
-  if (plugins?.length && (moreCursor || more.loading))
+  if (installed.hasMore)
     sections.push({
       key: "more",
       title: "",
@@ -213,34 +208,19 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
         {
           key: "more",
           kind: "button",
-          label: more.loading || more.loadingMore ? "Loading…" : "Show more plugins",
-          disabled: more.loading || more.loadingMore,
-          onPress: () => (showingMore === cursor ? more.more() : setShowingMore(cursor)),
+          label: installed.loadingMore ? "Loading…" : "Show more plugins",
+          disabled: installed.loadingMore,
+          onPress: installed.showMore,
         },
       ],
-      ...(more.error
+      ...(installed.moreError
         ? {
             footer: {
-              text: presentClientIssue({ ...more.error, resource: "more plugins" }).title,
+              text: presentClientIssue({ ...installed.moreError, resource: "more plugins" }).title,
               tone: "danger" as const,
             },
           }
         : {}),
-    });
-  const local = installed.data?.local ?? [];
-  if (local.length)
-    sections.push({
-      key: "local",
-      title: "On your devices",
-      rows: local.map((tool) => ({
-        key: tool.id,
-        kind: "button",
-        label: tool.title,
-        detail: pluginLocalToolDetail(tool),
-        opens: true,
-        symbol: tool.kind === "device-app" ? "laptopcomputer" : "server.rack",
-        onPress: () => navigation.navigate("PluginLocalTool", { deploymentId, id: tool.id }),
-      })),
     });
   sections.push({
     key: "add",
@@ -394,13 +374,8 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
   const [query, setQuery] = useState("");
   // Each pause in typing is one read of the Host, not each keystroke.
   const search = useDebouncedValue(query.trim());
-  const installed = usePluginRead(
-    host,
-    () => readInstalledPlugins(host),
-    "plugins-installed",
-    "plugins",
-  );
-  const engine = usePluginEngine(host, installed.data?.engine ?? null);
+  const installed = usePluginsList(host).state;
+  const engine = usePluginEngine(host, installed.engine);
   const list = usePagedList(pluginCatalogReader(host, search), `catalog:${search}`, host);
   const action = usePluginAction(host, "catalog", "install this plugin", "installed");
   const apps = usePluginRead(
@@ -478,7 +453,7 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
               : []
             : [
                 ...list.items.map((entry): NativeSettingsRow => {
-                  const already = pluginCatalogInstalled(entry, installed.data?.plugins ?? []);
+                  const already = pluginCatalogInstalled(entry, installed.plugins ?? []);
                   return {
                     key: entry.id,
                     kind: "button",
@@ -539,225 +514,6 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
           }}
         />
       ) : null}
-    </>
-  );
-}
-
-/** A device data app or local server beside plugins: its address, tools and agent access. */
-export function PluginLocalToolScreen({
-  route,
-}: StaticScreenProps<{ readonly deploymentId: string; readonly id: string }>): ReactNode {
-  const host = useAttachedHost(route.params.deploymentId);
-  return host ? (
-    <LocalTool deploymentId={route.params.deploymentId} host={host} id={route.params.id} />
-  ) : (
-    <DeploymentGate deploymentId={route.params.deploymentId} />
-  );
-}
-
-function LocalTool({
-  deploymentId,
-  host,
-  id,
-}: {
-  deploymentId: string;
-  host: HostClient;
-  id: string;
-}) {
-  // Its own read: the installed list counts a local tool's tools, this page lists them.
-  const read = usePluginRead(
-    host,
-    () => readPluginLocalTool(host, id),
-    `local-tool:${id}`,
-    "this tool",
-  );
-  const action = usePluginAction(host, `local-tool:${id}`, "change access", "changed");
-  const [chosen, setChosen] = useState<PluginLocalToolView["access"] | null>(null);
-  const tool = read.data;
-  if (!tool)
-    return (
-      <NativeSettingsPage
-        sections={[
-          {
-            key: "gone",
-            title: "",
-            rows: [
-              {
-                key: "gone",
-                kind: "text",
-                label:
-                  read.issue?.reason === "not_found"
-                    ? "This isn't available to agents anymore."
-                    : (read.error ?? "Loading…"),
-              },
-            ],
-          },
-        ]}
-      />
-    );
-  return (
-    <LocalToolPage
-      action={action}
-      chosen={chosen}
-      deploymentId={deploymentId}
-      host={host}
-      onChoose={setChosen}
-      tool={tool}
-    />
-  );
-}
-
-function LocalToolPage({
-  action,
-  chosen,
-  deploymentId,
-  host,
-  onChoose,
-  tool,
-}: {
-  action: ReturnType<typeof usePluginAction>;
-  chosen: PluginLocalToolView["access"] | null;
-  deploymentId: string;
-  host: HostClient;
-  onChoose: (access: PluginLocalToolView["access"]) => void;
-  tool: PluginLocalToolView;
-}) {
-  const navigation = useNavigation();
-  const access = action.pending ? (chosen ?? tool.access) : tool.access;
-  const source = pluginLocalToolSource(tool);
-  const server = useLocalServerSections({
-    host,
-    deploymentId,
-    by: source?.kind === "local-server" ? { serverId: source.serverId } : null,
-    name: tool.title,
-    onRemoved: () => navigation.goBack(),
-  });
-  const computer = tool.computer;
-  return (
-    <>
-      <NativeSettingsPage
-        sections={[
-          {
-            key: "about",
-            title: tool.kind === "device-app" ? "Device data app" : "Local server",
-            rows: [
-              {
-                key: "title",
-                kind: "text",
-                label: tool.title,
-                detail: computer ? `On ${computer.name}` : "No computer chosen",
-              },
-              ...(tool.unavailable
-                ? [
-                    {
-                      key: "unavailable",
-                      kind: "status" as const,
-                      tone: "attention" as const,
-                      label: tool.unavailable,
-                    },
-                  ]
-                : []),
-            ],
-          },
-          {
-            key: "access",
-            title: "Agent access",
-            rows: [
-              {
-                key: "access",
-                kind: "chips",
-                label: "Agents may use",
-                value: access,
-                choices: pluginAccessChoices,
-                onChange: (value) => {
-                  const next = value as PluginLocalToolView["access"];
-                  onChoose(next);
-                  action.run("access", () => setPluginAccess(host, tool.id, next));
-                },
-              },
-            ],
-            footer: action.footer ?? {
-              text: pluginAccessChoices.find(({ value }) => value === access)!.detail,
-            },
-          },
-          {
-            key: "tools",
-            title: "Tools",
-            footer: {
-              text: `In a program, agents reach these as ${pluginLocalToolAddress(tool)}.`,
-            },
-            rows: tool.tools.length
-              ? tool.tools.map((entry) => ({
-                  key: entry.name,
-                  kind: "text" as const,
-                  label: entry.name,
-                  detail: entry.readOnly ? "Reads" : "Writes",
-                }))
-              : [{ key: "none", kind: "text", label: pluginLocalToolSummary(tool) }],
-          },
-          ...server.sections,
-          {
-            key: "device",
-            title: "",
-            rows: [
-              ...(computer
-                ? [
-                    {
-                      key: "computer",
-                      kind: "button" as const,
-                      label: tool.kind === "device-app" ? `Manage ${computer.name}` : computer.name,
-                      detail:
-                        tool.kind === "device-app"
-                          ? "What this device lets agents read and change"
-                          : "Where it runs, and its launch approvals",
-                      opens: true,
-                      onPress: () =>
-                        navigation.navigate("SettingsDeviceDetail", {
-                          deploymentId,
-                          machineId: computer.id,
-                        }),
-                    },
-                  ]
-                : []),
-              ...(source?.kind === "device-app"
-                ? [
-                    {
-                      key: "turn-off",
-                      kind: "button" as const,
-                      label: computer ? `Turn off on ${computer.name}` : "Turn off",
-                      destructive: true,
-                      disabled: action.pending !== null,
-                      onPress: () =>
-                        Alert.alert(
-                          `Turn off ${tool.title}?`,
-                          "Agents stop using it. You can turn it on again on that device.",
-                          [
-                            { text: "Cancel", style: "cancel" },
-                            {
-                              text: "Turn off",
-                              style: "destructive",
-                              onPress: () =>
-                                action.run("turn-off", async () => {
-                                  await host.dispatch({
-                                    type: "integration.disconnect",
-                                    connectionId: source.connectionId as never,
-                                    idempotencyKey: mutationIdempotencyKey(
-                                      `integration-disconnect:${source.connectionId}`,
-                                    ),
-                                  });
-                                  navigation.goBack();
-                                }),
-                            },
-                          ],
-                        ),
-                    },
-                  ]
-                : []),
-            ],
-          },
-        ]}
-      />
-      {server.sheet}
     </>
   );
 }

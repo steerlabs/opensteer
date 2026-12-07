@@ -7,8 +7,7 @@ import {
   type MachineAccessPolicy,
   type MachineSummary,
 } from "@opensteer/protocol";
-import { readInstalledPlugins } from "@opensteer/client/plugins";
-import { usePluginRead } from "./use-plugin-read.js";
+import { usePluginsList } from "@opensteer/client/react";
 import { ActionLine } from "../ui/action-line.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
 import { space, touchTarget } from "../theme.js";
@@ -31,16 +30,11 @@ export function SettingsDeviceCapabilities({
   const [invalid, setInvalid] = useState<string | null>(null);
   const [folder, setFolder] = useState("");
   const [folderWritable, setFolderWritable] = useState(false);
-  const installed = usePluginRead(
-    host,
-    machine.apps?.length ? () => readInstalledPlugins(host) : null,
-    `device-apps:${machine.id}`,
-    "device apps",
+  // The device data apps beside the installed plugins, read only when this device has apps.
+  const installed = usePluginsList(host, { enabled: Boolean(machine.apps?.length) }).state;
+  const apps = installed.local.filter(
+    (tool) => tool.kind === "device-app" && tool.computer?.id === machine.id,
   );
-  const apps =
-    installed.data?.local.filter(
-      (tool) => tool.kind === "device-app" && tool.computer?.id === machine.id,
-    ) ?? [];
   const machineNow = () => host.getSnapshot().machines.find((row) => row.id === machine.id);
   const access = useScreenAction(host, `machine-access:${machine.id}`, {
     label: "change access",
@@ -83,7 +77,9 @@ export function SettingsDeviceCapabilities({
         <SecondaryButton
           key={tool.id}
           label={tool.title}
-          onPress={() => navigation.navigate("PluginLocalTool", { deploymentId, id: tool.id })}
+          onPress={() =>
+            navigation.navigate("SettingsDeviceDataTools", { deploymentId, id: tool.id })
+          }
         />
       ))}
       {machine.access ? (

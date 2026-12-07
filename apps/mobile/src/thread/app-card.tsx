@@ -1,7 +1,7 @@
 import { contactSupport } from "../report-mail.js";
-import type { AppEntry, HostClient } from "@opensteer/client/host";
-import { useApp } from "@opensteer/client/react";
-import { AppIdSchema, type TabId } from "@opensteer/core";
+import type { HostClient, PluginEntry } from "@opensteer/client/host";
+import { usePlugin } from "@opensteer/client/react";
+import type { TabId } from "@opensteer/core";
 import {
   memo,
   useCallback,
@@ -22,44 +22,44 @@ import { TranscriptHostClientContext } from "./attachment-views.js";
 import { TranscriptAppTabsContext } from "./surface-chips.js";
 
 /**
- * A published app in its conversation. It runs here until it is opened as a
+ * A published plugin's page in its conversation. It runs here until it is opened as a
  * tab; while its tab is open the tab is its one live copy, and this says
  * where it went. Closing the tab brings it back. Publishing never opens a
  * tab: only Open does.
  */
-export const AppCard = memo(function AppCard({ entry }: { readonly entry: AppEntry }): ReactNode {
+export const AppCard = memo(function AppCard({
+  entry,
+}: {
+  readonly entry: PluginEntry;
+}): ReactNode {
   const client = useContext(TranscriptHostClientContext);
   return client === null ? null : <Card client={client} entry={entry} />;
 });
 
-function Card(props: { readonly client: HostClient; readonly entry: AppEntry }): ReactNode {
+function Card(props: { readonly client: HostClient; readonly entry: PluginEntry }): ReactNode {
   const { client, entry } = props;
-  const { appId } = entry;
+  const { pluginId } = entry;
   const tabs = useContext(TranscriptAppTabsContext);
-  const parsedAppId = AppIdSchema.safeParse(appId);
-  const app = useApp(client, parsedAppId.success ? parsedAppId.data : null);
+  const plugin = usePlugin(client, pluginId);
   const [frameTitle, setFrameTitle] = useState(entry.title);
-  const title = app?.name || frameTitle;
+  const title = plugin?.plugin.name || frameTitle;
   const model = client.getSnapshot().tabs;
   // The app's one tab, while it is in the list: only the list's membership changes it.
   const readTab = useCallback((): TabId | null => {
     for (const tab of model.rows.values())
-      if (tab.kind === "app" && tab.appId === appId) return tab.tabId;
+      if (tab.kind === "plugin" && tab.pluginId === pluginId) return tab.tabId;
     return null;
-  }, [appId, model]);
+  }, [pluginId, model]);
   const subscribe = useCallback(
     (listener: () => void) => model.subscribeStructure(listener),
     [model],
   );
   const tabId = useSyncExternalStore(subscribe, readTab, readTab);
-  const opening = useScreenAction<null, TabId>(client, `open-app:${appId}`, {
+  const opening = useScreenAction<null, TabId>(client, `open-app:${pluginId}`, {
     label: "open this app",
     done: "opened",
     happened: "this app opened",
-    execute: async () => {
-      const parsed = AppIdSchema.parse(appId);
-      return (await client.openTab({ appId: parsed, kind: "app" })).tabId;
-    },
+    execute: async () => (await client.openTab({ kind: "plugin", pluginId })).tabId,
     // The tab list says whether the lost answer opened it.
     reconcile: async () => {
       const opened = readTab();
@@ -100,7 +100,7 @@ function Card(props: { readonly client: HostClient; readonly entry: AppEntry }):
         <AppText style={styles.title}>{title}</AppText>
         <Pressable
           accessibilityRole="button"
-          onPress={() => contactSupport({ kind: "app", id: appId })}
+          onPress={() => contactSupport({ kind: "app", id: pluginId })}
           hitSlop={8}
           style={{ minHeight: 44, justifyContent: "center" }}
         >
@@ -124,7 +124,7 @@ function Card(props: { readonly client: HostClient; readonly entry: AppEntry }):
           <ActionLine line={opening.line} onDismiss={opening.dismiss} />
         </View>
       )}
-      <AppFrame appId={appId} client={client} onTitle={setFrameTitle} />
+      <AppFrame client={client} onTitle={setFrameTitle} pluginId={pluginId} />
     </View>
   );
 }

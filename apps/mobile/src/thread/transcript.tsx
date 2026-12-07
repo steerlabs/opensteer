@@ -183,7 +183,7 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
           {props.time}
         </AppText>
       ) : null}
-      {group.kind === "app" ? (
+      {group.kind === "plugin" ? (
         <AppCard entry={group.entry} />
       ) : group.kind === "turn" ? (
         props.conversation === true ? (
