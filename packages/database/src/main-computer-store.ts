@@ -224,3 +224,30 @@ export async function writeMainComputerChange(
     .where("singletonKey", "=", "primary")
     .execute();
 }
+
+/**
+ * The name this Home's own computer goes by among the owner's devices ("Tim's MacBook Pro"):
+ * the device its main Runner drives, else that Runner's own name; null before one enrolled.
+ */
+export async function readMainComputerName(
+  database: Kysely<DatabaseSchema>,
+): Promise<string | null> {
+  const row = await database
+    .selectFrom("runners")
+    .leftJoin("deviceDrivers", (join) =>
+      join
+        .onRef("deviceDrivers.runnerId", "=", "runners.id")
+        .on("deviceDrivers.role", "=", "self")
+        .on("deviceDrivers.detachedAt", "is", null),
+    )
+    .leftJoin("devices", (join) =>
+      join.onRef("devices.id", "=", "deviceDrivers.deviceId").on("devices.removedAt", "is", null),
+    )
+    .select(["devices.name as deviceName", "runners.name as runnerName"])
+    .where("runners.kind", "=", "main")
+    .where("runners.revokedAt", "is", null)
+    .orderBy("runners.createdAt", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  return row?.deviceName?.trim() || row?.runnerName?.trim() || null;
+}

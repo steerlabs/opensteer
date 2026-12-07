@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { sameRunnerAuxiliaryFence } from "@opensteer/protocol";
 import { SessionPersonTools } from "../mcp/handlers/session-person.js";
@@ -289,6 +290,9 @@ import {
   type NotificationPublicationTarget,
 } from "../notifications/notification-publication-client.js";
 import { createHostServer } from "../server.js";
+import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
+import { MainComputerAccountClient } from "../main-computer/main-computer-account-client.js";
+import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
 import { CommandRequestService } from "../commands/requests.js";
 import { agentCommandRegistry } from "../commands/agent-door.js";
 import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
@@ -613,6 +617,7 @@ export async function createHostRuntime(
   let managedBrowserPool: ManagedBrowserPoolHome | undefined;
   let deviceAskReconciler: DeviceAskReconciler | undefined;
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
+  let leaseKeeper: MainComputerLeaseKeeper | undefined;
   try {
     // One Host process owns a Home's database.
     authorityLease = await acquireDeploymentAuthorityLease(database);
@@ -4487,6 +4492,7 @@ export async function createHostRuntime(
     await recoverCommandAttempts(store.database);
     const app = await createHostServer(
       {
+        superseded: () => leaseKeeper?.superseded === true,
         problems: homeProblems,
         commandRequests,
         personReads: (handlers) => {
@@ -4739,6 +4745,58 @@ export async function createHostRuntime(
     };
     void naming.reconcile().catch(reportThreadNamingError);
     await taskQuestions.reconcile();
+    // The main computer's lease: renewed before any loop below starts work. A Home on its own
+    // server (neither the desktop app's nor a Cloud Computer's) has none and is never held by one.
+    const mainComputerKind = config.mainComputer ?? null;
+    const mainComputerState = databaseMainComputerState(database);
+    const mainComputerAccount = new MainComputerAccountClient({
+      ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
+      accountLink: async () => {
+        const row = await database
+          .selectFrom("personalRemoteAccountLink")
+          .select(["issuer", "hostCredential"])
+          .where("singletonKey", "=", "opensteer-account")
+          .where("state", "=", "active")
+          .executeTakeFirst();
+        if (!row?.hostCredential) return null;
+        const issuer = config.personalAccountIssuer?.origin ?? row.issuer;
+        return issuer ? { issuer, hostCredential: row.hostCredential } : null;
+      },
+    });
+    // Work that waited for the lease or a seal goes on by itself.
+    const wakeMainComputerWork = () => {
+      coordinator.wake();
+      wakeTriggerSchedules?.();
+      channels.wake();
+    };
+    let stopWorkConnections: () => void = () => undefined;
+    leaseKeeper = mainComputerKind
+      ? new MainComputerLeaseKeeper({
+          state: mainComputerState,
+          account: mainComputerAccount,
+          deploymentId: deployment.id,
+          hostInstanceId: deployment.activeHostInstanceId,
+          kind: mainComputerKind,
+          fallbackName: () => hostname(),
+          linked: async () =>
+            (await database
+              .selectFrom("personalRemoteAccountLink")
+              .select("singletonKey")
+              .where("singletonKey", "=", "opensteer-account")
+              .where("state", "=", "active")
+              .executeTakeFirst()) !== undefined,
+          onWorkMayStart: wakeMainComputerWork,
+          onSuperseded: (epoch) => {
+            app.log.warn(
+              { epoch },
+              "Opensteer moved to another computer; this Host starts no work",
+            );
+            stopWorkConnections();
+          },
+          onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
+        })
+      : undefined;
+    await leaseKeeper?.start();
     coordinator.start();
     continuations.start();
     automationFailures.start();
@@ -4784,9 +4842,25 @@ export async function createHostRuntime(
       store: triggerStore,
     });
     wakeTriggerSchedules = () => triggerScheduleLoop.wake();
-    triggerScheduleLoop.start();
-    watchService.start();
-    channels.start();
+    // Superseded: the Home's outward connections for work close for good. Runners stay connected
+    // so what already ran can deliver its result and settle; reads keep working.
+    stopWorkConnections = () => {
+      agentSessions.stop();
+      void Promise.allSettled([
+        triggerScheduleLoop.close(),
+        watchService?.close(),
+        channels.close(),
+        hostAuthorityPublisher?.close(),
+      ]);
+    };
+    if (leaseKeeper?.superseded) {
+      agentSessions.stop();
+      void hostAuthorityPublisher?.close();
+    } else {
+      triggerScheduleLoop.start();
+      watchService.start();
+      channels.start();
+    }
     const personal = await initializePersonal();
     // The timer will look up the owner after setup if Personal is still initializing.
     await pluginExecutions.startWorkspacePayloadRetention(
@@ -4865,6 +4939,7 @@ export async function createHostRuntime(
           failures.push(error);
         });
         // First: a removal under way uses the hubs closed below.
+        leaseKeeper?.close();
         await step("temporary computers", () => temporaryComputers.close());
         await step("execution lease loop", () => executionLeases.close());
         await step("problem reports", () => homeProblems.close());
@@ -4937,6 +5012,7 @@ export async function createHostRuntime(
       listen: () => app.listen({ host: config.bindAddress, port: config.port }),
     };
   } catch (error) {
+    leaseKeeper?.close();
     await closeTemporaryComputers?.();
     await managedBrowserPool?.close();
     await pluginService?.close();

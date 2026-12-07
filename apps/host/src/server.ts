@@ -400,6 +400,8 @@ const HarnessAuthenticationParamsSchema = z.strictObject({
 const machinePageLimit = 100;
 
 export interface HostServerDependencies {
+  /** Opensteer moved to another computer: this Host starts no more work (`/healthz`). */
+  readonly superseded?: () => boolean;
   /** This Home's problems and the report it sends; see problems/home-problems.ts. */
   readonly problems?: Pick<import("./problems/home-problems.js").HomeProblems, "view">;
   /** The person's Requests for Home commands agents propose. */
@@ -905,7 +907,12 @@ export async function createHostServer(
   registerTriggerCdpBridge(app, dependencies.browser, dependencies.triggers.controlTokens);
   registerWatchCdpBridge(app, dependencies.browser, dependencies.triggers.watchBrowserTokens);
 
-  app.get("/healthz", async () => ({ ok: true }));
+  // `superseded`: Opensteer moved to another computer and this Host starts no more work; the
+  // desktop app's supervisor reads it here, where it already polls.
+  app.get("/healthz", async () => ({
+    ok: true,
+    ...(dependencies.superseded?.() ? { superseded: true } : {}),
+  }));
   registerAppCertificateRoute(app, {
     ...(dependencies.appHostSuffix ? { suffix: dependencies.appHostSuffix } : {}),
     eligible: dependencies.appCertificateNames ?? (async () => new Set<string>()),
