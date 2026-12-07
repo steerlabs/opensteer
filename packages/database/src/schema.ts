@@ -1979,6 +1979,7 @@ export interface PluginVersionTable {
   createdByRun: RunId | null;
   publishCallerKey: string | null;
   publishKey: string | null;
+  publishReceipt: Generated<import("./plugin-store.js").PluginCommitReceipt | null>;
   prunedAt: NullableTimestamp;
   createdAt: Timestamp;
 }
@@ -2315,6 +2316,12 @@ export interface DatabaseSchema {
     version: Generated<number | null>;
     port: number | null;
     retired: Generated<boolean>;
+    generationFloor: Generated<number>;
+    staged: ColumnType<
+      import("./plugin-server-store.js").PluginServerStage | null,
+      import("./plugin-server-store.js").PluginServerStage | null | undefined,
+      import("./plugin-server-store.js").PluginServerStage | null
+    >;
     updatedAt: Generated<Date>;
     runtimeVersion: Generated<number | null>;
     runtimeRequested: Generated<boolean>;
