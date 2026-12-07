@@ -745,6 +745,7 @@ export class CloudComputerStore {
           return;
         }
         const billing = billingStatus(subscription);
+        const now = this.#now();
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", existing.id)
@@ -758,9 +759,10 @@ export class CloudComputerStore {
             stripePriceId: attempt.stripePriceId,
             billingCurrency: attempt.currency,
             billingStatus: billing,
+            billingLapsedAt: billing === "active" ? null : (existing.billingLapsedAt ?? now),
             renewsAt: subscriptionRenewal(subscription, billing),
-            ...transition(existing, desiredState(existing, billing), this.#now(), this.#stableMs),
-            updatedAt: this.#now(),
+            ...transition(existing, desiredState(existing, billing), now, this.#stableMs),
+            updatedAt: now,
           })
           .executeTakeFirst();
         await writeAttempt
@@ -902,6 +904,7 @@ export class CloudComputerStore {
         lastError: null,
         operatorSuspension: null,
         billingStatus: paid.billing,
+        billingLapsedAt: paid.billing === "active" ? null : now,
         renewsAt: paid.renewsAt ?? null,
         createdAt: now,
         updatedAt: now,
@@ -955,16 +958,28 @@ export class CloudComputerStore {
         ? "inactive"
         : billing;
     const renewsAt = subscriptionRenewal(subscription, status);
-    if (status === row.billingStatus && renewsAt?.getTime() === row.renewsAt?.getTime()) return;
+    const now = this.#now();
+    const billingLapsedAt =
+      status === "active"
+        ? null
+        : row.billingStatus === "active"
+          ? now
+          : (row.billingLapsedAt ?? now);
+    if (
+      status === row.billingStatus &&
+      renewsAt?.getTime() === row.renewsAt?.getTime() &&
+      billingLapsedAt?.getTime() === row.billingLapsedAt?.getTime()
+    )
+      return;
     await tx
       .updateTable("cloudComputers")
       .where("id", "=", row.id)
       .set({
         billingStatus: status,
-        billingLapsedAt: status === "active" ? null : (row.billingLapsedAt ?? this.#now()),
+        billingLapsedAt,
         renewsAt,
-        ...transition(row, desiredState(row, status), this.#now(), this.#stableMs),
-        updatedAt: this.#now(),
+        ...transition(row, desiredState(row, status), now, this.#stableMs),
+        updatedAt: now,
       })
       .executeTakeFirst();
   }

@@ -4557,6 +4557,95 @@ integration("Cloud Computer Account service", () => {
       await database.deleteFrom("deployments").where("id", "=", deploymentId).execute();
     });
 
+    it("clears billingLapsedAt on rebuy so a second lapse gets a fresh 30-day recovery window", async () => {
+      const account = await createAccount();
+      const first = purchase(account.id);
+      expect((await startCheckout(account, first.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", first.session)).statusCode).toBe(200);
+      const { id, stripeSubscriptionId: firstSub } = await database
+        .selectFrom("cloudComputers")
+        .select(["id", "stripeSubscriptionId"])
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+
+      // First lapse: canceled and kept for 10 days.
+      const firstLapseAt = now;
+      subscriptions.set(firstSub, { ...subscriptions.get(firstSub)!, status: "canceled" });
+      await cloud.reconcileBilling((error) => {
+        throw error;
+      });
+      expect(
+        (
+          await database
+            .selectFrom("cloudComputers")
+            .select(["billingStatus", "billingLapsedAt"])
+            .where("id", "=", id)
+            .executeTakeFirstOrThrow()
+        ).billingLapsedAt,
+      ).toEqual(firstLapseAt);
+
+      // Rebuy 10 days later: billingLapsedAt must clear immediately (and stay clear across reconcile).
+      now = new Date(firstLapseAt.getTime() + 10 * 24 * 60 * 60 * 1_000);
+      const second = purchase(account.id);
+      expect((await startCheckout(account, second.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", second.session)).statusCode).toBe(200);
+      const { stripeSubscriptionId: secondSub, billingLapsedAt: afterRebuy } = await database
+        .selectFrom("cloudComputers")
+        .select(["stripeSubscriptionId", "billingLapsedAt"])
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      expect(secondSub).not.toBe(firstSub);
+      expect(afterRebuy).toBeNull();
+      expect((await cloud.show(id, account.id)).lapseDeletesAt).toBeUndefined();
+
+      // 25 days later (>30 days since firstLapseAt), subscription lapses a second time:
+      // must NOT delete immediately and must start a fresh 30-day window from secondLapseAt.
+      const secondLapseAt = new Date(now.getTime() + 25 * 24 * 60 * 60 * 1_000);
+      now = secondLapseAt;
+      subscriptions.set(secondSub, { ...subscriptions.get(secondSub)!, status: "past_due" });
+      await cloud.reconcileBilling((error) => {
+        throw error;
+      });
+      const afterSecondLapse = await database
+        .selectFrom("cloudComputers")
+        .select(["state", "billingStatus", "billingLapsedAt", "deletionRequestedAt"])
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      expect(afterSecondLapse).toEqual({
+        state: "suspended",
+        billingStatus: "past_due",
+        billingLapsedAt: secondLapseAt,
+        deletionRequestedAt: null,
+      });
+      expect(await cloud.show(id, account.id)).toMatchObject({
+        status: "suspended",
+        lapseDeletesAt: new Date(
+          secondLapseAt.getTime() + billingLapseKeptMilliseconds,
+        ).toISOString(),
+      });
+    });
+
+    it("initialises billingLapsedAt when a Cloud Computer is first fulfilled with lapsed billing", async () => {
+      const account = await createAccount();
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      subscriptions.set(order.subscription, {
+        ...subscriptions.get(order.subscription)!,
+        status: "past_due",
+      });
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const fulfilled = await database
+        .selectFrom("cloudComputers")
+        .select(["state", "billingStatus", "billingLapsedAt"])
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      expect(fulfilled).toEqual({
+        state: "suspended",
+        billingStatus: "past_due",
+        billingLapsedAt: now,
+      });
+    });
+
     it("lets exactly one of a checkout and a Mac link win when they race", async () => {
       for (let round = 0; round < 4; round += 1) {
         const account = await createAccount();
