@@ -136,6 +136,22 @@ export class HostProviders {
     );
   }
 
+  async providerCall(...args: Parameters<HostProviders["call"]>): Promise<HostToolResult> {
+    try {
+      return await this.call(...args);
+    } catch (error) {
+      if (!(error instanceof OperationOutcomeUnknown)) throw error;
+      return {
+        kind: "blocked",
+        blocked: {
+          code: "outcome_unknown",
+          message: error.message,
+          next: "Check current state before repeating the write.",
+        },
+      };
+    }
+  }
+
   async call(
     input: PluginCaller & { execution: string; plugin: string; tool: string; input: PluginJson },
     signal: AbortSignal,

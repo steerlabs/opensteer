@@ -86,7 +86,7 @@ it.each(["start", "launch", "attach"] as const)(
     expect(inventory).toHaveBeenCalledOnce();
     expect(definitions).not.toHaveBeenCalled();
     await expect(
-      providers.call(
+      providers.providerCall(
         {
           ...context,
           execution: "test-execution",
@@ -107,7 +107,7 @@ it.each(["start", "launch", "attach"] as const)(
   },
 );
 
-it("propagates a device-app write's unknown outcome without claiming it failed", async () => {
+it("returns an outcome_unknown blocker to sandbox code after an unconfirmed device-app write", async () => {
   const definition = deviceDefinitions.find(({ id }) => id === "apple-calendar")!;
   const callable = computerCallable("write", definition);
   const error = new OperationOutcomeUnknown("The computer did not confirm this write.");
@@ -156,7 +156,7 @@ it("propagates a device-app write's unknown outcome without claiming it failed",
   } as unknown as HostProvidersOptions);
   const [provider] = await providers.providers(context);
   await expect(
-    providers.call(
+    providers.providerCall(
       {
         ...context,
         execution: "test-execution",
@@ -167,6 +167,13 @@ it("propagates a device-app write's unknown outcome without claiming it failed",
       AbortSignal.timeout(5_000),
       async () => ({ action: "decline" }),
     ),
-  ).rejects.toBe(error);
+  ).resolves.toEqual({
+    kind: "blocked",
+    blocked: {
+      code: "outcome_unknown",
+      message: error.message,
+      next: "Check current state before repeating the write.",
+    },
+  });
   expect(write).toHaveBeenCalledOnce();
 });
