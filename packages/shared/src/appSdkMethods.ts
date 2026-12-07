@@ -1,7 +1,7 @@
 // Evaluated in the plugin page alongside the SDK's transport. All Home reads and commands
 // go through the connection's tools, including the compatibility methods below.
 export const appSdkMethods = `
-  const homeTool=(name,input,options)=>callApi('home.tools.call',{name,input},options);
+  const homeTool=(name,input={},options)=>callApi('home.tools.call',{name,input},options);
   const sdkError=(code,message)=>Object.assign(new Error(message),{code});
   const homeToolValue=async(name,input,options)=>{
     const result=await homeTool(name,input,options);

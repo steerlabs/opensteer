@@ -34,8 +34,8 @@ it("sends plugin tools through the page RPC with the frame token and operation k
       tools: {
         call(
           name: string,
-          input: Record<string, unknown>,
-          options: { idempotencyKey: string },
+          input?: Record<string, unknown>,
+          options?: { idempotencyKey: string },
         ): Promise<unknown>;
       };
     };
@@ -61,6 +61,13 @@ it("sends plugin tools through the page RPC with the frame token and operation k
       idempotencyKey: "key",
     }),
   });
+  await expect(window.opensteer.tools.call("greet")).resolves.toEqual(result);
+  expect(fetch).toHaveBeenLastCalledWith(
+    "/__opensteer/api/rpc",
+    expect.objectContaining({
+      body: JSON.stringify({ method: "tools.call", params: { name: "greet", input: {} } }),
+    }),
+  );
 });
 
 it.each(["<title>Chart</title><body>Hi", "<body>Hi"])(

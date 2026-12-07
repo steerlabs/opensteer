@@ -266,7 +266,7 @@ export function appSdkBootstrapSnippet(options: {
     subscribe:subscribeApi,
     tools:Object.freeze({
       list:()=>callApi('home.tools.list',{}),
-      call:(name,input,o)=>callApi('tools.call',{name,input},o),
+      call:(name,input={},o)=>callApi('tools.call',{name,input},o),
     }),
     home:Object.freeze({tools:Object.freeze({
       list:()=>callApi('home.tools.list',{}),
@@ -422,13 +422,13 @@ export interface OpensteerSdk {
     /** Compatibility alias for home.tools.list(). */
     list(): Promise<{ readonly tools: readonly { readonly name: string; readonly title?: string; readonly description?: string; readonly inputSchema: unknown }[] }>;
     /** Calls a tool declared by this plugin as the owner, even without a connection. */
-    call(name: string, input: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<unknown>;
+    call(name: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<unknown>;
   };
   readonly home: {
     readonly tools: {
       list(): ReturnType<OpensteerSdk["tools"]["list"]>;
       /** Calls a Home tool under this plugin's connection grant and mode. */
-      call(name: string, input: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<unknown>;
+      call(name: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<unknown>;
     };
   };
   readonly tasks: {
