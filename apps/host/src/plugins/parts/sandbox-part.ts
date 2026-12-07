@@ -2,8 +2,8 @@ import { OpensteerError, raisedBeforeEffect } from "@opensteer/core";
 import { z } from "zod";
 import type {
   PluginCaller,
-  PluginInput,
   SandboxCommit,
+  SandboxFiles,
   SandboxPublication,
 } from "../engine-protocol.js";
 import type { PluginService } from "../plugin-service.js";
@@ -11,10 +11,9 @@ import type { PluginService } from "../plugin-service.js";
 /** The person's own authority over their plugins: the engine's owner, never a client's word. */
 const owner: PluginCaller = { caller: "personal", mode: "automatic" };
 
-type FilesSource = Extract<PluginInput<"install">, { readonly kind: "files" }>;
 /** What an install builds from: a folder's files, a catalog entry, or an address to wrap. */
 export type SandboxSource =
-  | { readonly kind: "files"; readonly files: FilesSource["files"] }
+  | SandboxFiles
   | { readonly kind: "catalog"; readonly id: string }
   | { readonly kind: "mcp" | "openapi" | "graphql"; readonly url: string; readonly name: string };
 
@@ -25,7 +24,7 @@ export type SandboxInstall =
 export interface SandboxPartOptions {
   readonly service: Pick<PluginService, "install" | "activate" | "remove">;
   /** Reads a sandbox's source folder inside Agent home; a Home without one has no sandbox. */
-  readonly folder?: (directory: string) => Promise<FilesSource>;
+  readonly folder?: (directory: string) => Promise<SandboxFiles>;
   /** Says an engine refusal in the Home's words. */
   readonly mapError: (error: unknown) => never;
 }
@@ -43,7 +42,7 @@ export class SandboxPart {
   }
 
   /** The folder's files, and whether they hold the sandbox's own page (`ui/index.html`). */
-  async source(directory: string): Promise<{ files: FilesSource["files"]; page: boolean }> {
+  async source(directory: string): Promise<{ files: SandboxFiles["files"]; page: boolean }> {
     if (!this.#options.folder)
       throw new OpensteerError({ code: "not_found", message: "Folder not found" });
     const { files } = await this.#options.folder(directory);

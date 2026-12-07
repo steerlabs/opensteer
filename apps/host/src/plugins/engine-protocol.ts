@@ -261,6 +261,12 @@ const unavailableApp = z.object({
   blocked: BlockedSchema.optional(),
 });
 
+/** A sandbox's source as a publish hands it to the engine: its files, read out of Agent home. */
+export interface SandboxFiles {
+  readonly kind: "files";
+  readonly files: z.infer<typeof files>;
+}
+
 /**
  * The Home's half of an install: `PluginStore.commitVersion`'s input, prepared by the Host after
  * it reserved the plugin, less what only the build knows. The engine fills in the sandbox part

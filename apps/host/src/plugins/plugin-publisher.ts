@@ -23,9 +23,8 @@ import {
   type PluginStore,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
-import type { PluginChange } from "@opensteer/protocol";
+import type { PluginChange, PluginCommand } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
-import type { PluginCommand } from "@opensteer/protocol/plugins";
 import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
@@ -66,7 +65,7 @@ export interface PluginPublisherOptions {
   readonly sandbox: Pick<SandboxPart, "source" | "install" | "activate" | "remove">;
   readonly server: Pick<
     ServerPart,
-    "stage" | "halt" | "start" | "stop" | "place" | "remove"
+    "stage" | "halt" | "start" | "stop" | "place" | "remove" | "deliverDataRemovals"
   >;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
@@ -79,6 +78,8 @@ export interface PluginPublisherOptions {
   /** Background work the Home holds for a removed plugin (its runs and executions) ends. */
   readonly cancelPlugin?: (owner: UserId, pluginId: string) => Promise<void>;
   readonly changed: (owner: UserId, change: PluginChange) => void;
+  /** Follow-up work that failed after the command's own effect settled. */
+  readonly onError: (error: unknown) => void;
 }
 
 const notFound = () =>
@@ -241,8 +242,9 @@ export class PluginPublisher {
       const landed = await this.#landed(reserve);
       if (landed) return this.#published(context, landed);
       await this.#abandon(owner, pluginId, staged);
-      // The staged server ran and is confirmed stopped: the publish failed after an effect.
-      throw staged && error instanceof Error && !(error instanceof OperationOutcomeUnknown)
+      // A staged server ran and is confirmed stopped: a refusal the Home understood is a known
+      // failure. Anything else stays as it was thrown, and reads unknown.
+      throw staged && error instanceof OpensteerError && error.reason !== "outcome_unknown"
         ? confirmedCommandFailure(error)
         : error;
     }
@@ -391,6 +393,8 @@ export class PluginPublisher {
     await this.#options.hosting.removed(pluginId);
     await this.#options.server.remove({ ...serverContext(context, command), pluginId });
     await this.#plugins.remove(owner, pluginId);
+    // Its data on the computer goes now that the row has; the computer's next connect retries.
+    void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
   }
 
   /** Moves the server part to another computer; the store answers the version it now runs. */
