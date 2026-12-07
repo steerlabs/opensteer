@@ -83,6 +83,14 @@ describe("DesktopPersonalRemoteAccessService", () => {
     expect(fixture.events).toEqual([]);
   });
 
+  it("moves a Host left on a private network to the account's route", async () => {
+    const fixture = remoteAccessFixture();
+    await fixture.host.configureConnectPrivate("https://studio.tail2f9.ts.net");
+    const result = await fixture.service.configure({ mode: "connect", privateOrigin: null });
+    expect(result.mode).toBe("connect");
+    expect(fixture.host.routeHistory.map(({ kind }) => kind)).toEqual(["private", "connect"]);
+  });
+
   it("commits Host Off before revoking the external Connect resource", async () => {
     const fixture = remoteAccessFixture();
     await fixture.service.configure({ mode: "connect", privateOrigin: null });

@@ -115,9 +115,9 @@ describe("the next step for the computer that hosts Opensteer", () => {
     expect(nextMainComputerStep(facts({ link: linked, marks: owned() }), "connect")).toEqual({
       kind: "converged",
     });
-    // A private network is a way to reach it too, and is left as it is.
+    // A private network from an earlier app is moved to the account: new devices only sign in.
     expect(nextMainComputerStep(facts({ link: linked, marks: owned() }), "private")).toEqual({
-      kind: "converged",
+      kind: "reach",
     });
     // A changed email is remembered again.
     expect(

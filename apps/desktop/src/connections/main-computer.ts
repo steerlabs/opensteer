@@ -344,7 +344,10 @@ export function nextMainComputerStep(
   }
   if (facts.link.status !== "linked") return { kind: "idle", why: "link-unknown" };
   if (reach === null) return { kind: "idle", why: "reach-unknown" };
-  if (reach === "off") return facts.online ? { kind: "reach" } : { kind: "idle", why: "offline" };
+  // Reachable through the account is the one way in: a stored "off", or a private network an
+  // earlier app set up, is moved to it, since a new device can only sign in.
+  if (reach !== "connect")
+    return facts.online ? { kind: "reach" } : { kind: "idle", why: "offline" };
   const owner = marks?.owner;
   if (!owner || !sameAccount(owner, account) || owner.email !== account.email)
     return { kind: "record-owner" };

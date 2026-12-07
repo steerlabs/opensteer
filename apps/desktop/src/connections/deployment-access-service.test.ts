@@ -3130,6 +3130,14 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
+  it("moves a Mac an earlier app left on a private network to the account, so new devices can sign in", async () => {
+    const mac = mainComputer({ link: "linked", marks: null, reach: "private" });
+    mac.port.marks.read.mockResolvedValue(marksFor(readyPersonalStatus.deploymentId));
+    await mac.start();
+    expect(mac.port.turnOnReach).toHaveBeenCalledTimes(1);
+    mac.service.dispose();
+  });
+
   it("never links when the account's Opensteer runs on another computer, and offers adding this Mac", async () => {
     const cloud = deployment({
       lastUsedAt: "2026-10-01T00:00:00.000Z",

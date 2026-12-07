@@ -1554,8 +1554,8 @@ async function runDesktop(
     },
     // This Mac as the account's main computer: the one reconciler that links it and lets the
     // person's other devices reach it, and Sign out stopping it. Remote access is no longer a
-    // switch anyone sets; the reconciler turns it on whenever it is off, which is also how an
-    // "off" an earlier app stored becomes "on" (its stored intent is rewritten by turning on).
+    // switch anyone sets; the reconciler turns it on whenever it is not on, which is also how an
+    // "off" or a private network an earlier app stored becomes "on" (turning on rewrites it).
     mainComputer: {
       localHome: async () => {
         const manifest = await personalFiles.load();

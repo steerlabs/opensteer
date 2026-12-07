@@ -101,8 +101,10 @@
 - **A Mac is not backed up, and nothing restores Opensteer onto a new computer.** "Last backup"
   exists only for a Cloud Computer.
 - **A phone or a Mac reaches Opensteer through the Account.** Pairing codes are gone; adding by
-  address and setting up a private network from the Mac app are no longer offered. Sessions
-  created earlier on a private network keep working.
+  address and setting up a private network from the Mac app are no longer offered. A main
+  computer an earlier app set up on a private network is moved to the Account once it is
+  signed in and online, which ends sessions made at the private address; those devices sign
+  in again.
 
 ## Not built, on purpose
 
