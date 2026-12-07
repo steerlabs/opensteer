@@ -29,7 +29,6 @@ import {
   PluginAgentStore,
   type PluginExecutionRecord,
   TriggerStore,
-  PluginRegistryStore,
   AgentConnectionStore,
   beginAgentSession,
   settleOrphanedAgentOperations,
@@ -50,7 +49,9 @@ import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
 } from "../apps/host/src/threads/home-files.test-support.js";
-import { withFolderPluginPackage } from "../apps/host/src/local-servers/folder-plugin-package.js";
+import { withFolderPluginPackage } from "../apps/host/src/plugins/folder-plugin-package.js";
+import { EngineHome, sandboxHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
+import type { SandboxPublication } from "../apps/host/src/plugins/engine-protocol.js";
 import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { hasUnfinishedPluginWorkflows } from "../apps/host/src/plugins/engine-storage.js";
@@ -94,6 +95,7 @@ let registry: Awaited<ReturnType<typeof pluginFixtureRegistry>>;
 let personal: Awaited<ReturnType<typeof seedPersonalFixture>>;
 let plugin: string;
 let homeFiles: AgentHomeFiles;
+let home: EngineHome;
 const events = new EventEmitter();
 const errors: unknown[] = [];
 const enginePhases: string[] = [];
@@ -265,9 +267,13 @@ function createPluginExecutions(service: PluginService) {
  */
 function pluginOwnerApi() {
   return new PluginOwnerApi({
-    database,
     service,
-    registry: new PluginRegistryStore(database),
+    ...sandboxHome({
+      database,
+      service,
+      agentHome: async () => personal.agentHome,
+      cancelPlugin: (owner, plugin) => executions.cancelPlugin(owner, plugin),
+    }),
     settings: records,
     assertOwner: async () => {},
     accountLinked: async () => {},
@@ -455,7 +461,11 @@ beforeAll(async () => {
         }
       : file,
   );
-  const installed = await service.install({ kind: "files", name: "Fixture", files }, ownerContext);
+  home = new EngineHome(database, personal.userId);
+  const installed = await service.install(
+    { kind: "files", name: "Fixture", files, publication: await home.publication("Fixture") },
+    ownerContext,
+  );
   if (installed.status !== "installed")
     throw new Error("Fixture did not install: " + JSON.stringify(installed));
   plugin = installed.plugin.id;
@@ -693,7 +703,12 @@ test("connected discovery reads published data without running a plugin's linked
         },
   );
   const installed = await service.install(
-    { kind: "files", name: "Discovery fixture", files: source },
+    {
+      kind: "files",
+      name: "Discovery fixture",
+      files: source,
+      publication: await home.publication("Discovery fixture"),
+    },
     ownerContext,
   );
   if (installed.status !== "installed") throw new Error(JSON.stringify(installed));
@@ -1479,7 +1494,12 @@ export default defineApp({}, {
       : file,
   );
   const installed = await service.install(
-    { kind: "files", name: "Detached workflow Stop fixture", files },
+    {
+      kind: "files",
+      name: "Detached workflow Stop fixture",
+      files,
+      publication: await home.publication("Detached workflow Stop fixture"),
+    },
     ownerContext,
   );
   if (installed.status !== "installed") throw new Error("Workflow Stop fixture did not install");
@@ -2314,6 +2334,7 @@ test("Home startup identifies expired Workspace payloads from stored plugin vers
       kind: "files",
       name: "Workspace retention fixture",
       files: pluginFixtureFiles(1, ["calendarmcp.googleapis.com"]),
+      publication: await home.publication("Workspace retention fixture"),
     },
     ownerContext,
   );
@@ -2356,6 +2377,7 @@ test("removing a Workspace plugin scrubs resolved account Requests and completed
       kind: "files",
       name: "Workspace removal fixture",
       files: pluginFixtureFiles(1, ["calendarmcp.googleapis.com"]),
+      publication: await home.publication("Workspace removal fixture"),
     },
     ownerContext,
   );
@@ -2488,6 +2510,7 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
         kind: "files",
         name: `Cancellation fixture ${change}`,
         files,
+        publication: await home.publication(`Cancellation fixture ${change}`),
       },
       ownerContext,
     );
@@ -2554,15 +2577,7 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
         calls: { path: "tools.fixture.read", input: { amount: 321 } },
       });
     }
-    const api = new PluginOwnerApi({
-      service,
-      registry: new PluginRegistryStore(database),
-      settings: records,
-      assertOwner: async () => {},
-      accountLinked: async () => {},
-      cancelPlugin: (owner, plugin) => executions.cancelPlugin(owner, plugin),
-      changed: () => {},
-    });
+    const api = pluginOwnerApi();
     const key = { pluginId, idempotencyKey: randomUUID() };
     const changeCommand =
       change === "off"
@@ -2695,7 +2710,12 @@ test("a refused plugin update leaves the active SQLite schema and version intact
     },
   ];
   const prior = await service.install(
-    { kind: "files", name: "Migration fixture", files },
+    {
+      kind: "files",
+      name: "Migration fixture",
+      files,
+      publication: await home.publication("Migration fixture"),
+    },
     ownerContext,
   );
   if (prior.status !== "installed") throw new Error("Migration fixture did not install");
@@ -2707,12 +2727,13 @@ test("a refused plugin update leaves the active SQLite schema and version intact
     entered.resolve();
     await deadline(release.promise, "Update was never released");
   };
+  const nextVersion = await home.publication("Migration fixture", prior.plugin.id);
   const update = authority
     .scoped(caller, () =>
       service.install(
         {
           kind: "files",
-          plugin: prior.plugin.id,
+          publication: nextVersion,
           files: [
             ...files,
             {
@@ -2808,6 +2829,7 @@ test("an empty many account slot is usable and changed consent needs owner revie
       kind: "files",
       name: "Account readiness fixture",
       files: source(["api.fixture.invalid"]),
+      publication: await home.publication("Account readiness fixture"),
     },
     ownerContext,
   );
@@ -2842,8 +2864,8 @@ test("an empty many account slot is usable and changed consent needs owner revie
   const updated = await service.install(
     {
       kind: "files",
-      plugin: id,
       files: source(["api.fixture.invalid", "other.fixture.invalid"]),
+      publication: await home.publication("Account readiness fixture", id),
     },
     ownerContext,
   );
@@ -2864,29 +2886,41 @@ test("an empty many account slot is usable and changed consent needs owner revie
 
 test("account Request pins disclosure and a person-reviewed link fulfils it", async () => {
   const caller = await run();
-  const installed = await service.install(
+  // An older version from the catalog, then the active one an agent made: the Request names the
+  // author of the version it asks about.
+  const older = await service.install(
     {
       kind: "files",
       name: "Account fixture",
       files: pluginFixtureFiles(1, ["api.fixture.invalid"]),
+      publication: await home.publication("Account fixture"),
     },
     ownerContext,
   );
-  if (installed.status !== "installed") throw new Error("Account fixture did not install");
+  if (older.status !== "installed") throw new Error("Account fixture did not install");
+  const installed = await service.install(
+    {
+      kind: "files",
+      files: pluginFixtureFiles(2, ["api.fixture.invalid"]),
+      publication: await home.publication("Account fixture", older.plugin.id),
+    },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error("Account fixture did not update");
   const target = { plugin: installed.plugin.id, requirement: "service", scope: "user" as const };
+  await recordPluginAuthor(
+    database,
+    personal.userId,
+    installed.plugin.id,
+    older.version.id,
+    "catalog",
+  );
   await recordPluginAuthor(
     database,
     personal.userId,
     installed.plugin.id,
     installed.version.id,
     "agent",
-  );
-  await recordPluginAuthor(
-    database,
-    personal.userId,
-    installed.plugin.id,
-    "older-version",
-    "catalog",
   );
   const unavailable = await call(caller, "plugin_search", { namespace: installed.plugin.slug });
   expect(unavailable.unavailableApps).toEqual(
@@ -2944,7 +2978,7 @@ test("a draft's build errors are data; an agent rolls back by version number and
       file.path === "index.ts" ? "invalid TypeScript [" : file.content,
     );
   // A draft in Agent home as a publication reads it; versions reach the engine as files.
-  const install = async (input: { name?: string; plugin?: string; key?: string }) =>
+  const install = async (input: { name?: string; key?: string }, publication: SandboxPublication) =>
     service.install(
       {
         ...(await withFolderPluginPackage({
@@ -2953,19 +2987,25 @@ test("a draft's build errors are data; an agent rolls back by version number and
           install: pluginSourceFiles,
         })),
         ...input,
+        publication,
       },
       ownerContext,
     );
-  expect(await install({})).toMatchObject({ status: "build-error", error: expect.any(Object) });
+  expect(await install({}, await home.publication("Draft"))).toMatchObject({
+    status: "build-error",
+    error: expect.any(Object),
+  });
   const binary = Buffer.from([0, 255, 128, 10, 0, 127, 42]);
   await mkdir(join(directory, folder, "ui", "public"), { recursive: true });
   await writeFile(join(directory, folder, "ui", "public", "page-asset.bin"), binary);
   const source = pluginFixtureFiles(1).find((f) => f.path === "index.ts")!;
   await writeFile(join(directory, folder, "index.ts"), source.content);
   const installKey = randomUUID();
-  const first = await install({ name: "Draft", key: installKey });
-  expect(await install({ name: "Draft", key: installKey })).toEqual(first);
-  await expect(install({ name: "Opensteer" })).rejects.toThrow(
+  // A replay is the same install again: the same key and the same reserved version.
+  const draft = await home.publication("Draft");
+  const first = await install({ name: "Draft", key: installKey }, draft);
+  expect(await install({ name: "Draft", key: installKey }, draft)).toEqual(first);
+  await expect(install({ name: "Opensteer" }, await home.publication("Opensteer"))).rejects.toThrow(
     "The plugin name opensteer is reserved",
   );
   if (first.status !== "installed") throw new Error("The fixed draft did not install");
@@ -2975,7 +3015,7 @@ test("a draft's build errors are data; an agent rolls back by version number and
     join(directory, folder, "index.ts"),
     source.content.replace("amount + 1", "amount + 2"),
   );
-  const second = await install({ plugin: z.string().parse(deployed.id) });
+  const second = await install({}, await home.publication("Draft", z.string().parse(deployed.id)));
   if (second.status !== "installed") throw new Error("The second draft did not install");
   expect(record.parse(second.version).id).not.toBe(version.id);
   // The agent names versions by number, newest first.
@@ -3299,7 +3339,12 @@ test.each(["cloud", "resource"] as const)(
           : file,
       );
       const installed = await service.install(
-        { kind: "files", name: "Cloud admission", files },
+        {
+          kind: "files",
+          name: "Cloud admission",
+          files,
+          publication: await home.publication("Cloud admission"),
+        },
         ownerContext,
       );
       if (installed.status !== "installed")

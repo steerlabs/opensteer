@@ -13,7 +13,7 @@ import {
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
-  PluginRegistryStore,
+  PluginStore,
   requirePersonalOwner,
   scheduleRequestsDecided,
   settlePluginSchedule,
@@ -30,14 +30,22 @@ import {
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
-import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
+import {
+  PluginOwnerApi,
+  type PluginOwnerApiOptions,
+} from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
-import { PluginPages } from "../apps/host/src/plugins/plugin-pages.js";
+import { PluginCatalogue } from "../apps/host/src/plugins/plugin-catalogue.js";
+import {
+  PluginPageGateway,
+  PluginPages,
+  registerPluginPageRoutes,
+  type PluginPagesOptions,
+} from "../apps/host/src/plugins/plugin-page-gateway.js";
+import { ServerSources } from "../apps/host/src/plugins/parts/server-source.js";
+import { EngineHome, sandboxHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { registerPluginWebhookRoutes } from "../apps/host/src/plugins/plugin-webhook-routes.js";
-import { AppGateway, registryPages } from "../apps/host/src/apps/app-gateway.js";
-import { registerAppRoutes } from "../apps/host/src/apps/app-routes.js";
 import { cacheRunPlugins } from "../apps/runner/src/skills/plugin-cache.js";
-import { PluginPackageService } from "../apps/host/src/local-servers/plugin-package-service.js";
 import { engineDemand } from "../apps/host/src/plugins/engine-storage.js";
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
 import { RunCapabilityTokenService } from "../apps/host/src/agents/run-capability.js";
@@ -56,6 +64,15 @@ let personal: Awaited<ReturnType<typeof seedPersonalFixture>>;
 let registry: Awaited<ReturnType<typeof pluginFixtureRegistry>>;
 let api: PluginOwnerApi;
 let pages: PluginPages;
+let catalogue: PluginCatalogue;
+let home: EngineHome;
+let ownerApi: (options?: Partial<PluginOwnerApiOptions>) => PluginOwnerApi;
+/** What an engine install of the plugin's next version carries. */
+const nextVersion = async (pluginId: string) => {
+  const plugin = await new PluginStore(database).get(personal.userId, pluginId);
+  if (!plugin) throw new Error("Missing the plugin");
+  return home.publication(plugin.name, pluginId);
+};
 let context: HostApiServerContext;
 let url: string;
 let publicOrigin: string | undefined = "https://fixture.invalid";
@@ -134,7 +151,10 @@ async function install(name: string, revision = 1, withWebhook = true) {
           }
         : file,
     );
-  const result = await service.install({ kind: "files", name, files: source }, owner);
+  const result = await service.install(
+    { kind: "files", name, files: source, publication: await home.publication(name) },
+    owner,
+  );
   expect(result.status, JSON.stringify(result)).toBe("installed");
   if (result.status !== "installed") throw new Error("Fixture failed to build");
   await recordPluginAuthor(database, personal.userId, result.plugin.id, result.version.id, "agent");
@@ -307,18 +327,42 @@ beforeEach(async (testContext) => {
   });
   testContext.onTestFinished(() => service.close());
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
+  // The Home's side of the engine: the registry, its one inventory, the publisher that makes and
+  // removes versions, and the page target.
+  home = new EngineHome(database, personal.userId);
+  const changed: PluginOwnerApiOptions["changed"] = (_owner, change) => {
+    states.emit("ownerChanged", change);
+  };
+  const modules = (announce: PluginOwnerApiOptions["changed"]) =>
+    sandboxHome({
+      database,
+      service,
+      agentHome: async () => personal.agentHome,
+      revoked: (pluginId) => pages.forget(pluginId),
+      changed: announce,
+    });
+  const { catalogue: inventory, plugins } = modules(() => {});
+  catalogue = inventory;
   pages = new PluginPages({
-    service,
+    catalogue,
+    plugins,
     assertOwner: (user) => requirePersonalOwner(database, user),
-    registry: new PluginRegistryStore(database),
+    pages: {} as PluginPagesOptions["pages"],
+    server: {} as PluginPagesOptions["server"],
+    sandbox: service,
   });
-  api = new PluginOwnerApi({
-    service,
-    registry: new PluginRegistryStore(database),
-    settings: records,
-    assertOwner: (user) => requirePersonalOwner(database, user),
-    accountLinked: async () => {},
-    changed: (_owner, change) => states.emit("ownerChanged", change),
+  ownerApi = (options = {}) =>
+    new PluginOwnerApi({
+      service,
+      ...modules(options.changed ?? (() => {})),
+      settings: records,
+      assertOwner: (user) => requirePersonalOwner(database, user),
+      accountLinked: async () => {},
+      changed: () => {},
+      ...options,
+    });
+  api = ownerApi({
+    changed,
     pages,
     webhooks: { service, origin: () => service.webhookOrigin() },
   });
@@ -348,15 +392,7 @@ beforeEach(async (testContext) => {
   await service.start();
 });
 
-const freshOwnerApi = () =>
-  new PluginOwnerApi({
-    service,
-    registry: new PluginRegistryStore(database),
-    settings: records,
-    assertOwner: (user) => requirePersonalOwner(database, user),
-    accountLinked: async () => {},
-    changed: () => {},
-  });
+const freshOwnerApi = () => ownerApi();
 
 test("account creation returns its original ID after owner cache loss and an engine restart", async () => {
   const secured = await service.install(
@@ -364,6 +400,7 @@ test("account creation returns its original ID after owner cache loss and an eng
       kind: "files",
       name: "Replay account",
       files: pluginFixtureFiles(1, ["api.fixture.invalid"]),
+      publication: await home.publication("Replay account"),
     },
     owner,
   );
@@ -375,12 +412,7 @@ test("account creation returns its original ID after owner cache loss and an eng
     method: "key",
     fields: { token: "never-in-receipts" },
   };
-  const failedResponse = new PluginOwnerApi({
-    service,
-    registry: new PluginRegistryStore(database),
-    settings: records,
-    assertOwner: (user) => requirePersonalOwner(database, user),
-    accountLinked: async () => {},
+  const failedResponse = ownerApi({
     changed: () => {
       throw new Error("Lost committed response");
     },
@@ -403,7 +435,12 @@ test("account creation returns its original ID after owner cache loss and an eng
 test("an API description is never fetched from a private literal address", async () => {
   await expect(
     service.install(
-      { kind: "openapi", url: "https://169.254.169.254/openapi.json", name: "Private" },
+      {
+        kind: "openapi",
+        url: "https://169.254.169.254/openapi.json",
+        name: "Private",
+        publication: await home.publication("Private"),
+      },
       owner,
     ),
   ).rejects.toMatchObject({
@@ -489,14 +526,19 @@ test.each(["catalog", "url", "files"] as const)(
             },
       idempotencyKey: key,
     };
+    // A replay is the same install again: the same key and the same reserved version.
+    const publication = kind === "files" ? await home.publication("local-replay") : undefined;
     const invoke = () =>
-      kind === "files"
+      publication
         ? service.install(
-            { kind: "files", name: "local-replay", files: pluginFixtureFiles(1), key },
+            { kind: "files", name: "local-replay", files: pluginFixtureFiles(1), key, publication },
             owner,
           )
         : freshOwnerApi().command(command, context);
     const first = await invoke();
+    expect(first, JSON.stringify(first)).toMatchObject(
+      publication ? { status: "installed" } : { result: { status: "installed" } },
+    );
     expect(await service.stopIfIdle()).toBe(true);
     expect(await invoke()).toEqual(first);
     expect(await service.list({}, owner)).toHaveLength(1);
@@ -532,9 +574,9 @@ test.each(["catalog", "url", "files"] as const)(
       const plugin = (await service.list({}, owner))[0]!.id;
       const update = {
         kind: "files" as const,
-        plugin,
         files: pluginFixtureFiles(2),
         key: randomUUID(),
+        publication: await nextVersion(plugin),
       };
       const deployed = await service.install(update, owner);
       expect(await service.install(update, owner)).toEqual(deployed);
@@ -785,12 +827,12 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
   const invalidSkills = await service.install(
     {
       kind: "files",
-      plugin: fixture.plugin,
       files: files().map((file) =>
         file.path === "skills/demo/SKILL.md"
           ? { ...file, content: "Missing skill frontmatter" }
           : file,
       ),
+      publication: await nextVersion(fixture.plugin),
     },
     owner,
   );
@@ -799,7 +841,7 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     fixture.version,
   );
   const second = await service.install(
-    { kind: "files", plugin: fixture.plugin, files: files(2) },
+    { kind: "files", files: files(2), publication: await nextVersion(fixture.plugin) },
     owner,
   );
   expect(second.status, JSON.stringify(second)).toBe("installed");
@@ -836,9 +878,10 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
         },
         context,
       );
-      expect(await api.pageState(personal.userId, fixture.plugin)).toMatchObject({
-        state: access === "off" ? "off" : "open",
-      });
+      // An Off plugin has no page to show; back on, its page is open again.
+      expect(await catalogue.pageState(personal.userId, fixture.plugin)).toEqual(
+        access === "off" ? null : { name: "Owner fixture", state: "open" },
+      );
     }
   } finally {
     states.off("ownerChanged", recordAccess);
@@ -942,27 +985,9 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
 test("a page uses its isolated gateway authority, calls tools as owner and never reaches a Host route", async (testContext) => {
   const fixture = await install("Page fixture");
   const app = Fastify();
-  const apps = {
-    get: async () => {
-      throw new Error("No published apps");
-    },
-    response: async () => {
-      throw new Error("No published apps");
-    },
-    connect: async () => {
-      throw new Error("No published apps");
-    },
-    onRevoked: () => () => {},
-    acceptTunnel: () => {},
-    authorizeView: async () => {
-      throw new Error("No published apps");
-    },
-  };
-  const gateway = new AppGateway({
-    apps,
-    plugins: pages,
+  const gateway = new PluginPageGateway({
+    pages,
     identity: { isSessionCurrent: async () => true },
-    ...registryPages(new PluginRegistryStore(database)),
     signingKey: new Uint8Array(32).fill(8),
     canonicalOrigin: "http://localhost:8799",
     deploymentId: createId("deployment"),
@@ -970,7 +995,8 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
   });
   gateway.installHttp(app);
   api.gateway(gateway);
-  registerAppRoutes(app, apps, pages);
+  // No computer carries a server's page to this Home, so no tunnel socket is ever accepted.
+  registerPluginPageRoutes(app, { accept: () => {} }, pages);
   app.get("/v1/owner-secret", async () => "Host secret");
   await app.ready();
   testContext.onTestFinished(() => app.close());
@@ -1253,7 +1279,10 @@ test("webhook setup preserves signatures and bytes, hides unknown targets, and w
     },
     context,
   );
-  await service.install({ kind: "files", plugin: fixture.plugin, files: files(2, true) }, owner);
+  await service.install(
+    { kind: "files", files: files(2, true), publication: await nextVersion(fixture.plugin) },
+    owner,
+  );
   expect((await api.detail(personal.userId, fixture.plugin)).backgroundUnavailable).toContain(
     "Review",
   );
@@ -1288,22 +1317,26 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   const started = await port.startTask(task.threadId, "Use the plugin skill");
   const scope = await store.runCapabilityScope(started.run.id);
   if (!scope) throw new Error("Run has no active grant");
+  const signed = new SignedTokenService(generateKeyPairSync("ed25519"), {
+    deploymentId: personal.deploymentId,
+    hostInstanceId: personal.hostInstanceId,
+  });
   const tokens = new RunCapabilityTokenService({
     audience: "opensteer-plugin-packages",
     authorizer: store,
-    tokens: new SignedTokenService(generateKeyPairSync("ed25519"), {
-      deploymentId: personal.deploymentId,
-      hostInstanceId: personal.hostInstanceId,
-    }),
+    tokens: signed,
   });
   const token = tokens.issue({ ...scope, pluginDigests: versions.map((entry) => entry.digest) });
-  const packages = new PluginPackageService({
+  // The Run's side of the package store: no computer fetches a server's package here.
+  const packages = new ServerSources({
     snapshotDirectory: join(directory, "plugins/data/packages"),
-    tokens,
+    runner: { tokens: signed, publicUrl: new URL("http://localhost:8799") },
+    canFetchSnapshot: async () => false,
+    runs: { tokens, stillGranted: async () => true },
   });
   const app = Fastify();
   app.get<{ Params: { digest: string } }>("/packages/:digest", async (request) =>
-    packages.snapshot(
+    packages.snapshotForRun(
       request.headers.authorization?.slice("Bearer ".length) ?? "",
       request.params.digest,
     ),
@@ -1337,7 +1370,7 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   await service.install(
     {
       kind: "files",
-      plugin: fixture.plugin,
+      publication: await nextVersion(fixture.plugin),
       files: source.map((file) =>
         file.path === "skills/demo/SKILL.md" && "content" in file
           ? { ...file, content: file.content.replace("Fixture instructions.", "New instructions.") }

@@ -15,6 +15,10 @@ import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import type { Kysely } from "kysely";
 import type { SandboxPublication } from "./engine-protocol.js";
+import { SandboxPart, type SandboxPartOptions } from "./parts/sandbox-part.js";
+import { PluginCatalogue } from "./plugin-catalogue.js";
+import type { PluginOwnerApiOptions } from "./plugin-owner-api.js";
+import { PluginPublisher, type PluginPublisherOptions } from "./plugin-publisher.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 
 export interface PublishingHost {
@@ -251,4 +255,52 @@ export class EngineHome {
     if (!record?.version) throw new Error("Missing the plugin");
     return record.version.version;
   }
+}
+
+/**
+ * The Home's plugin modules over a bare engine, where every plugin is a sandbox: the registry, its
+ * inventory and the real publisher. No computer runs a server, nothing is hosted and no publish
+ * has static pages, so those parts are never reached. Spread into a `PluginOwnerApi`'s options.
+ */
+export function sandboxHome(
+  input: Pick<PluginPublisherOptions, "database" | "agentHome"> &
+    Partial<Pick<PluginPublisherOptions, "revoked" | "changed" | "cancelPlugin">> & {
+      readonly service: SandboxPartOptions["service"];
+    },
+) {
+  const plugins = new PluginStore(input.database);
+  return {
+    plugins,
+    catalogue: new PluginCatalogue({
+      plugins,
+      server: { online: () => true, observed: () => undefined },
+      hosting: { detail: async () => ({ share: null, hosted: null }) },
+    }),
+    publisher: new PluginPublisher({
+      database: input.database,
+      plugins,
+      pages: {
+        prepare: async () => {
+          throw new Error("No publish here has static pages");
+        },
+        collectGarbage: async () => {},
+      },
+      sandbox: new SandboxPart({ service: input.service }),
+      server: {
+        remove: async () => {},
+        deliverDataRemovals: async () => {},
+      } as unknown as PluginPublisherOptions["server"],
+      hosting: { endVisits: () => {}, removed: async () => {} },
+      agentHome: input.agentHome,
+      deviceRunner: async () => undefined,
+      revoked: input.revoked ?? (() => {}),
+      ...(input.cancelPlugin ? { cancelPlugin: input.cancelPlugin } : {}),
+      changed: input.changed ?? (() => {}),
+      onError: (error) => {
+        throw error;
+      },
+    }),
+    hosting: {} as PluginOwnerApiOptions["hosting"],
+    server: {} as PluginOwnerApiOptions["server"],
+  };
 }
