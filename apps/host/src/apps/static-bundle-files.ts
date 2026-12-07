@@ -60,7 +60,12 @@ export async function staticBundleFiles(
     if (found.kind !== "directory") {
       throw new OpensteerError({
         code: "bad_request",
-        message: `${folder} is a file, not a folder`,
+        message:
+          found.kind === "symlink"
+            ? `${folder} is a link. It must be a real folder.`
+            : found.kind === "file"
+              ? `${folder} is a file, not a folder`
+              : `${folder} must be a folder`,
       });
     }
     rootKey = found.key;

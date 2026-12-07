@@ -1248,7 +1248,7 @@ integration("MCP servers on a computer", () => {
         caller,
         {
           type: "plugins.publish",
-          name: "working-launch-fixture",
+          name: "Working Launch Fixture",
           idempotencyKey: key,
           ...(pluginId ? { pluginId } : {}),
           parts: {
@@ -1272,6 +1272,24 @@ integration("MCP servers on a computer", () => {
     const started = await startWorking("start-working");
     expect(started).toMatchObject({ status: "done", output: { type: "plugins.publish" } });
     const pluginId = (started as { output: { pluginId: string } }).output.pluginId;
+    // An agent names a server-only plugin naturally; its package takes a slug of that name.
+    const named = () =>
+      db
+        .selectFrom("pluginRegistryPlugins")
+        .select(["name", sql<string>`source->'installation'->>'title'`.as("title")])
+        .where("id", "=", pluginId)
+        .executeTakeFirstOrThrow();
+    const packageNames = async () => {
+      const backend = await new PluginRegistryStore(db).backend(host.ownerId, pluginId);
+      return (await packages.options.store.plugins.list())
+        .filter(({ id }) => id === backend?.packageId)
+        .map(({ name }) => name);
+    };
+    expect(await named()).toEqual({
+      name: "Working Launch Fixture",
+      title: "Working Launch Fixture",
+    });
+    expect(await packageNames()).toEqual(["working-launch-fixture"]);
     const state = (terminal: boolean) =>
       db
         .selectFrom("pluginServerAttempts")
@@ -1287,6 +1305,22 @@ integration("MCP servers on a computer", () => {
       contactLostAt: null,
     });
     const replacement = await state(false).executeTakeFirstOrThrow();
+    // The person renames it; the package and its tool names keep the slug they were published under.
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "plugins.rename", pluginId, name: "Weekly Reports", idempotencyKey: randomUUID() },
+      { headers: host.ownerHeaders },
+    );
+    expect(await named()).toEqual({ name: "Weekly Reports", title: "Weekly Reports" });
+    expect(await packageNames()).toEqual(["working-launch-fixture"]);
+    const renamed = await testRpcData(
+      host.origin,
+      "plugins.get",
+      { pluginId },
+      { headers: host.ownerHeaders },
+    );
+    expect(renamed).toMatchObject({ plugin: { id: pluginId, name: "Weekly Reports" } });
     await expect(
       dispatchCommand(
         caller,

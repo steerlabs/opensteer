@@ -1,5 +1,15 @@
-import { OpensteerError, refused, type UserId, type RunnerId } from "@opensteer/core";
-import { sql, type Kysely } from "kysely";
+import {
+  AppNameSchema,
+  OpensteerError,
+  refused,
+  type UserId,
+  type RunnerId,
+} from "@opensteer/core";
+import { outsideName } from "@opensteer/shared/outsideName";
+import { sql, type Kysely, type Transaction } from "kysely";
+import { commitPersonalMutation, type PersonalMutation } from "./personal-mutation.js";
+import { itemView } from "./personal-sync-store.js";
+import { transcriptPreview } from "./transcript-store.js";
 import { jsonValue } from "./store-primitives.js";
 import { packagePluginId } from "./plugin-store.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -12,6 +22,56 @@ import {
 } from "./resource-access.js";
 import { admitPluginServerCommand } from "./plugin-server-attempts.js";
 import type { Command } from "@opensteer/protocol/command-table";
+
+/**
+ * A plugin's name is its canonical record's name, whatever backs it. Its thread cards follow, and
+ * so does a local server's installation title, which a later publication would otherwise restore.
+ */
+export async function renamePluginRecord(
+  tx: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  pluginId: string,
+  name: string,
+): Promise<void> {
+  const cleanName = outsideName(AppNameSchema.parse(name), 160) || "Plugin";
+  await tx
+    .updateTable("pluginRegistryPlugins")
+    .set({
+      name: cleanName,
+      source: sql`case when source ? 'installation'
+        then jsonb_set(source, '{installation,title}', to_jsonb(${cleanName}::text))
+        else source end`,
+      updatedAt: mutation.state.now,
+    })
+    .where("id", "=", pluginId)
+    .execute();
+  await tx
+    .selectFrom("transcriptItems")
+    .select("id")
+    .where("pluginId", "=", pluginId)
+    .where("visible", "=", true)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const cards = await tx
+    .updateTable("transcriptItems")
+    .set({ view: transcriptPreview({ title: cleanName }), revision: mutation.sequence })
+    .where("pluginId", "=", pluginId)
+    .where("visible", "=", true)
+    .returningAll()
+    .execute();
+  for (const card of cards)
+    mutation.change(
+      {
+        scopeKey: `thread:${card.threadId}`,
+        entityKind: "item",
+        entityId: card.id,
+        operation: "upsert",
+      },
+      () => itemView(card),
+    );
+  mutation.bumpResource("tab");
+}
 
 export class PluginRegistryStore {
   private readonly database: Kysely<DatabaseSchema>;
@@ -60,6 +120,22 @@ export class PluginRegistryStore {
       )
       .executeTakeFirst();
     return row?.id;
+  }
+
+  /** Renames any of the owner's published plugins; one outside them reads as not found. */
+  async rename(owner: UserId, pluginId: string, name: string): Promise<void> {
+    await commitPersonalMutation(this.database, async (tx, mutation) => {
+      const plugin = await tx
+        .selectFrom("pluginRegistryPlugins")
+        .select("id")
+        .where("id", "=", pluginId)
+        .where("ownerId", "=", owner)
+        .where("deleting", "=", false)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!plugin) throw refused("not_found", commandNotFoundMessage);
+      await renamePluginRecord(tx, mutation, plugin.id, name);
+    });
   }
 
   backend(owner: UserId, pluginId: string) {

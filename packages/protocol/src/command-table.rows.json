@@ -2222,10 +2222,10 @@
         }
       ],
       "step": "B",
-      "note": "An app-backed plugin's name; a plugin from source takes its name from that source",
+      "note": "Any plugin's name, whatever backs it; its package and tool names keep their slug",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:2404: renames the app the plugin's page runs as",
+        "why": "plugin-owner-api.ts:2446: renames the plugin's record, and an app's tab with it",
         "ongoing": false
       }
     },
