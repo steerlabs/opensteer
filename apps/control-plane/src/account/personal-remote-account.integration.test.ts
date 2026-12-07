@@ -30,7 +30,7 @@ import {
   personalHostAccountLinkProofSigningBytes,
   type ControlPlaneAccountId,
   type IssuePersonalHostAccountLinkChallengeResponse,
-  maximumAccountDeployments,
+  accountOpensteerCapacity,
 } from "@opensteer/control-plane-protocol";
 import { createId, HostKeyFingerprintSchema, type DeploymentId } from "@opensteer/core";
 import {
@@ -105,6 +105,53 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       },
       portalOrigin: new URL("https://connect.personal.test.invalid"),
     });
+
+  /** The Deployment IDs the Account's directory lists, sorted. */
+  const listedFor = async (owner: ControlPlaneAccountId) =>
+    (
+      await new ControlPlaneStore(database, issuer, {
+        portalOrigin: new URL("https://connect.personal.test.invalid"),
+      }).listDeployments(owner)
+    )
+      .map(({ id }) => id)
+      .sort();
+  /** The Host removes its own live link, as the Mac does on unlink. */
+  const unlink = (link: Awaited<ReturnType<typeof linkedPersonalHost>>) =>
+    service.unlinkPersonalHost(`Bearer ${link.hostCredential}`, {
+      challengeId: link.challengeId,
+      linkGeneration: link.linkGeneration,
+    });
+  /** Moves a live link to another Account, as a release before the one-Opensteer cap stored it. */
+  const transferLink = async (
+    link: Awaited<ReturnType<typeof linkedPersonalHost>>,
+    owner: ControlPlaneAccountId,
+  ) => {
+    const deploymentId = link.host.authority.deploymentId;
+    // In the declared lock order: the link, then its Deployment, then its listing.
+    await database.transaction().execute(async (transaction) => {
+      await transaction
+        .updateTable("personalHostAccountLinkChallenges")
+        .set({ ownerAccountId: owner })
+        .where("challengeId", "=", link.challengeId)
+        .execute();
+      const row = await transaction
+        .selectFrom("deployments")
+        .select("accountLink")
+        .where("id", "=", deploymentId)
+        .executeTakeFirstOrThrow();
+      await transaction
+        .updateTable("deployments")
+        .set({ ownerAccountId: owner, accountLink: { ...row.accountLink!, subject: owner } })
+        .where("id", "=", deploymentId)
+        .execute();
+      await transaction
+        .updateTable("deploymentDirectoryEntries")
+        .set({ accountId: owner })
+        .where("deploymentId", "=", deploymentId)
+        .execute();
+    });
+    return link;
+  };
 
   beforeAll(async () => {
     await migrateControlPlaneToLatest(database);
@@ -412,7 +459,7 @@ integration("Personal remote Account PostgreSQL boundary", () => {
   });
 
   it("serializes a Personal reservation against Host adoption at the last slot", async () => {
-    await fillOwnedQuota(database, ownerA, maximumAccountDeployments - 1);
+    await fillOwnedQuota(database, ownerA, accountOpensteerCapacity - 1);
     const results = await Promise.allSettled([
       issueChallenge(service, ownerA, hostAuthority()),
       adoptionStore(database).adoptExistingDeployment(ownerA, adoptionRequest()),
@@ -424,7 +471,7 @@ integration("Personal remote Account PostgreSQL boundary", () => {
   });
 
   it("serializes a Personal reservation against a shared directory membership", async () => {
-    await fillOwnedQuota(database, ownerA, maximumAccountDeployments - 1);
+    await fillOwnedQuota(database, ownerA, accountOpensteerCapacity - 1);
     const sharedHost = await linkedPersonalHost(service, ownerB);
     const directory = new ControlPlaneStore(database, issuer, {
       portalOrigin: new URL("https://connect.personal.test.invalid"),
@@ -454,13 +501,93 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       ownerA,
       signedLinkRequest(challenge, host.privateKey),
     );
-    await fillOwnedQuota(database, ownerA, maximumAccountDeployments - 1);
+    await fillOwnedQuota(database, ownerA, accountOpensteerCapacity - 1);
     await expect(
       service.activateLink(`Bearer ${openCompletion(completion).hostCredential}`, {
         challengeId: challenge.challengeId,
         linkGeneration: completion.linkGeneration,
       }),
     ).resolves.toMatchObject({ activated: true });
+  });
+
+  it("links exactly one of two Macs that race to become one Account's Opensteer", async () => {
+    await withLockOrderMode("enforce", async () => {
+      const results = await Promise.allSettled([
+        linkedPersonalHost(service, ownerA),
+        linkedPersonalHost(service, ownerA),
+      ]);
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((result) => result.status === "rejected")).toMatchObject([
+        {
+          reason: {
+            code: "conflict",
+            reason: "account-deployment-quota-exceeded",
+            message: "This account already has Opensteer.",
+          },
+        },
+      ]);
+      await expect(listedFor(ownerA)).resolves.toHaveLength(1);
+    });
+  });
+
+  it("refuses a second Mac but links the same Mac again after it unlinks", async () => {
+    const first = await linkedPersonalHost(service, ownerA);
+    await expect(issueChallenge(service, ownerA, hostAuthority())).rejects.toMatchObject({
+      code: "conflict",
+      reason: "account-deployment-quota-exceeded",
+      message: "This account already has Opensteer.",
+    });
+    // A second challenge for the very Home still linked is refused as already linked, as before.
+    await expect(issueChallenge(service, ownerA, first.host)).rejects.toMatchObject({
+      reason: "personal-host-already-linked",
+    });
+    await unlink(first);
+    // Unlink deletes the Deployment row, so the Account's one slot is free again.
+    await expect(
+      database
+        .selectFrom("deployments")
+        .select("id")
+        .where("id", "=", first.host.authority.deploymentId)
+        .executeTakeFirst(),
+    ).resolves.toBeUndefined();
+    const again = await linkedPersonalHost(service, ownerA, first.host);
+    await expect(listedFor(ownerA)).resolves.toEqual([again.host.authority.deploymentId]);
+  });
+
+  it("never lets a Home unlinked before the Account took another Opensteer come back as a second", async () => {
+    const mac = await linkedPersonalHost(service, ownerA);
+    await unlink(mac);
+    const replacement = await linkedPersonalHost(service, ownerA);
+    await expect(issueChallenge(service, ownerA, mac.host)).rejects.toMatchObject({
+      reason: "account-deployment-quota-exceeded",
+    });
+    await expect(listedFor(ownerA)).resolves.toEqual([replacement.host.authority.deploymentId]);
+  });
+
+  it("keeps listing and re-linking every Opensteer an Account held before the cap", async () => {
+    const first = await linkedPersonalHost(service, ownerA);
+    // As a release before the cap left it: a second Mac linked to the same Account.
+    const second = await transferLink(await linkedPersonalHost(service, ownerB), ownerA);
+    const both = [first.host.authority.deploymentId, second.host.authority.deploymentId].sort();
+    await expect(listedFor(ownerA)).resolves.toEqual(both);
+
+    await unlink(first);
+    const firstAgain = await linkedPersonalHost(service, ownerA, first.host);
+    await unlink(second);
+    const secondAgain = await linkedPersonalHost(service, ownerA, second.host);
+    await expect(listedFor(ownerA)).resolves.toEqual(both);
+    // Each re-link replays its own completion and activation as before.
+    await expect(
+      service.activateLink(`Bearer ${firstAgain.hostCredential}`, {
+        challengeId: firstAgain.challengeId,
+        linkGeneration: firstAgain.linkGeneration,
+      }),
+    ).resolves.toMatchObject({ activated: true });
+    expect(secondAgain.host.authority.deploymentId).toBe(second.host.authority.deploymentId);
+    // It cannot add a third.
+    await expect(issueChallenge(service, ownerA, hostAuthority())).rejects.toMatchObject({
+      reason: "account-deployment-quota-exceeded",
+    });
   });
 
   it("refuses Host adoption of an identity a live Personal reservation already holds", async () => {
@@ -866,7 +993,8 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       signedLinkRequest(challenge, host.privateKey),
     );
     const otherHost = hostAuthority();
-    const otherChallenge = await issueChallenge(service, ownerA, otherHost);
+    // Another Account's challenge: this one already holds its only slot.
+    const otherChallenge = await issueChallenge(service, ownerB, otherHost);
     const directory = new ControlPlaneStore(database, issuer, {
       portalOrigin: new URL("https://connect.personal.test.invalid"),
     });
@@ -1028,6 +1156,7 @@ async function fillOwnedQuota(
   ownerAccountId: ControlPlaneAccountId,
   count: number,
 ): Promise<void> {
+  if (count === 0) return;
   const now = new Date();
   await database
     .insertInto("deployments")

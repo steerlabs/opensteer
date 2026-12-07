@@ -468,7 +468,9 @@ export class ControlPlaneStore {
         const owner = await requireAccount(transaction, ownerAccountId);
         if (!existing) {
           await requireDeploymentAuthorityAvailable(transaction, input.authority);
-          await requireAccountDeploymentCapacity(transaction, ownerAccountId);
+          await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+            excludingDeploymentId: input.authority.deploymentId,
+          });
         }
         let verifiedReceipt: ConsumeHostAccountAdoptionProofResponse;
         try {
@@ -731,7 +733,9 @@ export class ControlPlaneStore {
     const provision = async (transaction: Transaction<ControlPlaneDatabaseSchema>) => {
       if (!capacityAlreadyChecked) {
         await lockAccountDeploymentCapacity(transaction, ownerAccountId);
-        await requireAccountDeploymentCapacity(transaction, ownerAccountId);
+        await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+          excludingDeploymentId: input.deploymentId,
+        });
       }
       await requireDeploymentAuthorityAvailable(transaction, input);
       const owner = await requireAccount(transaction, ownerAccountId);
@@ -1246,7 +1250,9 @@ export class ControlPlaneStore {
             .where("id", "=", authority.deploymentId)
             .executeTakeFirstOrThrow();
           if (deployment.ownerAccountId !== accountId) {
-            await requireAccountDeploymentCapacity(transaction, accountId);
+            await requireAccountDeploymentCapacity(transaction, accountId, {
+              excludingDeploymentId: authority.deploymentId,
+            });
           }
         }
       }

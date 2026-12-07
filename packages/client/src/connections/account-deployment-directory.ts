@@ -11,6 +11,7 @@ import {
   ListAccountDeploymentsResponseSchema,
   accountDirectoryUnderstandsParameter,
   canonicalPersonalHomeUnderstanding,
+  maximumAccountDirectoryEntries,
   RemoveAccountDeploymentResponseSchema,
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
@@ -60,7 +61,6 @@ import {
 
 const directoryTimeoutMs = 15_000;
 const maximumDirectoryResponseBytes = 1 * 1_024 * 1_024;
-const maximumAccountDeployments = 100;
 const verificationConcurrency = 4;
 
 export class AccountRequestError extends ClientOperationError {
@@ -292,7 +292,7 @@ export class AccountDeploymentDirectoryService {
       credential.authorization,
       credential.signal,
     );
-    if (deployments.length > maximumAccountDeployments) {
+    if (deployments.length > maximumAccountDirectoryEntries) {
       throw new Error("This Account has more Hosts than this Desktop version can safely store.");
     }
 

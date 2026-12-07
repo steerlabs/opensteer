@@ -148,6 +148,7 @@ export const cloudComputerCopy = {
   "cloud.renews": "Renews {date}",
   "cloud.backup.reported": "Last backup reported by this Cloud Computer",
   "cloud.reason.already-exists": "You already have a Cloud Computer.",
+  "cloud.reason.account-opensteer-exists": "Opensteer already runs on another computer.",
   "cloud.reason.no-capacity":
     "There’s no room for a new Cloud Computer right now. Nothing was charged.",
   "cloud.reason.sales-not-open": "Cloud Computers aren’t on sale yet.",
@@ -163,6 +164,7 @@ export const cloudComputerCopy = {
   "cloud.reason.deletion-pending": "Deleting. Waiting for Stripe to end the subscription.",
   "cloud.reason.bootstrap-expired": "Setup took too long to finish. Try again or contact support.",
   "cloud.next.already-exists": "You already have one. Manage it below.",
+  "cloud.next.account-opensteer-exists": "Moving it to a Cloud Computer isn’t available yet.",
   "cloud.next.no-capacity": "Try again later.",
   "cloud.next.sales-not-open": "Try again later.",
   "cloud.next.checkout-expired": "Start again to get a fresh checkout.",

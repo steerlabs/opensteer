@@ -35,6 +35,8 @@ import {
   cloudComputersDesiredPath,
   ControlPlaneAccountIdSchema,
   GoogleComputeServerRefSchema,
+  PersonalHostAccountAuthoritySchema,
+  PersonalHostAccountLinkOperationIdSchema,
   ManagedHomeClaimClaimsSchema,
   ManagedHomeClaimReceiptDocumentSchema,
   ManagedHomeClaimReceiptSchema,
@@ -49,6 +51,7 @@ import {
 } from "@opensteer/control-plane-protocol";
 import {
   HostDiscoveryDocumentSchema,
+  HostDiscoveryEnvelopeSchema,
   hostApiVersion,
   hostDiscoverySigningBytes,
   hostKeyFingerprint,
@@ -59,6 +62,10 @@ import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
+import { accountOpensteerSlots } from "../account/account-deployment-capacity.js";
+import { PersonalAccountLinkOperationCipher } from "../account/personal-account-link-operation-crypto.js";
+import { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
+import { createId, HostKeyFingerprintSchema } from "@opensteer/core";
 import { ControlPlaneAuthenticator, createControlPlaneAuth } from "../auth/auth.js";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
@@ -3679,6 +3686,204 @@ integration("Cloud Computer Account service", () => {
     const diagnostics = logs.join("");
     expect(diagnostics).not.toContain("Could not interpret a paid Stripe Checkout Session");
     expect(diagnostics).not.toContain("private-input");
+  });
+
+  describe("one Opensteer per Account", () => {
+    const personal = new PersonalRemoteAccountService({
+      auth,
+      database,
+      issuer: publicOrigin,
+      operationCipher: new PersonalAccountLinkOperationCipher(
+        Buffer.alloc(32, 11).toString("base64url"),
+      ),
+    });
+    /** A Mac's Home asks to become this Account's Opensteer. */
+    const linkMac = (accountId: ControlPlaneAccountId) => {
+      const keys = generateKeyPairSync("ed25519");
+      const authority = PersonalHostAccountAuthoritySchema.parse({
+        canonicalOrigin: "http://127.0.0.1:4310",
+        deploymentId: createId("deployment"),
+        hostInstanceId: createId("hostInstance"),
+        hostKey: { algorithm: "Ed25519" },
+        deploymentShape: { kind: "personal" },
+      });
+      return personal.issueLinkChallenge(accountId, {
+        authorityEnvelope: HostDiscoveryEnvelopeSchema.parse({
+          document: authority,
+          publicKey: {
+            algorithm: "Ed25519",
+            spki: keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+          },
+          signature: sign(null, hostDiscoverySigningBytes(authority), keys.privateKey).toString(
+            "base64url",
+          ),
+        }),
+        name: "This Mac",
+        operationId: PersonalHostAccountLinkOperationIdSchema.parse(`plo_${randomUUID()}`),
+      });
+    };
+    /** A Mac's Home this Account already owns, as its Deployment row stands. */
+    const ownedMac = async (accountId: ControlPlaneAccountId) => {
+      const id = createId("deployment");
+      await database
+        .insertInto("deployments")
+        .values({
+          accountLink: null,
+          activeHostInstanceId: createId("hostInstance"),
+          authorityEnvelope: null,
+          canonicalOrigin: `https://mac-${randomUUID()}.test.invalid`,
+          createdAt: now,
+          directoryGeneration: 1,
+          hostKeyFingerprint: HostKeyFingerprintSchema.parse(
+            `sha256:${createHash("sha256").update(randomUUID()).digest("base64url")}`,
+          ),
+          reachability: "canonical",
+          id,
+          lifecycle: "active",
+          name: "This Mac",
+          oidcClientId: null,
+          ownerAccountId: accountId,
+          updatedAt: now,
+        })
+        .execute();
+      return id;
+    };
+    const slots = (accountId: ControlPlaneAccountId) =>
+      database.transaction().execute((tx) => accountOpensteerSlots(tx, accountId, { now }));
+    const startCheckout = (account: Awaited<ReturnType<typeof createAccount>>, requestId: string) =>
+      requestAs(account, "POST", accountCloudComputerCheckoutPath, { requestId });
+    /** Boots and claims a bought Cloud Computer, which lists its Deployment for the owner. */
+    async function claim(id: CloudComputerId) {
+      const computer = (await getDesired(id))!;
+      const booted = await bootable(computer);
+      expect((await complete(computer)).statusCode).toBe(200);
+      expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
+      expect(
+        await claimer(fakeHome({ hostname: computer.hostname, boot: booted }).fetch).runOnce(),
+      ).toBe(1);
+    }
+    const macRefusal = {
+      code: "conflict",
+      reason: "account-deployment-quota-exceeded",
+      message: "This account already has Opensteer.",
+    };
+    const cloudRefusal = {
+      reason: "account-opensteer-exists",
+      message:
+        "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+    };
+
+    it("holds the slot from checkout, through payment and preparation, to the claimed Home", async () => {
+      const account = await createAccount();
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect(await slots(account.id)).toBe(1);
+      await expect(linkMac(account.id)).rejects.toMatchObject(macRefusal);
+
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const { id } = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      expect(await slots(account.id)).toBe(1);
+      await expect(linkMac(account.id)).rejects.toMatchObject(macRefusal);
+
+      await claim(id);
+      // Its Deployment row and its Cloud Computer are one Opensteer, not two.
+      expect(await slots(account.id)).toBe(1);
+      await expect(directory.listDeployments(account.id)).resolves.toHaveLength(1);
+      await expect(linkMac(account.id)).rejects.toMatchObject(macRefusal);
+      // The checkout replays as before, and its own Cloud Computer never refuses it.
+      expect((await startCheckout(account, order.requestId)).json()).toEqual({ url: checkoutUrl });
+      expect((await startCheckout(account, randomUUID())).json()).toMatchObject({
+        error: { reason: "cloud-computer-already-exists" },
+      });
+    });
+
+    it("refuses a checkout before Stripe while a Mac holds or is linking the Account's Opensteer", async () => {
+      const linking = await createAccount();
+      await linkMac(linking.id);
+      const linked = await createAccount();
+      await ownedMac(linked.id);
+      for (const account of [linking, linked]) {
+        const refused = await startCheckout(account, randomUUID());
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json()).toMatchObject({ error: cloudRefusal });
+        await expect(
+          database
+            .selectFrom("cloudComputerCheckouts")
+            .select("requestId")
+            .where("accountId", "=", account.id)
+            .execute(),
+        ).resolves.toEqual([]);
+      }
+      expect(checkout).not.toHaveBeenCalled();
+    });
+
+    it("lets exactly one of a checkout and a Mac link win when they race", async () => {
+      for (let round = 0; round < 4; round += 1) {
+        const account = await createAccount();
+        const [bought, linked] = await Promise.allSettled([
+          startCheckout(account, randomUUID()),
+          linkMac(account.id),
+        ]);
+        expect(bought.status).toBe("fulfilled");
+        const checkedOut = bought.status === "fulfilled" && bought.value.statusCode === 200;
+        expect(checkedOut).toBe(linked.status === "rejected");
+        if (checkedOut) expect(linked).toMatchObject({ reason: macRefusal });
+        else if (bought.status === "fulfilled")
+          expect(bought.value.json()).toMatchObject({ error: cloudRefusal });
+        expect(await slots(account.id)).toBe(1);
+        await database
+          .updateTable("cloudComputerCheckouts")
+          .set({ status: "expired" })
+          .where("accountId", "=", account.id)
+          .execute();
+        // Its checkout gives back the backup target it held, as an expiry does.
+        await database
+          .updateTable("cloudComputerBackupTargets")
+          .set({ checkoutKey: null })
+          .where("checkoutKey", "is not", null)
+          .execute();
+      }
+    });
+
+    it("never refuses fulfillment or the claim on capacity once a checkout is paid", async () => {
+      const account = await createAccount();
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      // Something already over the cap, as an Account from before it could be.
+      await ownedMac(account.id);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const { id } = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      await claim(id);
+      expect((await cloud.show(id, account.id)).status).toBe("ready");
+      // The claim listed the Cloud Computer although the Account was already over the cap.
+      await expect(directory.listDeployments(account.id)).resolves.toMatchObject([
+        { name: "Cloud Computer" },
+      ]);
+      expect(await slots(account.id)).toBe(2);
+    });
+
+    it("re-checks out its own claimed Cloud Computer after its subscription ended", async () => {
+      const { account, order, id } = await buy();
+      await claim(id);
+      subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
+      await cloud.reconcileBilling(() => {
+        throw new Error("unexpected periodic billing failure");
+      });
+      expect(await cloud.show(id)).toMatchObject({ status: "suspended" });
+      // Its own Deployment and Cloud Computer are not another Opensteer.
+      const again = await buy(account);
+      expect(again.id).toBe(id);
+      // While it was canceled, a Mac could not take the slot its Deployment still held.
+      await expect(linkMac(account.id)).rejects.toMatchObject(macRefusal);
+    });
   });
 
   describe("deleting a Cloud Computer, alone or with its Account", () => {

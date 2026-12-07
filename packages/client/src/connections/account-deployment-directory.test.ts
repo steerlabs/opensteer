@@ -1,7 +1,7 @@
 import {
   AccountDeploymentDirectoryEntrySchema,
   ControlPlaneAccountIdSchema,
-  maximumAccountDeployments,
+  maximumAccountDirectoryEntries,
   type AccountDeploymentDirectoryEntry,
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/control-plane-protocol";
@@ -177,7 +177,7 @@ describe("AccountDeploymentDirectoryService", () => {
     });
     const signed = signDiscovery(discovery);
     // As a release that served team servers listed one; enough of them to pass the list limit.
-    const retired = Array.from({ length: maximumAccountDeployments }, () => {
+    const retired = Array.from({ length: maximumAccountDirectoryEntries }, () => {
       const id = createId("deployment");
       return {
         ...entry,

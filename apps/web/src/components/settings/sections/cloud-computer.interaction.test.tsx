@@ -47,7 +47,11 @@ function bridgeFor(account: MockCloudComputerAccount | null, listed = true) {
 
 async function mount(
   bridge: ReturnType<typeof bridgeFor> | null,
-  options: { readonly portalOrigin?: string | null; readonly deploymentId?: string } = {},
+  options: {
+    readonly portalOrigin?: string | null;
+    readonly deploymentId?: string;
+    readonly accountDeployments?: readonly { id: string; accountAccess: "owner" | "member" }[];
+  } = {},
 ) {
   const container = document.createElement("div");
   document.body.append(container);
@@ -55,9 +59,12 @@ async function mount(
   const context = {
     desktopBridge: bridge,
     deploymentAccess: {
-      deployments: bridge?.listed
-        ? [{ id: cloudDeployment, canonicalOrigin: mockCloudComputerAddress }]
-        : [],
+      deployments: [
+        ...(bridge?.listed
+          ? [{ id: cloudDeployment, canonicalOrigin: mockCloudComputerAddress }]
+          : []),
+        ...(options.accountDeployments ?? []),
+      ],
     },
     snapshot: {
       ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
@@ -114,6 +121,20 @@ describe("Opensteer Cloud Computer on desktop", () => {
       "Not available yet",
     );
     expect(page.textContent).not.toContain("$20.00");
+    expect(
+      [...document.querySelectorAll("button")].some(
+        (candidate) => candidate.textContent === "Continue to checkout",
+      ),
+    ).toBe(false);
+  });
+
+  it("says why instead of selling one when the Account lists Opensteer on another computer", async () => {
+    const page = await mount(bridgeFor(scene("checkout")), {
+      accountDeployments: [{ id: "dep_mac", accountAccess: "owner" }],
+    });
+    expect(page.textContent).toContain(
+      "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
+    );
     expect(
       [...document.querySelectorAll("button")].some(
         (candidate) => candidate.textContent === "Continue to checkout",

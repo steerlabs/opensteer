@@ -280,6 +280,26 @@ export type CloudComputerReadState =
     }
   | { readonly kind: "failed"; readonly failure: DesktopCloudComputerFailure };
 
+/**
+ * Whether the Account already lists an Opensteer that is none of its Cloud Computers: a
+ * checkout would then be refused (`account-opensteer-exists`), so the offer says why instead
+ * of selling one. Reads only what the app already holds: the Account's directory and the
+ * Account's own Cloud Computer views.
+ */
+export function accountOpensteerElsewhere(
+  listed: readonly { readonly id: string; readonly accountAccess: "owner" | "member" | null }[],
+  views: { readonly computers: readonly CloudComputerView[] } | null,
+): boolean {
+  const cloudHomes = new Set<string>();
+  for (const view of views?.computers ?? [])
+    if (view.deploymentId) cloudHomes.add(view.deploymentId);
+  return listed.some(
+    (deployment) =>
+      (deployment.accountAccess === "owner" || deployment.accountAccess === "member") &&
+      !cloudHomes.has(deployment.id),
+  );
+}
+
 export interface CloudComputerSnapshot {
   readonly screen: CloudComputerScreen;
   /** The action under way, if one is. */
