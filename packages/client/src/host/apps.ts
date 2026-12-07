@@ -1,50 +1,77 @@
 import { homeFailureText } from "./failure-text.js";
-import type { App, AppId } from "@opensteer/core";
-import type { TabsClient } from "./tabs-contract.js";
+import type {
+  PluginEngineStateView,
+  PluginLocalToolSummaryView,
+  PluginSummaryView,
+  PluginsInstalledFilter,
+} from "@opensteer/protocol";
+import type { HostClient } from "./client.js";
+import { unwrapRpcResult } from "./host-session-client.js";
+import { clientIssue, type ClientIssue } from "../feedback/client-issue.js";
+import { pagedListBound } from "../reads/paged-list.js";
 
-export type AppAction =
-  "rename" | "start" | "stop" | "delete" | "open" | "grant-api" | "revoke-api" | "rollback";
+export type AppAction = "rename" | "start" | "stop" | "delete" | "open";
 /**
- * An action on an app the list no longer shows, such as a Delete the Host
+ * An action on a plugin the list no longer shows, such as a Delete the Host
  * withdrew from the list before it could say how it ended. `message` is null
  * while it is still pending.
  */
 export interface AppActionNotice {
-  readonly appId: AppId;
-  /** The app's name when the action began. */
+  readonly pluginId: string;
+  /** The plugin's name when the action began. */
   readonly name: string;
   readonly action: AppAction;
   readonly message: string | null;
 }
-/** An action on an app that failed, in words `homeFailureText` made safe to show. */
+/** An action on a plugin that failed, in words `homeFailureText` made safe to show. */
 export interface AppActionFailure {
   readonly action: AppAction;
   readonly message: string;
 }
-export interface AppsListState {
-  /** Null until the first read lands. */
-  readonly apps: readonly App[] | null;
+export interface PluginsListState {
+  /** Null until the first read lands, or while the plugin engine is starting. */
+  readonly plugins: readonly PluginSummaryView[] | null;
+  /** Engine state from the last read; null until the first read lands. */
+  readonly engine: PluginEngineStateView | null;
+  /** Cursor for `plugins.installed.page`; null on the last page or before the first read. */
+  readonly cursor: string | null;
+  /** Device-data tools reported alongside installed plugins. */
+  readonly local: readonly PluginLocalToolSummaryView[];
   readonly loading: boolean;
   readonly error: string | null;
-  readonly pending: ReadonlyMap<AppId, AppAction>;
-  readonly failures: ReadonlyMap<AppId, AppActionFailure>;
-  /** Pending and failed actions whose app is not in `apps`, shown apart from any row. */
+  readonly loadingMore: boolean;
+  readonly moreError: ClientIssue | null;
+  readonly pending: ReadonlyMap<string, AppAction>;
+  readonly failures: ReadonlyMap<string, AppActionFailure>;
+  /** Pending and failed actions whose plugin is not in `plugins`, shown apart from any row. */
   readonly notices: readonly AppActionNotice[];
 }
-export interface AppsSource {
-  readonly client: Pick<
-    TabsClient,
-    "listApps" | "renameApp" | "startApp" | "stopApp" | "deleteApp" | "rollbackApp"
-  >;
-  /** HostSnapshot.appsRevision: bumped by host.apps.changed and by every reconnect. */
+export interface PluginsSource {
+  readonly client: Pick<HostClient, "rpc">;
+  readonly filter?: PluginsInstalledFilter;
+  /** HostSnapshot.pluginsRevision: bumped by `host.plugins-changed` and by every reconnect. */
   readonly revision: () => number;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
-const initial: AppsListState = {
-  apps: null,
+/** Strips empty/whitespace search text so `plugins.installed.list` always receives a valid filter. */
+export function normalizePluginsFilter(filter?: PluginsInstalledFilter): PluginsInstalledFilter {
+  const query = filter?.query?.trim();
+  return {
+    ...(filter?.hasPage !== undefined ? { hasPage: filter.hasPage } : {}),
+    ...(query ? { query } : {}),
+  };
+}
+
+const initial: PluginsListState = {
+  plugins: null,
+  engine: null,
+  cursor: null,
+  local: [],
   loading: false,
   error: null,
+  loadingMore: false,
+  moreError: null,
   pending: new Map(),
   failures: new Map(),
   notices: [],
@@ -56,9 +83,6 @@ const pendingWords: Record<AppAction, string> = {
   stop: "Stopping",
   delete: "Deleting",
   open: "Opening",
-  "grant-api": "Updating API access for",
-  "revoke-api": "Revoking API access for",
-  rollback: "Rolling back",
 };
 const failedWords: Record<AppAction, string> = {
   rename: "renamed",
@@ -66,11 +90,8 @@ const failedWords: Record<AppAction, string> = {
   stop: "stopped",
   delete: "deleted",
   open: "opened",
-  "grant-api": "updated",
-  "revoke-api": "updated",
-  rollback: "rolled back",
 };
-/** One line naming a notice's app and action, the same on every surface. */
+/** One line naming a notice's plugin and action, the same on every surface. */
 export function appNoticeTitle(notice: AppActionNotice): string {
   return notice.message === null
     ? `${pendingWords[notice.action]} “${notice.name}”…`
@@ -82,14 +103,14 @@ function message(error: unknown): string {
 }
 
 /**
- * The person's apps, read only while a page shows them. One read is in flight
- * at a time: a change while it is out queues at most one more, and an answer
- * read before a change is never applied. An action's answer is applied only
- * if no change or read has landed since it began, so a late answer never
- * overwrites a newer list.
+ * The person's installed plugins (all, or filtered by `hasPage` / `query`), read
+ * only while a page shows them. One read is in flight at a time: a change while
+ * it is out queues at most one more, and an answer read before a change is never
+ * applied.
  */
-export class AppsList {
-  readonly #source: AppsSource;
+export class PluginsList {
+  readonly #source: PluginsSource;
+  readonly #filter: PluginsInstalledFilter;
   #state = initial;
   readonly #listeners = new Set<() => void>();
   #release: (() => void) | null = null;
@@ -98,15 +119,16 @@ export class AppsList {
   #askedRevision: number | null = null;
   #inFlight: { readonly revision: number; readonly done: Promise<void> } | null = null;
   #successor: Promise<void> | null = null;
-  /** Counts accepted reads, fencing action answers that began before one. */
-  #accepted = 0;
-  /** Each pending or failed action's app name, as it was when the action began. */
-  readonly #names = new Map<AppId, string>();
+  #pageRequest: object | null = null;
+  readonly #readCursors = new Set<string>();
+  /** Each pending or failed action's plugin name, as it was when the action began. */
+  readonly #names = new Map<string, string>();
 
-  constructor(source: AppsSource) {
+  constructor(source: PluginsSource) {
     this.#source = source;
+    this.#filter = normalizePluginsFilter(source.filter);
   }
-  get state(): AppsListState {
+  get state(): PluginsListState {
     return this.#state;
   }
   subscribe(listener: () => void): () => void {
@@ -131,101 +153,75 @@ export class AppsList {
   reload(): Promise<void> {
     return this.#read();
   }
-  rename(appId: AppId, name: string): Promise<boolean> {
-    return this.#act(appId, "rename", async (fence) =>
-      this.#replace(await this.#source.client.renameApp(appId, name), fence),
-    );
+  async more(): Promise<void> {
+    const { cursor, plugins } = this.#state;
+    const revision = this.#source.revision();
+    if (!cursor || !plugins || this.#pageRequest || revision !== this.#loadedRevision) return;
+    const request = {};
+    this.#pageRequest = request;
+    const current = () => this.#pageRequest === request && this.#source.revision() === revision;
+    this.#set({ loadingMore: true, moreError: null });
+    try {
+      const page = unwrapRpcResult(
+        await this.#source.client.rpc["plugins.installed.page"]({ ...this.#filter, cursor }),
+      );
+      if (!current()) return;
+      this.#readCursors.add(cursor);
+      const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));
+      for (const plugin of page.plugins) byId.set(plugin.id, plugin);
+      const next = page.cursor;
+      this.#set({
+        plugins: [...byId.values()].slice(0, pagedListBound),
+        cursor: next && !this.#readCursors.has(next) && byId.size < pagedListBound ? next : null,
+        loadingMore: false,
+      });
+    } catch (error) {
+      if (!current()) return;
+      this.#set({
+        loadingMore: false,
+        moreError: clientIssue(error, {
+          operation: "read",
+          label: this.#filter.hasPage ? "more apps" : "more plugins",
+        }),
+      });
+    } finally {
+      if (this.#pageRequest === request) this.#pageRequest = null;
+    }
   }
-  start(appId: AppId): Promise<boolean> {
-    return this.#act(appId, "start", async (fence) =>
-      this.#replace(await this.#source.client.startApp(appId), fence),
-    );
-  }
-  stop(appId: AppId): Promise<boolean> {
-    return this.#act(appId, "stop", async (fence) =>
-      this.#replace(await this.#source.client.stopApp(appId), fence),
-    );
-  }
-  delete(appId: AppId): Promise<boolean> {
-    return this.#act(appId, "delete", async () => {
-      await this.#source.client.deleteApp(appId);
-      // A deleted app never comes back, so removing it cannot undo a newer read.
-      const apps = this.#state.apps?.filter((app) => app.appId !== appId) ?? null;
-      this.#set({ apps });
-    });
-  }
-  rollback(appId: AppId, version: number): Promise<boolean> {
-    return this.#act(appId, "rollback", async (fence) => {
-      if (!this.#source.client.rollbackApp)
-        throw new Error("This Home does not support app version rollback yet.");
-      this.#replace(await this.#source.client.rollbackApp(appId, version), fence);
-    });
-  }
-  /** Runs another per-app action (opening its tab) with the same pending and failure display. */
-  track(appId: AppId, action: AppAction, run: () => Promise<unknown>): Promise<boolean> {
-    return this.#act(appId, action, async () => {
-      await run();
-    });
-  }
-  dismissFailure(appId: AppId): void {
-    if (!this.#state.failures.has(appId)) return;
-    const failures = new Map(this.#state.failures);
-    failures.delete(appId);
-    this.#set({ failures });
-  }
-
-  async #act(
-    appId: AppId,
-    action: AppAction,
-    run: (fence: Fence) => Promise<void>,
-  ): Promise<boolean> {
-    if (this.#state.pending.has(appId)) return false;
+  /** Runs one per-plugin action (such as opening its tab) with shared pending and failure display. */
+  async track(pluginId: string, action: AppAction, run: () => Promise<unknown>): Promise<boolean> {
+    if (this.#state.pending.has(pluginId)) return false;
     this.#names.set(
-      appId,
-      this.#state.apps?.find((app) => app.appId === appId)?.name ??
-        this.#names.get(appId) ??
-        "This app",
+      pluginId,
+      this.#state.plugins?.find((plugin) => plugin.id === pluginId)?.name ??
+        this.#names.get(pluginId) ??
+        "This plugin",
     );
-    const fence = { accepted: this.#accepted, revision: this.#source.revision() };
-    const pending = new Map(this.#state.pending).set(appId, action);
+    const pending = new Map(this.#state.pending).set(pluginId, action);
     const failures = new Map(this.#state.failures);
-    failures.delete(appId);
+    failures.delete(pluginId);
     this.#set({ pending, failures });
     try {
-      await run(fence);
+      await run();
       return true;
     } catch (error) {
       this.#set({
-        failures: new Map(this.#state.failures).set(appId, { action, message: message(error) }),
+        failures: new Map(this.#state.failures).set(pluginId, { action, message: message(error) }),
       });
       return false;
     } finally {
       const after = new Map(this.#state.pending);
-      after.delete(appId);
+      after.delete(pluginId);
       this.#set({ pending: after });
     }
   }
-  #replace(app: App, fence: Fence): void {
-    if (fence.accepted !== this.#accepted || fence.revision !== this.#source.revision()) {
-      // A newer change or read landed meanwhile: it, not this answer, is current.
-      if (this.#release && this.#source.revision() !== this.#loadedRevision) void this.#read();
-      return;
-    }
-    // A command's answer says nothing of who may open the app: what the last read said stays.
-    const apps =
-      this.#state.apps?.map((held) =>
-        held.appId === app.appId
-          ? {
-              ...app,
-              ...(app.shared === undefined && held.shared !== undefined
-                ? { shared: held.shared }
-                : {}),
-              ...(app.access === undefined && held.access ? { access: held.access } : {}),
-            }
-          : held,
-      ) ?? null;
-    this.#set({ apps });
+  dismissFailure(pluginId: string): void {
+    if (!this.#state.failures.has(pluginId)) return;
+    const failures = new Map(this.#state.failures);
+    failures.delete(pluginId);
+    this.#set({ failures });
   }
+
   #read(): Promise<void> {
     const revision = this.#source.revision();
     this.#askedRevision = revision;
@@ -245,44 +241,50 @@ export class AppsList {
     return done;
   }
   async #fetch(revision: number): Promise<void> {
-    this.#set({ loading: true });
+    this.#pageRequest = null;
+    this.#readCursors.clear();
+    this.#set({ loading: true, cursor: null, loadingMore: false, moreError: null });
     try {
-      const apps = await this.#source.client.listApps();
+      const view = unwrapRpcResult(
+        await this.#source.client.rpc["plugins.installed.list"](this.#filter),
+      );
       if (revision !== this.#source.revision()) return;
       this.#loadedRevision = revision;
-      this.#accepted++;
-      this.#set({ apps, loading: false, error: null });
+      this.#set({
+        plugins: view.plugins,
+        engine: view.engine,
+        cursor: view.cursor,
+        local: view.local,
+        loading: false,
+        error: null,
+      });
     } catch (error) {
       if (revision !== this.#source.revision()) return;
       this.#set({ loading: false, error: message(error) });
     }
   }
-  #set(patch: Partial<AppsListState>): void {
-    let next: AppsListState = { ...this.#state, ...patch };
-    if (patch.apps !== undefined || patch.pending || patch.failures) {
-      for (const appId of this.#names.keys())
-        if (!next.pending.has(appId) && !next.failures.has(appId)) this.#names.delete(appId);
+  #set(patch: Partial<PluginsListState>): void {
+    let next: PluginsListState = { ...this.#state, ...patch };
+    if (patch.plugins !== undefined || patch.pending || patch.failures) {
+      for (const pluginId of this.#names.keys())
+        if (!next.pending.has(pluginId) && !next.failures.has(pluginId))
+          this.#names.delete(pluginId);
       const notices = this.#notices(next);
       if (notices.length || next.notices.length) next = { ...next, notices };
     }
     this.#state = next;
     for (const listener of this.#listeners) listener();
   }
-  #notices(state: AppsListState): AppActionNotice[] {
-    if (state.apps === null) return [];
-    const listed = new Set(state.apps.map((app) => app.appId));
+  #notices(state: PluginsListState): AppActionNotice[] {
+    if (state.plugins === null) return [];
+    const listed = new Set(state.plugins.map((plugin) => plugin.id));
     const notices: AppActionNotice[] = [];
-    for (const [appId, name] of this.#names) {
-      if (listed.has(appId)) continue;
-      const failure = state.failures.get(appId);
-      const action = failure?.action ?? state.pending.get(appId);
-      if (action) notices.push({ appId, name, action, message: failure?.message ?? null });
+    for (const [pluginId, name] of this.#names) {
+      if (listed.has(pluginId)) continue;
+      const failure = state.failures.get(pluginId);
+      const action = failure?.action ?? state.pending.get(pluginId);
+      if (action) notices.push({ pluginId, name, action, message: failure?.message ?? null });
     }
     return notices;
   }
-}
-
-interface Fence {
-  readonly accepted: number;
-  readonly revision: number;
 }

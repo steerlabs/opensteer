@@ -460,7 +460,7 @@ export const connectedAgentsCopy = {
   "grant.devices.caption": "Choose what it can use on each one. Open a device to see what’s on it.",
   "grant.devices.open": "Show what’s on {device}",
   "grant.unplaced.title": "Not on a device yet",
-  "grant.unplaced.caption": "Profiles and local servers that aren’t on one of your devices now.",
+  "grant.unplaced.caption": "Profiles and plugins that aren’t on one of your devices now.",
   "grant.profiles.title": "Browser profiles",
   "grant.profiles.caption": "Sites you’re signed in to in each profile kept on this device.",
   "grant.guestBrowser.label": "Guest browser",

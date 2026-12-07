@@ -2,7 +2,12 @@
 import { mockConnectedAgents } from "@opensteer/client/mock";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { placeList, type TabStrip } from "@opensteer/client/host";
+import {
+  mutationIdempotencyKey,
+  placeList,
+  type HostClient,
+  type TabStrip,
+} from "@opensteer/client/host";
 import {
   client,
   click,
@@ -76,7 +81,7 @@ describe("one tab list", () => {
     const members = strip().entries.find((entry) => entry.kind === "group")!;
     if (members.kind !== "group") throw new Error("Missing seeded group");
     expect(new Set(members.tabIds.map((id) => row(id).dataset.kind))).toEqual(
-      new Set(["page", "window", "phone", "app"]),
+      new Set(["page", "window", "phone", "plugin"]),
     );
     expect(element(".side-section--tabs .side-list").lastElementChild?.className).toContain(
       "side-new",
@@ -240,7 +245,7 @@ describe("one tab list", () => {
   });
 });
 
-describe("an app tab", () => {
+describe("a plugin tab", () => {
   const frames = () => [
     ...document.querySelectorAll<HTMLIFrameElement>(".place--opensteer-app iframe"),
   ];
@@ -252,12 +257,12 @@ describe("an app tab", () => {
     let app = "";
     await mount((source) => {
       const place = placeList(source.getSnapshot()).find(
-        (item) => item.kind === "app" && item.availability === "ready",
+        (item) => item.kind === "plugin" && item.availability === "ready",
       )!;
       app = place.key;
-      vi.spyOn(source, "viewApp").mockImplementation(async (appId) => ({
+      vi.spyOn(source, "viewPluginPage").mockImplementation(async (appId) => ({
         title: "App",
-        url: `https://host.test/v1/apps/${appId}/dark/token/`,
+        url: `https://host.test/v1/plugin-pages/${appId}/dark/token/`,
       }));
       return `/?panel=browser&tab=${app}`;
     });
@@ -275,64 +280,68 @@ describe("an app tab", () => {
     expect(frames()).toEqual([]);
   });
 
-  it("deduplicates getApp across tab controls and never reloads the iframe on sharing, hosting, or renaming", async () => {
+  it("refreshes plugin metadata without loading a new iframe for sharing, hosting, or renaming", async () => {
     vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockReturnValue({
       postMessage: vi.fn(),
     } as unknown as Window);
-    let appKey = "";
-    let appId!: ReturnType<typeof placeList>[number]["tab"]["appId"];
+    let pluginId = "";
     let viewSpy!: ReturnType<typeof vi.spyOn>;
-    let getAppSpy!: ReturnType<typeof vi.spyOn>;
+    let getPlugin!: ReturnType<typeof vi.fn<HostClient["rpc"]["plugins.get"]>>;
     await mount((source) => {
       const place = placeList(source.getSnapshot()).find(
-        (item) => item.kind === "app" && item.availability === "ready",
+        (item) => item.kind === "plugin" && item.availability === "ready",
       )!;
-      appKey = place.key;
-      appId = place.tab.appId!;
+      pluginId = place.tab.pluginId!;
       let ticket = 0;
-      viewSpy = vi.spyOn(source, "viewApp").mockImplementation(async (id) => ({
+      viewSpy = vi.spyOn(source, "viewPluginPage").mockImplementation(async (id) => ({
         title: "App",
-        url: `https://host.test/v1/apps/${id}/dark/ticket-${++ticket}/`,
+        url: `https://host.test/v1/plugin-pages/${id}/dark/ticket-${++ticket}/`,
       }));
-      getAppSpy = vi.spyOn(source, "getApp");
-      return `/?panel=browser&tab=${appKey}`;
+      const rpc = source.rpc;
+      getPlugin = vi.fn(rpc["plugins.get"]);
+      Object.defineProperty(source, "rpc", {
+        value: new Proxy(rpc, {
+          get: (target, name) => (name === "plugins.get" ? getPlugin : Reflect.get(target, name)),
+        }),
+      });
+      return `/?panel=browser&tab=${place.key}`;
     });
     await vi.waitFor(() => expect(frames()).toHaveLength(1), { timeout: 2_000 });
     const running = frames()[0]!;
     expect(viewSpy).toHaveBeenCalledTimes(1);
-    // AppTab, AppControlsFor, and AppShareFor all read useApp(appId), sharing a single RPC.
-    expect(getAppSpy).toHaveBeenCalledTimes(1);
+    expect(getPlugin).toHaveBeenCalledExactlyOnceWith({ pluginId });
+    const result = await client.rpc["plugins.get"]({ pluginId });
+    if (!result.ok) throw new Error("Missing mock plugin");
+    const plugin = result.data;
+    getPlugin.mockClear();
 
-    // Metadata mutations (share, unshare, rename) refresh the app record without touching the frame.
-    const app = await client.getApp(appId!);
-    getAppSpy.mockClear();
-    if (app.server) {
+    for (const command of [
+      ...(plugin.server ? [{ type: "plugins.hosted.deploy" as const }] : []),
+      { type: "plugins.share.grant", kind: "link" } as const,
+      { type: "plugins.share.revoke" } as const,
+      { type: "plugins.rename", name: "Renamed Plugin" } as const,
+    ]) {
       await act(async () => {
-        await client.deployHostedApp(appId!);
+        await client.dispatch({
+          ...command,
+          pluginId,
+          idempotencyKey: mutationIdempotencyKey(command.type),
+        });
       });
+      expect(frames()).toEqual([running]);
     }
-    await act(async () => {
-      await client.shareApp(appId!);
-    });
-    await act(async () => {
-      await client.unshareApp(appId!);
-    });
-    await act(async () => {
-      await client.renameApp(appId!, "Renamed App");
-    });
-
-    expect(frames()).toEqual([running]);
     expect(running.isConnected).toBe(true);
     expect(viewSpy).toHaveBeenCalledTimes(1);
-    expect(getAppSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(getPlugin.mock.calls.length).toBeGreaterThanOrEqual(3);
 
-    // A genuine content/runtime change reloads the frame.
     await act(async () => {
-      if (app.server) {
-        await client.startApp(appId!);
-      } else {
-        await client.rollbackApp(appId!, app.version - 1);
-      }
+      await client.dispatch({
+        ...(plugin.server
+          ? { type: "plugins.server.start" as const }
+          : { type: "plugins.version.activate" as const, version: plugin.plugin.version! - 1 }),
+        pluginId,
+        idempotencyKey: mutationIdempotencyKey("update-plugin"),
+      });
     });
     await vi.waitFor(() => expect(viewSpy).toHaveBeenCalledTimes(2), { timeout: 2_000 });
     expect(frames()).toHaveLength(1);

@@ -170,7 +170,13 @@ export function PlaceGlyph({ kind }: { readonly kind: RunPlaceView["kind"] }) {
     <Icon
       className="viewfinder__glyph"
       name={
-        kind === "page" ? "globe" : kind === "phone" ? "phone" : kind === "app" ? "app" : "desktop"
+        kind === "page"
+          ? "globe"
+          : kind === "phone"
+            ? "phone"
+            : kind === "plugin"
+              ? "app"
+              : "desktop"
       }
     />
   );
@@ -214,7 +220,7 @@ export function PlacePicture({
   readonly usable: boolean;
 }) {
   const { target } = place;
-  if (place.kind === "app") return null;
+  if (place.kind === "plugin") return null;
   if (place.kind === "phone")
     return (
       <span className="viewfinder__native">
@@ -280,7 +286,7 @@ function PlaceFinder({
   const source = useMediaPictureSource(hostClient);
   const still = useTabStill(
     hostClient,
-    tab && tab.kind !== "app" ? placeKey : null,
+    tab && tab.kind !== "plugin" ? placeKey : null,
     tab ? `${tab.updatedAt}|${tab.state}` : "",
   );
   const [snapshot, setSnapshot] = useState<ViewerSurfaceSnapshot | null>(null);

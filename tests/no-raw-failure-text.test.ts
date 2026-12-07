@@ -149,11 +149,6 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     count: 1,
     reason: "A computer-use Stop, in the feedback layer's words (computerUseStops).",
   },
-  "apps/web/src/components/apps/app-share.tsx": {
-    count: 1,
-    reason:
-      "Hands a hosted app's cloud deploy failure from the cloud record to an agent in a Fix draft (like plugin build errors).",
-  },
   "apps/web/src/components/apps/apps-page.tsx": { count: 1, reason: reasons.oneFunction },
   "apps/web/src/components/computer-apps/computer-use-section.tsx": {
     count: 2,
@@ -165,6 +160,11 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason: reasons.remoteAccess,
   },
   "apps/web/src/components/image-actions.tsx": { count: 1, reason: reasons.local },
+  "apps/web/src/components/plugins/plugin-sharing.tsx": {
+    count: 1,
+    reason:
+      "Hands a plugin's hosted deploy failure from the cloud record to an agent in a Fix draft.",
+  },
   "apps/web/src/components/plugins/plugins-area.tsx": { count: 2, reason: reasons.pluginBuild },
   // Shows a DisplayEditingRefusal's message, and keeps it to take that same message back.
   "apps/web/src/components/remote-editing/remote-editing-proxy.tsx": {

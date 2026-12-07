@@ -1,5 +1,6 @@
 import type { HostClient } from "@opensteer/client/host";
-import { AppIdSchema, type TabId } from "@opensteer/core";
+import type { TabId } from "@opensteer/core";
+import { PluginIdSchema } from "@opensteer/protocol";
 import {
   appContentHeight,
   appFrameReady,
@@ -113,7 +114,7 @@ export function useAppLinkPlaces(inWorkspace = true): { readonly current: AppLin
 }
 
 export function AppFrame({
-  appId,
+  pluginId,
   fill = false,
   hostClient = null,
   onRuntimeError,
@@ -125,7 +126,7 @@ export function AppFrame({
   url,
   workspaceLinks = true,
 }: {
-  readonly appId?: string;
+  readonly pluginId?: string;
   readonly fill?: boolean;
   readonly hostClient?: HostClient | null;
   readonly onRuntimeError?: (message: string) => void;
@@ -145,7 +146,9 @@ export function AppFrame({
 }) {
   const frame = useRef<HTMLIFrameElement | null>(null);
   const [height, setHeight] = useState(280);
-  const ready = useRef(false);
+  const readyUrl = useRef<string | null>(null);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
@@ -153,13 +156,13 @@ export function AppFrame({
   const linkPlaces = useAppLinkPlaces(workspaceLinks);
   const workspace = useOptionalWorkspace();
   const contextRef = useRef({
-    appId,
+    pluginId,
     hostClient,
     workspace: workspaceLinks ? workspace : null,
     onRuntimeError,
   });
   contextRef.current = {
-    appId,
+    pluginId,
     hostClient,
     workspace: workspaceLinks ? workspace : null,
     onRuntimeError,
@@ -168,7 +171,7 @@ export function AppFrame({
     frame.current?.contentWindow?.postMessage(
       {
         type: "opensteer-app:theme",
-        theme,
+        theme: themeRef.current,
       },
       origin === "null" ? "*" : origin,
     );
@@ -193,17 +196,17 @@ export function AppFrame({
         } else if ("tabId" in target) {
           ws.nav.showPlace({ kind: "tab", tabId: target.tabId as TabId });
         } else if ("appId" in target) {
-          const parsedAppId = AppIdSchema.safeParse(target.appId);
-          if (!parsedAppId.success || !client) return;
+          const parsedPluginId = PluginIdSchema.safeParse(target.appId);
+          if (!parsedPluginId.success || !client) return;
           for (const tab of client.getSnapshot().tabs.rows.values()) {
-            if (tab.kind === "app" && tab.appId === parsedAppId.data) {
+            if (tab.kind === "plugin" && tab.pluginId === parsedPluginId.data) {
               ws.nav.showPlace({ kind: "tab", tabId: tab.tabId });
               return;
             }
           }
           const show = ws.nav.beginPlaceOperation();
           void client
-            .openTab({ kind: "app", appId: parsedAppId.data })
+            .openTab({ kind: "plugin", pluginId: parsedPluginId.data })
             .then((tab) => show({ kind: "tab", tabId: tab.tabId }))
             .catch(() => undefined);
         } else if ("path" in target && target.path === "/") {
@@ -281,7 +284,7 @@ export function AppFrame({
       const target = frame.current?.contentWindow;
       if (!target || event.source !== target || event.origin !== origin) return;
       if (appFrameReady(event.data)) {
-        ready.current = true;
+        readyUrl.current = url;
         setLoaded(true);
         setFailed(false);
         setRuntimeError(null);
@@ -300,9 +303,8 @@ export function AppFrame({
         typeof event.data === "object" &&
         (event.data as { type?: unknown }).type === appBridgeMockRpcEventType
       ) {
-        const { hostClient: client, appId: id } = contextRef.current;
-        const parsedId = id ? AppIdSchema.safeParse(id) : null;
-        if (!client?.handleAppBridgeMock || !parsedId?.success) return;
+        const { hostClient: client, pluginId: id } = contextRef.current;
+        if (!client?.handleAppBridgeMock || !id) return;
         const req = event.data as {
           id?: number;
           kind?: "info" | "rpc";
@@ -310,7 +312,7 @@ export function AppFrame({
         };
         if (typeof req.id !== "number" || (req.kind !== "info" && req.kind !== "rpc")) return;
         const replyTarget = origin === "null" ? "*" : origin;
-        void client.handleAppBridgeMock(parsedId.data, req.kind, req.payload ?? {}).then(
+        void client.handleAppBridgeMock(id, req.kind, req.payload ?? {}).then(
           (result) => {
             target.postMessage(
               { type: appBridgeMockRpcResultType, id: req.id, ok: true, result },
@@ -343,8 +345,8 @@ export function AppFrame({
     return () => window.removeEventListener("message", receive);
   }, [fill, url, origin]);
   useEffect(() => {
-    sendTheme();
-  }, [theme, origin]);
+    if (readyUrl.current === url) sendTheme();
+  }, [theme, url]);
   const parsed = new URL(url);
   const src =
     origin === "null" && globalThis.location?.protocol === "app:"
@@ -401,8 +403,7 @@ export function AppFrame({
         }}
         onError={() => setFailed(true)}
         onLoad={() => {
-          if (!ready.current) setFailed(true);
-          else sendTheme();
+          if (readyUrl.current !== url) setFailed(true);
         }}
       />
     </div>

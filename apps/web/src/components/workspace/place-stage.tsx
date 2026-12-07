@@ -104,7 +104,7 @@ function AppTabs({
   const { selection } = useWorkspace();
   const open = new Map(
     usePlaceList(hostClient).flatMap((place) =>
-      place.kind === "app" ? [[place.key as string, place] as const] : [],
+      place.kind === "plugin" ? [[place.key as string, place] as const] : [],
     ),
   );
   const selected =
@@ -112,7 +112,7 @@ function AppTabs({
       ? selection.destination.tabId
       : null;
   const shown = useRef(new Set<string>());
-  for (const appId of shown.current) if (!open.has(appId)) shown.current.delete(appId);
+  for (const tabId of shown.current) if (!open.has(tabId)) shown.current.delete(tabId);
   if (selected && open.has(selected)) shown.current.add(selected);
   return [...shown.current].map((tabId) => (
     <AppTab
@@ -400,7 +400,7 @@ function SelectedPlace({
     );
   }
   const { destination } = selection;
-  if (place?.kind === "app") return null;
+  if (place?.kind === "plugin") return null;
   // The address is the person's to type; a tab id it names is checked before use.
   const tabId = BrowserSurfaceIdSchema.safeParse(destination.tabId).data ?? null;
   // A connected agent's own task in this tab: who, for which task, and its Stop.

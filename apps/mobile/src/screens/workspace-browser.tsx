@@ -23,7 +23,7 @@ import {
   useBrowserSleep,
   useHostSelector,
   useHostSnapshot,
-  useApp,
+  usePlugin,
   usePlaceAgents,
   useTab,
   useTabStrip,
@@ -485,9 +485,9 @@ function Focused(
   );
 
   const shownPage = viewer.kind === "page" ? page : null;
-  // The chat that made this app, read from the app itself: Ask can still reach it; none once deleted.
-  const appThreadId =
-    useApp(hostClient, tab.kind === "app" ? (tab.appId ?? null) : null)?.taskId ?? null;
+  // The chat that published this plugin, read from the plugin itself: none when it had none.
+  const { plugin } = usePlugin(hostClient, tab.kind === "plugin" ? (tab.pluginId ?? null) : null);
+  const appThreadId = plugin?.plugin.taskId ?? null;
   const latest = useRef({ appThreadId, shownPage });
   latest.current = { appThreadId, shownPage };
 
@@ -648,7 +648,7 @@ function Focused(
   const title = tab.title.trim() || shownPage?.title || tabTitle(tab);
   // Closing only takes the tab off the list: an app's server and an agent's work go on.
   const closing = useTabClose(hostClient, tab.tabId);
-  const appId = viewer.kind === "app" ? viewer.appId : null;
+  const appId = viewer.kind === "plugin" ? viewer.pluginId : null;
   const appReload = useRef<(() => void) | null>(null);
   const reloadApp = useCallback(() => appReload.current?.(), []);
   const openAppThread = useCallback(() => {
@@ -746,15 +746,15 @@ function Focused(
     onPress: closing.close,
   };
   const body =
-    viewer.kind === "app" ? (
+    viewer.kind === "plugin" ? (
       <ConversationLinksProvider
         deploymentId={deploymentId}
         hostClient={hostClient}
-        key={viewer.appId}
+        key={viewer.pluginId}
         threadId={route.threadId}
       >
         <AppTab
-          appId={viewer.appId}
+          pluginId={viewer.pluginId}
           closeFailure={closing.failure}
           closing={closing.closing}
           hostClient={hostClient}
@@ -1221,7 +1221,7 @@ function useTabClose(
  * whether it has ended, so a streamed token never reaches its WebView.
  */
 const AppTab = memo(function AppTab(props: {
-  readonly appId: string;
+  readonly pluginId: string;
   readonly closeFailure: string | null;
   readonly closing: boolean;
   readonly hostClient: HostClient;
@@ -1232,7 +1232,7 @@ const AppTab = memo(function AppTab(props: {
   readonly reloadRef: RefObject<(() => void) | null>;
   readonly title: string;
 }): ReactNode {
-  const { appId, hostClient, onTyping, pair } = props;
+  const { pluginId, hostClient, onTyping, pair } = props;
   const focused = useIsFocused();
   const handleAppUiAction = useAppUiActionHandler(
     hostClient.getSnapshot().deploymentId ?? "",
@@ -1285,7 +1285,12 @@ const AppTab = memo(function AppTab(props: {
           <TabStatus title="Closing…" waiting />
         </View>
       ) : (
-        <AppFrame appId={appId} client={hostClient} onUiAction={handleAppUiAction} tab={tab} />
+        <AppFrame
+          client={hostClient}
+          onUiAction={handleAppUiAction}
+          pluginId={pluginId}
+          tab={tab}
+        />
       )}
       {props.closeFailure === null ? null : (
         <View

@@ -2969,7 +2969,7 @@ it("streams an app POST and SSE through the selected route without credentials o
     },
   });
   const response = await transport.streamApp({
-    path: `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/api/`,
+    path: `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/api/`,
     method: "POST",
     body,
     headers: { "content-type": "application/json" },
@@ -3014,7 +3014,7 @@ it("does not replay a streamed app POST on 401 and fences an open response when 
     sessions: { recoverUnauthorized } as unknown as HostSessionRecovery,
     network: { openWebSocket: () => socket(), request: networkRequest },
   });
-  const path = `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/api/`;
+  const path = `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/api/`;
   const denied = await transport.streamApp({
     path,
     method: "POST",
@@ -3069,7 +3069,7 @@ it("keeps idle app SSE open beyond the ordinary response-stall deadline", async 
       },
     });
     const response = await transport.streamApp({
-      path: `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/events`,
+      path: `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/events`,
       method: "GET",
       headers: {},
       signal: abort.signal,
@@ -3103,7 +3103,7 @@ it("bounds app streams independently so a full app pool leaves ordinary Host req
       network: {
         openWebSocket: () => socket(),
         request: async (input) =>
-          input.request.path.startsWith("/v1/apps/")
+          input.request.path.startsWith("/v1/plugin-pages/")
             ? new Response(new ReadableStream<Uint8Array>(), {
                 headers: { "content-type": "text/event-stream" },
               })
@@ -3111,7 +3111,7 @@ it("bounds app streams independently so a full app pool leaves ordinary Host req
       },
     });
     const appRequest = {
-      path: `/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/events`,
+      path: `/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/events`,
       method: "GET",
       headers: {},
       signal: abort.signal,

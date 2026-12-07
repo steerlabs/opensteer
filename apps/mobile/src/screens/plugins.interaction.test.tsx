@@ -57,9 +57,6 @@ vi.mock("./device-app-setup-sheet.js", () => ({
     return null;
   },
 }));
-vi.mock("./local-server-sections.js", () => ({
-  useLocalServerSections: () => ({ sections: [], sheet: null }),
-}));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     state.pages.push(props);
@@ -280,4 +277,96 @@ it("finds iMessage in the catalog and sets it up on a device", async () => {
   );
   await press(undefined, "Apple Messages");
   await until(() => state.settingUp === "apple-messages", "the setup sheet opened");
+});
+
+it("manages one plugin's name, links, cloud copy and versions, and offers no approval mode", async () => {
+  const client = await host();
+  const get = client.rpc["plugins.get"];
+  const logs = vi.fn(async () => ({
+    ok: true as const,
+    data: {
+      pluginId: "plg_linear",
+      deploymentId: "hst_linear",
+      logs: "listening on 8080",
+      truncated: false,
+    },
+  }));
+  const createdAt = "2026-11-16T09:00:00.000Z";
+  Object.defineProperty(client, "rpc", {
+    value: {
+      ...client.rpc,
+      "plugins.get": async (input: { pluginId: string }) => {
+        const read = await get(input);
+        if (!read.ok) return read;
+        return {
+          ok: true,
+          data: {
+            ...read.data,
+            share: {
+              available: true,
+              entries: [
+                {
+                  accessId: "00000000-0000-4000-8000-0000000000a1",
+                  kind: "link",
+                  link: "https://home.example/s/abc",
+                  createdAt,
+                  grantedBy: { kind: "person" },
+                  lastUsedAt: null,
+                  expiresAt: null,
+                },
+              ],
+            },
+            hosted: {
+              deploymentId: "hst_linear",
+              url: "https://linear.cloud.example",
+              live: { sourceVersion: 2, deployedAt: createdAt },
+              operation: null,
+              failure: null,
+              persistentData: false,
+              envKeys: [],
+              updatedAt: createdAt,
+            },
+          },
+        };
+      },
+      "plugins.hosted.logs": logs,
+    },
+  });
+  const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({ type: "ok" } as never);
+  await render(detail("plg_linear"));
+  await until(() => has(undefined, "Copy link"), "the plugin loaded with its sharing");
+  // Schedules run under whoever turned them on: no "ask me" mode to choose.
+  expect(rows(page()).some((candidate) => candidate.label === "When it runs")).toBe(false);
+  expect(has(undefined, "Sync assigned issues")).toBe(true);
+
+  await press(undefined, "Rename");
+  await enter("Rename", "Name", "Linear issues");
+  await press("Rename", "Save");
+  expect(dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "plugins.rename",
+      pluginId: "plg_linear",
+      name: "Linear issues",
+    }),
+  );
+
+  await press(undefined, "Make a link");
+  expect(dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "plugins.share.grant", pluginId: "plg_linear", kind: "link" }),
+  );
+  const link = row(page(), (candidate) => candidate.label === "Copy link");
+  if (link?.kind !== "button") throw new Error("No link row");
+  await act(async () => link.actions!.find(({ label }) => label === "Turn off")!.onPress());
+  expect(dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "plugins.share.revoke",
+      pluginId: "plg_linear",
+      accessId: "00000000-0000-4000-8000-0000000000a1",
+    }),
+  );
+
+  expect(has(undefined, "Live · version 2")).toBe(true);
+  await press(undefined, "Show logs");
+  await until(() => has("Linear logs", "listening on 8080"), "the logs were read");
+  expect(logs).toHaveBeenCalledWith({ pluginId: "plg_linear" });
 });

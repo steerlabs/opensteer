@@ -1,16 +1,26 @@
-import { HostClientRequestError } from "./client.js";
-import { createId, AppIdSchema, type App } from "@opensteer/core";
+import { createId } from "@opensteer/core";
+import {
+  rpcSuccess,
+  type PluginEngineStateView,
+  type PluginLocalToolSummaryView,
+  type PluginServerSummaryView,
+  type PluginSummaryView,
+  type PluginsInstalledFilter,
+} from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { AppsList, appNoticeTitle } from "./apps.js";
-import { transcriptCard } from "./transcript-item-view.js";
 import { conversationRows, groupTranscriptEntries } from "./agent-activity-model.js";
-it("renders the scoped app publication in conversation mode", () => {
+import { appNoticeTitle, PluginsList, type PluginsSource } from "./apps.js";
+import { HostClientRequestError } from "./client.js";
+import { transcriptCard } from "./transcript-item-view.js";
+
+it("renders the scoped plugin publication in conversation mode", () => {
   const runId = createId("run");
-  const appId = AppIdSchema.parse("app_11111111-1111-4111-8111-111111111111");
+  const pluginId = "plg_11111111-1111-4111-8111-111111111111";
   const row = transcriptCard({
-    kind: "app",
-    id: appId,
-    appId,
+    kind: "plugin",
+    id: pluginId,
+    pluginId,
+    version: 2,
     revision: "2",
     position: "1",
     nodeId: null,
@@ -20,52 +30,72 @@ it("renders the scoped app publication in conversation mode", () => {
     createdAt: "2026-11-15T12:00:00.000Z",
     view: { title: "Budget" },
   });
-  expect(row).toMatchObject({ kind: "app", appId, title: "Budget", runId });
+  expect(row).toMatchObject({ kind: "plugin", pluginId, title: "Budget", version: 2, runId });
   const rows = conversationRows(groupTranscriptEntries(row ? [row] : []), {
     live: true,
     atComputer: () => false,
   });
-  expect(rows.map((row) => [row.group.kind, row.key])).toEqual([["app", appId]]);
+  expect(rows.map((entry) => [entry.group.kind, entry.key])).toEqual([["plugin", pluginId]]);
 });
 
-describe("AppsList", () => {
+describe("PluginsList", () => {
   const computerId = createId("runner");
-  const app = (name: string, state: App["state"] = "running"): App => ({
-    appId: AppIdSchema.parse("app_22222222-2222-4222-8222-222222222222"),
+  const plugin = (
+    name: string,
+    state: PluginServerSummaryView["state"] = "running",
+  ): PluginSummaryView => ({
+    id: "app_22222222-2222-4222-8222-222222222222",
     name,
-    kind: "server",
-    state,
-    localUrl: "http://127.0.0.1:50000",
-    folder: "budget",
-    start: "node server.js",
-    computerId,
-    taskId: null,
+    slug: "budget",
+    icon: null,
+    author: "agent",
+    access: "all",
+    activeVersion: "2",
+    status: "ready",
+    accounts: { required: 0, linked: 0 },
     version: 2,
-    server: {
-      desiredState: state === "stopped" ? "stopped" : "running",
-      state,
-      port: 50000,
-      generation: 1,
-      lastError: null,
-    },
-    createdAt: "2026-11-15T12:00:00.000Z",
+    hasPage: true,
+    taskId: null,
+    server: { computerId, state },
     updatedAt: "2026-11-15T12:00:00.000Z",
   });
-  function harness() {
+  const reply = (
+    plugins: PluginSummaryView[],
+  ): {
+    readonly engine: PluginEngineStateView;
+    readonly plugins: PluginSummaryView[];
+    readonly cursor: string | null;
+    readonly local: PluginLocalToolSummaryView[];
+  } => ({
+    engine: { status: "ready" },
+    plugins,
+    cursor: null,
+    local: [],
+  });
+  function harness(filter?: PluginsInstalledFilter) {
     let revision = 0;
     const listeners = new Set<() => void>();
-    const reads: { resolve: (apps: App[]) => void }[] = [];
+    const reads: {
+      filter: PluginsInstalledFilter;
+      resolve: (plugins: PluginSummaryView[], cursor?: string) => void;
+    }[] = [];
+    const listRpc = vi.fn(
+      (input: PluginsInstalledFilter) =>
+        new Promise<ReturnType<typeof rpcSuccess<ReturnType<typeof reply>>>>((resolve) =>
+          reads.push({
+            filter: input,
+            resolve: (plugins, cursor) =>
+              resolve(rpcSuccess({ ...reply(plugins), cursor: cursor ?? null })),
+          }),
+        ),
+    );
+    const pageRpc = vi.fn<PluginsSource["client"]["rpc"]["plugins.installed.page"]>();
     const client = {
-      listApps: vi.fn(
-        () => new Promise<App[]>((resolve) => reads.push({ resolve: (apps) => resolve(apps) })),
-      ),
-      renameApp: vi.fn(),
-      startApp: vi.fn(),
-      stopApp: vi.fn(),
-      deleteApp: vi.fn(),
-    };
-    const list = new AppsList({
+      rpc: { "plugins.installed.list": listRpc, "plugins.installed.page": pageRpc },
+    } as unknown as PluginsSource["client"];
+    const list = new PluginsList({
       client,
+      ...(filter ? { filter } : {}),
       revision: () => revision,
       subscribe: (listener) => {
         listeners.add(listener);
@@ -79,76 +109,65 @@ describe("AppsList", () => {
       revision++;
       notify();
     };
-    return { list, client, reads, invalidate, notify };
+    return { list, listRpc, pageRpc, reads, invalidate, notify };
   }
   const settled = () => new Promise<void>((resolve) => queueMicrotask(resolve));
 
-  it("reads only while shown and never lets an answer from before a change overwrite it", async () => {
-    const { list, client, reads, invalidate, notify } = harness();
-    expect(client.listApps).not.toHaveBeenCalled();
+  it("reads only while shown, forwards filter, and never lets a stale answer overwrite it", async () => {
+    const { list, listRpc, reads, invalidate, notify } = harness({
+      hasPage: true,
+      query: "  budget ",
+    });
+    expect(listRpc).not.toHaveBeenCalled();
     const release = list.subscribe(() => {});
-    expect(client.listApps).toHaveBeenCalledTimes(1);
+    expect(listRpc).toHaveBeenCalledTimes(1);
+    expect(reads[0]!.filter).toEqual({ hasPage: true, query: "budget" });
     // A slow read on a busy stream: unrelated Host updates ask for nothing more.
     for (let index = 0; index < 20; index++) notify();
-    expect(client.listApps).toHaveBeenCalledTimes(1);
+    expect(listRpc).toHaveBeenCalledTimes(1);
     // Changes while it is out queue exactly one more read, sent once it answers.
     invalidate();
     invalidate();
     notify();
-    expect(client.listApps).toHaveBeenCalledTimes(1);
-    reads[0]!.resolve([app("Before")]);
-    await vi.waitFor(() => expect(client.listApps).toHaveBeenCalledTimes(2));
-    expect(list.state.apps).toBeNull();
-    reads[1]!.resolve([app("After")]);
+    expect(listRpc).toHaveBeenCalledTimes(1);
+    reads[0]!.resolve([plugin("Before")]);
+    await vi.waitFor(() => expect(listRpc).toHaveBeenCalledTimes(2));
+    expect(list.state.plugins).toBeNull();
+    reads[1]!.resolve([plugin("After")]);
     await settled();
-    expect(list.state.apps?.map((held) => held.name)).toEqual(["After"]);
+    expect(list.state.plugins?.map((held) => held.name)).toEqual(["After"]);
     expect(list.state.loading).toBe(false);
     for (let index = 0; index < 20; index++) notify();
-    expect(client.listApps).toHaveBeenCalledTimes(2);
+    expect(listRpc).toHaveBeenCalledTimes(2);
     // Try again reads afresh, and joins a read already out for the same change.
     const reload = list.reload();
     expect(list.reload()).toBe(reload);
-    expect(client.listApps).toHaveBeenCalledTimes(3);
-    reads[2]!.resolve([app("Again")]);
+    expect(listRpc).toHaveBeenCalledTimes(3);
+    reads[2]!.resolve([plugin("Again")]);
     await reload;
-    expect(list.state.apps?.map((held) => held.name)).toEqual(["Again"]);
+    expect(list.state.plugins?.map((held) => held.name)).toEqual(["Again"]);
     release();
     invalidate();
-    expect(client.listApps).toHaveBeenCalledTimes(3);
+    expect(listRpc).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps a newer read over a late action answer", async () => {
-    const { list, client, reads, invalidate } = harness();
+  it("still says how a Delete ended after the Host stops listing its plugin", async () => {
+    const { list, reads, invalidate } = harness();
     list.subscribe(() => {});
-    reads[0]!.resolve([app("Budget")]);
-    await settled();
-    let stopped!: (app: App) => void;
-    client.stopApp.mockReturnValue(new Promise<App>((resolve) => (stopped = resolve)));
-    const stopping = list.stop(app("Budget").appId);
-    // Another device starts it again; this device rereads before its Stop answers.
-    invalidate();
-    const running = { ...app("Budget"), server: { ...app("Budget").server!, generation: 3 } };
-    reads[1]!.resolve([running]);
-    await settled();
-    stopped(app("Budget", "stopped"));
-    await expect(stopping).resolves.toBe(true);
-    expect(list.state.apps).toEqual([running]);
-    expect(client.listApps).toHaveBeenCalledTimes(2);
-  });
-
-  it("still says how a Delete ended after the Host stops listing its app", async () => {
-    const { list, client, reads, invalidate } = harness();
-    list.subscribe(() => {});
-    reads[0]!.resolve([app("Budget")]);
+    const budget = plugin("Budget");
+    reads[0]!.resolve([budget]);
     await settled();
     let fail!: (error: Error) => void;
-    client.deleteApp.mockReturnValue(new Promise((_resolve, reject) => (fail = reject)));
-    const deleting = list.delete(app("Budget").appId);
+    const deleting = list.track(
+      budget.id,
+      "delete",
+      () => new Promise((_resolve, reject) => (fail = reject)),
+    );
     expect(list.state.notices).toEqual([]);
     invalidate();
     reads[1]!.resolve([]);
     await settled();
-    const notice = { appId: app("Budget").appId, name: "Budget", action: "delete" };
+    const notice = { pluginId: budget.id, name: "Budget", action: "delete" as const };
     expect(list.state.notices).toEqual([{ ...notice, message: null }]);
     expect(appNoticeTitle(list.state.notices[0]!)).toBe("Deleting “Budget”…");
     // The Home refused, in its own words for the person.
@@ -168,21 +187,62 @@ describe("AppsList", () => {
       },
     ]);
     expect(appNoticeTitle(list.state.notices[0]!)).toBe("“Budget” could not be deleted");
-    list.dismissFailure(app("Budget").appId);
+    list.dismissFailure(budget.id);
     expect(list.state.notices).toEqual([]);
   });
 
-  it("reports a failed Start and keeps the app stopped", async () => {
-    const { list, client, reads } = harness();
+  it("drops stale pages and retries a failed cursor, stopping if the cursor repeats", async () => {
+    const { list, reads, invalidate, pageRpc } = harness({ hasPage: true, query: "budget" });
     list.subscribe(() => {});
-    reads[0]!.resolve([app("Budget", "stopped")]);
+    reads[0]!.resolve([plugin("Before")], "old");
+    await settled();
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof pageRpc>>>();
+    pageRpc.mockReturnValueOnce(pending.promise);
+    const stale = list.more();
+    await list.more();
+    expect(pageRpc).toHaveBeenCalledExactlyOnceWith({
+      hasPage: true,
+      query: "budget",
+      cursor: "old",
+    });
+    expect(list.state.loadingMore).toBe(true);
+
+    invalidate();
+    reads[1]!.resolve([plugin("Current")], "next");
+    await settled();
+    pending.resolve(rpcSuccess({ plugins: [plugin("Stale")], cursor: null }));
+    await stale;
+    expect(list.state.plugins?.map(({ name }) => name)).toEqual(["Current"]);
+    expect(list.state.loadingMore).toBe(false);
+
+    pageRpc.mockRejectedValueOnce(new Error("page failed"));
+    await list.more();
+    expect(list.state.moreError?.code).toBe("read-failed");
+    expect(list.state.cursor).toBe("next");
+    pageRpc.mockResolvedValueOnce(rpcSuccess({ plugins: [plugin("Current")], cursor: "next" }));
+    await list.more();
+    expect(list.state.moreError).toBeNull();
+    expect(list.state.plugins).toHaveLength(1);
+    expect(list.state.cursor).toBeNull();
+    await list.more();
+    expect(pageRpc).toHaveBeenCalledTimes(3);
+  });
+
+  it("tracks one action at a time per plugin and records failures", async () => {
+    const { list, reads } = harness();
+    list.subscribe(() => {});
+    const budget = plugin("Budget", "stopped");
+    reads[0]!.resolve([budget]);
     await settled();
     let fail!: (error: Error) => void;
-    client.startApp.mockReturnValue(new Promise((_resolve, reject) => (fail = reject)));
-    const started = list.start(app("Budget").appId);
-    expect(list.state.pending.get(app("Budget").appId)).toBe("start");
-    // A second action on the same app waits for the first instead of racing it.
-    await expect(list.stop(app("Budget").appId)).resolves.toBe(false);
+    const started = list.track(
+      budget.id,
+      "start",
+      () => new Promise((_resolve, reject) => (fail = reject)),
+    );
+    expect(list.state.pending.get(budget.id)).toBe("start");
+    // A second action on the same plugin waits for the first instead of racing it.
+    await expect(list.track(budget.id, "stop", async () => undefined)).resolves.toBe(false);
     fail(
       new HostClientRequestError({
         code: "conflict",
@@ -193,23 +253,10 @@ describe("AppsList", () => {
     );
     await expect(started).resolves.toBe(false);
     expect(list.state.pending.size).toBe(0);
-    expect(list.state.failures.get(app("Budget").appId)).toEqual({
+    expect(list.state.failures.get(budget.id)).toEqual({
       action: "start",
       message: "Port 50000 is in use.",
     });
-    expect(list.state.apps?.[0]?.state).toBe("stopped");
-  });
-
-  it("applies a successful Stop and Delete to the shown list", async () => {
-    const { list, client, reads } = harness();
-    list.subscribe(() => {});
-    reads[0]!.resolve([app("Budget")]);
-    await settled();
-    client.stopApp.mockResolvedValue(app("Budget", "stopped"));
-    await expect(list.stop(app("Budget").appId)).resolves.toBe(true);
-    expect(list.state.apps?.[0]?.state).toBe("stopped");
-    client.deleteApp.mockResolvedValue(undefined);
-    await expect(list.delete(app("Budget").appId)).resolves.toBe(true);
-    expect(list.state.apps).toEqual([]);
+    expect(list.state.plugins?.[0]?.server?.state).toBe("stopped");
   });
 });

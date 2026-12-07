@@ -49,7 +49,7 @@ vi.mock("react-native-reanimated", () => ({
 }));
 vi.mock("@opensteer/client/react", () => ({
   useAppView: () => ({
-    view: { title: "Leads", url: "https://host.test/v1/apps/app_1/dark/token/" },
+    view: { title: "Leads", url: "https://host.test/v1/plugin-pages/app_1/dark/token/" },
     failed: false,
     retry: () => undefined,
   }),
@@ -107,7 +107,7 @@ function app(around: "conversation" | "tab" | "nothing", onOpen?: () => void) {
   const snapshot = host.getSnapshot();
   const deploymentId = snapshot.deploymentId!;
   const threadId = snapshot.threads[0]!.id;
-  const frame = <AppFrame appId="app_1" client={host} />;
+  const frame = <AppFrame pluginId="app_1" client={host} />;
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -217,7 +217,7 @@ it("leaves the app's own pages in place, never opens another scheme, and uses th
   const view = webViews.at(-1)!;
   expect(
     view.onShouldStartLoadWithRequest!({
-      url: "https://host.test/v1/apps/app_1/dark/token/settings",
+      url: "https://host.test/v1/plugin-pages/app_1/dark/token/settings",
       isTopFrame: true,
       navigationType: "click",
     } as Parameters<NonNullable<WebViewProps["onShouldStartLoadWithRequest"]>>[0]),
@@ -247,7 +247,9 @@ it("gates mobile UI actions on native focus and one action per native touch", ()
   });
 
   act(() =>
-    root.render(<AppFrame appId="app_1" client={host} onUiAction={onUiAction} uiActionsEnabled />),
+    root.render(
+      <AppFrame pluginId="app_1" client={host} onUiAction={onUiAction} uiActionsEnabled />,
+    ),
   );
   const view = webViews.at(-1)!;
   const post = () =>
@@ -273,7 +275,7 @@ it("gates mobile UI actions on native focus and one action per native touch", ()
   // While unfocused (uiActionsEnabled=false), even a touched frame ignores UI actions.
   act(() =>
     root.render(
-      <AppFrame appId="app_1" client={host} onUiAction={onUiAction} uiActionsEnabled={false} />,
+      <AppFrame pluginId="app_1" client={host} onUiAction={onUiAction} uiActionsEnabled={false} />,
     ),
   );
   act(() => {

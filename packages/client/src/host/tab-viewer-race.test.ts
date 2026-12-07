@@ -91,8 +91,6 @@ it("does not bind a tab activation whose reconnect was cancelled before the answ
     store: new TabStore(),
     dispatch,
     activated,
-    listApps: vi.fn(),
-    getApp: vi.fn(),
   });
   const abort = new AbortController();
   const opening = tabs.activateTab(listed.tabId, { signal: abort.signal });

@@ -1,6 +1,7 @@
 import { BrowserSurfaceIdSchema, DeviceIdSchema, type TabId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { MockHostClient } from "./mock-host-client.js";
+import { unwrapRpcResult } from "../host/host-session-client.js";
 import { layoutTabIds } from "../host/tab-store.js";
 import { placeList } from "../host/places.js";
 import { runPages } from "../host/surfaces.js";
@@ -203,7 +204,7 @@ it("moves a mixed list of page, window, phone and app tabs through the tab comma
     const group = tabs.layout.items.find((item) => item.kind === "group");
     if (group?.kind !== "group") throw new Error("Expected a seeded group");
     expect(new Set(group.group.tabIds.map((id) => tabs.get(id)?.kind))).toEqual(
-      new Set(["page", "window", "phone", "app"]),
+      new Set(["page", "window", "phone", "plugin"]),
     );
     const order = () => layoutTabIds(client.getSnapshot().tabs.layout);
     const loose = order().filter((id) => !group.group.tabIds.includes(id));
@@ -233,13 +234,16 @@ it("moves a mixed list of page, window, phone and app tabs through the tab comma
     // Ungrouping keeps every tab, in place.
     expect(order()).toEqual(before);
 
-    const app = (await client.listApps()).find(
-      (candidate) => ![...tabs.rows.values()].some((tab) => tab.appId === candidate.appId),
+    const listed = unwrapRpcResult(await client.rpc["plugins.installed.list"]({ hasPage: true }));
+    const plugin = listed.plugins!.find(
+      (candidate) => ![...tabs.rows.values()].some((tab) => tab.pluginId === candidate.id),
     )!;
-    const opened = await client.openTab({ kind: "app", appId: app.appId });
+    const opened = await client.openTab({ kind: "plugin", pluginId: plugin.id });
     expect(order().at(-1)).toBe(opened.tabId);
-    expect((await client.openTab({ kind: "app", appId: app.appId })).tabId).toBe(opened.tabId);
-    expect(await client.activateTab(opened.tabId)).toEqual({ kind: "app", appId: app.appId });
+    expect((await client.openTab({ kind: "plugin", pluginId: plugin.id })).tabId).toBe(
+      opened.tabId,
+    );
+    expect(await client.activateTab(opened.tabId)).toEqual({ kind: "plugin", pluginId: plugin.id });
   } finally {
     client.dispose();
   }
@@ -291,8 +295,8 @@ it("draws a window tab by its tab source while it is open, and serves its still"
         source: { kind: "task-session", sessionId: "cus_1" },
       }),
     ).toBeNull();
-    const app = [...tabs.rows.values()].find((row) => row.kind === "app")!;
-    expect((await client.readBrowserTabStill(app.tabId)).still).toBeNull();
+    const pluginTab = [...tabs.rows.values()].find((row) => row.kind === "plugin")!;
+    expect((await client.readBrowserTabStill(pluginTab.tabId)).still).toBeNull();
   } finally {
     client.dispose();
   }
