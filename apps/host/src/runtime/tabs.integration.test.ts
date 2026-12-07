@@ -2,6 +2,7 @@ import { BrowserSessionIdSchema, createId, TabIdSchema, WindowIdSchema } from "@
 import { createIntegrationId } from "@opensteer/integration-core";
 import { randomUUID } from "node:crypto";
 import { TabStore } from "@opensteer/database";
+import { withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
 import {
   macOwnerViewVersion,
   RunnerBootIdSchema,
@@ -255,9 +256,9 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("tab computer connecti
               ]),
             );
             const details = await withTimeout(
-              host.runtime.tabs.resourceTabs(host.ownerId, host.store.database, {
-                limit: 10,
-              }),
+              withPersonalSyncRead(host.store.database, (tx) =>
+                host.runtime.tabs.resourceTabs(host.ownerId, tx, { limit: 10 }),
+              ),
               2_000,
               { timeoutError: () => new Error("tabs.resourceTabs blocked on silent remote Mac") },
             );

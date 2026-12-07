@@ -32,6 +32,7 @@ const authSecret = "test-auth-secret-for-agent-directory-32";
 integration("AgentDirectoryStore and signed GET route integration", () => {
   let clone: TestDatabase | undefined;
   let database: ReturnType<typeof createControlPlaneDatabase>;
+  let other: ReturnType<typeof createControlPlaneDatabase>;
   let directoryStore: AgentDirectoryStore;
   let server: Awaited<ReturnType<typeof createControlPlaneServer>>;
 
@@ -42,6 +43,7 @@ integration("AgentDirectoryStore and signed GET route integration", () => {
       const database = createControlPlaneDatabase({ connectionString });
       return { database, close: () => database.destroy() };
     }));
+    other = createControlPlaneDatabase({ connectionString });
     directoryStore = new AgentDirectoryStore(database);
     await migrateControlPlaneToLatest(database);
     const store = new ControlPlaneStore(database, publicOrigin, { portalOrigin });
@@ -82,7 +84,7 @@ integration("AgentDirectoryStore and signed GET route integration", () => {
 
   afterAll(async () => {
     try {
-      await server?.close();
+      await Promise.all([server?.close(), other?.destroy()]);
     } finally {
       await clone?.drop();
     }
@@ -141,13 +143,14 @@ integration("AgentDirectoryStore and signed GET route integration", () => {
 
   it("reads the revision and entries from one snapshot during a concurrent edit", async () => {
     let firstRead = true;
+    const editor = new AgentDirectoryStore(other);
     const reader = new AgentDirectoryStore(
       database.withPlugin({
         transformQuery: ({ node }) => node,
         async transformResult({ result }) {
           if (firstRead) {
             firstRead = false;
-            await directoryStore.add({
+            await editor.add({
               id: "platform",
               displayName: "Platform",
               origins: ["https://platform.example"],

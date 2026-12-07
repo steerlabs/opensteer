@@ -3891,9 +3891,10 @@ integration.sequential("Trigger failure auto-pause", () => {
 
     // Race: anchor becomes held in seam.afterDueRead -> claimDueSchedules holds without firing or pausing.
     const secondDue = advanced.nextFireAt!;
+    await using other = createDatabase({ connectionString: storeFixture.databaseUrl });
     const raceClaim = await triggers.claimDueSchedules(new Date(secondDue.getTime() + 1_000), 64, {
       afterDueRead: async () => {
-        await database
+        await other
           .updateTable("threads")
           .set({ unconfirmedStopRunId: input.run!.id })
           .where("id", "=", fixture.threadId)

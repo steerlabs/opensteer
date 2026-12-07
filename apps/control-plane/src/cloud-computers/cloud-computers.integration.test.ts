@@ -134,6 +134,7 @@ const identity = CloudComputerIdentitySchema.parse({
 
 integration("Cloud Computer Account service", () => {
   const database = createControlPlaneDatabase({ connectionString: url!, maxConnections: 4 });
+  const other = createControlPlaneDatabase({ connectionString: url!, maxConnections: 1 });
   const subscriptions = new Map<string, StripeSubscription>();
   const byRequest = new Map<string, string>();
   const checkout = vi.fn<StripeBilling["checkout"]>(async (input) => {
@@ -174,7 +175,7 @@ integration("Cloud Computer Account service", () => {
   const vault = testBackupVault();
   const eraseKey = vi.fn(vault.destroy);
   const purge = vi.fn<import("./backup-purge.js").BackupPurgeStep>(async () => true);
-  const cloud = new CloudComputerStore(database, {
+  const cloudOptions: ConstructorParameters<typeof CloudComputerStore>[1] = {
     backupKeyVault: { ...vault, destroy: eraseKey },
     purgeBackupStep: purge,
     onBillingAttention: billingAttention,
@@ -184,7 +185,8 @@ integration("Cloud Computer Account service", () => {
     cipher,
     stripe,
     now: () => now,
-  });
+  };
+  const cloud = new CloudComputerStore(database, cloudOptions);
   const kickBootstrap = vi.fn();
   const kickBilling = vi.fn();
   const claimErrors: unknown[] = [];
@@ -444,7 +446,7 @@ integration("Cloud Computer Account service", () => {
 
   afterAll(async () => {
     await app?.close();
-    await database.destroy();
+    await Promise.all([database.destroy(), other.destroy()]);
   });
 
   async function workloadToken(email: string) {
@@ -1910,7 +1912,7 @@ integration("Cloud Computer Account service", () => {
 
   it("runs billing once through the shared advisory lock and redacts diagnostic errors", async () => {
     const run = () => runCloudComputerOperator(cloud, ["billing-reconcile"]);
-    await database.connection().execute(async (connection) => {
+    await other.connection().execute(async (connection) => {
       await sql`select pg_advisory_lock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
         connection,
       );
@@ -1938,6 +1940,22 @@ integration("Cloud Computer Account service", () => {
         },
       ],
     });
+  });
+
+  it("reconciles a subscription and reports findings with one pooled connection", async () => {
+    const { id } = await buy();
+    stripe.subscription.mockClear();
+    const billing = new CloudComputerStore(other, cloudOptions);
+    const onError = vi.fn();
+    const onFinding = vi.fn();
+    await expect(
+      billing.reconcileBilling(onError, { onFinding, notReadyAfterMs: 0 }),
+    ).resolves.toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+    expect(stripe.subscription).toHaveBeenCalled();
+    expect(onFinding).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "account.cloud_computer.not_ready", computerId: id }),
+    );
   });
 
   it("tells the operator of a person who paid and has no working Cloud Computer, an overdue backup and a low pool", async () => {
@@ -2438,9 +2456,9 @@ integration("Cloud Computer Account service", () => {
     // h. Passes do not overlap: while another replica holds the billing pass's lock, a pass
     // reports nothing, so each finding is said once a pass.
     const said: CloudComputerFinding[] = [];
-    await database.connection().execute(async (other) => {
+    await other.connection().execute(async (connection) => {
       await sql`select pg_advisory_lock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
-        other,
+        connection,
       );
       try {
         expect(
@@ -2451,7 +2469,7 @@ integration("Cloud Computer Account service", () => {
         ).toBe(false);
       } finally {
         await sql`select pg_advisory_unlock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
-          other,
+          connection,
         );
       }
     });
@@ -3966,23 +3984,31 @@ integration("Cloud Computer Account service", () => {
   it("rate limits boot attempts and admits only signed Stripe webhooks", async () => {
     const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
     const path = cloudComputerBootPath(id);
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const response = await http({
+    // The listener also served boot requests in earlier tests. Put these requests in one
+    // fresh window so a long integration run cannot reset the counter between attempts.
+    const windowStart = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(windowStart);
+    try {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const response = await http({
+          method: "POST",
+          url: path,
+          payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
+        });
+        expect(response.statusCode).toBe(401);
+        expect(response.body).not.toContain("guessed");
+      }
+      const limited = await http({
         method: "POST",
         url: path,
         payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
       });
-      expect(response.statusCode).toBe(401);
-      expect(response.body).not.toContain("guessed");
+      expect(limited.statusCode).toBe(429);
+      expect(limited.headers["retry-after"]).toBe("60");
+      expect(logs.join("")).not.toContain("guessed");
+    } finally {
+      clock.mockRestore();
     }
-    const limited = await http({
-      method: "POST",
-      url: path,
-      payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
-    });
-    expect(limited.statusCode).toBe(429);
-    expect(limited.headers["retry-after"]).toBe("60");
-    expect(logs.join("")).not.toContain("guessed");
     const forged = await http({
       method: "POST",
       url: cloudComputerStripeWebhookPath,

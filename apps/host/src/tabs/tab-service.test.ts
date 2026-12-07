@@ -448,6 +448,7 @@ it("refreshes only the matching window tab on windowChanged()", async () => {
     expect.any(String),
     first.windowId,
     first.windowApp,
+    f.options.store.database,
   );
   expect(projected.tabs).toMatchObject([
     { tabId: first.id, state: "unavailable", unavailableCode: "window-closed" },

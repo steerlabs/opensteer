@@ -57,6 +57,53 @@ integration("local servers as plugin tools", () => {
     for (const close of closers.splice(0)) await close().catch(() => undefined);
   }, 60_000);
 
+  it("refuses local server registration and removal when authorization ends", async () => {
+    const host = await startMachineAccessWireHost(databaseUrl, {
+      remoteAccess: true,
+      manualRunner: true,
+    });
+    closers.unshift(() => host.close());
+    const caller = await connectCallerMachine(host, {
+      name: "Caller",
+      token: host.hostingRunnerEnrollmentToken,
+    });
+    closers.unshift(() => caller.close());
+    const computer = await connectComputerAppMachine(host, []);
+    closers.unshift(() => computer.close());
+    const run = await dispatchCallerRun(host, caller, {
+      key: "register",
+      title: "Register a server",
+    });
+    closers.unshift(() => run.complete());
+
+    const registry = host.runtime.localServers;
+    const actor = { userId: host.ownerId, threadId: run.threadId };
+    const input = {
+      name: "fixture-refused",
+      computerId: DeviceIdSchema.parse(computer.runnerId),
+      url: "http://127.0.0.1:12345/mcp",
+    };
+    const ended = new Error("Call ended");
+    const authorize = async () => {
+      await sql`select 1`.execute(host.store.database);
+      throw ended;
+    };
+    const record = async () => ({
+      plugins: await registry.options.store.plugins.list(),
+      installations: await registry.options.store.listInstallations(),
+      servers: await registry.options.store.localMcp.list(),
+    });
+    const before = await record();
+    await expect(registry.add(actor, input, randomUUID(), authorize)).rejects.toBe(ended);
+    expect(await record()).toEqual(before);
+
+    await registry.add(actor, input, randomUUID());
+    const registered = await record();
+    expect(registered.servers).toHaveLength(before.servers.length + 1);
+    await expect(registry.remove(actor, input.name, randomUUID(), authorize)).rejects.toBe(ended);
+    expect(await record()).toEqual(registered);
+  });
+
   it("places and lists a local server by Device ID and waits for its opening before uninstall", async () => {
     const host = await startMachineAccessWireHost(databaseUrl, {
       remoteAccess: true,
