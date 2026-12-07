@@ -3,7 +3,7 @@ import { act } from "react";
 import { expect, it, vi } from "vitest";
 import {
   homeSetupStarter,
-  homeSuggestionsSlug,
+  homeSuggestionsKey,
   pluginDataVersion,
   readHomeSuggestions,
   type HomeSuggestion,
@@ -21,7 +21,7 @@ import {
   write,
 } from "../workspace/workspace.interaction.test-support.js";
 
-const pluginId = `plg_${homeSuggestionsSlug}`;
+const pluginId = `plg_${homeSuggestionsKey}`;
 const plan = {
   id: "plan",
   title: "Plan the week",

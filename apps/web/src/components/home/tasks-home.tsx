@@ -1,5 +1,5 @@
 import type { TaskStarter } from "@opensteer/client/host";
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 /**
  * Home: what should your agent do, and the composer that starts it. Tasks are
@@ -14,9 +14,9 @@ export function TasksHome({
   needsAccount = false,
   onConnectAccount,
   onDismiss,
-  onFocusInsideChange,
   onSuggestion,
   starters,
+  startersHidden = false,
 }: {
   /** Agent home's path on the Home computer; null until the Host says. */
   readonly agentHome: string | null;
@@ -30,11 +30,20 @@ export function TasksHome({
   readonly needsAccount?: boolean;
   readonly onConnectAccount?: (() => void) | undefined;
   readonly onDismiss?: ((id: string) => void) | undefined;
-  readonly onFocusInsideChange?: ((focused: boolean) => void) | undefined;
   readonly onSuggestion: (starter: TaskStarter) => void;
   readonly starters: readonly TaskStarter[];
+  /** The draft holds something of the person's own: no starters, and the held ones come back. */
+  readonly startersHidden?: boolean;
 }) {
   const innerRef = useRef<HTMLDivElement>(null);
+  const [focusedInside, setFocusedInside] = useState(false);
+  // While focus is inside Home its cards hold still: new ones wait until focus leaves, and the
+  // person's dismissals go at once. Cards first arriving are held; none at all clears the hold.
+  const [held, setHeld] = useState<readonly TaskStarter[] | null>(null);
+  const holding = focusedInside && starters.length > 0;
+  if (!holding && held !== null) setHeld(null);
+  else if (holding && held === null) setHeld(starters);
+  const shown = startersHidden ? [] : holding ? (held ?? starters) : starters;
   const locationLine =
     computer && !computer.home
       ? `Tasks start on ${computer.name}.`
@@ -49,9 +58,9 @@ export function TasksHome({
           className="tasks-home__inner"
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null))
-              onFocusInsideChange?.(false);
+              setFocusedInside(false);
           }}
-          onFocus={() => onFocusInsideChange?.(true)}
+          onFocus={() => setFocusedInside(true)}
           ref={innerRef}
           tabIndex={-1}
         >
@@ -73,9 +82,9 @@ export function TasksHome({
             ) : null}
           </div>
           {composer}
-          {starters.length > 0 ? (
+          {shown.length > 0 ? (
             <div className="hero__suggestions">
-              {starters.map((starter) => {
+              {shown.map((starter) => {
                 const { id } = starter;
                 return (
                   <div className="hero__suggestion-row" key={id ?? starter.title}>
@@ -109,6 +118,7 @@ export function TasksHome({
                               innerRef.current;
                             target?.focus({ preventScroll: true });
                           }
+                          setHeld((cards) => cards && cards.filter((card) => card.id !== id));
                           onDismiss(id);
                         }}
                         type="button"

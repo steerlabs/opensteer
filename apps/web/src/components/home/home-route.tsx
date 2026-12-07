@@ -56,8 +56,7 @@ export function HomeRoute() {
     const draft = draftKey && composerDrafts.read(draftKey);
     return Boolean(draft && holdsContent(draft));
   });
-  const [focusedInside, setFocusedInside] = useState(false);
-  const { starters, dismiss } = useHomeSuggestions(hostClient, { frozen: focusedInside });
+  const { starters, dismiss } = useHomeSuggestions(hostClient);
   const rawFolderParam = params.get("folder");
   const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
   const [suggestion, setSuggestion] = useState<ComposerSuggestion | null>(null);
@@ -98,7 +97,6 @@ export function HomeRoute() {
       needsAccount={snapshot.loadedResources.includes("harness") && snapshot.harnesses.length === 0}
       onConnectAccount={() => void navigate("/settings/ai")}
       onDismiss={dismiss}
-      onFocusInsideChange={setFocusedInside}
       onSuggestion={(starter) => {
         setSuggestionDraftKey(draftKey);
         setSuggestion((current) => ({
@@ -107,7 +105,8 @@ export function HomeRoute() {
           ...(starter.home ? { home: true } : {}),
         }));
       }}
-      starters={hasDraftContent ? [] : starters}
+      starters={starters}
+      startersHidden={hasDraftContent}
     />
   );
 }

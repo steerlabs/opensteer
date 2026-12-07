@@ -6,11 +6,12 @@ import {
   buildHomeStarters,
   dismissHomeSetup,
   dismissHomeSuggestion,
-  findSuggestionsPlugin,
   homeSetupStarter,
-  homeSuggestionsSlug,
+  homeSuggestionsKey,
   parseHomeSuggestions,
   readHomeSuggestions,
+  suggestionsPluginId,
+  suggestionsPluginOn,
 } from "./index.js";
 import { unwrapRpcResult } from "./host-session-client.js";
 
@@ -72,7 +73,8 @@ it("shows only the setup starter when offered and filters expiry again at displa
   ]);
 });
 
-it("discovers an exact slug without waking the engine and decodes both tool envelopes", async () => {
+it("finds the plugin by the ID the Home recorded without waking the engine and decodes both tool envelopes", async () => {
+  expect(suggestionsPluginId(new MockHostClient().getSnapshot())).toBeNull();
   const host = new MockHostClient({ suggestions: { items: [suggestion] } });
   try {
     const rpc = host.rpc;
@@ -80,12 +82,15 @@ it("discovers an exact slug without waking the engine and decodes both tool enve
     const call = vi.fn(rpc["plugins.call"]);
     const client = { rpc: { ...rpc, "plugins.installed.list": list, "plugins.call": call } };
     const { signal } = new AbortController();
-    const pluginId = await findSuggestionsPlugin(client, signal);
-    expect(pluginId).toBe("plg_suggestions");
-    expect(list).toHaveBeenCalledWith({ slug: homeSuggestionsSlug }, { signal });
-    expect(host.enginePlugins.engine.status).toBe("idle");
-    expect(unwrapRpcResult(await list({ slug: "Suggestions" })).plugins).toEqual([]);
+    const pluginId = suggestionsPluginId(host.getSnapshot());
+    expect(host.getSnapshot().personalSettings?.defaultPlugins).toEqual({
+      [homeSuggestionsKey]: "plg_suggestions",
+    });
     if (!pluginId) throw new Error("Missing fixture plugin");
+    expect(await suggestionsPluginOn(client, pluginId, signal)).toBe(true);
+    expect(list).toHaveBeenCalledWith({ pluginId }, { signal });
+    expect(host.enginePlugins.engine.status).toBe("idle");
+    expect(unwrapRpcResult(await list({ pluginId: "plg_other" })).plugins).toEqual([]);
 
     expect(await readHomeSuggestions(client, pluginId, signal)).toEqual({
       setup: "offered",
@@ -107,10 +112,10 @@ it("discovers an exact slug without waking the engine and decodes both tool enve
 
     const plugin = host.enginePlugins.find(pluginId)!;
     plugin.access = "off";
-    expect(await findSuggestionsPlugin(client)).toBeNull();
+    expect(await suggestionsPluginOn(client, pluginId)).toBe(false);
     plugin.access = "all";
     plugin.activeVersion = null;
-    expect(await findSuggestionsPlugin(client)).toBeNull();
+    expect(await suggestionsPluginOn(client, pluginId)).toBe(false);
   } finally {
     host.dispose();
   }

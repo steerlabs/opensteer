@@ -86,7 +86,7 @@ export class PluginCatalogue {
         JSON.stringify([
           filter.hasPage ?? null,
           filter.query?.toLocaleLowerCase() ?? null,
-          filter.slug ?? null,
+          filter.pluginId ?? null,
         ]),
       )
       .digest("base64url")
@@ -95,7 +95,7 @@ export class PluginCatalogue {
     const page = await this.#options.plugins.inventoryPage(owner, {
       ...(filter.hasPage === undefined ? {} : { hasPage: filter.hasPage }),
       ...(filter.query ? { query: filter.query } : {}),
-      ...(filter.slug === undefined ? {} : { slug: filter.slug }),
+      ...(filter.pluginId === undefined ? {} : { pluginIds: [filter.pluginId] }),
       ...(after ? { cursor: after } : {}),
       limit,
     });

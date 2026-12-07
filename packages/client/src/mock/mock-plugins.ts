@@ -41,7 +41,7 @@ import { prepareAppHtml } from "@opensteer/shared/appFrame";
 import { z } from "zod";
 import { HostClientRequestError } from "../host/client.js";
 import {
-  homeSuggestionsSlug,
+  homeSuggestionsKey,
   parseHomeSuggestions,
   type HomeSuggestion,
 } from "../host/home-suggestions.js";
@@ -843,7 +843,7 @@ function refusal(code: "not_found" | "conflict" | "bad_request", message: string
   });
 }
 
-const suggestionsPluginId = `plg_${homeSuggestionsSlug}`;
+export const mockSuggestionsPluginId = `plg_${homeSuggestionsKey}`;
 const suggestionId = z.string().min(1).max(64);
 const suggestionSetup = z.enum(["offered", "started", "done", "dismissed"]);
 const suggestionItem = z.strictObject({
@@ -862,7 +862,7 @@ function mockSuggestions(
   let setup = seed.setup ?? "offered";
   let items = new Map((seed.items ?? []).map((item) => [item.id, { ...item }]));
   const dismissed = new Set<string>();
-  const emit = () => changed({ dataPluginIds: [suggestionsPluginId] });
+  const emit = () => changed({ dataPluginIds: [mockSuggestionsPluginId] });
 
   function run(tool: string, input: unknown) {
     switch (tool) {
@@ -1059,7 +1059,7 @@ export class MockPlugins {
     if (options.suggestions) {
       this.#suggestions = mockSuggestions(options.suggestions, this.#changed);
       this.plugins.push({
-        id: suggestionsPluginId,
+        id: mockSuggestionsPluginId,
         name: "Suggestions",
         author: "agent",
         access: "all",
@@ -1419,7 +1419,7 @@ export class MockPlugins {
           (query === "" || plugin.name.toLocaleLowerCase().includes(query)),
       )
       .map((plugin) => this.summary(plugin))
-      .filter(({ slug }) => filter?.slug === undefined || slug === filter.slug)
+      .filter(({ id }) => filter?.pluginId === undefined || id === filter.pluginId)
       .sort(
         (a, b) =>
           a.name.toLocaleLowerCase().localeCompare(b.name.toLocaleLowerCase()) ||
@@ -1737,10 +1737,10 @@ export class MockPlugins {
 
   reads(): Pick<HostApiHandlers, MockPluginReadKey> {
     const filterScope = (filter?: PluginsInstalledFilter) =>
-      `installed:${JSON.stringify([filter?.hasPage, filter?.query?.trim().toLocaleLowerCase(), filter?.slug])}`;
+      `installed:${JSON.stringify([filter?.hasPage, filter?.query?.trim().toLocaleLowerCase(), filter?.pluginId])}`;
     return {
       "plugins.call": async ({ pluginId, version, tool, input }) => {
-        const plugin = pluginId === suggestionsPluginId ? this.find(pluginId) : undefined;
+        const plugin = pluginId === mockSuggestionsPluginId ? this.find(pluginId) : undefined;
         if (
           !this.#suggestions ||
           !plugin ||
@@ -1773,7 +1773,7 @@ export class MockPlugins {
               plugin.name.toLocaleLowerCase().includes(filter.query.trim().toLocaleLowerCase())),
         );
         // Non-sandbox plugins and local device tools never wait on the sandbox engine.
-        if (filter.slug === undefined && this.engine.status !== "ready" && matchingSandbox) {
+        if (filter.pluginId === undefined && this.engine.status !== "ready" && matchingSandbox) {
           if (this.scenario === "error") await this.#ready();
           if (this.engine.status !== "unavailable" && !this.#started)
             void this.#ready().then(
@@ -1795,7 +1795,10 @@ export class MockPlugins {
           });
         }
         const page = mockPage(
-          this.installedOrder(filter, filter.slug !== undefined || this.engine.status === "ready"),
+          this.installedOrder(
+            filter,
+            filter.pluginId !== undefined || this.engine.status === "ready",
+          ),
           filterScope(filter),
           undefined,
           pluginsInstalledPageMax,
@@ -1804,7 +1807,10 @@ export class MockPlugins {
       },
       "plugins.installed.page": async ({ cursor, ...filter }) => {
         const page = mockPage(
-          this.installedOrder(filter, filter.slug !== undefined || this.engine.status === "ready"),
+          this.installedOrder(
+            filter,
+            filter.pluginId !== undefined || this.engine.status === "ready",
+          ),
           filterScope(filter),
           cursor,
           pluginsInstalledPageMax,

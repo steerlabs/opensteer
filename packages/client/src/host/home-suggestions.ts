@@ -1,9 +1,10 @@
 import { callPluginTool } from "../plugins/index.js";
-import type { HostClient } from "./client.js";
+import type { HostClient, HostSnapshot } from "./client.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "./host-session-client.js";
 import type { TaskStarter } from "./task-starters.js";
 
-export const homeSuggestionsSlug = "suggestions";
+/** The key the Home records the Suggestions plugin it installed under, in Personal settings. */
+export const homeSuggestionsKey = "suggestions";
 
 export type HomeSetupState = "offered" | "started" | "done" | "dismissed";
 
@@ -75,21 +76,25 @@ export function parseHomeSuggestions(raw: unknown, nowMs = Date.now()): HomeSugg
   };
 }
 
-export async function findSuggestionsPlugin(
+/** The Suggestions plugin the Home installed, by the ID it recorded; null before it did. */
+export function suggestionsPluginId(snapshot: Pick<HostSnapshot, "personalSettings">) {
+  return snapshot.personalSettings?.defaultPlugins?.[homeSuggestionsKey] ?? null;
+}
+
+/** Whether that plugin is still installed with a version, and the person has not switched it off. */
+export async function suggestionsPluginOn(
   client: Pick<HostClient, "rpc">,
+  pluginId: string,
   signal?: AbortSignal,
-): Promise<string | null> {
+): Promise<boolean> {
   const { plugins } = unwrapRpcResult(
-    await client.rpc["plugins.installed.list"](
-      { slug: homeSuggestionsSlug },
-      signal ? { signal } : undefined,
-    ),
+    await client.rpc["plugins.installed.list"]({ pluginId }, signal ? { signal } : undefined),
   );
   return (
-    plugins?.find(
-      ({ slug, access, version }) =>
-        slug === homeSuggestionsSlug && access !== "off" && typeof version === "number",
-    )?.id ?? null
+    plugins?.some(
+      ({ id, access, version }) =>
+        id === pluginId && access !== "off" && typeof version === "number",
+    ) ?? false
   );
 }
 

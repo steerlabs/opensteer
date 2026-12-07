@@ -63,8 +63,8 @@ it("seeds Suggestions once and serves its tools, data notices and idle inventory
   const { host, plugins } = await startHome(test, [suggestionsDefaultPlugin]);
   const { ownerId, origin, ownerHeaders } = host;
   const auth = { headers: ownerHeaders };
-  const list = (slug?: string) =>
-    testRpcData(origin, "plugins.installed.list", slug === undefined ? {} : { slug }, auth);
+  const list = (id?: string) =>
+    testRpcData(origin, "plugins.installed.list", id === undefined ? {} : { pluginId: id }, auth);
   const pluginId = await vi.waitFor(
     async () => {
       const id = (await plugins.defaultPluginSettings())?.defaultPlugins.suggestions?.pluginId;
@@ -73,7 +73,7 @@ it("seeds Suggestions once and serves its tools, data notices and idle inventory
     },
     { timeout: 90_000 },
   );
-  expect((await list("suggestions")).plugins).toMatchObject([
+  expect((await list(pluginId)).plugins).toMatchObject([
     { id: pluginId, name: "Suggestions", version: 1 },
   ]);
   // Agents find these tools by what they say (discover, plugin_search), so each says what it does
@@ -130,8 +130,7 @@ it("seeds Suggestions once and serves its tools, data notices and idle inventory
   expect(engine.state().status).toBe("idle");
   const generation = engine.state().generation;
   expect((await list()).plugins?.map(({ id }) => id)).toEqual([other, pluginId]);
-  expect((await list("suggestions")).plugins?.map(({ id }) => id)).toEqual([pluginId]);
-  expect((await list("Suggestions")).plugins).toEqual([]);
+  expect((await list(pluginId)).plugins?.map(({ id }) => id)).toEqual([pluginId]);
   const { catalogue } = sandboxHome({
     database: host.store.database,
     agentHome: async () => host.agentHome,
@@ -139,7 +138,7 @@ it("seeds Suggestions once and serves its tools, data notices and idle inventory
   });
   const { cursor } = await catalogue.list(ownerId, {}, undefined, 1);
   expect(cursor).toBeTruthy();
-  const stale = await host.api["plugins.installed.page"]({ slug: "suggestions", cursor: cursor! });
+  const stale = await host.api["plugins.installed.page"]({ pluginId, cursor: cursor! });
   expect(stale.ok).toBe(false);
   if (!stale.ok) expect(stale.error).toMatchObject({ code: "bad_request" });
   expect(engine.state()).toMatchObject({ status: "idle", generation });
@@ -163,7 +162,7 @@ it("seeds Suggestions once and serves its tools, data notices and idle inventory
   expect(await seeder.reconcile()).toBe("settled");
   expect(await seeder.reconcile()).toBe("settled");
   expect(install).not.toHaveBeenCalled();
-  expect((await list("suggestions")).plugins).toEqual([]);
+  expect((await list(pluginId)).plugins).toEqual([]);
   expect((await plugins.defaultPluginSettings())?.defaultPlugins).toEqual({
     suggestions: { pluginId },
   });
