@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { setupSteps } from "../../apps/web/src/components/first-run/setup-memory.js";
-import { setupMoves } from "./setup-walk.js";
+import { phoneStepTitle, setupMoves } from "./setup-walk.js";
 
 /*
  * The first-run journey's walk through setup, held to the steps it walks: each title it waits
@@ -36,8 +36,14 @@ describe("the first-run journey's walk through setup", () => {
   it("reads the step's title by the class the setup frame gives it", () => {
     expect(source("first-run/setup-frame.tsx")).toContain('className="setup-frame__title"');
     expect(readFileSync(path.resolve(import.meta.dirname, "remote.ts"), "utf8")).toContain(
-      'document.querySelector(".setup-frame__title")',
+      'document.querySelector(".setup-frame__title, .phone-card__title")',
     );
+  });
+
+  it("ends on the New task page's phone card, by its own title and class", () => {
+    const card = source("home/phone-card.tsx");
+    expect(card).toContain(`const title = "${phoneStepTitle}";`);
+    expect(card).toContain('className="phone-card__title"');
   });
 
   for (const step of steps)

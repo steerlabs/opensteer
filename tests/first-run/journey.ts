@@ -2,8 +2,8 @@
  * The first-run journey (VM only: `pnpm test:vm -- --mobile bash scripts/test-macos-journeys.sh
  * first-run`). It runs the real account service code on a PostgreSQL of its own and the Mac app
  * pointed at it, and drives the app's own screens the way a person does: Sign in → "Where should
- * your Opensteer live?" → On this Mac → the setup steps → "Connect your phone", where the app turns
- * Remote access on by itself.
+ * your Opensteer live?" → On this Mac → the setup steps → the New task page's "Use Opensteer from
+ * your phone" card, where the app makes this Mac's Opensteer reachable from a phone by itself.
  *
  * Real: the account service (config, sign-in, consent, tokens, the account-link challenge and its
  * completion with the Home's signed proof, the directory, Connect provisioning), the Mac app, and
@@ -281,7 +281,7 @@ async function homeReady(page: Page): Promise<void> {
   await page.waitForFunction(homeIsReady, undefined, { polling: 250, timeout: settleMs });
 }
 
-/** Through the setup steps, as soon as each appears, to "Connect your phone". */
+/** Through the setup steps, as soon as each appears, to "Use Opensteer from your phone". */
 async function skipToPhoneStep(page: Page): Promise<void> {
   let previous: string | null = null;
   for (let step = 0; step < 6; step += 1) {

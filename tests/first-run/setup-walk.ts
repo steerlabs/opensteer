@@ -9,5 +9,5 @@ export const setupMoves: Readonly<Record<string, string>> = {
   "Your AI": "Skip",
 };
 
-/** Where the walk ends: the phone step. */
-export const phoneStepTitle = "Connect your phone";
+/** Where the walk ends: the New task page's "Use Opensteer from your phone" card. */
+export const phoneStepTitle = "Use Opensteer from your phone";
