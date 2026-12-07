@@ -94,7 +94,7 @@ function ask(
   run: Started,
   machineId: RunnerId,
   callId = "ask",
-  access: "browser" | "apps" | "files" | "commands" = "browser",
+  access: "browser" | "apps" | "files" | "commands" | "agents" = "browser",
   online = true,
 ) {
   return f.store.requests.createDeviceAccessRequest(
@@ -151,6 +151,44 @@ describeStore("device access Requests", (it) => {
     await expect(ask(f, run, target, "commands-ask", "commands")).rejects.toMatchObject({
       code: "conflict",
       reason: "device-access-unsupported",
+    });
+  });
+
+  it("asks for Run tasks on another computer, and never on the main computer", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("device-agents-ask");
+    // Another computer of this Opensteer; `device` sets up its remote access first.
+    await device(f, run);
+    const runnerId = createId("runner");
+    await enrollTestRunner(f.store, {
+      runnerId,
+      runnerKind: "local",
+      createdBy: run.userId,
+      name: "Studio",
+      environmentId: createId("environment"),
+      allowedModules: personalComputerGrant,
+      tokenSuffix: runnerId,
+    });
+    const { revision } = await f.database
+      .selectFrom("devices")
+      .select("accessPolicyRevision as revision")
+      .where("id", "=", DeviceIdSchema.parse(runnerId))
+      .executeTakeFirstOrThrow();
+    await f.store.updateMachineAccessPolicy({
+      runnerId,
+      ownerId: run.userId,
+      allowDeployment: true,
+      expectedRevision: revision,
+      policy: { ...machineAccessPolicyDefault, use: true, agents: false },
+    });
+    const opened = await ask(f, run, runnerId, "agents-ask", "agents");
+    expect(opened.request).toMatchObject({
+      kind: "device.access",
+      payload: { machineId: runnerId, access: "agents" },
+    });
+    await expect(ask(f, run, run.runnerId, "home-agents", "agents")).rejects.toMatchObject({
+      reason: "device-access-on",
     });
   });
 

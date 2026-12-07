@@ -3385,7 +3385,7 @@ async function createRequestInTransaction(
         message: `Agents can't use ${device.name}. Do not request access.`,
         details: { machineId: payload.machineId, capability: payload.access },
       });
-    if (!isDevicePolicyCapability(payload.access) || payload.access === "agents")
+    if (!isDevicePolicyCapability(payload.access))
       throw new OpensteerError({
         code: "conflict",
         reason: "device-access-unsupported",
