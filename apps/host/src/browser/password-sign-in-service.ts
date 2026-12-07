@@ -317,8 +317,15 @@ export class PasswordSignInService {
     if (!operation || !result.requestId) return unavailable(input.site, "interrupted");
     const { signal } = input.direct;
     const { promise, resolve } = Promise.withResolvers<void>();
+    // The person's Not now ends the Mac's side before the Request records it: the call waits
+    // for that record, so a decline reads as declined, never as interrupted.
     const wake = () => {
-      if (signal.aborted || operation.settled || operation.authorityEnded) resolve();
+      if (
+        signal.aborted ||
+        operation.settled ||
+        (operation.authorityEnded && operation.cancelSent !== "declined")
+      )
+        resolve();
     };
     operation.waiters.add(wake);
     signal.addEventListener("abort", wake, { once: true });
