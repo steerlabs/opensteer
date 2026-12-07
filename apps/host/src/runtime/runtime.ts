@@ -627,6 +627,7 @@ export async function createHostRuntime(
   let leaseKeeper: MainComputerLeaseKeeper | undefined;
   let mainComputerBackups: BackupScheduler | undefined;
   let mainComputerChange: MainComputerChange | undefined;
+  let exportCredentialKey: Buffer | undefined;
   try {
     // One Host process owns a Home's database.
     authorityLease = await acquireDeploymentAuthorityLease(database);
@@ -1805,6 +1806,13 @@ export async function createHostRuntime(
       dataDirectory,
       ...(config.credentialKeyPath ? { keyPath: config.credentialKeyPath } : {}),
     });
+    // Kept in memory only for this runtime's in-process archive exports, then zeroed on close.
+    exportCredentialKey = Buffer.from(credentialKey);
+    const readExportCredentialKey = () => {
+      if (!exportCredentialKey)
+        throw new Error("This Host's credential key is no longer available for export");
+      return Buffer.from(exportCredentialKey);
+    };
     const commandSecretDigestKey = deriveCommandSecretDigestKey(credentialKey);
     const integrationVault = new AesGcmSecretVault(
       new StaticEncryptionKeyProvider(new Map([[1, credentialKey]]), 1),
@@ -4492,7 +4500,11 @@ export async function createHostRuntime(
     const app = await createHostServer(
       {
         superseded: () => leaseKeeper?.superseded === true,
-        exportArchive: (output) => exportDeployment(config, output, { quiesced: false }),
+        exportArchive: (output) =>
+          exportDeployment(config, output, {
+            quiesced: false,
+            credentialKey: readExportCredentialKey,
+          }),
         ...(config.mainComputer
           ? {
               mainComputer: {
@@ -4846,7 +4858,10 @@ export async function createHostRuntime(
               archiveId: newArchiveId(),
               quiesced,
               exportArchive: (output, exportOptions) =>
-                exportDeployment(config, output, exportOptions),
+                exportDeployment(config, output, {
+                  ...exportOptions,
+                  credentialKey: readExportCredentialKey,
+                }),
               ...(onProgress ? { onProgress } : {}),
               ...(signal ? { signal } : {}),
             }),
@@ -5136,6 +5151,8 @@ export async function createHostRuntime(
         await step("plugin executions", () => pluginExecutions?.close());
         await step("authority lease", () => authorityLease?.close());
         await step("database", () => database.destroy());
+        exportCredentialKey?.fill(0);
+        exportCredentialKey = undefined;
         closingStep = undefined;
         if (failures.length) throw new AggregateError(failures, "Personal Host shutdown failed");
       },
@@ -5147,6 +5164,8 @@ export async function createHostRuntime(
       listen: () => app.listen({ host: config.bindAddress, port: config.port }),
     };
   } catch (error) {
+    exportCredentialKey?.fill(0);
+    exportCredentialKey = undefined;
     leaseKeeper?.close();
     mainComputerChange?.close();
     mainComputerBackups?.close();

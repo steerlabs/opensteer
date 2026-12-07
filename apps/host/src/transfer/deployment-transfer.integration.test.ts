@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { closeSync, createReadStream, createWriteStream, openSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -42,12 +42,26 @@ import {
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
 import { createStoreFixture, enrollTestRunner } from "@opensteer/database/test-support/store";
-import { packArchive, sealArchive, type ArchiveManifest } from "@opensteer/deployment-archive";
+import {
+  packArchive,
+  sealArchive,
+  unpackArchive,
+  type ArchiveManifest,
+} from "@opensteer/deployment-archive";
+import {
+  personalCredentialKeySecret,
+  personalCredentialKeySource,
+} from "@opensteer/shared/processSecrets";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { createHostRuntime } from "../runtime/runtime.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
-import { privateMachineHostConfig } from "../runtime/private-machine-host.test-support.js";
+import {
+  claimPrivateMachineOwner,
+  freePort,
+  privateMachineHostConfig,
+} from "../runtime/private-machine-host.test-support.js";
 import {
   DeploymentArchiveNeedsUpdateError,
   adoptDeployment,
@@ -1011,6 +1025,194 @@ it(
       await source.close();
       await destination.close();
     } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);
+
+it(
+  "exports backups and owner downloads from a running Mac Host whose credential key came on a one-use descriptor",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-mac-key-export-")));
+    const previousSecretsFd = process.env.OPENSTEER_SECRETS_FD;
+    let descriptor: number | undefined;
+    try {
+      const bin = await postgresTools(scratch);
+      const clone = await cloneTestDatabase("host");
+      const dataDirectory = join(scratch, "data");
+      const agentHome = join(scratch, "agent-home");
+      await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+      await mkdir(agentHome, { recursive: true, mode: 0o700 });
+      await writeFile(join(agentHome, "NOTE.md"), "mac note\n");
+
+      const credentialKey = randomBytes(32);
+      const secretsPath = join(scratch, "process-secrets.json");
+      await writeFile(
+        secretsPath,
+        JSON.stringify({ [personalCredentialKeySecret]: credentialKey.toString("base64url") }),
+        { mode: 0o600 },
+      );
+      descriptor = openSync(secretsPath, "r");
+      process.env.OPENSTEER_SECRETS_FD = String(descriptor);
+
+      const port = await freePort();
+      const base = privateMachineHostConfig(port, dataDirectory, clone.url);
+      const config: HostConfig = {
+        ...base,
+        credentialKeyPath: personalCredentialKeySource,
+        mainComputer: "mac",
+        postgresBinDirectory: bin,
+        personal: { ...base.personal!, agentHome },
+      };
+
+      // Seed an active Account link so the runtime's lease keeper and BackupScheduler run.
+      const setupDb = createDatabase({
+        connectionString: clone.url,
+        applicationName: "opensteer-mac-key-export-setup",
+        maxConnections: 1,
+      });
+      try {
+        const now = new Date();
+        await setupDb
+          .insertInto("personalRemoteAccountLink")
+          .values({
+            singletonKey: "opensteer-account",
+            challengeId: "chl_mac",
+            grantId: "grt_mac",
+            issuer: "https://account.example",
+            hostCredential: "cred_mac_host",
+            linkGeneration: "1",
+            state: "active",
+            subject: "acc_owner",
+            linkedAt: now,
+            updatedAt: now,
+          })
+          .execute();
+      } finally {
+        await setupDb.destroy();
+      }
+
+      const backupDataKey = randomBytes(32);
+      const uploadedParts = new Map<number, Buffer>();
+      let completedBackupId: string | null = null;
+      const accountControlFetch: typeof globalThis.fetch = async (input, init) => {
+        const url = new URL(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        if (url.pathname === "/v1/host/lease") {
+          return new Response(
+            JSON.stringify({
+              status: "current",
+              epoch: 1,
+              leaseSeconds: 3600,
+              transfer: null,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.pathname === "/v1/host/backups" && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              backupId: "dbk_mac_1",
+              dataKey: backupDataKey.toString("base64"),
+              partSizeBytes: 5 * 1024 * 1024,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.pathname === "/v1/host/backups/dbk_mac_1/parts" && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as { partNumber: number };
+          return new Response(
+            JSON.stringify({
+              url: `https://storage.example/dbk_mac_1/${body.partNumber}`,
+              headers: { "x-part": String(body.partNumber) },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.hostname === "storage.example" && init?.method === "PUT") {
+          const partNumber = Number(url.pathname.split("/").at(-1));
+          const bytes = Buffer.from(init.body as Uint8Array);
+          uploadedParts.set(partNumber, bytes);
+          return new Response(null, { status: 200, headers: { etag: `"etag-${partNumber}"` } });
+        }
+        if (url.pathname === "/v1/host/backups/dbk_mac_1/complete" && init?.method === "POST") {
+          completedBackupId = "dbk_mac_1";
+          return new Response(
+            JSON.stringify({
+              backupId: "dbk_mac_1",
+              completedAt: new Date().toISOString(),
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.pathname === "/v1/host/backups/dbk_mac_1" && init?.method === "DELETE") {
+          return new Response(null, { status: 204 });
+        }
+        return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
+      };
+
+      const runtime = await createHostRuntime(config, { accountControlFetch });
+      try {
+        // Startup already consumed the one-use secrets descriptor.
+        expect(process.env.OPENSTEER_SECRETS_FD).toBeUndefined();
+
+        // 1. Scheduled backup completes through the runtime's BackupScheduler -> writeBackup -> exportDeployment.
+        await vi.waitFor(() => expect(completedBackupId).toBe("dbk_mac_1"), { timeout: 60_000 });
+        const sealed = Buffer.concat(
+          [...uploadedParts.entries()].sort(([a], [b]) => a - b).map(([, buf]) => buf),
+        );
+        const backupStage = join(scratch, "backup-stage");
+        await mkdir(backupStage, { recursive: true });
+        const unpackedBackup = await unpackArchive(
+          { sealed: Readable.from([sealed]), dataKey: backupDataKey },
+          async () => ({
+            databaseDumpPath: join(backupStage, "database.dump"),
+            trees: {
+              "host/plugins": join(backupStage, "plugins"),
+              "host/attachments": join(backupStage, "attachments"),
+              "host/apps": join(backupStage, "apps"),
+              "host/media-blobs": join(backupStage, "media-blobs"),
+              "host/output-images": join(backupStage, "output-images"),
+              "agent-home": join(backupStage, "agent-home"),
+            },
+          }),
+        );
+        expect(unpackedBackup.credentialKey.equals(credentialKey)).toBe(true);
+
+        // 2. Owner archive download (POST /maintenance/v1/archive) also exports with the in-memory key.
+        const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
+        const download = await runtime.app.inject({
+          method: "POST",
+          url: "/maintenance/v1/archive",
+          headers: ownerHeaders,
+        });
+        expect(download.statusCode).toBe(200);
+        const downloadStage = join(scratch, "download-stage");
+        await mkdir(downloadStage, { recursive: true });
+        const unpackedDownload = await unpackArchive(
+          { unauthenticatedPlain: Readable.from([download.rawPayload]) },
+          async () => ({
+            databaseDumpPath: join(downloadStage, "database.dump"),
+            trees: {
+              "host/plugins": join(downloadStage, "plugins"),
+              "host/attachments": join(downloadStage, "attachments"),
+              "host/apps": join(downloadStage, "apps"),
+              "host/media-blobs": join(downloadStage, "media-blobs"),
+              "host/output-images": join(downloadStage, "output-images"),
+              "agent-home": join(downloadStage, "agent-home"),
+            },
+          }),
+        );
+        expect(unpackedDownload.credentialKey.equals(credentialKey)).toBe(true);
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      if (descriptor !== undefined) closeSync(descriptor);
+      if (previousSecretsFd === undefined) delete process.env.OPENSTEER_SECRETS_FD;
+      else process.env.OPENSTEER_SECRETS_FD = previousSecretsFd;
       await rm(scratch, { recursive: true, force: true });
     }
   },

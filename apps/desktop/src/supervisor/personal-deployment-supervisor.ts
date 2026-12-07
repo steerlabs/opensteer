@@ -795,46 +795,44 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           );
           const keyOut = path.join(paths.temporaryDirectory, "adopted-credential-key");
           await rm(keyOut, { force: true });
-          const result = await this.#processes.run(
-            adoptSpec(
-              hostSpec(
+          try {
+            const result = await this.#processes.run(
+              adoptSpec(
+                hostSpec(
+                  release,
+                  manifest,
+                  paths,
+                  secrets,
+                  randomBytes(32).toString("base64url"),
+                  this.#accountIssuer,
+                  this.#portalOrigin,
+                  this.#passkeys,
+                  null,
+                  null,
+                  this.#extraCertificateAuthorities,
+                  this.#agentHome,
+                ),
                 release,
-                manifest,
-                paths,
-                secrets,
-                randomBytes(32).toString("base64url"),
-                this.#accountIssuer,
-                this.#portalOrigin,
-                this.#passkeys,
-                null,
-                null,
-                this.#extraCertificateAuthorities,
-                this.#agentHome,
+                input,
+                keyOut,
               ),
-              release,
-              input,
-              keyOut,
-            ),
-            { signal: abort.signal, timeoutMs: adoptTimeoutMs },
-          );
-          if (result.code === adoptNeedsUpdateExitCode)
-            throw new PersonalAdoptionNeedsUpdateError(safeErrorDetail(result.stderr));
-          if (result.code !== 0)
-            throw new Error(
-              `Opensteer couldn't be adopted on this Mac: ${safeErrorDetail(
-                result.stderr || `exit ${result.code ?? result.signal}`,
-              )}`,
+              { signal: abort.signal, timeoutMs: adoptTimeoutMs },
             );
-          // A restore leaves saved passwords and cards on the old main computer: no key then.
-          const key = await readFile(keyOut, "utf8").catch((error: unknown) => {
-            if (nodeErrorCode(error) === "ENOENT") return null;
-            throw error;
-          });
-          if (key) {
+            if (result.code === adoptNeedsUpdateExitCode)
+              throw new PersonalAdoptionNeedsUpdateError(safeErrorDetail(result.stderr));
+            if (result.code !== 0)
+              throw new Error(
+                `Opensteer couldn't be adopted on this Mac: ${safeErrorDetail(
+                  result.stderr || `exit ${result.code ?? result.signal}`,
+                )}`,
+              );
+            const key = (await readFile(keyOut, "utf8")).trim();
+            if (!key) throw new Error("The adopted archive did not provide a credential key.");
             if (!this.#credentials.adoptCredentialKey)
-              throw new Error("This Mac can't keep the moved saved passwords.");
-            await this.#credentials.adoptCredentialKey(manifest, paths, key.trim());
-            await rm(keyOut, { force: true });
+              throw new Error("This Mac can't keep the moved Host credential key.");
+            await this.#credentials.adoptCredentialKey(manifest, paths, key);
+          } finally {
+            await rm(keyOut, { force: true }).catch(() => undefined);
           }
           manifest = await this.#advanceManifest(manifest, { ownerInitialized: true });
         } finally {

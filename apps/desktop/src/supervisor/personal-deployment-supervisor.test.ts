@@ -2202,14 +2202,18 @@ function supervisorFixture(
   const catalog = {
     upsertAndSelect: vi.fn(async (_connection: DeploymentConnection) => ({}) as never),
   };
+  let currentCredentialKey = "k".repeat(43);
   const credentials = {
     ensure: vi.fn(async (): Promise<PersonalDeploymentSecrets> => ({
-      credentialKey: "k".repeat(43),
+      credentialKey: currentCredentialKey,
       databasePassword: "d".repeat(64),
       hostAuthSecret: "h".repeat(64),
       hostKeyFingerprint: `sha256:${"a".repeat(43)}`,
       messagingEnrollmentToken: "m".repeat(64),
     })),
+    adoptCredentialKey: vi.fn(async (_manifest, _paths, key: string) => {
+      currentCredentialKey = key;
+    }),
   };
   let nextPort = 4310;
   const logs: Record<string, unknown>[] = [];
@@ -2988,6 +2992,17 @@ describe("this Mac's own Opensteer moving", () => {
         runnerDataDirectory: path.join(directory, "home-runner"),
         temporaryDirectory: path.join(directory, "tmp"),
       });
+      await mkdir(path.join(directory, "tmp"), { recursive: true, mode: 0o700 });
+      const adoptedKey = "z".repeat(43);
+      const runProcess = fixture.processes.run.bind(fixture.processes);
+      fixture.processes.run = async (spec, options) => {
+        const result = await runProcess(spec, options);
+        const keyFlag = spec.arguments.indexOf("--credential-key-out");
+        if (keyFlag !== -1) {
+          await writeFile(spec.arguments[keyFlag + 1]!, `${adoptedKey}\n`, { mode: 0o600 });
+        }
+        return result;
+      };
       const input = {
         kind: "change" as const,
         deploymentId: createId("deployment"),
@@ -3048,6 +3063,22 @@ describe("this Mac's own Opensteer moving", () => {
       expect(fixture.lifecycle).not.toContain("host.spawn");
       expect(fixture.lifecycle).toContain("postgresql.stop");
       expect(fixture.supervisor.status.state).toBe("stopped");
+      // The adopted key replaced the placeholder key and the temporary key file was removed.
+      expect(fixture.credentials.adoptCredentialKey).toHaveBeenCalledWith(
+        expect.objectContaining({ deploymentId: input.deploymentId }),
+        expect.anything(),
+        adoptedKey,
+      );
+      await expect(
+        readFile(path.join(directory, "tmp", "adopted-credential-key"), "utf8"),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      // On the next start, the Host receives the adopted credential key on its startup pipe.
+      await fixture.supervisor.start();
+      const hostStart = fixture.processes.specs.find(
+        (spec) => spec.component === "host" && !spec.arguments.includes("adopt"),
+      );
+      expect(hostStart?.secretInput).toEqual({ OPENSTEER_PERSONAL_CREDENTIAL_KEY: adoptedKey });
+      await fixture.supervisor.stop();
     } finally {
       await rm(directory, { force: true, recursive: true });
     }

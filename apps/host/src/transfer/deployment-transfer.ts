@@ -124,6 +124,11 @@ export async function exportDeployment(
     readonly hostVersion?: string;
     /** The archive's id, when the caller seals it and so names it first; a new one otherwise. */
     readonly archiveId?: ArchiveId;
+    /**
+     * Narrow accessor for the credential key a running Host already holds in memory; avoids
+     * re-reading a key file or a one-use startup secrets descriptor.
+     */
+    readonly credentialKey?: () => Buffer;
     readonly now?: () => Date;
   },
 ): Promise<DeploymentExportResult> {
@@ -140,10 +145,12 @@ export async function exportDeployment(
   });
   // The key the Home already has, never a new one: a made-up key would travel with an archive
   // whose secrets it cannot open.
-  const credentialKey = await loadCredentialKey({
-    dataDirectory,
-    ...(config.credentialKeyPath ? { keyPath: config.credentialKeyPath } : {}),
-  });
+  const credentialKey = options.credentialKey
+    ? Buffer.from(options.credentialKey())
+    : await loadCredentialKey({
+        dataDirectory,
+        ...(config.credentialKeyPath ? { keyPath: config.credentialKeyPath } : {}),
+      });
   const work = await mkdtemp(join(tmpdir(), "opensteer-export-"));
   const database = openDatabase(config);
   let releaseDeletions: (() => void) | undefined;
@@ -215,6 +222,7 @@ export async function exportDeployment(
     );
     return { manifest, report };
   } finally {
+    credentialKey.fill(0);
     releaseDeletions?.();
     await database.destroy();
     await rm(work, { recursive: true, force: true });
