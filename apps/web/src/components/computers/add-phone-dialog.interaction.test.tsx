@@ -423,4 +423,19 @@ describe("AddPhoneDialog setup lifecycle", () => {
     expect(status(page.container)).toContain("The phone didn’t allow USB debugging");
     expect(buttonNames(page.container)).toContain("Choose the phone");
   });
+
+  it("gives honest reachability advice without pointing to Account settings when remote-access-off", async () => {
+    vi.mocked(setupAgentPhone).mockResolvedValueOnce({
+      issue: { code: "remote-access-off", detail: null },
+      outcome: "issue",
+      runnerId: null,
+    });
+    const page = await mount();
+    expect(page.container.textContent).not.toContain("Account settings");
+    await click(page.container, "Choose the phone");
+    await vi.waitFor(() => expect(status(page.container)).toContain("Setup stopped"));
+    expect(status(page.container)).toContain("awake and online");
+    expect(page.container.textContent).not.toContain("Account settings");
+    expect(buttonNames(page.container)).toContain("Try again");
+  });
 });
