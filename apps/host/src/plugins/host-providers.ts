@@ -499,7 +499,7 @@ export class HostProviders {
       readOnly,
       call: (
         args: Record<string, unknown>,
-        recordOwnerHandoff: NonNullable<ToolCaller["authorizeAtHandoff"]>,
+        recordOwnerHandoff: ToolCaller["authorizeAtHandoff"],
         signal: AbortSignal,
         authorize: NonNullable<ToolCaller["authorizeAtHandoff"]> = async () => {},
       ) =>
@@ -510,7 +510,7 @@ export class HostProviders {
           signal,
           subject,
           authorize,
-          recordOwnerHandoff,
+          ...(recordOwnerHandoff ? { recordOwnerHandoff } : {}),
           effect: readOnly ? "read" : "write",
         }),
     };

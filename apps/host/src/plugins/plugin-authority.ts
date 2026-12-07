@@ -255,9 +255,8 @@ export class PluginAuthority {
     }
     if (source.executionId) {
       const transient = this.#ownerCalls.get(source.executionId);
-      if (transient?.owner !== owner || transient.pluginId !== pluginId || transient.principal)
-        throw invocationMissing();
-      return undefined;
+      if (transient?.owner !== owner || transient.pluginId !== pluginId) throw invocationMissing();
+      return transient.principal;
     }
     if (!source.workflowRun) return undefined;
     const starter = await admitWorkflowStep(

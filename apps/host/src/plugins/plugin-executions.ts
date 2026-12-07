@@ -183,8 +183,10 @@ export class PluginExecutions {
     const active = activationGeneration === undefined ? undefined : await activeVersion();
     if (activationGeneration !== undefined && active?.activationGeneration !== activationGeneration)
       throw missing();
-    const replay = await this.options.records.execution(id);
-    if (replay && !principal) return receipt(replay);
+    if (!principal) {
+      const replay = await this.options.records.execution(id);
+      if (replay) return receipt(replay);
+    }
     const target = active ?? (await activeVersion());
     const version = target?.activeVersion;
     if (!target || !version || (input.version !== undefined && input.version !== version))
@@ -219,20 +221,14 @@ export class PluginExecutions {
       signal,
     );
     if (!tool) throw missing();
-    if (principal) await readmit(database);
-    const answered = (row: PluginExecutionRecord) => {
-      const saved = receipt(row);
-      return tool.readOnly && row.state === "completed" && row.result?.data
-        ? { version: saved.version, result: object.parse(row.result.data) }
-        : saved;
-    };
-    if (replay) return answered(replay);
-    const submission = new AbortController();
-    const lifetime = signal ? AbortSignal.any([submission.signal, signal]) : submission.signal;
-    if (tool.readOnly && !principal) {
+    if (tool.readOnly) {
       const transientId = `owner:${randomUUID()}`;
       try {
-        const reply = await tool.call(transientId, (tx) => readmit(tx), lifetime);
+        const reply = await tool.call(
+          transientId,
+          undefined,
+          signal ?? new AbortController().signal,
+        );
         if (reply.kind === "mcp") return { version, result: object.parse(reply.result) };
         const engine = reply.execution;
         if (engine.state !== "completed" || !engine.result)
@@ -245,6 +241,8 @@ export class PluginExecutions {
         this.options.authority.endOwnerCall(transientId);
       }
     }
+    const submission = new AbortController();
+    const lifetime = signal ? AbortSignal.any([submission.signal, signal]) : submission.signal;
     const reserved = await commitPersonalMutation(database, async (tx) => {
       await readmit(tx);
       const records = new PluginAgentStore(tx);
@@ -275,7 +273,7 @@ export class PluginExecutions {
       if (!existing) throw missing();
       return existing;
     });
-    if (reserved) return answered(reserved);
+    if (reserved) return receipt(reserved);
     this.#submissions.set(id, submission);
     const recordSend = async (tx: typeof database, engineProcess: EngineProcess | null) => {
       await readmit(tx);
@@ -310,7 +308,7 @@ export class PluginExecutions {
             .where("terminalEvidenceAt", "is", null)
             .execute();
       }
-      return answered((await this.options.records.execution(id))!);
+      return receipt((await this.options.records.execution(id))!);
     } catch (error) {
       const row = await this.options.records.execution(id);
       if (row?.terminalEvidenceAt && terminal.has(row.state)) return receipt(row);
@@ -346,7 +344,7 @@ export class PluginExecutions {
     input: { pluginId: string; tool: string; input: Record<string, PluginJson> },
     target: PluginRecord & { readonly activeVersion: number },
     context: PluginCaller,
-    authorize: (tx: Transaction<DatabaseSchema>) => Promise<void>,
+    authorize: (database: OpensteerStore["database"]) => Promise<void>,
     principal: PluginInvocationAuthority | undefined,
     signal?: AbortSignal,
   ) {
@@ -366,7 +364,7 @@ export class PluginExecutions {
       if (tool?.plugin === input.pluginId && tool.version === sandbox.deploymentId) {
         return {
           readOnly: tool.readOnly === true,
-          call: async (id: string, beforeSend: BeforeSend, signal: AbortSignal) => {
+          call: async (id: string, beforeSend: BeforeSend | undefined, signal: AbortSignal) => {
             this.options.authority.pinOwnerCall(
               id,
               owner,
@@ -378,7 +376,10 @@ export class PluginExecutions {
               { calls: { path, input: input.input }, executionId: id },
               context,
               signal,
-              (process) => commitPersonalMutation(database, (tx) => beforeSend(tx, process)),
+              (process) =>
+                beforeSend
+                  ? commitPersonalMutation(database, (tx) => beforeSend(tx, process))
+                  : authorize(database),
             );
             return { kind: "engine" as const, execution };
           },
@@ -397,9 +398,14 @@ export class PluginExecutions {
     if (!tool) return undefined;
     return {
       readOnly: tool.readOnly,
-      call: async (_id: string, beforeSend: BeforeSend, signal: AbortSignal) => ({
+      call: async (_id: string, beforeSend: BeforeSend | undefined, signal: AbortSignal) => ({
         kind: "mcp" as const,
-        result: await tool.call(input.input, (tx) => beforeSend(tx, null), signal, authorize),
+        result: await tool.call(
+          input.input,
+          beforeSend && ((tx) => beforeSend(tx, null)),
+          signal,
+          authorize,
+        ),
       }),
     };
   }

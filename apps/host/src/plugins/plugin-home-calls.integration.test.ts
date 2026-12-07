@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { AgentGrant } from "@opensteer/core";
@@ -9,6 +10,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
+import { traceQueries } from "../runtime/trace-queries.test-support.js";
 import {
   connectCallerMachine,
   startPrivateMachineHost,
@@ -21,6 +23,8 @@ import {
 import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import { RunFileRelay } from "../agents/run-file-relay.js";
 import { publishSandbox } from "./plugin-publish.test-support.js";
+import { PluginAuthority } from "./plugin-authority.js";
+import { PluginExecutions } from "./plugin-executions.js";
 
 interface PluginFixture {
   pluginFixtureFiles(revision: number): { readonly path: string; readonly content: string }[];
@@ -97,6 +101,8 @@ const slow = mutation({ input: object({ key: string() }) }, (ctx, { key }) =>
   answer(() => callOwn(ctx, "nap", {}, key)));
 // This plugin's own read and write tools under the invocation's own authority.
 const ownRead = query({ input: object({}) }, (ctx) => answer(() => ctx.opensteer.tools.call("count", {})));
+const broken = query({ input: object({}) }, async () => "x".repeat(60_000));
+const ownFailure = query({ input: object({}) }, (ctx) => answer(() => ctx.opensteer.tools.call("broken", {})));
 const ownWrite = query({ input: object({}) }, (ctx) =>
   answer(() => ctx.opensteer.tools.call("signal", { count: 0 })));
 const nestedWrite = query({ input: object({}) }, (ctx) =>
@@ -140,7 +146,7 @@ const start = mutation({ input: object({ title: string(), workflow: string() }) 
 const cascade = workflow({ input: object({ title: string() }) }, async (ctx, { title }) =>
   ctx.step.runMutation("start", start, { title: title + " child", workflow: "ownFlow" }));
 export default defineApp({}, {
-  tools: router({ home, tools, signal, count, own, linger, start, asking, nap, slow, ownRead, ownWrite, nestedWrite, ownWriteFromWrite }),
+  tools: router({ home, tools, signal, count, own, linger, start, asking, nap, slow, ownRead, ownFailure, broken, ownWrite, nestedWrite, ownWriteFromWrite }),
   workflows: { flow, stepFlow, ownFlow, cascade },
   schedules: {
     asked: userInterval({ hours: 1 }, asking, { key: "scheduled-ask" }),
@@ -603,9 +609,54 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       }
     };
     // A read grant reaches the plugin's read tool and not its write tool, which reads as absent.
-    const read = await callAs("read", "ownRead");
+    const statements: string[] = [];
+    const tracing = new AsyncLocalStorage<boolean>();
+    const readExecutions = new Set<string>();
+    const trace = traceQueries((sql) => {
+      if (tracing.getStore()) statements.push(sql);
+    });
+    const pin = PluginAuthority.prototype.pinOwnerCall;
+    const pinMeter = vi
+      .spyOn(PluginAuthority.prototype, "pinOwnerCall")
+      .mockImplementation(function (this: PluginAuthority, ...args) {
+        if (tracing.getStore()) readExecutions.add(args[0]);
+        return pin.apply(this, args);
+      });
+    const authorize = PluginAuthority.prototype.authorize;
+    const authMeter = vi.spyOn(PluginAuthority.prototype, "authorize").mockImplementation(function (
+      this: PluginAuthority,
+      ...args
+    ) {
+      return args[0].execution && readExecutions.has(args[0].execution)
+        ? tracing.run(true, () => authorize.apply(this, args))
+        : authorize.apply(this, args);
+    });
+    const original = PluginExecutions.prototype.callOwner;
+    const meter = vi.spyOn(PluginExecutions.prototype, "callOwner").mockImplementation(function (
+      this: PluginExecutions,
+      ...args
+    ) {
+      return args[1].tool === "count"
+        ? tracing.run(true, () => original.apply(this, args))
+        : original.apply(this, args);
+    });
+    const read = await callAs("read", "ownRead").finally(() => {
+      meter.mockRestore();
+      pinMeter.mockRestore();
+      authMeter.mockRestore();
+      trace.mockRestore();
+    });
+    console.info("Host statements inside one inherited read", statements.length);
+    expect.soft(statements.length).toBeGreaterThan(0);
+    expect
+      .soft(statements.filter((sql) => /^(insert into|update) "plugin_executions"/i.test(sql)))
+      .toEqual([]);
     expect(read).toContain("7");
     expect(read).not.toContain("failed");
+    const ownerFailure = await run("ownFailure", {});
+    expect.soft(ownerFailure).toMatchObject({ failed: { code: "conflict" } });
+    const inherited = JSON.parse(await callAs("read", "ownFailure")) as { result: unknown };
+    expect.soft(answered(inherited.result)).toEqual(ownerFailure);
     const write = await callAs("read", "ownWrite");
     expect(write).toContain('\\"code\\":\\"not_found\\"');
     expect(write).toContain("That item is unavailable.");
