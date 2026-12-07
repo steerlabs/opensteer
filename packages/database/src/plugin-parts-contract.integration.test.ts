@@ -279,7 +279,10 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     if (kind === "attach")
       expect(plugin?.placement?.lastError).toBe("The previous server start failed.");
     if (kind === "composite")
-      expect(plugin).toMatchObject({ author: "catalog", version: { sandbox, pages } });
+      expect(plugin).toMatchObject({
+        author: "catalog",
+        version: { sandbox, pages, author: "catalog" },
+      });
     const sealed = await servers.readSecrets(
       home.userId,
       id,
@@ -646,6 +649,33 @@ it("keeps the active placement during staging and fences a lost stage until exac
   });
   expect(restored.generation).toBeGreaterThan(staged.generation);
   expect(restored.version).toBe(1);
+});
+
+it("rolls the deletion mark back with the outer engine transaction and lists pending deletions after commit", async () => {
+  await migrateToLatest(database, withParts);
+  const { pluginId } = await publication("remove-with-engine", "Removal", {
+    sandbox,
+    pageSource: "sandbox",
+  });
+  const owner = home.userId;
+  const store = new PluginStore(database);
+  const rollback = new Error("The engine aborted removal");
+  await expect(
+    commitPersonalMutation(database, async (tx) => {
+      const bound = new PluginStore(tx);
+      await bound.markDeleting(owner, pluginId);
+      expect(await bound.get(owner, pluginId)).toBeNull();
+      expect(await bound.deleting(owner)).toEqual([pluginId]);
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
+  expect(await store.get(owner, pluginId)).toMatchObject({ id: pluginId });
+  expect(await store.deleting(owner)).toEqual([]);
+  await commitPersonalMutation(database, (tx) => new PluginStore(tx).markDeleting(owner, pluginId));
+  expect(await store.get(owner, pluginId)).toBeNull();
+  expect(await store.deleting(owner)).toEqual([pluginId]);
+  expect(await store.remove(owner, pluginId)).toBe(true);
+  expect(await store.deleting(owner)).toEqual([]);
 });
 
 it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps the complete owner's inventory", async () => {
