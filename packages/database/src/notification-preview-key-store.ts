@@ -1,4 +1,4 @@
-import { OpensteerError, type AuthSessionId, type UserId } from "@opensteer/core";
+import { OpensteerError, type AuthSessionId, type DeviceId, type UserId } from "@opensteer/core";
 import type { Kysely, Selectable } from "kysely";
 import { withDatabaseTransaction } from "./connection.js";
 import { accountSubjectsForUsers } from "./notification-store.js";
@@ -124,6 +124,23 @@ export class NotificationPreviewKeyStore {
       .where("users.disabledAt", "is", null)
       .orderBy("notificationPreviewKeys.installationId", "asc")
       .execute();
+  }
+
+  /** Push installations bound to a specific device's live sessions (so a device never pushes to itself). */
+  async deviceInstallationIds(userId: UserId, deviceId: DeviceId): Promise<readonly string[]> {
+    const now = this.now();
+    const rows = await this.database
+      .selectFrom("notificationPreviewKeys")
+      .innerJoin("authSessions", "authSessions.id", "notificationPreviewKeys.authSessionId")
+      .select("notificationPreviewKeys.installationId")
+      .where("notificationPreviewKeys.userId", "=", userId)
+      .where("authSessions.userId", "=", userId)
+      .where("authSessions.deviceId", "=", deviceId)
+      .where("authSessions.expiresAt", ">", now)
+      .where("authSessions.absoluteExpiresAt", ">", now)
+      .orderBy("notificationPreviewKeys.installationId", "asc")
+      .execute();
+    return rows.map((row) => row.installationId);
   }
 }
 

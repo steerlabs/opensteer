@@ -2156,6 +2156,7 @@ export interface DatabaseSchema {
   };
   devices: DeviceTable;
   deviceDrivers: DeviceDriverTable;
+  deviceConnectedNotices: DeviceConnectedNoticeTable;
   deviceSetupRetirements: { runnerId: RunnerId; publicKeyPem: string };
   agentHomeSkillInventory: {
     computerId: RunnerId;
@@ -2672,4 +2673,11 @@ export interface DeviceDriverTable {
   detachedAt: NullableTimestamp;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+export interface DeviceConnectedNoticeTable {
+  deviceId: DeviceId;
+  ownerUserId: UserId;
+  deviceName: string;
+  connectedAt: Timestamp;
+  dismissedAt: NullableTimestamp;
 }

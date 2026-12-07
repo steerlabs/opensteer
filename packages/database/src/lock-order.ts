@@ -139,6 +139,7 @@ export const databaseLockOrder = [
   "runners",
   "devices",
   "device_drivers",
+  "device_connected_notices",
   "computer_use_approval_keys",
   // Installation and sorted Servers establish the parents of Connections and Tools.
   "advisory:installation",
