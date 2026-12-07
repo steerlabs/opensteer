@@ -129,4 +129,16 @@ describe("sending a command that needs the person present", () => {
     expect(presenceSubject({ ...approval, requestId: "req_2" }, () => null)).toBeNull();
     expect(presenceReason(subject!, () => null)).toBe("add a phone");
   });
+
+  it("names where Opensteer moves in the prompt to move it", () => {
+    const move = (target: Readonly<Record<string, unknown>>) =>
+      presenceReason({ type: "mainComputer.change.start", input: { target } }, (id) =>
+        id === "dev_air" ? "MacBook Air" : null,
+      );
+    expect(move({ kind: "device", deviceId: "dev_air" })).toBe("move Opensteer to MacBook Air");
+    expect(move({ kind: "cloud-computer", computerId: "cc_1" })).toBe(
+      "move Opensteer to your Cloud Computer",
+    );
+    expect(move({ kind: "device", deviceId: "dev_gone" })).toBe("move Opensteer");
+  });
 });
