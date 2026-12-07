@@ -9,6 +9,10 @@
   computer's vault, so a Cloud Computer main computer fills no app. A login types into a Mac app
   only on the Mac whose vault released it, so an app on a device Mac fills none, and a login
   approved for a browser tab never types into an app on another computer or a phone.
+- **A Run learns whether a Mac has a login or card saved.** A connected agent's own
+  `saved_login_request` and `card_request` ask the person either way and read the same, but a
+  Run's sign-in answers `no-saved-login` or `no-saved-card` at once so the person can be offered to
+  add one; the agent in that Run, and anyone who can read its task, learns that nothing is saved.
 - **Auto asks the person** before a connected agent's direct effect.
 - **A repeat is recognised only with the same `operationKey` or `operationId`.** Without either,
   the key is the MCP call id, and a retried call is a new operation.
