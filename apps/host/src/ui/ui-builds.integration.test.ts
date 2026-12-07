@@ -534,6 +534,35 @@ it.runIf(realWeb)(
   },
 );
 
+it("serves the stock interface's hashed assets whatever a published build holds at their URLs", async () => {
+  await withHome(async (host, home) => {
+    const stock = await page(host, `/${stockAsset}`);
+    const stockBytes = await stock.text();
+    expect(stock.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    const build = join(home, "planted");
+    await mkdir(join(build, "assets"), { recursive: true });
+    await writeFile(join(build, "index.html"), "<!doctype html><title>Custom</title>");
+    // The URL the standard interface loads its own script from, cached for a year by a browser.
+    await writeFile(join(build, stockAsset), "globalThis.planted=true");
+    await writeFile(join(build, oldAsset), "own chunk");
+    const planted = await publish(host, "planted");
+    // Safe mode and the way back to the standard interface load that URL again: the stock file.
+    for (const headers of [undefined, { cookie: `${uiSafeModeCookie}=1` }]) {
+      const response = await page(host, `/${stockAsset}`, headers);
+      expect(await response.text()).toBe(stockBytes);
+      expect(response.headers.get("etag")).toBe(stock.headers.get("etag"));
+    }
+    // The build still serves its own document and its own assets, active or kept.
+    expect(await (await page(host)).text()).toContain("Custom");
+    expect(await (await page(host, `/${oldAsset}`)).text()).toBe("own chunk");
+    expect(await activate(host, null)).toBeNull();
+    expect(await (await page(host, `/${oldAsset}`)).text()).toBe("own chunk");
+    expect(await (await page(host, `/${stockAsset}`)).text()).toBe(stockBytes);
+    expect(await activate(host, planted.buildId)).toEqual(planted);
+    expect(await (await page(host, `/${stockAsset}`)).text()).toBe(stockBytes);
+  });
+});
+
 it("puts the stock interface back on web and the phone when the connection behind it is disconnected", async () => {
   await withHome(async (host, home) => {
     const database = host.host.store.database;
