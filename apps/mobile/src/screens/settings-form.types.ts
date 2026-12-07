@@ -94,10 +94,14 @@ export interface QuietTasksSetting {
 export interface InterfaceSetting {
   readonly title: string;
   readonly detail: string;
-  readonly action: { readonly label: string; readonly disabled: boolean } | null;
+  /** What the person can do from here: update the build, or go back to the standard one. */
+  readonly actions: readonly {
+    readonly label: string;
+    readonly disabled: boolean;
+    readonly onPress: () => void;
+  }[];
   /** The last change's outcome, said under the section. */
   readonly line: NativeSettingsFooter | null;
-  readonly onAction: () => void;
 }
 
 export interface SettingsFormProps extends SettingsFormActionHandlers {

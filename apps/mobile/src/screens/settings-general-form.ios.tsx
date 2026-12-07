@@ -160,13 +160,14 @@ export function GeneralSettingsForm(
             <Text modifiers={[secondary]}>{ui.title}</Text>
           </LabeledContent>
           <Text modifiers={[secondary, footnote]}>{ui.detail}</Text>
-          {ui.action === null ? null : (
+          {ui.actions.map((action) => (
             <Button
-              label={ui.action.label}
-              modifiers={[disabled(ui.action.disabled)]}
-              onPress={ui.onAction}
+              key={action.label}
+              label={action.label}
+              modifiers={[disabled(action.disabled)]}
+              onPress={action.onPress}
             />
-          )}
+          ))}
           {ui.line === null ? null : <LineFooter footer={ui.line} />}
         </Section>
       )}

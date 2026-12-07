@@ -5,6 +5,7 @@ import { uiSafeModeCookie, type UiBuild, type UiPlatform } from "@opensteer/prot
 import { useShell } from "../../app-shell.js";
 import { Icon } from "../../icon.js";
 import { failureWords } from "../../use-action.js";
+import { taskPath } from "../../workspace/navigation.js";
 import { SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { useSettingsRead } from "../use-settings-read.js";
 
@@ -15,6 +16,16 @@ const platforms = [
 
 function buildTitle(build: UiBuild): string {
   return `Build ${build.buildId.slice(4, 12)}`;
+}
+
+/** What the platform's line says about the interface in use. */
+function interfaceDetail(active: UiBuild | null): string {
+  if (!active) return "Standard";
+  if (!active.compatible)
+    return "Standard is active. The selected build needs to be rebuilt for this Home.";
+  return active.behind
+    ? `Active: ${buildTitle(active)}, built for an earlier Opensteer.`
+    : `Active: ${buildTitle(active)}`;
 }
 
 const settingsPath = "/settings/general#settings-general-interface";
@@ -55,7 +66,7 @@ export function StandardInterfaceNotice() {
         <p className="shell-operation__detail">
           {safeMode
             ? "Safe mode: this browser shows the standard interface."
-            : "Your interface was built for an older Home, so the standard one is shown."}
+            : "Your interface was built for an earlier Opensteer, so the standard one is shown until it is updated."}
         </p>
       </div>
       <div className="shell-operation__actions">
@@ -110,6 +121,24 @@ export function InterfaceGroup() {
     }
   }
 
+  // A task of yours rebuilds it on this Opensteer; the interface in use stays until it publishes.
+  async function update(platform: UiPlatform) {
+    setSaving(true);
+    setError(null);
+    try {
+      await hostClient.dispatch({
+        type: "ui.update",
+        idempotencyKey: `ui-update:${crypto.randomUUID()}`,
+        platform,
+      });
+      read.reload();
+    } catch (caught) {
+      setError(failureWords(caught) ?? "Could not start the update.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   if (!read.data) return read.error ? <SettingsError message={read.error} /> : null;
   return (
     <SettingsGroup heading="Interface" headingId="settings-general-interface">
@@ -125,28 +154,45 @@ export function InterfaceGroup() {
         />
       ) : null}
       {platforms.map(([platform, title]) => {
-        const { active, builds } = read.data!.platforms[platform];
+        const { active, builds, updateTaskId } = read.data!.platforms[platform];
         return (
           <div key={platform}>
             <SettingsRow
               title={title}
               detail={
-                active?.compatible
-                  ? `Active: ${buildTitle(active)}`
-                  : active
-                    ? "Standard is active. The selected build needs to be rebuilt for this Home."
-                    : "Standard"
+                <>
+                  {interfaceDetail(active)}
+                  {updateTaskId ? (
+                    <>
+                      {" "}
+                      <Link to={taskPath(updateTaskId)}>Update task</Link>
+                    </>
+                  ) : null}
+                </>
               }
               action={
                 active ? (
-                  <button
-                    className="btn"
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void activate(platform, null)}
-                  >
-                    Use standard interface
-                  </button>
+                  <>
+                    {active.behind ? (
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={saving}
+                        aria-label={`Update the ${title.toLowerCase()} interface`}
+                        onClick={() => void update(platform)}
+                      >
+                        Update
+                      </button>
+                    ) : null}
+                    <button
+                      className="btn"
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void activate(platform, null)}
+                    >
+                      Use standard interface
+                    </button>
+                  </>
                 ) : undefined
               }
             />

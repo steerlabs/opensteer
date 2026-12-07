@@ -43,6 +43,8 @@ afterEach(() => {
 const build: Build = {
   buildId: "uib_5b0d8a46-2f1e-4c3a-9d7b-0e6f4a2c1b39",
   compatible: true,
+  behind: false,
+  updateTaskId: null,
   createdAt: "2026-12-01T10:00:00.000Z",
   author: "Codex",
   runtimeVersions: { ios: "runtime-a", android: "runtime-android" },
@@ -81,10 +83,14 @@ function homeWith(
     current = null;
     if (options.unconfirmed === "applied") throw new Error("The connection dropped.");
   });
-  const source: Source = { read: async () => current, useStandard };
+  const update = vi.fn(async () => {
+    if (options.refuse) throw new Error("The Home refused the change.");
+    if (current) current = { ...current, updateTaskId: "thr_update" };
+  });
+  const source: Source = { read: async () => current, useStandard, update };
   const client = hostClient();
   registerMobileInterfaceSource(client, source);
-  return { client, useStandard };
+  return { client, useStandard, update };
 }
 
 /** This phone opening the standard interface: `MobileClient.useStandardInterface`. */
@@ -237,6 +243,59 @@ describe("Settings → Interface", () => {
     await act(async () => undefined);
     expect(openStandard).toHaveBeenCalledOnce();
     expect(text()).toContain("Standard");
+  });
+
+  it("offers an update for a build made for an earlier Opensteer, and keeps it meanwhile", async () => {
+    const home = homeWith({ ...build, behind: true });
+    await render(home.client, runningBuild);
+    expect(text()).toContain("Custom");
+    expect(text()).toContain("It was built for an earlier Opensteer.");
+    expect(button("Use standard interface")).not.toBeNull();
+    await act(async () => button("Update")?.click());
+    await act(async () => undefined);
+    expect(home.update).toHaveBeenCalledOnce();
+    expect(home.useStandard).not.toHaveBeenCalled();
+    expect(openStandard).not.toHaveBeenCalled();
+    expect(text()).toContain("Custom");
+    expect(text()).toContain("Its update is in your tasks.");
+  });
+
+  it("offers an update when this phone's app is another version than the build's", async () => {
+    await render(
+      homeWith({ ...build, runtimeVersions: { ios: "runtime-b", android: "runtime-a" } }).client,
+      runningStock,
+    );
+    expect(text()).toContain("built for another version of this app");
+    expect(button("Update")).not.toBeNull();
+    for (const root of roots.splice(0)) act(() => root.unmount());
+    document.body.replaceChildren();
+    // Up to date with this Home and this app: nothing to update.
+    await render(homeWith(build).client, runningBuild);
+    expect(button("Update")).toBeNull();
+  });
+
+  it("says the standard interface stands in until a build the Home no longer serves is updated", async () => {
+    const home = homeWith({ ...build, compatible: false, behind: true });
+    await render(home.client, runningStock);
+    expect(text()).toContain("Standard");
+    expect(text()).toContain(
+      "Your interface was built for an earlier Opensteer, so the standard one is shown until it is updated.",
+    );
+    expect(button("Use standard interface")).toBeNull();
+    await act(async () => button("Update")?.click());
+    await act(async () => undefined);
+    expect(home.update).toHaveBeenCalledOnce();
+    expect(text()).toContain("Its update is in your tasks.");
+  });
+
+  it("says so when the Home refuses the update", async () => {
+    const home = homeWith({ ...build, behind: true }, { refuse: true });
+    await render(home.client, runningBuild);
+    await act(async () => button("Update")?.click());
+    await act(async () => undefined);
+    expect(home.update).toHaveBeenCalledOnce();
+    expect(text()).not.toContain("Its update is in your tasks.");
+    expect(text()).toContain("Couldn't confirm the update started.");
   });
 
   it("shows no Interface section for a Home that serves no mobile interface", async () => {

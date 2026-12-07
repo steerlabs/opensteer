@@ -123,13 +123,14 @@ export function GeneralSettingsForm(
         <Section title="Interface">
           <ValueRow title="Interface" value={ui.title} />
           <NoteRow text={ui.detail} />
-          {ui.action === null ? null : (
+          {ui.actions.map((action) => (
             <ActionRow
-              disabled={ui.action.disabled}
-              label={ui.action.label}
-              onPress={ui.onAction}
+              key={action.label}
+              disabled={action.disabled}
+              label={action.label}
+              onPress={action.onPress}
             />
-          )}
+          ))}
           {ui.line === null ? null : (
             <Footer link={ui.line.link ?? null} text={ui.line.text} tone={ui.line.tone} />
           )}
