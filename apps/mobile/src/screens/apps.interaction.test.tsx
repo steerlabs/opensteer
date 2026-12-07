@@ -203,8 +203,10 @@ describe("the Apps page", () => {
     ]);
   });
 
-  it("leads each card to its plugin in Settings, with no settings or removal of its own", async () => {
+  it("shows a stopped server and links to its plugin in Settings", async () => {
     const { container } = await mount();
+    expect(rowText(container, "Inventory sync")).toContain("Stopped");
+    expect(container.querySelector('[aria-label="Start Inventory sync"]')).toBeNull();
     await press(button(container, "Inventory sync settings"));
     expect(harness.dispatch).toEqual([
       {
@@ -213,22 +215,18 @@ describe("the Apps page", () => {
       },
     ]);
     expect(container.querySelector('[aria-label="Inventory sync actions"]')).toBeNull();
-    expect(container.textContent).not.toMatch(/Delete|Rename|Roll back/u);
+    expect(container.textContent).not.toMatch(/\bStart\b|Delete|Rename|Roll back/u);
   });
 
-  it("starts a stopped server, and says when it couldn't confirm", async () => {
+  it("says when it couldn't confirm an open", async () => {
     const { container, host } = await mount();
-    expect(rowText(container, "Inventory sync")).toContain("Stopped");
-    expect(() => button(container, "Start Ferry tracker")).toThrow();
-    const dispatch = vi.spyOn(host, "dispatch").mockRejectedValueOnce(new Error("Port in use"));
-    await press(button(container, "Start Inventory sync"));
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "plugins.server.start", pluginId: inventory }),
-    );
+    const open = vi.spyOn(host, "openTab").mockRejectedValueOnce(new Error("Port in use"));
+    await press(button(container, "Open Inventory sync"));
+    expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "plugin", pluginId: inventory });
     await waitFor(
       () =>
         rowText(container, "Inventory sync").includes(
-          "Couldn't confirm “Inventory sync” was started.",
+          "Couldn't confirm “Inventory sync” was opened.",
         ),
       "the failure was shown",
     );

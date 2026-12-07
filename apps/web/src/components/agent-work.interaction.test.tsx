@@ -13,7 +13,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "./app-shell.js";
 import type { SettingsView } from "./settings/primitives.js";
 import { ExternalAgentsSection } from "./settings/sections/external-agents.js";
-import { HttpHostClient, mainDoneTasks, placeList, taskList } from "@opensteer/client/host";
+import {
+  HttpHostClient,
+  mainDoneTasks,
+  placeList,
+  taskList,
+  type PluginEntry,
+} from "@opensteer/client/host";
 import {
   client,
   goTo,
@@ -37,6 +43,49 @@ const button = (name: string | RegExp, parent: ParentNode = document) =>
   );
 
 describe("a task a connected agent works itself", () => {
+  it("shows its published plugin and opens the page in a tab from the card", async () => {
+    const id = mockAgentWorkThreads.working;
+    const pluginId = "app_10000000-0000-4000-8000-000000000001";
+    const entry: PluginEntry = {
+      createdAt: new Date().toISOString(),
+      id: "plugin:publication",
+      kind: "plugin",
+      pluginId,
+      runId: "run_00000000-0000-4000-8000-000000000001",
+      title: "Trip budget",
+      version: 1,
+    };
+    await mount(task(id), {
+      ...options,
+      hostClient(seed) {
+        seed.mockAgentWork();
+        const read = seed.getThreadTranscript.bind(seed);
+        const view = { ...read(id).getSnapshot(), entries: [entry] };
+        vi.spyOn(seed, "getThreadTranscript").mockImplementation((threadId) =>
+          threadId === id
+            ? { getSnapshot: () => view, subscribe: () => () => undefined }
+            : read(threadId),
+        );
+        return seed;
+      },
+    });
+    expect(document.querySelector(".session-activity")).not.toBeNull();
+    const open = vi.spyOn(client, "openTab");
+    vi.spyOn(client, "viewPluginPage").mockResolvedValue({
+      title: entry.title,
+      url: "data:text/html,Trip%20budget",
+    });
+    const card = document.querySelector(".thread .app-card");
+    expect(card?.textContent).toContain("Trip budget");
+    await act(async () => button("Open", card!)!.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "plugin", pluginId });
+    const tab = await open.mock.results[0]!.value;
+    await vi.waitFor(() => expect(history.at(-1)?.search).toBe(tabSearch({ key: tab.tabId })));
+    await vi.waitFor(() =>
+      expect(document.querySelector('iframe[title="Trip budget"]')).not.toBeNull(),
+    );
+  });
+
   it("keeps the session bar and the same Stop after the client's detail frame arrives", async () => {
     const id = mockAgentWorkThreads.working;
     let wire: MockPersonalHost | undefined;

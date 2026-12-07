@@ -1896,6 +1896,8 @@ integration("MCP servers on a computer", () => {
       const pluginId = (await new PluginRegistryStore(host.store.database).localServerId(
         server.id,
       ))!;
+      const readPlugin = () =>
+        testRpcData(host.origin, "plugins.get", { pluginId }, { headers: host.ownerHeaders });
       const yours = () =>
         testRpcData(
           host.origin,
@@ -1963,6 +1965,10 @@ integration("MCP servers on a computer", () => {
         "Failed launch reports the diagnostic",
         async () => (await serverRow(host)).statusDetail?.includes("could not sign in") ?? false,
       );
+      expect(await readPlugin()).toMatchObject({
+        plugin: { server: { state: "failed" } },
+        server: { kind: "stdio", state: "failed", desiredState: "stopped" },
+      });
       expect((await serverRow(host)).statusDetail).not.toContain("leaky-hunter3");
       expect(await host.runtime.localServers.options.store.localMcp.get(server.id)).toMatchObject({
         runtimeRequested: false,
@@ -1982,6 +1988,27 @@ integration("MCP servers on a computer", () => {
         pluginId,
         type: "plugins.server.secrets.set",
       });
+      await started("swordfish");
+
+      await dispatch("stop", { type: "plugins.server.stop", pluginId });
+      expect(await serverRow(host)).toMatchObject({ status: "active", statusDetail: "Stopped." });
+      const stopped = {
+        plugin: { server: { state: "stopped" } },
+        server: { kind: "stdio", state: "stopped", desiredState: "stopped" },
+      };
+      expect(await readPlugin()).toMatchObject(stopped);
+      await setSecrets({ CAMERA_PASSWORD: "swordfish" });
+      expect(await readPlugin()).toMatchObject(stopped);
+
+      // A stop written before the status fix still reads as stopped.
+      await host.store.database
+        .updateTable("pluginServers")
+        .set({ status: "needs-attention" })
+        .where("pluginId", "=", pluginId)
+        .executeTakeFirstOrThrow();
+      expect(await readPlugin()).toMatchObject(stopped);
+      await writeFile(fixture.seenFile, "");
+      await dispatch("start", { type: "plugins.server.start", pluginId });
       await started("swordfish");
 
       // The new launch keeps secrets it still declares on the same computer.

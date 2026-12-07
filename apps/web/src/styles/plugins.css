@@ -121,6 +121,14 @@
   background: var(--ember);
   animation: breathe 1.6s ease-in-out infinite;
 }
+.plugins-installed-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.plugins-installed-list > li + li {
+  border-top: 1px solid var(--line);
+}
 .plugins-row,
 .plugins-link-row {
   width: 100%;

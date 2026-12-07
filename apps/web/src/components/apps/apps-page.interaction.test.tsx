@@ -41,6 +41,7 @@ afterEach(() => {
 });
 
 const ferryId = "app_10000000-0000-4000-8000-000000000002";
+const inventoryId = "app_10000000-0000-4000-8000-000000000003";
 const budgetId = "app_10000000-0000-4000-8000-000000000001";
 
 async function mount(path: string, readFailure?: Error) {
@@ -91,15 +92,21 @@ it("launches page plugins, links to plugin settings, and omits the origin when t
   const budget = tiles.find((tile) => name(tile) === "Trip budget")!;
   const reading = tiles.find((tile) => name(tile) === "Reading list")!;
   const ferry = tiles.find((tile) => name(tile) === "Ferry tracker")!;
+  const inventory = tiles.find((tile) => name(tile) === "Inventory sync")!;
   expect(budget.querySelector(".app-tile__origin")?.textContent).toContain(task.title);
   expect(budget.querySelector(".app-status")).toBeNull();
   expect(reading.querySelector(".app-tile__origin")).toBeNull();
   expect(ferry.querySelector(".app-status")?.textContent).toBe("Running");
+  expect(inventory.querySelector(".app-status")?.textContent).toBe("Stopped");
   expect(reading.textContent).not.toContain("Chat deleted");
   expect(
     ferry.querySelector('a[aria-label="Settings for Ferry tracker"]')?.getAttribute("href"),
   ).toBe(`/settings/plugins/installed/${ferryId}`);
   expect(ferry.querySelectorAll("button")).toHaveLength(1);
+  expect(inventory.querySelectorAll("button")).toHaveLength(1);
+  expect(
+    inventory.querySelector('a[aria-label="Settings for Inventory sync"]')?.getAttribute("href"),
+  ).toBe(`/settings/plugins/installed/${inventoryId}`);
   for (const cover of node.querySelectorAll<HTMLElement>(".app-tile__cover"))
     expect(cover.style.getPropertyValue("--app-cover-from")).toMatch(/^#[0-9a-f]{6}$/u);
 });
@@ -150,7 +157,7 @@ it("searches the unified catalogue with the page filter still applied", async ()
   );
 });
 
-it("lists page and tool plugins in Settings with accessible links", async () => {
+it("groups page and tool plugins into semantic lists with linked items in Settings", async () => {
   const { list, node } = await mount("/settings/plugins");
   await vi.waitFor(() => expect(node.textContent).toContain("GitHub"));
   expect(list).toHaveBeenCalledWith({});
@@ -158,6 +165,7 @@ it("lists page and tool plugins in Settings with accessible links", async () => 
     const link = node.querySelector(`a[href="/settings/plugins/installed/${id}"]`);
     expect(link).not.toBeNull();
     expect(link?.getAttribute("role")).toBeNull();
+    expect(link?.closest("li")?.parentElement?.matches("ul[role=list]")).toBe(true);
   }
 });
 

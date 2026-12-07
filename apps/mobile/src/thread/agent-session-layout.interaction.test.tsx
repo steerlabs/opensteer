@@ -3,6 +3,11 @@ import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("./app-card.js", () => ({ AppCard: () => null }));
+vi.mock("./attachment-views.js", async () => ({
+  TranscriptHostClientContext: (await import("react")).createContext(null),
+}));
 import { layoutPhones, layoutTextSizes } from "../../test-support/layout-phones.js";
 import {
   coveringOf,

@@ -2436,6 +2436,7 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
       ])
       .where("server.ownerId", "=", ownerId)
       .where("server.status", "=", "active")
+      .where("server.desiredState", "=", "running")
       .where("tool.status", "=", "active")
       .where("settings.access", "is distinct from", "off")
       .orderBy("server.name")

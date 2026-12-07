@@ -4078,17 +4078,17 @@ export async function createHostRuntime(
         (await personalSettings(database)).ownerId,
         { temporaryExpiry: { connectionGeneration } },
       );
-    const pluginRegistry = new PluginRegistryStore(database, runnerActivity);
+    const pluginCatalog = new PluginRegistryStore(database, runnerActivity);
     const pluginPages = new PluginPages({
       service: pluginService,
-      registry: pluginRegistry,
+      registry: pluginCatalog,
       assertOwner: (userId) => requirePersonalOwner(database, userId),
       staticPages: {
-        find: (user, plugin, version) => pluginRegistry.staticPage(user, plugin, version),
+        find: (user, plugin, version) => pluginCatalog.staticPage(user, plugin, version),
         respond: (input, page, token) => apps.staticPageResponse(input, page, token),
       },
       serverPages: {
-        find: (user, plugin, version) => pluginRegistry.serverPage(user, plugin, version),
+        find: (user, plugin, version) => pluginCatalog.serverPage(user, plugin, version),
         respond: (input, user, server, version) =>
           apps.componentPageResponse(input, user, server, version),
       },
@@ -4120,9 +4120,9 @@ export async function createHostRuntime(
         connectionMaintenance?.wake();
       },
       call: (owner, input, signal) => pluginExecutions!.callOwner(owner, input, signal),
-      registry: pluginRegistry,
+      registry: pluginCatalog,
       published: {
-        registry: pluginRegistry,
+        registry: pluginCatalog,
         apps,
         servers: localServers,
         packages: localServerRegistry,

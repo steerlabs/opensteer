@@ -151,42 +151,42 @@ describe("PluginsList", () => {
     expect(listRpc).toHaveBeenCalledTimes(3);
   });
 
-  it("still says how a Delete ended after the Host stops listing its plugin", async () => {
+  it("still says how an open ended after the Host stops listing its plugin", async () => {
     const { list, reads, invalidate } = harness();
     list.subscribe(() => {});
     const budget = plugin("Budget");
     reads[0]!.resolve([budget]);
     await settled();
     let fail!: (error: Error) => void;
-    const deleting = list.track(
+    const opening = list.track(
       budget.id,
-      "delete",
+      "open",
       () => new Promise((_resolve, reject) => (fail = reject)),
     );
     expect(list.state.notices).toEqual([]);
     invalidate();
     reads[1]!.resolve([]);
     await settled();
-    const notice = { pluginId: budget.id, name: "Budget", action: "delete" as const };
+    const notice = { pluginId: budget.id, name: "Budget", action: "open" as const };
     expect(list.state.notices).toEqual([{ ...notice, message: null }]);
-    expect(appNoticeTitle(list.state.notices[0]!)).toBe("Deleting “Budget”…");
+    expect(appNoticeTitle(list.state.notices[0]!)).toBe("Opening “Budget”…");
     // The Home refused, in its own words for the person.
     fail(
       new HostClientRequestError({
         code: "conflict",
         provenance: "host",
         status: 409,
-        message: "Its computer could not confirm the server stopped; deletion is pending.",
+        message: "This plugin's page is no longer available.",
       }),
     );
-    await expect(deleting).resolves.toBe(false);
+    await expect(opening).resolves.toBe(false);
     expect(list.state.notices).toEqual([
       {
         ...notice,
-        message: "Its computer could not confirm the server stopped; deletion is pending.",
+        message: "This plugin's page is no longer available.",
       },
     ]);
-    expect(appNoticeTitle(list.state.notices[0]!)).toBe("“Budget” could not be deleted");
+    expect(appNoticeTitle(list.state.notices[0]!)).toBe("“Budget” could not be opened");
     list.dismissFailure(budget.id);
     expect(list.state.notices).toEqual([]);
   });
@@ -228,34 +228,35 @@ describe("PluginsList", () => {
     expect(pageRpc).toHaveBeenCalledTimes(3);
   });
 
-  it("tracks one action at a time per plugin and records failures", async () => {
+  it("tracks one open at a time per plugin and records failures", async () => {
     const { list, reads } = harness();
     list.subscribe(() => {});
     const budget = plugin("Budget", "stopped");
     reads[0]!.resolve([budget]);
     await settled();
     let fail!: (error: Error) => void;
-    const started = list.track(
+    const opening = list.track(
       budget.id,
-      "start",
+      "open",
       () => new Promise((_resolve, reject) => (fail = reject)),
     );
-    expect(list.state.pending.get(budget.id)).toBe("start");
-    // A second action on the same plugin waits for the first instead of racing it.
-    await expect(list.track(budget.id, "stop", async () => undefined)).resolves.toBe(false);
+    expect(list.state.pending.get(budget.id)).toBe("open");
+    const secondOpen = vi.fn(async () => undefined);
+    await expect(list.track(budget.id, "open", secondOpen)).resolves.toBe(false);
+    expect(secondOpen).not.toHaveBeenCalled();
     fail(
       new HostClientRequestError({
         code: "conflict",
         provenance: "host",
         status: 409,
-        message: "Port 50000 is in use.",
+        message: "The plugin's server is stopped.",
       }),
     );
-    await expect(started).resolves.toBe(false);
+    await expect(opening).resolves.toBe(false);
     expect(list.state.pending.size).toBe(0);
     expect(list.state.failures.get(budget.id)).toEqual({
-      action: "start",
-      message: "Port 50000 is in use.",
+      action: "open",
+      message: "The plugin's server is stopped.",
     });
     expect(list.state.plugins?.[0]?.server?.state).toBe("stopped");
   });

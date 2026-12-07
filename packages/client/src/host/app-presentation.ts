@@ -36,14 +36,6 @@ export function appIsServer(plugin: { readonly server: PluginServerSummaryView |
   return plugin.server !== null;
 }
 
-const pendingLabels: Record<AppAction, string> = {
-  open: "Opening…",
-  rename: "Renaming…",
-  start: "Starting…",
-  stop: "Stopping…",
-  delete: "Deleting…",
-};
-
 const serverStatus: Record<PluginServerSummaryView["state"], AppStatus> = {
   running: { label: "Running", tone: "ok" },
   stopped: { label: "Stopped", tone: "muted" },
@@ -52,14 +44,13 @@ const serverStatus: Record<PluginServerSummaryView["state"], AppStatus> = {
 };
 
 /**
- * What a plugin's server is doing now: an action of the person's under way, else the server's
- * state. A page without a server has no process, so it has nothing to say until the person acts.
+ * Shows an open in progress or the server's state, if the plugin has a server.
  */
 export function appStatus(
   plugin: { readonly server: PluginServerSummaryView | null },
   pending: AppAction | null,
 ): AppStatus | null {
-  if (pending !== null) return { label: pendingLabels[pending], tone: "busy" };
+  if (pending === "open") return { label: "Opening…", tone: "busy" };
   return plugin.server ? serverStatus[plugin.server.state] : null;
 }
 
