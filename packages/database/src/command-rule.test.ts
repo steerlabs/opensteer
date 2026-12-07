@@ -17,12 +17,20 @@ import {
   admitCommand,
   commandHeld,
   commandRule,
+  connectionDirectoryScope,
   executionMayManageExtensions,
   type AuthoritySubject,
   type CommandAnswer,
   type CommandRuleCaller,
   type ExecutionAuthority,
 } from "./resource-access.js";
+
+it("requires a person lineage or a connection to read the Agents directory", () => {
+  expect(connectionDirectoryScope({ actor: "person", agentConnection: null })).toBe("all");
+  expect(connectionDirectoryScope({ actor: "native", agentConnection: null })).toBe("all");
+  expect(connectionDirectoryScope({ actor: "agent", agentConnection: null })).toBe("none");
+  expect(connectionDirectoryScope(undefined)).toBe("none");
+});
 
 type Column = "a" | "b" | "c" | "d";
 interface ExpectedRow {

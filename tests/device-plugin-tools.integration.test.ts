@@ -14,6 +14,10 @@ import { AccessRequests } from "../apps/host/src/devices/access-requests.js";
 import { deviceDefinitions } from "../packages/integration-catalog/src/devices.js";
 import type { AgentCaller } from "../apps/host/src/mcp/agent-caller.js";
 import { RequestIdSchema, type ThreadId } from "../packages/core/src/index.js";
+import {
+  hostInternalRoutePaths,
+  type TriggerExecutionContext,
+} from "../packages/protocol/src/index.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import {
@@ -752,11 +756,7 @@ async function triggerCaller(
     readonly type: string;
     readonly command?: {
       readonly type: string;
-      readonly context?: {
-        readonly executionGeneration: number;
-        readonly triggerId: string;
-        readonly mcp: { readonly token: string; readonly url: string };
-      };
+      readonly context?: TriggerExecutionContext;
     };
   };
   const dispatched = waitForMessage(hosting.primary.socket, (message) => {
@@ -799,5 +799,8 @@ async function triggerCaller(
       threadId: anchor.id,
     },
   } satisfies AgentCaller;
-  return { caller, mcp: started.mcp };
+  return {
+    caller,
+    mcp: { token: started.mcp.token, url: new URL(hostInternalRoutePaths.mcp, host.origin).href },
+  };
 }

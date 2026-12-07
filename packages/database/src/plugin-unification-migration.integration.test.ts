@@ -1,3 +1,4 @@
+import { agentHomeInstructionsMigrationName } from "./agent-home-instructions-migration.js";
 import {
   historicalPluginReaders,
   historicalPluginSchema,
@@ -12,7 +13,10 @@ import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase } from "./connection.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
 import {
+  assignmentCancellationMigrationName,
   migrateToLatest,
+  retiredHarnessConfigMigrationName,
+  taskWorkMigrationName,
   migrationProvider,
   pluginConnectionsMigrationName,
   pluginRegistryMigrationName,
@@ -560,8 +564,12 @@ it("preserves app, engine and runner estates and their backend identities across
     and mapping.kind = 'local-server' and mapping.legacy_id = ${waiting.id}`.execute(database);
   const result = await migrateStage4();
   expect(result.results).toEqual([
+    { migrationName: retiredHarnessConfigMigrationName, direction: "Up", status: "Success" },
+    { migrationName: agentHomeInstructionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskWorkMigrationName, direction: "Up", status: "Success" },
+    { migrationName: assignmentCancellationMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   const all = historicalPluginSchema(database)
@@ -1281,8 +1289,12 @@ it("boots with a published app whose active version is absent, projected without
   await legacyApp(id, 1);
   expect((await migrateStage4()).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+    { migrationName: retiredHarnessConfigMigrationName, direction: "Up", status: "Success" },
+    { migrationName: agentHomeInstructionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskWorkMigrationName, direction: "Up", status: "Success" },
+    { migrationName: assignmentCancellationMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await historicalPlugin(id)).toMatchObject({
@@ -1384,8 +1396,12 @@ it("boots with an active engine version owned by a different principal, projecte
   );
   expect((await migrateStage4()).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+    { migrationName: retiredHarnessConfigMigrationName, direction: "Up", status: "Success" },
+    { migrationName: agentHomeInstructionsMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskWorkMigrationName, direction: "Up", status: "Success" },
+    { migrationName: assignmentCancellationMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await historicalPlugin(id)).toMatchObject({

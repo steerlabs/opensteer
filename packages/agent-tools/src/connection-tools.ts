@@ -94,7 +94,7 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
 
 function describeConnectionTool(tool: AgentTool, grant: AgentGrant): string {
   if (tool.name === "opensteer_state")
-    return connectionStateDescription(connectionStateAreas(grant));
+    return connectionStateDescription(connectionStateAreas(grant), grant.scope === "everything");
   const profile = connectionHasBrowserProfiles(grant);
   const chrome = connectionHasChromeTabs(grant);
   const { apps, phones } = connectionComputerKinds(grant);
@@ -165,7 +165,7 @@ export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodOb
   let input: z.ZodObject = tool.input;
   switch (tool.name) {
     case "opensteer_state":
-      input = z.strictObject({
+      input = tool.input.safeExtend({
         area: z.enum(connectionStateAreas(grant) as [StateArea, ...StateArea[]]),
       });
       break;

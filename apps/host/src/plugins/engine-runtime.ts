@@ -1,3 +1,4 @@
+import { ThreadIdSchema } from "@opensteer/core";
 import {
   configurePluginSchedule,
   recordWorkflowRun,
@@ -217,6 +218,7 @@ const scheduleSubject = z.discriminatedUnion("kind", [
     kind: z.literal("connection"),
     agentConnectionId: z.string(),
     delegated: z.literal(true).optional(),
+    threadId: ThreadIdSchema.optional(),
   }),
 ]);
 /** The schedule firing whose code is running: a workflow it starts runs under its enabler. */

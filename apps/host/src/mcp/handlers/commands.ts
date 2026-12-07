@@ -13,16 +13,19 @@ import {
   beginAgentSession,
   chatWaitingError,
   readConnectionRowStanding,
+  commandCallerHolder,
   commandHolds,
   commandNotFoundMessage,
   commandRule,
   commandSubject,
   connectionRequests,
+  connectionDirectoryScope,
   grantedDeviceApprovals,
   requestFromRow,
   stillReaches,
   storedProposal,
   withDatabaseTransaction,
+  type AuthoritySubject,
   type CommandRequestOrigin,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -42,6 +45,7 @@ import {
 import { commandTitles } from "@opensteer/protocol/command-words";
 import { sql, type Kysely } from "kysely";
 import { z } from "zod";
+import type { AgentSessionService } from "../../agent-sessions/agent-session-service.js";
 import { agentCommandDoor } from "../../commands/agent-door.js";
 import {
   agentCommandScope,
@@ -57,6 +61,7 @@ import {
   type CommandRequestService,
 } from "../../commands/requests.js";
 import type { AgentCaller } from "../agent-caller.js";
+import { readConnectionDirectory } from "../connection-directory.js";
 import { operationId } from "../operations.js";
 import type { AdministrationToolHandlers } from "./administration.js";
 import { lentDevice, lentNow, lentMachineView } from "../lent-now.js";
@@ -76,6 +81,7 @@ export class CommandTools {
   readonly #requests: () => CommandRequestService | undefined;
   readonly #administration: AdministrationToolHandlers;
   readonly #reads: () => Readonly<Record<string, unknown>> | undefined;
+  readonly #sessions: Pick<AgentSessionService, "run"> | undefined;
   readonly #secretDigestKey: Buffer;
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
@@ -83,7 +89,7 @@ export class CommandTools {
     readonly database: Kysely<DatabaseSchema>;
     readonly registry: CommandRegistry;
     readonly requests: () => CommandRequestService | undefined;
-    readonly sessions?: unknown;
+    readonly sessions?: Pick<AgentSessionService, "run">;
     readonly administration: AdministrationToolHandlers;
     readonly secretDigestKey: Buffer;
   }) {
@@ -92,6 +98,7 @@ export class CommandTools {
     this.#requests = options.requests;
     this.#administration = options.administration;
     this.#reads = options.reads ?? (() => undefined);
+    this.#sessions = options.sessions;
     this.#secretDigestKey = options.secretDigestKey;
   }
 
@@ -345,7 +352,49 @@ export class CommandTools {
     });
   }
 
-  async opensteer_state({ caller, input }: ToolCall<"opensteer_state">) {
+  async #readConnections({ caller, input, operationKey }: ToolCall<"opensteer_state">) {
+    const read = async (subject: AuthoritySubject) => {
+      const holder = await commandCallerHolder(this.#database, caller.userId, subject);
+      if (holder === "gone") throw notFound();
+      const execution = holder.execution;
+      const connectionId = execution?.agentConnection?.agentConnectionId;
+      const visible =
+        connectionDirectoryScope(execution) === "all" ? "all" : connectionId ? [connectionId] : [];
+      return readConnectionDirectory(this.#database, caller.userId, visible, input);
+    };
+    if (caller.kind !== "connection") return read(commandSubject(caller.key));
+    if (!this.#sessions) throw notFound();
+    const outcome = await this.#sessions.run({
+      ownerUserId: caller.userId,
+      agentConnectionId: caller.connectionId,
+      operationKey,
+      tool: "opensteer_state",
+      input,
+      target: null,
+      targetName: "Agents directory",
+      effect: "read",
+      calls: JSON.stringify(input),
+      execute: async ({ bindingId, recheck }) => {
+        const view = await read({ kind: "binding", bindingId });
+        await recheck();
+        return view;
+      },
+      replay: (_, execution) => read(execution.subject),
+    });
+    if (outcome.status === "completed" && outcome.result) return outcome.result;
+    throw new OpensteerError({
+      code: "conflict",
+      message:
+        outcome.status === "completed"
+          ? "Read the directory again with a new operation key."
+          : outcome.next,
+    });
+  }
+
+  async opensteer_state(call: ToolCall<"opensteer_state">) {
+    const { caller, input } = call;
+    if (input.area === "connections")
+      return { area: input.area, view: await this.#readConnections(call) };
     // Admitted like a command: the live grant from the same read the door makes (AD2). An ended
     // connection reads nothing; a chat anyone may speak in counts as selected.
     const holder = await agentCommandScope(this.#database)(caller);
@@ -385,16 +434,6 @@ export class CommandTools {
       case "settings":
         if (scope === "selected") throw notFound();
         return { area: input.area, view: await this.#administration.settingsView(caller) };
-      case "connections": {
-        const view = await read("connections.list", {});
-        const all = (view.connections ?? []) as readonly { readonly id: string }[];
-        // A connected agent sees itself only: other connections are other principals (X13).
-        if (!connectionId) return { area: input.area, view };
-        return {
-          area: input.area,
-          view: { connections: all.filter(({ id }) => id === connectionId), endedConnections: [] },
-        };
-      }
       case "chats":
         // A chat account and its chats are other connections (X13).
         if (connectionId) throw notFound();

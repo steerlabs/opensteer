@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AgentConnectionStore, PluginHostingStore, PluginStore } from "@opensteer/database";
+import { RunnerRegistry } from "@opensteer/orchestration";
 import { sql } from "kysely";
 import { expect, it, vi, type TestContext } from "vitest";
 import { z } from "zod";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
-import { pluginFixture, runnerHome, stdio } from "./parts/server-runner.test-support.js";
+import {
+  pluginFixture,
+  runnerHome,
+  startRunner,
+  stdio,
+} from "./parts/server-runner.test-support.js";
 
 /** A sandbox whose one tool answers, so a call proves the version that is active. */
 const sandboxSource = (answer: number) => `
@@ -578,6 +584,76 @@ it.for([
       ).rows,
     ).toEqual([]);
     expect(answered.structuredContent).toEqual({ error: refusal });
+  },
+);
+
+it("sends a published plugin's skill package to the connected Runner before any Run needs it", async (test) => {
+  // origin/main (#816) queued a plugin sync for every connected Runner on each plugin change, so
+  // a Run started after a publish finds the package in the Runner's cache. A Run resolves its
+  // plugins from that cache alone and goes on without the ones that are missing.
+  const home = await publishingHome(test);
+  const { host, device } = home;
+  const { pluginId } = await home.published("Skilled", { sandbox: "plain" });
+  // The Host's own sync inventory names the package.
+  const digest = await vi.waitFor(
+    async () => {
+      const versions = await host.runtime.plugins.skillCache.versions(
+        await host.runtime.pluginAgentSettings.settings(host.ownerId),
+      );
+      const version = versions.find((entry) => entry.pluginId === pluginId);
+      if (!version) throw new Error("The Host has not recorded the plugin's skills");
+      return version.digest;
+    },
+    { timeout: 15_000 },
+  );
+  const cached = join(device.dataDirectory, "private", "harness-state", "plugins", digest);
+  await vi.waitFor(async () => expect((await stat(cached)).isDirectory()).toBe(true), {
+    timeout: 15_000,
+  });
+});
+
+it.for(["remove", "disable"] as const)(
+  "drops a plugin from the connected Runner's inventory after %s",
+  async (action, test) => {
+    const home = await publishingHome(test);
+    const { host, work } = home;
+    const { pluginId } = await home.published("Skilled", { sandbox: "plain" });
+    const sync = vi.spyOn(RunnerRegistry.prototype, "sendPluginsSync");
+    test.onTestFinished(() => {
+      sync.mockRestore();
+    });
+    // Enrollment sync already works. Start with a Runner that holds the published inventory,
+    // so either mutation is exercised independently of publishing's push.
+    const device = await startRunner(test, host, join(work, "second"), "Inventory Runner");
+    const manifests = () =>
+      sync.mock.calls
+        .filter(([runnerId]) => runnerId === device.runnerId)
+        .map(([, manifest]) => manifest);
+    await vi.waitFor(
+      () => {
+        expect(manifests().at(-1)?.versions).toEqual(
+          expect.arrayContaining([expect.objectContaining({ pluginId })]),
+        );
+      },
+      { timeout: 5_000 },
+    );
+    const prior = manifests().length;
+    const result = await host.api["commands.dispatch"]({
+      pluginId,
+      idempotencyKey: randomUUID(),
+      ...(action === "remove"
+        ? { type: "plugins.remove" as const }
+        : { type: "plugins.access.set" as const, access: "off" as const }),
+    });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    await vi.waitFor(
+      () => {
+        const sent = manifests().slice(prior).at(-1);
+        expect(sent).toBeDefined();
+        expect(sent?.versions.some((entry) => entry.pluginId === pluginId)).toBe(false);
+      },
+      { timeout: 5_000 },
+    );
   },
 );
 

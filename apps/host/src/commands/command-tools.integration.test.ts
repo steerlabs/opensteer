@@ -475,12 +475,22 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     );
     expect((await asked).isError).not.toBe(true);
     const someone = await connect({ scope: "everything" });
+    const other = await connect({ scope: "everything" }, "Another connected agent");
     const seen = await call(someone.client, "opensteer_state", { area: "connections" });
     expect(
       (seen.structuredContent!.view as { connections: { id: string }[] }).connections.map(
         ({ id }) => id,
       ),
-    ).toEqual([someone.id]);
+    ).toEqual(expect.arrayContaining([someone.id, other.id]));
+    const directoryActivity = await call(someone.client, "opensteer_state", {
+      area: "connections",
+      connectionId: other.id,
+    });
+    expect(directoryActivity.isError).not.toBe(true);
+    expect(directoryActivity.structuredContent).toMatchObject({
+      area: "connections",
+      view: { operations: [], nextBefore: null },
+    });
     // Chats are other connections, for every connected agent.
     const chats = await call(someone.client, "opensteer_state", { area: "chats" });
     const nowhere = await call(someone.client, "opensteer_command", {
@@ -489,6 +499,17 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(chats.isError).toBe(true);
     expect(JSON.stringify(chats.content)).toBe(JSON.stringify(nowhere.content));
     const tasksOnly = await connect({ scope: "selected", tasks: true, resources: [] });
+    const selectedDirectory = await call(tasksOnly.client, "opensteer_state", {
+      area: "connections",
+    });
+    expect(selectedDirectory.structuredContent!.view).toMatchObject({
+      connections: [{ id: tasksOnly.id }],
+    });
+    const forbiddenDirectoryActivity = await call(tasksOnly.client, "opensteer_state", {
+      area: "connections",
+      connectionId: other.id,
+    });
+    expect(forbiddenDirectoryActivity.isError).toBe(true);
     const selectedUi = await call(tasksOnly.client, "opensteer_command", useStandard);
     expect(selectedUi.isError).toBe(true);
     expect(selectedUi.content).toEqual(nowhere.content);

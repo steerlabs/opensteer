@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { callPluginTool } from "@opensteer/client/plugins";
-import { RequestIdSchema } from "@opensteer/core";
+import { RequestIdSchema, type AgentGrant } from "@opensteer/core";
 import { AgentConnectionStore, beginAgentSession } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { personalWebBuildId } from "@opensteer/protocol";
@@ -300,48 +300,100 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
     );
   });
 
-  it("reads the Agents directory under the page's live whole-Home Full access connection", async () => {
-    const owner = { headers: host.ownerHeaders };
-    const agent = await connectAgent(host, { scope: "everything" });
-    close.unshift(() => agent.close());
-    const set = (accessMode: "full-access" | "approval-required" | null) =>
-      testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "plugins.connection.set",
-          pluginId,
-          idempotencyKey: randomUUID(),
-          connection: accessMode ? { grant: { scope: "everything" }, accessMode } : null,
-        },
-        owner,
-      );
-    try {
-      await set("full-access");
-      const full = await loadView(await pageView("dark"));
-      expect((await full("connections.list", {})).json()).toMatchObject({
-        ok: true,
-        result: {
-          connections: expect.arrayContaining([expect.objectContaining({ id: agent.id })]),
-        },
-      });
-      expect((await full("connections.activity", { connectionId: agent.id })).json()).toMatchObject(
-        {
+  const setPageConnection = (
+    connection: {
+      grant: AgentGrant;
+      accessMode: "full-access" | "approval-required";
+    } | null,
+  ) =>
+    testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "plugins.connection.set", pluginId, idempotencyKey: randomUUID(), connection },
+      { headers: host.ownerHeaders },
+    );
+
+  it.each(["full-access", "approval-required"] as const)(
+    "reads the Agents directory under the page's live whole-Home %s connection",
+    async (accessMode) => {
+      const agent = await connectAgent(host, { scope: "everything" });
+      close.unshift(() => agent.close());
+      try {
+        await setPageConnection({ grant: { scope: "everything" }, accessMode });
+        const call = await loadView(await pageView("dark"));
+        const prior = await waitingRequests();
+        expect((await call("connections.list", {})).json()).toMatchObject({
+          ok: true,
+          result: {
+            connections: expect.arrayContaining([expect.objectContaining({ id: agent.id })]),
+          },
+        });
+        expect(
+          (await call("connections.activity", { connectionId: agent.id })).json(),
+        ).toMatchObject({
           ok: true,
           result: { operations: expect.any(Array), nextBefore: null },
-        },
+        });
+        expect((await call("connections.activity", { connectionId: "missing" })).statusCode).toBe(
+          404,
+        );
+        const database = host.store.database;
+        const own = await new AgentConnectionStore(database).pluginBinding(
+          host.ownerId,
+          pluginId,
+          1,
+        );
+        expect(
+          await database
+            .selectFrom("agentOperations")
+            .select(["tool", "effect", "state"])
+            .where("connectionId", "=", own!.id)
+            .where("state", "=", "completed")
+            .execute(),
+        ).toEqual([
+          { tool: "opensteer_state", effect: "read", state: "completed" },
+          { tool: "opensteer_state", effect: "read", state: "completed" },
+        ]);
+        expect(await waitingRequests()).toEqual(prior);
+      } finally {
+        await setPageConnection(null);
+      }
+    },
+  );
+
+  it("lets a Selected plugin page read only its own connection and activity without asking", async () => {
+    const agent = await connectAgent(host, { scope: "everything" });
+    close.unshift(() => agent.close());
+    try {
+      await setPageConnection({
+        grant: { scope: "selected", tasks: true, resources: [] },
+        accessMode: "full-access",
+      });
+      const own = await new AgentConnectionStore(host.store.database).pluginBinding(
+        host.ownerId,
+        pluginId,
+        1,
       );
-      expect((await full("connections.activity", { connectionId: "missing" })).statusCode).toBe(
-        404,
+      expect(own).toBeDefined();
+      const call = await loadView(await pageView("dark"));
+      const prior = await waitingRequests();
+      const list = await call("connections.list", {});
+      expect(list.statusCode, list.body).toBe(200);
+      expect(list.json().result.connections.map(({ id }: { id: string }) => id)).toEqual([own!.id]);
+      const activity = await call("connections.activity", { connectionId: own!.id });
+      expect(activity.statusCode, activity.body).toBe(200);
+      expect(activity.json().result.operations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tool: "opensteer_state", effect: "read" }),
+        ]),
       );
-      await set("approval-required");
-      const supervised = await loadView(await pageView("dark"));
-      expect((await supervised("connections.list", {})).statusCode).toBe(404);
-      expect(
-        (await supervised("connections.activity", { connectionId: agent.id })).statusCode,
-      ).toBe(404);
+      const other = await call("connections.activity", { connectionId: agent.id });
+      const missing = await call("connections.activity", { connectionId: "missing" });
+      expect(other.statusCode).toBe(404);
+      expect(other.json()).toEqual(missing.json());
+      expect(await waitingRequests()).toEqual(prior);
     } finally {
-      await set(null);
+      await setPageConnection(null);
     }
   });
 

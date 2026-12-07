@@ -1972,7 +1972,9 @@ export function commandRule(
  * whether the person is asked. A standing task re-admitted later (`thread:`) asks. Everything
  * else (a selected grant, an automation, an unknown or missing subject) reads as not found.
  */
-function actsAsPersonOnHome(caller: CommandRuleCaller): CommandRuleAnswer {
+function actsAsPersonOnHome(
+  caller: Pick<CommandRuleCaller, "connection" | "mode" | "subject">,
+): CommandRuleAnswer {
   const subject = caller.subject;
   if (!subject || caller.connection?.grant === "selected") return { answer: "not_found" };
   if (subject.kind === "person") return { answer: "now" };
@@ -2336,15 +2338,14 @@ export interface CommandHolder {
   readonly execution?: ExecutionAuthority;
 }
 
-/** A plugin acting with the owner's Home authority can read the owner's Agents directory. */
-export function pluginHoldsConnectionDirectory(
-  connection: AgentConnectionAuthority | undefined,
-): boolean {
-  return (
-    connection?.principalKind === "plugin" &&
-    connection.grant.scope === "everything" &&
-    connection.accessMode === "full-access"
-  );
+/** X13: selected connections see only themselves. Directory reads use the admitted lineage
+ * and effective grant. The execution's mode governs effects. */
+export function connectionDirectoryScope(
+  execution: Pick<ExecutionAuthority, "actor" | "agentConnection"> | undefined,
+): "all" | "self" | "none" {
+  if (execution?.agentConnection)
+    return execution.agentConnection.grant.scope === "everything" ? "all" : "self";
+  return execution?.actor === "person" || execution?.actor === "native" ? "all" : "none";
 }
 
 /**
