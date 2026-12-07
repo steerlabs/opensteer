@@ -915,6 +915,34 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
     })
     .execute();
   const approval = await approveScreen(screenOnly.deviceId);
+  // A connected agent was given that screen, and only it.
+  const screenGrant = {
+    kind: "computer-app" as const,
+    approvalId: approval,
+    deviceId: screenOnly.deviceId,
+    app: { kind: "phone-screen" as const, definitionId: "iphone-screen" as never },
+  };
+  const connectionId = `con_${randomUUID()}`;
+  await db
+    .insertInto("agentConnections")
+    .values({
+      accessMode: "approval-required",
+      clientFingerprint: null,
+      clientName: "screen-agent",
+      consentVersion: 2,
+      createdAt: new Date(),
+      credential: "oauth",
+      expiresAt: new Date(Date.now() + 86_400_000),
+      grant: jsonValue({ scope: "selected", resources: [screenGrant] }) as never,
+      id: connectionId,
+      label: "Screen agent",
+      lastUsedAt: null,
+      resource: "https://example.test/mcp",
+      revokedAt: null,
+      connectedAt: new Date(),
+      userId: fixture.userId,
+    })
+    .execute();
   const first = await iphoneApp("Phone A");
   const second = await iphoneApp("Phone B");
   // Set up from the phone's own page: the attach names the row it is for.
@@ -953,6 +981,17 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
       .where("id", "=", approval)
       .executeTakeFirstOrThrow(),
   ).toEqual({ deviceId: first, status: "connected" });
+  // The agent's grant of that screen names it on the phone now, as exactly that screen.
+  expect(
+    await db
+      .selectFrom("agentConnections")
+      .select(["grant", "grantRevision"])
+      .where("id", "=", connectionId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({
+    grant: { scope: "selected", resources: [{ ...screenGrant, deviceId: first }] },
+    grantRevision: 2,
+  });
   // Removing the phone takes its connection and its screen slot together.
   const removed = await store.removeDevice(first, fixture.userId);
   expect(removed.removedDeviceIds).toEqual([first]);

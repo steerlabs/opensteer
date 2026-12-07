@@ -3,6 +3,7 @@ import {
   createId,
   DeviceIdSchema,
   OpensteerError,
+  type AgentGrant,
   type AuthSessionId,
   type DeviceId,
   type RunnerId,
@@ -246,12 +247,16 @@ async function foldScreenPhoneInTransaction(
     .forNoKeyUpdate()
     .execute();
   const moved = screens.find((row) => row.deviceId === input.from);
-  if (moved && !screens.some((row) => row.deviceId === input.into))
+  const kept = screens.find((row) => row.deviceId === input.into);
+  if (moved && !kept)
     await transaction
       .updateTable("integrationConnections")
       .set({ deviceId: input.into, updatedAt: now })
       .where("id", "=", moved.id)
       .execute();
+  // A connected agent's grant of that screen follows it, as the screen it named, nothing more.
+  if (moved)
+    await moveScreenGrantsInTransaction(transaction, input, moved.id, kept?.id ?? moved.id);
   const revoked = await revokeComputerConnectionsInTransaction(transaction, {
     deviceId: input.from,
   });
@@ -270,6 +275,80 @@ async function foldScreenPhoneInTransaction(
     resolvedAt: now,
   });
   return revoked;
+}
+
+/**
+ * The connected agents of this person whose grant names a screen-only row being folded, locked
+ * before the attach locks tabs, Runners or Devices (lock order). Read again where the fold moves
+ * what they name.
+ */
+async function lockScreenGrantHoldersInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  ownerId: UserId,
+  fold: readonly DeviceId[],
+): Promise<void> {
+  if (!fold.length) return;
+  await transaction
+    .selectFrom("agentConnections")
+    .select("id")
+    .where("userId", "=", ownerId)
+    .where("revokedAt", "is", null)
+    .where(
+      sql<boolean>`exists (select 1
+        from jsonb_array_elements(coalesce(agent_connections."grant"->'resources', '[]'::jsonb)) as named(entry)
+        where named.entry->>'kind' = 'computer-app' and named.entry->>'deviceId' in (${sql.join(fold)}))`,
+    )
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+}
+
+/**
+ * Each grant of the folded row's screen approval (`approvalId` on `from`) now names the same screen
+ * on the iPhone's row (`intoApprovalId` on `into`): the same app, the same scope, so the person
+ * does not grant it again. A grant of anything else is left as it was.
+ */
+async function moveScreenGrantsInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  input: { readonly from: DeviceId; readonly into: DeviceId; readonly ownerId: UserId },
+  approvalId: string,
+  intoApprovalId: string,
+): Promise<void> {
+  const holders = await transaction
+    .selectFrom("agentConnections")
+    .select(["id", "grant", "grantRevision"])
+    .where("userId", "=", input.ownerId)
+    .where("revokedAt", "is", null)
+    .orderBy("id")
+    .execute();
+  for (const holder of holders) {
+    if (holder.grant.scope !== "selected") continue;
+    let changed = false;
+    const resources = holder.grant.resources.map((resource) => {
+      if (
+        resource.kind !== "computer-app" ||
+        resource.deviceId !== input.from ||
+        resource.approvalId !== approvalId
+      )
+        return resource;
+      changed = true;
+      return { ...resource, approvalId: intoApprovalId, deviceId: input.into };
+    });
+    if (!changed) continue;
+    const grant = {
+      ...holder.grant,
+      resources: resources.filter(
+        (resource, index) =>
+          resources.findIndex((other) => JSON.stringify(other) === JSON.stringify(resource)) ===
+          index,
+      ),
+    } as AgentGrant;
+    await transaction
+      .updateTable("agentConnections")
+      .set({ grant: jsonValue(grant), grantRevision: holder.grantRevision + 1 })
+      .where("id", "=", holder.id)
+      .execute();
+  }
 }
 
 /**
@@ -352,6 +431,8 @@ export async function attachIphoneScreen(
         const join = await iphoneScreenJoin(transaction, input.userId, target, input.identityHash);
         const setUpAgain = target.kind === "existing" ? target.deviceId : null;
         const deviceId = join.phoneId ?? setUpAgain ?? DeviceIdSchema.parse(createId("device"));
+        if (join.phoneId)
+          await lockScreenGrantHoldersInTransaction(transaction, input.userId, join.fold);
         if (join.phoneId)
           await moveScreenTabsInTransaction(transaction, {
             from: join.fold,
