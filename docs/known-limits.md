@@ -65,14 +65,16 @@
 
 ## One account, one Opensteer
 
-- **One account has one Opensteer, on one main computer** (a Mac or a Cloud Computer). The
-  Account refuses a second one by any path, counting an Opensteer the person owns, a membership
-  of someone else's, a link in progress, and a Cloud Computer being bought or set up.
+- **One account has one Opensteer, on one main computer** (a Mac or a Cloud Computer), and
+  reaches only the Opensteer it owns. The Account refuses a second one by any path, counting the
+  Opensteer the account owns, a link in progress, and a Cloud Computer being bought or set up.
+  Nobody else's account can open it.
 - **The main computer cannot be changed.** Moving Opensteer to another Mac or to a Cloud
   Computer is not built, so an account that has Opensteer on a Mac cannot buy a Cloud Computer.
   The choice exists once, for an account that has none.
-- **An account that had several before this rule keeps each one it still has,** and cannot add
-  another. Unlinking one of them is one-way while the account still holds another.
+- **An account that had several before this rule keeps one.** Its live Cloud Computer, else the
+  most recently active, stays; the others are unlinked as Unlink would. Their computers keep
+  every file on disk and learn of it when the Account stops accepting them.
 - **Signing out on the main computer stops Opensteer there** until someone signs in again:
   agents, automations and other devices stop, and nothing is deleted. A sign-in that ends on its
   own does not stop it.

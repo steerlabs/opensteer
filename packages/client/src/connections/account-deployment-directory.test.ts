@@ -359,45 +359,63 @@ describe("AccountDeploymentDirectoryService", () => {
       "disabled",
     );
     const cloud = directoryDeployment();
-    const reconcileAccountDeployments = vi.fn();
     // The projection is the owner computer's local metadata maintenance, and
-    // it owns its own failures; this service only decides which entries reach
-    // it and must reconcile every other listing regardless.
-    const personalProjection = vi.fn(async () => undefined);
-    const fetch = vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url === `${accountSource.issuer}/v1/account/deployments?understands=canonical-personal`) {
-        return json({ deployments: [personal, cloud] }, url);
-      }
-      expect(url).toBe(`${canonicalOrigin}/.well-known/opensteer`);
-      return json(testHostDescriptor(signDiscovery(discovery), ["password"]), url);
-    });
+    // it owns its own failures; this service only decides which entries reach it.
+    for (const [listed, id, projected] of [
+      [personal, personalDeploymentId, true],
+      [cloud, deploymentId, false],
+    ] as const) {
+      const reconcileAccountDeployments = vi.fn();
+      const personalProjection = vi.fn(async () => undefined);
+      const fetch = vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (
+          url === `${accountSource.issuer}/v1/account/deployments?understands=canonical-personal`
+        ) {
+          return json({ deployments: [listed] }, url);
+        }
+        expect(url).toBe(`${canonicalOrigin}/.well-known/opensteer`);
+        return json(testHostDescriptor(signDiscovery(discovery), ["password"]), url);
+      });
+      const service = new AccountDeploymentDirectoryService({
+        accountOrigin: accountSource.issuer,
+        authorization: accountAuthorization(),
+        catalog: { reconcileAccountDeployments },
+        fetch,
+        personalProjection,
+      });
+
+      await expect(service.sync()).resolves.toEqual({
+        ownedDeploymentIds: [id],
+        syncedDeploymentIds: [id],
+        unavailable: [],
+      });
+      if (projected)
+        expect(personalProjection).toHaveBeenCalledExactlyOnceWith(
+          listed,
+          accountSource,
+          expect.any(AbortSignal),
+        );
+      else expect(personalProjection).not.toHaveBeenCalled();
+      expect(reconcileAccountDeployments).toHaveBeenCalledWith({
+        connections: [expect.objectContaining({ kind: "personal" as const })],
+        directoryDeployments: [listed],
+        source: accountSource,
+      });
+    }
+  });
+
+  it("refuses a listing of more than one Opensteer for one Account", async () => {
+    const fetch = vi.fn(async (input: string | URL | Request) =>
+      json({ deployments: [directoryDeployment(), directoryDeployment()] }, String(input)),
+    );
     const service = new AccountDeploymentDirectoryService({
       accountOrigin: accountSource.issuer,
       authorization: accountAuthorization(),
-      catalog: { reconcileAccountDeployments },
+      catalog: { reconcileAccountDeployments: vi.fn() },
       fetch,
-      personalProjection,
     });
-
-    await expect(service.sync()).resolves.toEqual({
-      ownedDeploymentIds: [personalDeploymentId, deploymentId],
-      syncedDeploymentIds: [personalDeploymentId, deploymentId],
-      unavailable: [],
-    });
-    expect(personalProjection).toHaveBeenCalledExactlyOnceWith(
-      personal,
-      accountSource,
-      expect.any(AbortSignal),
-    );
-    expect(reconcileAccountDeployments).toHaveBeenCalledWith({
-      connections: [
-        expect.objectContaining({ kind: "personal" as const, name: "Studio Mac" }),
-        expect.objectContaining({ kind: "personal", name: "Home" }),
-      ],
-      directoryDeployments: [personal, cloud],
-      source: accountSource,
-    });
+    await expect(service.sync()).rejects.toThrow();
   });
 
   it("atomically replaces a rotated Personal route instead of retaining stale direct access", async () => {

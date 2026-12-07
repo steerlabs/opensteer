@@ -94,7 +94,7 @@ describe("DeploymentCatalogStore", () => {
       }),
     );
     await expect(store.load()).resolves.toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       deployments: [current],
       revision: 7,
     });
@@ -788,7 +788,7 @@ describe("DeploymentCatalogStore", () => {
           : {
               deployments: [current],
               revision: 1,
-              schemaVersion: 6,
+              schemaVersion: 7,
               selectedDeploymentId: current.authority.document.deploymentId,
               updatedAt: "2026-08-11T10:00:00.000Z",
             },
