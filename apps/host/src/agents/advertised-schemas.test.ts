@@ -116,7 +116,7 @@ it.each(["run", "program", "connection"] as const)(
         properties: { target: { anyOf?: { required?: string[] }[] } };
       };
       expect(
-        tabOpenSchema.properties.target.anyOf?.some((v) => v.required?.includes("appId")),
+        tabOpenSchema.properties.target.anyOf?.some((v) => v.required?.includes("pluginId")),
       ).toBe(true);
     }
     expect(context.toolsJson).not.toMatch(/"(?:pattern|\$schema)":/u);

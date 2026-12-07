@@ -127,7 +127,7 @@ describe("a Thread's activity on the web", () => {
       );
       const stopTask = vi.spyOn(client!, "stopTask").mockResolvedValue(undefined);
       const stopRun = vi.spyOn(client!, "stopRun");
-      const row = node.querySelector(`[data-slot="sidebar-task"][data-thread-id="${thread.id}"]`);
+      const row = node.querySelector(`li[data-thread-id="${thread.id}"]`);
       expect(row?.querySelector(".side-task__work")?.textContent).toBe("Waiting on 2 tasks");
       expect(row?.querySelector(".side-task__work-count")?.textContent).toBe("2");
 

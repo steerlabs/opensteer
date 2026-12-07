@@ -4,7 +4,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import {
   createDatabase,
+  assignmentCancellationMigrationName,
   migrateToLatest,
+  retiredHarnessConfigMigrationName,
+  taskWorkMigrationName,
   migrationProvider,
   pluginConnectionsMigrationName,
   pluginRegistryMigrationName,
@@ -266,8 +269,12 @@ it("migrates engine tables that predate the product tables, then installs the re
 
   expect((await migrateToLatest(database, stage4)).results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
+    { migrationName: retiredHarnessConfigMigrationName, direction: "Up", status: "Success" },
+    { migrationName: "0150_agent_home_instructions", direction: "Up", status: "Success" },
     { migrationName: pluginServerCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginConnectionsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskWorkMigrationName, direction: "Up", status: "Success" },
+    { migrationName: assignmentCancellationMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginHostedVersionsMigrationName, direction: "Up", status: "Success" },
   ]);
   const ownerId = await owner();

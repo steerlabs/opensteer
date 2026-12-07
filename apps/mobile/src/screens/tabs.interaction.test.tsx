@@ -375,7 +375,7 @@ describe("one mixed grid", () => {
 
   it("says why a tab can't open, and draws a window's app icon where it has no picture", async () => {
     const { container } = await mount();
-    expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
     expect(button(container, "Launch prep, group of 4 tabs")).toBeDefined();
     expect(row(container, "Inventory sync").getAttribute("aria-label")).toContain(
       "This plugin's server is stopped.",
