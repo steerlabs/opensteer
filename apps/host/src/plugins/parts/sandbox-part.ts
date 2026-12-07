@@ -101,8 +101,8 @@ export class SandboxPart {
 
   /**
    * Builds the source and, in the transaction that makes it active, commits `commit` as the
-   * plugin's next version. `readmit` runs in the Host just before that commit: what the asker
-   * held may have narrowed while the build ran.
+   * plugin's next version. `readmit` runs in the Host just before the engine is asked: what the
+   * asker held may have narrowed since the publish was admitted.
    */
   async install(input: {
     readonly source: SandboxSource;

@@ -1025,9 +1025,19 @@ export async function startEngine(
           pluginId: z.string().optional(),
           plugin: z.string().optional(),
           execution: z.string().optional(),
+          publication: z
+            .object({ commit: z.object({ pluginId: z.string(), nextVersion: z.number() }) })
+            .optional(),
         })
         .parse(raw);
-      const plugin = fields.pluginId ?? fields.plugin;
+      // An install of a plugin's next version is a change to that plugin, authorized and checked
+      // again before the write as one; a first version names no plugin yet.
+      const plugin =
+        fields.pluginId ??
+        fields.plugin ??
+        (fields.publication && fields.publication.commit.nextVersion > 1
+          ? fields.publication.commit.pluginId
+          : undefined);
       const change =
         operation === "resourcesUpdate"
           ? operations.resourcesUpdate.input.parse(raw).change
