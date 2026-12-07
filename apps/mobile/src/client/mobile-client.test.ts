@@ -1247,6 +1247,51 @@ async function signedIn(client: MobileClient): Promise<unknown> {
 }
 
 describe("MobileClient startup selection", () => {
+  it("drops a selected row an older catalog recorded as a member's, with its login on this phone", async () => {
+    const files = new MemoryPrivateFilesystem();
+    const records = createSecureRecordStore({
+      keyPrefix: "opensteer.auth",
+      secureStore: new MemorySecureStore(),
+    });
+    await records.write(`personal.${serverId}`, JSON.stringify(personalSession()));
+    const shared = testDeploymentConnection({
+      deploymentId: serverId,
+      kind: "personal",
+      name: "Studio",
+      route: { generation: 1, kind: "connect" },
+    });
+    files.put(
+      "/private/deployments.json",
+      JSON.stringify({
+        deployments: [
+          {
+            ...shared,
+            source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+            accountAccess: "member",
+          },
+        ],
+        revision: 1,
+        schemaVersion: 5,
+        selectedDeploymentId: serverId,
+        updatedAt: "2026-08-11T10:00:00.000Z",
+      }),
+    );
+    files.put(
+      "/private/selection.json",
+      JSON.stringify({ schemaVersion: 1, selectedDeploymentId: serverId }),
+    );
+    const { client } = open(testPort({ held: false }).factory, files, { accountOrigin, records });
+    try {
+      await client.initialize();
+
+      expect(client.getSnapshot().selection).toMatchObject({ deploymentId: null, status: "ready" });
+      expect(client.getSnapshot().rows).toEqual([]);
+      expect(await records.read(`personal.${serverId}`)).toBeNull();
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("distinguishes local hydration from a settled empty selection", async () => {
     const { client } = open(testPort({ held: false }).factory);
 

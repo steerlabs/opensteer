@@ -643,7 +643,7 @@ describe("DeploymentCatalogStore", () => {
     await expect(store.load()).rejects.toThrow("size limit");
   });
 
-  it("loads a catalog that recorded an Account relation per row, and drops it", async () => {
+  it("loads a catalog that recorded an Account relation per row, and drops a member's rows", async () => {
     const files = new MemoryPrivateFilesystem();
     const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });
     const owned = persistedDeployment({ name: "Home" });
@@ -664,9 +664,42 @@ describe("DeploymentCatalogStore", () => {
 
     const loaded = await store.load();
     expect(loaded.schemaVersion).toBe(emptyDeploymentCatalog().schemaVersion);
-    expect(loaded.deployments).toEqual([owned, shared]);
+    expect(loaded.deployments).toEqual([owned]);
     expect(loaded.selectedDeploymentId).toBe(owned.authority.document.deploymentId);
+    expect(store.memberDeploymentIdsLeftOut()).toEqual([shared.authority.document.deploymentId]);
   });
+
+  it.each([
+    ["the owner's row is left", true],
+    ["no row is left", false],
+  ])(
+    "moves a selected member's row off the selection when it drops it (%s)",
+    async (_case, withOwner) => {
+      const files = new MemoryPrivateFilesystem();
+      const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });
+      const owned = persistedDeployment({ name: "Home" });
+      const shared = persistedDeployment({ name: "Studio" });
+      files.put(
+        catalogPath,
+        JSON.stringify({
+          deployments: [
+            { ...shared, accountAccess: "member" },
+            ...(withOwner ? [{ ...owned, accountAccess: "owner" }] : []),
+          ],
+          revision: 1,
+          schemaVersion: 5,
+          selectedDeploymentId: shared.authority.document.deploymentId,
+          updatedAt: "2026-08-11T10:00:00.000Z",
+        }),
+      );
+
+      const loaded = await store.load();
+      expect(loaded.deployments).toEqual(withOwner ? [owned] : []);
+      expect(loaded.selectedDeploymentId).toBe(
+        withOwner ? owned.authority.document.deploymentId : null,
+      );
+    },
+  );
 
   it("rejects a catalog that adds a retired field to signed authority", async () => {
     const files = new MemoryPrivateFilesystem();

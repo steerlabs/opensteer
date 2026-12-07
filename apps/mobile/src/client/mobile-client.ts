@@ -776,6 +776,9 @@ export class MobileClient {
       this.#signInHint = rememberedHint;
     }
     for (const deploymentId of signedOut) this.#signedOut.add(deploymentId);
+    // Another owner's Opensteer an older catalog kept goes with its login on this phone.
+    for (const deploymentId of this.catalog.memberDeploymentIdsLeftOut())
+      await this.sessions.clear(deploymentId);
     const removed = this.#iphoneApps?.removedDeploymentId?.();
     if (removed) this.#signedOut.add(removed);
     this.#selectionPreference = remembered;
