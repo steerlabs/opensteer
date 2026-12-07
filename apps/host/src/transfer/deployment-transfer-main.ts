@@ -75,9 +75,7 @@ export async function deploymentTransferMain(
           ? { promoteRunnerId: RunnerIdSchema.parse(values["promote-runner"]) }
           : {}),
         ...(values["agent-home"] ? { agentHome: values["agent-home"] } : {}),
-        ...(values["credential-key-out"]
-          ? { credentialKeyOut: values["credential-key-out"] }
-          : {}),
+        ...(values["credential-key-out"] ? { credentialKeyOut: values["credential-key-out"] } : {}),
       },
     );
     process.stderr.write(
