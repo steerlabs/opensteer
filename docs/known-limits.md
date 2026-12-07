@@ -104,6 +104,31 @@
   address and setting up a private network from the Mac app are no longer offered. Sessions
   created earlier on a private network keep working.
 
+## Moving Opensteer, and restoring it from a backup
+
+- **What was in flight when Opensteer moved is unknown, not failed.** A Run that was running, a
+  command a Runner was sent, an automation firing, a chat message whose sending had started and an
+  agent's direct effect all settle as unknown and never run again. A Run's unknown end is an
+  unconfirmed stop: its task stays held until its computer proves the stop, even when someone had
+  stopped it before the move.
+- **A move does not catch up schedules.** A run due before the archive was made does not fire on
+  the new computer; the automation continues from its next time and says once what it skipped.
+- **Restoring a backup loses the work after it, and runs nothing twice.** The old computer kept
+  working after the backup, so everything it could still have done is settled as unknown, never
+  done again: queued Runs and their inputs, every command not yet answered, waiting automation
+  firings, every chat message not yet sent, and every chat message received and not yet taken in.
+  A question whose answer acts (an approval, a plugin's input, a command to run, a question to the
+  person) closes; one that only grants access stays open. Schedules continue from their next time.
+- **After a restore, everything that signs in from outside signs in again.** A backup cannot know
+  what was disconnected, removed or signed out after it. Every connected agent needs a new sign-in
+  (its name and access stay); every person's session ends; every Chrome extension pairs again; no
+  device setup code from before the backup works. Every device keeps its name, switches and
+  access, and its Runner is refused until its owner signs in on it again and its app proves the
+  device's own key. A device nobody signs in on (an agent-only phone, a Linux computer) has to be
+  added again. The devices' apps do not yet say why they were refused.
+- **The old computer's messaging service is removed** by either kind of move; the new computer's
+  Host enrolls its own.
+
 ## Not built, on purpose
 
 Sharing live Chrome tabs with agents (the Chrome extension only copies one site's sign-in after
