@@ -65,8 +65,7 @@ import {
 } from "@opensteer/protocol";
 import { releasedRunnerCapabilities } from "../computer-apps/released-runner.test-support.js";
 import { sql } from "kysely";
-import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1332,12 +1331,8 @@ export async function createWorld(
           };
     },
     listConnections: (ownerUserId) => connections.listConnections(ownerUserId),
-    secretVault: new AesGcmSecretVault(
-      new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
-    ),
     computerApps: hub,
     computerUse: options.withoutComputerUse ? null : computerUse,
-    dataDirectory,
     definitions,
     // Only the Mac and the phone here have streams; the agents' own Runner
     // is connected throughout.

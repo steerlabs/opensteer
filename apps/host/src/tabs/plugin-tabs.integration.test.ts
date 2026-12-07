@@ -1,7 +1,7 @@
-import { PluginAgentStore, PluginRegistryStore } from "@opensteer/database";
+import { PluginAgentStore, PluginStore } from "@opensteer/database";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { PluginOwnerApi, type PluginOwnerApiOptions } from "../plugins/plugin-owner-api.js";
+import { PluginCatalogue } from "../plugins/plugin-catalogue.js";
 import type { TabActor } from "./ports.js";
 import {
   authorizeTabActor,
@@ -17,7 +17,6 @@ const integration = describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL);
 integration("a plugin's tab opens from its canonical page record", () => {
   it("opens a sandbox page, refuses Off and pageless plugins and a moved page, and shows a stopped server", async () => {
     const f = await tabDatabaseFixture();
-    const registry = new PluginRegistryStore(f.database);
     const plugin = async (
       name: string,
       version: {
@@ -84,25 +83,15 @@ integration("a plugin's tab opens from its canonical page record", () => {
     const moved = await plugin("Moved page", { pageSource: "pages" });
     const stopped = await plugin("Stopped server", {
       pageSource: "server",
-      server: { kind: "http", page: true },
+      server: { kind: "start", page: true },
     });
     await new PluginAgentStore(f.database).setAccess(f.ownerId, off, "off");
-    const owner = new PluginOwnerApi({
-      registry,
-      published: {
-        registry,
-        apps: {
-          read: async (_owner: unknown, appId: string) => {
-            expect(appId).toBe(stopped);
-            return {
-              computerId: f.runnerId,
-              state: "stopped",
-              server: { desiredState: "stopped", lastError: null },
-            };
-          },
-        },
-      },
-    } as unknown as PluginOwnerApiOptions);
+    // The stopped server is on a computer that is online and has reported nothing running.
+    const catalogue = new PluginCatalogue({
+      plugins: new PluginStore(f.database),
+      server: { online: () => true, observed: () => undefined },
+      hosting: { detail: async () => ({ share: null, hosted: null }) },
+    });
     const unused = async (): Promise<never> => {
       throw new Error("Unexpected native work");
     };
@@ -124,7 +113,7 @@ integration("a plugin's tab opens from its canonical page record", () => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      plugins: { page: (ownerId, pluginId) => owner.pageState(ownerId, pluginId) },
+      plugins: { page: (ownerId, pluginId) => catalogue.pageState(ownerId, pluginId) },
       computer: async (ownerId, id, db) => ({
         ...(await tabComputer(ownerId, id, db)),
         connected: true,

@@ -1643,21 +1643,21 @@ integration.sequential("iPhone integrations Host contract", () => {
         message: expect.stringContaining("Automatic approval is only for apps on a Mac."),
       },
     });
-    const pluginDirectory = join(directory, "refused-plugin");
-    await mkdir(pluginDirectory, { recursive: true });
-
-    await expect(
-      host.runtime.localServers.installPackage({
-        actorUserId: host.ownerId,
-        directory: pluginDirectory,
-        registration: { name: "iphone-refusal-fixture", launch: { command: "node", args: [] } },
-        requestId: "iphone-local-server-refused",
-        runnerId: phone.runnerId,
-      }),
-    ).rejects.toMatchObject({
-      code: "forbidden",
-      message: "Local servers can't run on an iPhone.",
+    // A plugin's server never runs on a phone: to the publish, a phone is not a place at all.
+    const refused = await command(host, {
+      type: "plugins.publish",
+      idempotencyKey: "iphone-plugin-server-refused",
+      name: "iPhone refusal fixture",
+      parts: {
+        server: {
+          kind: "launch",
+          launch: { command: "node", args: [] },
+          targetDeviceId: await host.store.requireSelfDeviceId(phone.runnerId),
+        },
+      },
     });
+    expect(await refused.json()).toMatchObject({ error: { code: "not_found" } });
+    expect(await host.store.database.selectFrom("pluginServers").selectAll().execute()).toEqual([]);
     const connection = await host.store.database
       .selectFrom("integrationConnections")
       .select("id")

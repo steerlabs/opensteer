@@ -1,9 +1,9 @@
 import { AppIdSchema, createId, OpensteerError } from "@opensteer/core";
-import { AgentConnectionStore, PluginRegistryStore } from "@opensteer/database";
+import { AgentConnectionStore, PluginStore } from "@opensteer/database";
 import { RealtimeHub } from "@opensteer/orchestration";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionCaller } from "../mcp/agent-caller.js";
-import { AppBridgeService, type AppBridgeServiceOptions } from "./app-bridge.js";
+import { AppBridgeService, type AppBridgeServiceOptions } from "./plugin-bridge.js";
 
 const userId = createId("user");
 const appId = AppIdSchema.parse("app_00000000-0000-4000-8000-000000000001");
@@ -14,13 +14,13 @@ function fixture(grant: ConnectionCaller["grant"] = { scope: "everything" }) {
   let binding = false;
   const items = new Map<string, { key: string; value: unknown; updatedAt: Date }>();
   const revoked = new Set<(id: typeof appId) => void>();
-  vi.spyOn(PluginRegistryStore.prototype, "get").mockResolvedValue({
+  vi.spyOn(PluginStore.prototype, "get").mockResolvedValue({
     name: "Notes",
     activeVersion: 2,
     latestVersion: 2,
     activationGeneration: 3,
     originConnectionId: null,
-  } as Awaited<ReturnType<PluginRegistryStore["get"]>>);
+  } as Awaited<ReturnType<PluginStore["get"]>>);
   vi.spyOn(AgentConnectionStore.prototype, "pluginBinding").mockImplementation(async () =>
     binding ? { id: connectionId } : undefined,
   );
@@ -50,7 +50,7 @@ function fixture(grant: ConnectionCaller["grant"] = { scope: "everything" }) {
     agentTools,
     ownerTools: { callTool },
     realtime,
-    apps: {
+    kv: {
       kvGet: async (_user, _app, key) => items.get(key) ?? null,
       kvList: async () => [...items.values()],
       kvSet: async (_user, _app, key, value) => {
@@ -59,10 +59,10 @@ function fixture(grant: ConnectionCaller["grant"] = { scope: "everything" }) {
         return stored;
       },
       kvDelete: async (_user, _app, key) => items.delete(key),
-      onBridgeRevoked: (callback) => {
-        revoked.add(callback);
-        return () => revoked.delete(callback);
-      },
+    },
+    onRevoked: (callback) => {
+      revoked.add(callback);
+      return () => revoked.delete(callback);
     },
   });
   return {

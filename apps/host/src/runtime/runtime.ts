@@ -2715,7 +2715,7 @@ export async function createHostRuntime(
     });
     const providerNames = localProviders;
     pluginExecutions = new PluginExecutions({
-      serverTool: (...input) => providerNames.ownerServerTool(...input),
+      localServerTool: (...input) => providerNames.ownerServerTool(...input),
       localName: (context, plugin) => providerNames.name(context, plugin),
       service: pluginService,
       store,

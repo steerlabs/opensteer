@@ -150,16 +150,12 @@ export function platform(input: {
             : task();
         return enter(0);
       },
-      removePluginData: async () => {},
-      stopMcpServer: async () => {},
       reportsApp: () => "offline",
       compatibilityReason: () => null,
       machinesFor: () => [],
       // This release's Runner, unless a test stands in an older one.
       agentSessionGuardsSupported: () => true,
       refuseOutdatedForAgentSession: async () => "",
-      openMcpSession: vi.fn(),
-      mcpServerFence: () => undefined,
       ...(input.computerApps ??
         ({
           appStatus: vi.fn(() => null),

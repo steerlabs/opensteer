@@ -65,7 +65,7 @@ import { z } from "zod";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import { AppService } from "../apps/app-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
-import { withFolderPluginPackage } from "../local-servers/folder-plugin-package.js";
+import { withFolderPluginPackage } from "../plugins/folder-plugin-package.js";
 import { exportPluginSource, pluginSourceFiles } from "../plugins/plugin-source.js";
 import { createHostRuntime } from "../runtime/runtime.js";
 import { HostOutputImageStore } from "./host-output-images.js";

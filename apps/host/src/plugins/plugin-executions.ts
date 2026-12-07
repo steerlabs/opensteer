@@ -101,7 +101,7 @@ export class PluginExecutions {
     authority: PluginAuthority;
     onError: (error: unknown) => void;
     localName?: (context: PluginCaller, plugin: string) => Promise<string | undefined>;
-    serverTool?: import("./host-providers.js").HostProviders["ownerServerTool"];
+    localServerTool?: import("./host-providers.js").HostProviders["ownerServerTool"];
   };
   constructor(options: PluginExecutions["options"]) {
     this.options = options;
@@ -345,7 +345,7 @@ export class PluginExecutions {
     }
     // A server part answers only where its active version is placed.
     if (!target.placement || !target.version?.server) return undefined;
-    const tool = await this.options.serverTool?.(
+    const tool = await this.options.localServerTool?.(
       owner,
       input.pluginId,
       target.activeVersion,

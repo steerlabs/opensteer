@@ -30,7 +30,7 @@ import {
   packageStillGranted,
   PluginPackageService,
   type PluginPackagesTokenService,
-} from "../local-servers/plugin-package-service.js";
+} from "../plugins/parts/server-source.js";
 import {
   connection,
   commands,
