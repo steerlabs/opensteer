@@ -1004,6 +1004,9 @@ export const commandTable: CommandTable = {
     faces: one("identity", { personOnly: true }),
     governsKinds: ["home"],
     governs: home("main-computer"),
+
+    // Moving Opensteer pauses every agent: the person confirms it with Touch ID or Face ID.
+    presence: true,
   },
   "mainComputer.change.cancel": {
     family: "home",

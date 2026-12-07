@@ -50,8 +50,19 @@ export function mainComputerStatus(
 ): MainComputerStatus | undefined {
   if (!row) return undefined;
   const state = mainComputerStanding(row, now);
-  if (state === "moved") return { state, lastBackupAt: null, backingUp: false, change: null };
-  const change = row.change as { step?: MainComputerChangeStep; fraction?: number } | null;
+  const change = row.change as {
+    step?: MainComputerChangeStep;
+    fraction?: number;
+    target?: { kind?: string; name?: string };
+  } | null;
+  const target =
+    change?.target?.kind === "cloud-computer"
+      ? ({ kind: "cloud-computer" } as const)
+      : change?.target?.kind === "device" && change.target.name
+        ? ({ kind: "mac", name: change.target.name } as const)
+        : null;
+  if (state === "moved")
+    return { state, lastBackupAt: null, backingUp: false, change: null, target };
   return {
     state,
     lastBackupAt: row.lastBackupAt?.toISOString() ?? null,
@@ -60,20 +71,23 @@ export function mainComputerStatus(
       ? null
       : change.step === "waiting"
         ? { step: "waiting-for-other-computer" }
-        : change.step === "backing-up" || change.step === "attaching"
-          ? {
-              step: "backing-up",
-              fraction:
-                change.step === "attaching" ? 1 : Math.min(Math.max(change.fraction ?? 0, 0), 1),
-            }
-          : { step: "preparing" },
+        : change.step === "cancelling"
+          ? { step: "stopping" }
+          : change.step === "backing-up" || change.step === "attaching"
+            ? {
+                step: "backing-up",
+                fraction:
+                  change.step === "attaching" ? 1 : Math.min(Math.max(change.fraction ?? 0, 0), 1),
+              }
+            : { step: "preparing" },
+    target: change?.step ? target : null,
   };
 }
 
 const standingMessages: Record<Exclude<MainComputerStanding, "ok">, string> = {
   "waiting-to-confirm":
-    "Opensteer is waiting to confirm this is still its main computer. It starts again by itself once it reaches your Opensteer account.",
-  moving: "Opensteer is moving to another computer, so it starts nothing more here.",
+    "Opensteer is paused. It can't reach your account right now, so it isn't starting tasks or automations. It continues by itself when it can.",
+  moving: "Opensteer is moving to another computer. It continues when the move finishes.",
   moved: "Opensteer moved to another computer and no longer runs here.",
 };
 
