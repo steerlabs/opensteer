@@ -132,6 +132,7 @@ export type MediaViewerAuthorization =
       readonly documentId?: string | null;
       readonly reason?: string;
       readonly warmPolicy?: "provider";
+      readonly firstPictureTimeoutMs?: number;
       readonly onAttached?: (attachment: MediaSubscriptionAttachment) => void;
       readonly canWake?: () => boolean;
       /** Optional hold disposer (e.g. pooled browser viewing hold) invoked when the subscription detaches. */
@@ -206,7 +207,11 @@ export interface MediaHubOptions {
   readonly isUplinkCurrent?: (claims: MediaUplinkTicketClaims) => boolean;
   readonly onPoster?: (input: MediaStreamPoster) => void;
   readonly onProducerState?: (stream: MediaStreamIdentity, state: MediaStateBody) => void;
-  readonly onProducerFailure?: (stream: MediaStreamIdentity, reason: string) => void;
+  readonly onProducerFailure?: (
+    stream: MediaStreamIdentity,
+    reason: string,
+    terminalState?: true,
+  ) => void;
   readonly onLog?: (event: string, fields?: Readonly<Record<string, unknown>>) => void;
   readonly now?: () => number;
   readonly warmLingerMs?: number;
@@ -267,10 +272,14 @@ interface MediaStreamEntry {
   codec: MediaCodecValue | undefined;
   state: MediaStreamLifecycleState;
   epoch: number;
+  /** Highest epoch broadcast in any STATE record, including before the first frame/config. */
+  publishedEpoch: number;
   minGeneration: number;
   lastSequence: number;
   /** Since when a keyframe is owed to the stream's viewers (start, join, skip, KEYREQ, new epoch). */
   pictureOwedSinceMs: number | null;
+  /** Provider-supplied deadline for initial startup before falling back to Hub picture timers. */
+  firstPictureDeadlineMs: number | null;
   keyRequestedAtMs: number;
   keyRequestDueAtMs: number | null;
   producerGraceUntilMs: number | null;
@@ -766,10 +775,15 @@ export class MediaHub {
     }
   }
 
-  /** Retires a provider-managed warm capture. */
-  retireStream(handle: number, reason: string): void {
+  /** Removes a provider-managed capture, publishing its failure if the uplink hasn't. */
+  retireStream(handle: number, reason: string, { failed = false } = {}): void {
     const stream = this.#streamsByHandle.get(handle);
-    if (stream) this.#teardownStream(stream, reason, true);
+    if (!stream) return;
+    if (failed && (stream.state !== "failed" || stream.reason !== reason)) {
+      stream.reason = reason;
+      this.#publishState(stream, "failed");
+    }
+    this.#teardownStream(stream, reason, true);
   }
 
   async #reauthorize(alias: ViewerAlias): Promise<void> {
@@ -838,15 +852,28 @@ export class MediaHub {
         stream.pictureOwedSinceMs !== null &&
         !this.#dialogOpen(stream)
       ) {
-        const owedMs = now - stream.pictureOwedSinceMs;
-        if (owedMs >= pictureRestartMs) {
-          if (stream.target.kind === "display")
-            this.#options.onProducerFailure?.(this.#streamIdentity(stream), "capture-timeout");
-          this.#teardownStream(stream, "no-picture", true);
-          continue;
-        }
-        if (owedMs >= pictureDeadlineMs && stream.state !== "failed") {
-          this.#publishState(stream, "failed");
+        if (stream.firstPictureDeadlineMs !== null) {
+          if (now >= stream.firstPictureDeadlineMs) {
+            if (stream.target.kind === "display")
+              this.#options.onProducerFailure?.(this.#streamIdentity(stream), "capture-timeout");
+            this.#teardownStream(
+              stream,
+              stream.target.kind === "display" ? "capture-timeout" : "no-picture",
+              true,
+            );
+            continue;
+          }
+        } else {
+          const owedMs = now - stream.pictureOwedSinceMs;
+          if (owedMs >= pictureRestartMs) {
+            if (stream.target.kind === "display")
+              this.#options.onProducerFailure?.(this.#streamIdentity(stream), "capture-timeout");
+            this.#teardownStream(stream, "no-picture", true);
+            continue;
+          }
+          if (owedMs >= pictureDeadlineMs && stream.state !== "failed") {
+            this.#publishState(stream, "failed");
+          }
         }
       }
       let wantsKeyframe = false;
@@ -910,7 +937,11 @@ export class MediaHub {
         header.epoch !== stream.configEpoch ||
         (stream.state !== "live" && !isKeyFrame(header)));
     const staleGeneration = stream.minGeneration > 0 && header.epoch >>> 16 < stream.minGeneration;
-    if (nativeStale || staleGeneration || header.epoch < stream.epoch) {
+    if (
+      nativeStale ||
+      staleGeneration ||
+      header.epoch < Math.max(stream.epoch, stream.publishedEpoch)
+    ) {
       // Silently drop and ACK in-flight frames from a prior epoch/generation (e.g.
       // during a sleep->wake or Personal Desktop stream restart) so they cannot tear
       // down the restarted stream or pay a picture the restarted producer owes.
@@ -930,6 +961,7 @@ export class MediaHub {
 
     if (key) {
       stream.pictureOwedSinceMs = null;
+      stream.firstPictureDeadlineMs = null;
       stream.keyRequestDueAtMs = null;
       if (stream.state !== "live") {
         stream.reason = undefined;
@@ -987,7 +1019,10 @@ export class MediaHub {
     const rec = decodeMediaRecord(raw);
     if (rec.type !== MediaRecordType.CONFIG) return;
     const epoch = rec.body.epoch;
-    if (epoch < stream.epoch || (stream.minGeneration > 0 && epoch >>> 16 < stream.minGeneration)) {
+    if (
+      epoch < Math.max(stream.epoch, stream.publishedEpoch) ||
+      (stream.minGeneration > 0 && epoch >>> 16 < stream.minGeneration)
+    ) {
       return;
     }
     if (stream.target.kind === "display") {
@@ -999,8 +1034,11 @@ export class MediaHub {
         return;
       if (epoch > stream.epoch) {
         stream.poster = null;
+        const hadReason = stream.reason !== undefined;
         stream.reason = undefined;
-        this.#publishState(stream, "starting", epoch);
+        if (stream.state !== "starting" || stream.publishedEpoch < epoch || hadReason) {
+          this.#publishState(stream, "starting", epoch);
+        }
       }
     }
     if (epoch > stream.epoch) this.#advanceEpoch(stream, epoch, now);
@@ -1027,8 +1065,9 @@ export class MediaHub {
   #handleProducerState(stream: MediaStreamEntry, raw: Uint8Array, now: number): void {
     const record = decodeMediaRecord(raw);
     if (record.type !== MediaRecordType.STATE || !stream.producerStarted) return;
-    const { state, epoch, reason } = record.body;
-    if (epoch < stream.epoch || state === "live") return;
+    const { state, epoch } = record.body;
+    const reason = record.body.reason ?? (state === "failed" ? "capture-failed" : undefined);
+    if (epoch < Math.max(stream.epoch, stream.publishedEpoch) || state === "live") return;
     if (state === "protected" || state === "failed" || state === "asleep") {
       stream.withheldThrough = Math.max(stream.withheldThrough, epoch);
       stream.epoch = epoch;
@@ -1036,6 +1075,7 @@ export class MediaHub {
       stream.poster = null;
       stream.still = null;
       stream.pictureOwedSinceMs = null;
+      stream.firstPictureDeadlineMs = null;
       stream.keyRequestDueAtMs = null;
       for (const sub of stream.subscribers) {
         sub.delivered = false;
@@ -1050,7 +1090,11 @@ export class MediaHub {
     stream.reason = reason;
     this.#publishState(stream, state, epoch);
     if (state === "failed")
-      this.#options.onProducerFailure?.(this.#streamIdentity(stream), reason ?? "capture-failed");
+      this.#options.onProducerFailure?.(
+        this.#streamIdentity(stream),
+        reason ?? "capture-failed",
+        true,
+      );
   }
 
   #streamIdentity(stream: MediaStreamEntry): MediaStreamIdentity {
@@ -1268,9 +1312,11 @@ export class MediaHub {
         codec: undefined,
         state: auth.state === "asleep" ? "asleep" : "starting",
         epoch: 0,
+        publishedEpoch: 0,
         minGeneration: 0,
         lastSequence: 0,
         pictureOwedSinceMs: null,
+        firstPictureDeadlineMs: null,
         keyRequestedAtMs: -Infinity,
         keyRequestDueAtMs: null,
         producerGraceUntilMs: null,
@@ -1380,6 +1426,8 @@ export class MediaHub {
     }
     stream.producerStarted = true;
     stream.pictureOwedSinceMs = now;
+    stream.firstPictureDeadlineMs =
+      auth.firstPictureTimeoutMs !== undefined ? now + auth.firstPictureTimeoutMs : null;
     stream.maxLongSide = this.#targetLongSide(stream);
     this.#startProducer(stream);
   }
@@ -1552,8 +1600,10 @@ export class MediaHub {
           error: error instanceof Error ? error.message : String(error),
         });
         const reason =
-          error instanceof Error && error.message === "capacity"
-            ? "capacity"
+          error instanceof Error &&
+          (error.message === "capacity" ||
+            (targetStream.target.kind === "display" && error.message === "capture-timeout"))
+            ? error.message
             : "producer-start-failed";
         this.#teardownStream(targetStream, reason, targetStream.target.kind === "display");
       });
@@ -1650,9 +1700,10 @@ export class MediaHub {
   #publishState(
     stream: MediaStreamEntry,
     state: MediaStreamLifecycleState,
-    epoch = stream.epoch,
+    epoch = Math.max(stream.epoch, stream.publishedEpoch),
   ): void {
     stream.state = state;
+    stream.publishedEpoch = Math.max(stream.publishedEpoch, epoch);
     this.#options.onProducerState?.(this.#streamIdentity(stream), {
       state,
       epoch,
@@ -1661,7 +1712,10 @@ export class MediaHub {
     this.#broadcast(stream, this.#stateRecord(stream, epoch));
   }
 
-  #stateRecord(stream: MediaStreamEntry, epoch = stream.epoch): Uint8Array {
+  #stateRecord(
+    stream: MediaStreamEntry,
+    epoch = Math.max(stream.epoch, stream.publishedEpoch),
+  ): Uint8Array {
     return encodeControlRecord({
       type: MediaRecordType.STATE,
       stream: stream.handle,

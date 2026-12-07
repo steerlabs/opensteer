@@ -11,7 +11,10 @@ final class MacVideoRecoveryTests: XCTestCase {
   @MainActor
   private func fixture(authority: @escaping @Sendable () -> Bool = { true },
     protection: @escaping @Sendable () -> String? = { nil },
-    uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) async
+    uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    makeEncoder: @escaping MacWindowVideoProducer.EncoderFactory = { width, height, _, _, output, refcon in
+      MacVideoRecoveryTests.makeTestEncoder(width, height, output, refcon)
+    }) async
     -> (MacWindowVideoProducer, MacVideoBinding, Locked<[MacVideoState]>) {
     let binding = await Task { @WorkActor in
       MacVideoBinding(OwnerViewWindow.Binding(target: CaptureTarget(observationId: "fixture",
@@ -22,25 +25,34 @@ final class MacVideoRecoveryTests: XCTestCase {
     let states = Locked<[MacVideoState]>([])
     let producer = MacWindowVideoProducer(id: "stream", binding: binding,
       operations: SerialTaskChain(), authority: authority, systemProtection: protection,
-      makeEncoder: { width, height, _, _, output, refcon in
-        var session: VTCompressionSession?
-        guard VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
-          codecType: kCMVideoCodecType_H264, encoderSpecification: nil, imageBufferAttributes: nil,
-          compressedDataAllocator: nil, outputCallback: output, refcon: refcon,
-          compressionSessionOut: &session) == noErr,
-          let session,
-          VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering,
-            value: kCFBooleanFalse) == noErr,
-          VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime,
-            value: kCFBooleanTrue) == noErr else { return nil }
-        return session
-      },
-      uptime: uptime,
+      makeEncoder: makeEncoder, uptime: uptime,
       onState: { state in states.withLock { $0.append(state) } })
     return (producer, binding, states)
   }
 
+  private static func makeTestEncoder(
+    _ width: Int, _ height: Int, _ output: @escaping VTCompressionOutputCallback,
+    _ refcon: UnsafeMutableRawPointer?
+  ) -> VTCompressionSession? {
+    var session: VTCompressionSession?
+    guard VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
+      codecType: kCMVideoCodecType_H264, encoderSpecification: nil, imageBufferAttributes: nil,
+      compressedDataAllocator: nil, outputCallback: output, refcon: refcon,
+      compressionSessionOut: &session) == noErr, let session else { return nil }
+    guard
+      VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering,
+        value: kCFBooleanFalse) == noErr,
+      VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime,
+        value: kCFBooleanTrue) == noErr
+    else {
+      VTCompressionSessionInvalidate(session)
+      return nil
+    }
+    return session
+  }
+
   /// Every block the encoding queue was given before now has run.
+  @MainActor
   private func settle(_ producer: MacWindowVideoProducer) async {
     await withCheckedContinuation { continuation in producer.queue.async { continuation.resume() } }
   }
@@ -78,6 +90,85 @@ final class MacVideoRecoveryTests: XCTestCase {
     XCTAssertTrue(producer.ended)
     XCTAssertEqual(states.current.last?.state, "failed")
     XCTAssertEqual(states.current.last?.reason, "encoder-failed")
+  }
+
+  @MainActor
+  func testEncoderPreparationAttemptsTheWinningFallbackOnce() async throws {
+    let lowLatencyAttempts = Locked<[Bool]>([])
+    let (producer, _, _) = await fixture(makeEncoder: { width, height, _, configuration, output, refcon in
+      lowLatencyAttempts.withLock { $0.append(configuration.lowLatency) }
+      guard !configuration.lowLatency else { return nil }
+      return Self.makeTestEncoder(width, height, output, refcon)
+    })
+    defer { producer.stop() }
+    producer.configureRate(maxFps: 30, mode: .negotiated(cap: nil))
+
+    try await producer.prepareEncoder(width: 320, height: 240)
+
+    XCTAssertEqual(lowLatencyAttempts.current, [true, false])
+  }
+
+  @MainActor
+  func testSlowEncoderPreparationKeepsTheEncodingQueueHealthy() async throws {
+    let clock = Locked<TimeInterval>(0)
+    let entered = expectation(description: "encoder factory entered")
+    let release = DispatchSemaphore(value: 0)
+    let (producer, _, states) = await fixture(uptime: { clock.current }) {
+      width, height, _, _, output, refcon in
+      entered.fulfill()
+      guard release.wait(timeout: .now() + 5) == .success else { return nil }
+      return Self.makeTestEncoder(width, height, output, refcon)
+    }
+    defer { release.signal(); producer.stop() }
+    let preparing = Task { try await producer.prepareEncoder(width: 320, height: 240) }
+    await fulfillment(of: [entered], timeout: 2)
+
+    for second in [4.0, 8.0, 12.0] {
+      clock.withLock { $0 = second }
+      producer.checkLifecycle()
+      let responsive = expectation(description: "encoding queue responded at \(second)")
+      producer.queue.async { responsive.fulfill() }
+      await fulfillment(of: [responsive], timeout: 1)
+    }
+    XCTAssertFalse(producer.ended)
+    XCTAssertTrue(states.current.allSatisfy { $0.state != "failed" })
+
+    release.signal()
+    try await preparing.value
+  }
+
+  @MainActor
+  func testStopWhileCreatingAnEncoderInvalidatesTheLateSession() async throws {
+    let entered = expectation(description: "encoder factory entered")
+    let release = DispatchSemaphore(value: 0)
+    let created = Locked<VTCompressionSession?>(nil)
+    let (producer, _, states) = await fixture(makeEncoder: { width, height, _, _, output, refcon in
+      entered.fulfill()
+      guard release.wait(timeout: .now() + 5) == .success else { return nil }
+      let session = Self.makeTestEncoder(width, height, output, refcon)
+      created.withLock { $0 = session }
+      return session
+    })
+    defer { release.signal(); producer.stop() }
+    let preparing = Task { try await producer.prepareEncoder(width: 320, height: 240) }
+    await fulfillment(of: [entered], timeout: 2)
+
+    let stopped = expectation(description: "stop returned and the encoding queue drained")
+    DispatchQueue.global().async {
+      producer.stop()
+      producer.queue.async { stopped.fulfill() }
+    }
+    await fulfillment(of: [stopped], timeout: 1)
+    XCTAssertTrue(producer.ended)
+    XCTAssertEqual(states.current.map(\.state), ["stopped"])
+
+    release.signal()
+    try await preparing.value
+    let session = try XCTUnwrap(created.current)
+    XCTAssertEqual(
+      VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue),
+      kVTInvalidSessionErr)
+    XCTAssertEqual(states.current.map(\.state), ["stopped"])
   }
 
   @MainActor

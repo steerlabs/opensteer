@@ -40,12 +40,14 @@ function makeFakeCanvas() {
 
 /** A stand-in subscription: records what the decoder tells the link. */
 function makeFakeLink() {
+  const acknowledged: Array<{ epoch: number; sequence: number }> = [];
   const decoded: Array<{ epoch: number; sequence: number }> = [];
   let keyRequests = 0;
   let callbacks: MediaSubscriptionCallbacks | null = null;
   const handle: MediaSubscriptionHandle = {
     requestId: "sub_1",
     stream: 1,
+    acknowledged: (header) => acknowledged.push({ epoch: header.epoch, sequence: header.sequence }),
     decoded: (header) => decoded.push({ epoch: header.epoch, sequence: header.sequence }),
     requestKeyframe: () => {
       keyRequests += 1;
@@ -61,27 +63,21 @@ function makeFakeLink() {
     get callbacks() {
       return callbacks!;
     },
+    acknowledged,
     decoded,
     keyRequests: () => keyRequests,
   };
 }
 
-type FakeDecoder = {
-  state: string;
-  decoded: Array<{ type: string; timestamp: number }>;
-  output: (frame: unknown) => void;
-  error: (err: unknown) => void;
-};
-
 /** Stubs WebCodecs; returns every VideoDecoder created and a rAF queue to run by hand. */
-function stubWebCodecs() {
+function stubWebCodecs(outputAfterChunks?: number) {
   const rafQueue: Array<() => void> = [];
   vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
     rafQueue.push(cb);
     return rafQueue.length;
   });
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
-  const decoders: FakeDecoder[] = [];
+  const decoders: FakeVideoDecoder[] = [];
   class FakeEncodedVideoChunk {
     readonly type: string;
     readonly timestamp: number;
@@ -92,9 +88,20 @@ function stubWebCodecs() {
   }
   class FakeVideoDecoder {
     state = "unconfigured";
+    decodeQueueSize = 0;
+    throwOnDecode = false;
+    #keyRequired = true;
+    #onDequeue: (() => void) | undefined;
+    readonly #heldTimestamps: number[] = [];
     readonly decoded: Array<{ type: string; timestamp: number }> = [];
     readonly output: (frame: unknown) => void;
     readonly error: (err: unknown) => void;
+    readonly flush = vi.fn(async () => {
+      this.#keyRequired = true;
+      await Promise.resolve();
+      this.dequeue(this.decodeQueueSize);
+      for (const timestamp of this.#heldTimestamps.splice(0)) this.output(videoFrame(timestamp));
+    });
     constructor(init: { output: (frame: unknown) => void; error: (err: unknown) => void }) {
       this.output = init.output;
       this.error = init.error;
@@ -103,8 +110,26 @@ function stubWebCodecs() {
     configure() {
       this.state = "configured";
     }
+    addEventListener(_type: "dequeue", listener: () => void) {
+      this.#onDequeue = listener;
+    }
+    dequeue(count: number, notify = true) {
+      this.decodeQueueSize -= count;
+      if (notify) this.#onDequeue?.();
+    }
     decode(chunk: FakeEncodedVideoChunk) {
+      if (this.throwOnDecode) throw new Error("bad chunk");
+      if (this.#keyRequired && chunk.type !== "key")
+        throw new DOMException("key needed", "DataError");
+      this.#keyRequired = false;
+      this.decodeQueueSize += 1;
       this.decoded.push({ type: chunk.type, timestamp: chunk.timestamp });
+      if (outputAfterChunks !== undefined) {
+        this.#heldTimestamps.push(chunk.timestamp);
+        if (this.#heldTimestamps.length >= outputAfterChunks) {
+          this.output(videoFrame(this.#heldTimestamps.shift()!));
+        }
+      }
     }
     close() {
       this.state = "closed";
@@ -178,7 +203,7 @@ afterEach(() => {
 });
 
 describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () => {
-  it("ACKs at decoder output, never before, and paints only the newest frame per animation frame", () => {
+  it("returns credit in dequeue order and paints only the newest picture per animation frame", () => {
     const { rafQueue, decoders, videoFrame } = stubWebCodecs();
     const { canvas, drawImage } = makeFakeCanvas();
     const link = makeFakeLink();
@@ -192,16 +217,21 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     );
     link.callbacks.onConfig!(sampleConfig);
 
-    // Without a reference picture a delta is skipped (not acknowledged) and a keyframe is asked for.
+    // Without a reference picture a delta is dropped, releases credit and asks for a keyframe.
     decoder.onFrame(h264Header(0, false), new Uint8Array([0, 0, 0, 1, 0x41]));
     expect(link.keyRequests()).toBe(1);
+    expect(link.acknowledged.map((d) => d.sequence)).toEqual([0]);
     expect(decoders).toHaveLength(0);
 
     decoder.onFrame(h264Header(1, true), new Uint8Array([0, 0, 0, 1, 0x65]));
     decoder.onFrame(h264Header(2, false), new Uint8Array([0, 0, 0, 1, 0x41]));
     decoder.onFrame(h264Header(3, false), new Uint8Array([0, 0, 0, 1, 0x41]));
     expect(decoders[0]!.decoded.map((c) => c.type)).toEqual(["key", "delta", "delta"]);
+    expect(link.acknowledged.map((d) => d.sequence)).toEqual([0]);
+    decoders[0]!.dequeue(2);
+    expect(link.acknowledged.map((d) => d.sequence)).toEqual([0, 1, 2]);
     expect(link.decoded).toEqual([]);
+    expect(rafQueue).toEqual([]);
 
     const f1 = videoFrame(1);
     const f2 = videoFrame(2);
@@ -209,7 +239,10 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     decoders[0]!.output(f1);
     expect(link.decoded).toEqual([{ epoch: 1, sequence: 1 }]);
     decoders[0]!.output(f2);
+    // The last picture arrives before the dequeue event.
+    decoders[0]!.dequeue(1, false);
     decoders[0]!.output(f3);
+    expect(link.acknowledged.map((d) => d.sequence)).toEqual([0, 1, 2, 3]);
     expect(link.decoded.map((d) => d.sequence)).toEqual([1, 2, 3]);
     expect(f1.close).toHaveBeenCalledOnce();
     expect(f2.close).toHaveBeenCalledOnce();
@@ -227,27 +260,175 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     decoder.dispose();
   });
 
-  it("recovers from a decoder error by asking for a keyframe and waiting for it", () => {
-    const { decoders, videoFrame } = stubWebCodecs();
-    const { canvas } = makeFakeCanvas();
+  it.each(["async error", "synchronous throw"])(
+    "releases dropped credit on %s and recovers from the next keyframe",
+    (failure) => {
+      const { decoders, videoFrame } = stubWebCodecs();
+      const { canvas } = makeFakeCanvas();
+      const link = makeFakeLink();
+      const decoder = new StreamCanvasDecoder("s3", canvas, () => undefined, link.subscribe, 1280);
+
+      decoder.onFrame(h264Header(1, true), new Uint8Array([0, 0, 0, 1, 0x65]));
+      decoders[0]!.throwOnDecode = failure === "synchronous throw";
+      decoder.onFrame(h264Header(2, false), new Uint8Array([0, 0, 0, 1, 0x41]));
+      if (failure === "async error") decoders[0]!.error(new Error("decode-boom"));
+      expect(link.keyRequests()).toBe(1);
+      expect(decoders[0]!.state).toBe("closed");
+      // Output of the dead decoder acknowledges nothing.
+      decoders[0]!.output(videoFrame(2));
+      expect(link.decoded).toEqual([]);
+      expect(link.acknowledged.map((d) => d.sequence)).toEqual([1, 2]);
+
+      decoder.onFrame(h264Header(3, false), new Uint8Array([0, 0, 0, 1, 0x41]));
+      expect(decoders).toHaveLength(1);
+      expect(link.acknowledged.map((d) => d.sequence)).toEqual([1, 2, 3]);
+      decoder.onFrame(h264Header(4, true), new Uint8Array([0, 0, 0, 1, 0x65]));
+      expect(decoders).toHaveLength(2);
+      decoders[0]!.error(new Error("late error"));
+      expect(decoders[1]!.state).toBe("configured");
+      decoders[1]!.dequeue(1, false);
+      decoders[1]!.output(videoFrame(decoders[1]!.decoded.at(-1)!.timestamp));
+      expect(link.decoded).toEqual([{ epoch: 1, sequence: 4 }]);
+      decoder.dispose();
+    },
+  );
+
+  it("returns credit when a JPEG decode fails and keeps waiting for a picture", async () => {
+    vi.stubGlobal("createImageBitmap", vi.fn().mockRejectedValue(new Error("bad JPEG")));
+    const { canvas, drawImage } = makeFakeCanvas();
     const link = makeFakeLink();
-    const decoder = new StreamCanvasDecoder("s3", canvas, () => undefined, link.subscribe, 1280);
-
-    decoder.onFrame(h264Header(1, true), new Uint8Array([0, 0, 0, 1, 0x65]));
-    decoder.onFrame(h264Header(2, false), new Uint8Array([0, 0, 0, 1, 0x41]));
-    decoders[0]!.error(new Error("decode-boom"));
-    expect(link.keyRequests()).toBe(1);
-    expect(decoders[0]!.state).toBe("closed");
-    // Output of the dead decoder acknowledges nothing.
-    decoders[0]!.output(videoFrame(2));
+    const decoder = new StreamCanvasDecoder("s", canvas, () => undefined, link.subscribe, 1280);
+    decoder.onFrame({ ...h264Header(1, true), codec: MediaCodec.JPEG }, jpegBytes);
+    await vi.waitFor(() => expect(link.acknowledged).toEqual([{ epoch: 1, sequence: 1 }]));
     expect(link.decoded).toEqual([]);
+    expect(link.keyRequests()).toBe(1);
+    expect(drawImage).not.toHaveBeenCalled();
+    decoder.dispose();
+  });
 
-    decoder.onFrame(h264Header(3, false), new Uint8Array([0, 0, 0, 1, 0x41]));
-    expect(decoders).toHaveLength(1);
-    decoder.onFrame(h264Header(4, true), new Uint8Array([0, 0, 0, 1, 0x65]));
-    expect(decoders).toHaveLength(2);
-    decoders[1]!.output(videoFrame(decoders[1]!.decoded.at(-1)!.timestamp));
-    expect(link.decoded).toEqual([{ epoch: 1, sequence: 4 }]);
+  it("paints forward during overlapping JPEG decodes", async () => {
+    const first = Promise.withResolvers<ImageBitmap>();
+    const second = Promise.withResolvers<ImageBitmap>();
+    const third = Promise.withResolvers<ImageBitmap>();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+        .mockReturnValueOnce(third.promise),
+    );
+    const { canvas, drawImage } = makeFakeCanvas();
+    const link = makeFakeLink();
+    const decoder = new StreamCanvasDecoder("s", canvas, () => undefined, link.subscribe, 1280);
+    const receive = (sequence: number, epoch: number) =>
+      decoder.onFrame({ ...h264Header(sequence, true, epoch), codec: MediaCodec.JPEG }, jpegBytes);
+    const firstBitmap = { width: 1280, height: 800, close: vi.fn() };
+    const secondBitmap = { width: 1280, height: 800, close: vi.fn() };
+    const thirdBitmap = { width: 1280, height: 800, close: vi.fn() };
+
+    receive(10, 1);
+    receive(11, 1);
+    first.resolve(firstBitmap);
+    await first.promise;
+    expect(drawImage).toHaveBeenCalledExactlyOnceWith(firstBitmap, 0, 0, 1280, 800);
+
+    receive(1, 2);
+    third.resolve(thirdBitmap);
+    await third.promise;
+    second.resolve(secondBitmap);
+    await second.promise;
+    expect(drawImage.mock.calls.map(([bitmap]) => bitmap)).toEqual([firstBitmap, thirdBitmap]);
+    expect(link.decoded).toEqual([
+      { epoch: 1, sequence: 10 },
+      { epoch: 2, sequence: 1 },
+    ]);
+    expect(link.acknowledged).toEqual([{ epoch: 1, sequence: 11 }]);
+    for (const bitmap of [firstBitmap, secondBitmap, thirdBitmap]) {
+      expect(bitmap.close).toHaveBeenCalledOnce();
+    }
+    decoder.dispose();
+  });
+
+  it("keeps a deferred JPEG keyframe retry when an older JPEG finishes painting, and cancels when a newer one does", async () => {
+    vi.useFakeTimers();
+    try {
+      const decodes = Array.from({ length: 5 }, () => Promise.withResolvers<ImageBitmap>());
+      let next = 0;
+      vi.stubGlobal(
+        "createImageBitmap",
+        vi.fn(() => decodes[next++]!.promise),
+      );
+      const { canvas, drawImage } = makeFakeCanvas();
+      const link = makeFakeLink();
+      const decoder = new StreamCanvasDecoder("s", canvas, () => undefined, link.subscribe, 1280);
+      const receive = (sequence: number) =>
+        decoder.onFrame({ ...h264Header(sequence, true), codec: MediaCodec.JPEG }, jpegBytes);
+
+      // JPEG 1 fails immediately -> consumes KEYREQ #1 and opens the 1 s throttle window.
+      receive(1);
+      decodes[0]!.reject(new Error("corrupt-1"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(link.keyRequests()).toBe(1);
+
+      // JPEG 3 and JPEG 4 overlap inside the throttle window; JPEG 4 fails first, then older JPEG 3 paints.
+      receive(3);
+      receive(4);
+      decodes[2]!.reject(new Error("corrupt-4"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(link.keyRequests()).toBe(1);
+
+      const bitmap3 = { width: 1280, height: 800, close: vi.fn() };
+      decodes[1]!.resolve(bitmap3);
+      await decodes[1]!.promise;
+      await Promise.resolve();
+      expect(drawImage).toHaveBeenCalledTimes(1);
+
+      // Older JPEG 3 must not cancel JPEG 4's deferred retry.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(link.keyRequests()).toBe(2);
+
+      // JPEG 5 fails inside the new throttle window, then newer JPEG 6 paints and cancels the retry.
+      receive(5);
+      decodes[3]!.reject(new Error("corrupt-5"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(link.keyRequests()).toBe(2);
+
+      receive(6);
+      const bitmap6 = { width: 1280, height: 800, close: vi.fn() };
+      decodes[4]!.resolve(bitmap6);
+      await decodes[4]!.promise;
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(link.keyRequests()).toBe(2);
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      decoder.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases credit for all pending JPEGs when the picture is withheld", async () => {
+    const bitmapDecode = Promise.withResolvers<ImageBitmap>();
+    vi.stubGlobal("createImageBitmap", vi.fn().mockReturnValue(bitmapDecode.promise));
+    const { canvas, drawImage } = makeFakeCanvas();
+    const link = makeFakeLink();
+    const decoder = new StreamCanvasDecoder("s", canvas, () => undefined, link.subscribe, 1280);
+    for (const sequence of [1, 2]) {
+      decoder.onFrame({ ...h264Header(sequence, true), codec: MediaCodec.JPEG }, jpegBytes);
+    }
+    link.callbacks.onState!({ phase: "protected", stale: true, reason: "minimized" });
+    expect(link.acknowledged.map((header) => header.sequence)).toEqual([1, 2]);
+
+    const bitmap = { width: 1280, height: 800, close: vi.fn() };
+    bitmapDecode.resolve(bitmap);
+    await bitmapDecode.promise;
+    expect(bitmap.close).toHaveBeenCalledTimes(2);
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(link.acknowledged).toHaveLength(2);
     decoder.dispose();
   });
 
@@ -389,12 +570,165 @@ function workerSurface(
     /** Runs the newest decoder's output for the last chunk it was given. */
     output: () => {
       const latest = stubs.decoders.at(-1)!;
+      latest.dequeue(latest.decodeQueueSize, false);
       latest.output(stubs.videoFrame(latest.decoded.at(-1)!.timestamp));
     },
   };
 }
 
 describe("a worker surface is stale until a frame of its subscription is decoded", () => {
+  it("keeps returning credit while the decoder holds pictures", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.state());
+    for (const sequence of [1, 2, 3, 4, 5, 6]) {
+      s.deliver(s.record.keyframe(sequence));
+      stubs.decoders[0]!.dequeue(1);
+    }
+    const acks = () => s.sent.filter((r) => r.type === MediaRecordType.ACK);
+    expect(acks().map((ack) => ack.sequence)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "none", stale: true });
+    expect(stubs.rafQueue).toEqual([]);
+    stubs.decoders[0]!.output(stubs.videoFrame(1));
+    expect(s.snapshots.at(-1)?.stale).toBe(false);
+    expect(acks()).toHaveLength(6);
+    s.decoder.dispose();
+  });
+
+  it("flushes a static window's only keyframe and waits for a new key before decoding deltas", async () => {
+    vi.useFakeTimers();
+    try {
+      const stubs = stubWebCodecs(5);
+      const s = workerSurface(stubs);
+      s.show();
+      s.deliver(s.record.open());
+      s.deliver(s.record.state());
+      s.deliver(s.record.keyframe());
+      const decoder = stubs.decoders[0]!;
+      decoder.dequeue(1);
+      expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "none", stale: true });
+      expect(stubs.rafQueue).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(decoder.flush).toHaveBeenCalledOnce();
+      expect(stubs.rafQueue).toHaveLength(1);
+      stubs.rafQueue[0]!();
+      expect(s.drawImage).toHaveBeenCalledOnce();
+      expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "frame", stale: false });
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(s.snapshots.some((snapshot) => snapshot.reason === "no-picture")).toBe(false);
+      const keyRequests = () => s.sent.filter((record) => record.type === MediaRecordType.KEYREQ);
+      expect(keyRequests()).toEqual([]);
+
+      s.deliver(
+        encodeFrameRecord(
+          { ...h264Header(2, false), stream: 7 },
+          new Uint8Array([0, 0, 0, 1, 0x41]),
+        ),
+      );
+      expect(keyRequests()).toHaveLength(1);
+      expect(
+        s.sent.filter((record) => record.type === MediaRecordType.ACK).map((ack) => ack.sequence),
+      ).toEqual([1, 2]);
+      expect(decoder.state).toBe("configured");
+      expect(decoder.decoded.map((chunk) => chunk.type)).toEqual(["key"]);
+      expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "frame", stale: false });
+
+      // Delivering the replacement keyframe for a quiet update also settles and paints.
+      s.deliver(s.record.keyframe(3));
+      decoder.dequeue(1);
+      expect(
+        s.sent.filter((record) => record.type === MediaRecordType.ACK).map((ack) => ack.sequence),
+      ).toEqual([1, 2, 3]);
+      expect(stubs.rafQueue).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(decoder.flush).toHaveBeenCalledTimes(2);
+      expect(stubs.rafQueue).toHaveLength(2);
+      stubs.rafQueue[1]!();
+      expect(s.drawImage).toHaveBeenCalledTimes(2);
+      expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "frame", stale: false });
+
+      // A second quiet update within the 1 s keyframe throttle schedules a deferred KEYREQ.
+      s.deliver(
+        encodeFrameRecord(
+          { ...h264Header(4, false), stream: 7 },
+          new Uint8Array([0, 0, 0, 1, 0x41]),
+        ),
+      );
+      expect(
+        s.sent.filter((record) => record.type === MediaRecordType.ACK).map((ack) => ack.sequence),
+      ).toEqual([1, 2, 3, 4]);
+      expect(keyRequests()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(keyRequests()).toHaveLength(2);
+
+      s.deliver(s.record.keyframe(5));
+      decoder.dequeue(1);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(decoder.flush).toHaveBeenCalledTimes(3);
+      expect(stubs.rafQueue).toHaveLength(3);
+      stubs.rafQueue[2]!();
+      expect(s.drawImage).toHaveBeenCalledTimes(3);
+
+      // A keyframe arriving before a deferred KEYREQ fires cancels the pending retry.
+      s.deliver(
+        encodeFrameRecord(
+          { ...h264Header(6, false), stream: 7 },
+          new Uint8Array([0, 0, 0, 1, 0x41]),
+        ),
+      );
+      expect(keyRequests()).toHaveLength(2);
+      s.deliver(s.record.keyframe(7));
+      decoder.dequeue(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(keyRequests()).toHaveLength(2);
+      expect(decoder.flush).toHaveBeenCalledTimes(4);
+      expect(stubs.rafQueue).toHaveLength(4);
+      stubs.rafQueue[3]!();
+      expect(s.drawImage).toHaveBeenCalledTimes(4);
+      s.decoder.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops buffered output when a retry reopens with the same frame numbering", () => {
+    vi.useFakeTimers();
+    try {
+      const stubs = stubWebCodecs();
+      const s = workerSurface(stubs);
+      s.show();
+      s.deliver(s.record.open());
+      s.deliver(s.record.keyframe());
+      const old = stubs.decoders[0]!;
+      old.dequeue(1);
+      s.deliver(
+        encodeControlRecord({
+          type: MediaRecordType.CLOSE,
+          stream: 7,
+          body: { reason: "producer-lost", code: 1013, tryAgain: true },
+        }),
+      );
+      vi.advanceTimersByTime(250);
+      expect(old.flush).not.toHaveBeenCalled();
+      s.deliver(s.record.open());
+      s.deliver(s.record.keyframe());
+      const late = stubs.videoFrame(old.decoded[0]!.timestamp);
+      old.output(late);
+      expect(late.close).toHaveBeenCalledOnce();
+      expect(s.snapshots.at(-1)).toMatchObject({ stale: true, picture: "none" });
+      expect(stubs.rafQueue).toEqual([]);
+      s.output();
+      expect(s.snapshots.at(-1)?.stale).toBe(false);
+      s.decoder.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const orders = [
     ["config", "state", "poster", "keyframe"],
     ["keyframe", "config", "state", "poster"],
@@ -593,10 +927,13 @@ describe("a worker surface of a Mac window's display target", () => {
     stubImageBitmaps();
     const stubs = stubWebCodecs();
     const s = drawnWindow(stubs);
+    s.deliver(keyframe(2));
     s.deliver(
       control(MediaRecordType.STATE, { state: "protected", epoch: 5, reason: "minimized" }),
     );
     expect(s.clearRect).toHaveBeenCalled();
+    const acks = () => s.sent.filter((r) => r.type === MediaRecordType.ACK);
+    expect(acks().at(-1)).toMatchObject({ sequence: 2 });
     expect(s.snapshots.at(-1)).toMatchObject({
       phase: "protected",
       reason: "minimized",
@@ -613,18 +950,16 @@ describe("a worker surface of a Mac window's display target", () => {
     const drawn = s.drawImage.mock.calls.length;
     const decoded = stubs.decoders.at(-1)!.decoded.length;
     s.deliver(s.record.poster());
-    s.deliver(keyframe(2));
+    s.deliver(keyframe(3));
     await Promise.resolve();
     await Promise.resolve();
     expect(s.drawImage.mock.calls.length).toBe(drawn);
     expect(stubs.decoders.at(-1)!.decoded.length).toBe(decoded);
-    expect(s.sent.filter((r) => r.type === MediaRecordType.ACK).at(-1)).toMatchObject({
-      sequence: 2,
-    });
-    expect(s.snapshots.at(-1)?.picture).toBe("none");
+    expect(acks().at(-1)).toMatchObject({ sequence: 3 });
+    expect(s.snapshots.at(-1)).toMatchObject({ picture: "none", stale: true });
     // Live again, the next keyframe draws.
     s.deliver(control(MediaRecordType.STATE, { state: "live", epoch: 5 }));
-    s.deliver(keyframe(3));
+    s.deliver(keyframe(4));
     s.output();
     stubs.rafQueue.at(-1)!();
     expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "frame" });

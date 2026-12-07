@@ -47,8 +47,9 @@ export function mediaRouter(
     onProducerState: (stream, state) => {
       if (stream.target.kind === "display") display?.()?.onProducerState?.(stream, state);
     },
-    onProducerFailure: (stream, reason) => {
-      if (stream.target.kind === "display") display?.()?.onProducerFailure?.(stream, reason);
+    onProducerFailure: (stream, reason, terminalState) => {
+      if (stream.target.kind === "display")
+        display?.()?.onProducerFailure?.(stream, reason, terminalState);
     },
   };
 }

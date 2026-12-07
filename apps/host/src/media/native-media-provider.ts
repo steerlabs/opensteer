@@ -284,6 +284,7 @@ export class NativeMediaProvider
         producerId: `${window.fence.runnerId}:integrations`,
         state: "starting",
         warmPolicy: "provider",
+        firstPictureTimeoutMs: Math.max(0, window.deadline - this.#now()),
         onAttached: (request) => {
           membership = { request, witness };
           this.#attach(membership);
@@ -581,26 +582,36 @@ export class NativeMediaProvider
     const group = this.#groups.get(request.stream);
     if (!group || group.capture) throw new Error("Display membership ended");
     const runnerId = group.window.fence.runnerId;
-    const deadline = this.#now() + capacityWaitMs;
-    let captures = this.#machineCaptures(runnerId);
-    while (captures.length >= macDisplayMaxWindows || this.#drainingEarlierFence(captures, group)) {
-      const warm = captures
-        .filter((capture) => capture.phase === "warm")
-        .sort((a, b) => a.warmUntil - b.warmUntil)[0];
-      if (warm && captures.length >= macDisplayMaxWindows) this.#retire(warm, "warm-capacity");
-      const retiring = this.#machineCaptures(runnerId).filter(
-        (capture) => capture.phase === "retiring",
+    let capacityDeadline: number | undefined;
+    for (;;) {
+      const captures = this.#machineCaptures(runnerId);
+      const atCapacity = captures.length >= macDisplayMaxWindows;
+      let deadline = group.window.deadline;
+      if (atCapacity) {
+        capacityDeadline ??= this.#now() + capacityWaitMs;
+        deadline = Math.min(deadline, capacityDeadline);
+        const warm = captures
+          .filter((capture) => capture.phase === "warm")
+          .sort((a, b) => a.warmUntil - b.warmUntil)[0];
+        if (warm) this.#retire(warm, "warm-capacity");
+      }
+      const draining = captures.filter(
+        (capture) =>
+          capture.phase === "retiring" &&
+          (atCapacity ||
+            capture.group.window.targetKey === group.window.targetKey ||
+            !sameRunnerAuxiliaryFence(capture.group.window.fence, group.window.fence)),
       );
+      if (!atCapacity && !draining.length) break;
       const remaining = deadline - this.#now();
-      const slotAvailable =
-        remaining > 0 && retiring.length > 0 && (await this.#awaitSlot(retiring, remaining));
+      if (remaining <= 0 || !draining.length) {
+        const reason = atCapacity ? "capacity" : "capture-timeout";
+        this.#failOwnerSources(group.window, this.#ownerSources(group), reason);
+        throw new Error(reason);
+      }
+      await this.#awaitStop(draining, remaining);
       if (this.#groups.get(group.handle) !== group || !this.#current(group.window))
         throw new Error("Display membership ended");
-      if (!slotAvailable) {
-        this.#failOwnerSources(group, "capacity");
-        throw new Error("capacity");
-      }
-      captures = this.#machineCaptures(runnerId);
     }
     const witnesses = [...group.members]
       .map(({ witness }) => witness)
@@ -656,27 +667,19 @@ export class NativeMediaProvider
     this.#demand(capture);
   }
 
-  #drainingEarlierFence(captures: readonly Capture[], group: Group): boolean {
-    return captures.some(
-      (capture) =>
-        capture.phase === "retiring" &&
-        !sameRunnerAuxiliaryFence(capture.group.window.fence, group.window.fence),
-    );
-  }
-
   #machineCaptures(runnerId: RunnerId): Capture[] {
     return [...this.#captures.values()].filter(
       ({ group }) => group.window.fence.runnerId === runnerId,
     );
   }
 
-  async #awaitSlot(retiring: readonly Capture[], timeoutMs: number): Promise<boolean> {
+  async #awaitStop(retiring: readonly Capture[], timeoutMs: number): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await Promise.race([
-        ...retiring.map(({ stopped }) => stopped.promise.then(() => true)),
-        new Promise<false>((resolve) => {
-          timer = setTimeout(() => resolve(false), timeoutMs);
+      await Promise.race([
+        ...retiring.map(({ stopped }) => stopped.promise),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
         }),
       ]);
     } finally {
@@ -690,18 +693,19 @@ export class NativeMediaProvider
     else this.#groups.delete(request.stream);
   }
 
-  #retire(capture: Capture, reason: string, confirmed = false): void {
+  #retire(capture: Capture, reason: string, { confirmed = false, failed = false } = {}): void {
     if (capture.phase === "retiring") return;
     capture.phase = "retiring";
     const { group } = capture;
+    group.members.clear();
     this.#groups.delete(group.handle);
     if (this.#targets.get(group.window.targetKey) === capture)
       this.#targets.delete(group.window.targetKey);
     this.#clearWarm(capture);
-    // A normal end keeps the window's still; a lost producer or a Home stopping does not.
-    if (reason === "producer-lost" || reason === "host-shutdown") this.#purge(capture);
+    if (failed || reason === "producer-lost" || reason === "host-shutdown") this.#purge(capture);
     this.#publish(capture);
-    this.#options.media.retireStream(group.handle, reason);
+    if (failed) this.#options.media.retireStream(group.handle, reason, { failed: true });
+    else this.#options.media.retireStream(group.handle, reason);
     if (!confirmed) this.#sendStop(capture);
   }
 
@@ -841,12 +845,15 @@ export class NativeMediaProvider
     if (event.type === "runner.integrations.media.stopped") {
       const expectedFence = capture.stopFence ?? capture.group.window.fence;
       if (!sameRunnerAuxiliaryFence(expectedFence, event)) return;
-      this.#retire(capture, "producer-lost", true);
+      if (capture.phase !== "retiring" && event.reason !== undefined)
+        this.#failCapture(capture, event.reason, true);
+      else this.#retire(capture, "producer-lost", { confirmed: true });
       this.#captures.delete(event.streamId);
       this.#clearStop(capture);
       capture.stopped.resolve();
       return;
     }
+    if (capture.phase === "retiring") return;
     const { group } = capture;
     if (group.window.runnerId !== runnerId || !sameRunnerAuxiliaryFence(group.window.fence, event))
       return;
@@ -940,24 +947,38 @@ export class NativeMediaProvider
     this.#publish(capture);
   }
 
-  onProducerFailure(stream: MediaStreamIdentity, reason: string): void {
-    if (reason === "device-restarting" || reason === "producer-lost" || reason === "uplink-closed")
-      return;
+  onProducerFailure(stream: MediaStreamIdentity, reason: string, terminalState?: true): void {
     const group = this.#groups.get(stream.stream);
     if (!group) return;
-    const parsed = DisplayStreamReasonSchema.safeParse(reason);
-    this.#failOwnerSources(group, parsed.success ? parsed.data : "capture-failed");
+    if (terminalState && group.capture) this.#failCapture(group.capture, reason);
+    else this.#failOwnerSources(group.window, this.#ownerSources(group), reason);
   }
 
-  #failOwnerSources(group: Group, reason: DisplayStreamReason): void {
-    if (!this.#current(group.window)) return;
+  #failCapture(capture: Capture, reason: string, confirmed = false): void {
+    const { group } = capture;
+    const owners = this.#ownerSources(group);
+    this.#retire(capture, reason, { confirmed, failed: true });
+    this.#failOwnerSources(group.window, owners, reason);
+  }
+
+  #ownerSources(group: Group): OwnerSource[] {
     const witnesses = [...group.members]
       .map(({ witness }) => witness)
       .filter((witness) => this.#witnessCurrent(witness));
-    for (const source of this.#sources(witnesses)) {
-      if (source.kind === "owner-view")
-        this.#options.computerViews.endDisplaySource(source, group.window.runnerId, reason);
-    }
+    return this.#sources(witnesses).filter((source) => source.kind === "owner-view");
+  }
+
+  #failOwnerSources(window: ResolvedWindow, owners: readonly OwnerSource[], reason: string): void {
+    if (reason === "device-restarting" || reason === "producer-lost" || reason === "uplink-closed")
+      return;
+    if (!owners.length || !this.#current(window)) return;
+    const parsed = DisplayStreamReasonSchema.safeParse(reason);
+    for (const source of owners)
+      this.#options.computerViews.endDisplaySource(
+        source,
+        window.runnerId,
+        parsed.success ? parsed.data : "capture-failed",
+      );
   }
 
   onPoster(poster: MediaStreamPoster): void {

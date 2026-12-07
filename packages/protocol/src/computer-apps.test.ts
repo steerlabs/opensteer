@@ -588,6 +588,7 @@ describe("native media integrations frames", () => {
   ];
   const events = [
     { type: "runner.integrations.media.stopped", streamId },
+    { type: "runner.integrations.media.stopped", streamId, reason: "encoder-failed" },
     { type: "runner.integrations.media.uplink.request" },
   ];
 
@@ -606,6 +607,17 @@ describe("native media integrations frames", () => {
         expect(schema.safeParse({ ...frame }).success).toBe(false);
       }
     }
+  });
+
+  it("rejects an unknown failure reason on a stop receipt", () => {
+    expect(
+      IntegrationsModuleEventSchema.safeParse({
+        ...fence,
+        type: "runner.integrations.media.stopped",
+        streamId,
+        reason: "unknown-failure",
+      }).success,
+    ).toBe(false);
   });
 
   it("bounds the handle, limits and sources, and never carries a tab", () => {

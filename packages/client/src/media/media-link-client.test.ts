@@ -100,11 +100,11 @@ function view() {
 
 const open = (stream: number, requestId: string) =>
   encodeControlRecord({ type: MediaRecordType.OPEN, stream, body: { requestId } });
-const state = (stream: number, value: MediaStreamLifecycleState, reason?: string) =>
+const state = (stream: number, value: MediaStreamLifecycleState, reason?: string, epoch = 1) =>
   encodeControlRecord({
     type: MediaRecordType.STATE,
     stream,
-    body: { state: value, epoch: 1, ...(reason ? { reason } : {}) },
+    body: { state: value, epoch, ...(reason ? { reason } : {}) },
   });
 const config = (stream: number, displayWindow = false) =>
   encodeControlRecord({
@@ -300,6 +300,7 @@ describe("MediaLinkClient", () => {
     h.deliver(open(3, h.lastRequestId()));
     expect(v.last()).toEqual({ phase: "connecting", stale: true });
     const acksBefore = h.of(MediaRecordType.ACK).length;
+    handle.acknowledged(v.frames[1]!);
     handle.decoded(v.frames[1]!);
     expect(v.last()?.stale).toBe(true);
     // A keyframe of another stream handle never counts either.
@@ -318,7 +319,7 @@ describe("MediaLinkClient", () => {
     });
   });
 
-  it("asks for a keyframe at 1 s and fails with no-picture at 6 s when the Host says nothing", () => {
+  it("asks for a keyframe at 1 s and fails at 6 s while frames are ACKed without picture output", () => {
     const h = harness();
     const v = view();
     const handle = h.client.subscribe({
@@ -330,6 +331,10 @@ describe("MediaLinkClient", () => {
     h.open();
     h.deliver(open(5, h.lastRequestId()));
     h.deliver(state(5, "starting"));
+    h.deliver(frame(5, 1, true));
+    handle.acknowledged(v.frames[0]!);
+    expect(h.of(MediaRecordType.ACK).map((ack) => ack.sequence)).toEqual([1]);
+    expect(v.last()).toEqual({ phase: "connecting", stale: true });
     vi.advanceTimersByTime(999);
     expect(h.of(MediaRecordType.KEYREQ)).toEqual([]);
     vi.advanceTimersByTime(1);
@@ -356,11 +361,40 @@ describe("MediaLinkClient", () => {
     // The first decoded frame ends the failure and the watchdog for good.
     h.deliver(open(5, h.lastRequestId()));
     h.deliver(frame(5, 1, true));
-    handle.decoded(v.frames[0]!);
+    handle.acknowledged(v.frames[1]!);
+    expect(v.last()).toEqual({ phase: "failed", reason: "no-picture", stale: true });
+    handle.decoded(v.frames[1]!);
     expect(v.last()).toEqual({ phase: "connecting", stale: false });
     vi.advanceTimersByTime(60_000);
     expect(v.last()).toEqual({ phase: "connecting", stale: false });
     expect(h.of(MediaRecordType.KEYREQ)).toHaveLength(1);
+  });
+
+  it("rearms KEYREQ on a retryable OPEN while keeping the original no-picture deadline", () => {
+    const h = harness();
+    const v = view();
+    const handle = h.client.subscribe({
+      target: tabTarget("tab_w"),
+      mode: "watch",
+      viewLongSide: 800,
+      callbacks: v.callbacks,
+    });
+    h.open();
+    h.deliver(open(5, h.lastRequestId()));
+    vi.advanceTimersByTime(1_500);
+    h.deliver(close(5, { reason: "producer-lost", code: 1013, tryAgain: true }));
+    vi.advanceTimersByTime(500);
+    h.deliver(open(6, h.lastRequestId()));
+    h.deliver(frame(6, 1, true));
+    handle.acknowledged(v.frames[0]!);
+    vi.advanceTimersByTime(999);
+    expect(h.of(MediaRecordType.KEYREQ).map((request) => request.stream)).toEqual([5]);
+    vi.advanceTimersByTime(1);
+    expect(h.of(MediaRecordType.KEYREQ).map((request) => request.stream)).toEqual([5, 6]);
+    vi.advanceTimersByTime(2_999);
+    expect(v.last()).toEqual({ phase: "connecting", stale: true });
+    vi.advanceTimersByTime(1);
+    expect(v.last()).toEqual({ phase: "failed", reason: "no-picture", stale: true });
   });
 
   it("reports the Host's failure at once and never runs the watchdog after the first frame", () => {
@@ -455,10 +489,13 @@ describe("MediaLinkClient", () => {
     expect(thumb.last()).toEqual({ phase: "live", stale: true });
 
     h.deliver(frame(4, 2));
-    mainHandle.decoded(main.frames[1]!);
+    mainHandle.acknowledged(main.frames[1]!);
+    expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1]);
+    thumbHandle.acknowledged(thumb.frames[0]!);
+    expect(thumb.last()).toEqual({ phase: "live", stale: true });
     h.deliver(frame(4, 3, true));
     mainHandle.decoded(main.frames[2]!);
-    // The thumbnail skipped delta 2 and decodes keyframe 3.
+    // The thumbnail dropped delta 2 and gets its first picture from keyframe 3.
     thumbHandle.decoded(thumb.frames[1]!);
     expect(thumb.last()).toEqual({ phase: "live", stale: false });
     // Each frame is acknowledged once, after every view finished or skipped it.
@@ -671,14 +708,21 @@ describe("MediaLinkClient", () => {
       h.deliver(frame(7, 2, true));
       expect(tab.frames.map((f) => f.sequence)).toEqual([1, 2]);
       expect(task.frames.map((f) => f.sequence)).toEqual([2]);
+      tabHandle.acknowledged(tab.frames[1]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1]);
+      taskHandle.acknowledged(task.frames[0]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2]);
+      expect(task.last()).toEqual({ phase: "live", stale: true });
       taskHandle.decoded(task.frames[0]!);
       expect(task.last()).toEqual({ phase: "live", stale: false });
-      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1]);
-      tabHandle.decoded(tab.frames[1]!);
       expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2]);
+
+      // A late picture must never move a local consumer's cumulative credit backwards.
+      h.deliver(frame(7, 3));
+      tabHandle.acknowledged(tab.frames[2]!);
       tabHandle.decoded(tab.frames[1]!);
-      taskHandle.decoded(task.frames[0]!);
-      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2]);
+      taskHandle.acknowledged(task.frames[1]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3]);
 
       // STATE and posters reach every consumer.
       h.deliver(state(7, "starting"));
@@ -687,7 +731,10 @@ describe("MediaLinkClient", () => {
       h.deliver(poster(7));
       expect([tab.posters, task.posters]).toEqual([2, 2]);
 
-      // The Home ends the task alias alone: the tab keeps its picture and its frames.
+      // The Home ends the task alias alone, releasing the credit it was still holding.
+      h.deliver(frame(7, 4));
+      tabHandle.acknowledged(tab.frames[3]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3]);
       h.deliver(
         close(7, {
           requestId: taskRequest,
@@ -698,12 +745,9 @@ describe("MediaLinkClient", () => {
       );
       expect(task.last()).toEqual({ phase: "connecting", stale: true });
       expect(tab.last()).toEqual({ phase: "connecting", stale: false });
-      h.deliver(frame(7, 3));
-      expect(tab.frames.map((f) => f.sequence)).toEqual([1, 2, 3]);
-      expect(task.frames.map((f) => f.sequence)).toEqual([2]);
-      // Only the ended consumer could hold frame 3 back: the tab's word acknowledges it.
-      tabHandle.decoded(tab.frames[2]!);
-      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3]);
+      expect(tab.frames.map((f) => f.sequence)).toEqual([1, 2, 3, 4]);
+      expect(task.frames.map((f) => f.sequence)).toEqual([2, 3, 4]);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3, 4]);
       // It subscribes again by its own source, and the Home resolves it again.
       vi.advanceTimersByTime(250);
       expect(h.of(MediaRecordType.SUBSCRIBE).at(-1)?.body.target).toEqual(
@@ -721,11 +765,11 @@ describe("MediaLinkClient", () => {
           body: { stream: 7, requestId: tabRequest },
         },
       ]);
-      h.deliver(frame(7, 4, true));
-      expect(task.frames.map((f) => f.sequence)).toEqual([2, 4]);
-      expect(tab.frames.map((f) => f.sequence)).toEqual([1, 2, 3]);
-      taskHandle.decoded(task.frames[1]!);
-      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3, 4]);
+      h.deliver(frame(7, 5, true));
+      expect(task.frames.map((f) => f.sequence)).toEqual([2, 3, 4, 5]);
+      expect(tab.frames.map((f) => f.sequence)).toEqual([1, 2, 3, 4]);
+      taskHandle.decoded(task.frames[3]!);
+      expect(h.of(MediaRecordType.ACK).map((a) => a.sequence)).toEqual([1, 2, 3, 4, 5]);
 
       // The handle's state goes with its last consumer: a later subscription opened on the same
       // handle number replays nothing of it.
@@ -811,6 +855,56 @@ describe("MediaLinkClient", () => {
       h.deliver(frame(7, 2, true));
       handle.decoded(v.frames[1]!);
       expect(v.last()).toEqual({ phase: "live", stale: false });
+    });
+
+    it("returns credit for pre-protection frames while waiting for a new picture", () => {
+      const h = harness();
+      const v = view();
+      const handle = h.client.subscribe({
+        target: tabTarget("tab_w"),
+        mode: "watch",
+        viewLongSide: 800,
+        callbacks: v.callbacks,
+      });
+      h.open();
+      h.deliver(open(7, h.lastRequestId()));
+      h.deliver(state(7, "live"));
+      h.deliver(frame(7, 1, true));
+      handle.decoded(v.frames[0]!);
+      h.deliver(frame(7, 2));
+      h.deliver(frame(7, 3));
+
+      const acked = () => h.of(MediaRecordType.ACK).map(({ epoch, sequence }) => [epoch, sequence]);
+      h.deliver(state(7, "protected", "minimized"));
+      handle.acknowledged(v.frames[1]!);
+      expect(acked()).toEqual([
+        [1, 1],
+        [1, 2],
+      ]);
+
+      h.deliver(state(7, "starting", undefined, 2));
+      handle.decoded(readFrameHeader(frame(9, 3)));
+      expect(acked()).toEqual([
+        [1, 1],
+        [1, 2],
+      ]);
+      handle.decoded(v.frames[2]!);
+      expect(v.last()).toEqual({ phase: "connecting", stale: true });
+      expect(acked()).toEqual([
+        [1, 1],
+        [1, 2],
+        [1, 3],
+      ]);
+
+      h.deliver(frame(7, 1, true, 2));
+      handle.decoded(v.frames[3]!);
+      expect(v.last()).toEqual({ phase: "connecting", stale: false });
+      expect(acked()).toEqual([
+        [1, 1],
+        [1, 2],
+        [1, 3],
+        [2, 1],
+      ]);
     });
 
     it("reads a display's asleep reasons as asleep, never as another failure", () => {
