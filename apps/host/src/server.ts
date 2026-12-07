@@ -2842,6 +2842,32 @@ export async function createHostServer(
           [deviceId],
           enterRunner,
         );
+        // "Let agents use this device" off: a Run already executing there stops, through the
+        // person's own Stop, which keeps its terminal evidence (an end it cannot prove is unknown).
+        if (
+          result.outcome === "updated" &&
+          !result.replayed &&
+          runnerId &&
+          command.policy.use === false
+        )
+          for (const { threadId } of await dependencies.store.threadsExecutingOnRunner(runnerId))
+            await threadService
+              .stopTask(
+                { kind: "person", userId },
+                {
+                  type: "thread.stop",
+                  threadId,
+                  idempotencyKey: `device-off:${createHash("sha256")
+                    .update(`${command.idempotencyKey}\0${threadId}`)
+                    .digest("base64url")}`,
+                },
+              )
+              .catch((error: unknown) =>
+                console.warn("Turning a device off could not stop a task there", {
+                  threadId,
+                  error: error instanceof Error ? error.message : String(error),
+                }),
+              );
         if (result.outcome === "conflict")
           return { outcome: "conflict" as const, type: command.type };
         return { outcome: "updated" as const, revision: result.revision, type: command.type };

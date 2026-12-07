@@ -148,6 +148,7 @@ import {
   type RunRecoveryOutcome,
 } from "./execution-recovery.js";
 import * as executionStore from "./execution-store.js";
+import { threadsExecutingOnRunner } from "./execution-authority.js";
 import { type RunDispatchContext } from "./execution-store.js";
 import * as harnessStore from "./harness-store.js";
 import {
@@ -1988,6 +1989,10 @@ export class OpensteerStore {
     },
   ): Promise<import("./execution-authority.js").RunLineage> {
     return executionStore.assertActiveGrant(this.#database, input, this.#executionNow);
+  }
+  /** The tasks with a Run executing on this Runner now. */
+  async threadsExecutingOnRunner(runnerId: RunnerId) {
+    return threadsExecutingOnRunner(this.#database, runnerId);
   }
   async failActiveRunsForRunnerDisconnect(input: {
     readonly activeRunIds: readonly RunId[];
