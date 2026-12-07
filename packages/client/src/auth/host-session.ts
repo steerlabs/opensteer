@@ -448,7 +448,7 @@ export class HostSession implements HostSessionRecovery {
       if (this.#localOwner.ownsHostSession(resolved)) return observation(resolved, "ready");
       throw new HostSessionError(
         "unavailable",
-        "That computer isn’t reachable from here. Turn on Remote access on it, in Settings › Account.",
+        "That computer can’t be used from here yet. Sign in to Opensteer on it, then try again.",
       );
     }
 
@@ -512,7 +512,7 @@ export class HostSession implements HostSessionRecovery {
 
     throw new HostSessionError(
       "unavailable",
-      "That computer isn’t reachable from here. Turn on Remote access on it, in Settings › Account.",
+      "That computer can’t be used from here yet. Sign in to Opensteer on it, then try again.",
     );
   }
 

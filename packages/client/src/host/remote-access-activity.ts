@@ -15,8 +15,10 @@ export function remoteAccessActivitySentence(
 ): string {
   const off = record.action === "remote-access.connect-off";
   if (record.metadata.by === "person")
-    return off ? `You turned Remote access off on ${mac}` : `You removed Remote access from ${mac}`;
+    return off
+      ? `You stopped other devices from using ${mac}`
+      : `You removed other devices' way in to ${mac}`;
   return off
-    ? `Opensteer on ${mac} turned Remote access off while cleaning up`
-    : `Opensteer on ${mac} removed Remote access while cleaning up`;
+    ? `Opensteer on ${mac} stopped other devices from using it while cleaning up`
+    : `Opensteer on ${mac} removed other devices' way in while cleaning up`;
 }

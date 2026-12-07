@@ -78,7 +78,7 @@ describe("describeDeploymentRow", () => {
     );
     expect(off.status).toBe("unavailable");
     expect(deploymentStatusDetail(off)).toBe(
-      "Remote access is off. Turn it on in Opensteer on that Mac.",
+      "Sign in to Opensteer on that Mac to use it from here.",
     );
     // The account holds its route, and the Mac hasn't been seen lately: asleep, not off.
     const routed = testDeploymentConnection({ kind: "personal", route: { kind: "connect" } });

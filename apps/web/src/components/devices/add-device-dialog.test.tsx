@@ -85,7 +85,7 @@ it.each(["https://home.connect.example", "https://home.private.example", null])(
       expect(target.mock.invocationCallOrder[0]).toBeLessThan(mint.mock.invocationCallOrder[0]!);
     } else {
       expect(mint).not.toHaveBeenCalled();
-      expect(document.body.textContent).toContain("Turn on Remote access");
+      expect(document.body.textContent).toContain("Sign in on your main computer first");
       expect(document.querySelector("pre")).toBeNull();
     }
   },

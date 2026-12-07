@@ -22,7 +22,7 @@ export function finishSetupLine(cause: DeviceStatusCause): {
   switch (cause.kind) {
     case "use-from-anywhere":
       return {
-        text: `Turn on Remote access on ${cause.homeName} to finish`,
+        text: `Use ${cause.homeName} from anywhere to finish`,
         action: "Turn on",
       };
     case "bind":

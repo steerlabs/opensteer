@@ -386,7 +386,7 @@ function AccountSettingsContent(props: {
       <NativeSettingsPage sections={sections} />
       {privateAddress === null ? null : (
         <NativeSettingsPage
-          sheet={{ title: "Private network", onClose: () => setPrivateAddress(null) }}
+          sheet={{ title: "Your own network", onClose: () => setPrivateAddress(null) }}
           sections={[
             {
               key: "private",

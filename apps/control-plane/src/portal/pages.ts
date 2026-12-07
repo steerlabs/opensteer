@@ -240,13 +240,13 @@ export function deleteAccountBody(input: {
     ? `<p class="lead">Your Cloud Computer is deleted with it. ${escapeHtml(cloudWords("cloud.delete.billing"))} Opensteer destroys the computer and its disk, including its browser profiles and tasks, deletes its backups, and deletes the payment details kept with Stripe for its subscription; Stripe keeps its own records of past payments. Your account itself is deleted at once.</p>`
     : "";
   const computers = input.computers.length
-    ? `<p class="lead">These computers lose remote access and leave your account. Opensteer keeps running on them, with their files and conversations. Apps connected through Opensteer’s sign-in will need reconnecting.</p>${list(input.computers)}`
+    ? `<p class="lead">These computers leave your account and can no longer be used from your other devices. Opensteer keeps running on them, with their files and conversations. Apps connected through Opensteer’s sign-in will need reconnecting.</p>${list(input.computers)}`
     : "";
   const servers = input.servers.length
     ? `<p class="lead">These servers stop accepting Opensteer account sign-in.</p>${list(input.servers)}`
     : "";
   const failed = input.failed
-    ? `<p class="lead" role="alert">Your account wasn’t deleted. Remote access may already be off on these computers. Try again, or turn it back on from each computer.</p>`
+    ? `<p class="lead" role="alert">Your account wasn’t deleted. Your other devices may already be unable to use these computers. Try again, or sign in again on each computer.</p>`
     : "";
   return card({
     head,

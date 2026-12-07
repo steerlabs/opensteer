@@ -156,7 +156,7 @@ export const menuBarStates = {
       phase: "failed",
       stoppedAt: null,
       problem:
-        "Some agent work on this Mac didn’t stop (tasks on this Mac’s Home). Press Stop everything to try again.",
+        "Some agent work on this Mac didn’t stop (tasks on your main computer). Press Stop everything to try again.",
     },
   }),
   stopped: menuBarStatus({

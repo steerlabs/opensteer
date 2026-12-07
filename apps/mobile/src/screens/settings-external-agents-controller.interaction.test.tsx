@@ -179,7 +179,7 @@ describe("Connected agents on the phone", () => {
     await open(new MockHostClient({ latencyMs: 0 }));
     await vi.waitFor(() => expect(section("notice")).toBeDefined());
     expect(lines("notice")).toEqual([
-      ["Couldn’t check Remote access", "The computer did not answer."],
+      ["Couldn’t check whether other devices can use Opensteer", "The computer did not answer."],
     ]);
     expect(connectRow().disabled).toBe(true);
   });
@@ -190,7 +190,7 @@ describe("Connected agents on the phone", () => {
     await open(new MockHostClient({ latencyMs: 0 }));
     await vi.waitFor(() => expect(section("notice")).toBeDefined());
     expect(section("notice")?.rows.map((row) => row.label)).toEqual([
-      "Remote access is off",
+      "Opensteer can’t be reached from other devices",
       "Turn on",
     ]);
     const turnOn = section("notice")!.rows[1] as Extract<NativeSettingsRow, { kind: "button" }>;
