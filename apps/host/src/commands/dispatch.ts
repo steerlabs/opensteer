@@ -6,6 +6,7 @@ import { sanitizeCommandRequestWithSecretDigests } from "./secret-digest.js";
 import {
   admitCommand,
   assertCommandAdmitted,
+  assertHomeMayStartWork,
   commandAdmission,
   commandCallerHolder,
   commandHolds,
@@ -89,6 +90,12 @@ export interface CommandDoor {
    * types: what pending proposals it did (`CommandRequestService.settleDoneByPerson`).
    */
   readonly afterPerson?: (actor: PersonActor, command: HostApiCommand) => Promise<void>;
+  /**
+   * The one rule for the person's changes while this Home is sealed for a move
+   * (`SealedHomeCommands.run`): refused, or, when it only takes authority away, applied after the
+   * move ends.
+   */
+  readonly sealedHome?: <T>(command: HostApiCommand, apply: () => Promise<T>) => Promise<T>;
 }
 /** The door as an agent meets it: the same registry, and the one admission. */
 export interface AgentCommandDoor extends CommandDoor {
@@ -146,8 +153,12 @@ export function agentCommandScope(
 
 /** The last admission before an outside command acts, as the door admitted it (G3). */
 export function agentCommandReadmission(): NonNullable<AgentCommandDoor["readmit"]> {
-  return async (transaction, caller, command, subject) =>
-    assertCommandAdmitted(transaction, { ownerUserId: caller.userId, subject, command });
+  return async (transaction, caller, command, subject) => {
+    // An agent changes nothing while this Home is held (sealed for a move, or waiting for its
+    // lease), as its direct tools do not.
+    await assertHomeMayStartWork(transaction);
+    await assertCommandAdmitted(transaction, { ownerUserId: caller.userId, subject, command });
+  };
 }
 
 /** `admitCommand` for an agent the Home authenticated, from its live execution. */
@@ -155,8 +166,9 @@ export function agentCommandAdmission(
   database: Kysely<DatabaseSchema>,
   taskId?: string,
 ): AgentCommandDoor["admit"] {
-  return async (caller, command, holder) =>
-    admitCommand(database, {
+  return async (caller, command, holder) => {
+    await assertHomeMayStartWork(database);
+    return admitCommand(database, {
       ownerUserId: caller.userId,
       // Tree Stop readmits this subject inside the transaction that stops the task.
       subject:
@@ -174,6 +186,7 @@ export function agentCommandAdmission(
       command,
       ...(holder?.execution ? { execution: holder.execution } : {}),
     });
+  };
 }
 
 const notFound = () => new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
@@ -210,9 +223,11 @@ export async function dispatchCommand(
     if (!context) throw new OpensteerError({ code: "internal", message: "Missing request" });
     await requirePresence(door, actor, command, context);
     const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
-    const output = await (handler.accepts === "person"
-      ? handler.run(actor, command as never, context)
-      : handler.run(actor, command as never, { context, authority: null }));
+    const apply = () =>
+      handler.accepts === "person"
+        ? handler.run(actor, command as never, context)
+        : handler.run(actor, command as never, { context, authority: null });
+    const output = await (door.sealedHome ? door.sealedHome(command, apply) : apply());
     // Only after the handler, and only for a type whose row declares values only the person
     // types: the person did what proposals of the same command asked (D3). Nothing before it.
     // It is a receipt of what already happened: if it cannot be written, the person's command

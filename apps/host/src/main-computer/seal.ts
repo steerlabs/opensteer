@@ -5,6 +5,8 @@ import type { MainComputerState } from "./main-computer-state.js";
 export interface MainComputerSealPorts {
   readonly state: Pick<MainComputerState, "seal" | "unseal">;
   readonly inFlight: () => Promise<HomeWorkInFlight>;
+  /** The person's commands that passed the sealed-Home rule and have not finished. */
+  readonly commandsRunning?: () => number;
   /** Stops one Run the way the person's Stop of a task's current run does. */
   readonly stopRun: (
     run: HomeWorkInFlight["runs"][number],
@@ -35,8 +37,9 @@ export class SealStillInFlight extends OpensteerError {
   }
 }
 
-function busy(work: HomeWorkInFlight): boolean {
+function busy(work: HomeWorkInFlight, commandsRunning: number): boolean {
   return (
+    commandsRunning > 0 ||
     work.runs.length > 0 ||
     work.runningOccurrences > 0 ||
     work.dispatchedCommands > 0 ||
@@ -79,7 +82,11 @@ export class MainComputerSeal {
       }
     }
     signal?.throwIfAborted();
-    if (busy(await this.#ports.inFlight())) throw new SealStillInFlight();
+    if (await this.#busy()) throw new SealStillInFlight();
+  }
+
+  async #busy(): Promise<boolean> {
+    return busy(await this.#ports.inFlight(), this.#ports.commandsRunning?.() ?? 0);
   }
 
   /** Only the mark: whatever the seal settled stays settled. */
@@ -91,7 +98,7 @@ export class MainComputerSeal {
     const deadline = this.#now() + ms;
     for (;;) {
       signal?.throwIfAborted();
-      if (!busy(await this.#ports.inFlight())) return true;
+      if (!(await this.#busy())) return true;
       if (this.#now() >= deadline) return false;
       const delay = Math.min(this.#ports.pollMs ?? 1_000, Math.max(deadline - this.#now(), 1));
       await this.#wait(delay, signal);

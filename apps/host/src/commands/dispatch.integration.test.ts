@@ -5,6 +5,11 @@ import {
   admitCommand,
   commandHolds,
   commandSubject,
+  ensureMainComputerRow,
+  homeWaitingReason,
+  recordLeaseRenewed,
+  sealMainComputer,
+  unsealMainComputer,
 } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import type { HostApiCommand } from "@opensteer/protocol";
@@ -13,6 +18,7 @@ import { expect, vi } from "vitest";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import {
   agentCommandAdmission,
+  agentCommandReadmission,
   agentCommandScope,
   dispatchCommand,
   isCommandAuthority,
@@ -254,5 +260,59 @@ describeStore("the door with the Home's own admission", (it) => {
     await expect(
       database.transaction().execute((transaction) => seen[0]!.identity.admit!(transaction)),
     ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("changes nothing for an agent while the Home is sealed for a move, and again once unsealed", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture(`door-sealed-${randomUUID().slice(0, 8)}`);
+    const { database } = storeFixture;
+    await database
+      .updateTable("threads")
+      .set({ accessMode: "full-access" })
+      .where("id", "=", f.threadId)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({ accessMode: "full-access" })
+      .where("id", "=", f.run.id)
+      .execute();
+    const { registry } = spyRegistry();
+    let ran = 0;
+    const any = {
+      accepts: "any" as const,
+      run: async (_actor: unknown, command: HostApiCommand) => {
+        ran += 1;
+        return { type: command.type } as never;
+      },
+    };
+    const door = {
+      registry: { ...registry, "machine.rename": any } as unknown as CommandRegistry,
+      admit: agentCommandAdmission(database),
+      scope: agentCommandScope(database),
+      readmit: agentCommandReadmission(),
+      secretDigestKey: Buffer.alloc(32, 0x33),
+    };
+    const run = {
+      kind: "run",
+      key: `run:${f.run.id}`,
+      userId: f.userId,
+      accessMode: "full-access",
+    } as unknown as AgentCaller;
+    await ensureMainComputerRow(database);
+    await recordLeaseRenewed(database, {
+      leaseUntil: new Date(Date.now() + 3_600_000),
+      renewedAt: new Date(),
+    });
+    await sealMainComputer(database, { transferId: "trf_door", at: new Date() });
+    await expect(
+      dispatchCommand(run, sample("machine.rename", f.threadId), door),
+    ).rejects.toMatchObject({ code: "conflict", reason: homeWaitingReason, retryable: true });
+    expect(ran).toBe(0);
+    await unsealMainComputer(database, "trf_door");
+    await expect(
+      dispatchCommand(run, sample("machine.rename", f.threadId), door),
+    ).resolves.toMatchObject({ status: "done" });
+    expect(ran).toBe(1);
   });
 });

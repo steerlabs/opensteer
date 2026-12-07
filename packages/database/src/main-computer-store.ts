@@ -100,16 +100,37 @@ export const homeWaitingReason = "home-waiting";
  */
 export class HomeWorkWaiting extends OpensteerError {
   readonly standing: Exclude<MainComputerStanding, "ok">;
-  constructor(standing: Exclude<MainComputerStanding, "ok">) {
+  constructor(standing: Exclude<MainComputerStanding, "ok">, message?: string) {
     super({
       code: "conflict",
       reason: homeWaitingReason,
-      message: standingMessages[standing],
+      message: message ?? standingMessages[standing],
       retryable: standing !== "moved",
     });
     this.name = "HomeWorkWaiting";
     this.standing = standing;
   }
+}
+
+/**
+ * A change the person made while this Home is sealed for a move, refused before anything ran:
+ * the snapshot the other computer adopts would not have it. Retryable; nothing is queued.
+ */
+export function homeMovingRefusal(row: MainComputerRow | undefined): HomeWorkWaiting {
+  const target = (row?.change as { target?: { kind?: string; name?: string } } | null | undefined)
+    ?.target;
+  const name =
+    target?.kind === "device" && target.name
+      ? target.name
+      : target?.kind === "cloud-computer"
+        ? "your Cloud Computer"
+        : "another computer";
+  return new HomeWorkWaiting("moving", `Opensteer is moving to ${name}. Try again in a moment.`);
+}
+
+/** Sealed for a move that has not finished: the snapshot is taken, or about to be. */
+export function mainComputerSealed(row: MainComputerRow | undefined): boolean {
+  return row !== undefined && row.sealedAt !== null && row.supersededEpoch === null;
 }
 
 export function isHomeWorkWaiting(error: unknown): error is HomeWorkWaiting {

@@ -123,6 +123,7 @@ export function createHostApiHandlers(
   commandRequests: CommandRequestService | undefined,
   secretDigestKey: Buffer,
   presence: PresenceCheck,
+  sealedHome?: CommandDoor["sealedHome"],
 ): Omit<
   HostApiHandlers,
   | "personal.remoteAccess.get"
@@ -137,6 +138,7 @@ export function createHostApiHandlers(
 > {
   const door: CommandDoor = {
     presence,
+    ...(sealedHome ? { sealedHome } : {}),
     registry: createCommandRegistry({
       ...(commandRequests
         ? {

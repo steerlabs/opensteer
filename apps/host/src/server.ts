@@ -416,6 +416,8 @@ export interface HostServerDependencies {
    */
   /** Writes this Opensteer's plain archive, live (`exportDeployment`), for the owner's download. */
   readonly exportArchive?: (output: import("node:stream").Writable) => Promise<unknown>;
+  /** The one rule for the person's changes while this Home is sealed for a move. */
+  readonly sealedHome?: import("./main-computer/sealed-commands.js").SealedHomeCommands;
   readonly mainComputer?: {
     readonly backupNow: () => Promise<void>;
     readonly startChange: (
@@ -3193,6 +3195,9 @@ export async function createHostServer(
       dependencies.commandRequests,
       dependencies.secretDigestKey,
       presence,
+      dependencies.sealedHome
+        ? (command, apply) => dependencies.sealedHome!.run(command, apply)
+        : undefined,
     ),
     ...(dependencies.connections
       ? createConnectionRpcHandlers(

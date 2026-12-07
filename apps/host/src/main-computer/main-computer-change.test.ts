@@ -167,6 +167,32 @@ describe("MainComputerChange", () => {
     expect(state.row!.change).toBeNull();
   });
 
+  it("ends a move the person narrowed authority during: an automatic one starts again, a chosen one stays stopped", async () => {
+    const cloudTarget = { computerId: "cc_bought", name: "Cloud Computer" };
+    const automatic = await harness();
+    await automatic.change.startAutomaticCloudComputerMove(cloudTarget);
+    await automatic.change.idle();
+    await automatic.change.stopForNarrowing();
+    await automatic.change.idle();
+    expect(automatic.account.transfer?.state).toBe("cancelled");
+    expect(automatic.state.row!.sealedTransferId).toBeNull();
+    expect(automatic.state.row!.change).toBeNull();
+    // Not declined, and the lease is asked at once: its answer starts the move again.
+    expect(automatic.state.row!.declinedCloudComputerIds).toEqual([]);
+    expect(automatic.renewals()).toBe(1);
+    await expect(automatic.change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(true);
+
+    const chosen = await harness();
+    await chosen.change.start({ kind: "cloud-computer", computerId: "cc_chosen" });
+    await chosen.change.idle();
+    await chosen.change.stopForNarrowing();
+    await chosen.change.idle();
+    expect(chosen.state.row!.sealedTransferId).toBeNull();
+    expect(chosen.state.row!.change).toBeNull();
+    expect(chosen.state.row!.declinedCloudComputerIds).toEqual(["cc_chosen"]);
+    expect(chosen.renewals()).toBe(0);
+  });
+
   it("stays sealed while the Account cannot be reached, and unseals once the cancel lands", async () => {
     const { change, state, account, ports } = await harness();
     let sleeps = 0;

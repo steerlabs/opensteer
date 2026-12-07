@@ -70,6 +70,10 @@ interface StoredChange {
   readonly startedAt: string;
   /** The Account already said the transfer is not open: unsealing needs no cancel there. */
   readonly ended?: true;
+  /** Started by itself for a Cloud Computer bought to run Opensteer, not by the person. */
+  readonly automatic?: true;
+  /** Ended because the person took authority away while sealed: it starts again by itself. */
+  readonly again?: true;
 }
 
 const retryMaximumMs = 5 * 60 * 1_000;
@@ -182,6 +186,7 @@ export class MainComputerChange {
       backupId: null,
       fraction: 0,
       startedAt: new Date(this.#now()).toISOString(),
+      ...(automaticCloudComputer ? { automatic: true as const } : {}),
     };
     await this.#ports.state.writeChange({ ...change });
     if (automaticCloudComputer) {
@@ -203,12 +208,35 @@ export class MainComputerChange {
       if (change.target.kind === "cloud-computer") {
         await this.#ports.state.recordDeclinedCloudComputer(change.target.computerId);
       }
-      if (change.step !== "cancelling") {
-        await this.#ports.state.writeChange({ ...change, step: "cancelling" });
+      if (change.step !== "cancelling" || change.again) {
+        // The person's own Stop: nothing starts it again by itself.
+        const { again: _again, ...stopped } = change;
+        await this.#ports.state.writeChange({ ...stopped, step: "cancelling" });
         this.#ports.onChanged?.();
       }
       this.#interrupt();
       return this.status(await this.#ports.state.read())!;
+    });
+  }
+
+  /**
+   * The person took authority away while this Home is sealed, so the snapshot no longer matches
+   * it: the move ends as a cancel does. An automatic move to a Cloud Computer starts again from a
+   * new snapshot once unsealed; any other move is the person's to start again.
+   */
+  async stopForNarrowing(): Promise<void> {
+    await this.#exclusive(async () => {
+      const change = await this.#read();
+      if (!change || change.step === "cancelling") return;
+      if (!change.automatic && change.target.kind === "cloud-computer")
+        await this.#ports.state.recordDeclinedCloudComputer(change.target.computerId);
+      await this.#ports.state.writeChange({
+        ...change,
+        step: "cancelling",
+        ...(change.automatic ? { again: true as const } : {}),
+      });
+      this.#ports.onChanged?.();
+      this.#interrupt();
     });
   }
 
@@ -446,17 +474,20 @@ export class MainComputerChange {
         }
       }
     }
-    await this.#exclusive(async () => {
+    const again = await this.#exclusive(async () => {
       const current = await this.#read();
-      if (!current || current.step !== "cancelling") return;
+      if (!current || current.step !== "cancelling") return false;
       if (transferId) await this.#ports.seal.unseal(transferId);
       if (change.transferId && change.transferId !== transferId)
         await this.#ports.seal.unseal(change.transferId);
-      if (current.target.kind === "cloud-computer") {
+      if (current.target.kind === "cloud-computer" && !current.again) {
         await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
       }
       await this.#ports.state.writeChange(null);
       this.#ports.onChanged?.();
+      return current.again === true;
     });
+    // The lease's answer names the Cloud Computer still waiting, and the move starts again.
+    if (again) void this.#ports.renewLease().catch(() => undefined);
   }
 }
