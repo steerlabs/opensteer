@@ -1439,7 +1439,8 @@ export interface AutomationFailureNoticeTable {
     | "watch-crash-loop"
     | "watch-halted"
     | "outcome-unknown"
-    | "skipped-after-restore";
+    | "skipped-after-restore"
+    | "skipped-after-move";
   detail: string;
   attempts: Generated<number>;
   nextAttemptAt: Generated<Date>;

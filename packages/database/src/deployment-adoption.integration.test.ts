@@ -215,4 +215,111 @@ describeStore("adopting a Deployment", (test) => {
       }
     });
 
+  test("a restore settles a waiting automation firing as unknown and its schedule goes on from its next time", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-occurrence");
+    const created = await f.triggers.create({
+      actorThreadId: null,
+      anchorThreadId: task.threadId,
+      createdBy: task.userId,
+      idempotencyKey: "trigger-adopt-occurrence",
+      name: "Morning",
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: {
+        kind: "schedule",
+        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+      },
+    });
+    const occurrence = await f.triggers.enqueueManual({
+      actorThreadId: null,
+      ownerId: task.userId,
+      triggerId: created.trigger.id,
+    });
+    const archiveCreatedAt = new Date(Date.now() - 3_600_000);
+    await f.database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(archiveCreatedAt.getTime() - 60_000) })
+      .where("id", "=", created.trigger.id)
+      .execute();
+    const now = new Date();
+
+    const report = await adopt(f, "restore", { archiveCreatedAt, now });
+
+    expect(report.automationsSkipped).toEqual([created.trigger.id]);
+    expect(
+      await f.database
+        .selectFrom("triggerOccurrences")
+        .select("status")
+        .where("id", "=", occurrence.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "unknown" });
+    expect(
+      await f.database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", occurrence.commandId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "unknown" });
+    const trigger = await f.database
+      .selectFrom("triggers")
+      .select(["status", "nextFireAt"])
+      .where("id", "=", created.trigger.id)
+      .executeTakeFirstOrThrow();
+    expect(trigger.status).toBe("active");
+    expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
+    expect(
+      (
+        await f.database
+          .selectFrom("automationFailureNotices")
+          .select("reason")
+          .where("triggerId", "=", created.trigger.id)
+          .orderBy("reason")
+          .execute()
+      ).map(({ reason }) => reason),
+    ).toEqual(["skipped-after-restore", "started-unknown"]);
+  });
+
+  test("a change does not fire on the new computer what was due before the archive", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-due");
+    const created = await f.triggers.create({
+      actorThreadId: null,
+      anchorThreadId: task.threadId,
+      createdBy: task.userId,
+      idempotencyKey: "trigger-adopt-due",
+      name: "Morning",
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: {
+        kind: "schedule",
+        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+      },
+    });
+    const archiveCreatedAt = new Date(Date.now() - 60_000);
+    await f.database
+      .updateTable("triggers")
+      .set({ nextFireAt: new Date(archiveCreatedAt.getTime() - 60_000) })
+      .where("id", "=", created.trigger.id)
+      .execute();
+    const now = new Date();
+
+    const report = await adopt(f, "change", { archiveCreatedAt, now });
+
+    expect(report.automationsSkipped).toEqual([created.trigger.id]);
+    const trigger = await f.database
+      .selectFrom("triggers")
+      .select("nextFireAt")
+      .where("id", "=", created.trigger.id)
+      .executeTakeFirstOrThrow();
+    expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
+    expect(
+      await f.database
+        .selectFrom("automationFailureNotices")
+        .select("reason")
+        .where("triggerId", "=", created.trigger.id)
+        .execute(),
+    ).toEqual([{ reason: "skipped-after-move" }]);
+  });
+
 });
