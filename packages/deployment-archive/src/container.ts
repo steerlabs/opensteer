@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { createGunzip, createGzip } from "node:zlib";
 import { Header, Pax } from "tar";
-import { setPrivateDirectoryMode, setPrivateHandleMode } from "@opensteer/shared/privateFiles";
+import {
+  noFollowFlag,
+  setPrivateDirectoryMode,
+  setPrivateHandleMode,
+} from "@opensteer/shared/privateFiles";
 import {
   ArchiveManifestSchema,
   archiveCredentialKeyEntry,
@@ -77,7 +81,7 @@ export function packArchive(input: ArchiveWriteInput): {
   const entries = async function* (): AsyncGenerator<Buffer> {
     const manifestBytes = Buffer.from(`${JSON.stringify(manifest)}\n`);
     yield* bufferEntry(archiveManifestEntry, manifestBytes, 0o600);
-    const dump = await open(input.databaseDumpPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const dump = await open(input.databaseDumpPath, fsConstants.O_RDONLY | noFollowFlag());
     try {
       yield* handleEntry(archiveDatabaseEntry, dump, (await dump.stat()).size, 0o600);
     } finally {
@@ -246,10 +250,7 @@ async function* fileEntry(
 
 async function openRegularFile(path: string): Promise<FileHandle | null> {
   try {
-    const handle = await open(
-      path,
-      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-    );
+    const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag() | fsConstants.O_NONBLOCK);
     if ((await handle.stat()).isFile()) return handle;
     await handle.close();
     return null;
@@ -406,7 +407,7 @@ async function writeExclusive(
   const path = join(placed.root, ...placed.segments);
   const handle = await open(
     path,
-    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
     0o600,
   );
   try {

@@ -32,7 +32,7 @@ import {
   type DeploymentAdoptionReport,
 } from "@opensteer/database";
 import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
-import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
+import { noFollowFlag, setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
 import type { Kysely } from "kysely";
 import { loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
@@ -303,7 +303,7 @@ export async function adoptDeployment(
         await setPrivateDirectoryMode(dirname(keyPath));
         const handle = await open(
           keyPath,
-          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
           0o600,
         );
         try {
