@@ -38,8 +38,11 @@ export interface LeaseKeeperOptions {
   readonly onWorkMayStart?: () => void;
   /** The Account moved Opensteer to another computer; already recorded durably. */
   readonly onSuperseded?: (epoch: number) => void;
-  /** The transfer a renewed lease reported, so a move under way learns it was cancelled. */
-  readonly onTransfer?: (transfer: TransferView | null) => void;
+  /**
+   * The transfer a renewed lease reported, so a move under way learns it was cancelled; `sentAt`
+   * is when that renewal was asked for, so an answer older than the move is never read as its end.
+   */
+  readonly onTransfer?: (transfer: TransferView | null, sentAt: Date) => void;
   readonly onError?: (error: unknown) => void;
   /** How long boot waits for the first renewal before it decides from what it has. */
   readonly bootTimeoutMs?: number;
@@ -214,7 +217,7 @@ export class MainComputerLeaseKeeper {
     });
     this.#holdUntil(sentMonotonic + lifetime, leaseUntil);
     await this.#refreshStanding();
-    this.#options.onTransfer?.(answer.transfer);
+    this.#options.onTransfer?.(answer.transfer, new Date(sentWall));
   }
 
   /** Arms the expiry check for whichever clock ends the lease first. */

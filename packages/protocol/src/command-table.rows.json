@@ -1935,6 +1935,80 @@
       }
     },
     {
+      "type": "backup.run",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2883: the main computer's backups (backups.ts), to the Opensteer account",
+        "ongoing": true,
+        "lineageWhy": "the person's own, in no task's lineage: no agent can start it"
+      }
+    },
+    {
+      "type": "mainComputer.change.start",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2883: the main computer change (main-computer-change.ts), at the Opensteer account",
+        "ongoing": true,
+        "lineageWhy": "the person's own, in no task's lineage: no agent can start it"
+      }
+    },
+    {
+      "type": "mainComputer.change.cancel",
+      "family": "home",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2883: the main computer change (main-computer-change.ts), at the Opensteer account",
+        "ongoing": false
+      }
+    },
+    {
       "type": "session.revoke",
       "family": "home",
       "governs": "another signed-in client ← `sessionId`",
@@ -4130,6 +4204,7 @@
     "app.access.revoke accessId": "same class (narrow); omitted: every entry ends, the app is private (app-store.ts revokeAccess)",
     "app.host.deploy persistentData": "same class (widen-self, Full access); omitted: uses app version's persistentData declaration or keeps existing persistent volume setting",
     "app.host.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps existing hosted runtime env",
-    "app.host.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel"
+    "app.host.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel",
+    "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)"
   }
 }

@@ -1,4 +1,10 @@
-import { OpensteerError, type RunId, type ThreadId, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type DeviceId,
+  type RunId,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { sql, type Kysely, type Selectable } from "kysely";
 import type { DatabaseSchema, MainComputerTable } from "./schema.js";
@@ -300,4 +306,72 @@ export async function readHomeWorkInFlight(
         .executeTakeFirst(),
     ),
   };
+}
+
+/** Where the person asked to move Opensteer, as the change command names it. */
+export type MainComputerTargetRequest =
+  | { readonly kind: "device"; readonly deviceId: DeviceId }
+  | { readonly kind: "cloud-computer"; readonly computerId: string };
+
+/**
+ * The Account's name for a move's target, or the refusal the person reads: a device must be one
+ * of this Opensteer's Macs, still there, and not this computer; a Cloud Computer must not be the
+ * one Opensteer runs on now.
+ */
+export async function resolveMainComputerTarget(
+  database: Kysely<DatabaseSchema>,
+  target: MainComputerTargetRequest,
+  self: { readonly cloudComputerId?: string | undefined },
+): Promise<
+  | { readonly kind: "device"; readonly deviceId: string; readonly name: string }
+  | { readonly kind: "cloud-computer"; readonly computerId: string }
+> {
+  if (target.kind === "cloud-computer") {
+    if (self.cloudComputerId === target.computerId)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Opensteer already runs on this Cloud Computer.",
+      });
+    return { kind: "cloud-computer", computerId: target.computerId };
+  }
+  const device = await database
+    .selectFrom("devices")
+    .select(["id", "name", "kind", "platform"])
+    .where("id", "=", target.deviceId)
+    .where("removedAt", "is", null)
+    .executeTakeFirst();
+  if (!device)
+    throw new OpensteerError({
+      code: "not_found",
+      message: "That device isn't one of this Opensteer's devices.",
+    });
+  if (device.kind !== "computer" || device.platform !== "macos")
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Only a Mac can become the main computer.",
+    });
+  const driven = await database
+    .selectFrom("deviceDrivers")
+    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+    .select("deviceDrivers.deviceId")
+    .where("deviceDrivers.deviceId", "=", device.id)
+    .where("deviceDrivers.role", "=", "self")
+    .where("deviceDrivers.detachedAt", "is", null)
+    .where("runners.kind", "=", "main")
+    .where("runners.revokedAt", "is", null)
+    .executeTakeFirst();
+  if (driven)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "This Mac is already the main computer.",
+    });
+  return { kind: "device", deviceId: device.id, name: device.name.trim().slice(0, 120) || "Mac" };
+}
+
+/** Roughly how large this Home's backup is, for a move's progress: its database's size. */
+export async function readHomeDatabaseBytes(database: Kysely<DatabaseSchema>): Promise<number> {
+  const result = await sql<{
+    bytes: string;
+  }>`select pg_database_size(current_database())::text as bytes`.execute(database);
+  return Number(result.rows[0]?.bytes ?? 0);
 }

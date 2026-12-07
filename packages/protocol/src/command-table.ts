@@ -101,6 +101,12 @@ export interface CommandFace {
   /** Its handler needs the person's signed-in session today: every agent asks. */
   readonly personSession?: true;
   /**
+   * The person's alone: no agent runs it or asks to, not at Full access and not through a
+   * proposal the person approves. Every agent reads it as not there (moving Opensteer to another
+   * computer, or backing it up to the Opensteer account).
+   */
+  readonly personOnly?: true;
+  /**
    * What it starts goes on after the command returns, in the governed thing's lineage. A
    * connection acting on another lineage's thing asks: its Stop and Disconnect would not reach it.
    */
@@ -960,6 +966,30 @@ export const commandTable: CommandTable = {
     faces: one("identity"),
     governsKinds: ["home"],
     governs: home("account-link"),
+  },
+  "backup.run": {
+    family: "home",
+    scope: "home",
+    step: "none",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
+  },
+  "mainComputer.change.start": {
+    family: "home",
+    scope: "home",
+    step: "none",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
+  },
+  "mainComputer.change.cancel": {
+    family: "home",
+    scope: "home",
+    step: "none",
+    faces: one("identity", { personOnly: true }),
+    governsKinds: ["home"],
+    governs: home("main-computer"),
   },
   "session.revoke": {
     family: "home",

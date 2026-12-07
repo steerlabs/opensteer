@@ -159,6 +159,10 @@ import {
 } from "@opensteer/core";
 import {
   acquireDeploymentAuthorityLease,
+  readHomeDatabaseBytes,
+  readHomeWorkInFlight,
+  resolveMainComputerTarget,
+  settleSealedHomeWork,
   AttachmentStore,
   AutomationFailureStore,
   BrowserSourceStore,
@@ -293,6 +297,10 @@ import { createHostServer } from "../server.js";
 import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import { MainComputerAccountClient } from "../main-computer/main-computer-account-client.js";
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
+import { MainComputerSeal } from "../main-computer/seal.js";
+import { BackupScheduler, writeBackup } from "../main-computer/backups.js";
+import { MainComputerChange } from "../main-computer/main-computer-change.js";
+import { exportDeployment, newArchiveId } from "../transfer/deployment-transfer.js";
 import { CommandRequestService } from "../commands/requests.js";
 import { agentCommandRegistry } from "../commands/agent-door.js";
 import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
@@ -618,6 +626,8 @@ export async function createHostRuntime(
   let deviceAskReconciler: DeviceAskReconciler | undefined;
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
   let leaseKeeper: MainComputerLeaseKeeper | undefined;
+  let mainComputerBackups: BackupScheduler | undefined;
+  let mainComputerChange: MainComputerChange | undefined;
   try {
     // One Host process owns a Home's database.
     authorityLease = await acquireDeploymentAuthorityLease(database);
@@ -4493,6 +4503,16 @@ export async function createHostRuntime(
     const app = await createHostServer(
       {
         superseded: () => leaseKeeper?.superseded === true,
+        exportArchive: (output) => exportDeployment(config, output, { quiesced: false }),
+        ...(config.mainComputer
+          ? {
+              mainComputer: {
+                backupNow: () => mainComputerReady(mainComputerBackups).runNow(),
+                startChange: (target) => mainComputerReady(mainComputerChange).start(target),
+                cancelChange: () => mainComputerReady(mainComputerChange).cancel(),
+              },
+            }
+          : {}),
         problems: homeProblems,
         commandRequests,
         personReads: (handlers) => {
@@ -4769,6 +4789,70 @@ export async function createHostRuntime(
       wakeTriggerSchedules?.();
       channels.wake();
     };
+    // The cooperative pause before a move (driven by changing the main computer).
+    const mainComputerSeal = new MainComputerSeal({
+      state: mainComputerState,
+      inFlight: () => readHomeWorkInFlight(database),
+      stopRun: async (run, idempotencyKey) => {
+        await commands.sendControl({
+          type: "run.interrupt",
+          idempotencyKey,
+          keepQueueRunning: true,
+          requestedBy: run.requestedBy,
+          runId: run.runId,
+          threadId: run.threadId,
+        });
+      },
+      settle: async () => {
+        await settleSealedHomeWork(database, {
+          links,
+          liveOperationIds: agentSessions.runningOperationIds(),
+        });
+      },
+      wakeWork: wakeMainComputerWork,
+    });
+    // Backups to the Opensteer account, and moving Opensteer to another computer.
+    const reportMainComputerError = (message: string) => (error: unknown) =>
+      app.log.warn({ err: error }, message);
+    mainComputerBackups = mainComputerKind
+      ? new BackupScheduler({
+          state: mainComputerState,
+          write: async ({ quiesced, onProgress, signal }) =>
+            writeBackup({
+              account: mainComputerAccount,
+              deploymentId: deployment.id,
+              hostInstanceId: deployment.activeHostInstanceId,
+              epoch: await mainComputerState.epoch(),
+              archiveId: newArchiveId(),
+              quiesced,
+              exportArchive: (output, exportOptions) =>
+                exportDeployment(config, output, exportOptions),
+              ...(onProgress ? { onProgress } : {}),
+              ...(signal ? { signal } : {}),
+            }),
+          onError: reportMainComputerError("The main computer's backup failed"),
+        })
+      : undefined;
+    const backups = mainComputerBackups;
+    mainComputerChange = backups
+      ? new MainComputerChange({
+          state: mainComputerState,
+          account: mainComputerAccount,
+          seal: mainComputerSeal,
+          backups,
+          deploymentId: deployment.id,
+          hostInstanceId: deployment.activeHostInstanceId,
+          resolveTarget: (target) =>
+            resolveMainComputerTarget(database, target, {
+              cloudComputerId: config.managedHome?.cloudComputerId,
+            }),
+          estimateBytes: () => readHomeDatabaseBytes(database),
+          renewLease: async () => {
+            await leaseKeeper?.renewNow();
+          },
+          onError: reportMainComputerError("Moving Opensteer to another computer hit a problem"),
+        })
+      : undefined;
     let stopWorkConnections: () => void = () => undefined;
     leaseKeeper = mainComputerKind
       ? new MainComputerLeaseKeeper({
@@ -4791,12 +4875,20 @@ export async function createHostRuntime(
               { epoch },
               "Opensteer moved to another computer; this Host starts no work",
             );
+            // The move is done: no more backups from here, nothing more for it to do.
+            mainComputerChange?.close();
+            mainComputerBackups?.close();
             stopWorkConnections();
           },
+          onTransfer: (transfer, sentAt) => mainComputerChange?.onTransfer(transfer, sentAt),
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
         })
       : undefined;
     await leaseKeeper?.start();
+    if (!leaseKeeper?.superseded) {
+      await mainComputerBackups?.start();
+      await mainComputerChange?.resume();
+    }
     coordinator.start();
     continuations.start();
     automationFailures.start();
@@ -4940,6 +5032,8 @@ export async function createHostRuntime(
         });
         // First: a removal under way uses the hubs closed below.
         leaseKeeper?.close();
+        mainComputerChange?.close();
+        mainComputerBackups?.close();
         await step("temporary computers", () => temporaryComputers.close());
         await step("execution lease loop", () => executionLeases.close());
         await step("problem reports", () => homeProblems.close());
@@ -5013,6 +5107,8 @@ export async function createHostRuntime(
     };
   } catch (error) {
     leaseKeeper?.close();
+    mainComputerChange?.close();
+    mainComputerBackups?.close();
     await closeTemporaryComputers?.();
     await managedBrowserPool?.close();
     await pluginService?.close();
@@ -5138,4 +5234,15 @@ function agentDirectoryFor(issuer: URL | undefined, store: AgentConnectionStore)
 function requirePluginRun(caller: import("../mcp/agent-caller.js").AgentCaller) {
   if (caller.kind !== "run")
     throw new OpensteerError({ code: "forbidden", message: "Plugin source requires a task Run." });
+}
+
+/** The main computer's services exist once the Home has started; before that, it is starting. */
+function mainComputerReady<T>(service: T | undefined): T {
+  if (!service)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Opensteer is still starting. Try again in a moment.",
+      retryable: true,
+    });
+  return service;
 }

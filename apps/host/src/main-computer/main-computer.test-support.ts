@@ -171,7 +171,7 @@ export class FakeMainComputerAccount implements MainComputerAccount {
   readonly transfers: { request: HostTransferBeginRequest; backupId?: string }[] = [];
   async beginTransfer(request: HostTransferBeginRequest) {
     this.#reach("transfer.begin");
-    if (!this.transfer) {
+    if (!this.transfer || this.transfer.state === "cancelled") {
       this.transfers.push({ request });
       this.transfer = {
         transferId: `trf_${this.transfers.length}`,

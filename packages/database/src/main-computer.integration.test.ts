@@ -12,7 +12,14 @@ import {
 } from "./main-computer-store.js";
 import { describeStore } from "./store.integration.test-support.js";
 import { settleSealedHomeWork } from "./deployment-adoption.js";
-import { readHomeWorkInFlight } from "./main-computer-store.js";
+import {
+  readHomeDatabaseBytes,
+  readHomeWorkInFlight,
+  resolveMainComputerTarget,
+} from "./main-computer-store.js";
+import { createId, DeviceIdSchema, type DeviceId } from "@opensteer/core";
+import { machineAccessPolicyDefault } from "@opensteer/protocol";
+import { jsonValue } from "./store-primitives.js";
 
 const hour = 60 * 60 * 1_000;
 
@@ -234,5 +241,90 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       .executeTakeFirstOrThrow();
     expect(settled.status).toBe("failed");
     expect(settled.failure).toMatchObject({ code: "execution_termination_unproven" });
+  });
+
+  it("moves only to another of this Opensteer's Macs, or another Cloud Computer", async ({
+    storeFixture,
+  }) => {
+    const { database, createRunFixture } = storeFixture;
+    const fixture = await createRunFixture("main-computer-target");
+    const device = async (input: {
+      readonly name: string;
+      readonly kind: "computer" | "phone";
+      readonly platform: "macos" | "ios";
+      readonly removed?: boolean;
+    }): Promise<DeviceId> => {
+      const id = DeviceIdSchema.parse(createId("device"));
+      await database
+        .insertInto("devices")
+        .values({
+          id,
+          deploymentId: fixture.deploymentId,
+          ownerKind: "user",
+          ownerUserId: fixture.userId,
+          name: input.name,
+          kind: input.kind,
+          platform: input.platform,
+          form: input.kind === "phone" ? "phone" : "laptop",
+          accessPolicy: jsonValue(machineAccessPolicyDefault),
+          ...(input.removed ? { removedAt: new Date() } : {}),
+        })
+        .execute();
+      return id;
+    };
+    const studio = await device({ name: "Studio Mac", kind: "computer", platform: "macos" });
+    const phone = await device({ name: "iPhone", kind: "phone", platform: "ios" });
+    const gone = await device({
+      name: "Old Mac",
+      kind: "computer",
+      platform: "macos",
+      removed: true,
+    });
+    const here = await device({ name: "This Mac", kind: "computer", platform: "macos" });
+    const main = await database
+      .selectFrom("runners")
+      .select("id")
+      .where("kind", "=", "main")
+      .where("revokedAt", "is", null)
+      .executeTakeFirstOrThrow();
+    {
+      await database
+        .updateTable("deviceDrivers")
+        .set({ detachedAt: new Date() })
+        .where("runnerId", "=", main.id)
+        .where("role", "=", "self")
+        .execute();
+      await database
+        .insertInto("deviceDrivers")
+        .values({ deviceId: here, role: "self", runnerId: main.id, generation: 1 })
+        .execute();
+    }
+
+    await expect(
+      resolveMainComputerTarget(database, { kind: "device", deviceId: studio }, {}),
+    ).resolves.toEqual({ kind: "device", deviceId: studio, name: "Studio Mac" });
+    await expect(
+      resolveMainComputerTarget(database, { kind: "device", deviceId: phone }, {}),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      resolveMainComputerTarget(database, { kind: "device", deviceId: gone }, {}),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      resolveMainComputerTarget(database, { kind: "device", deviceId: here }, {}),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: "This Mac is already the main computer.",
+    });
+    await expect(
+      resolveMainComputerTarget(
+        database,
+        { kind: "cloud-computer", computerId: "cc_here" },
+        { cloudComputerId: "cc_here" },
+      ),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      resolveMainComputerTarget(database, { kind: "cloud-computer", computerId: "cc_new" }, {}),
+    ).resolves.toEqual({ kind: "cloud-computer", computerId: "cc_new" });
+    expect(await readHomeDatabaseBytes(database)).toBeGreaterThan(0);
   });
 });

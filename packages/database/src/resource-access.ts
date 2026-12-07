@@ -1671,8 +1671,9 @@ function classRule(
   caller: CommandRuleCaller,
 ): CommandRuleAnswer {
   const notFound = { answer: "not_found" } as const;
-  // The person's own screen and device state: never an agent's, not even to ask about.
-  if (effect === "person-view") return notFound;
+  // The person's own screen and device state, and what only the person runs: never an agent's,
+  // not even to ask about.
+  if (effect === "person-view" || face.personOnly) return notFound;
   // Outside reach, or not there at all, reads the same: a Home-wide thing has no reach to miss.
   if (!caller.reach && scope !== "home") return notFound;
   const connection = caller.connection;

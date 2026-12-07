@@ -51,6 +51,9 @@ import {
   signOutDeviceSession,
 } from "./administration/device-removal.js";
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
+import type { Command } from "@opensteer/protocol/command-table";
+import { registerArchiveDownload } from "./main-computer/archive-download-route.js";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import {
   findPersonalSettings,
   readAgentHomeSettings,
@@ -402,6 +405,19 @@ const machinePageLimit = 100;
 export interface HostServerDependencies {
   /** Opensteer moved to another computer: this Host starts no more work (`/healthz`). */
   readonly superseded?: () => boolean;
+  /**
+   * The main computer's backups and moving Opensteer to another computer: the person's alone.
+   * Absent on a Home without an Opensteer account's main computer (development, `deploy/home`).
+   */
+  /** Writes this Opensteer's plain archive, live (`exportDeployment`), for the owner's download. */
+  readonly exportArchive?: (output: import("node:stream").Writable) => Promise<unknown>;
+  readonly mainComputer?: {
+    readonly backupNow: () => Promise<void>;
+    readonly startChange: (
+      target: Extract<Command, { type: "mainComputer.change.start" }>["target"],
+    ) => Promise<MainComputerStatus>;
+    readonly cancelChange: () => Promise<MainComputerStatus>;
+  };
   /** This Home's problems and the report it sends; see problems/home-problems.ts. */
   readonly problems?: Pick<import("./problems/home-problems.js").HomeProblems, "view">;
   /** The person's Requests for Home commands agents propose. */
@@ -965,6 +981,13 @@ export async function createHostServer(
     dependencies.personalRemoteAccess?.service.desktopUpdates ?? null,
     dependencies.store.database,
   );
+  if (dependencies.exportArchive)
+    registerArchiveDownload(
+      app,
+      dependencies.authenticator,
+      (userId) => requirePersonalOwner(dependencies.store.database, userId),
+      dependencies.exportArchive,
+    );
   /**
    * A route that sends one of the person's commands: signed in as for any change, then the one
    * door, `commands.dispatch`, with the same context a Host API call has (AD10).
@@ -2866,6 +2889,28 @@ export async function createHostServer(
         );
         context.afterResponse?.(() => administration.release(operation.id));
         return { type: command.type, operation };
+      }
+      case "backup.run":
+      case "mainComputer.change.start":
+      case "mainComputer.change.cancel": {
+        const mainComputer = dependencies.mainComputer;
+        // The person's alone: never run for an agent's proposal, even one the person approved.
+        if (!mainComputer || readmit)
+          throw new OpensteerError({
+            code: "not_found",
+            message: "This Opensteer has no main computer to back up or move.",
+          });
+        if (command.type === "backup.run") {
+          await mainComputer.backupNow();
+          return { type: command.type };
+        }
+        return {
+          type: command.type,
+          mainComputer:
+            command.type === "mainComputer.change.start"
+              ? await mainComputer.startChange(command.target)
+              : await mainComputer.cancelChange(),
+        };
       }
       case "personal.accountLink.unlink": {
         const service = dependencies.personalAccountLink?.service;
