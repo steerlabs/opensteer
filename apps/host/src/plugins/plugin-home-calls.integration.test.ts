@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentGrant } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
@@ -681,6 +683,108 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(ui.platforms.mobile.active).toBeNull();
     expect(ui.platforms.web.builds.map((build) => build.buildId)).toContain(web);
     expect(ui.platforms.mobile.builds.map((build) => build.buildId)).toContain(mobile);
+  });
+
+  it("tells the phone the stock interface once republishing the plugin that activated its build has put it back", async () => {
+    // A second plugin, so this file's own plugin stays at its first version.
+    const files = [
+      ...(await pluginFixture()).pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
+      { path: "index.ts", content: pluginSource },
+    ];
+    const chooser = await publishSandbox(host, {
+      name: "Chooser",
+      folder: "chooser-plugin",
+      files,
+    });
+    const dispatch = (command: Record<string, unknown>) =>
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        { ...command, idempotencyKey: randomUUID() } as never,
+        owner(),
+      ) as Promise<Record<string, unknown>>;
+    // The person's own mobile build, kept but not active.
+    const folder = join(host.agentHome.path, "phone-export");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "ios.hbc"), "a custom ios bundle");
+    await writeFile(
+      join(folder, "metadata.json"),
+      JSON.stringify({
+        version: 0,
+        bundler: "metro",
+        fileMetadata: { ios: { bundle: "ios.hbc", assets: [] } },
+      }),
+    );
+    await writeFile(join(folder, "expoConfig.json"), JSON.stringify({ name: "Mine" }));
+    const runtimeVersion = "a-binary";
+    const published = await dispatch({
+      type: "ui.publish",
+      platform: "mobile",
+      path: "phone-export",
+      runtimeVersions: { ios: runtimeVersion },
+      activate: false,
+    });
+    const { buildId } = published.build as { buildId: string };
+    /** What the phone's updater is told to load: the active mobile build, or null for stock. */
+    const phoneBuild = async () => {
+      const response = await fetch(new URL("/v1/ui/mobile/expo/credential", host.origin), {
+        headers: {
+          ...host.ownerHeaders,
+          "expo-platform": "ios",
+          "expo-runtime-version": runtimeVersion,
+        },
+      });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { buildId: string | null }).buildId;
+    };
+    const activeBuilds = () =>
+      host.store.database
+        .selectFrom("uiBuilds")
+        .select("buildId")
+        .where("active", "=", true)
+        .execute();
+    expect(await phoneBuild()).toBeNull();
+    // With the whole Home at Full access, the plugin makes it the phone's interface.
+    await dispatch({
+      type: "plugins.connection.set",
+      pluginId: chooser.pluginId,
+      connection: { grant: { scope: "everything" }, accessMode: "full-access" },
+    });
+    const reply = await testRpcData(
+      host.origin,
+      "plugins.call",
+      {
+        pluginId: chooser.pluginId,
+        version: 1,
+        tool: "home",
+        input: {
+          name: "opensteer_command",
+          args: JSON.stringify({ command: { type: "ui.activate", platform: "mobile", buildId } }),
+          key: "",
+        },
+        idempotencyKey: randomUUID(),
+      },
+      owner(),
+    );
+    expect(answered(reply.result)).toMatchObject({
+      value: { structuredContent: { status: "done" } },
+    });
+    expect(await activeBuilds()).toEqual([{ buildId }]);
+    expect(await phoneBuild()).toBe(buildId);
+    // A new version replaces the plugin's connection, which puts the stock interface back.
+    await publishSandbox(host, {
+      name: "Chooser",
+      folder: "chooser-plugin",
+      files: files.map((file) =>
+        file.path === "index.ts"
+          ? { ...file, content: `${file.content}\n// A second version.\n` }
+          : file,
+      ),
+      pluginId: chooser.pluginId,
+    });
+    expect(await activeBuilds()).toEqual([]);
+    // The phone is told what the Home now holds.
+    expect(await phoneBuild()).toBeNull();
   });
 
   it("ends the invocation when the agent that called it is disconnected", async () => {
