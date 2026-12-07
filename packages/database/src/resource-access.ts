@@ -1956,13 +1956,7 @@ export function commandRule(
       .reduce((left, right) => stricter(left, right));
   const shape = row.faces[face];
   if (!shape) return { answer: "not_found" };
-  if (row.personOnHome) {
-    const answer = actsAsPersonOnHome(caller);
-    // What it starts is the person's own, beyond any connection's Stop and Disconnect (X11).
-    return answer.answer === "now" && shape.lineage === "person" && caller.connection
-      ? { answer: "ask", reason: "lineage" }
-      : answer;
-  }
+  if (row.personOnHome) return actsAsPersonOnHome(caller);
   const classes = shape.also ? [shape.class, shape.also] : [shape.class];
   const answer = classes
     .map((effect) => classRule(effect, row.scope, shape, caller))

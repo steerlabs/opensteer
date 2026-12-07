@@ -96,8 +96,8 @@ export async function startPersonalRuntime(input: {
   readonly runnerWire?: import("../agents/runner-wire.test-support.js").RunnerWireOptions;
   readonly webDistribution?: NonNullable<ReturnType<typeof parseHostConfig>["webDistribution"]>;
   readonly browser?: NonNullable<VerticalStackOptions["browser"]>;
-  /** Read at each Host start: a test raises a minimum, then restarts the Host. */
-  readonly uiVersions?: import("../ui/ui-updates.js").UiVersions;
+  /** Read at each Host start: a test changes the release, then restarts the Host. */
+  readonly uiRelease?: import("../ui/ui-updates.js").UiRelease;
 }): Promise<PersonalRuntime> {
   const vertical = input.vertical;
   const browser = vertical?.browser ?? input.browser;
@@ -170,7 +170,7 @@ export async function startPersonalRuntime(input: {
           }
         : {}),
       ...(vertical?.executionClock ? { executionClock: vertical.executionClock } : {}),
-      ...(input.uiVersions ? { uiVersions: { ...input.uiVersions } } : {}),
+      ...(input.uiRelease ? { uiRelease: { ...input.uiRelease } } : {}),
       ...(vertical?.notificationTiming ? { notificationTiming: vertical.notificationTiming } : {}),
       ...(vertical?.browserActivityClock
         ? { browserActivityClock: vertical.browserActivityClock }

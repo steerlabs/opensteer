@@ -1693,7 +1693,7 @@
       "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
       "effect": {
         "where": "outside",
-        "why": "ui-build-service.ts:163 reads the build through the hosting Runner and stores its blobs before the build row commits",
+        "why": "ui-build-service.ts:415 reads the build through the hosting Runner and stores its blobs before the build row commits",
         "ongoing": false
       }
     },
@@ -1716,7 +1716,7 @@
       "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
       "effect": {
         "where": "database",
-        "why": "ui-build-service.ts:140 makes the retained build active in one database transaction",
+        "why": "ui-build-service.ts:363 makes the retained build active in one database transaction",
         "ongoing": false
       }
     },
@@ -1731,16 +1731,17 @@
           "answers": {
             "a": "now",
             "b": "ask",
-            "c": "ask",
+            "c": "now",
             "d": "not_found"
           }
         }
       ],
-      "note": "It starts the person’s own task, which publishes as their Run. No connection’s Stop or Disconnect reaches that task, so a connection asks (X11). Ask modes ask.",
+      "note": "It starts the person’s own task, which publishes as their Run. Full access applies to Runs and connections with everything. A connection that asks is recorded on the update, and its Disconnect reverts the build the update publishes. Ask modes ask.",
       "effect": {
-        "where": "outside",
-        "why": "ui-build-service.ts:453 records the update, then creates its task and queues its first message in later transactions",
-        "ongoing": true
+        "where": "database",
+        "why": "ui-build-service.ts:482 records the update, then creates its task and queues its first message, all in the Home’s database: a refusal is known",
+        "ongoing": true,
+        "lineageWhy": "the task is the person’s own, publishing as they do; a connection that asks is recorded on the update and the build it publishes carries it, so that connection’s Disconnect reverts it (ui-build-service.ts:482)"
       }
     },
     {

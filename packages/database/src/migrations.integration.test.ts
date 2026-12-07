@@ -1240,6 +1240,12 @@ describe("fresh personal/team lineage", () => {
       select name, timestamp from kysely_migration order by name
     `.execute(database);
       const before = (await ledger()).rows;
+      // An interface build published before interface updates (interface builds are thin's).
+      if (parent === "thin")
+        await sql`
+          insert into ui_builds (build_id, platform, created_at, host_api_version, files, size_bytes, author, active)
+          values ('uib_existing', 'web', now(), 77, '[]'::jsonb, 0, '{"kind":"person"}'::jsonb, true)
+        `.execute(database);
       await migrateToLatest(database);
       const after = (await ledger()).rows;
       expect(after.map(({ name }) => name)).toEqual(Object.keys(all));
@@ -1253,6 +1259,19 @@ describe("fresh personal/team lineage", () => {
           }>`select to_regclass('public.ui_updates')::text as table`.execute(database)
         ).rows,
       ).toEqual([{ table: "ui_updates" }]);
+      // It was made in the first interface epoch, from a source revision nobody recorded, with no
+      // connection behind it beyond its publisher and activator.
+      expect(
+        (
+          await sql<{
+            epoch: number;
+            sourceRevision: string | null;
+            carriedConnectionIds: string[];
+          }>`select epoch, source_revision, carried_connection_ids from ui_builds`.execute(database)
+        ).rows,
+      ).toEqual(
+        parent === "thin" ? [{ epoch: 1, sourceRevision: null, carriedConnectionIds: [] }] : [],
+      );
       await migrateToLatest(database);
       expect((await ledger()).rows).toEqual(after);
     },

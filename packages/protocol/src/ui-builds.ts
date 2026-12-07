@@ -29,11 +29,14 @@ export const UiBuildSchema = z.object({
   platform: UiPlatformSchema,
   createdAt: z.iso.datetime(),
   hostApiVersion: z.number().int().positive(),
-  /** The Home serves it: its `hostApiVersion` meets both of the Home's minimums. */
+  /**
+   * The Home serves it: made in the Home's interface epoch, and its `hostApiVersion` meets the
+   * Home's minimum.
+   */
   compatible: z.boolean(),
   /**
-   * Made for an earlier Opensteer than this Home (a lower `hostApiVersion`): `ui.update` rebuilds
-   * it. A Home from before interface updates leaves it out.
+   * Made from another source revision than this Home's: `ui.update` rebuilds it. A Home from
+   * before interface updates leaves it out.
    */
   behind: z.boolean().optional(),
   fileCount: z.number().int().min(1).max(uiBuildMaximumFiles),

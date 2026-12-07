@@ -505,15 +505,16 @@ export const commandTable: CommandTable = {
     effect: "database",
   },
   // It starts the person's own task, which publishes as their Run: the authority publishing takes.
-  // No connection's Stop or Disconnect reaches that task, so a connection asks (X11).
+  // A connection that asks is recorded on the update and stands behind the build it publishes.
   "ui.update": {
     family: "home",
     scope: "home",
     personOnHome: true,
     editor: { screen: "general-settings" },
-    faces: one("preference", { lineage: "person" }),
+    faces: one("preference"),
     governsKinds: ["home"],
     governs: (command) => home(`ui-${command.platform}`)(),
+    effect: "database",
   },
   "viewer.quietTasks.update": {
     family: "settings",

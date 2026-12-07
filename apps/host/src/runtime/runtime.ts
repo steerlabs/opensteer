@@ -518,8 +518,8 @@ export interface HostRuntimeOptions {
   ) => Promise<void>;
   readonly onPersonalReaction?: (reaction: PersonalCommitReaction) => void;
   readonly executionClock?: import("@opensteer/shared/clock").Clock;
-  /** The API versions interface builds are judged by; tests raise a minimum to start an update. */
-  readonly uiVersions?: import("../ui/ui-updates.js").UiVersions;
+  /** The release interface builds are judged by; tests change it to start an update. */
+  readonly uiRelease?: import("../ui/ui-updates.js").UiRelease;
   /** Controls notification grace/backoff independently of Account transport. */
   readonly notificationTiming?: Pick<
     import("../notifications/notification-dispatcher.js").NotificationDispatcherOptions,
@@ -2193,7 +2193,7 @@ export async function createHostRuntime(
         return startUiUpdateTask(task);
       },
       onError: (error) => console.warn("Interface update failed", error),
-      ...(options.uiVersions ? { versions: options.uiVersions } : {}),
+      ...(options.uiRelease ? { release: options.uiRelease } : {}),
     });
     uiBuilds = ui;
     await ui.cleanup();

@@ -18,12 +18,13 @@ import {
   type AuthoritySubject,
   type CommandIdentity,
   type DatabaseSchema,
+  type UiUpdateCause,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import {
   hostApiVersion,
+  interfaceEpoch,
   minimumHostApiVersion,
-  minimumUiBuildApiVersion,
 } from "@opensteer/deployment-authority";
 import {
   UiBuildFileSchema,
@@ -56,25 +57,34 @@ import { PhoneRuntimes } from "./phone-runtimes.js";
 import { hostSourceRevision } from "./source-revision.js";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 import {
-  causeKey,
-  servedFrom,
-  subjectTask,
+  behind,
+  lineageUpdate,
+  served,
+  updateCause,
   updateTaskMessage,
   updateTaskTitle,
   type StartUiUpdateTask,
-  type UiUpdateCause,
+  type UiRelease,
   type UiUpdateRow,
-  type UiVersions,
 } from "./ui-updates.js";
 
 export type UiCommand = Command<"ui.publish" | "ui.activate" | "ui.update">;
 type BuildRow = Selectable<DatabaseSchema["uiBuilds"]>;
-/** A build as staged, before the transaction that records it knows the connection behind it. */
-type StagedBuild = Omit<BuildRow, "publisherConnectionId" | "activatorConnectionId">;
+/** A build as staged, before the transaction that records it knows the connections behind it. */
+type StagedBuild = Omit<
+  BuildRow,
+  "publisherConnectionId" | "activatorConnectionId" | "carriedConnectionIds"
+>;
 type WebBuild = { readonly files: ReadonlyMap<string, UiBuildFile> };
 type StoredManifest = { manifest: UiBuildManifest; byPath: ReadonlyMap<string, UiBuildFile> };
-/** The connections a build an update task publishes keeps: those of the build it replaces. */
-type Carried = Pick<UiUpdateRow, "publisherConnectionId" | "activatorConnectionId">;
+/**
+ * The connections a build an update publishes keeps: those behind the build it replaces, and the
+ * agents that asked for the update.
+ */
+type Carried = Pick<
+  UiUpdateRow,
+  "publisherConnectionId" | "activatorConnectionId" | "carriedConnectionIds"
+>;
 /** The connection behind a command (null: the person's own), and those an update carries. */
 type BuildConnections = (
   tx: Kysely<DatabaseSchema>,
@@ -90,13 +100,17 @@ const mobileExportFiles = ["metadata.json", "expoConfig.json"];
 const invalid = (message: string) => new OpensteerError({ code: "bad_request", message });
 const notFound = () =>
   new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-const shippedVersions: UiVersions = {
-  current: hostApiVersion,
-  minimumHost: minimumHostApiVersion,
-  minimumUi: minimumUiBuildApiVersion,
-};
-/** What leaves an update waiting for the Home (no AI account, its computer not connected yet). */
-const waitingCodes = new Set(["conflict", "folder_unavailable", "forbidden", "not_found"]);
+/**
+ * Refusals that clear by themselves, after which the update starts: no AI account, the Home's
+ * computer not connected, Agent home not ready. Any other refusal is recorded on the update.
+ */
+const clearingCodes = new Set(["conflict", "folder_unavailable"]);
+const waits = (error: unknown): error is OpensteerError =>
+  error instanceof OpensteerError && clearingCodes.has(error.code);
+const refusedForGood = (error: unknown): error is OpensteerError =>
+  error instanceof OpensteerError && !error.retryable && !clearingCodes.has(error.code);
+const unique = (ids: readonly (string | null)[]) =>
+  [...new Set(ids.filter((id): id is string => id !== null))].sort();
 
 export class UiBuildService {
   readonly #database: Kysely<DatabaseSchema>;
@@ -105,13 +119,11 @@ export class UiBuildService {
   readonly #mutations = new MutationQueue();
   /** Partial files a publication is still staging, which collection leaves alone. */
   readonly #staging = new Set<string>();
-  readonly #sourceRevision = hostSourceRevision();
   #manifests = new Map<string, StoredManifest>();
   #web: Promise<{ active: WebBuild | null; kept: WebBuild[] }> | undefined;
   #mobile: Promise<ActiveMobileUiBuild | null> | undefined;
   readonly #phones: PhoneRuntimes;
-  readonly #versions: UiVersions;
-  readonly #servedFrom: number;
+  readonly #release: UiRelease;
   readonly #startTask: StartUiUpdateTask | undefined;
   readonly #updates: DeadlineDrain;
   /** An update is recorded but could not start yet: the next wake tries it again. */
@@ -124,18 +136,20 @@ export class UiBuildService {
     /** Starts an update's task; without it, updates are recorded and wait. */
     startTask?: StartUiUpdateTask;
     onError?: (error: unknown) => void;
-    /** The shipped versions unless a test names others. */
-    versions?: UiVersions;
+    /** The shipped release unless a test names another. */
+    release?: UiRelease;
   }) {
     this.#database = options.database;
     this.#directory = join(options.dataDirectory, "ui-builds");
     this.#files = options.files;
-    this.#versions = options.versions ?? shippedVersions;
-    this.#servedFrom = servedFrom(this.#versions);
+    this.#release = options.release ?? {
+      hostApiVersion,
+      minimumHostApiVersion,
+      interfaceEpoch,
+      sourceRevision: hostSourceRevision(),
+    };
     this.#startTask = options.startTask;
-    this.#phones = new PhoneRuntimes(this.#directory, undefined, (platform, runtimeVersion) =>
-      this.#phoneRuntimeAppeared(platform, runtimeVersion),
-    );
+    this.#phones = new PhoneRuntimes(this.#directory);
     const onError = options.onError ?? ((error) => console.warn("Interface update failed", error));
     this.#updates = new DeadlineDrain({
       drain: async () => ((await this.#reconcileUpdates(onError)) ? retryWithBackoff : null),
@@ -172,8 +186,8 @@ export class UiBuildService {
     const phones = await this.#phones.read();
     if (phones.ios || phones.android) platforms.mobile.phoneRuntimeVersions = phones;
     return {
-      sourceRevision: this.#sourceRevision,
-      hostApiVersion: this.#versions.current,
+      sourceRevision: this.#release.sourceRevision,
+      hostApiVersion: this.#release.hostApiVersion,
       platforms,
     };
   }
@@ -184,7 +198,7 @@ export class UiBuildService {
         const kept: WebBuild[] = [];
         let active: WebBuild | null = null;
         for (const row of rows) {
-          if (row.hostApiVersion < this.#servedFrom) continue;
+          if (!served(row, this.#release)) continue;
           const build = { files: new Map(row.files.map((file) => [file.path, file])) };
           kept.push(build);
           if (row.active) active = build;
@@ -241,12 +255,12 @@ export class UiBuildService {
       active: () => {
         this.#mobile ??= this.#database
           .selectFrom("uiBuilds")
-          .select(["buildId", "createdAt", "runtimeVersions", "files", "hostApiVersion"])
+          .select(["buildId", "createdAt", "runtimeVersions", "files", "hostApiVersion", "epoch"])
           .where("platform", "=", "mobile")
           .where("active", "=", true)
           .executeTakeFirst()
           .then((row) => {
-            if (!row || row.hostApiVersion < this.#servedFrom) return null;
+            if (!row || !served(row, this.#release)) return null;
             const { ios, android } = row.runtimeVersions ?? {};
             return {
               buildId: row.buildId,
@@ -262,7 +276,9 @@ export class UiBuildService {
         return this.#mobile;
       },
       open: (file) => createReadStream(this.blobPath(file.sha256)),
-      sawRuntime: (platform, runtimeVersion) => this.#phones.saw(platform, runtimeVersion),
+      // What phones run is one of the facts the Home updates an interface for: look again.
+      sawRuntime: (platform, runtimeVersion) =>
+        void this.#phones.saw(platform, runtimeVersion).then(() => this.#updates.wake()),
     };
   }
 
@@ -288,7 +304,7 @@ export class UiBuildService {
     // agent whose ask the person approved. Read after admission, in the same transaction.
     const subject =
       authority?.subject ?? (actor.kind === "person" ? actor.proposal?.subject : undefined);
-    if (command.type === "ui.update") return this.#requestUpdate(actor, command, identity);
+    if (command.type === "ui.update") return this.#requestUpdate(actor, command, identity, subject);
     const { held, admit } = this.#carry(actor.userId, subject, command.platform, identity);
     const connection: BuildConnections = async (tx) => ({
       own: subject ? await subjectAgentConnectionId(tx, subject) : null,
@@ -300,10 +316,11 @@ export class UiBuildService {
   }
 
   /**
-   * A build the person's update task publishes or activates keeps the connections of the build it
-   * replaces: an update never makes an agent's interface the person's, and that agent's Disconnect
-   * still reverts it. Their rows are held as the command is admitted, before the Run's own, and an
-   * ended one refuses: its Disconnect already put the stock interface back.
+   * A build a Run in an update's task, or in a task it descends from, publishes or activates keeps
+   * every connection behind the build it replaces and of the agents that asked for the update: an
+   * update never makes an agent's interface the person's, and each of those Disconnects still
+   * reverts it. Their rows are held as the command is admitted, before the Run's own, and an ended
+   * one refuses: its Disconnect already put the stock interface back.
    */
   #carry(
     owner: Actor["userId"],
@@ -312,33 +329,27 @@ export class UiBuildService {
     identity: CommandIdentity,
   ) {
     let carried: Carried | null = null;
-    // Only a Run can be an update task: anyone else's command is admitted as it was.
+    // Only a Run can work on an update: anyone else's command is admitted as it was.
     if (subject?.kind !== "binding" || !subject.bindingId.startsWith("run:"))
       return { held: () => null, admit: identity };
     const admit: CommandIdentity = {
       ...identity,
       admit: async (tx) => {
         carried = null;
-        const task = await subjectTask(tx, subject);
-        const update = task
-          ? await tx
-              .selectFrom("uiUpdates")
-              .select(["publisherConnectionId", "activatorConnectionId"])
-              .where("threadId", "=", task)
-              .where("platform", "=", platform)
-              .executeTakeFirst()
-          : undefined;
+        const update = await lineageUpdate(tx, subject, platform);
         if (update) {
-          const ids = [update.publisherConnectionId, update.activatorConnectionId].filter(
-            (id): id is string => id !== null,
-          );
+          const ids = unique([
+            update.publisherConnectionId,
+            update.activatorConnectionId,
+            ...update.carriedConnectionIds,
+          ]);
           if (!(await holdStandingConnections(tx, owner, ids)))
             throw raisedBeforeEffect(
               new OpensteerError({
                 code: "conflict",
                 reason: "interface-connection-ended",
                 message:
-                  "The agent behind the interface this task updates was disconnected, so its interface is not updated.",
+                  "An agent behind the interface this task updates, or one that asked for this update, was disconnected, so the interface is not updated.",
               }),
             );
           carried = update;
@@ -371,13 +382,27 @@ export class UiBuildService {
               .where("buildId", "=", buildId)
               .executeTakeFirst();
       if (row === undefined) throw notFound();
-      if (row && row.hostApiVersion < this.#servedFrom)
+      if (row && !served(row, this.#release))
         throw invalid("That build was made for an older Home. Rebuild it and publish it again.");
       await this.#setActive(tx, platform, buildId, activator);
+      // An update that makes a kept build active keeps every connection behind the one it replaces.
+      if (row && carried)
+        await tx
+          .updateTable("uiBuilds")
+          .set({
+            carriedConnectionIds: unique([
+              ...row.carriedConnectionIds,
+              carried.publisherConnectionId,
+              ...carried.carriedConnectionIds,
+            ]),
+          })
+          .where("buildId", "=", row.buildId)
+          .execute();
       await this.#prune(tx, platform);
       return { type: command.type, platform, active: row ? this.#view(row) : null };
     });
     this.#invalidate();
+    this.#updates.wake();
     await this.#cleanBlobs();
     return result;
   }
@@ -422,6 +447,7 @@ export class UiBuildService {
                 ...row,
                 files: sql<UiBuildFile[]>`${JSON.stringify(row.files)}::jsonb`,
                 publisherConnectionId: carried ? carried.publisherConnectionId : own,
+                carriedConnectionIds: carried ? unique(carried.carriedConnectionIds) : [],
               })
               .execute();
             if (command.activate !== false)
@@ -435,6 +461,7 @@ export class UiBuildService {
             return { type: command.type, build: this.#view(row) };
           });
           this.#invalidate();
+          this.#updates.wake();
           return result;
         } finally {
           await this.#cleanBlobs();
@@ -448,12 +475,20 @@ export class UiBuildService {
 
   /**
    * `ui.update`: an update of the platform's active build, started now. While an update of that
-   * build is still at work (its task running or asking), that task is the answer.
+   * build is still at work (its task running or asking, or waiting to start), that task is the
+   * answer. A connection that asks is recorded on the update: the build it publishes keeps that
+   * connection, whose Disconnect reverts it.
    */
-  async #requestUpdate(actor: Actor, command: Command<"ui.update">, identity: CommandIdentity) {
+  async #requestUpdate(
+    actor: Actor,
+    command: Command<"ui.update">,
+    identity: CommandIdentity,
+    subject: AuthoritySubject | undefined,
+  ) {
     const { platform } = command;
     const { updateId } = await this.#commit(identity, async (tx) => {
       await requirePersonalOwner(tx, actor.userId);
+      const requester = subject ? await subjectAgentConnectionId(tx, subject) : null;
       await this.#lockPlatform(tx, platform);
       const active = await this.#activeRow(tx, platform);
       if (!active)
@@ -461,12 +496,12 @@ export class UiBuildService {
       const working = await tx
         .selectFrom("uiUpdates")
         .leftJoin("threads", "threads.id", "uiUpdates.threadId")
-        .select("uiUpdates.id")
+        .select(["uiUpdates.id", "uiUpdates.carriedConnectionIds"])
         .where("uiUpdates.platform", "=", platform)
         .where("uiUpdates.buildId", "=", active.buildId)
         .where((eb) =>
           eb.or([
-            eb("uiUpdates.threadId", "is", null),
+            eb.and([eb("uiUpdates.threadId", "is", null), eb("uiUpdates.refusal", "is", null)]),
             eb.and([
               eb("threads.removedAt", "is", null),
               eb("threads.doneAt", "is", null),
@@ -476,7 +511,14 @@ export class UiBuildService {
         )
         .orderBy("uiUpdates.createdAt", "desc")
         .executeTakeFirst();
-      return { updateId: working?.id ?? (await this.#recordUpdate(tx, active, null))! };
+      if (!working) return { updateId: (await this.#recordUpdate(tx, active, null, requester))! };
+      if (requester && !working.carriedConnectionIds.includes(requester))
+        await tx
+          .updateTable("uiUpdates")
+          .set({ carriedConnectionIds: unique([...working.carriedConnectionIds, requester]) })
+          .where("id", "=", working.id)
+          .execute();
+      return { updateId: working.id };
     });
     const update = await this.#database
       .selectFrom("uiUpdates")
@@ -486,14 +528,13 @@ export class UiBuildService {
     const taskId =
       update &&
       (await this.#startUpdate(update).catch((error: unknown) => {
+        if (!waits(error)) throw error;
         // It stays recorded, like an update the Home starts, and starts once it can.
         this.#updates.wake();
-        throw error instanceof OpensteerError && waitingCodes.has(error.code)
-          ? new OpensteerError({
-              code: error.code,
-              message: `${error.message} The update starts by itself once it can.`,
-            })
-          : error;
+        throw new OpensteerError({
+          code: error.code,
+          message: `${error.message} The update starts by itself once it can.`,
+        });
       }));
     if (!taskId) throw invalid("The interface to update is no longer active.");
     return { type: command.type, platform, taskId };
@@ -518,24 +559,29 @@ export class UiBuildService {
   }
 
   /**
-   * Records the update a cause needs and starts every recorded update that has no task yet. True
-   * owes a retry; an update that waits for the Home (no AI account, its computer not connected)
-   * is tried again when it may proceed.
+   * The one rule, read from state: records the update each platform's active build needs now (a
+   * new epoch, a Host API minimum past it, phones on another runtime) and starts every recorded
+   * update with no task and no refusal. It runs at startup, when a phone reports, when a build is
+   * activated, and when what a waiting update needs arrives. True owes a retry.
    */
   async #reconcileUpdates(onError: (error: unknown) => void): Promise<boolean> {
     const owner = await personalDeploymentOwner(this.#database);
     if (!owner) return false;
-    // A build the Home stopped serving because a minimum rose past it.
+    const phones = await this.#phones.read();
     for (const platform of ["web", "mobile"] as const)
-      await this.#recordCause(
-        platform,
-        { kind: "minimum", minimum: this.#servedFrom },
-        (active) => active.hostApiVersion < this.#servedFrom,
+      await this.#mutations.run(() =>
+        commitPersonalMutation(this.#database, async (tx) => {
+          await this.#lockPlatform(tx, platform);
+          const active = await this.#activeRow(tx, platform);
+          const cause = active ? updateCause(active, this.#release, phones) : null;
+          if (active && cause) await this.#recordUpdate(tx, active, cause, null);
+        }),
       );
     const pending = await this.#database
       .selectFrom("uiUpdates")
       .selectAll()
       .where("threadId", "is", null)
+      .where("refusal", "is", null)
       .orderBy("createdAt")
       .execute();
     let retry = false;
@@ -544,10 +590,11 @@ export class UiBuildService {
       try {
         await this.#startUpdate(update);
       } catch (error) {
-        if (error instanceof OpensteerError && waitingCodes.has(error.code)) waiting = true;
+        if (waits(error)) waiting = true;
         else {
           onError(error);
-          retry = true;
+          // A refusal that will not clear is recorded and not tried again; a failure is.
+          retry ||= !refusedForGood(error);
         }
       }
     }
@@ -555,42 +602,15 @@ export class UiBuildService {
     return retry;
   }
 
-  /** A phone reported a runtime this Home had not seen: a store update, when the build names another. */
-  #phoneRuntimeAppeared(platform: "ios" | "android", runtimeVersion: string) {
-    void this.#recordCause(
-      "mobile",
-      { kind: "runtime", platform, runtimeVersion },
-      (active) =>
-        active.hostApiVersion >= this.#servedFrom &&
-        active.runtimeVersions?.[platform] !== undefined &&
-        active.runtimeVersions[platform] !== runtimeVersion,
-    ).then(
-      (recorded) => recorded && this.#updates.wake(),
-      (error: unknown) => console.warn("Could not record an interface update", error),
-    );
-  }
-
-  /** Records the platform's update for a cause, once, when its active build needs it. */
-  #recordCause(
-    platform: UiPlatform,
-    cause: UiUpdateCause,
-    needs: (active: BuildRow) => boolean,
-  ): Promise<boolean> {
-    return this.#mutations.run(() =>
-      commitPersonalMutation(this.#database, async (tx) => {
-        await this.#lockPlatform(tx, platform);
-        const active = await this.#activeRow(tx, platform);
-        if (!active || !needs(active)) return false;
-        return (await this.#recordUpdate(tx, active, causeKey(cause))) !== null;
-      }),
-    );
-  }
-
-  /** The update of `active` for `cause` (null: asked for), as a new row; null when the cause has one. */
+  /**
+   * The update of `active` for `cause` (null: asked for), as a new row, with every connection
+   * behind that build and the agent that asked; null when the cause already has one.
+   */
   async #recordUpdate(
     tx: Kysely<DatabaseSchema>,
     active: BuildRow,
-    cause: string | null,
+    cause: UiUpdateCause | null,
+    requester: string | null,
   ): Promise<string | null> {
     const id = `uiu_${randomUUID()}`;
     const inserted = await tx
@@ -598,11 +618,13 @@ export class UiBuildService {
       .values({
         id,
         platform: active.platform,
-        cause,
+        cause: cause && sql<UiUpdateCause>`${JSON.stringify(cause)}::jsonb`,
         buildId: active.buildId,
         publisherConnectionId: active.publisherConnectionId,
         activatorConnectionId: active.activatorConnectionId,
+        carriedConnectionIds: unique([...active.carriedConnectionIds, requester]),
         threadId: null,
+        refusal: null,
         createdAt: new Date(),
       })
       .onConflict((conflict) =>
@@ -616,7 +638,7 @@ export class UiBuildService {
   /**
    * Starts an update's task, once. A recorded update whose build is no longer the active one is
    * dropped instead, and null: the person chose another interface, or a Disconnect put the stock
-   * one back.
+   * one back. A refusal that will not clear is recorded on the update before it is thrown.
    */
   async #startUpdate(update: UiUpdateRow): Promise<ThreadId | null> {
     if (update.threadId) return update.threadId;
@@ -632,21 +654,29 @@ export class UiBuildService {
     }
     if (!this.#startTask)
       throw new OpensteerError({ code: "conflict", message: "Updates cannot start here." });
-    const cause = parseCause(update.cause);
-    const view = this.#view(build);
-    const threadId = await this.#startTask({
-      ownerId: owner,
-      updateId: update.id,
-      title: updateTaskTitle(update.platform),
-      message: updateTaskMessage({
-        platform: update.platform,
-        cause,
-        build: view,
-        served: view.compatible,
-        sourceRevision: this.#sourceRevision,
-        hostApiVersion: this.#versions.current,
-      }),
-    });
+    let threadId: ThreadId;
+    try {
+      threadId = await this.#startTask({
+        ownerId: owner,
+        updateId: update.id,
+        title: updateTaskTitle(update.platform),
+        message: updateTaskMessage({
+          platform: update.platform,
+          cause: update.cause,
+          build,
+          release: this.#release,
+        }),
+      });
+    } catch (error) {
+      if (refusedForGood(error))
+        await this.#database
+          .updateTable("uiUpdates")
+          .set({ refusal: error.message.slice(0, 2_000) })
+          .where("id", "=", update.id)
+          .where("threadId", "is", null)
+          .execute();
+      throw error;
+    }
     await commitPersonalMutation(this.#database, async (tx, mutation) => {
       await tx
         .updateTable("uiUpdates")
@@ -675,8 +705,8 @@ export class UiBuildService {
       platform: row.platform,
       createdAt: row.createdAt.toISOString(),
       hostApiVersion: row.hostApiVersion,
-      compatible: row.hostApiVersion >= this.#servedFrom,
-      behind: row.hostApiVersion < this.#versions.current,
+      compatible: served(row, this.#release),
+      behind: behind(row, this.#release),
       fileCount: row.files.length,
       sizeBytes: row.sizeBytes,
       author: row.author,
@@ -786,7 +816,9 @@ export class UiBuildService {
       active: false,
       platform,
       createdAt: new Date(),
-      hostApiVersion: this.#versions.current,
+      hostApiVersion: this.#release.hostApiVersion,
+      epoch: this.#release.interfaceEpoch,
+      sourceRevision: this.#release.sourceRevision,
       files: manifest,
       sizeBytes,
       author,
@@ -923,20 +955,6 @@ async function readJson(path: string): Promise<unknown> {
   } catch {
     return undefined;
   }
-}
-
-/** The cause a recorded update names, as its task is told it; null when it was asked for. */
-function parseCause(key: string | null): UiUpdateCause | null {
-  const minimum = key?.match(/^minimum:(\d+)$/u);
-  if (minimum) return { kind: "minimum", minimum: Number(minimum[1]) };
-  const runtime = key?.match(/^runtime:(ios|android):(.+)$/u);
-  if (runtime)
-    return {
-      kind: "runtime",
-      platform: runtime[1] as "ios" | "android",
-      runtimeVersion: runtime[2]!,
-    };
-  return null;
 }
 
 function author(actor: Actor): UiBuild["author"] {

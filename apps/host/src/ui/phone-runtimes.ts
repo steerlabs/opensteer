@@ -21,20 +21,13 @@ export class PhoneRuntimes {
   readonly #path: string;
   readonly #directory: string;
   readonly #now: () => Date;
-  readonly #appeared: ((platform: MobileUiPlatform, runtimeVersion: string) => void) | undefined;
   #cached: Promise<UiPhoneRuntimeVersions> | undefined;
   #writes: Promise<void> = Promise.resolve();
 
-  constructor(
-    directory: string,
-    now: () => Date = () => new Date(),
-    /** A runtime this Home had not seen on that platform was recorded: the app was updated. */
-    appeared?: (platform: MobileUiPlatform, runtimeVersion: string) => void,
-  ) {
+  constructor(directory: string, now: () => Date = () => new Date()) {
     this.#directory = directory;
     this.#path = join(directory, "phone-runtime-versions.json");
     this.#now = now;
-    this.#appeared = appeared;
   }
 
   /** What phones reported, including a report a moment ago. */
@@ -43,14 +36,18 @@ export class PhoneRuntimes {
     return this.#read();
   }
 
-  /** Records what a phone runs, in the background: a failure only loses this report. */
-  saw(platform: MobileUiPlatform, runtimeVersion: string): void {
+  /**
+   * Records what a phone runs, in the background: a failure only loses this report. Settles once
+   * it is recorded, never with an error.
+   */
+  saw(platform: MobileUiPlatform, runtimeVersion: string): Promise<void> {
     const now = this.#now();
     this.#writes = this.#writes
       .then(() => this.#saw(platform, runtimeVersion, now))
       .catch((error: unknown) =>
         console.warn("Could not record the runtime version a phone reported", error),
       );
+    return this.#writes;
   }
 
   #read(): Promise<UiPhoneRuntimeVersions> {
@@ -99,6 +96,5 @@ export class PhoneRuntimes {
     }
     // Only what reached the file: a failed write leaves what was read before.
     this.#cached = Promise.resolve(next);
-    if (!seen) this.#appeared?.(platform, runtimeVersion);
   }
 }

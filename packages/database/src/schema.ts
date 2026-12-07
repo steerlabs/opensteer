@@ -150,6 +150,19 @@ export type NullableTimestamp = ColumnType<
 >;
 export type JsonColumn<T> = ColumnType<T, T, T>;
 
+/**
+ * Why the Home started an interface update: a new interface epoch, a Host API minimum past the
+ * active build, or phones on a runtime version the active mobile build was not made for.
+ */
+export type UiUpdateCause =
+  | { readonly kind: "epoch"; readonly epoch: number }
+  | { readonly kind: "minimum"; readonly minimumHostApiVersion: number }
+  | {
+      readonly kind: "runtime";
+      readonly platform: "ios" | "android";
+      readonly runtimeVersion: string;
+    };
+
 export interface DeploymentTable {
   id: DeploymentId;
   singletonKey: "primary";
@@ -2272,18 +2285,33 @@ export interface DatabaseSchema {
     publisherConnectionId: string | null;
     /** While active, the connection that made it active; null for the person or their Run. */
     activatorConnectionId: string | null;
+    /** The interface epoch of the Home that took it: it is served only in that epoch. */
+    epoch: number;
+    /** The Home's source revision when it was taken; null when unknown. */
+    sourceRevision: string | null;
+    /**
+     * The other connections whose Disconnect reverts it: those behind the build an update
+     * replaced, and the agents that asked for that update.
+     */
+    carriedConnectionIds: Generated<string[]>;
   };
   uiUpdates: {
     id: string;
     platform: import("@opensteer/protocol").UiPlatform;
-    /** Why the Home started it, once per platform; null when someone asked for it. */
-    cause: string | null;
-    /** The build it replaces, and that build's connections, which the new build keeps. */
+    /** Why the Home started it, once per platform and cause; null when someone asked for it. */
+    cause: JsonColumn<UiUpdateCause> | null;
+    /**
+     * The build it replaces, every connection behind that build and the agents that asked for the
+     * update: the build the update publishes keeps them all.
+     */
     buildId: string;
     publisherConnectionId: string | null;
     activatorConnectionId: string | null;
-    /** Its task, once started; the Home starts the update while this is null. */
+    carriedConnectionIds: Generated<string[]>;
+    /** Its task, once started; the Home starts the update while this and `refusal` are null. */
     threadId: ThreadId | null;
+    /** Why its task could not start, when that will not clear by itself: it is not tried again. */
+    refusal: string | null;
     createdAt: Timestamp;
   };
   agentHomeSettings: {

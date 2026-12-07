@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentGrant } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
-import { hostApiVersion } from "@opensteer/deployment-authority";
+import { hostApiVersion, interfaceEpoch } from "@opensteer/deployment-authority";
 import type { HostToRunnerMessage } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -632,6 +632,8 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
           platform,
           createdAt: new Date(),
           hostApiVersion,
+          epoch: interfaceEpoch,
+          sourceRevision: null,
           files: sql`${JSON.stringify([
             {
               path: platform === "web" ? "index.html" : "ios.hbc",

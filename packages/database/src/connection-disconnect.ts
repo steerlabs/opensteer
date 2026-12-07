@@ -505,7 +505,9 @@ export async function markPluginChildrenRevoked<
 
 /**
  * What ended connections take with them before their asks close, in lock order: their tasks are
- * published again, and an interface they published or made active goes back to the stock one.
+ * published again, and an interface they published or made active, or that an update they asked
+ * for published, goes back to the stock one; an update they asked for that has not published
+ * yet publishes nothing (`interface-connection-ended`).
  * An interface runs with the person's session, so it does not outlive the connection behind it.
  * The builds stay listed, for the person to choose again. It only narrows: no door is needed.
  *
@@ -527,41 +529,47 @@ export async function publishEndedConnections(
     .orderBy("id")
     .execute();
   for (const thread of threads) await publishThreadSummary(database, thread.id);
+  // An interface stands behind each connection that published or activated it, and each one an
+  // update carried over to it; so does an update of one, until it publishes.
+  const behind = sql<boolean>`(publisher_connection_id in (${sql.join(ids)})
+    or activator_connection_id in (${sql.join(ids)})
+    or carried_connection_ids && ${sql.val(ids)}::text[])`;
   if (successor !== undefined) {
+    const moved = (column: "publisher_connection_id" | "activator_connection_id") =>
+      sql<string | null>`case when ${sql.ref(column)} in (${sql.join(ids)}) then ${successor}
+        else ${sql.ref(column)} end`;
+    const handedOver = {
+      publisherConnectionId: moved("publisher_connection_id"),
+      activatorConnectionId: moved("activator_connection_id"),
+      carriedConnectionIds: sql<string[]>`array(select distinct case when carried in
+        (${sql.join(ids)}) then ${successor} else carried end
+        from unnest(carried_connection_ids) as carried order by 1)`,
+    };
     const builds = await database
       .selectFrom("uiBuilds")
       .select("buildId")
-      .where((eb) =>
-        eb.or([eb("publisherConnectionId", "in", ids), eb("activatorConnectionId", "in", ids)]),
-      )
+      .where(behind)
       .orderBy("buildId")
       .forNoKeyUpdate()
       .execute();
-    if (!builds.length) return;
-    const moved = (column: "publisherConnectionId" | "activatorConnectionId") =>
-      sql<string | null>`case when ${sql.ref(column)} in (${sql.join(ids)}) then ${successor}
-        else ${sql.ref(column)} end`;
-    await database
-      .updateTable("uiBuilds")
-      .set({
-        publisherConnectionId: moved("publisherConnectionId"),
-        activatorConnectionId: moved("activatorConnectionId"),
-      })
-      .where(
-        "buildId",
-        "in",
-        builds.map(({ buildId }) => buildId),
-      )
-      .execute();
+    if (builds.length)
+      await database
+        .updateTable("uiBuilds")
+        .set(handedOver)
+        .where(
+          "buildId",
+          "in",
+          builds.map(({ buildId }) => buildId),
+        )
+        .execute();
+    await database.updateTable("uiUpdates").set(handedOver).where(behind).execute();
     return;
   }
   const interfaces = await database
     .selectFrom("uiBuilds")
     .select("buildId")
     .where("active", "=", true)
-    .where((eb) =>
-      eb.or([eb("publisherConnectionId", "in", ids), eb("activatorConnectionId", "in", ids)]),
-    )
+    .where(behind)
     .orderBy("buildId")
     .forNoKeyUpdate()
     .execute();

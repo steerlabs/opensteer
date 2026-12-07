@@ -15,7 +15,7 @@ import {
   startPersonalRuntime,
   type PersonalRuntime,
 } from "../runtime/personal-startup.test-support.js";
-import type { UiVersions } from "./ui-updates.js";
+import type { UiRelease } from "./ui-updates.js";
 
 export const stockAsset = "assets/stock-12345678.js";
 export const oldAsset = "assets/old-12345678.js";
@@ -26,12 +26,12 @@ export async function withHome(
   run: (host: PersonalRuntime, home: string) => Promise<void>,
   options: {
     readonly stockDist?: string | undefined;
-    /** Read at each Host start: a test raises a minimum, then restarts the Host. */
-    readonly uiVersions?: UiVersions;
+    /** Read at each Host start: a test changes the release, then restarts the Host. */
+    readonly uiRelease?: UiRelease;
     readonly engineArguments?: readonly string[];
   } = {},
 ) {
-  const { stockDist, uiVersions, engineArguments } = options;
+  const { stockDist, uiRelease, engineArguments } = options;
   const database = await cloneTestDatabase("host");
   const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-ui-test-")));
   const home = join(directory, "agent-home");
@@ -61,7 +61,7 @@ export async function withHome(
       const runtime = await startPersonalRuntime({
         databaseUrl: database.url,
         agentHome: { computerId: createId("runner"), path: home },
-        ...(uiVersions ? { uiVersions } : {}),
+        ...(uiRelease ? { uiRelease } : {}),
         ...(engineArguments ? { engineArguments } : {}),
         webDistribution: {
           directory: stock,

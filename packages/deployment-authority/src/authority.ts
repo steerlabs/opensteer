@@ -77,13 +77,12 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
 export const hostApiVersion = 77;
 export const minimumHostApiVersion = 77;
 /**
- * The oldest `hostApiVersion` a published interface build may carry and still be served. A
- * release raises it to its own `hostApiVersion` for a big redesign or a security fix in the
- * interface; an ordinary release leaves it. It is not `minimumHostApiVersion`, which says which
- * apps the Home still answers and rises only when it stops answering older ones: a build is served
- * only while it meets both. Raising either past the active build starts its update.
+ * The interface epoch: each published interface build records the one its Home had, and is
+ * served only while it is the Home's and its `hostApiVersion` meets `minimumHostApiVersion`. A
+ * release adds one for a big redesign or a security fix in the interface, which starts the update
+ * of every custom interface; an ordinary release leaves it, whatever its wire changes.
  */
-export const minimumUiBuildApiVersion = 77;
+export const interfaceEpoch = 1;
 /**
  * A personal caller states its minimum here: a Host from before the window
  * compares it for equality, which admits exactly the Hosts this tree still

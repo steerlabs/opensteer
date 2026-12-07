@@ -5,8 +5,8 @@ import { unwrapRpcResult } from "@opensteer/client/host";
 import type { ThreadId } from "@opensteer/core";
 import {
   hostApiVersion,
+  interfaceEpoch,
   minimumHostApiVersion,
-  minimumUiBuildApiVersion,
 } from "@opensteer/deployment-authority";
 import { expect, it } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
@@ -19,6 +19,8 @@ import { phoneBuild, withHome, writeMobileExport } from "./ui-builds.test-suppor
  */
 
 const engine = ["--scenario=notifications", "--unique-threads"];
+/** A commit of the Home's source, as `ui.get` reports one. */
+const revision = (digit: number) => String(digit).repeat(40);
 
 function toolCall(name: string, input: unknown) {
   return `[[call ${name} ${Buffer.from(JSON.stringify(input), "utf8").toString("base64url")}]]`;
@@ -86,10 +88,11 @@ it("starts an update when the phone the build was made for moves to a runtime th
 // replaced build's connections only when the Run that publishes is in the update task itself; a
 // task the update task delegates the build to publishes it as the person's own.
 it("keeps the replaced build's connection when a task the update task delegated publishes it", async () => {
-  const versions = {
-    current: hostApiVersion,
-    minimumHost: minimumHostApiVersion,
-    minimumUi: minimumUiBuildApiVersion,
+  const release = {
+    hostApiVersion,
+    minimumHostApiVersion,
+    interfaceEpoch,
+    sourceRevision: revision(1),
   };
   await withHome(
     async (host, home) => {
@@ -125,8 +128,8 @@ it("keeps the replaced build's connection when a task the update task delegated 
       expect(theirs.publisherConnectionId).toBe(agent.id);
 
       // A big update starts the person's update task.
-      versions.current += 1;
-      versions.minimumUi = versions.current;
+      release.interfaceEpoch += 1;
+      release.sourceRevision = revision(2);
       await host.restartHost();
       const taskId = await host.observe(
         async () =>
@@ -172,6 +175,6 @@ it("keeps the replaced build's connection when a task the update task delegated 
         activatorConnectionId: agent.id,
       });
     },
-    { uiVersions: versions, engineArguments: engine },
+    { uiRelease: release, engineArguments: engine },
   );
 });
