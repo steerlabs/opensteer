@@ -7,12 +7,16 @@ import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/acces
 import {
   AgentConnectionStore,
   createDatabase,
+  IntegrationPlatformStore,
   migrateToLatest,
+  OpensteerStore,
+  PluginAgentStore,
   PluginServerStore,
   PluginStore,
   withPersonalTransaction,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { createIntegrationId } from "@opensteer/integration-core/ids";
 import {
   HostIntegrationsMcpOpenSchema,
   TaskRuntimeFenceSchema,
@@ -26,11 +30,15 @@ import { pluginPartsTestMigrationProvider } from "@opensteer/database/test-suppo
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
 import { SignedTokenService } from "../../identity/host-keys.js";
+import { HostProviders } from "../host-providers.js";
+import { PluginAuthority } from "../plugin-authority.js";
+import { PluginExecutions } from "../plugin-executions.js";
+import { PluginService } from "../plugin-service.js";
 import { PluginTunnel } from "../plugin-tunnel.js";
 import type { ComputerAppHub } from "../../computer-apps/computer-app-hub.js";
 import { createPluginChangeNotices } from "../../runtime/plugin-change-notices.js";
 import { ServerMcp } from "./server-mcp.js";
-import { ServerPart, type ServerCommandContext } from "./server-part.js";
+import { ServerPart, type ServerCommandContext, type StagedServer } from "./server-part.js";
 import { ServerSources } from "./server-source.js";
 
 async function fixture(test: TestContext) {
@@ -209,7 +217,7 @@ async function fixture(test: TestContext) {
       ...(subject ? { subject } : {}),
     });
   }
-  async function first(subject?: ServerCommandContext["subject"]) {
+  async function first(subject?: ServerCommandContext["subject"], tools?: StagedServer["tools"]) {
     const staged = await stage("start", "first", 1, subject);
     await withPersonalTransaction(database, (tx) =>
       plugins.commitVersion(tx, {
@@ -221,13 +229,14 @@ async function fixture(test: TestContext) {
         name: "Server fixture",
         pageSource: "server",
         server: staged.descriptor,
-        stagedServer: staged,
+        stagedServer: tools ? { ...staged, tools } : staged,
       }),
     );
     return staged;
   }
   return {
     database,
+    databaseUrl: clone.url,
     home,
     store,
     part,
@@ -451,6 +460,81 @@ it("coalesces both list_changed notifications on the MCP session already opened 
   );
   expect(subscriber).toHaveBeenCalledOnce();
   expect(openMcpSession).toHaveBeenCalledOnce();
+});
+
+it("settles the owner's unconfirmed server write as unknown and replays its receipt", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const toolName = "write";
+  const { pluginId } = await f.first(undefined, [
+    {
+      id: createIntegrationId("tool"),
+      connectionId: null,
+      name: toolName,
+      title: "Write",
+      description: "",
+      annotations: {},
+      status: "active",
+      inputSchema: { type: "object" },
+      outputSchema: null,
+    },
+  ]);
+  const records = new PluginAgentStore(f.database);
+  const store = new OpensteerStore(f.database);
+  const authority = new PluginAuthority({ store, settings: records, owner: async () => owner });
+  const providers = new HostProviders({
+    store: new IntegrationPlatformStore(f.database),
+    devices: {
+      withAvailability: async (entries) => [...entries],
+      callTool: async () => {
+        throw new Error("This is a server tool");
+      },
+      localDeviceAccessBlocked: async () => undefined,
+      localDiscoveryFacts: () => ({
+        connectionFor: async () => null,
+        localServers: async () => [],
+      }),
+    },
+    servers: f.part,
+    serverStore: f.store,
+    plugins: f.plugins,
+    authority,
+  });
+  const write = vi.spyOn(f.part.mcp, "call").mockImplementation(async (call) => {
+    expect(call).toMatchObject({ name: toolName, effect: "write", subject: { kind: "person" } });
+    if (!call.recordOwnerHandoff) throw new Error("Expected the owner execution's handoff");
+    await withPersonalTransaction(f.database, call.recordOwnerHandoff);
+    throw new OperationOutcomeUnknown("The write left the Home without a reply.");
+  });
+  test.onTestFinished(() => write.mockRestore());
+  const executions = new PluginExecutions({
+    store,
+    records,
+    authority,
+    service: new PluginService({
+      databaseUrl: f.databaseUrl,
+      dataDirectory: f.home.agentHome.path,
+      owner,
+      credentialKey: randomBytes(32),
+      origin: "http://127.0.0.1",
+    }),
+    localServerTool: (...args) => providers.ownerServerTool(...args),
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const input = { pluginId, version: 1, tool: toolName, input: {}, idempotencyKey: "owner-write" };
+  const receipt = await executions.callOwner(owner, input);
+  expect(receipt).toMatchObject({ version: 1, result: { status: "unknown" } });
+  const { executionId } = receipt.result;
+  if (typeof executionId !== "string") throw new Error("Expected the owner execution ID");
+  expect(await records.execution(executionId)).toMatchObject({
+    state: "interrupted",
+    result: null,
+    contactLostAt: expect.any(Date),
+  });
+  await expect(executions.callOwner(owner, input)).resolves.toEqual(receipt);
+  expect(write).toHaveBeenCalledOnce();
 });
 
 it("preserves terminal stop evidence when the Runner confirms that removing data failed", async (test) => {

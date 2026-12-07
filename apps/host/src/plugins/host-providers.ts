@@ -34,6 +34,7 @@ import { dataAppName } from "../devices/access-requests.js";
 import type { DeviceService } from "../devices/device-service.js";
 import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
 import type { ToolCaller } from "../agents/tool-caller.js";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { normalizeToolError } from "@opensteer/agent-tools";
 import { agentToolFailure, internalToolFailureCode } from "../mcp/agent-tool-failure.js";
 import {
@@ -135,6 +136,22 @@ export class HostProviders {
     );
   }
 
+  async providerCall(...args: Parameters<HostProviders["call"]>): Promise<HostToolResult> {
+    try {
+      return await this.call(...args);
+    } catch (error) {
+      if (!(error instanceof OperationOutcomeUnknown)) throw error;
+      return {
+        kind: "blocked",
+        blocked: {
+          code: "outcome_unknown",
+          message: error.message,
+          next: "Check current state before repeating the write.",
+        },
+      };
+    }
+  }
+
   async call(
     input: PluginCaller & { execution: string; plugin: string; tool: string; input: PluginJson },
     signal: AbortSignal,
@@ -229,7 +246,11 @@ export class HostProviders {
     try {
       result = await this.#options.devices.callTool(callable, input.input, toolCaller, signal);
     } catch (error) {
-      if (error instanceof PluginServiceError && error.code === "tool") throw error;
+      if (
+        error instanceof OperationOutcomeUnknown ||
+        (error instanceof PluginServiceError && error.code === "tool")
+      )
+        throw error;
       const access = deviceAccessBlocked(error, caller.kind === "connection");
       if (access) return { kind: "blocked", blocked: access };
       const refusal = agentToolFailure(error, tool.readOnly ? "read" : "write");
@@ -403,6 +424,7 @@ export class HostProviders {
       });
       return hostToolResult(result, entry.provider.name, input.tool);
     } catch (error) {
+      if (error instanceof OperationOutcomeUnknown) throw error;
       if (error instanceof OpensteerError && error.code === "not_found") throw missing();
       const access = deviceAccessBlocked(error, caller.kind === "connection");
       if (access) return { kind: "blocked", blocked: access };

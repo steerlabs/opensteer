@@ -1,4 +1,7 @@
 import { createId } from "@opensteer/core";
+import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
+import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { computerCallable } from "../devices/device-service.test-support.js";
 import { expect, it, vi } from "vitest";
 import { HostProviders, type HostProvidersOptions } from "./host-providers.js";
 
@@ -83,7 +86,7 @@ it.each(["start", "launch", "attach"] as const)(
     expect(inventory).toHaveBeenCalledOnce();
     expect(definitions).not.toHaveBeenCalled();
     await expect(
-      providers.call(
+      providers.providerCall(
         {
           ...context,
           execution: "test-execution",
@@ -103,3 +106,74 @@ it.each(["start", "launch", "attach"] as const)(
     );
   },
 );
+
+it("returns an outcome_unknown blocker to sandbox code after an unconfirmed device-app write", async () => {
+  const definition = deviceDefinitions.find(({ id }) => id === "apple-calendar")!;
+  const callable = computerCallable("write", definition);
+  const error = new OperationOutcomeUnknown("The computer did not confirm this write.");
+  const write = vi.fn(async () => {
+    throw error;
+  });
+  const readiness = {
+    code: "READY",
+    serverId: callable.server.id,
+    connectionId: callable.grant.connectionId,
+  };
+  const providers = new HostProviders({
+    store: {
+      listDiscoveryInventory: async () => [
+        {
+          installation: callable.installation,
+          servers: [callable.server],
+          accounts: [{ connectionId: callable.grant.connectionId }],
+          tools: [callable.tool],
+          readiness: { servers: [readiness], tools: [{ toolId: callable.tool.id, readiness }] },
+        },
+      ],
+      listCallableTools: async () => [callable],
+    },
+    devices: {
+      withAvailability: async (entries: unknown) => entries,
+      localDeviceAccessBlocked: async () => undefined,
+      localDiscoveryFacts: () => ({
+        connectionFor: async () => ({
+          deviceId: "dev_mac",
+          runnerName: "Studio Mac",
+          access: "read-write",
+        }),
+      }),
+      callTool: write,
+    },
+    authority: {
+      caller: () => ({
+        kind: "run",
+        userId: owner,
+        key: context.caller,
+        thread: { id: createId("thread") },
+      }),
+    },
+    plugins: { inventoryPage: async () => ({ items: [] }) },
+  } as unknown as HostProvidersOptions);
+  const [provider] = await providers.providers(context);
+  await expect(
+    providers.providerCall(
+      {
+        ...context,
+        execution: "test-execution",
+        plugin: provider!.id,
+        tool: callable.tool.name,
+        input: {},
+      },
+      AbortSignal.timeout(5_000),
+      async () => ({ action: "decline" }),
+    ),
+  ).resolves.toEqual({
+    kind: "blocked",
+    blocked: {
+      code: "outcome_unknown",
+      message: error.message,
+      next: "Check current state before repeating the write.",
+    },
+  });
+  expect(write).toHaveBeenCalledOnce();
+});
