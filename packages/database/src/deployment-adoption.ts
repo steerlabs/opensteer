@@ -235,13 +235,39 @@ async function settleInFlightWork(
 ) {
   const step = settlementStep(database);
   const unknown = { code: "outcome_unknown", message: movedMessage };
-  // A Run the old computer was running, or (from a backup) may have started since: it ends
-  // with an unproven stop, which holds its task until its computer proves the stop.
+  const restored = input.kind === "restore";
+
+  // Commands the old Host sent and never heard back about: before the Runs below, so ending a
+  // Run never turns one into a failure. A steer is settled the way a Host restart settles one;
+  // the rest stay unknown and are never sent again.
+  const sendable = ["dispatched"] as const;
+  const commands = await database
+    .selectFrom("commands")
+    .select(["id", "type"])
+    .where("status", "in", sendable)
+    .orderBy("id")
+    .execute();
+  for (const command of commands)
+    await step(async (transaction) => {
+      if (command.type === "run.steer")
+        await markSteerUnknown(transaction, command.id, movedMessage);
+      else
+        await transaction
+          .updateTable("commands")
+          .set({ lastError: jsonValue(unknown), status: "unknown", updatedAt: now })
+          .where("id", "=", command.id)
+          .where("status", "in", sendable)
+          .execute();
+    });
+
+  // A Run the old computer was running, or (from a backup) may have started since: its end is
+  // unknown. It ends with an unproven stop, as a Host restart ends one it cannot recover, which
+  // holds its task until its computer proves the stop.
   const runs = await database
     .selectFrom("runs")
     .select("id")
     .where((eb) =>
-      input.kind === "restore"
+      restored
         ? eb.or([
             eb("status", "in", ["starting", "running", "waiting"]),
             eb.and([eb("status", "=", "queued"), eb("executeClaimState", "=", "claimed")]),
@@ -303,27 +329,6 @@ async function settleInFlightWork(
       });
     });
 
-  // Controls the old Host sent and never heard back about. A steer is settled the way a Host
-  // restart settles one; the rest stay unknown and are never sent again.
-  const dispatched = await database
-    .selectFrom("commands")
-    .select(["id", "type"])
-    .where("status", "=", "dispatched")
-    .orderBy("id")
-    .execute();
-  for (const command of dispatched)
-    await step(async (transaction) => {
-      if (command.type === "run.steer")
-        await markSteerUnknown(transaction, command.id, movedMessage);
-      else
-        await transaction
-          .updateTable("commands")
-          .set({ lastError: jsonValue(unknown), status: "unknown", updatedAt: now })
-          .where("id", "=", command.id)
-          .where("status", "=", "dispatched")
-          .execute();
-    });
-
   const operationsSettledUnknown = await step((transaction) =>
     settleOrphanedAgentOperations(transaction, new Set()),
   );
@@ -362,7 +367,7 @@ async function settleInFlightWork(
   );
   return {
     runsSettledUnknown: runs.length,
-    commandsSettledUnknown: dispatched.length,
+    commandsSettledUnknown: commands.length,
     occurrencesSettledUnknown: running.length,
     occurrencesCanceled,
     operationsSettledUnknown,

@@ -112,10 +112,12 @@ export async function finalizeRunTransaction(
     });
   // A Run someone stopped ended because they stopped it, whatever the Host
   // found first: a lost Runner, an expired lease, a refused dispatch. What a
-  // Runner reports is its own record and stands.
+  // Runner reports is its own record and stands, and so does an end the Host
+  // cannot prove: a stop that was asked for and never confirmed is no stop.
   const input: FinalizeRunRequest =
     requested.source === "host" &&
     requested.status === "failed" &&
+    !outcomeUnproven(requested) &&
     (await runWasStopped(transaction, run.id))
       ? stoppedOutcome(requested)
       : requested;
@@ -930,6 +932,17 @@ function failureSummary(failure: RunFailure | undefined): string {
   if (message.length === 0) return "";
   const sentence = message.length > 240 ? `${message.slice(0, 239).trimEnd()}\u2026` : message;
   return /[.!?\u2026]$/u.test(sentence) ? sentence : `${sentence}.`;
+}
+/**
+ * The Host ends a Run without knowing that it ended: its engine may still be running where it
+ * was. The Run holds its task (`unconfirmedStopRunId`) until its computer proves the stop.
+ */
+function outcomeUnproven(input: FinalizeRunRequest): boolean {
+  return (
+    input.source === "host" &&
+    input.status === "failed" &&
+    input.failure?.code === runTerminationUnprovenCode
+  );
 }
 function stoppedOutcome(requested: FinalizeRunRequest): FinalizeRunRequest {
   const { failure: _failure, ...stopped } = requested;
