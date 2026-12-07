@@ -282,6 +282,7 @@ it("runs a scheduled update from the account's feed and decides by the release's
     return run(
       `source "${join(recipe, "update.sh")}"
        fetch_manifest() { printf '%s\\n' "$1" > "${work}/fetched"; cp "${work}/release.json" "$2"; }
+       pod_state() { echo down; }
        room_for_release() { echo "went on to update" >&2; exit 42; }
        ${asOpensteerHomeCallsUpdate("scheduled-update")}`,
     );
