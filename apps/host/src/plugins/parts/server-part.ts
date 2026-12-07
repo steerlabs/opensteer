@@ -835,6 +835,7 @@ export class ServerPart {
     let attempt: ServerAttempt | undefined;
     let next: PluginPlacement;
     let execution: Execution | undefined;
+    let reconnectError: string | undefined;
     try {
       if (input) execution = await this.#admit(store.database, input, before.runnerId);
       const fence =
@@ -848,40 +849,39 @@ export class ServerPart {
         desiredState: "running",
         sourceDigest: serverSnapshotDigest(before.descriptor),
         admit: async (tx) => {
-          if (input) execution = await this.#admit(tx, input, before.runnerId);
-          else {
-            const previous = await new PluginServerStore(tx).startAuthority(
-              before.pluginId,
-              before.generation,
-            );
-            if (previous?.connectionId) {
-              await tx
-                .selectFrom("agentConnections")
-                .select("id")
-                .where("id", "=", previous.connectionId)
-                .forShare()
-                .executeTakeFirst();
-              execution = await admitExecution(tx, {
-                ownerUserId: before.owner,
-                subject: { kind: "connection", agentConnectionId: previous.connectionId },
+          const previous = input
+            ? undefined
+            : await new PluginServerStore(tx).startAuthority(before.pluginId, before.generation);
+          const subject: AuthoritySubject | undefined = previous?.connectionId
+            ? {
+                kind: "connection",
+                agentConnectionId: previous.connectionId,
                 ...(previous.threadId ? { threadId: previous.threadId } : {}),
-              });
-              if (
-                execution.agentConnection?.grantRevision !== previous.admittedGrantRevision ||
-                execution.mode !== previous.admittedAccessMode
-              )
-                throw notFound();
-            }
-            const admitted = await admitServerPlacement(
-              tx,
-              execution ?? person(before.owner),
-              before.runnerId,
-              {
-                activity: this.#options.runnerActivity?.(before.runnerId),
+              }
+            : undefined;
+          execution = await this.#admit(
+            tx,
+            input ?? {
+              owner: before.owner,
+              command: {
+                type: "plugins.server.start",
+                pluginId: before.pluginId,
+                idempotencyKey: "reconcile",
               },
-            );
-            if (admitted.answer === "not_found") throw notFound();
-          }
+              ...(subject ? { subject } : {}),
+            },
+            before.runnerId,
+          ).catch((error: unknown) => {
+            if (subject && error instanceof OpensteerError) {
+              if (error.reason === "authority-changed")
+                reconnectError =
+                  "The agent that started this server can no longer start it without asking. Start it again.";
+              else if (error.code === "not_found" || error.code === "forbidden")
+                reconnectError =
+                  "The agent that started this server no longer has access to start it. Start it again.";
+            }
+            throw error;
+          });
         },
         ...(fence
           ? {
@@ -898,6 +898,11 @@ export class ServerPart {
           : {}),
       });
     } catch (error) {
+      if (
+        reconnectError &&
+        (await store.setLastError(before.pluginId, before.generation, reconnectError))
+      )
+        this.#changed(before);
       throw raisedBeforeEffect(asFailure(error));
     }
     if (!attempt) {
