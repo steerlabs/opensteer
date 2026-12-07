@@ -141,7 +141,9 @@ export interface MobileSelection {
 
 export interface PendingComputer {
   readonly deploymentId: DeploymentId;
-  readonly status: "needs-sign-in" | "finding" | "not-listed" | "offline" | "error";
+  /** `empty-account`: the signed-in account has no Opensteer at all; its own screen says so. */
+  readonly status:
+    "needs-sign-in" | "finding" | "not-listed" | "empty-account" | "offline" | "error";
 }
 
 export interface MobileClientState {
@@ -728,7 +730,11 @@ export class MobileClient {
           connection.source.subject === identity.subject,
       );
       if (!entry || !this.#directoryIds.includes(pending.deploymentId)) {
-        status("not-listed");
+        status(
+          this.#directoryIds.length === 0 && this.#directoryState.unavailable.length === 0
+            ? "empty-account"
+            : "not-listed",
+        );
         return;
       }
       if (entry.reachability === "routed" && entry.personalAccessRoute === null) {

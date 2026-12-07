@@ -17,7 +17,9 @@ export function OpenComputer(): ReactNode {
   const { pendingComputer: pending, account, signInHint } = useMobileState();
   const [failure, setFailure] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
-  if (pending === null) return null;
+  // An account with no Opensteer at all is the empty-account screen's to explain: it carries
+  // the provider the Mac's link hinted and the way to sign in with it instead.
+  if (pending === null || pending.status === "empty-account") return null;
   const run = (operation: () => Promise<void>, failed: string): void => {
     setFailure(null);
     void operation().catch((error: unknown) => {

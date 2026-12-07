@@ -1412,10 +1412,14 @@ describe("MobileClient startup selection", () => {
   });
 
   it("removes a saved entry the signed-in account does not own once it signs in", async () => {
-    const { client, opened } = open(testPort({ held: false }).factory, new MemoryPrivateFilesystem(), {
-      accountOrigin,
-      fetch: accountFetch(),
-    });
+    const { client, opened } = open(
+      testPort({ held: false }).factory,
+      new MemoryPrivateFilesystem(),
+      {
+        accountOrigin,
+        fetch: accountFetch(),
+      },
+    );
     await client.catalog.upsertAndSelect(
       asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
     );
@@ -4147,6 +4151,33 @@ describe("pending computer destination", () => {
   );
 });
 
+describe("pending computer on an account with no Opensteer", () => {
+  it("gives way to the empty account, keeping the provider the Mac's link hinted", async () => {
+    const { client, opened } = open(testPort({ held: false }).factory, undefined, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
+      syncedDeploymentIds: [],
+      unavailable: [],
+    });
+    client.openComputer(serverId, "apple");
+    await client.initialize();
+    await signInTestAccount(client, opened);
+    await vi.waitFor(
+      () =>
+        expect(client.getSnapshot().pendingComputer).toEqual({
+          deploymentId: serverId,
+          status: "empty-account",
+        }),
+      { timeout: 2000 },
+    );
+    expect(client.getSnapshot().signInHint).toBe("apple");
+    client.dispose();
+  });
+});
+
 describe("pending computer fencing", () => {
   it.each(["sign-out", "newer-link", "cancel"] as const)(
     "discards directory completion after %s",
@@ -4182,7 +4213,7 @@ describe("pending computer fencing", () => {
           () =>
             expect(client.getSnapshot().pendingComputer).toEqual({
               deploymentId: otherId,
-              status: "not-listed",
+              status: "empty-account",
             }),
           { timeout: 2000 },
         );
@@ -4197,12 +4228,12 @@ it("restarts a pending computer link when an earlier selection lands mid-lookup"
     accountOrigin,
     fetch: accountFetch(),
   });
+  const thirdId = createId("deployment");
   vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
     ownedDeploymentIds: [],
-    syncedDeploymentIds: [],
+    syncedDeploymentIds: [DeploymentIdSchema.parse(otherId), thirdId],
     unavailable: [],
   });
-  const thirdId = createId("deployment");
   const source = { kind: "account", issuer: accountOrigin, subject: accountSubject } as const;
   await client.catalog.upsert(
     asInput(testDeploymentConnection({ kind: "personal", deploymentId: otherId, source })),
