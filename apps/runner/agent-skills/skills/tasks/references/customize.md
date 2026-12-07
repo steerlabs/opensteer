@@ -30,22 +30,23 @@ The desktop app shows the Home's web interface, so it picks up the published web
 
 ### Updating
 
-A Home update leaves the published build as it is; `opensteer_state` shows it `behind` (made for an
-earlier Opensteer). When a release stops serving it, the Home starts a task to update it; the
-person can also start one with Update in Settings, or you with `ui.update`. In an update task:
+A Home update leaves the published build as it is; `opensteer_state` shows it `behind` (made from
+an earlier source revision than the Home's). When a release stops serving it, the Home starts a
+task to update it; the person can also start one with Update in Settings, or you with
+`ui.update`. In an update task:
 
 1. Read `opensteer_state` with `area: "ui"` for the Home's `sourceRevision`.
 2. Find the clone at `<Agent home>/ui/opensteer`, branch `custom`. If it is not there, look for it
-   in Agent home; if you cannot find it, say so in the task and stop.
+   in Agent home.
 3. Run `git fetch origin` and `git rebase <sourceRevision>` on the branch. Settle conflicts whose
-   answer is clear. When one is the person's choice (a screen they customized was redesigned),
-   ask with `ask_person` instead of guessing.
+   answer is clear.
 4. Install, typecheck (`pnpm --filter @opensteer/web typecheck`) and build as in step 3 above.
-5. Publish as in step 4 above, from the update task: the new build keeps the agent connection
-   behind the one it replaces.
+5. Publish as in step 4 above, from the update task or a task it delegates to: the new build keeps
+   the agent connections behind the one it replaces.
 
-Until you publish, the person keeps what they had. If you cannot finish, say what stopped you in
-the task.
+When you cannot finish (you cannot find the source, or the build does not pass) or a choice is the
+person's (a conflict in a screen they customized), ask them with `ask_person` instead of guessing
+or stopping: it reaches them in Needs you. Until you publish, they keep what they have.
 
 A custom interface can use plugins: call a plugin's declared tools with the `plugins.call` RPC
 (`callPluginTool` in `packages/client`) and embed a plugin's page with `plugins.page.view`, which

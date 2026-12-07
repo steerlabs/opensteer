@@ -107,10 +107,10 @@
   reported per platform.
 - **An interface update finds its source by convention.** The Home records no source location:
   an update task looks for the clone at `<Agent home>/ui/opensteer` (branch `custom` or
-  `custom-mobile`), then elsewhere in Agent home, and says so in the task when it cannot find it.
-  A phone that first reports a runtime version after the mobile build was published starts an
-  update even when it is an older second phone rather than a store update; the task's agent
-  judges which runtime to build for.
+  `custom-mobile`), then elsewhere in Agent home, and asks the person with `ask_person` when it
+  cannot find it. The Home reads the runtime of the phones of each OS that reported most recently,
+  so an older second phone that checks in last starts an update as a store update would; the
+  task's agent judges which runtime to build for.
 - **An app update can open a custom interface one launch late.** When an update from the store
   keeps the runtime version but carries a newer standard interface than the active build,
   expo-updates passes over the older build at that launch; the next launch waits for it to

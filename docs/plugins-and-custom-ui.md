@@ -51,11 +51,12 @@ Three commands through the door, each admitted by `admitCommand`:
   stock UI. Rolling back is activating an earlier build.
 - `ui.update { platform }` starts an update of the active build (see Updates) and answers with
   its task (`taskId`). While an update of that build is still at work, it answers with that task.
+  When the task cannot start yet, it refuses with why and the update starts by itself once it can.
 
 A read (`ui.get`) returns `sourceRevision`, `hostApiVersion`, and per platform the active build,
 the kept builds, and the task updating the active build (`updateTaskId`, while that task is
-listed). Each build says whether it is served (`compatible`) and whether it was made for an
-earlier Opensteer than the Home's (`behind`). Agents read the same through `opensteer_state` with
+listed). Each build says whether it is served (`compatible`) and whether it was made from
+another source revision than the Home's (`behind`). Agents read the same through `opensteer_state` with
 `area: "ui"`.
 Signed-in owner clients fetch the manifest at `/v1/ui/builds/:buildId/manifest` and individual
 files at `/v1/ui/builds/:buildId/files/*`.
@@ -68,7 +69,7 @@ the whole Home at Full access, may publish or activate one without asking.
 **Who may publish:** the person; a Run in Full access; a connected agent holding `everything` in
 Full access (a plugin's own connection included). Ask modes ask, as for any command. Anything
 else reads as not found. This is the authority rule's own definition of "acts as the person on the
-Home", written once in `resource-access.ts`.
+Home", written once in `resource-access.ts`. `ui.update` is admitted on the same terms.
 
 **Disconnect reverts it.** Each build records the connection that published it, and the active
 one the connection that activated it: the agent the door admitted, or the agent whose ask the
@@ -86,47 +87,62 @@ changes reaches the Host's clients once it commits, as a Host transaction's does
 rolls back.
 
 **Storage:** builds are content-addressed blobs in the Home's data directory with one row per
-build (platform, files with sha256/size/content type, the `hostApiVersion` the Home had at
-publish, author, time; for mobile, its runtime version and per-platform launch asset). The last
+build (platform, files with sha256/size/content type, the `hostApiVersion`, interface epoch and
+`sourceRevision` the Home had at publish, author, time; for mobile, its runtime version and
+per-platform launch asset). The last
 ten builds per platform and the active one are kept.
 
-**Compatibility:** a build is served only while its `hostApiVersion` meets both minimums in
-`packages/deployment-authority/src/authority.ts`: `minimumHostApiVersion`, the oldest apps the
-Home still answers, and `minimumUiBuildApiVersion`, which a release raises to its own
-`hostApiVersion` for a big redesign or a security fix in the interface. Otherwise the stock UI is
-served and the person and agent are told the build is for an earlier Opensteer; activating such a
-build is refused (`bad_request`). A wire change can never leave a broken UI.
+**Compatibility:** a build is served only while it was made in the Home's `interfaceEpoch` and
+its `hostApiVersion` meets `minimumHostApiVersion` (both in
+`packages/deployment-authority/src/authority.ts`). `minimumHostApiVersion` is the oldest apps the
+Home still answers; a release adds one to `interfaceEpoch` for a big redesign or a security fix in
+the interface, and leaves it for an ordinary release, whatever its wire changes. Otherwise the
+stock UI is served and the person and agent are told the build is no longer served; activating
+such a build is refused (`bad_request`). A wire change can never leave a broken UI. Builds from
+before interface updates are in the first epoch.
 
 ### Updates
 
-An ordinary Home update never changes a custom interface: the build stays served, and Settings →
-Interface (web and mobile) says it was built for an earlier Opensteer and offers **Update**
-(`ui.update`). Agents see the same in `ui.get` and `opensteer_state`.
+An ordinary Home update never changes a custom interface: the build stays served, and once the
+Home's `sourceRevision` differs from the one the build was made from, Settings → Interface (web
+and mobile) says it was built for an earlier Opensteer and offers **Update** (`ui.update`). Agents
+see the same in `ui.get` and `opensteer_state`.
 
-The Home starts the update itself, asking no one first, when it stops serving the active build
-for a reason a rebuild fixes: either minimum rises past it, or a phone reports a runtime version
-the active mobile build was not made for (the app was updated from the store). Each cause starts
-at most one update per platform (`ui_updates`, one row per platform and cause): a Home restart, or
-the person stopping or marking the task Done, never starts it again; a new cause (a later minimum,
-another runtime) starts a new one. Nothing starts while the stock interface is active.
+The Home starts the update itself, asking no one first, when the active build needs one for a
+reason a rebuild fixes: a new interface epoch, `minimumHostApiVersion` past the build, or, for
+each OS the active mobile build was made for, phones of that OS that most recently reported
+another runtime version (the app was updated from the store). It reads this from state alone, at
+startup, when a phone reports its runtime, and when a build is activated. Each cause starts at
+most one update per platform (`ui_updates`, one row per platform and cause): a Home restart, or
+the person stopping or marking the task Done, never starts it again; a new cause (a later epoch or
+minimum, another runtime) starts a new one. Nothing starts while the stock interface is active.
 
 An update is an ordinary task of the person's on the Home's computer, in Agent home, with the
 access mode and model their new tasks get. Its first message is the Home's own (a platform
 message): why it started, the build and Home facts, and the steps in "Updating" of the customize
 guides: find the source (`<Agent home>/ui/opensteer`, branch `custom` or `custom-mobile`; if it is
-not there, say so in the task), fetch the Home's `sourceRevision` and rebase, settle conflicts and
-ask the person with `ask_person` when a choice is theirs, install, typecheck and build, then
-publish and activate. It finishes quietly: its reply sends no notification, while an ask or a
-failure notifies as any task's does. Meanwhile the person keeps what they had (the build, or the
-stock interface when the build is no longer served), and a failed update changes nothing. An
-update that cannot start yet (no AI account, the Home's computer not connected) stays recorded
-and starts once it can.
+not there, look for it in Agent home), fetch the Home's `sourceRevision` and rebase, settle the
+conflicts whose answer is clear, install, typecheck and build, then publish and activate, from
+the task or a task it delegates to. When it cannot finish (no source, a build that will not pass)
+or a choice is the person's (a conflict in a screen they customized), it asks them with
+`ask_person`, which reaches them in Needs you. It finishes quietly: its reply sends no
+notification, while an ask or a failure notifies as any task's does. Only its first message is the
+Home's: the inbox refuses a platform message without a source Run anywhere else. Meanwhile the
+person keeps what they had (the build, or the stock interface when the build is no longer
+served), and a failed update changes nothing. An update that cannot start yet (no AI account, the
+Home's computer not connected, Agent home not ready) stays recorded and starts once it can; a
+refusal that will not clear (any other) is recorded on the update with its message and logged,
+and is not tried again.
 
-The update keeps the replaced build's connections: a build the update task publishes or activates
-records the connections that published and activated the build it replaces, never the person, so
-that agent's Disconnect still reverts it. When that connection has ended, the update publishes
-nothing (`interface-connection-ended`), and an ended connection's build was already replaced by
-the stock one, which starts no update.
+The update keeps the replaced build's connections: a build published or activated by a Run whose
+task is the update task or descends from it (a task it delegated to) records the connections that
+published and activated the build it replaces, and those it carried, never the person, so that
+agent's Disconnect still reverts it. A connection that asks for the update (`ui.update`) is
+recorded on it too, and the build it publishes carries that connection: its Disconnect reverts the
+build as well. When a connection behind the replaced build, or one that asked for the update, has
+ended, the update publishes nothing (`interface-connection-ended`): nothing a connection started
+lands after its Disconnect. The person can stop that task and start another. An ended
+connection's build was already replaced by the stock one, which starts no update.
 
 ### Web
 
