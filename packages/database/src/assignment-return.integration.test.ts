@@ -660,6 +660,30 @@ describeStore("Assignment result delivery", (it) => {
     await worker.receive(message.message.id, "Sort it by date");
   });
 
+  it("keeps an agent's follow-up queued during the early-settled Run's turn for the next Run", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "return-background-agent-follow-up");
+    const worker = await wokenWorker(s);
+    const queued = await s.store.enqueueThreadInput({
+      requestedBy: s.f.userId,
+      threadId: worker.thread.id,
+      idempotencyKey: "background-agent-follow-up",
+      policy: "queue",
+      source: { kind: "agent", runId: s.f.run.id },
+      content: [{ type: "text", text: "Also check the archive" }],
+    });
+    expect(queued.disposition).toBe("pending");
+    await worker.emitNext({ type: "run.completed", data: { status: "completed" } });
+    const input = await s.database
+      .selectFrom("threadInputs")
+      .select(["assignmentId", "cancelReason", "state"])
+      .where("messageId", "=", queued.message.id)
+      .executeTakeFirstOrThrow();
+    expect(input).toMatchObject({ assignmentId: null, cancelReason: null });
+    expect(input.state).not.toBe("cancelled");
+  });
+
   it("delivers a child's question notice and result to the early-settled assigner", async ({
     storeFixture,
   }) => {

@@ -3983,8 +3983,14 @@ export async function ensureQueuedRun(
         .where("id", "=", candidate.assignmentId)
         .executeTakeFirst();
       const cancelledLineage = await assignmentWasCancelled(transaction, candidate.assignmentId);
-      if (assignment?.status === "completed" && !cancelledLineage && isPersonsMessage(candidate)) {
-        // A person's queued follow-up can still start a turn after the result Run ends.
+      if (
+        assignment?.status === "completed" &&
+        !cancelledLineage &&
+        candidate.policy === "queue" &&
+        candidate.authoritySource.kind !== "platform"
+      ) {
+        // A follow-up queued while the result Run was live still starts a turn after it ends,
+        // as it would had it arrived after settlement. Platform continuations belong to the work.
         const unbound = await transaction
           .updateTable("threadInputs")
           .set({ assignmentId: null, updatedAt: new Date() })

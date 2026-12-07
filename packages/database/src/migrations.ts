@@ -59,7 +59,6 @@ import {
   applyAgentHomeInstructions,
 } from "./agent-home-instructions-migration.js";
 import { TASK_WORK_SQL, taskWorkMigrationName } from "./task-work-migration.js";
-import { reachableDelegation } from "./work-predicates.js";
 export const assignmentCancellationMigrationName = "0152_assignment_cancellation_scope";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
@@ -1368,7 +1367,12 @@ export function migrationProvider(options?: {
                       union
                       select child.id, tree.root from delegations child
                         join tree on child.parent_assignment_id = tree.id
-                        where ${reachableDelegation("child")}
+                        where (child.status = 'open'
+                          or (child.status in ('completed','failed') and child.result_status = 'pending')
+                          or (child.status = 'completed' and exists (
+                            select 1 from runs result_run where result_run.id = child.result_run_id
+                              and result_run.assignment_id = child.id
+                              and result_run.status in ('queued','starting','running','waiting'))))
                     )
                     update delegations d set cancellation_root_id = pending.root
                       from (select distinct on (id) id, root from tree order by id, root) pending
