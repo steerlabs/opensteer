@@ -1,4 +1,10 @@
 import { handleProvePresence } from "./methods/presence.js";
+import {
+  handleCancelRestoreWait,
+  handleDismissMainComputerNotice,
+  handleRestoreHere,
+  handleStartNewHere,
+} from "./methods/main-computer-move.js";
 import { iphoneHandlers } from "./methods/iphone.js";
 import {
   handleOldPersonalData,
@@ -530,6 +536,13 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.signIn, handleSignIn(context));
   register(desktopBridgeChannels.signOut, handleSignOut(context));
   register(desktopBridgeChannels.addThisMac, handleAddThisMac(context));
+  register(desktopBridgeChannels.restoreHere, handleRestoreHere(context));
+  register(desktopBridgeChannels.startNewHere, handleStartNewHere(context));
+  register(desktopBridgeChannels.cancelRestoreWait, handleCancelRestoreWait(context));
+  register(
+    desktopBridgeChannels.dismissMainComputerNotice,
+    handleDismissMainComputerNotice(context),
+  );
   register(desktopBridgeChannels.prepareDeviceSetup, handlePrepareDeviceSetup(context));
   register(desktopBridgeChannels.accountSignOutPreview, handleAccountSignOutPreview(context));
   register(desktopBridgeChannels.retryDeviceConnection, handleRetryDeviceConnection(context));

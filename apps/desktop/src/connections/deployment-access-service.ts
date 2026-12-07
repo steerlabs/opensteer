@@ -17,6 +17,7 @@ import {
   type DesktopPersonalAccountLinkStatus,
   type DesktopCreatePersonalDeploymentInput,
   type DesktopPersonalDeploymentStatus,
+  type DesktopMainComputerStanding,
 } from "@opensteer/protocol/desktop";
 import {
   ConnectionAttachment,
@@ -33,6 +34,7 @@ import {
   type MainComputerFacts,
   type MainComputerMarks,
   type MainComputerMarksStore,
+  type MainComputerStanding,
   type StoredMainComputerMarks,
 } from "./main-computer.js";
 
@@ -141,8 +143,21 @@ export interface MainComputerPort {
   log?(event: string, error: unknown): void;
 }
 
+/**
+ * Opensteer moving onto this Mac (`main-computer-move.ts`), and the Restore it can offer: what the
+ * entry screens read beside where this Mac stands.
+ */
+export interface MainComputerMoveStandingPort {
+  /** The account's Opensteer whose main computer's lease ran out, as last listed; else null. */
+  restoreOffer(): NonNullable<DesktopMainComputerStanding["restore"]> | null;
+  move(): DesktopMainComputerStanding["move"];
+  notice(): DesktopMainComputerStanding["notice"];
+  subscribe(listener: () => void): () => void;
+}
+
 export interface DeploymentAccessPorts {
   readonly account: AccountPort;
+  readonly moves?: MainComputerMoveStandingPort;
   readonly catalog: CatalogPort;
   readonly devices: DevicesPort;
   readonly direct: DirectPort;
@@ -400,6 +415,7 @@ export class DeploymentAccessService {
         this.#publish();
       }),
       ports.devices.subscribe(() => void this.#reloadJoined()),
+      ...(ports.moves ? [ports.moves.subscribe(() => this.#publish())] : []),
     );
   }
 
@@ -496,9 +512,7 @@ export class DeploymentAccessService {
           };
         }),
         directoryFailure: this.#directoryFailure,
-        ...(this.#ports.mainComputer
-          ? { mainComputer: mainComputerStanding(this.#mainComputerFacts()) }
-          : {}),
+        ...(this.#ports.mainComputer ? { mainComputer: this.#standing() } : {}),
         personalAccountLink: this.#personalLink,
         personalSetup: personal,
         revision: this.#revision,
@@ -510,6 +524,24 @@ export class DeploymentAccessService {
         unavailable: this.#unavailable,
       }),
     );
+  }
+
+  /**
+   * Where this Mac stands, with Opensteer moving onto it. Restore is offered only to a Mac that
+   * isn't the main computer, signed in, with the account's list read.
+   */
+  #standing(): MainComputerStanding {
+    const standing = mainComputerStanding(this.#mainComputerFacts());
+    const moves = this.#ports.moves;
+    if (!moves) return standing;
+    const move = moves.move() ?? null;
+    const offer =
+      this.#account.status === "signed-in" &&
+      standing.accountKnown &&
+      (standing.here === "none" || standing.here === "unlinked")
+        ? moves.restoreOffer()
+        : null;
+    return { ...standing, move, notice: moves.notice() ?? null, restore: move ? null : offer };
   }
 
   subscribe(listener: (snapshot: DeploymentAccessSnapshot) => void): () => void {

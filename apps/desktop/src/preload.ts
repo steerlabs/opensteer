@@ -125,6 +125,7 @@ import type {
   DesktopPickFolderResult,
   DesktopRequestFullDiskAccessResult,
   DesktopAddThisMacInput,
+  DesktopMainComputerChoiceInput,
   DesktopBadgeCountInput,
   DesktopNotificationResult,
   DesktopNotificationSupport,
@@ -190,6 +191,9 @@ import {
   DesktopRequestFullDiskAccessResultSchema,
   DesktopAddThisMacInputSchema,
   DesktopAddThisMacResultSchema,
+  DesktopMainComputerChoiceInputSchema,
+  DesktopRestoreHereResultSchema,
+  DesktopStartNewHereResultSchema,
   DesktopBadgeCountInputSchema,
   DesktopNotificationPreferenceInputSchema,
   DesktopNotificationResultSchema,
@@ -423,6 +427,22 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     settleDesktopAccessAnswer(answer);
     return DesktopAddThisMacResultSchema.parse(answer);
   },
+  restoreHere: async (input: DesktopMainComputerChoiceInput) =>
+    DesktopRestoreHereResultSchema.parse(
+      await invoke(
+        desktopBridgeChannels.restoreHere,
+        DesktopMainComputerChoiceInputSchema.parse(input),
+      ),
+    ),
+  startNewHere: async (input: DesktopMainComputerChoiceInput) =>
+    DesktopStartNewHereResultSchema.parse(
+      await invoke(
+        desktopBridgeChannels.startNewHere,
+        DesktopMainComputerChoiceInputSchema.parse(input),
+      ),
+    ),
+  cancelRestoreWait: () => invoke<void>(desktopBridgeChannels.cancelRestoreWait),
+  dismissMainComputerNotice: () => invoke<void>(desktopBridgeChannels.dismissMainComputerNotice),
   cloudComputerRead: async () =>
     DesktopCloudComputerReadResultSchema.parse(
       await invoke(desktopBridgeChannels.cloudComputerRead),

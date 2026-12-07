@@ -13,6 +13,23 @@ import { forwardMedia } from "./app/media-protocol.js";
 import { forwardHostRoute } from "./app/host-route.js";
 import { PersonalDataReset } from "./supervisor/personal-data-reset.js";
 import { macPresencePrompt } from "./app/presence-prompt.js";
+import {
+  AccountDeploymentAbandonResponseSchema,
+  AccountDeploymentRestoreResponseSchema,
+  TransferClaimSchema,
+  accountDeploymentAbandonPath,
+  accountDeploymentRestorePath,
+  accountTransferClaimPath,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
+import type { AccountDeploymentMainComputerFacts } from "@opensteer/client/connections";
+import {
+  MainComputerMove,
+  MoveUpdateRequiredError,
+  classifyAccountFailure,
+  type ListedOpensteer,
+} from "./connections/main-computer-move.js";
+import { NativeMoveFiles } from "./connections/main-computer-move-files.js";
+import { PersonalHomeShelf } from "./supervisor/personal-home-shelf.js";
 import { desktopPersonalDataReset } from "./app/personal-data-reset.js";
 import { TabCaptureService } from "./browser/capture/tab-capture-service.js";
 import { configureDesktopBrowserUserAgent } from "./browser/electron-browser-launcher.js";
@@ -161,7 +178,10 @@ import {
   NativePersonalDeploymentFilesystem,
   defaultPersonalDeploymentName,
 } from "./secrets/personal-deployment-store.js";
-import { PersonalDeploymentSupervisor } from "./supervisor/personal-deployment-supervisor.js";
+import {
+  PersonalAdoptionNeedsUpdateError,
+  PersonalDeploymentSupervisor,
+} from "./supervisor/personal-deployment-supervisor.js";
 import { NativePersonalUserEnvironment } from "./supervisor/personal-user-environment.js";
 import {
   NodePersonalProcessPort,
@@ -851,7 +871,22 @@ async function runDesktop(
     },
   };
   const localStopPath = path.join(loaded.config.dataDirectory, "local-stop.json");
+  // Where this Mac's own Opensteer goes when it moves away or another is adopted here: set aside
+  // beside where it was, never deleted. A trial's Home never moves.
+  const personalShelf = loaded.config.trial
+    ? undefined
+    : new PersonalHomeShelf({
+        dataDirectory: loaded.config.dataDirectory,
+        agentHome: path.join(homedir(), "Opensteer"),
+      });
+  // Assigned once the move service exists: the running Host said Opensteer moved elsewhere.
+  let onPersonalSuperseded: (home: {
+    readonly deploymentId: string;
+    readonly hostInstanceId: string;
+  }) => void = () => undefined;
   const personal = new PersonalDeploymentSupervisor({
+    ...(personalShelf ? { shelf: personalShelf } : {}),
+    onSuperseded: (home) => onPersonalSuperseded(home),
     agentsStoppedSince: () => localStop.agentsStoppedSince,
     onContainedBoot: (mode: string) => localStop.noteContainedBoot(mode),
     onUncontainedBoot: (mode: string) => localStop.noteUncontainedBoot(mode),
@@ -1454,6 +1489,9 @@ async function runDesktop(
   // Which Deployments the Account says are this account's own, from the same sync. This Mac's
   // own Opensteer never becomes an account row in the catalog, so the list is held here too.
   let lastDirectoryOwned: readonly string[] = [];
+  // Assigned once the move service exists: each list read tells it where Opensteer runs.
+  let observeMainComputers: (facts: readonly AccountDeploymentMainComputerFacts[]) => void = () =>
+    undefined;
   const detachAccountDirectoryRefresh = accountDirectoryRefresh.attach(async () => {
     const [sync] = await Promise.all([
       accountDirectory.sync(),
@@ -1472,6 +1510,7 @@ async function runDesktop(
             .catch(() => undefined),
     ]);
     lastDirectoryOwned = sync.ownedDeploymentIds;
+    observeMainComputers(sync.mainComputers);
     lastDirectoryUnavailable = sync.unavailable.map(({ deploymentId, name, reason }) => ({
       deploymentId,
       name,
@@ -1490,7 +1529,190 @@ async function runDesktop(
     files: privateFiles,
     path: path.join(loaded.config.dataDirectory, "main-computer.json"),
   });
+  const listedOf = (
+    facts: AccountDeploymentMainComputerFacts | undefined,
+  ): ListedOpensteer | null =>
+    facts
+      ? {
+          deploymentId: facts.deploymentId,
+          name: facts.name,
+          epoch: facts.epoch,
+          activeHostInstanceId: facts.activeHostInstanceId,
+          mainComputer: facts.mainComputer
+            ? { name: facts.mainComputer.name, lastSeenAt: facts.mainComputer.lastSeenAt }
+            : null,
+          leaseExpired: facts.leaseExpired,
+          lastBackupAt: facts.lastBackupAt,
+          transfer: facts.transfer,
+        }
+      : null;
+  const accountPost = async (requestPath: string, body?: unknown) =>
+    accountDirectory.accountRequest(requestPath, {
+      method: "POST",
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  /**
+   * Opensteer moving onto this Mac: a Change aimed here, or Restore. Its Home is adopted by the
+   * supervisor, and this Mac's device Runner of that Opensteer becomes its main one: once this Mac
+   * keeps that Opensteer, the device Runner's target resolver refuses it and it stops by itself.
+   */
+  const mainComputerMove = new MainComputerMove({
+    account: {
+      read: async () => listedOf((await accountDirectory.readMainComputers())[0]),
+      claim: async (transferId, body) =>
+        TransferClaimSchema.parse(await accountPost(accountTransferClaimPath(transferId), body)),
+      restore: async (deploymentId) =>
+        AccountDeploymentRestoreResponseSchema.parse(
+          await accountPost(accountDeploymentRestorePath(deploymentId)),
+        ),
+      abandon: async (deploymentId) =>
+        AccountDeploymentAbandonResponseSchema.parse(
+          await accountPost(accountDeploymentAbandonPath(deploymentId)),
+        ),
+    },
+    files: new NativeMoveFiles({
+      dataDirectory: loaded.config.dataDirectory,
+      fetch: serviceNetwork.fetch.bind(serviceNetwork),
+    }),
+    home: {
+      adopt: async (input) => {
+        const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
+        const environmentId = input.promoteRunnerId
+          ? (await localRunner.status(deploymentId)).runner.environmentId
+          : null;
+        if (input.promoteRunnerId && !environmentId)
+          throw new Error("This Mac isn't connected to that Opensteer as a device yet.");
+        try {
+          await personal.adopt({
+            ...input,
+            runner:
+              input.promoteRunnerId && environmentId
+                ? {
+                    runnerId: input.promoteRunnerId,
+                    environmentId,
+                    identityDirectory: path.join(
+                      loaded.config.localExecution.dataDirectory,
+                      "deployments",
+                      deploymentId,
+                    ),
+                  }
+                : null,
+          });
+        } catch (error) {
+          if (error instanceof PersonalAdoptionNeedsUpdateError)
+            throw new MoveUpdateRequiredError();
+          throw error;
+        }
+      },
+      start: async () => {
+        // This Mac keeps that Opensteer now: its device Runner stands down before the Home's
+        // own Runner, with the same identity, starts.
+        await localRunner
+          .reconcile()
+          .catch((error: unknown) =>
+            reportNonFatal("desktop.main-computer-move.device-reconcile-failed", error),
+          );
+        await personal.start();
+      },
+      hostState: (hostInstanceId) => personal.hostState(hostInstanceId),
+      discard: async (hostInstanceId) => {
+        await personal.discardAdopted(hostInstanceId);
+        // Back to a device of that Opensteer, and whatever Home this Mac kept before is back.
+        await localRunner.reconcile().catch(() => undefined);
+        void personal
+          .resumeIfConfigured()
+          .catch((error: unknown) => reportNonFatal("desktop.personal.resume-failed", error));
+      },
+    },
+    device: {
+      runnerFor: async (deploymentId) =>
+        localRunner.runnerIdFor(DeploymentIdSchema.parse(deploymentId)),
+    },
+    opened: () => {
+      void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
+    },
+    log: reportNonFatal,
+  });
+  shutdown.signal.addEventListener("abort", () => mainComputerMove.dispose(), { once: true });
+  let lastListed: ListedOpensteer | null = null;
+  /** Opensteer moved to another computer: this Mac's own copy stops and is set aside. */
+  const retireMovedHome = async (home: {
+    readonly deploymentId: string;
+    readonly hostInstanceId: string;
+  }) => {
+    if (mainComputerMove.active) return;
+    await personal.retireMoved(home);
+    mainComputerMove.movedAway(lastListed?.mainComputer?.name ?? null);
+    await accountDirectoryRefresh.request("app-focus").catch(() => undefined);
+  };
+  onPersonalSuperseded = (home) => {
+    void retireMovedHome(home).catch((error: unknown) =>
+      reportNonFatal("desktop.main-computer.retire-failed", error),
+    );
+  };
+  observeMainComputers = (facts) => {
+    const listed = listedOf(facts[0]);
+    lastListed = listed;
+    mainComputerMove.observe(listed);
+    // A Mac that was off while Opensteer moved learns it here: the account pins another Host
+    // for this Mac's own Opensteer. Its Host is not asked: it may not be running.
+    if (!listed || listed.epoch < 2 || mainComputerMove.active) return;
+    void (async () => {
+      const manifest = await personalFiles.load().catch(() => null);
+      if (
+        !manifest ||
+        manifest.deploymentId !== listed.deploymentId ||
+        manifest.hostInstanceId === listed.activeHostInstanceId
+      )
+        return;
+      await retireMovedHome({
+        deploymentId: manifest.deploymentId,
+        hostInstanceId: manifest.hostInstanceId,
+      });
+    })().catch((error: unknown) => reportNonFatal("desktop.main-computer.retire-failed", error));
+  };
+  /** A Restore asked for while the Account wanted a recent sign-in: it goes on after one. */
+  let restoreAfterSignIn: string | null = null;
+  const withRecentSignIn = async <T>(deploymentId: string, operation: () => Promise<T>) => {
+    try {
+      return await operation();
+    } catch (error) {
+      if (classifyAccountFailure(error) !== "sign-in") throw error;
+      restoreAfterSignIn = deploymentId;
+      await nativeAuth.beginAccountReauthorization();
+      return null;
+    }
+  };
   const access = new DeploymentAccessService({
+    moves: {
+      restoreOffer: () => {
+        const offer = mainComputerMove.restoreOffer();
+        return offer
+          ? { ...offer, deploymentId: DeploymentIdSchema.parse(offer.deploymentId) }
+          : null;
+      },
+      move: () => {
+        const view = mainComputerMove.view();
+        return view
+          ? {
+              kind: view.kind,
+              step: view.step,
+              until: view.step === "waiting" ? view.until : null,
+              problem: view.problem,
+            }
+          : null;
+      },
+      notice: () => {
+        const notice = mainComputerMove.notice();
+        return notice
+          ? {
+              kind: notice.kind,
+              computerName: notice.kind === "moved-away" ? notice.computerName : null,
+            }
+          : null;
+      },
+      subscribe: (listener) => mainComputerMove.subscribe(listener),
+    },
     account: {
       available: loaded.config.accountUrl !== null,
       portalOrigin: loaded.config.portalUrl?.origin ?? null,
@@ -1592,6 +1814,21 @@ async function runDesktop(
   });
   await access.initialize();
   shutdown.signal.throwIfAborted();
+  nativeAuth.subscribe((state) => {
+    if (state.account.status !== "signed-in") return;
+    mainComputerMove.signedIn();
+    const pending = restoreAfterSignIn;
+    restoreAfterSignIn = null;
+    if (pending)
+      void mainComputerMove
+        .restore(pending)
+        .catch((error: unknown) =>
+          reportNonFatal("desktop.main-computer-move.restore-failed", error),
+        );
+  });
+  void mainComputerMove
+    .resume()
+    .catch((error: unknown) => reportNonFatal("desktop.main-computer-move.resume-failed", error));
   if (
     process.platform === "darwin" &&
     loaded.config.mode !== "test" &&
@@ -1829,6 +2066,27 @@ async function runDesktop(
       confirmErase: () => presencePrompt("erase another account’s Opensteer on this Mac"),
     }),
     presencePrompt,
+    mainComputerMoves: {
+      restoreHere: async (deploymentId) => {
+        if ((await presencePrompt("restore Opensteer on this Mac")) === "cancelled")
+          return "cancelled";
+        await withRecentSignIn(deploymentId, () => mainComputerMove.restore(deploymentId));
+        return "started";
+      },
+      startNewHere: async (deploymentId) => {
+        if ((await presencePrompt("start a new Opensteer on this Mac")) === "cancelled")
+          return { outcome: "cancelled" };
+        const answer = await withRecentSignIn(deploymentId, () =>
+          mainComputerMove.startNew(deploymentId),
+        );
+        if (answer?.status === "lease-active")
+          return { outcome: "lease-active", leaseEndsAt: answer.leaseEndsAt };
+        if (answer?.status === "abandoned") await accountDirectoryRefresh.refreshNow("renderer");
+        return { outcome: "started" };
+      },
+      cancelRestoreWait: () => mainComputerMove.cancelWaiting(),
+      dismissNotice: () => mainComputerMove.dismissNotice(),
+    },
     integrationAuthorizations,
     mcpAuthorizationLinks,
     isWorkspaceContents: (sender) => sender === workspaceContents,

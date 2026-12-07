@@ -260,6 +260,27 @@ export class MainComputerMove {
       : null;
   }
 
+  /**
+   * The account's Opensteer can be restored here: the last list read says its main computer's
+   * lease ran out and no Change is open. Never while that computer is only asleep or away.
+   */
+  restoreOffer(): {
+    readonly deploymentId: string;
+    readonly computerName: string;
+    readonly lastSeenAt: string;
+    readonly lastBackupAt: string | null;
+  } | null {
+    const listed = this.#listed;
+    if (!listed?.leaseExpired || !listed.mainComputer || listed.transfer?.kind === "change")
+      return null;
+    return {
+      deploymentId: listed.deploymentId,
+      computerName: listed.mainComputer.name,
+      lastSeenAt: listed.mainComputer.lastSeenAt,
+      lastBackupAt: listed.lastBackupAt,
+    };
+  }
+
   notice(): MoveNotice | null {
     return this.#notice;
   }
