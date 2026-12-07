@@ -36,6 +36,7 @@ import {
 } from "../secrets/protected-json-file.js";
 import {
   NativePersonalLoopbackPorts,
+  PersonalAdoptionNeedsUpdateError,
   PersonalDeploymentSupervisor,
   PersonalPrivatePortUnavailableError,
   type PersonalLoopbackPortPort,
@@ -49,6 +50,7 @@ import type {
   PersonalLocalRuntimePort,
 } from "./personal-local-runtime.js";
 import { PersonalDatabaseUpgradeError } from "./personal-postgres-upgrade.js";
+import type { PersonalHomeShelf } from "./personal-home-shelf.js";
 import type {
   PersonalChildProcess,
   PersonalProcessPort,
@@ -2121,6 +2123,9 @@ function supervisorFixture(
     readonly checkPluginAgentWorkStopped?: NonNullable<
       PersonalHostControlPort["checkPluginAgentWorkStopped"]
     >;
+    readonly shelf?: PersonalHomeShelf;
+    readonly onSuperseded?: (home: { deploymentId: string; hostInstanceId: string }) => void;
+    readonly superseded?: NonNullable<PersonalHostControlPort["superseded"]>;
   } = {},
 ) {
   const lifecycle: string[] = [];
@@ -2177,6 +2182,7 @@ function supervisorFixture(
     ...(restarts.checkPluginAgentWorkStopped
       ? { checkPluginAgentWorkStopped: restarts.checkPluginAgentWorkStopped }
       : {}),
+    ...(restarts.superseded ? { superseded: restarts.superseded } : {}),
   } satisfies PersonalHostControlPort;
   const browsers: TestLocalBrowserHandle[] = [];
   const localRuntimes = {
@@ -2243,6 +2249,9 @@ function supervisorFixture(
     startupTimeoutMs: 500,
     ...(restarts.upgradePostgres ? { upgradePostgres: restarts.upgradePostgres } : {}),
     ...(userEnvironment ? { userEnvironment } : {}),
+    ...(restarts.shelf ? { shelf: restarts.shelf } : {}),
+    ...(restarts.onSuperseded ? { onSuperseded: restarts.onSuperseded } : {}),
+    supersededPollMs: 5,
   });
   return {
     browsers,
@@ -2953,4 +2962,149 @@ it("returns false when shutting down while looking for Stop proof so DesktopLoca
     localStop.dispose();
     await fixture.supervisor.stop();
   }
+});
+
+describe("this Mac's own Opensteer moving", () => {
+  function fakeShelf(current: { deploymentId: string; hostInstanceId: string } | null = null) {
+    return {
+      current: vi.fn(async () => current),
+      clearForAdoption: vi.fn(async () => undefined),
+      discardAdopted: vi.fn(async () => undefined),
+      setAsideMoved: vi.fn(async () => undefined),
+    };
+  }
+
+  it("adopts an archive into a new Home made with the move's Host instance and this Mac's device Runner, without starting its Host", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "adopt-"));
+    try {
+      const shelf = fakeShelf();
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        shelf: shelf as never,
+      });
+      const device = path.join(directory, "device-runner");
+      await mkdir(device, { recursive: true });
+      await writeFile(path.join(device, "identity.json"), "{}");
+      Object.assign(fixture.files.paths, {
+        runnerDataDirectory: path.join(directory, "home-runner"),
+        temporaryDirectory: path.join(directory, "tmp"),
+      });
+      const input = {
+        kind: "change" as const,
+        deploymentId: createId("deployment"),
+        name: "Tim’s Opensteer",
+        hostInstanceId: createId("hostInstance"),
+        transferId: "dtr_1",
+        archivePath: "/move/archive",
+        dataKeyPath: "/move/data-key",
+        completionTokenPath: "/move/completion-token",
+        runner: {
+          runnerId: createId("runner"),
+          environmentId: createId("environment"),
+          identityDirectory: device,
+        },
+      };
+      await fixture.supervisor.adopt(input);
+      expect(shelf.clearForAdoption).toHaveBeenCalledWith(input.deploymentId, input.hostInstanceId);
+      expect(fixture.files.manifest).toMatchObject({
+        deploymentId: input.deploymentId,
+        hostInstanceId: input.hostInstanceId,
+        runnerId: input.runner.runnerId,
+        environmentId: input.runner.environmentId,
+        databaseInitialized: true,
+        ownerInitialized: true,
+      });
+      expect(await readFile(path.join(directory, "home-runner", "identity.json"), "utf8")).toBe(
+        "{}",
+      );
+      const adopt = fixture.processes.specs.find((spec) => spec.arguments.includes("adopt"))!;
+      expect(adopt.executable).toBe(fixture.releaseValue.entrypoints.node);
+      expect(adopt.arguments).toEqual([
+        path.join(fixture.releaseValue.directory, "services", "deployment-transfer.mjs"),
+        "adopt",
+        "--input",
+        "/move/archive",
+        "--kind",
+        "change",
+        "--data-key-file",
+        "/move/data-key",
+        "--transfer-id",
+        "dtr_1",
+        "--completion-token-file",
+        "/move/completion-token",
+        "--credential-key-out",
+        path.join(directory, "tmp", "adopted-credential-key"),
+        "--promote-runner",
+        input.runner.runnerId,
+      ]);
+      expect(adopt.environment).toMatchObject({
+        OPENSTEER_DEPLOYMENT_ID: input.deploymentId,
+        OPENSTEER_HOST_INSTANCE_ID: input.hostInstanceId,
+        OPENSTEER_MAIN_COMPUTER: "mac",
+      });
+      expect(adopt.secretInput).toBeUndefined();
+      expect(adopt.secretEnvironment).toHaveProperty("OPENSTEER_DATABASE_URL");
+      // PostgreSQL ran for the adoption only; the Host never started.
+      expect(fixture.lifecycle).toContain("postgresql.spawn");
+      expect(fixture.lifecycle).not.toContain("host.spawn");
+      expect(fixture.lifecycle).toContain("postgresql.stop");
+      expect(fixture.supervisor.status.state).toBe("stopped");
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("says so when the archive needs a newer Opensteer", async () => {
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      shelf: fakeShelf() as never,
+    });
+    const run = fixture.processes.run.bind(fixture.processes);
+    fixture.processes.run = async (spec) =>
+      spec.arguments.includes("adopt")
+        ? {
+            code: 3,
+            signal: null,
+            stderr: "Its database was updated by a newer Opensteer",
+            stdout: "",
+          }
+        : run(spec);
+    await expect(
+      fixture.supervisor.adopt({
+        kind: "restore",
+        deploymentId: createId("deployment"),
+        name: "Opensteer",
+        hostInstanceId: createId("hostInstance"),
+        transferId: "dtr_1",
+        archivePath: "/a",
+        dataKeyPath: "/k",
+        completionTokenPath: "/t",
+        runner: null,
+      }),
+    ).rejects.toBeInstanceOf(PersonalAdoptionNeedsUpdateError);
+  });
+
+  it("hears the running Host say Opensteer moved, then stops it and sets it aside", async () => {
+    const existing = deploymentManifest();
+    const shelf = fakeShelf({
+      deploymentId: existing.deploymentId,
+      hostInstanceId: existing.hostInstanceId,
+    });
+    let moved = false;
+    const heard = deferred<{ deploymentId: string; hostInstanceId: string }>();
+    const fixture = supervisorFixture(existing, undefined, undefined, undefined, {
+      shelf: shelf as never,
+      superseded: async () => moved,
+      onSuperseded: (home) => heard.resolve(home),
+    });
+    await fixture.supervisor.start();
+    moved = true;
+    const home = await heard.promise;
+    expect(home).toEqual({
+      deploymentId: existing.deploymentId,
+      hostInstanceId: existing.hostInstanceId,
+    });
+    await fixture.supervisor.retireMoved(home);
+    expect(shelf.setAsideMoved).toHaveBeenCalledWith(home);
+    expect(fixture.supervisor.status).toMatchObject({ deploymentId: null, state: "stopped" });
+    expect(fixture.lifecycle).toContain("host.stop");
+  });
 });

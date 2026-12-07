@@ -13,12 +13,14 @@ const deploymentId = "dep_one";
 const dataKey = Buffer.alloc(32, 7).toString("base64");
 
 class AccountError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string | null = null,
-    readonly reason: string | null = null,
-  ) {
+  readonly status: number;
+  readonly code: string | null;
+  readonly reason: string | null;
+  constructor(status: number, code: string | null = null, reason: string | null = null) {
     super(`account ${status}`);
+    this.status = status;
+    this.code = code;
+    this.reason = reason;
   }
 }
 
@@ -118,7 +120,7 @@ function world() {
         state.steps.push("claim");
         const claim: TransferClaim = {
           transferId,
-          deploymentId,
+          deploymentId: deploymentId as TransferClaim["deploymentId"],
           kind: state.transfer.kind,
           fromEpoch: 3,
           archive: {
