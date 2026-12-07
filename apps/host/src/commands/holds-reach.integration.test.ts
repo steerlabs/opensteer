@@ -2,7 +2,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createId, type AgentGrant, type ThreadAccessMode, type ThreadId } from "@opensteer/core";
 import {
   AgentConnectionStore,
-  AppStore,
   beginAgentSession,
   commandHolds,
   type CommandHolder,
@@ -24,6 +23,7 @@ import {
   connectionCredentialPrefix,
 } from "../mcp/connections/connection-authenticator.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
+import { PagePlugins, seedServerPlugin } from "../plugins/plugin-publish.test-support.js";
 import { agentCommandAdmission, agentCommandScope, dispatchCommand } from "./dispatch.js";
 import type { CommandRegistry } from "./registry.js";
 
@@ -40,22 +40,20 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     const database = f.database;
     const fixture = await f.startRunFixture("holds-reach");
     const owner = fixture.userId;
-    const apps = new AppStore(database);
-    const scope = { userId: owner, threadId: fixture.threadId, runId: fixture.run.id };
-    const reservation = await apps.reserve({
-      scope,
-      name: "Fixture server",
-      creationKey: "holds-reach-app",
-      computerId: fixture.runnerId,
-    });
-    await apps.commit({
-      scope,
-      appId: reservation.appId,
-      name: "Fixture server",
-      publishKey: "holds-reach-app",
-      server: { folder: fixture.agentHome, command: "node server.js" },
-      serverGeneration: reservation.generation,
-    });
+    const apps = new PagePlugins(database);
+    const reservation = {
+      appId: await seedServerPlugin(database, {
+        ownerId: owner,
+        runnerId: fixture.runnerId,
+        name: "Fixture server",
+        threadId: fixture.threadId,
+        runId: fixture.run.id,
+        descriptor: {
+          kind: "start",
+          spec: { folder: fixture.agentHome, command: "node server.js" },
+        },
+      }),
+    };
     // Its version 1 already ships to the cloud from a pinned snapshot: publishing it again reads
     // nothing from Agent home, which a selected grant never reaches.
     await database

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { UserId } from "@opensteer/core";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import {
@@ -10,7 +11,6 @@ import {
   pluginServerCutoverMigrationName,
   pluginHostedVersionsMigrationName,
   pluginFinalCutoverMigrationName,
-  PluginRegistryStore,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -34,7 +34,16 @@ let database: Kysely<DatabaseSchema>;
  * checker resolves the Host tables of deferred triggers unqualified too, so public follows.
  */
 let engine: Kysely<unknown>;
-let registry: PluginRegistryStore;
+/** A plugin's registry row as the stage 4 schema holds it. */
+const registry = {
+  get: (ownerId: UserId, pluginId: string) =>
+    historicalPluginReaders(database)
+      .selectFrom("plugins")
+      .selectAll()
+      .where("ownerId", "=", ownerId)
+      .where("id", "=", pluginId)
+      .executeTakeFirst(),
+};
 
 const stage4 = {
   async getMigrations() {
@@ -61,7 +70,6 @@ beforeEach(async (context) => {
   const session = new URL(url);
   session.searchParams.set("options", "-c search_path=plugin_engine,public");
   engine = createDatabase<unknown>({ connectionString: session.toString() });
-  registry = new PluginRegistryStore(historicalPluginReaders(database));
   context.onTestFinished(async () => {
     try {
       await engine.destroy();
