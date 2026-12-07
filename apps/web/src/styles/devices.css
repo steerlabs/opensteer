@@ -410,6 +410,10 @@ a.devices-row:focus-visible {
   overflow: hidden;
 }
 
+.device-uses__card + .device-uses__subtitle {
+  margin-top: var(--space-16);
+}
+
 .device-uses__item + .device-uses__item {
   border-top: 1px solid var(--line);
 }

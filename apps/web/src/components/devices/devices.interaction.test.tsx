@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AuthSessionIdSchema, DeploymentIdSchema } from "@opensteer/core";
 import { HttpHostClient, unwrapRpcResult } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalHost, mockIphoneScreenDeviceId } from "@opensteer/client/mock";
-import { withDeviceSwitch } from "@opensteer/client/computers";
+import { deviceCapabilitiesView, withDeviceSwitch } from "@opensteer/client/computers";
 import { useHostSnapshot } from "@opensteer/client/react";
 import type { DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
 import { desktopPreviewBridge } from "../../desktop/desktop-preview-bridge.js";
@@ -14,12 +14,7 @@ import { desktopSummaryFromAccess } from "../../desktop/desktop-deployment-selec
 import { observeLocalExecutionStatus } from "../../desktop/local-execution-status.js";
 import { PhoneSection } from "../computers/phone-section.js";
 import { turnOnDeviceAccess } from "../thread-device-access-action.js";
-import { deviceSwitches } from "./device-access.js";
-import {
-  DeviceAccessNotice,
-  DeviceAccessSwitchRow,
-  useAccessSwitch,
-} from "./device-access-switches.js";
+import { DeviceAccessNotice, useAccessSwitch } from "./device-access-switches.js";
 import { DeviceRemovedScreen } from "./device-removed.js";
 import { setIphoneAgentAccess } from "./iphone-agent-access.js";
 import { FinishSetupBar, SetUpThisMac } from "./set-up-this-mac.js";
@@ -325,13 +320,18 @@ it.each(["Mac", "iPhone Screen card", "iPhone access chooser"] as const)(
         const { snapshot } = useHostSnapshot(host, () => false);
         const device = snapshot.machines.find((row) => row.id === id)!;
         const access = useAccessSwitch(host, device);
+        const allowed = deviceCapabilitiesView(device).allowed.some(
+          ({ id: entry }) => entry === "apps",
+        );
+        const pending = access.pending?.kind === "switch" ? access.pending : null;
         const row = (
-          <DeviceAccessSwitchRow
-            item={deviceSwitches(device, true).find(({ capability }) => capability === "apps")!}
-            machine={device}
-            onSet={(capability, on) => void access.set(capability, on)}
-            pending={access.pending}
-            thisDevice={false}
+          <input
+            aria-label="Screen"
+            checked={pending?.name === "apps" ? pending.on : allowed === true}
+            disabled={access.pending !== null}
+            onChange={(event) => void access.set("apps", event.currentTarget.checked)}
+            role="switch"
+            type="checkbox"
           />
         );
         return card ? (

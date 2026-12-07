@@ -14,7 +14,8 @@ import {
 } from "@opensteer/core";
 import { mutationIdempotencyKey, requestDecision } from "@opensteer/client/host";
 import { turnOnDeviceAccess } from "@opensteer/client/computers";
-import { deviceAccess, type MachineSummary } from "@opensteer/protocol";
+import { deviceAccess, isDevicePolicyCapability, type MachineSummary } from "@opensteer/protocol";
+import { capabilityName } from "./devices/device-access.js";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { ActionNote } from "./action-rows.js";
@@ -22,12 +23,6 @@ import { useShell } from "./app-shell.js";
 import { useHereId } from "./computers/here.js";
 import { Icon } from "./icon.js";
 import { outcomeWords, runAction } from "./use-action.js";
-
-const switchLabels: Readonly<Record<DeviceCapabilitySwitch, string>> = {
-  browser: "Browser",
-  apps: "Apps",
-  files: "Files and commands",
-};
 
 function evaluationStateForMachine(machine: MachineSummary): DeviceNeedEvaluationState {
   const policy = machine.access?.policy;
@@ -48,7 +43,7 @@ function needLabel(need: DeviceNeed): string {
     case "awake":
       return `Wake ${need.deviceName}`;
     case "switch":
-      return `Turn on ${switchLabels[need.capability]}`;
+      return `Turn on ${capabilityName(need.capability)}`;
     case "app-approval":
       return `Allow ${need.appName}`;
     case "os-permission":
@@ -262,13 +257,13 @@ export function UnifiedRequestAction({
   );
 
   async function turnOnSwitch(capability: DeviceCapabilitySwitch) {
-    if (!deviceId || busyKey || disabled) return;
+    if (!deviceId || busyKey || disabled || !isDevicePolicyCapability(capability)) return;
     setBusyKey(`switch:${capability}`);
     setError(null);
     const outcome = await runAction(hostClient, {
-      label: `turn on ${switchLabels[capability]}`,
+      label: `turn on ${capabilityName(capability)}`,
       done: "turned on",
-      happened: `${switchLabels[capability]} turned on`,
+      happened: `${capabilityName(capability)} turned on`,
       execute: () => turnOnDeviceAccess(hostClient, deviceId, capability),
     });
     if (outcome.kind !== "confirmed") setError(outcomeWords(outcome));

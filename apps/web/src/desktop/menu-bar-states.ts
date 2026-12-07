@@ -2,7 +2,7 @@ import { menuBarStatus, type MenuBarInput, type MenuBarStatus } from "@opensteer
 import { mockAgentIdentity, mockDeviceMachine } from "@opensteer/client/mock";
 import { MachineSummarySchema } from "@opensteer/protocol";
 
-/** This Mac's row in a Home, as Devices reads it: Browser and Files on, Apps off. */
+/** This Mac's row in a Home, as Devices reads it: agents may use it; Browser and Files on, Apps off. */
 function thisMac(home: boolean) {
   const unreported = { checkedAt: null, detail: null, readiness: "unavailable" as const };
   return mockDeviceMachine(

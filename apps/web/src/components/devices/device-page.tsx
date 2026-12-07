@@ -56,19 +56,9 @@ import { MachineAccessSection } from "../machine-access/machine-access-section.j
 import { PageHeader, PageTopbar } from "../page-header.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { SettingsError } from "../settings/primitives.js";
-import {
-  cancelDeviceSetup,
-  deviceStatusLine,
-  deviceSwitches,
-  pendingEnrollmentId,
-  type DeviceCapability,
-} from "./device-access.js";
-import {
-  DeviceAccessNotice,
-  DeviceAccessSwitchRow,
-  DeviceAccessSwitches,
-  useAccessSwitch,
-} from "./device-access-switches.js";
+import { cancelDeviceSetup, deviceStatusLine, pendingEnrollmentId } from "./device-access.js";
+import { DeviceCapabilitiesSection, useAccessSwitch } from "./device-access-switches.js";
+import { OnThisMacSection } from "./on-this-mac-section.js";
 import { deviceNotificationsOn, setDeviceNotifications } from "./device-preferences.js";
 import { IphoneWifiRow } from "./iphone-wifi-row.js";
 import { computerAppIdFromHash, devicesRoute } from "./device-routes.js";
@@ -311,7 +301,6 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
     inDesktopApp: desktopBridge !== null,
     lentByThisDesktop: here && !home,
   });
-  const switches = deviceSwitches(machine, snapshot.devicesAvailable === true);
   const otherMacNamesFor = (runnerId: string) =>
     attachedMacs
       .filter((driver) => driver.runnerId !== runnerId)
@@ -355,7 +344,6 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         : machine.status === "offline"
           ? "offline"
           : "waiting");
-  const appsSwitch = switches.find((item) => item.capability === "apps");
   const maxDriverGeneration = phoneScreenMaxGeneration(machine);
   const driverGeneration =
     maxDriverGeneration > 0 ? maxDriverGeneration : machine.phoneDisplay?.driver?.generation;
@@ -530,17 +518,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const appsEditor = apps.data ? (
     phone ? (
       <PhoneSection
-        appsSwitch={
-          screenMac && appsSwitch ? (
-            <DeviceAccessSwitchRow
-              item={appsSwitch}
-              machine={machine}
-              onSet={(capability, on) => void access.set(capability, on)}
-              pending={access.pending}
-              thisDevice={false}
-            />
-          ) : null
-        }
+        appsSwitch={null}
         connections={apps.data.connections}
         definitions={apps.data.definitions}
         hostClient={hostClient}
@@ -614,7 +592,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
     )
   ) : null;
 
-  const editors: Partial<Record<DeviceCapability, React.ReactNode>> = {
+  const editors: Readonly<Record<string, React.ReactNode>> = {
     browser: (
       <Link className="device-uses__link" to="/settings/sign-ins/browsers">
         <Icon name="browser" />
@@ -622,7 +600,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         <Icon name="chevron-right" />
       </Link>
     ),
-    apps: appsEditor,
+    ...(screenMac ? {} : { apps: appsEditor }),
     files:
       machine.access && !home ? (
         <MachineAccessSection
@@ -641,7 +619,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const elsewhere = (
     <p className="device-uses__hint">Allow it in System Settings on {machine.name}.</p>
   );
-  const remedy: Partial<Record<DeviceCapability, React.ReactNode>> = {
+  const remedy: Readonly<Record<string, React.ReactNode>> = {
     apps:
       onThisMac && desktopBridge ? (
         <button
@@ -742,6 +720,15 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           </div>
         </header>
 
+        <DeviceCapabilitiesSection
+          editors={editors}
+          machine={machine}
+          notice={access.notice}
+          onRevoke={(row) => void access.revoke(row)}
+          onSetUse={(on) => void access.set("use", on)}
+          pending={access.pending}
+          remedy={remedy}
+        />
         {screenMac ? (
           <>
             {appsEditor}
@@ -826,20 +813,11 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 ) : null}
               </section>
             ) : null}
-            {access.notice ? <DeviceAccessNotice notice={access.notice} /> : null}
           </>
-        ) : (
-          <DeviceAccessSwitches
-            editors={editors}
-            machine={machine}
-            notice={access.notice}
-            onSet={(capability, on) => void access.set(capability, on)}
-            pending={access.pending}
-            remedy={remedy}
-            switches={switches}
-            thisDevice={here}
-          />
-        )}
+        ) : null}
+        {!phone ? (
+          <OnThisMacSection here={here && desktopBridge !== null} machine={machine} />
+        ) : null}
         {apps.error ? <SettingsError message={apps.error} /> : null}
 
         {machine.device?.platform === "macos" &&

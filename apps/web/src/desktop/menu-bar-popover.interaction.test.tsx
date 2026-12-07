@@ -194,14 +194,14 @@ describe("This Mac", () => {
     const value = bridge(menuBarStates.localHome);
     const view = await render(value);
     try {
-      const apps = view.node.querySelector<HTMLInputElement>("#menu-bar-switch-apps")!;
-      const input = apps.closest("li")!.querySelector("input")!;
+      const use = view.node.querySelector<HTMLInputElement>("#menu-bar-switch-use")!;
+      const input = use.closest("li")!.querySelector("input")!;
       await act(async () => input.click());
       expect(value.setSwitch).toHaveBeenCalledWith({
         deploymentId: "dep_home",
         machineId: "rnr_00000000-0000-4000-8000-000000000001",
-        capability: "apps",
-        on: true,
+        capability: "use",
+        on: false,
         revision: 7,
       });
     } finally {
@@ -215,7 +215,7 @@ describe("This Mac", () => {
     const view = await render(value);
     try {
       const input = view.node
-        .querySelector("#menu-bar-switch-apps")!
+        .querySelector("#menu-bar-switch-use")!
         .closest("li")!
         .querySelector("input")!;
       await act(async () => input.click());
@@ -231,19 +231,16 @@ describe("This Mac", () => {
     const view = await render(value);
     const saved = Promise.withResolvers<void>();
     try {
-      const input = (capability: string) =>
-        view.node
-          .querySelector(`#menu-bar-switch-${capability}`)!
-          .closest("li")!
-          .querySelector("input")!;
-      const apps = input("apps");
-      const browser = input("browser");
-      expect(browser.disabled).toBe(false);
+      const use = view.node
+        .querySelector("#menu-bar-switch-use")!
+        .closest("li")!
+        .querySelector("input")!;
+      expect(use.disabled).toBe(false);
       vi.mocked(value.setSwitch).mockImplementationOnce(() => {
-        browser.click();
+        use.click();
         return saved.promise;
       });
-      await act(async () => apps.click());
+      await act(async () => use.click());
       expect(value.setSwitch).toHaveBeenCalledOnce();
     } finally {
       await act(async () => saved.resolve());
@@ -253,31 +250,31 @@ describe("This Mac", () => {
 
   it("shows the saved switch even if the previous status arrives late", async () => {
     const base = menuBarStates.localHome;
-    const statusWithApps = (on: boolean, revision: number): MenuBarStatus => ({
+    const statusWithUse = (on: boolean, revision: number): MenuBarStatus => ({
       ...base,
       thisMac: {
         ...base.thisMac!,
         revision,
         switches: base.thisMac!.switches.map((item) =>
-          item.capability === "apps" ? { ...item, on } : item,
+          item.capability === "use" ? { ...item, on } : item,
         ),
       },
     });
-    const previous = statusWithApps(true, 7);
+    const previous = statusWithUse(true, 7);
     const value = bridge(previous);
     const saved = Promise.withResolvers<void>();
     value.setSwitch = vi.fn(() => saved.promise);
     const view = await render(value);
     try {
       const input = view.node
-        .querySelector("#menu-bar-switch-apps")!
+        .querySelector("#menu-bar-switch-use")!
         .closest("li")!
         .querySelector("input")!;
       expect(input.checked).toBe(true);
       await act(async () => input.click());
       expect(input.disabled).toBe(true);
       expect(input.checked).toBe(false);
-      vi.mocked(value.status).mockResolvedValue(statusWithApps(false, 8));
+      vi.mocked(value.status).mockResolvedValue(statusWithUse(false, 8));
       await act(async () => saved.resolve());
       await act(async () => value.push(previous));
       expect(input.disabled).toBe(false);

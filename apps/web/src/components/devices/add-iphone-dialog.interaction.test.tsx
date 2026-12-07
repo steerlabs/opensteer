@@ -210,7 +210,7 @@ it("adds a new iPhone under its name, then sets what the agent may do through th
   await vi.waitFor(
     () => {
       const phone = host.getSnapshot().machines.find(({ id }) => id === deviceId);
-      expect(phone?.capabilities?.apps.enabled).toBe(true);
+      expect(phone?.capabilities?.find(({ id }) => id === "apps")?.allowed).toBe(true);
       expect(radio("View and control").checked).toBe(true);
     },
     { timeout: 2000 },
