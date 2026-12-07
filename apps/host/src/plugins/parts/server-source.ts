@@ -250,19 +250,15 @@ export class ServerSources {
    * the versions and server launches that named it name that one.
    */
   async upgradePackages(): Promise<void> {
-    for (const from of (await this.options.packages?.packagesWithoutFormat()) ?? []) {
-      let to: string;
-      try {
-        const files = await readPluginSnapshot(
-          join(this.options.snapshotDirectory, digestSchema.parse(from)),
+    const { packages, snapshotDirectory } = this.options;
+    for (const from of (await packages?.packagesWithoutFormat()) ?? [])
+      await Promise.resolve()
+        .then(() => readPluginSnapshot(join(snapshotDirectory, digestSchema.parse(from))))
+        .then((files) => storePluginSnapshot(snapshotDirectory, files))
+        .then(
+          (to) => packages!.renamePackage({ from, to: basename(to), format: pluginPackageFormat }),
+          (error) => console.warn(`The plugin package ${from} could not be stored again`, error),
         );
-        to = basename(await storePluginSnapshot(this.options.snapshotDirectory, files));
-      } catch (error) {
-        console.warn(`The plugin package ${from} could not be stored again`, error);
-        continue;
-      }
-      await this.options.packages!.renamePackage({ from, to, format: pluginPackageFormat });
-    }
   }
 
   packageSource(spec: AppRuntimeSpec): AppRuntimeSpec["packageSource"] {

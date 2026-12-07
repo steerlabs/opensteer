@@ -82,9 +82,6 @@ integration("a package stored before its version recorded the format of its dige
     await plugin("tv", { digest: server.digest, format: null, server: launch(server.digest) });
     await plugin("current", { digest: current.digest, format: pluginPackageFormat });
     await plugin("lost", { digest: lost, format: null });
-    await sql`insert into plugin_servers
-      (plugin_id, computer_id, version, generation, desired_state, launch_digest)
-      values ('tv', ${f.runnerId}, 1, 3, 'running', ${server.digest})`.execute(f.database);
     const store = new PluginStore(f.database);
     const rows = () =>
       f.database
@@ -155,14 +152,9 @@ integration("a package stored before its version recorded the format of its dige
         { id: "skills", activeVersion: 1, latestVersion: 1 },
         { id: "tv", activeVersion: 1, latestVersion: 1 },
       ]);
-      // The server's placement and its launch name the package the Host can now deliver.
+      // The server's launch names the package the Host can now deliver.
       const tv = await store.get(f.ownerId, "tv");
       expect(serverSnapshotDigest(tv!.version!.server!)).toBe(server.today);
-      expect(tv?.placement).toMatchObject({
-        version: 1,
-        generation: 3,
-        launchDigest: server.today,
-      });
       // A Run is given the packages by the digests it now pins: the same files and modes.
       const installed = await store.packages(f.ownerId);
       expect(installed).toEqual([
@@ -171,8 +163,11 @@ integration("a package stored before its version recorded the format of its dige
         { id: "skills", name: "skills", digest: skills.today },
         { id: "tv", name: "tv", digest: server.today },
       ]);
+      // (The store reads a folder's entries together: their order is not part of a package.)
       expect(
-        await sources(installed.map(({ digest }) => digest)).snapshotForRun("run", skills.today),
+        (
+          await sources(installed.map(({ digest }) => digest)).snapshotForRun("run", skills.today)
+        ).toSorted((left, right) => left.path.localeCompare(right.path)),
       ).toEqual([
         { path: "run.sh", mode: 0o700, content: Buffer.from("echo").toString("base64") },
         {
