@@ -10,13 +10,6 @@ import { hostApi } from "./host-api.js";
 import { DeviceMachineSummarySchema, MachineSummarySchema } from "./machines.js";
 
 const ready = { state: "ready", reason: null };
-const unsupported = {
-  supported: false,
-  enabled: false,
-  configurable: false,
-  state: "unsupported",
-  reason: { kind: "unsupported" },
-};
 const phone = {
   definitionId: "iphone-screen",
   driver: {
