@@ -2337,6 +2337,11 @@ export async function createHostRuntime(
         case "watchesChanged":
           watchService?.changed(reaction.environmentId);
           break;
+        case "pluginBindingChanged":
+          // A replaced binding's cleanup is driven now, and the owner's connections are reread.
+          realtime.publishConnectionsChanged(reaction.ownerUserId);
+          connectionMaintenance?.wake();
+          break;
         case "runnerRevoked":
           // Whoever removed it, and whether it was connected or not.
           temporaryComputers.forget(reaction.runnerId);
@@ -4176,12 +4181,6 @@ export async function createHostRuntime(
       hosting,
       server: servers,
       connections: connectionStore,
-      bindingChanged: (owner) => {
-        // An interface a plugin's connection published or activated may have moved or reverted.
-        uiBuilds?.changed();
-        realtime.publishConnectionsChanged(owner);
-        connectionMaintenance?.wake();
-      },
       call: (owner, input, signal, generation) =>
         pluginExecutions!.callOwner(owner, input, signal, generation),
       pages: pluginPages,

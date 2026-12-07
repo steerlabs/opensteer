@@ -74,8 +74,9 @@ it (the plugin disconnected, its connection set to none, or its parent gone or e
 plugin's new version, or a new grant or mode for it, hands its connection to a successor: that is
 not a Disconnect, so its builds move to the successor and stay as they are. The builds stay
 listed, so the person, or an agent at that trust level, can activate one again knowingly. A
-plugin's connection changes inside the plugin engine's transaction, so after every plugin command
-that can replace or end one, the Host also reads its active builds again.
+plugin's connection can change inside the plugin engine's transaction; what that transaction
+changes reaches the Host's clients once it commits, as a Host transaction's does, and never if it
+rolls back.
 
 **Storage:** builds are content-addressed blobs in the Home's data directory with one row per
 build (platform, files with sha256/size/content type, the `hostApiVersion` the Home had at

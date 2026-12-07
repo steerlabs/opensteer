@@ -12,6 +12,7 @@ import type {
   RunId,
   RunnerId,
   ThreadId,
+  UserId,
 } from "@opensteer/core";
 import {
   PersonalChangeSchema,
@@ -113,6 +114,8 @@ export type PersonalCommitReaction =
   | { readonly type: "deadlinesChanged" }
   | { readonly type: "grantsRevoked"; readonly grants: readonly RevokedRunGrant[] }
   | { readonly type: "runnerRevoked"; readonly runnerId: RunnerId }
+  /** A plugin's own connection was replaced or ended: its owner's connections changed. */
+  | { readonly type: "pluginBindingChanged"; readonly ownerUserId: UserId }
   | { readonly type: "triggerSchedulesChanged" }
   | { readonly type: "triggerPaused" }
   | { readonly type: "watchesChanged"; readonly environmentId: EnvironmentId }

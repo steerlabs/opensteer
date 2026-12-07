@@ -838,7 +838,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     await ender.activate(1);
     expect(await ender.phoneBuild()).toBe(ender.buildId);
     // A version published with no connection ends the plugin's own, with no successor, inside
-    // the engine's transaction: no Host commit notice follows it.
+    // the engine's transaction, whose commit notices reach the Host once it commits.
     await writeFile(
       join(host.agentHome.path, "ender-plugin", "index.ts"),
       `${pluginSource}\n// A second version.\n`,
