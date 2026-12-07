@@ -157,7 +157,13 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
         <LinkRow
           {...rowAddress(row.addressIn)}
           detail={row.detail}
-          lead={row.initial === undefined ? null : <Avatar initial={row.initial} />}
+          lead={
+            row.lead !== undefined ? (
+              <RNHostView matchContents>{row.lead}</RNHostView>
+            ) : row.initial === undefined ? null : (
+              <Avatar initial={row.initial} />
+            )
+          }
           leadAbove={stacked}
           title={row.label}
           titleParts={row.labelParts}

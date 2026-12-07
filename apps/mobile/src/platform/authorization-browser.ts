@@ -1,4 +1,5 @@
 import type { NativeOAuthIdentity } from "@opensteer/client/auth";
+import { ClientOperationError } from "@opensteer/client/connections";
 import {
   opensteerMobileIntegrationAuthorizationCallback,
   parseNativeIntegrationAuthorizationCallback,
@@ -40,7 +41,15 @@ export function createAuthorizationBrowser(options: {
     const result = await options.browser.openAuthSessionAsync(url, redirect, {
       preferEphemeralSession: false,
     });
-    if (result.type !== "success") throw new Error("Sign-in was cancelled.");
+    if (result.type !== "success") {
+      throw new ClientOperationError("Sign-in was cancelled.", "blocked", {
+        code: "cancelled",
+        kind: "cancelled",
+        provenance: "local",
+        reason: "cancelled",
+        retryable: false,
+      });
+    }
     if (result.url === undefined || !options.broker.accept(result.url)) {
       throw new Error("The authorization browser did not return an Opensteer callback.");
     }

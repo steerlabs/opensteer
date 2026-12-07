@@ -78,7 +78,7 @@ describe("signed-in Account presentation", () => {
         detail: "Checking your Opensteer account…",
         refreshDisabled: true,
         refreshLabel: "Refreshing…",
-        title: "Signed in to your Account",
+        title: "Opening…",
       });
     },
   );

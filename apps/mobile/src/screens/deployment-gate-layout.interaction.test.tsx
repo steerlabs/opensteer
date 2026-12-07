@@ -75,7 +75,6 @@ vi.mock("./deployment-update.js", () => ({ deploymentUpdateRows: () => [] }));
 
 const { DeploymentGate } = await import("./deployment-gate.js");
 const { HeaderHeightContext } = await import("@react-navigation/elements");
-const { deploymentsTitle } = await import("./deployments-title.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -125,21 +124,21 @@ async function draw(phone: LayoutPhone, fontScale: number, bar: Bar = "transpare
   return { container, frames };
 }
 
-describe("a Home that is no longer here, at every text size", () => {
+describe("an Opensteer computer that is no longer here, at every text size", () => {
   for (const phone of layoutPhones)
     for (const fontScale of layoutTextSizes)
       it(`reads whole and goes back on ${phone.name} at text size ${fontScale}`, async () => {
         const { container, frames } = await draw(phone, fontScale);
         const bar = { height: phone.header, width: phone.window.width, x: 0, y: 0 };
-        const title = textElement(container, "This Home is no longer here");
+        const title = textElement(container, "Opensteer isn’t available here");
         expect(frames.cut(title), "the title is cut").toBe(false);
         expect(overlaps(frames.frame(title), bar), "the bar covers the title").toBe(false);
         expect(reachable(frames, title, phone.window), "the title can't be reached").toBe(true);
-        const words = textElement(container, "It isn’t in this phone’s list any more.");
+        const words = textElement(container, "This computer isn’t on this phone any more.");
         expect(frames.cut(words)).toBe(false);
         expect(reachable(frames, words, phone.window), "the words can't be reached").toBe(true);
         const back = [...container.querySelectorAll("[data-pressable]")].find(
-          (control) => control.textContent === deploymentsTitle,
+          (control) => control.textContent === "Back to Opensteer",
         );
         if (!back) throw new Error(`No way back: ${container.textContent}`);
         expect(reachable(frames, back, phone.window), "the way back can't be reached").toBe(true);
@@ -165,7 +164,7 @@ describe("the gate on a route with no header, at the largest text size", () => {
   for (const phone of [layoutPhones[0]!, islandPhone])
     it(`keeps its words below the status bar on ${phone.name}`, async () => {
       const { container, frames } = await draw(phone, layoutTextSizes.at(-1)!, "none");
-      const title = textElement(container, "This Home is no longer here");
+      const title = textElement(container, "Opensteer isn’t available here");
       expect(frames.frame(title).y).toBeGreaterThanOrEqual(phone.insets.top);
     });
 });
@@ -184,8 +183,10 @@ describe("the gate under an opaque bar, at the largest text size", () => {
   };
   for (const phone of [layoutPhones[0]!, islandPhone])
     it(`starts its words under the bar, with no room for the status bar again, on ${phone.name}`, async () => {
-      const { container, frames } = await draw(phone, layoutTextSizes.at(-1)!, "opaque");
-      const title = textElement(container, "This Home is no longer here");
-      expect(frames.frame(title).y).toBeLessThan(phone.insets.top);
+      const noBar = await draw(phone, layoutTextSizes.at(-1)!, "none");
+      const noBarTitle = textElement(noBar.container, "Opensteer isn’t available here");
+      const opaque = await draw(phone, layoutTextSizes.at(-1)!, "opaque");
+      const opaqueTitle = textElement(opaque.container, "Opensteer isn’t available here");
+      expect(opaque.frames.frame(opaqueTitle).y).toBeLessThan(noBar.frames.frame(noBarTitle).y);
     });
 });

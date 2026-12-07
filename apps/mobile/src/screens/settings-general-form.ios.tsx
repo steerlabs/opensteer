@@ -62,25 +62,36 @@ export function GeneralSettingsForm(
   return (
     <>
       {
-        <Section title="Home">
-          <Button
-            modifiers={[
-              accessibilityLabel(
-                `${props.deployment.title}, ${props.deployment.status}. ${props.deployment.action.label}`,
-              ),
-            ]}
-            onPress={props.onDeploymentAction}
-          >
-            <HStack alignment="center" modifiers={[contentShape(shapes.rectangle())]} spacing={12}>
+        <Section title="Main computer">
+          {props.onDeploymentAction !== undefined ? (
+            <Button
+              modifiers={[
+                accessibilityLabel(
+                  `${props.deployment.title}, ${props.deployment.status}. ${props.deployment.action.label}`,
+                ),
+              ]}
+              onPress={props.onDeploymentAction}
+            >
+              <HStack
+                alignment="center"
+                modifiers={[contentShape(shapes.rectangle())]}
+                spacing={12}
+              >
+                <IdentityMark mark={props.deployment.mark} />
+                <Lines detail={props.deployment.status} title={props.deployment.title} />
+                <Spacer />
+                <Text modifiers={[secondary, font({ textStyle: "subheadline" })]}>
+                  {props.deployment.action.label}
+                </Text>
+                <Chevron />
+              </HStack>
+            </Button>
+          ) : (
+            <HStack alignment="center" spacing={12}>
               <IdentityMark mark={props.deployment.mark} />
               <Lines detail={props.deployment.status} title={props.deployment.title} />
-              <Spacer />
-              <Text modifiers={[secondary, font({ textStyle: "subheadline" })]}>
-                {props.deployment.action.label}
-              </Text>
-              <Chevron />
             </HStack>
-          </Button>
+          )}
         </Section>
       }
       {update === null ? null : (

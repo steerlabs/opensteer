@@ -118,7 +118,7 @@ export function deploymentSettingsModel(row: DeploymentRow | null): DeploymentSe
       action: { disabled: false, kind: "switch-deployment", label: "Choose" },
       mark: null,
       status: "Choose where your work is running.",
-      title: "No Home selected",
+      title: "No main computer selected",
     };
   }
   return {

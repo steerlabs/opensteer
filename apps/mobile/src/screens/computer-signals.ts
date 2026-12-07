@@ -13,13 +13,13 @@ export const sameAttention = (left: ComputerAttention, right: ComputerAttention)
   left.unread === right.unread &&
   (left.homeName ?? null) === (right.homeName ?? null);
 
-/** Names Home only when that says more than the row's own name, as the desktop chooser does. */
+/** Names the main computer only when that says more than the row's own name. */
 export function homeLine(
   attention: ComputerAttention | null | undefined,
   deploymentName: string,
 ): string | null {
   const home = attention?.homeName;
-  return home && home !== deploymentName ? `Home: ${home}` : null;
+  return home && home !== deploymentName ? home : null;
 }
 
 /** The drawer's two signals: the amber Needs you count, else the ember unread dot. */

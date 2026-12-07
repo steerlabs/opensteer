@@ -1,8 +1,7 @@
 // @vitest-environment happy-dom
 import { MockHostClient } from "@opensteer/client/mock";
-import { homeKind } from "@opensteer/client/computers";
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
-import type { MachineSummary } from "@opensteer/protocol";
+import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,25 +9,44 @@ import type { DeploymentRow } from "../client/deployment-rows.js";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 
 /*
- * A Home's own page, opened from the sidebar. What can go wrong: a section is missing or out of
- * order; its state reads differently from the sidebar and the list of Homes; a device that needs
- * the person is not amber; a row opens the wrong page, a page of another Home, or presents a
- * modal over the page instead of pushing one; the bar is not titled with the Home's name.
+ * Account screen (opened from the drawer footer) and Settings hub (opened from Account -> Settings
+ * or from root Settings gear).
  */
 
 const state = vi.hoisted(() => ({
+  account: {
+    available: true,
+    detail: null,
+    identity: {
+      email: "tim@example.com",
+      issuer: "https://accounts.example.com",
+      subject: "acct_1",
+    },
+    status: "signed-in",
+  } as DesktopAccountAuthState["account"],
+  alertCalls: [] as unknown[][],
+  clearSavedViews: vi.fn(async () => undefined),
   host: null as HostClient | null,
+  navigated: [] as { readonly name: string; readonly params?: unknown }[],
+  notificationSignOut: vi.fn(async () => undefined),
   page: null as NativeSettingsPageProps | null,
   pushed: [] as { readonly name: string; readonly params?: unknown }[],
-  title: null as string | null,
   rows: [] as DeploymentRow[],
-  cloud: new Set<string>(),
+  signOutAccount: vi.fn(async () => undefined),
+  signOutDeployment: vi.fn(async () => undefined),
   support: 0,
-  navigated: [] as { readonly name: string; readonly params?: unknown }[],
+  title: null as string | null,
 }));
+
 vi.mock("react-native", () => ({
+  Alert: {
+    alert: (...args: unknown[]) => state.alertCalls.push(args),
+  },
+  Image: () => null,
   Platform: { OS: "ios", select: (choices: { ios?: unknown }) => choices.ios },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
+  Text: () => null,
+  View: () => null,
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: {
@@ -54,30 +72,29 @@ vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => <p>Gate</p>,
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileState: () => ({ rows: state.rows }),
-  useHostValue: <T,>(host: HostClient, select: (snapshot: HostSnapshot) => T) =>
-    select(host.getSnapshot()),
+  useMobileClient: () => ({
+    clearAccountSavedViews: state.clearSavedViews,
+    refreshDirectory: vi.fn(async () => undefined),
+    signInAccount: vi.fn(async () => undefined),
+    signOut: state.signOutDeployment,
+    signOutAccount: state.signOutAccount,
+  }),
+  useMobileState: () => ({
+    account: { account: state.account },
+    rows: state.rows,
+  }),
+  useHostValue: <T,>(
+    host: HostClient | null,
+    select: (snapshot: HostSnapshot) => T,
+    fallback: T,
+  ) => (host === null ? fallback : select(host.getSnapshot())),
 }));
-vi.mock("./cloud-computer-ids.js", () => ({ useCloudComputerIds: () => state.cloud }));
-vi.mock("../computers/home-kind.js", async (original) => ({
-  ...(await original<typeof import("../computers/home-kind.js")>()),
-  usePhoneHome: (input: { exposure: "loopback" | "networked" | undefined }) => ({
-    kind: homeKind({
-      exposure: input.exposure,
-      homeKind: "mac",
-      deploymentId: "dep_1",
-      hostedHere: false,
-      account: null,
-    }),
-    computer: null,
+vi.mock("../ui/notifications-context.js", () => ({
+  useOptionalMobileNotifications: () => ({
+    registration: { signOut: state.notificationSignOut },
   }),
 }));
-vi.mock("../iphone-apps/context.js", () => ({
-  useIphoneApps: () => ({}),
-  useIphoneAppsState: () => ({ snapshot: { enrollment: null } }),
-}));
 vi.mock("../report-mail.js", () => ({ contactSupport: () => (state.support += 1) }));
-// Settings' Home pages, which the Settings page with no Home open never draws.
 for (const [path, name] of [
   ["./settings-general-controller.js", "GeneralSettingsController"],
   ["./settings-account-controller.js", "AccountSettingsController"],
@@ -95,45 +112,76 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | null = null;
 let host: MockHostClient | null = null;
 
-const homeRow: DeploymentRow = {
-  accountManaged: false,
+const primaryRow: DeploymentRow = {
+  accountManaged: true,
   deploymentId: "dep_1",
   kindLabel: "Mac",
-  name: "Studio",
-  origin: "http://127.0.0.1",
+  name: "Tim's MacBook Pro",
+  origin: "https://mac.example.com",
   signIn: null,
   status: "connected",
   verification: null,
 } as unknown as DeploymentRow;
 
+const secondRow: DeploymentRow = {
+  ...primaryRow,
+  deploymentId: "dep_2",
+  name: "Cloud Computer",
+} as unknown as DeploymentRow;
+
 beforeEach(() => {
-  state.rows = [homeRow];
-  state.cloud = new Set();
+  state.account = {
+    available: true,
+    detail: null,
+    identity: {
+      email: "tim@example.com",
+      issuer: "https://accounts.example.com",
+      subject: "acct_1",
+    },
+    status: "signed-in",
+  };
+  state.rows = [primaryRow];
 });
+
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
   host?.dispose();
   host = null;
-  Object.assign(state, {
-    host: null,
-    page: null,
-    pushed: [],
-    title: null,
-    support: 0,
-    navigated: [],
-  });
+  state.host = null;
+  state.page = null;
+  state.pushed = [];
+  state.title = null;
+  state.support = 0;
+  state.navigated = [];
+  state.alertCalls = [];
+  state.clearSavedViews.mockClear();
+  state.notificationSignOut.mockClear();
+  state.signOutAccount.mockClear();
+  state.signOutDeployment.mockClear();
 });
 
-async function open(machines?: (current: readonly MachineSummary[]) => MachineSummary[]) {
-  host = new MockHostClient({ latencyMs: 0 });
-  await host.load();
-  if (machines) {
-    const snapshot = host.getSnapshot();
-    const shown = { ...snapshot, machines: machines(snapshot.machines) };
-    vi.spyOn(host, "getSnapshot").mockReturnValue(shown);
+async function openAccount(options: { readonly attachHost?: boolean } = {}) {
+  if (options.attachHost !== false) {
+    host = new MockHostClient({ latencyMs: 0 });
+    await host.load();
+    const base = host.getSnapshot();
+    vi.spyOn(host, "getSnapshot").mockReturnValue({
+      ...base,
+      ownerProfile: { accountBacked: true, name: "Tim Jang", version: "1" },
+      user: {
+        disabledAt: null,
+        displayName: "Timothy",
+        email: "tim@example.com",
+        emailVerified: true,
+        id: "usr_00000000-0000-4000-8000-000000000001" as never,
+        image: null,
+      },
+    });
+    state.host = host;
+  } else {
+    state.host = null;
   }
-  state.host = host;
   root = createRoot(document.createElement("div"));
   await act(async () =>
     root!.render(<DeploymentScreen route={{ params: { deploymentId: "dep_1" } } as never} />),
@@ -151,73 +199,82 @@ function press(label: string): void {
   act(() => row.onPress());
 }
 
-describe("a Home's own page", () => {
-  it("lists its state, devices, what agents use, what runs on its own, its settings and support, in order", async () => {
-    await open();
-    expect(state.title).toBe("Studio");
-    expect(sections().map(({ key, title }) => [key, title])).toEqual([
-      ["status", ""],
-      ["devices", "Devices"],
-      ["agents", "For your agents"],
-      ["on-its-own", ""],
-      ["settings", "Settings"],
-      ["support", ""],
-    ]);
-    expect(rowsOf("agents").map(({ label }) => label)).toEqual([
-      "AI",
-      "Plugins",
-      "Sign-ins",
-      "Connected agents",
-      "Messaging",
-    ]);
-    expect(rowsOf("on-its-own").map(({ label }) => label)).toEqual(["Automations", "Apps"]);
-    expect(rowsOf("settings").map(({ label }) => label)).toEqual([
-      "Set up Opensteer",
-      "General",
-      "Account",
-      "AI sharing",
-    ]);
-    // Every row leads with a symbol where the row draws one.
-    for (const row of sections().flatMap((section) => section.rows))
-      if (row.kind === "button") expect(row.symbol, row.label).toBeDefined();
+describe("Account screen", () => {
+  it("shows person identity, Devices, Settings, and Sign out, and hides the chooser when only one exists", async () => {
+    await openAccount();
+    expect(state.title).toBe("Account");
+    expect(sections().map(({ key }) => key)).toEqual(["person", "navigation", "sign-out"]);
+    expect(rowsOf("person")[0]).toMatchObject({
+      detail: "tim@example.com",
+      initial: "TJ",
+      kind: "text",
+      label: "Tim Jang",
+    });
+    expect(rowsOf("navigation").map(({ label }) => label)).toEqual(["Devices", "Settings"]);
+    expect(rowsOf("sign-out").map(({ label }) => label)).toEqual(["Sign out"]);
+
+    press("Devices");
+    expect(state.pushed).toEqual([{ name: "SettingsDevices", params: { deploymentId: "dep_1" } }]);
+    state.pushed = [];
+    press("Settings");
+    expect(state.pushed).toEqual([{ name: "Settings", params: { deploymentId: "dep_1" } }]);
   });
 
-  it("says its state in the sidebar's and the list's words, with its kind", async () => {
-    await open();
-    expect(rowsOf("status")[0]).toMatchObject({
-      kind: "status",
-      tone: "good",
-      label: "Connected · Mac",
+  it("shows the chooser row only when more than one entry exists", async () => {
+    state.rows = [primaryRow, secondRow];
+    await openAccount();
+    expect(rowsOf("navigation").map(({ label }) => label)).toEqual([
+      "Devices",
+      "Settings",
+      "Choose where to open Opensteer",
+    ]);
+    press("Choose where to open Opensteer");
+    expect(state.pushed).toEqual([{ name: "Deployments", params: undefined }]);
+  });
+
+  it("confirms phone device removal and signs out even when the main computer is unreachable", async () => {
+    await openAccount({ attachHost: false });
+    expect(state.page).not.toBeNull();
+    expect(rowsOf("person")[0]).toMatchObject({
+      detail: "tim@example.com",
+      initial: "T",
+      label: "tim",
     });
-    expect(rowsOf("status")[0]).not.toHaveProperty("detail");
-    act(() => root!.unmount());
-    state.rows = [{ ...homeRow, status: "reconnecting" } as DeploymentRow];
-    state.cloud = new Set(["dep_1"]);
+
+    press("Sign out");
+    expect(state.alertCalls).toHaveLength(1);
+    const [title, message, buttons] = state.alertCalls[0] as [
+      string,
+      string,
+      { onPress?: () => void; style?: string; text: string }[],
+    ];
+    expect(title).toBe("Sign out?");
+    expect(message).toMatch(/removed from Opensteer’s devices/u);
+    const confirm = buttons.find((button) => button.style === "destructive")!;
+    await act(async () => confirm.onPress?.());
+    expect(state.clearSavedViews).toHaveBeenCalledOnce();
+    expect(state.notificationSignOut).toHaveBeenCalledOnce();
+    expect(state.signOutAccount).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Settings screen", () => {
+  it("reaches every remaining setting, Automations, Apps, and support when Opensteer is open", async () => {
     root = createRoot(document.createElement("div"));
     await act(async () =>
-      root!.render(<DeploymentScreen route={{ params: { deploymentId: "dep_1" } } as never} />),
+      root!.render(<SettingsScreen route={{ params: { deploymentId: "dep_1" } } as never} />),
     );
-    expect(rowsOf("status")[0]).toMatchObject({
-      tone: "attention",
-      label: "Reconnecting · Cloud Computer",
-    });
-  });
-
-  it("pushes each of this Home's pages with this Home, and nothing else", async () => {
-    await open();
     const destinations: Record<string, unknown> = {
-      "Your Opensteers": { name: "Deployments", params: undefined },
-      "Add and manage devices": { name: "SettingsDevices", params: { deploymentId: "dep_1" } },
+      Automations: { name: "Schedules", params: { deploymentId: "dep_1" } },
+      Apps: { name: "Apps", params: { deploymentId: "dep_1" } },
       AI: { name: "SettingsAI", params: { deploymentId: "dep_1" } },
       Plugins: { name: "SettingsPlugins", params: { deploymentId: "dep_1" } },
       "Sign-ins": { name: "SettingsSignIns", params: { deploymentId: "dep_1" } },
       "Connected agents": { name: "SettingsExternalAgents", params: { deploymentId: "dep_1" } },
       Messaging: { name: "SettingsMessaging", params: { deploymentId: "dep_1" } },
-      Automations: { name: "Schedules", params: { deploymentId: "dep_1" } },
-      Apps: { name: "Apps", params: { deploymentId: "dep_1" } },
       "Set up Opensteer": { name: "SettingsSetup", params: { deploymentId: "dep_1" } },
       General: { name: "SettingsGeneral", params: { deploymentId: "dep_1" } },
-      Account: { name: "SettingsAccount", params: { deploymentId: "dep_1" } },
+      "Account settings": { name: "SettingsAccount", params: { deploymentId: "dep_1" } },
       "AI sharing": { name: "SettingsAiSharing", params: undefined },
     };
     const { screenPresentations } = await import("../navigation-presentations.js");
@@ -229,44 +286,9 @@ describe("a Home's own page", () => {
     }
     press("Contact support");
     expect(state.support).toBe(1);
-    expect(state.navigated).toEqual([]);
   });
 
-  it("lists each device, amber when it needs the person, and opens its own page", async () => {
-    await open((machines) => [
-      ...machines,
-      {
-        ...machines[0]!,
-        id: "mch_update",
-        name: "Old laptop",
-        status: "needs-update",
-        isHome: false,
-      } as MachineSummary,
-    ]);
-    const devices = rowsOf("devices").filter((row) => row.label !== "Add and manage devices");
-    expect(devices.length).toBeGreaterThan(0);
-    const behind = devices.find((row) => row.label === "Old laptop");
-    expect(behind).toMatchObject({ kind: "button", tone: "attention", opens: true });
-    expect(rowsOf("devices").at(-1)?.label).toBe("Add and manage devices");
-    press("Old laptop");
-    expect(state.pushed).toEqual([
-      { name: "SettingsDeviceDetail", params: { deploymentId: "dep_1", machineId: "mch_update" } },
-    ]);
-  });
-
-  it("shows the gate, not another Home's page, while this Home is not the open one", async () => {
-    root = createRoot(document.createElement("div"));
-    await act(async () =>
-      root!.render(<DeploymentScreen route={{ params: { deploymentId: "dep_1" } } as never} />),
-    );
-    expect(state.page).toBeNull();
-    // The bar already has the Home's name.
-    expect(state.title).toBe("Studio");
-  });
-});
-
-describe("Settings with no Home open", () => {
-  it("lists only what works without a Home, and pushes AI sharing", async () => {
+  it("lists only what works without Opensteer open when reached from root", async () => {
     root = createRoot(document.createElement("div"));
     await act(async () => root!.render(<SettingsScreen />));
     expect(sections().flatMap((section) => section.rows.map(({ label }) => label))).toEqual([

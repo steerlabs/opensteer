@@ -1,4 +1,5 @@
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { connectedAgentsCopy } from "@opensteer/client/host";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ReactNode } from "react";
 import { GeneralSettingsController } from "./settings-general-controller.js";
 import { AccountSettingsController } from "./settings-account-controller.js";
@@ -8,6 +9,7 @@ import { SignInsSettingsController } from "./settings-sign-ins-controller.js";
 import { ExternalAgentsSettingsController } from "./settings-external-agents-controller.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
+import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { aiSharingRow, contactSupportSection } from "./settings-home-rows.js";
 import type { SettingsPage } from "./settings-form.types.js";
 
@@ -20,24 +22,109 @@ const pages = {
   "external-agents": ExternalAgentsSettingsController,
 };
 
+export type SettingsDestination =
+  | {
+      readonly name:
+        | "Apps"
+        | "Schedules"
+        | "SettingsAI"
+        | "SettingsAccount"
+        | "SettingsExternalAgents"
+        | "SettingsGeneral"
+        | "SettingsMessaging"
+        | "SettingsPlugins"
+        | "SettingsSetup"
+        | "SettingsSignIns";
+    }
+  | { readonly name: "SettingsAiSharing" };
+
+export type SettingsScreenProps = StaticScreenProps<{ readonly deploymentId?: string } | undefined>;
+
 /**
- * Settings before any Home is open, pushed from the list of Homes: only what works without
- * one. Everything that belongs to a Home is on that Home's own page.
+ * Settings: when opened from Account with Opensteer open, holds Automations, Apps, what agents
+ * use, General, Account settings, AI sharing, and support. Before Opensteer is open, holds only
+ * what works without a computer.
  */
-export function SettingsScreen(): ReactNode {
+export function SettingsScreen(props?: Partial<SettingsScreenProps>): ReactNode {
   const navigation = useNavigation();
-  return (
-    <NativeSettingsPage
-      sections={[
-        {
-          key: "settings",
-          title: "",
-          rows: [aiSharingRow(() => navigation.navigate("SettingsAiSharing"))],
-        },
-        contactSupportSection,
-      ]}
-    />
-  );
+  const deploymentId = props?.route?.params?.deploymentId;
+  if (deploymentId === undefined) {
+    return (
+      <NativeSettingsPage
+        sections={[
+          {
+            key: "settings",
+            title: "",
+            rows: [aiSharingRow(() => navigation.navigate("SettingsAiSharing"))],
+          },
+          contactSupportSection,
+        ]}
+      />
+    );
+  }
+  const open = (to: SettingsDestination): void => {
+    if (to.name === "SettingsAiSharing") {
+      navigation.dispatch(StackActions.push("SettingsAiSharing"));
+      return;
+    }
+    navigation.dispatch(StackActions.push(to.name, { deploymentId }));
+  };
+  return <NativeSettingsPage sections={settingsHubSections({ open })} />;
+}
+
+/** The Settings hub's sections when Opensteer is open. */
+export function settingsHubSections(input: {
+  readonly open: (to: SettingsDestination) => void;
+}): readonly NativeSettingsSection[] {
+  const page = (
+    key: string,
+    label: string,
+    symbol: NonNullable<Extract<NativeSettingsRow, { kind: "button" }>["symbol"]>,
+    to: SettingsDestination,
+  ): NativeSettingsRow => ({
+    key,
+    kind: "button",
+    label,
+    symbol,
+    opens: true,
+    onPress: () => input.open(to),
+  });
+  return [
+    {
+      key: "on-its-own",
+      title: "",
+      rows: [
+        page("automations", "Automations", "clock", { name: "Schedules" }),
+        page("apps", "Apps", "square.grid.2x2", { name: "Apps" }),
+      ],
+    },
+    {
+      key: "agents",
+      title: "For your agents",
+      rows: [
+        page("ai", "AI", "sparkles", { name: "SettingsAI" }),
+        page("plugins", "Plugins", "puzzlepiece.extension", { name: "SettingsPlugins" }),
+        page("sign-ins", "Sign-ins", "key", { name: "SettingsSignIns" }),
+        page("connected-agents", connectedAgentsCopy["agents.settings.label"], "link", {
+          name: "SettingsExternalAgents",
+        }),
+        page("messaging", "Messaging", "bubble.left.and.bubble.right", {
+          name: "SettingsMessaging",
+        }),
+      ],
+    },
+    {
+      key: "settings",
+      title: "Settings",
+      rows: [
+        page("setup", "Set up Opensteer", "checklist", { name: "SettingsSetup" }),
+        page("general", "General", "gearshape", { name: "SettingsGeneral" }),
+        page("account", "Account settings", "person.crop.circle", { name: "SettingsAccount" }),
+        aiSharingRow(() => input.open({ name: "SettingsAiSharing" })),
+      ],
+    },
+    contactSupportSection,
+  ];
 }
 
 type Props = StaticScreenProps<{ readonly deploymentId: string }>;

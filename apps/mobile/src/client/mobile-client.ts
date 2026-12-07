@@ -765,17 +765,19 @@ export class MobileClient {
       } else {
         await this.deselect();
       }
-    } else if (remembered === undefined && this.#pendingComputer === null) {
+    }
+    if (this.#attachedDeploymentId === null && this.#pendingComputer === null) {
       await this.#operations.run(async () => {
+        if (this.#attachedDeploymentId !== null || this.#pendingComputer !== null) return;
         const catalog = await this.catalog.load();
         const personal = catalog.deployments;
-        if (this.#pendingComputer === null && personal.length === 1) {
+        if (personal.length === 1) {
           await this.#activateSelectionLocally(
             personal[0]!.authority.document.deploymentId,
             true,
             () => this.#pendingComputer === null,
           );
-        } else if (personal.length > 1) {
+        } else if (remembered === undefined && personal.length > 1) {
           await this.#selectionFile.write(null);
           this.#selectionPreference = null;
         }
@@ -2004,19 +2006,18 @@ export class MobileClient {
     }
   }
 
-  /** Uses the first-launch opportunity once, after the Account list arrives. */
+  /** Opens the sole Opensteer automatically once the Account directory arrives. */
   #maybeSelectFreshSingleton(): Promise<void> {
     return this.#operations.run(async () => {
       if (
         this.#pendingComputer !== null ||
         !this.#selectionFileLoaded ||
-        this.#selectionPreference !== undefined ||
         this.#attachedDeploymentId !== null
       ) {
         return;
       }
       const catalog = await this.catalog.load();
-      if (this.#pendingComputer !== null) return;
+      if (this.#pendingComputer !== null || this.#attachedDeploymentId !== null) return;
       const personal = catalog.deployments;
       if (personal.length === 1) {
         const id = personal[0]!.authority.document.deploymentId;
@@ -2026,7 +2027,7 @@ export class MobileClient {
           () => this.#pendingComputer === null,
         );
         if (attempt !== null) void this.#attachSelection(id, attempt).catch(noop);
-      } else if (personal.length > 1) {
+      } else if (this.#selectionPreference === undefined && personal.length > 1) {
         await this.#selectionFile.write(null);
         this.#selectionPreference = null;
       }

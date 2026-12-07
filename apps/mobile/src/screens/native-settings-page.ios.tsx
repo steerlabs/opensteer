@@ -194,7 +194,7 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
       </Picker>
     );
   if (row.kind === "text")
-    return row.initial === undefined ? (
+    return row.initial === undefined && row.lead === undefined ? (
       <Lines
         detail={row.detail ?? null}
         title={row.label}
@@ -203,7 +203,12 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
       />
     ) : (
       (() => {
-        const mark = <IdentityMark circular initial={row.initial} />;
+        const mark =
+          row.lead !== undefined ? (
+            <RNHostView matchContents>{row.lead}</RNHostView>
+          ) : (
+            <IdentityMark circular initial={row.initial ?? null} />
+          );
         const lines = (
           <Lines
             detail={row.detail ?? null}

@@ -99,11 +99,11 @@ export function DeploymentGate(props: {
       })
       .finally(() => setWorking(false));
   };
-  // Back on a route a person came to; Other computers where this is the root.
+  // Back on a route a person came to; Switch computer where this is the root and more than one exists.
   const away: ConnectionGateButton | null = navigation.canGoBack()
     ? { label: "Back", onPress: () => navigation.goBack() }
     : rows.length > 1
-      ? { label: "Other computers", onPress: () => navigation.navigate("Deployments") }
+      ? { label: "Switch computer", onPress: () => navigation.navigate("Deployments") }
       : null;
   const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
   const insets = useContentInsets();
@@ -141,12 +141,14 @@ export function DeploymentGate(props: {
           contentContainerStyle={[styles.scrolling, column, top]}
           contentInsetAdjustmentBehavior="never"
         >
-          {/* In a person's words, and back to the list by its own title. */}
-          <DisplayTitle size="small">This Home is no longer here</DisplayTitle>
+          <DisplayTitle size="small">Opensteer isn’t available here</DisplayTitle>
           <AppText role="secondary" tone="muted">
-            {`It isn’t in this phone’s list any more. You can add it again from ${deploymentsTitle}.`}
+            This computer isn’t on this phone any more.
           </AppText>
-          <SecondaryButton label={deploymentsTitle} onPress={resetToDeployments} />
+          <SecondaryButton
+            label={rows.length > 1 ? deploymentsTitle : "Back to Opensteer"}
+            onPress={resetToDeployments}
+          />
         </ScrollView>
       </Screen>
     );
@@ -228,7 +230,7 @@ export function DeploymentGate(props: {
         signIn={{
           busy: working,
           label: deploymentRecoveryLabel(row),
-          onPress: () => act(() => runDeploymentRecovery(client, navigation, row), "sign in"),
+          onPress: () => act(() => runDeploymentRecovery(client, row), "sign in"),
         }}
       />
     </View>
