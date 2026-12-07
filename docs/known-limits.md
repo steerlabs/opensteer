@@ -100,6 +100,11 @@
   account's Opensteer as a device. Nothing imports its tasks or files.
 - **A Mac is not backed up, and nothing restores Opensteer onto a new computer.** "Last backup"
   exists only for a Cloud Computer.
+- **Every main computer is reached at one address, `connect-<id>`, through the Account.** A
+  Cloud Computer's apps signed in at its own name before this release are signed out once and
+  sign in again at that address; an MCP client registered at its own name keeps working there.
+  The connector a Cloud Computer runs and the address carried across a Change are tested against
+  a stand-in for Cloudflare only, never against Cloudflare itself or a real Cloud Computer.
 - **A phone or a Mac reaches Opensteer through the Account.** Pairing codes are gone; adding by
   address and setting up a private network from the Mac app are no longer offered. A main
   computer an earlier app set up on a private network is moved to the Account once it is
