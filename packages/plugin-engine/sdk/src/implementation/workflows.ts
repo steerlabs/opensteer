@@ -258,7 +258,7 @@ export const makeWorkflowRuns = (
           Effect.provideService(CurrentActor, state.actor),
         );
         if (lifecycle?.workflowContextResolved)
-          yield* lifecycle.workflowContextResolved(row.app, resolved);
+          yield* lifecycle.workflowContextResolved(row.app, resolved, run);
         return {
           ...resolved,
           hostApi: declarations.hostApi(state.version),

@@ -1,6 +1,7 @@
 import {
   configurePluginSchedule,
   scheduledExecutionId,
+  workflowStarterRefusedMessage,
   findPersonalSettings,
   type AuthoritySubject,
   type ScheduledPluginInvocation,
@@ -215,6 +216,11 @@ const scheduleSubject = z.discriminatedUnion("kind", [
     delegated: z.literal(true).optional(),
   }),
 ]);
+/** The schedule firing whose code is running: a workflow it starts runs under its enabler. */
+const CurrentScheduledExecution = Context.Reference<string | undefined>(
+  "opensteer/ScheduledExecution",
+  { defaultValue: () => undefined },
+);
 const CurrentScheduleEnabler = Context.Reference<AuthoritySubject | undefined>(
   "opensteer/ScheduleEnabler",
   {
@@ -478,21 +484,40 @@ export async function startEngine(
           callback("authorize", input).pipe(
             Effect.flatMap(({ allowed }) => (allowed ? Effect.void : Effect.fail(refusal()))),
           );
-        const standing = (plugin: string, refusal?: () => Error) =>
-          Effect.flatMap(CurrentPluginRequest, (request) =>
-            check(
-              {
-                caller: config.owner,
-                mode: "automatic",
-                operation:
-                  request?.context.caller === config.owner && request.operation !== "webhook"
-                    ? "personWorkflow"
-                    : "background",
-                plugin,
-              },
-              refusal,
-            ),
-          );
+        /**
+         * The owner's standing for background work. With a workflow run, the Home also admits it
+         * under whoever started it (recording the start of one plugin code makes inside a call or
+         * a schedule firing); a starter whose access changed refuses it, never as credentials.
+         */
+        const standing = (plugin: string, refusal?: () => Error, run?: string) =>
+          Effect.gen(function* () {
+            const request = yield* CurrentPluginRequest;
+            const execution = request?.execution ?? (yield* CurrentScheduledExecution);
+            const { allowed, reason } = yield* callback("authorize", {
+              caller: config.owner,
+              mode: "automatic",
+              operation:
+                request?.context.caller === config.owner && request.operation !== "webhook"
+                  ? "personWorkflow"
+                  : "background",
+              plugin,
+              ...(run ? { workflowRun: run, ...(execution ? { execution } : {}) } : {}),
+            });
+            if (allowed) return;
+            return yield* Effect.fail(
+              reason === "starter_changed"
+                ? new WorkflowFailure({
+                    reason: "approval",
+                    retryable: false,
+                    message: workflowStarterRefusedMessage,
+                  })
+                : (refusal?.() ??
+                    new PluginServiceError(
+                      "forbidden",
+                      "Plugin authority changed before dispatch",
+                    )),
+            );
+          });
         const beforeResourceWrite = (
           plugin: string,
           action: "deploy" | "activate" | "schedule" | "workflow",
@@ -586,6 +611,7 @@ export async function startEngine(
                 ).pipe(Effect.mapError(() => new StorageError()));
                 if (admission !== "run") return { status: admission };
                 const response = yield* operation.pipe(
+                  Effect.provideService(CurrentScheduledExecution, id),
                   Effect.raceFirst(
                     Deferred.await(stop).pipe(Effect.andThen(Effect.fail(new StorageError()))),
                   ),
@@ -660,10 +686,10 @@ export async function startEngine(
                   );
                 }).pipe(Effect.mapError(() => new StorageError()));
               }),
-            workflowContextResolved: (app, context) =>
+            workflowContextResolved: (app, context, run) =>
               accountAdapter
                 .recheckLinks(app, Redacted.value(context.accounts))
-                .pipe(Effect.andThen(standing(app))),
+                .pipe(Effect.andThen(standing(app, undefined, run))),
           },
           blobs,
           runtime,
@@ -673,9 +699,11 @@ export async function startEngine(
               Deferred.await(ready).pipe(
                 Effect.flatMap((engine) => engine[WorkflowHost].get(run)),
                 Effect.flatMap(({ app }) =>
-                  standing(app).pipe(
-                    Effect.mapError(
-                      () => new WorkflowFailure({ reason: "credentials", retryable: false }),
+                  standing(app, undefined, run).pipe(
+                    Effect.mapError((error) =>
+                      Schema.is(WorkflowFailure)(error)
+                        ? error
+                        : new WorkflowFailure({ reason: "credentials", retryable: false }),
                     ),
                   ),
                 ),

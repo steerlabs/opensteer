@@ -582,11 +582,13 @@ export const AuthorizationSchema = z.strictObject({
   execution: id.optional(),
   write: z.boolean().optional(),
   version: id.optional(),
+  /** A workflow run's start or step: admitted under whoever started it, as they stand now. */
+  workflowRun: id.optional(),
 });
 export type PluginAuthorization = z.infer<typeof AuthorizationSchema>;
 export const AuthorizationResultSchema = z.strictObject({
   allowed: z.boolean(),
-  reason: z.literal("computer_stopped").optional(),
+  reason: z.enum(["computer_stopped", "starter_changed"]).optional(),
   grants: z.record(z.string(), z.enum(["all", "read-only", "off"])).optional(),
   /** For a connection's selected grant: the only apps it may learn exist. */
   visible: z.array(z.string()).optional(),

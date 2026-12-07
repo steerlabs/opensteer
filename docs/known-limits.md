@@ -21,6 +21,7 @@
 - **A plugin keeps its sandbox once it has one.** Publishing or activating a later version
   without a sandbox is refused, because the engine cannot switch a sandbox off while its
   schedules, webhooks and tools exist. Remove the plugin to drop its sandbox.
+- **Approving a workflow's start approves its run; narrowing the starter's access afterwards refuses its next step rather than asking.**
 - **Disconnecting an agent does not end what a plugin does with its own connection.** What a
   plugin does with its own connection is ended by disconnecting the plugin, not the agent that
   called its tool.

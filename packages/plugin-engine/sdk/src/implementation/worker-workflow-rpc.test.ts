@@ -1,7 +1,7 @@
 import { Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
-import { OpensteerCallFailed, type OpensteerCommand } from "apps/contracts";
-import { isolatedOpensteer } from "apps/host";
+import { OpensteerCallFailed, WorkflowFailure, type OpensteerCommand } from "apps/contracts";
+import { isolatedOpensteer, isolatedWorkflowExecution } from "apps/host";
 import { invocationControls, invocationWorkflow } from "./worker-workflow-rpc.ts";
 
 const failure = (exit: Exit.Exit<unknown, OpensteerCallFailed>) => {
@@ -150,5 +150,40 @@ describe("ctx.opensteer inside step.do", () => {
     expect(
       await rpc({ operation: "opensteer", step: "abc", command: { method: "changed" } }),
     ).toMatchObject({ ok: true, value: { ok: false, error: { code: "unavailable" } } });
+  });
+});
+
+describe("a step's context refusal over the run's RPC", () => {
+  it("comes back to the step as the typed failure it was, with its message", async () => {
+    const refused = new WorkflowFailure({
+      reason: "approval",
+      retryable: false,
+      message: "Stopped: the starter's access changed.",
+    });
+    const execution = {
+      runId: "wfr_1" as never,
+      driver: {
+        do: (_name: string, _options: unknown, work: () => Effect.Effect<unknown, unknown>) =>
+          work(),
+        sleep: () => Effect.void,
+        sleepUntil: () => Effect.void,
+      },
+      resolve: () => Effect.fail(refused),
+      invoke: () => Effect.die("unused"),
+    };
+    const rpc = await Effect.runPromise(
+      invocationWorkflow(execution as never, new AbortController().signal),
+    );
+    const isolated = isolatedWorkflowExecution("wfr_1", rpc, new AbortController().signal);
+    const exit = await Effect.runPromiseExit(
+      isolated.driver.do("first", {} as never, () => isolated.resolve() as never),
+    );
+    if (Exit.isSuccess(exit)) throw new Error("expected the step to fail");
+    const reason = exit.cause.reasons.find((entry) => entry._tag === "Fail");
+    const error = (reason as { error: WorkflowFailure } | undefined)?.error;
+    expect(error).toBeInstanceOf(WorkflowFailure);
+    expect({ reason: error?.reason, retryable: error?.retryable, message: error?.message }).toEqual(
+      { reason: "approval", retryable: false, message: "Stopped: the starter's access changed." },
+    );
   });
 });

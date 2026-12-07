@@ -117,6 +117,7 @@ import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import { HostOutputImageStore } from "../threads/host-output-images.js";
 import {
   admitPluginSchedule,
+  recordWorkflowStart,
   findPersonalSettings,
   scheduleRequestsDecided,
   settlePluginSchedule,
@@ -4181,6 +4182,8 @@ export async function createHostRuntime(
         pluginExecutions?.cancelPlugin(owner, plugin) ?? Promise.resolve(),
       changed: pluginsChanged,
       pagePublished: () => personalTelemetry?.emitFeature("app_publish"),
+      recordWorkflowStart: (owner, subject, pluginId, key) =>
+        recordWorkflowStart(database, owner, subject, pluginId, key),
     });
     pluginOAuth = new PluginOAuthService({
       plugins: pluginService,

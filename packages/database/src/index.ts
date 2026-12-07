@@ -134,6 +134,7 @@ export type {
 } from "./schema.js";
 export * from "./plugin-agent-store.js";
 export * from "./plugin-schedule-store.js";
+export * from "./plugin-workflow-authority-store.js";
 
 export * from "./device-inventory-store.js";
 export * from "./device-driver-store.js";
