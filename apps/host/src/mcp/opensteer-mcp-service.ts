@@ -1665,6 +1665,7 @@ export class OpensteerMcpService {
       ownerUserId: caller.userId,
       subject: { kind: "connection", agentConnectionId: caller.connectionId },
       ...(grantTarget.kind === "browser-profile" ? { grantTarget } : {}),
+      allowWhileHomeHeld: true,
     }).catch(() => null);
     if (execution === null) return false;
     if (grantTarget.kind === "browser-profile") return true;

@@ -1052,6 +1052,7 @@ export async function createHostRuntime(
           keys,
           onAccountLinkChanged: () => {
             void ownerProfile.refresh().catch(reportOwnerProfileError);
+            void leaseKeeper?.renewNow();
           },
           // A changed route reaches every browser the Home owns as its new state (G1).
           onRouteChanged: (routeOrigin) => {
@@ -1079,7 +1080,10 @@ export async function createHostRuntime(
               generation: config.managedHome.generation,
             },
             verifier: accountGrantVerifier,
-            onClaimed: () => managedBrowserPool?.targets.suspect(),
+            onClaimed: () => {
+              managedBrowserPool?.targets.suspect();
+              void leaseKeeper?.renewNow();
+            },
           })
         : undefined;
     let reportOwnerProfileError: (error: unknown) => void = () => {};
@@ -4788,20 +4792,35 @@ export async function createHostRuntime(
       coordinator.wake();
       wakeTriggerSchedules?.();
       channels.wake();
+      void watchService?.deploymentChanged().catch((error: unknown) => {
+        app.log.warn({ err: error }, "Watch reconciliation failed after main computer wake");
+      });
     };
     // The cooperative pause before a move (driven by changing the main computer).
     const mainComputerSeal = new MainComputerSeal({
       state: mainComputerState,
       inFlight: () => readHomeWorkInFlight(database),
-      stopRun: async (run, idempotencyKey) => {
-        await commands.sendControl({
-          type: "run.interrupt",
-          idempotencyKey,
-          keepQueueRunning: true,
-          requestedBy: run.requestedBy,
-          runId: run.runId,
-          threadId: run.threadId,
+      stopWork: async () => {
+        await watchService?.deploymentChanged().catch((error: unknown) => {
+          app.log.warn({ err: error }, "Watch reconciliation failed during seal");
         });
+      },
+      stopRun: async (run, idempotencyKey) => {
+        try {
+          await commands.sendControl({
+            type: "run.interrupt",
+            idempotencyKey,
+            keepQueueRunning: true,
+            requestedBy: run.requestedBy,
+            runId: run.runId,
+            threadId: run.threadId,
+          });
+        } catch (error) {
+          // A Run that finished or began finishing between `inFlight()` and Stop is already ending.
+          if (error instanceof OpensteerError && (error.code === "conflict" || error.code === "not_found"))
+            return;
+          throw error;
+        }
       },
       settle: async () => {
         await settleSealedHomeWork(database, {
@@ -4896,10 +4915,12 @@ export async function createHostRuntime(
     homeProblems.start();
     let closed = false;
     let closingStep: string | undefined;
-    hostAuthorityPublisher?.start();
-    if (hostAuthorityPublisher)
+    if (hostAuthorityPublisher && !leaseKeeper?.superseded) {
+      hostAuthorityPublisher.start();
       void hostAuthorityPublisher.ready().then(resolveNotificationAuthority);
-    else resolveNotificationAuthority();
+    } else {
+      resolveNotificationAuthority();
+    }
     idleCompactionService = new IdleCompactionService({
       list: (threadId) => idleCompactionCandidates(store.database, threadId),
       admit: async (candidate) => {
@@ -4922,7 +4943,7 @@ export async function createHostRuntime(
       },
       onError: (error) => app.log.error({ err: error }, "Idle compaction failed"),
     });
-    await idleCompactionService.start();
+    if (!leaseKeeper?.superseded) await idleCompactionService.start();
     const triggerScheduleLoop = new TriggerScheduleLoop({
       onChanged: () => realtime.publishTriggersChanged(),
       onError: (error) => app.log.error({ err: error }, "Trigger scheduling failed"),
@@ -4942,12 +4963,12 @@ export async function createHostRuntime(
         triggerScheduleLoop.close(),
         watchService?.close(),
         channels.close(),
+        idleCompactionService?.close(),
         hostAuthorityPublisher?.close(),
       ]);
     };
     if (leaseKeeper?.superseded) {
       agentSessions.stop();
-      void hostAuthorityPublisher?.close();
     } else {
       triggerScheduleLoop.start();
       watchService.start();

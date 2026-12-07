@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { assertHomeMayStartWork, homeWaitingReason } from "./index.js";
+import { admitExecution, assertHomeMayStartWork, homeWaitingReason } from "./index.js";
 import {
   ensureMainComputerRow,
   endLease,
@@ -51,6 +51,19 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       standing: "waiting-to-confirm",
       retryable: true,
     });
+    await expect(
+      admitExecution(database, { ownerUserId: fixture.userId, subject: { kind: "person" } }),
+    ).rejects.toMatchObject({
+      reason: homeWaitingReason,
+      standing: "waiting-to-confirm",
+    });
+    await expect(
+      admitExecution(database, {
+        ownerUserId: fixture.userId,
+        subject: { kind: "person" },
+        allowWhileHomeHeld: true,
+      }),
+    ).resolves.toMatchObject({ actor: "person" });
     expect(mainComputerStatus(await readMainComputer(database), new Date())?.state).toBe(
       "waiting-to-confirm",
     );
@@ -141,6 +154,72 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       created.trigger.id,
     ]);
     expect(fired.occurrences[0]?.ranLate).toBeUndefined();
+  });
+
+  it("holds active watches while the Home may not start work, and resumes them once it may", async ({
+    storeFixture,
+  }) => {
+    const { database, triggers, createRunFixture } = storeFixture;
+    const fixture = await createRunFixture("main-computer-watch");
+    const created = await triggers.create({
+      actorThreadId: null,
+      anchorThreadId: fixture.threadId,
+      createdBy: fixture.userId,
+      idempotencyKey: "main-computer-watch",
+      name: "Inbox watch",
+      script: { interpreter: null, text: "console.log('watch')" },
+      source: { kind: "watch" },
+    });
+    const reconcile = () =>
+      triggers.reconcileWatchesForRunner({
+        earlierBootsContained: true,
+        environmentId: fixture.environmentId,
+        leaseExpiresAt: new Date(Date.now() + hour),
+        runnerBootId: "boot_1",
+        runnerConnectionGeneration: 1,
+        runnerId: fixture.runnerId,
+      });
+
+    await ensureMainComputerRow(database);
+    const held = await reconcile();
+    expect(held.activations).toEqual([]);
+    const activationRow = await database
+      .selectFrom("triggerWatchActivations")
+      .select(["id", "desired", "executionGeneration", "revisionId"])
+      .where("triggerId", "=", created.trigger.id)
+      .executeTakeFirstOrThrow();
+    expect(activationRow.desired).toBe("active");
+    await expect(
+      triggers.assertActiveWatchBinding({
+        activationId: activationRow.id,
+        anchorThreadId: fixture.threadId,
+        createdBy: fixture.userId,
+        environmentId: fixture.environmentId,
+        executionGeneration: Number(activationRow.executionGeneration),
+        revisionId: activationRow.revisionId,
+        triggerId: created.trigger.id,
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+
+    await recordLeaseRenewed(database, {
+      leaseUntil: new Date(Date.now() + hour),
+      renewedAt: new Date(),
+    });
+    const active = await reconcile();
+    expect(active.activations.map((entry) => entry.activation.triggerId)).toEqual([
+      created.trigger.id,
+    ]);
+    await expect(
+      triggers.assertActiveWatchBinding({
+        activationId: active.activations[0]!.activation.id,
+        anchorThreadId: fixture.threadId,
+        createdBy: fixture.userId,
+        environmentId: fixture.environmentId,
+        executionGeneration: active.activations[0]!.activation.executionGeneration,
+        revisionId: active.activations[0]!.activation.revisionId,
+        triggerId: created.trigger.id,
+      }),
+    ).resolves.toBeUndefined();
   });
 
   it("marks a run that starts more than a few minutes late, and skips one more than a day overdue with one note", async ({

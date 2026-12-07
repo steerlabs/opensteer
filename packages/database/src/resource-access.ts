@@ -991,8 +991,11 @@ export async function admitExecution(
     readonly ownerUserId: UserId;
     readonly subject: AuthoritySubject;
     readonly threadId?: ThreadId | undefined;
+    /** Pure reads and receipt lookups pass true so reading keeps working while the Home waits. */
+    readonly allowWhileHomeHeld?: boolean | undefined;
   },
 ): Promise<ExecutionAuthority> {
+  if (!input.allowWhileHomeHeld) await assertHomeMayStartWork(database);
   return admitExecutionWith(database, input, undefined);
 }
 
@@ -1544,6 +1547,7 @@ export async function resolveResourceAccess(
     ...(input.threadId && (input.agentBindingId || input.agentConnectionId)
       ? { threadId: input.threadId }
       : {}),
+    ...(input.explicitAccess === "read" ? { allowWhileHomeHeld: true } : {}),
   });
   const runAccess = executionAccessCeiling(execution);
   const grantAccess = input.grantTarget
@@ -2063,7 +2067,11 @@ export async function commandCallerHolder(
   subject: AuthoritySubject,
 ): Promise<CommandHolder | "gone"> {
   try {
-    const execution = await admitExecution(database, { ownerUserId, subject });
+    const execution = await admitExecution(database, {
+      ownerUserId,
+      subject,
+      allowWhileHomeHeld: true,
+    });
     const connection = execution.agentConnection;
     return {
       scope: connection?.grant.scope ?? null,

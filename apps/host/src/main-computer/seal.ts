@@ -12,6 +12,8 @@ export interface MainComputerSealPorts {
   ) => Promise<void>;
   /** Settles what cannot be proven stopped as unknown (the adopt step's settlement). */
   readonly settle: () => Promise<void>;
+  /** Stops work-starting loops (such as active watches) right after the seal mark commits. */
+  readonly stopWork?: () => Promise<void> | void;
   /** Restarts the work-starting loops: what waited goes on. */
   readonly wakeWork: () => void;
   readonly graceMs?: number;
@@ -60,14 +62,23 @@ export class MainComputerSeal {
     this.#now = ports.now ?? Date.now;
   }
 
-  async seal(transferId: string): Promise<void> {
+  async seal(transferId: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     await this.#ports.state.seal({ transferId, at: new Date(this.#now()) });
-    if (!(await this.#settledWithin(this.#ports.graceMs ?? 30_000))) {
+    await this.#ports.stopWork?.();
+    if (!(await this.#settledWithin(this.#ports.graceMs ?? 30_000, signal))) {
+      signal?.throwIfAborted();
       const { runs } = await this.#ports.inFlight();
-      for (const run of runs) await this.#ports.stopRun(run, `seal:${transferId}:${run.runId}`);
-      if (!(await this.#settledWithin(this.#ports.stopGraceMs ?? 30_000)))
+      for (const run of runs) {
+        signal?.throwIfAborted();
+        await this.#ports.stopRun(run, `seal:${transferId}:${run.runId}`);
+      }
+      if (!(await this.#settledWithin(this.#ports.stopGraceMs ?? 30_000, signal))) {
+        signal?.throwIfAborted();
         await this.#ports.settle();
+      }
     }
+    signal?.throwIfAborted();
     if (busy(await this.#ports.inFlight())) throw new SealStillInFlight();
   }
 
@@ -76,12 +87,32 @@ export class MainComputerSeal {
     if (await this.#ports.state.unseal(transferId)) this.#ports.wakeWork();
   }
 
-  async #settledWithin(ms: number): Promise<boolean> {
+  async #settledWithin(ms: number, signal?: AbortSignal): Promise<boolean> {
     const deadline = this.#now() + ms;
     for (;;) {
+      signal?.throwIfAborted();
       if (!busy(await this.#ports.inFlight())) return true;
       if (this.#now() >= deadline) return false;
-      await this.#sleep(Math.min(this.#ports.pollMs ?? 1_000, Math.max(deadline - this.#now(), 1)));
+      const delay = Math.min(this.#ports.pollMs ?? 1_000, Math.max(deadline - this.#now(), 1));
+      await this.#wait(delay, signal);
+    }
+  }
+
+  async #wait(ms: number, signal?: AbortSignal): Promise<void> {
+    if (!signal) {
+      await this.#sleep(ms);
+      return;
+    }
+    signal.throwIfAborted();
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      await Promise.race([this.#sleep(ms), aborted]);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
     }
   }
 }

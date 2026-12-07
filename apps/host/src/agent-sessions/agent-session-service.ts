@@ -878,6 +878,7 @@ export class AgentSessionService {
         ownerUserId: operation.ownerUserId,
         subject: { kind: "connection", agentConnectionId: operation.agentConnectionId },
         ...(storedTarget.kind === "browser-profile" ? { grantTarget: storedTarget } : {}),
+        allowWhileHomeHeld: true,
       });
     } catch (error) {
       if (error instanceof OpensteerError && error.code === "not_found")
@@ -895,13 +896,12 @@ export class AgentSessionService {
     operation: Pick<DirectOperation<unknown>, "ownerUserId" | "target" | "effect">,
     bindingId: string,
   ): Promise<ExecutionAuthority> {
-    // A direct effect is work this Home starts: refused, before anything, while it may not.
-    if (operation.effect !== "read") await assertHomeMayStartWork(this.#store.database);
     return admitExecution(this.#store.database, {
       ownerUserId: operation.ownerUserId,
       subject: { kind: "binding", bindingId },
       grantTarget: operation.target?.grant,
       writeTargetName: operation.effect === "write" ? operation.target?.name : undefined,
+      allowWhileHomeHeld: operation.effect === "read",
     });
   }
 

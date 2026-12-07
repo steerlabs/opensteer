@@ -330,6 +330,7 @@ export async function assertActiveWatchBinding(
     .where("triggers.status", "=", "active")
     .where("triggers.kind", "=", "watch")
     .where(executableProgram)
+    .where((eb) => eb.not(homeWorkHeld()))
     .executeTakeFirst();
   const ended = () =>
     new OpensteerError({ code: "forbidden", message: "Watch activation is no longer active" });
@@ -1393,14 +1394,17 @@ export class TriggerStore {
         const activations: WatchActivationContext[] = [];
         let unavailable = false;
         let halted = false;
-        // A watch is an automation's program: on a computer whose Agents switch is off it is held,
-        // still desired but not sent to the Runner, until the switch is on again (the switch's
-        // change reconciles this computer's watches).
-        const { agentsOff } =
+        // A watch is an automation's program: on a computer whose Agents switch is off, or while
+        // this Home may not start work (lease, seal, moved), it is held — still desired, not sent
+        // to the Runner — until the switch or Home is back (which reconciles watches again).
+        const { agentsOff, homeHeld } =
           rows.length === 0
-            ? { agentsOff: false }
+            ? { agentsOff: false, homeHeld: false }
             : await transaction
-                .selectNoFrom(environmentAgentsOff(input.environmentId).as("agentsOff"))
+                .selectNoFrom([
+                  environmentAgentsOff(input.environmentId).as("agentsOff"),
+                  homeWorkHeld().as("homeHeld"),
+                ])
                 .executeTakeFirstOrThrow();
         for (const row of rows) {
           const trigger = await transaction
@@ -1439,7 +1443,7 @@ export class TriggerStore {
               .execute();
             continue;
           }
-          if (agentsOff) continue;
+          if (agentsOff || homeHeld) continue;
           if (row.observed === "halted") {
             continue;
           }
