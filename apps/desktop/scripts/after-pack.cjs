@@ -465,16 +465,20 @@ function verifyPersonalRuntime(resources, operatingSystem) {
     "runnerVersion",
     "schemaVersion",
   ];
+  const manifestKeys =
+    manifest && typeof manifest === "object" && !Array.isArray(manifest)
+      ? Object.keys(manifest).filter((key) => key !== "legacyPostgres")
+      : [];
   if (
     !manifest ||
     typeof manifest !== "object" ||
     Array.isArray(manifest) ||
-    JSON.stringify(Object.keys(manifest).sort()) !== JSON.stringify(keys.sort()) ||
-    manifest.schemaVersion !== 7 ||
+    JSON.stringify(manifestKeys.sort()) !== JSON.stringify(keys.sort()) ||
+    manifest.schemaVersion !== 8 ||
     manifest.operatingSystem !== operatingSystem ||
     !Array.isArray(manifest.files) ||
     manifest.files.length < 6 ||
-    manifest.files.length > 2_048
+    manifest.files.length > 4_096
   ) {
     throw new Error("Packaged Personal runtime manifest is invalid.");
   }
@@ -527,8 +531,11 @@ function verifyPersonalRuntime(resources, operatingSystem) {
     "initdb",
     "nativeFsHelper",
     "node",
+    "pgDump",
     "pgIsReady",
+    "pgRestore",
     "postgres",
+    "psql",
     "runner",
   ];
   if (
@@ -584,9 +591,27 @@ function verifyPersonalRuntime(resources, operatingSystem) {
   ) {
     throw new Error("Packaged Personal runtime harnesses are invalid.");
   }
+  if (manifest.legacyPostgres !== undefined) {
+    const legacy = manifest.legacyPostgres;
+    if (
+      !legacy ||
+      typeof legacy !== "object" ||
+      Array.isArray(legacy) ||
+      JSON.stringify(Object.keys(legacy).sort()) !==
+        JSON.stringify(["major", "postgres", "version"]) ||
+      !Number.isInteger(legacy.major) ||
+      legacy.major >= manifest.postgresMajor ||
+      typeof legacy.version !== "string" ||
+      typeof legacy.postgres !== "string" ||
+      fileModes.get(legacy.postgres) !== "executable"
+    ) {
+      throw new Error("Packaged Personal runtime legacy PostgreSQL entry is invalid.");
+    }
+  }
   if (operatingSystem === "linux" || operatingSystem === "win32") {
     for (const program of [
       ...Object.values(manifest.entrypoints),
+      ...(manifest.legacyPostgres ? [manifest.legacyPostgres.postgres] : []),
       ...manifest.files
         .filter(
           ({ path, mode }) =>

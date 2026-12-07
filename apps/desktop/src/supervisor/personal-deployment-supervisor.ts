@@ -66,6 +66,8 @@ import type {
   PersonalDeploymentSecrets,
 } from "../secrets/personal-deployment-credentials.js";
 import {
+  assertCompatibleRuntimeTransition,
+  isSupportedPostgresMajorUpgrade,
   PersonalDeploymentManifestSchema,
   PersonalFilesystemError,
   PersonalRuntimeTransitionError,
@@ -79,6 +81,13 @@ import {
   ProtectedStorageUnavailableError,
 } from "../secrets/protected-json-file.js";
 import { PersonalSnapshotRestorePendingError } from "./personal-database-snapshot.js";
+import {
+  finalizeInterruptedPostgresUpgrade,
+  PersonalDatabaseUpgradeError,
+  readPostgresUpgradeJournal,
+  removePostgresUpgradeJournal,
+  upgradePersonalPostgres,
+} from "./personal-postgres-upgrade.js";
 import type { ComputerUseRunnerTargetResult } from "./local-runner-authority.js";
 import {
   PersonalHostAuthorityMismatchError,
@@ -186,6 +195,7 @@ interface PersonalDeploymentSupervisorOptions {
   readonly restartResetAfterMs?: number;
   readonly shutdownTimeoutMs?: number;
   readonly startupTimeoutMs?: number;
+  readonly upgradePostgres?: typeof upgradePersonalPostgres;
   readonly userEnvironment?: PersonalUserEnvironmentPort;
 }
 
@@ -297,6 +307,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   readonly #startupTimeoutMs: number;
   readonly #stopProofPollMs: number;
   readonly #stopProofMaxPollMs: number;
+  readonly #upgradePostgres: typeof upgradePersonalPostgres;
   readonly #userEnvironment: PersonalUserEnvironmentPort;
   #abort: AbortController | undefined;
   #browser: PersonalLocalBrowserHandle | null = null;
@@ -401,6 +412,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#restartPolicy = new RestartPolicy(restartPolicyOptions);
     this.#messagingRestartPolicy = new RestartPolicy(restartPolicyOptions);
     this.#loopbackPorts = options.loopbackPorts ?? new NativePersonalLoopbackPorts();
+    this.#upgradePostgres = options.upgradePostgres ?? upgradePersonalPostgres;
   }
 
   get oldData(): PersonalOldDataState | null {
@@ -677,7 +689,20 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       const release = await this.#release();
       // Read every start: an earlier attempt may have advanced the manifest.
       let manifest = await this.#loadOrCreateManifest(release, name);
-      manifest = await this.#reconcileCompatibleRelease(manifest, release);
+      const releaseChanged = JSON.stringify(manifest.release) !== JSON.stringify(release.identity);
+      const majorUpgrade =
+        releaseChanged &&
+        manifest.release.postgresMajor !== release.identity.postgresMajor &&
+        isSupportedPostgresMajorUpgrade(
+          manifest.release.postgresMajor,
+          release.identity.postgresMajor,
+        );
+      if (releaseChanged) {
+        this.#assertCompatibleTransition(manifest, release);
+      }
+      if (releaseChanged && !majorUpgrade) {
+        manifest = await this.#reconcileCompatibleRelease(manifest, release);
+      }
       this.#setStatus({
         components: componentsWithVersions(release),
         deploymentId: manifest.deploymentId,
@@ -688,6 +713,17 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       await this.#loopbackPorts.assertAvailable(manifest.hostPort, "host");
       const paths = await this.#files.prepare(manifest);
       const secrets = await this.#credentials.ensure(manifest, paths);
+      if (majorUpgrade) {
+        manifest = await this.#upgradePostgresMajorRelease(
+          manifest,
+          release,
+          paths,
+          secrets,
+          abort.signal,
+        );
+      } else {
+        await finalizeInterruptedPostgresUpgrade(paths.rootDirectory);
+      }
       if (manifest.hostKeyFingerprint === null) {
         manifest = await this.#advanceManifest(manifest, {
           hostKeyFingerprint: secrets.hostKeyFingerprint,
@@ -2172,20 +2208,46 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     );
   }
 
-  async #reconcileCompatibleRelease(
+  #assertCompatibleTransition(
     manifest: PersonalDeploymentManifest,
     release: VerifiedPersonalRuntimeRelease,
-  ): Promise<PersonalDeploymentManifest> {
-    if (JSON.stringify(manifest.release) === JSON.stringify(release.identity)) return manifest;
+  ): void {
+    const previous = manifest.release;
+    const next = release.identity;
     if (
-      manifest.release.operatingSystem !== release.identity.operatingSystem ||
-      manifest.release.architecture !== release.identity.architecture ||
-      manifest.release.postgresMajor !== release.identity.postgresMajor
+      previous.operatingSystem !== next.operatingSystem ||
+      previous.architecture !== next.architecture ||
+      (previous.postgresMajor !== next.postgresMajor &&
+        !isSupportedPostgresMajorUpgrade(previous.postgresMajor, next.postgresMajor))
     ) {
       throw new PersonalUpdateRequiredError(
         "The bundled Personal runtime requires a platform or PostgreSQL-major migration before this deployment can start.",
       );
     }
+    try {
+      assertCompatibleRuntimeTransition(previous, next);
+    } catch (error) {
+      if (error instanceof PersonalRuntimeTransitionError) {
+        throw new PersonalUpdateRequiredError(error.message);
+      }
+      throw error;
+    }
+    if (
+      previous.postgresMajor !== next.postgresMajor &&
+      manifest.databaseInitialized &&
+      release.legacyPostgres?.major !== previous.postgresMajor
+    ) {
+      throw new PersonalUpdateRequiredError(
+        `The bundled Personal runtime cannot upgrade PostgreSQL ${previous.postgresMajor} to ${next.postgresMajor} because it does not include a PostgreSQL ${previous.postgresMajor} binary.`,
+      );
+    }
+  }
+
+  async #reconcileCompatibleRelease(
+    manifest: PersonalDeploymentManifest,
+    release: VerifiedPersonalRuntimeRelease,
+  ): Promise<PersonalDeploymentManifest> {
+    if (JSON.stringify(manifest.release) === JSON.stringify(release.identity)) return manifest;
     await this.#snapshotDatabase(manifest, release.identity);
     // `#release()` has already verified every byte and the manifest's protocol
     // range. The old release is not edited: committing this one manifest
@@ -2203,6 +2265,83 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       }
       throw error;
     }
+  }
+
+  async #upgradePostgresMajorRelease(
+    manifestInput: PersonalDeploymentManifest,
+    release: VerifiedPersonalRuntimeRelease,
+    paths: PersonalDeploymentPreparedPaths,
+    secrets: PersonalDeploymentSecrets,
+    signal: AbortSignal,
+  ): Promise<PersonalDeploymentManifest> {
+    let manifest = manifestInput;
+    const pendingJournal = await readPostgresUpgradeJournal(paths.rootDirectory);
+    const observed = pendingJournal ? "initialized" : await this.#files.inspectDatabase(manifest);
+    const needsDataUpgrade =
+      pendingJournal !== null || manifest.databaseInitialized || observed === "initialized";
+
+    if (needsDataUpgrade) {
+      const canFinishWithoutLegacy =
+        pendingJournal?.step === "restored" ||
+        pendingJournal?.step === "swapping" ||
+        pendingJournal?.step === "swapped";
+      if (
+        !canFinishWithoutLegacy &&
+        release.legacyPostgres?.major !== manifest.release.postgresMajor
+      ) {
+        throw new PersonalUpdateRequiredError(
+          `The bundled Personal runtime cannot upgrade PostgreSQL ${manifest.release.postgresMajor} to ${release.identity.postgresMajor} because it does not include a PostgreSQL ${manifest.release.postgresMajor} binary.`,
+        );
+      }
+      this.#setStatus({
+        components: componentState(this.#status.components, "postgresql", "starting"),
+        step: "preparing-database",
+      });
+      const gate = !(await this.#files.personalStateConverted(manifest));
+      const keptFrom = gate ? await this.#files.pinnedSnapshotSourceVersion(manifest) : null;
+      const started = performance.now();
+      const upgraded = await this.#upgradePostgres({
+        allocatePort: this.#allocatePort,
+        databasePassword: secrets.databasePassword,
+        deploymentRoot: paths.rootDirectory,
+        discardInitPassword: () => this.#files.discardDatabaseInitPassword(manifest),
+        fromRelease: manifest.release,
+        now: this.#now,
+        pinned: gate && keptFrom === null,
+        postgresDataDirectory: paths.postgresDataDirectory,
+        processes: this.#processes,
+        release,
+        shutdownTimeoutMs: this.#shutdownTimeoutMs,
+        signal,
+        stageInitPassword: (password) => this.#files.stageDatabaseInitPassword(manifest, password),
+        startupTimeoutMs: this.#startupTimeoutMs,
+      });
+      this.#log("personal-postgres-major-upgrade", {
+        databases: upgraded.databases.length,
+        durationMs: Math.round(performance.now() - started),
+        fromMajor: manifest.release.postgresMajor,
+        snapshot: upgraded.snapshotName,
+        toMajor: release.identity.postgresMajor,
+      });
+    }
+
+    try {
+      manifest = await this.#files.commitCompatibleRelease(
+        manifest,
+        release.identity,
+        this.#now().toISOString(),
+      );
+    } catch (error) {
+      if (error instanceof PersonalRuntimeTransitionError) {
+        throw new PersonalUpdateRequiredError(error.message);
+      }
+      throw error;
+    }
+    if (needsDataUpgrade && !manifest.databaseInitialized) {
+      manifest = await this.#advanceManifest(manifest, { databaseInitialized: true });
+    }
+    await removePostgresUpgradeJournal(paths.rootDirectory);
+    return manifest;
   }
 
   /**
@@ -2790,7 +2929,10 @@ function classifyFailure(
       state: "repair-required",
     };
   }
-  if (error instanceof PersonalDatabaseInitializationError) {
+  if (
+    error instanceof PersonalDatabaseInitializationError ||
+    error instanceof PersonalDatabaseUpgradeError
+  ) {
     return {
       issue: issue("database-initialization-failed", "postgresql", detail, "open-diagnostics"),
       state: "repair-required",
@@ -2975,6 +3117,7 @@ function permanentStartFailure(error: unknown): boolean {
     error instanceof PersonalHostAuthorityMismatchError ||
     error instanceof PersonalOwnerClaimRequiredError ||
     error instanceof PersonalDatabaseInitializationError ||
+    error instanceof PersonalDatabaseUpgradeError ||
     error instanceof PersonalPrivatePortUnavailableError ||
     error instanceof PersonalUserEnvironmentError ||
     error instanceof PersonalRuntimeReleaseError ||

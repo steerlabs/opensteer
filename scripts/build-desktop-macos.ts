@@ -16,7 +16,7 @@ const { verifyAgentPhoneRelease, agentPhoneReceiptName } =
   require("./release-agent-phone.cjs") as typeof import("./release-agent-phone.cjs");
 const usage = `Usage: pnpm desktop:build-release --out /absolute/scratch [--unsigned] [--help]
 
-Build all macOS arm64 desktop package inputs (pinned Node, PostgreSQL 17, cloudflared,
+Build all macOS arm64 desktop package inputs (pinned Node, PostgreSQL 18 + legacy 17, cloudflared,
 Agent Phone APK, native helpers) from this checkout and package Opensteer.app.
 
 Options:
@@ -117,32 +117,29 @@ await download(
 );
 await run("tar", ["-xzf", path.join(out, "node.tgz"), "-C", out]);
 const postgres = path.join(out, "postgres");
-// Only the release workflow restores this source/toolchain-qualified, unsigned tree.
-if (process.env.OPENSTEER_RELEASE_POSTGRES_CACHE_HIT !== "true") {
-  await download(
-    "https://ftp.postgresql.org/pub/source/v17.11/postgresql-17.11.tar.bz2",
-    path.join(out, "postgres.tar.bz2"),
-    "dd27f2b3c59e73ed14aa3324901242bf69a032a6347805f274e6260322d42979",
-  );
-  await run("tar", ["-xjf", path.join(out, "postgres.tar.bz2"), "-C", out]);
-  const source = path.join(out, "postgresql-17.11");
+const postgresLegacy17 = path.join(out, "postgres-17");
+async function buildRelocatablePostgres(spec: {
+  readonly archiveName: string;
+  readonly configureFlags: readonly string[];
+  readonly prefix: string;
+  readonly sha256: string;
+  readonly sourceDirName: string;
+  readonly url: string;
+}): Promise<void> {
+  const archive = path.join(out, spec.archiveName);
+  await download(spec.url, archive, spec.sha256);
+  await run("tar", ["-xjf", archive, "-C", out]);
+  const source = path.join(out, spec.sourceDirName);
   await run(
     path.join(source, "configure"),
-    [
-      `--prefix=${postgres}`,
-      "--without-icu",
-      "--without-readline",
-      "--without-zlib",
-      "--without-lz4",
-      "--without-zstd",
-    ],
+    [`--prefix=${spec.prefix}`, ...spec.configureFlags],
     source,
   );
   await run("make", ["-j4"], source);
   await run("make", ["install"], source);
   // Relocate our own build before the runtime's external-dependency gate checks it.
   for (const directory of ["bin", "lib"]) {
-    const base = path.join(postgres, directory);
+    const base = path.join(spec.prefix, directory);
     for (const entry of await readdir(base, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const file = path.join(base, entry.name);
@@ -153,12 +150,41 @@ if (process.env.OPENSTEER_RELEASE_POSTGRES_CACHE_HIT !== "true") {
       const libraries = (await run("otool", ["-L", file], root, true)).split("\n").slice(1);
       for (const line of libraries) {
         const dependency = line.trim().split(" (", 1)[0]!;
-        if (!dependency.startsWith(postgres + "/")) continue;
+        if (!dependency.startsWith(spec.prefix + "/")) continue;
         const relative = path.relative(base, dependency);
         await run("install_name_tool", ["-change", dependency, `@loader_path/${relative}`, file]);
       }
     }
   }
+}
+// Only the release workflow restores these source/toolchain-qualified, unsigned trees.
+if (process.env.OPENSTEER_RELEASE_POSTGRES_CACHE_HIT !== "true") {
+  // Keep macOS system zlib (/usr/lib/libz.1.dylib) enabled on PostgreSQL 18 so
+  // pg_dump/pg_restore support gzip-compressed custom archives matching Cloud Computers.
+  await buildRelocatablePostgres({
+    archiveName: "postgres-18.tar.bz2",
+    configureFlags: ["--without-icu", "--without-readline", "--without-lz4", "--without-zstd"],
+    prefix: postgres,
+    sha256: "441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd",
+    sourceDirName: "postgresql-18.7",
+    url: "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2",
+  });
+  // Minimal legacy PostgreSQL 17 server bundled for automatic 17 -> 18 upgrades
+  // because updates replace Opensteer.app in place.
+  await buildRelocatablePostgres({
+    archiveName: "postgres-17.tar.bz2",
+    configureFlags: [
+      "--without-icu",
+      "--without-readline",
+      "--without-zlib",
+      "--without-lz4",
+      "--without-zstd",
+    ],
+    prefix: postgresLegacy17,
+    sha256: "dd27f2b3c59e73ed14aa3324901242bf69a032a6347805f274e6260322d42979",
+    sourceDirName: "postgresql-17.11",
+    url: "https://ftp.postgresql.org/pub/source/v17.11/postgresql-17.11.tar.bz2",
+  });
 }
 await download(
   "https://github.com/cloudflare/cloudflared/releases/download/2026.10.0/cloudflared-darwin-arm64.tgz",
@@ -195,6 +221,7 @@ for (const file of [supervisor, cloudflared, iphoneBridge]) {
 }
 Object.assign(env, {
   OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE: postgres,
+  OPENSTEER_PERSONAL_RUNTIME_LEGACY_POSTGRES_17_SOURCE: postgresLegacy17,
   OPENSTEER_PERSONAL_RUNTIME_NODE_SOURCE: path.join(out, "node-v24.22.2-darwin-arm64"),
   OPENSTEER_PERSONAL_RUNTIME_SOURCE: path.join(out, "runtime"),
   OPENSTEER_PERSONAL_RUNTIME_OUTPUT: path.join(out, "runtime"),

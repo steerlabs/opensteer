@@ -52,6 +52,10 @@ export async function assertPersonalSnapshotReady(postgresDirectory: string): Pr
   throw new PersonalSnapshotRestorePendingError();
 }
 
+export function snapshotDirectoryName(createdAt: Date, fromHostVersion: string): string {
+  return `${createdAt.toISOString().replace(/[-:]|\.[0-9]+/gu, "")}-${fromHostVersion}`;
+}
+
 /**
  * Clones only `<deploymentRoot>/postgres` into `<deploymentRoot>/snapshots/<UTC>-<fromVersion>/postgres`
  * and commits it by writing `snapshot.json` last, then keeps the newest three.
@@ -70,41 +74,70 @@ export async function snapshotDatabase(input: {
     throw new Error("Personal PostgreSQL data must be a real directory to take a snapshot.");
   }
   await assertPersonalSnapshotReady(dataDirectory);
-  await assertStopped(dataDirectory);
+  await assertPostgresStopped(dataDirectory);
   const snapshots = path.join(input.deploymentRoot, "snapshots");
   await ensurePrivateDirectory(snapshots);
   await removeIncompleteSnapshots(snapshots);
-  const name = `${input.createdAt.toISOString().replace(/[-:]|\.[0-9]+/gu, "")}-${input.fromRelease.hostVersion}`;
+  const name = snapshotDirectoryName(input.createdAt, input.fromRelease.hostVersion);
   const directory = path.join(snapshots, name);
   const postgresCopy = path.join(directory, "postgres");
   await mkdir(directory, { mode: 0o700 });
   try {
     await copyStoppedPostgres(dataDirectory, postgresCopy);
-    await replacePrivateFileAtomically(
-      path.join(postgresCopy, restoreFence),
-      "Clear restored OAuth grants before starting the Home. See docs/security/casa-key-custody-and-verification.md.\n",
-    );
-    await replacePrivateFileAtomically(
-      path.join(directory, metadataName),
-      `${JSON.stringify(
-        {
-          createdAt: input.createdAt.toISOString(),
-          fromRelease: input.fromRelease,
-          ...(input.pinned ? { pinned: true } : {}),
-          toRelease: input.toRelease,
-        },
-        null,
-        2,
-      )}\n`,
-    );
+    await finalizeDatabaseSnapshot({
+      createdAt: input.createdAt,
+      deploymentRoot: input.deploymentRoot,
+      fromRelease: input.fromRelease,
+      ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
+      snapshotName: name,
+      toRelease: input.toRelease,
+    });
   } catch (error) {
     await rm(directory, { force: true, recursive: true });
     throw error;
   }
+  return name;
+}
+
+/**
+ * Marks a snapshot's PostgreSQL directory with the OAuth restore fence, writes
+ * `snapshot.json`, cleans incomplete snapshots, and enforces snapshot retention.
+ * Idempotent so an interrupted major-version upgrade can finish finalization on retry.
+ */
+export async function finalizeDatabaseSnapshot(input: {
+  readonly deploymentRoot: string;
+  readonly snapshotName: string;
+  readonly fromRelease: PersonalRuntimeIdentity;
+  readonly toRelease: PersonalRuntimeIdentity;
+  readonly createdAt: Date;
+  readonly pinned?: boolean;
+}): Promise<string> {
+  const snapshots = path.join(input.deploymentRoot, "snapshots");
+  const directory = path.join(snapshots, input.snapshotName);
+  const postgresCopy = path.join(directory, "postgres");
+  await stripKeyStorageFromSnapshot(postgresCopy);
+  await replacePrivateFileAtomically(
+    path.join(postgresCopy, restoreFence),
+    "Clear restored OAuth grants before starting the Home. See docs/security/casa-key-custody-and-verification.md.\n",
+  );
+  await replacePrivateFileAtomically(
+    path.join(directory, metadataName),
+    `${JSON.stringify(
+      {
+        createdAt: input.createdAt.toISOString(),
+        fromRelease: input.fromRelease,
+        ...(input.pinned ? { pinned: true } : {}),
+        toRelease: input.toRelease,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  await removeIncompleteSnapshots(snapshots);
   const keepPinned = !(await personalStateConverted(input.deploymentRoot));
   const complete: string[] = [];
   for (const entry of await snapshotNames(snapshots)) {
-    if (entry === name) continue;
+    if (entry === input.snapshotName) continue;
     if (keepPinned && (await readMetadata(snapshots, entry))?.pinned === true) continue;
     complete.push(entry);
   }
@@ -114,7 +147,16 @@ export async function snapshotDatabase(input: {
     .slice(retainedDatabaseSnapshots - 1)) {
     await rm(path.join(snapshots, stale), { force: true, recursive: true });
   }
-  return name;
+  return input.snapshotName;
+}
+
+async function stripKeyStorageFromSnapshot(postgresCopy: string): Promise<void> {
+  const listed = await readdir(postgresCopy, { recursive: true, withFileTypes: true });
+  for (const entry of listed) {
+    if (!keyStorageNames.has(entry.name.toLowerCase())) continue;
+    const parent = entry.parentPath ?? postgresCopy;
+    await rm(path.join(parent, entry.name), { force: true, recursive: true });
+  }
 }
 
 async function copyStoppedPostgres(source: string, destination: string): Promise<void> {
@@ -208,7 +250,7 @@ async function isFile(file: string): Promise<boolean> {
 }
 
 /** A postmaster that still runs would be copied mid-write; a stale pid file after a crash is fine. */
-async function assertStopped(dataDirectory: string): Promise<void> {
+export async function assertPostgresStopped(dataDirectory: string): Promise<void> {
   let pidFile: string;
   try {
     pidFile = await readFile(path.join(dataDirectory, "postmaster.pid"), "utf8");

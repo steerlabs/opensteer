@@ -20,9 +20,9 @@ const runtime = JSON.stringify({
   operatingSystem: "darwin",
   hostVersion: "0.1.1",
   runnerVersion: "0.1.1",
-  postgresVersion: "17.11.0",
-  postgresMajor: 17,
-  schemaVersion: 7,
+  postgresVersion: "18.7.0",
+  postgresMajor: 18,
+  schemaVersion: 8,
   files: [],
 });
 it("seeds only setup intent bound to the actual runtime, without a database or owner", () => {

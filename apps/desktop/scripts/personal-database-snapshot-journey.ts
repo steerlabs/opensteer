@@ -9,7 +9,7 @@ import { freePort } from "@opensteer/shared/test-support/loopbackPort";
  * by hand to bring A's data back, and checks that pruning keeps the newest
  * three. Evidence: `journey.json` under OPENSTEER_PERSONAL_SNAPSHOT_EVIDENCE_DIR.
  *
- *   OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE=<reviewed PostgreSQL 17 directory> \
+ *   OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE=<reviewed PostgreSQL 18 directory> \
  *     pnpm --filter @opensteer/desktop exec tsx scripts/personal-database-snapshot-journey.ts
  */
 import assert from "node:assert/strict";
@@ -32,12 +32,12 @@ import {
 } from "../src/supervisor/personal-database-snapshot.js";
 
 const usage = `Usage:
-  OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE=<reviewed PostgreSQL 17 dir> \\
+  OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE=<reviewed PostgreSQL 18 dir> \\
     pnpm --filter @opensteer/desktop exec tsx scripts/personal-database-snapshot-journey.ts
 
 Runs the Personal pre-update database snapshot and restore journey on a disposable deployment.
 Environment variables:
-  OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE  Required. PostgreSQL 17 binary directory
+  OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE  Required. PostgreSQL 18 binary directory
   OPENSTEER_PERSONAL_SNAPSHOT_EVIDENCE_DIR    Optional evidence output dir (writes journey.json)
 
 Manual restore of a complete snapshot (<deploymentRoot>/snapshots/<UTC>-<fromVersion>/
@@ -78,8 +78,8 @@ const releaseA: PersonalRuntimeIdentity = {
   hostVersion: "0.1.200",
   manifestSha256: "a".repeat(64),
   operatingSystem: "darwin",
-  postgresMajor: 17,
-  postgresVersion: "17.11.0",
+  postgresMajor: 18,
+  postgresVersion: "18.7.0",
   runnerVersion: "0.1.200",
 };
 const releaseB: PersonalRuntimeIdentity = {

@@ -134,6 +134,7 @@ async function verifySignedDesktopContents(context) {
   const personalExecutables = [
     ...new Set([
       ...Object.values(personalManifest.entrypoints),
+      ...(personalManifest.legacyPostgres ? [personalManifest.legacyPostgres.postgres] : []),
       ...personalManifest.files
         .filter(
           ({ path, mode }) =>
@@ -441,6 +442,7 @@ function verifySignedWindowsDesktop(context) {
   const personalExecutables = [
     ...new Set([
       ...Object.values(personalManifest.entrypoints),
+      ...(personalManifest.legacyPostgres ? [personalManifest.legacyPostgres.postgres] : []),
       ...Object.values(personalManifest.harnesses),
     ]),
   ].map((program) => join(personalRoot, ...program.split("/")));

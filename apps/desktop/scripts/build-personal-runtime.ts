@@ -14,8 +14,10 @@ import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFil
  *
  * The bundle contains:
  *   - the reviewed PostgreSQL distribution (`postgres`, `initdb`, `pg_isready`,
- *     their shared libraries, and the `share` tree those binaries resolve
- *     relative to their own location);
+ *     `pg_dump`, `pg_restore`, `psql`, their shared libraries, and the `share`
+ *     tree those binaries resolve relative to their own location), plus an
+ *     optional minimal legacy PostgreSQL 17 server for automatic 17 -> 18
+ *     upgrades;
  *   - one Node interpreter and fully bundled builds of the Host, Runner,
  *     Browser Harness, and messaging service, each fronted by a native launcher
  *     because Desktop starts entrypoints as plain executables with no
@@ -96,7 +98,15 @@ const repositoryRoot = path.resolve(desktopDirectory, "../..");
 
 const layout = personalRuntimeLayout;
 
-const postgresEntrypoints = ["initdb", "pg_isready", "postgres"] as const;
+const postgresEntrypoints = [
+  "initdb",
+  "pg_dump",
+  "pg_isready",
+  "pg_restore",
+  "postgres",
+  "psql",
+] as const;
+const legacyPostgresEntrypoints = ["postgres"] as const;
 const postgresRuntimeModules = ["dict_snowball", "plpgsql"] as const;
 
 /**
@@ -138,6 +148,26 @@ async function main(): Promise<void> {
     targetOs,
     (executable, args, timeoutMs) => capture(executable, args, postgresSource, timeoutMs),
   );
+  const postgresMajor = Number(postgresVersion.split(".", 1)[0]);
+  const legacyPostgres17Raw =
+    process.env.OPENSTEER_PERSONAL_RUNTIME_LEGACY_POSTGRES_17_SOURCE?.trim();
+  const legacyPostgres17Source = legacyPostgres17Raw ? path.resolve(legacyPostgres17Raw) : null;
+  const legacyPostgres17Version = legacyPostgres17Source
+    ? await postgresReleaseVersion(
+        legacyPostgres17Source,
+        targetOs,
+        (executable, args, timeoutMs) =>
+          capture(executable, args, legacyPostgres17Source, timeoutMs),
+      )
+    : null;
+  if (legacyPostgres17Version) {
+    const legacyMajor = Number(legacyPostgres17Version.split(".", 1)[0]);
+    if (legacyMajor !== 17 || legacyMajor >= postgresMajor) {
+      throw new Error(
+        `OPENSTEER_PERSONAL_RUNTIME_LEGACY_POSTGRES_17_SOURCE must be PostgreSQL 17 older than ${postgresMajor}, got ${legacyPostgres17Version}.`,
+      );
+    }
+  }
   const interpreterSource = await resolveInterpreterSource(
     path.resolve(
       requiredEnvironmentValue(
@@ -339,9 +369,22 @@ async function main(): Promise<void> {
 
     artifacts.push(
       ...(await timePhase("runtime.postgres", () =>
-        stagePostgres(postgresSource, staging, targetOs),
+        stagePostgres(postgresSource, staging, targetOs, {
+          entrypoints: postgresEntrypoints,
+          prefix: layout.postgres,
+        }),
       )),
     );
+    if (legacyPostgres17Source) {
+      artifacts.push(
+        ...(await timePhase("runtime.postgres-legacy-17", () =>
+          stagePostgres(legacyPostgres17Source, staging, targetOs, {
+            entrypoints: legacyPostgresEntrypoints,
+            prefix: layout.postgresLegacy17,
+          }),
+        )),
+      );
+    }
     artifacts.push(
       ...(await stageDataTree(
         path.join(repositoryRoot, "apps/runner/agent-skills"),
@@ -427,8 +470,11 @@ async function main(): Promise<void> {
           initdb: `${layout.postgres}/bin/initdb${executableSuffix}`,
           nativeFsHelper,
           node: interpreter,
+          pgDump: `${layout.postgres}/bin/pg_dump${executableSuffix}`,
           pgIsReady: `${layout.postgres}/bin/pg_isready${executableSuffix}`,
+          pgRestore: `${layout.postgres}/bin/pg_restore${executableSuffix}`,
           postgres: `${layout.postgres}/bin/postgres${executableSuffix}`,
+          psql: `${layout.postgres}/bin/psql${executableSuffix}`,
           runner: `${layout.runnerLauncher}${executableSuffix}`,
         },
         files,
@@ -436,11 +482,20 @@ async function main(): Promise<void> {
           stagedHarnesses.map(({ entry, program }) => [entry.kind, program]),
         ),
         hostVersion,
+        ...(legacyPostgres17Version
+          ? {
+              legacyPostgres: {
+                major: 17,
+                postgres: `${layout.postgresLegacy17}/bin/postgres${executableSuffix}`,
+                version: legacyPostgres17Version,
+              },
+            }
+          : {}),
         operatingSystem: targetOs,
-        postgresMajor: Number(postgresVersion.split(".", 1)[0]),
+        postgresMajor,
         postgresVersion,
         runnerVersion,
-        schemaVersion: 7,
+        schemaVersion: 8,
       })}\n`,
       { encoding: "utf8", mode: 0o444 },
     );
@@ -994,11 +1049,15 @@ async function stagePostgres(
   source: string,
   staging: string,
   targetOs: TargetOperatingSystem,
+  options: {
+    readonly entrypoints: readonly string[];
+    readonly prefix: string;
+  },
 ): Promise<readonly StagedArtifact[]> {
   const executableSuffix = targetOs === "win32" ? ".exe" : "";
   const artifacts: StagedArtifact[] = [];
-  for (const entrypoint of postgresEntrypoints) {
-    const relative = `${layout.postgres}/bin/${entrypoint}${executableSuffix}`;
+  for (const entrypoint of options.entrypoints) {
+    const relative = `${options.prefix}/bin/${entrypoint}${executableSuffix}`;
     await stageFile(
       path.join(source, "bin", `${entrypoint}${executableSuffix}`),
       path.join(staging, ...relative.split("/")),
@@ -1009,7 +1068,7 @@ async function stagePostgres(
   const libraryExtension = targetOs === "darwin" ? ".dylib" : targetOs === "win32" ? ".dll" : ".so";
   for (const entry of await readdir(path.join(source, "lib"), { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(libraryExtension)) continue;
-    const relative = `${layout.postgres}/lib/${entry.name}`;
+    const relative = `${options.prefix}/lib/${entry.name}`;
     await stageFile(
       path.join(source, "lib", entry.name),
       path.join(staging, ...relative.split("/")),
@@ -1031,12 +1090,12 @@ async function stagePostgres(
         () => false,
       );
       if (nestedPresent) {
-        const relative = `${layout.postgres}/lib/postgresql/${moduleName}`;
+        const relative = `${options.prefix}/lib/postgresql/${moduleName}`;
         await stageFile(nestedSource, path.join(staging, ...relative.split("/")));
         artifacts.push({ mode: "code", path: relative });
         continue;
       }
-      if (!artifacts.some((artifact) => artifact.path === `${layout.postgres}/lib/${moduleName}`)) {
+      if (!artifacts.some((artifact) => artifact.path === `${options.prefix}/lib/${moduleName}`)) {
         throw new Error(
           `PostgreSQL runtime module ${moduleName} is missing from the reviewed distribution.`,
         );
@@ -1050,7 +1109,7 @@ async function stagePostgres(
       if (entry.isSymbolicLink()) continue;
       const relative = `${prefix}/${entry.name}`;
       if (entry.isDirectory()) {
-        if (relative === `${layout.postgres}/share/doc`) continue;
+        if (relative === `${options.prefix}/share/doc`) continue;
         await walk(path.join(current, entry.name), relative);
         continue;
       }
@@ -1059,7 +1118,7 @@ async function stagePostgres(
       artifacts.push({ mode: "data", path: relative });
     }
   };
-  await walk(shareRoot, `${layout.postgres}/share`);
+  await walk(shareRoot, `${options.prefix}/share`);
   return artifacts;
 }
 
