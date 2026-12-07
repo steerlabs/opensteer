@@ -20,6 +20,7 @@ import {
   type DisplayInputResult,
   type DisplayProducerSource,
   type DisplayStreamId,
+  type DisplayStreamReason,
   type HostIntegrationsOperation,
   type IntegrationsModuleEvent,
   type RunnerAuxiliaryFrameFence,
@@ -115,8 +116,11 @@ interface Entry {
   /** Records go on the uplink connection this capture started on, and on no later one. */
   published: boolean;
   unregister: () => void;
-  /** The helper generation now published (media epoch), 0 before the first. */
+  /** The latest helper frame generation processed, 0 before the first. */
   generation: number;
+  /** The highest media epoch handed to the uplink, including states before the first frame. */
+  publishedEpoch: number;
+  failureReason?: DisplayStreamReason;
   /** The frame size the published CONFIG states for `generation`. */
   config: { readonly width: number; readonly height: number } | null;
   /** The latest forwarded key of `generation`; null withholds deltas until the next key. */
@@ -166,8 +170,11 @@ export class MacWindowVideoRelay {
   readonly #uplink: MacVideoUplink;
   readonly #emit: (event: MacVideoEvent) => Promise<void>;
   readonly #streams = new Map<DisplayStreamId, Entry>();
-  /** Stops waiting for the helper to settle, joined by a repeated stop. */
-  readonly #stopping = new Map<DisplayStreamId, Promise<void>>();
+  /** Pending stops, retaining failure reasons for retries until settlement. */
+  readonly #stopping = new Map<
+    DisplayStreamId,
+    { readonly reason: DisplayStreamReason | undefined; readonly inFlight: boolean }
+  >();
   readonly #stopped = new Set<DisplayStreamId>();
   readonly #detach: () => void;
   readonly #detachReadiness: () => void;
@@ -338,6 +345,7 @@ export class MacWindowVideoRelay {
       published: true,
       unregister: () => undefined,
       generation: 0,
+      publishedEpoch: 0,
       config: null,
       keySequence: null,
       refreshOwed: false,
@@ -444,7 +452,7 @@ export class MacWindowVideoRelay {
     if (record.kind === "poster") {
       const { generation, width, height } = record.header;
       if (generation !== entry.generation || entry.config === null) return;
-      this.#publishBytes(entry, () =>
+      this.#publishBytes(entry, generation, () =>
         encodePosterRecord(
           { mime: MediaPosterMime.JPEG, stream: entry.handle, epoch: generation, width, height },
           record.payload,
@@ -498,7 +506,7 @@ export class MacWindowVideoRelay {
       entry.config = { width: header.width, height: header.height };
     }
     const keySequence = header.key ? header.sequence : entry.keySequence!;
-    const sent = this.#publishBytes(entry, () =>
+    const sent = this.#publishBytes(entry, header.generation, () =>
       encodeFrameRecord(
         {
           flags: header.key ? MediaFrameFlags.KEY : MediaFrameFlags.NONE,
@@ -693,24 +701,29 @@ export class MacWindowVideoRelay {
    * The capture cannot give pictures: viewers are told why while the Home decides what next,
    * and the helper is stopped so its slot settles.
    */
-  #fail(entry: Entry, reason: string, epoch = entry.generation): void {
+  #fail(entry: Entry, reason: DisplayStreamReason, epoch = entry.publishedEpoch): void {
     if (entry.closed || entry.terminal) return;
     this.#ended(entry, reason);
     entry.terminal = true;
+    entry.failureReason = reason;
     this.#publish(entry, {
       type: MediaRecordType.STATE,
       stream: entry.handle,
-      body: { state: "failed", epoch, reason },
+      body: { state: "failed", epoch: Math.max(epoch, entry.publishedEpoch), reason },
     });
     this.#stop(entry);
   }
 
   /** Encodes and sends one control record for `entry`; false when it was not handed on. */
   #publish(entry: Entry, record: MediaControlRecord): boolean {
-    return this.#publishBytes(entry, () => encodeControlRecord(record));
+    const epoch =
+      record.type === MediaRecordType.STATE || record.type === MediaRecordType.CONFIG
+        ? record.body.epoch
+        : undefined;
+    return this.#publishBytes(entry, epoch, () => encodeControlRecord(record));
   }
 
-  #publishBytes(entry: Entry, encode: () => Uint8Array): boolean {
+  #publishBytes(entry: Entry, epoch: number | undefined, encode: () => Uint8Array): boolean {
     if (!entry.published) return false;
     let bytes: Uint8Array;
     try {
@@ -719,7 +732,9 @@ export class MacWindowVideoRelay {
       this.#fail(entry, "capture-failed");
       return false;
     }
-    return this.#uplink.sendRecord(bytes);
+    const sent = this.#uplink.sendRecord(bytes);
+    if (sent && epoch !== undefined) entry.publishedEpoch = Math.max(entry.publishedEpoch, epoch);
+    return sent;
   }
 
   /** Nothing more for this capture reaches the Home; credit owed through the Home is dropped. */
@@ -892,21 +907,22 @@ export class MacWindowVideoRelay {
     entry.terminal = true;
     this.#unpublish(entry);
     entry.media?.terminate();
-    this.#settle(entry.id);
+    this.#settle(entry.id, entry.failureReason);
   }
 
   /** Stops the helper's capture `streamId` and says `stopped` once, after it settled. */
-  #settle(streamId: DisplayStreamId): void {
-    if (this.#stopping.has(streamId) || this.#stopped.has(streamId)) return;
+  #settle(streamId: DisplayStreamId, failureReason?: DisplayStreamReason): void {
+    const previous = this.#stopping.get(streamId);
+    if (previous?.inFlight || this.#stopped.has(streamId)) return;
+    const reason = failureReason ?? previous?.reason;
+    this.#stopping.set(streamId, { reason, inFlight: true });
     const settled = this.#settled
       .then(() => this.#stopHelper(streamId))
       .then((confirmed) => {
-        if (confirmed) this.#reportStopped(streamId);
-      })
-      .finally(() => {
         this.#stopping.delete(streamId);
+        if (confirmed) this.#reportStopped(streamId, reason);
+        else if (reason !== undefined) this.#stopping.set(streamId, { reason, inFlight: false });
       });
-    this.#stopping.set(streamId, settled);
     this.#after(settled);
   }
 
@@ -934,12 +950,16 @@ export class MacWindowVideoRelay {
     return false;
   }
 
-  #reportStopped(streamId: DisplayStreamId): void {
+  #reportStopped(streamId: DisplayStreamId, reason?: DisplayStreamReason): void {
     if (this.#stopped.has(streamId)) return;
     this.#stopped.add(streamId);
     if (this.#stopped.size > stoppedMemory)
       this.#stopped.delete(this.#stopped.values().next().value!);
-    void this.#emit({ type: "runner.integrations.media.stopped", streamId }).catch(() => undefined);
+    void this.#emit({
+      type: "runner.integrations.media.stopped",
+      streamId,
+      ...(reason === undefined ? {} : { reason }),
+    }).catch(() => undefined);
   }
 
   #after(work: Promise<unknown>): void {

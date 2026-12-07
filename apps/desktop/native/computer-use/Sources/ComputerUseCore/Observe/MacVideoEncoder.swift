@@ -26,7 +26,7 @@ enum MacVideoEncoder {
   }
 
   /// One fully configured hardware session, or nil when this encoder lacks it.
-  static func make(
+  @Sendable static func make(
     width: Int, height: Int, plan: MacVideoRate.Plan, configuration: Configuration,
     output: @escaping VTCompressionOutputCallback, refcon: UnsafeMutableRawPointer?
   ) -> VTCompressionSession? {
@@ -54,20 +54,27 @@ enum MacVideoEncoder {
     if !configuration.lowLatency {
       properties.append((kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: plan.fps * 2)))
     }
-    var hardware: Unmanaged<CFTypeRef>?
     guard properties.allSatisfy({ VTSessionSetProperty(session, key: $0.0, value: $0.1) == noErr }),
       VTCompressionSessionPrepareToEncodeFrames(session) == noErr,
-      withUnsafeMutablePointer(to: &hardware, { pointer in
-        VTSessionCopyProperty(
-          session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-          allocator: kCFAllocatorDefault, valueOut: UnsafeMutableRawPointer(pointer))
-      }) == noErr,
-      hardware?.takeRetainedValue() as? Bool == true
+      usesRequiredHardware(session)
     else {
       VTCompressionSessionInvalidate(session)
       return nil
     }
     return session
+  }
+
+  private static func usesRequiredHardware(_ session: VTCompressionSession) -> Bool {
+    var hardware: Unmanaged<CFTypeRef>?
+    let status = VTSessionCopyProperty(
+      session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+      allocator: kCFAllocatorDefault, valueOut: &hardware)
+    return acceptsRequiredHardware(status: status, reportedHardware: hardware?.takeRetainedValue() as? Bool)
+  }
+
+  static func acceptsRequiredHardware(status: OSStatus, reportedHardware: Bool?) -> Bool {
+    // Some hardware encoders don't expose the property. Session creation already required hardware.
+    status == kVTPropertyNotSupportedErr || (status == noErr && reportedHardware == true)
   }
 
   /// Retargets a live session; both properties change without a new session.

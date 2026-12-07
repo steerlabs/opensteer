@@ -263,7 +263,7 @@ extension MacVideoProducing {
 final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput, SCStreamDelegate,
   @unchecked Sendable
 {
-  typealias EncoderFactory = (
+  typealias EncoderFactory = @Sendable (
     Int, Int, MacVideoRate.Plan, MacVideoEncoder.Configuration,
     @escaping VTCompressionOutputCallback, UnsafeMutableRawPointer?
   ) -> VTCompressionSession?
@@ -317,6 +317,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
   let binding: MacVideoBinding
   private let operations: SerialTaskChain
   let queue: DispatchQueue
+  private let encoderCreationQueue: DispatchQueue
   private let publication = Locked(Publication())
   private let onState: @Sendable (MacVideoState) -> Void
   private let authority: @Sendable () -> Bool
@@ -360,10 +361,12 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     self.makeEncoder = makeEncoder
     self.onState = onState
     queue = DispatchQueue(label: "com.opensteer.window-video.\(id)", qos: .utility)
+    encoderCreationQueue = DispatchQueue(label: "com.opensteer.window-video.\(id).create-encoder", qos: .utility)
   }
 
   var ended: Bool { publication.withLock { $0.ended } }
   var resourcesSettled: Bool {
+    // Start and resume include any in-progress encoder creation and its handoff.
     resources.withLock {
       $0.startComplete && !$0.updating && !$0.stoppingStream && $0.stream == nil && $0.encoderStopped
     }
@@ -660,7 +663,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
     await startCapture(generation: nextGeneration, maxLongSide: maxLongSide, maxFps: maxFps)
   }
 
-  // Only the encoding queue accesses the session. Completion retires every
+  // Only the encoding queue accesses the installed session. Completion retires every
   // callback before a later session can charge its own submission credit.
   private func drainEncoder() {
     if let encoder {
@@ -704,36 +707,53 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
   }
 
   func prepareEncoder(width: Int, height: Int) async throws {
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      queue.async { [self] in
-        do {
-          guard !ended else {
-            continuation.resume()
-            return
-          }
-          drainEncoder()
-          let (mode, plan) = publication.withLock { state -> (MacVideoRate.Mode, MacVideoRate.Plan) in
-            let plan = state.rate.plan(width: width, height: height)
-            state.plan = plan
-            state.encodePts = .invalid
-            return (state.rate.mode, plan)
-          }
-          let refcon = Unmanaged.passUnretained(self).toOpaque()
-          guard let session = MacVideoEncoder.configurations(mode).lazy.compactMap({ configuration in
-            let session = self.makeEncoder(width, height, plan, configuration, Self.encoderOutput, refcon)
-            self.publication.withLock {
-              self.diagnostic("encoder-create", $0, reason: "lowLatency=\(configuration.lowLatency):"
-                + "profile=\(configuration.profile):\(session != nil)")
-            }
-            return session
-          }).first else { throw EncoderFailure() }
-          encoder = session
-          publication.withLock {
-            $0.width = width
-            $0.height = height
-          }
-          continuation.resume()
-        } catch { continuation.resume(throwing: error) }
+    try await withCheckedThrowingContinuation { continuation in
+      encoderCreationQueue.async { [self] in
+        continuation.resume(with: Result { try createEncoder(width: width, height: height) })
+      }
+    }
+  }
+
+  // Cold VideoToolbox initialization can block. Only this queue waits for the
+  // encoding queue, and it retains the producer through installation or invalidation.
+  private func createEncoder(width: Int, height: Int) throws {
+    guard let (mode, plan) = queue.sync(execute: { () -> (MacVideoRate.Mode, MacVideoRate.Plan)? in
+      guard !ended else { return nil }
+      drainEncoder()
+      return publication.withLock { ($0.rate.mode, $0.rate.plan(width: width, height: height)) }
+    }) else { return }
+
+    let refcon = Unmanaged.passUnretained(self).toOpaque()
+    var created: VTCompressionSession?
+    for configuration in MacVideoEncoder.configurations(mode) {
+      guard !ended else { return }
+      created = makeEncoder(width, height, plan, configuration, Self.encoderOutput, refcon)
+      publication.withLock {
+        diagnostic("encoder-create", $0, reason: "lowLatency=\(configuration.lowLatency):"
+          + "profile=\(configuration.profile):\(created != nil)")
+      }
+      if created != nil { break }
+    }
+    guard let session = created else {
+      if !ended { throw EncoderFailure() }
+      return
+    }
+
+    queue.sync {
+      let installed = publication.withLock { state in
+        guard !state.ended else { return false }
+        encoder = session
+        state.width = width
+        state.height = height
+        state.plan = plan
+        state.encodePts = .invalid
+        return true
+      }
+      if installed {
+        // A link-cap update may have reached the queue during creation.
+        applyRate()
+      } else {
+        VTCompressionSessionInvalidate(session)
       }
     }
   }

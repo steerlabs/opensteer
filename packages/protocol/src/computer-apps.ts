@@ -1036,6 +1036,8 @@ export const RunnerIntegrationsMediaStoppedSchema = z
     ...routedDeviceFields,
     type: z.literal("runner.integrations.media.stopped"),
     streamId: DisplayStreamIdSchema,
+    /** The terminal failure, when also reported on the media uplink. */
+    reason: DisplayStreamReasonSchema.optional(),
   })
   .refine(pairedDeviceTarget, "Device ID and driver generation must travel together");
 export type RunnerIntegrationsMediaStopped = z.infer<typeof RunnerIntegrationsMediaStoppedSchema>;
