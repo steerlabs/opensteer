@@ -204,6 +204,40 @@ describe("what the entry screens read", () => {
     ).toBe(false);
     expect(resumesAtLaunch(local.deploymentId, null)).toBe(true);
   });
+
+  it("does not start at launch an Opensteer whose marks file exists but can't be read", () => {
+    // A file that can't be read may have said parked or retired: unknown is not "no marks".
+    expect(resumesAtLaunch(local.deploymentId, "unreadable")).toBe(false);
+    // With no Opensteer of its own there is nothing to hold back.
+    expect(resumesAtLaunch(null, "unreadable")).toBe(true);
+    // A Sign out that was interrupted is still a Sign out.
+    expect(
+      resumesAtLaunch(
+        local.deploymentId,
+        marks({ parked: { issuer: ada.issuer, signingOut: true, subject: ada.subject } }),
+      ),
+    ).toBe(false);
+  });
+
+  it("with unreadable marks: stopped while signed out, started once an account signs in, then the Host decides", () => {
+    const unreadable = {
+      marks: "unreadable" as const,
+      localReady: false,
+      link: linkOf("unavailable"),
+    };
+    expect(mainComputerStanding(facts({ ...unreadable, account: null })).here).toBe("parked");
+    expect(nextMainComputerStep(facts({ ...unreadable, account: null }), null)).toEqual({
+      kind: "idle",
+      why: "signed-out",
+    });
+    expect(nextMainComputerStep(facts(unreadable), null)).toEqual({ kind: "resume" });
+    expect(mainComputerStanding(facts(unreadable)).here).toBe("unknown");
+    // Its Host says it is another account's: that is what the screens show.
+    expect(
+      mainComputerStanding(facts({ ...unreadable, account: bea, link: linkOf("linked", ada) }))
+        .here,
+    ).toBe("other-account");
+  });
 });
 
 describe("a second Opensteer refusal", () => {
@@ -239,21 +273,31 @@ function world(start: Partial<MainComputerFacts> = {}) {
       reachMode = "connect";
       current = { ...current };
     }),
+    readAccountList: vi.fn(async () => {
+      calls.push("read-account-list");
+      current = { ...current, accountKnown: true };
+    }),
     resume: vi.fn(async () => {
       calls.push("resume");
-      current = { ...current, marks: current.marks && { ...current.marks, parked: null } };
+      const stored =
+        current.marks === "unreadable" ? emptyMarks(local.deploymentId) : current.marks;
+      current = { ...current, marks: stored && { ...stored, parked: null } };
     }),
-    recordOwner: vi.fn(async (owner: typeof ada) => {
+    recordOwner: vi.fn(async (owner: typeof ada, isCurrent: () => boolean) => {
       calls.push("record-owner");
+      if (!isCurrent()) return;
+      const stored = current.marks === "unreadable" ? null : current.marks;
       current = {
         ...current,
-        marks: { ...(current.marks ?? emptyMarks(local.deploymentId)), owner },
+        marks: { ...(stored ?? emptyMarks(local.deploymentId)), owner },
       };
     }),
-    refused: vi.fn(async () => {
-      calls.push("refused");
-      current = { ...current, refused: true };
-    }),
+    refused: vi.fn(
+      async (_scope: { readonly account: typeof ada; readonly deploymentId: string }) => {
+        calls.push("refused");
+        current = { ...current, refused: true };
+      },
+    ),
     log: vi.fn(),
   };
   const reconciler = new MainComputerReconciler(ports, {
@@ -382,6 +426,151 @@ describe("the reconciler", () => {
     expect(mac.calls).toEqual(["resume", "reach"]);
   });
 
+  it("suspended, waits for a step already begun, acts on nothing more, and starts afresh on release", async () => {
+    const parked = marks({ owner: ada, parked: { issuer: ada.issuer, subject: ada.subject } });
+    const mac = world({ link: linkOf("linked", ada), localReady: false, marks: parked });
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    mac.ports.resume.mockImplementationOnce(async () => {
+      mac.calls.push("resume");
+      started.resolve();
+      await gate.promise;
+      mac.set({ marks: marks({ owner: ada }) });
+    });
+    const pass = mac.reconciler.nudge();
+    await started.promise;
+    let suspendedAt: (() => void) | null = null;
+    const suspending = mac.reconciler.suspend().then((release) => {
+      suspendedAt = release;
+      return release;
+    });
+    await Promise.resolve();
+    // The start it had begun is still on its way: suspending waits for it.
+    expect(suspendedAt).toBeNull();
+    gate.resolve();
+    const release = await suspending;
+    await pass;
+    // Sign out marks it parked again for the account still signed in: nothing resumes it.
+    mac.set({ marks: parked });
+    await mac.reconciler.nudge();
+    await mac.reconciler.reset();
+    expect(mac.calls).toEqual(["resume"]);
+    mac.set({ account: null });
+    release();
+    await mac.reconciler.nudge();
+    expect(mac.calls).toEqual(["resume"]);
+  });
+
+  it("discards a refusal answered after another account signed in, and goes on for that account", async () => {
+    const mac = world();
+    const gate = Promise.withResolvers<void>();
+    mac.ports.link.mockImplementationOnce(async () => {
+      mac.calls.push("link");
+      await gate.promise;
+      throw Object.assign(new Error("conflict"), { reason: "account-deployment-quota-exceeded" });
+    });
+    const pass = mac.reconciler.nudge();
+    await vi.waitFor(() => expect(mac.calls).toEqual(["link"]));
+    mac.set({ account: bea });
+    gate.resolve();
+    await pass;
+    expect(mac.ports.refused).not.toHaveBeenCalled();
+    expect(mac.timers).toEqual([]);
+    expect(mac.facts.refused).toBe(false);
+    // A fresh look, for the account signed in now.
+    expect(mac.calls).toEqual(["link", "link", "reach", "record-owner"]);
+    expect(mac.ports.recordOwner).toHaveBeenLastCalledWith(bea, expect.any(Function));
+  });
+
+  it("records a refusal for the account and Opensteer the link was tried for", async () => {
+    const mac = world();
+    mac.ports.link.mockRejectedValueOnce(
+      Object.assign(new Error("conflict"), { reason: "account-deployment-quota-exceeded" }),
+    );
+    await mac.reconciler.nudge();
+    expect(mac.ports.refused).toHaveBeenCalledWith({
+      account: ada,
+      deploymentId: local.deploymentId,
+    });
+  });
+
+  it("acts on nothing a reach read answered for an account no longer signed in", async () => {
+    const mac = world({ link: linkOf("linked", ada) });
+    const gate = Promise.withResolvers<"off">();
+    mac.ports.reach.mockImplementationOnce(() => gate.promise);
+    const pass = mac.reconciler.nudge();
+    await vi.waitFor(() => expect(mac.ports.reach).toHaveBeenCalledTimes(1));
+    // Another account is signed in now, and this Mac's Opensteer is not its own.
+    mac.set({ account: bea });
+    gate.resolve("off");
+    await pass;
+    expect(mac.calls).toEqual([]);
+    expect(mac.ports.turnOnReach).not.toHaveBeenCalled();
+  });
+
+  it("asks for an unknown account list again, with backoff, and links only once it is known", async () => {
+    const mac = world({ accountKnown: false });
+    mac.ports.readAccountList.mockRejectedValueOnce(new Error("catalog"));
+    await mac.reconciler.nudge();
+    expect(mac.ports.link).not.toHaveBeenCalled();
+    expect(mac.timers.map((timer) => timer.ms)).toEqual([5_000]);
+    mac.timers[0]!.run();
+    await vi.waitFor(() =>
+      expect(mac.calls).toEqual(["read-account-list", "link", "reach", "record-owner"]),
+    );
+  });
+
+  it("offline, waits for the network before asking for the account's list", async () => {
+    const mac = world({ accountKnown: false, online: false });
+    await mac.reconciler.nudge();
+    expect(mac.ports.readAccountList).not.toHaveBeenCalled();
+    expect(mac.timers).toEqual([]);
+  });
+
+  it("starts an Opensteer whose marks can't be read once an account signs in, and writes them anew", async () => {
+    const mac = world({ link: linkOf("unavailable"), localReady: false, marks: "unreadable" });
+    mac.ports.resume.mockImplementationOnce(async () => {
+      mac.calls.push("resume");
+      mac.set({
+        link: linkOf("linked", ada),
+        localReady: true,
+        marks: emptyMarks(local.deploymentId),
+      });
+    });
+    await mac.reconciler.nudge();
+    expect(mac.calls).toEqual(["resume", "reach", "record-owner"]);
+    expect(mac.facts.marks).toEqual(owned());
+  });
+
+  it("never loses a nudge that arrives as a pass is finishing", async () => {
+    // Whatever moment the facts change and the nudge lands, a pass looks at them.
+    for (let depth = 0; depth < 12; depth += 1) {
+      const mac = world({ accountKnown: false, online: false });
+      let late: Promise<void> | null = null;
+      const facts = mac.ports.facts;
+      let first = true;
+      mac.ports.facts = () => {
+        if (first) {
+          first = false;
+          const land = (left: number): void => {
+            if (left > 0) {
+              queueMicrotask(() => land(left - 1));
+              return;
+            }
+            mac.set({ accountKnown: true, online: true });
+            late = mac.reconciler.nudge();
+          };
+          land(depth);
+        }
+        return facts();
+      };
+      await mac.reconciler.nudge();
+      await vi.waitFor(() => expect(late).not.toBeNull());
+      await late;
+      expect(mac.calls, `nudge at microtask ${depth}`).toContain("link");
+    }
+  });
+
   it("stops after dispose", async () => {
     const mac = world();
     mac.reconciler.dispose();
@@ -391,21 +580,53 @@ describe("the reconciler", () => {
 });
 
 describe("the marks file", () => {
-  it("round-trips, and reads a damaged file as no marks", async () => {
+  function store() {
     const files = new Map<string, Uint8Array>();
-    const store = new FileMainComputerMarks({
+    const readFile = vi.fn(async (path: string) => files.get(path) ?? null);
+    const marksFile = new FileMainComputerMarks({
       files: {
-        readFile: async (path: string) => files.get(path) ?? null,
+        readFile,
         writeFileAtomic: async (path: string, text: string | Uint8Array) => {
           files.set(path, typeof text === "string" ? new TextEncoder().encode(text) : text);
         },
       } as never,
       path: "/data/main-computer.json",
     });
-    expect(await store.read()).toBeNull();
-    await store.write(owned());
-    expect(await store.read()).toEqual(owned());
-    files.set("/data/main-computer.json", new TextEncoder().encode("{not json"));
-    expect(await store.read()).toBeNull();
+    const put = (text: string) =>
+      files.set("/data/main-computer.json", new TextEncoder().encode(text));
+    return { marksFile, put, readFile };
+  }
+
+  it("round-trips, and reads only a missing file as no marks", async () => {
+    const { marksFile } = store();
+    expect(await marksFile.read()).toBeNull();
+    await marksFile.write(owned());
+    expect(await marksFile.read()).toEqual(owned());
+  });
+
+  it("reads a damaged, mismatched, or unreadable file as unreadable, never as no marks", async () => {
+    const { marksFile, put, readFile } = store();
+    put("{not json");
+    expect(await marksFile.read()).toBe("unreadable");
+    // Cut off mid-write: what an atomic write never leaves behind, but a disk might.
+    put(JSON.stringify(owned()).slice(0, 20));
+    expect(await marksFile.read()).toBe("unreadable");
+    put(JSON.stringify({ ...owned(), schemaVersion: 2 }));
+    expect(await marksFile.read()).toBe("unreadable");
+    readFile.mockRejectedValueOnce(Object.assign(new Error("denied"), { code: "EACCES" }));
+    expect(await marksFile.read()).toBe("unreadable");
+  });
+
+  it("keeps a Sign out's signing-out flag, and reads a file written before it existed", async () => {
+    const { marksFile, put } = store();
+    const parked = marks({
+      parked: { issuer: ada.issuer, signingOut: true, subject: ada.subject },
+    });
+    await marksFile.write(parked);
+    expect(await marksFile.read()).toEqual(parked);
+    put(JSON.stringify(marks({ parked: { issuer: ada.issuer, subject: ada.subject } })));
+    expect(await marksFile.read()).toEqual(
+      marks({ parked: { issuer: ada.issuer, subject: ada.subject } }),
+    );
   });
 });
