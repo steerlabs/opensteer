@@ -10,16 +10,20 @@ import {
   hostTransfersPath,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
+  AccountDeploymentAbandonResponseSchema,
   AccountDeploymentRestoreResponseSchema,
   AccountTransferClaimRequestSchema,
   HostTransferArchiveResponseSchema,
   HostTransferCompleteResponseSchema,
   TransferCancelResponseSchema,
   TransferClaimSchema,
+  type AccountDeploymentAbandonResponse,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
-import { DeploymentIdSchema } from "@opensteer/core";
+import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
+import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import type { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import type { ControlPlaneAuthenticator } from "../auth/auth.js";
 import { toWebHeaders } from "../portal/routes.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -33,6 +37,11 @@ export interface MainComputerRouteDependencies {
   readonly backups?: DeploymentBackupService;
   /** Present whenever backups are; moving an Opensteer needs its archive. */
   readonly transfers?: DeploymentTransferService;
+  /** Removes a lost Opensteer with no completed backup; falls back to `transfers.abandon`. */
+  readonly abandon?: (
+    accountId: ControlPlaneAccountId,
+    deploymentId: DeploymentId,
+  ) => Promise<AccountDeploymentAbandonResponse>;
   /** Asks the backup erasure sweep to run now after a deletion commits, best effort. */
   readonly kickBackupSweep?: () => void;
 }
@@ -49,6 +58,7 @@ export function registerMainComputerRoutes(
   app: FastifyInstance,
   dependencies: MainComputerRouteDependencies,
   authenticator: ControlPlaneAuthenticator,
+  connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff" | "revoke">,
 ): void {
   app.post(hostLeasePath, async (request, reply) => {
     const response = await dependencies.lease.renew(
@@ -153,6 +163,16 @@ export function registerMainComputerRoutes(
     const response = await transfers().restore(principal.accountId, deploymentId);
     void reply.header("cache-control", "no-store");
     return AccountDeploymentRestoreResponseSchema.parse(response);
+  });
+  app.post("/v1/account/deployments/:deploymentId/abandon", async (request, reply) => {
+    const principal = await owner(request, true);
+    const { deploymentId } = DeploymentParamsSchema.parse(request.params);
+    const response = dependencies.abandon
+      ? await dependencies.abandon(principal.accountId, deploymentId)
+      : await transfers().abandon(principal.accountId, deploymentId, connectLifecycle);
+    if (response.status === "abandoned") dependencies.kickBackupSweep?.();
+    void reply.header("cache-control", "no-store");
+    return AccountDeploymentAbandonResponseSchema.parse(response);
   });
   app.delete("/v1/account/transfers/:transferId", async (request) => {
     const principal = await owner(request, false);

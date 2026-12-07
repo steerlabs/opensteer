@@ -187,6 +187,21 @@ export class MainComputerLeaseKeeper {
       await this.#apply(answer, epoch, sentWall, sentMonotonic);
       this.#failures = 0;
     } catch (error) {
+      if (error instanceof AccountRequestError && error.status === 401) {
+        if (this.#closed) return;
+        // The Account no longer recognizes this Host's credential (abandoned, unlinked, or deleted).
+        const movedEpoch = Math.max((await this.#options.state.epoch()) + 1, 2);
+        await this.#options.state.recordSuperseded({
+          epoch: movedEpoch,
+          at: new Date(this.#clock.wall()),
+        });
+        this.#superseded = true;
+        this.#monotonicEnd = null;
+        clearTimeout(this.#expiryTimer);
+        this.#standing = "moved";
+        this.#options.onSuperseded?.(movedEpoch);
+        return;
+      }
       this.#failures += 1;
       next = Math.min(
         this.#retryBaseMs * 2 ** Math.min(this.#failures - 1, 10),
