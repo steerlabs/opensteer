@@ -379,7 +379,7 @@ export type RevokeComputerConnectionSelector =
   | { readonly connectionId: IntegrationConnectionId; readonly ownerUserId: UserId }
   | { readonly installationId: IntegrationInstallationId }
   | { readonly deviceId: DeviceId }
-  | { readonly runnerId: RunnerId };
+  | { readonly runnerId: RunnerId; readonly deviceIds?: readonly DeviceId[] };
 
 /** What a removal took back, so a caller can end the sessions that were using it. */
 export interface RemovedComputerApp {
@@ -431,7 +431,16 @@ export async function revokeComputerConnectionsInTransaction(
   } else if ("deviceId" in selector) {
     query = query.where(computerConnectionDeviceId, "=", selector.deviceId);
   } else if ("runnerId" in selector) {
-    query = query.where("integrationConnections.runnerId", "=", selector.runnerId);
+    const deviceIds = selector.deviceIds ?? [];
+    query =
+      deviceIds.length > 0
+        ? query.where((eb) =>
+            eb.or([
+              eb("integrationConnections.runnerId", "=", selector.runnerId),
+              eb(computerConnectionDeviceId, "in", deviceIds),
+            ]),
+          )
+        : query.where("integrationConnections.runnerId", "=", selector.runnerId);
   } else {
     query = query.where("integrationServers.installationId", "=", selector.installationId);
   }
@@ -465,10 +474,17 @@ export async function revokeComputerConnectionsInTransaction(
   // the whole-computer and whole-installation selectors are wider than one
   // `(deviceId, definitionId, appKey)`.
   const revokedSetupRequestIds = await (async (): Promise<readonly string[]> => {
-    if ("deviceId" in selector || "runnerId" in selector) {
+    if ("deviceId" in selector) {
       return deleteComputerAppSetupRequestsInTransaction(transaction, {
-        deviceId:
-          "deviceId" in selector ? selector.deviceId : DeviceIdSchema.parse(selector.runnerId),
+        deviceId: selector.deviceId,
+      });
+    }
+    if ("runnerId" in selector) {
+      const deviceIds = [
+        ...new Set([DeviceIdSchema.parse(selector.runnerId), ...(selector.deviceIds ?? [])]),
+      ];
+      return deleteComputerAppSetupRequestsInTransaction(transaction, {
+        deviceIds,
       });
     }
     if ("installationId" in selector) {
