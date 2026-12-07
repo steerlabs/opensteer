@@ -11,6 +11,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { AesGcmSecretVault } from "@opensteer/access/host";
+import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import {
   admitExecution,
   admitPluginServerCommand,
@@ -289,7 +290,9 @@ export class ServerPart {
         true,
       );
       try {
-        await withPersonalTransaction(store.database, async (tx) => {
+        // A personal mutation, as every version commit is: what it changes in the Home (a
+        // replaced plugin connection, an interface it reverts) is published once it commits.
+        await commitPersonalMutation(store.database, async (tx) => {
           const admit: PluginAdmission = async (tx) => {
             await this.#admit(tx, input, input.runnerId);
           };

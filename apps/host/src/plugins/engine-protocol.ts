@@ -1,5 +1,10 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
-import { BlockedSchema, PluginAccountConsentSchema } from "@opensteer/core";
+import {
+  AgentSessionIdSchema,
+  BlockedSchema,
+  DeploymentIdSchema,
+  PluginAccountConsentSchema,
+} from "@opensteer/core";
 import type {
   PluginCommitInput,
   PluginPageSource,
@@ -16,6 +21,7 @@ import {
   PluginResourceCategorySchema,
   pluginIconsMaxRefs,
 } from "@opensteer/protocol";
+import { durablePersonalResourceKinds } from "@opensteer/protocol/resources";
 import { z } from "zod";
 import {
   EngineSkillCatalogSchema,
@@ -895,11 +901,25 @@ const hostMessage = z.union([
   z.strictObject({ type: z.literal("elicit"), id, callback: id, request: object }),
   z.strictObject({ type: z.literal("elicitCancel"), id }),
 ]);
+/** The Home's commit notices from an engine transaction that committed (`HomeCommits`). */
+const HomeCommitSchema = z.strictObject({
+  notice: z.strictObject({
+    deploymentId: DeploymentIdSchema,
+    head: z.string().regex(/^\d+$/u),
+    floor: z.string().regex(/^\d+$/u),
+    changedScopes: z.array(z.string()),
+    resourceKinds: z.array(z.enum(durablePersonalResourceKinds)),
+    changedTabs: z.array(z.string()),
+    doneAgentSessions: z.array(AgentSessionIdSchema).optional(),
+  }),
+  reactions: z.array(z.looseObject({ type: z.string() })),
+});
 const engineMessage = z.union([
   z.strictObject({
     type: z.literal("resourcesChanged"),
     categories: z.array(PluginResourceCategorySchema).min(1).max(5),
   }),
+  z.strictObject({ type: z.literal("homeCommitted"), commits: z.array(HomeCommitSchema).min(1) }),
   // A startup phase, or with `detail` a failure whose cause would otherwise stay in the engine.
   z.strictObject({
     type: z.literal("diagnostic"),

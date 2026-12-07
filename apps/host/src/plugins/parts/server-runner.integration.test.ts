@@ -304,6 +304,75 @@ it("keeps a reconnect failure visible after the starter's task mode requires app
   });
 }, 120_000);
 
+it("restarts a server the person approved for an agent below Full access after the Runner reconnects", async (test) => {
+  const { host, work, device, db } = await runnerHome(test);
+  // Below Full access, the agent's publish with a server asks the person.
+  const agent = await connectAgent(host, { scope: "everything" }, "approval-required");
+  test.onTestFinished(() => agent.close());
+  const asked = await agent.call("opensteer_command", {
+    command: {
+      type: "plugins.publish",
+      name: "Approved launch server",
+      idempotencyKey: randomUUID(),
+      parts: {
+        server: {
+          kind: "launch",
+          launch: { command: "node", args: ["-e", stdio] },
+          targetDeviceId: device.id,
+        },
+      },
+    },
+  });
+  expect(asked.structuredContent, JSON.stringify(asked)).toMatchObject({ status: "pending" });
+  const request = await db
+    .selectFrom("requests")
+    .select("id")
+    .where("status", "=", "pending")
+    .where("command", "is not", null)
+    .executeTakeFirstOrThrow();
+  expect(
+    await host.api["commands.dispatch"]({
+      type: "request.command.approve",
+      requestId: request.id,
+      idempotencyKey: randomUUID(),
+      expectedRevision: (await host.store.requests.revision(request.id))!,
+    }),
+  ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
+  const { pluginId } = await db
+    .selectFrom("pluginServers")
+    .select("pluginId")
+    .executeTakeFirstOrThrow();
+  const ping = () =>
+    host.api["plugins.call"]({ pluginId, tool: "ping", input: {}, idempotencyKey: randomUUID() });
+  expect(await ping()).toMatchObject({ ok: true });
+  // The approved start is the agent's: its server is in that agent's Disconnect set.
+  expect(
+    await db
+      .selectFrom("pluginServerAttempts")
+      .select("connectionId")
+      .where("resourceId", "=", pluginId)
+      .where("terminalEvidenceAt", "is", null)
+      .execute(),
+  ).toEqual([{ connectionId: agent.id }]);
+
+  // Nothing about the agent, its grant, its mode or the computer changes: only contact is lost.
+  await device.close();
+  await vi.waitFor(() =>
+    expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+  );
+  await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+  await vi.waitFor(
+    async () => {
+      expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
+        ok: true,
+        data: { server: { state: "running", lastError: null } },
+      });
+      expect(await ping()).toMatchObject({ ok: true });
+    },
+    { timeout: 30_000, interval: 500 },
+  );
+}, 120_000);
+
 it("reconciles a running launch after a Host-only restart", async (test) => {
   const { host, device, db } = await runnerHome(test);
   const agent = await connectAgent(host, { scope: "everything" });

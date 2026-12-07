@@ -12,6 +12,7 @@ import type {
   RunId,
   RunnerId,
   ThreadId,
+  UserId,
 } from "@opensteer/core";
 import {
   PersonalChangeSchema,
@@ -113,6 +114,8 @@ export type PersonalCommitReaction =
   | { readonly type: "deadlinesChanged" }
   | { readonly type: "grantsRevoked"; readonly grants: readonly RevokedRunGrant[] }
   | { readonly type: "runnerRevoked"; readonly runnerId: RunnerId }
+  /** A plugin's own connection was replaced or ended: its owner's connections changed. */
+  | { readonly type: "pluginBindingChanged"; readonly ownerUserId: UserId }
   | { readonly type: "triggerSchedulesChanged" }
   | { readonly type: "triggerPaused" }
   | { readonly type: "watchesChanged"; readonly environmentId: EnvironmentId }
@@ -200,6 +203,79 @@ export function installPersonalMutationHooks(database: TargetDb, listener: Perso
   return () => {
     if (hooks.get(database) === listener) hooks.delete(database);
   };
+}
+
+/** One committed personal mutation's notice and owner reactions, as plain data. */
+export interface PersonalCommit {
+  readonly notice: {
+    readonly deploymentId: DeploymentId;
+    readonly head: string;
+    readonly floor: string;
+    readonly changedScopes: readonly string[];
+    readonly resourceKinds: readonly DurablePersonalResourceKind[];
+    readonly changedTabs: readonly string[];
+    readonly doneAgentSessions?: readonly AgentSessionId[];
+  };
+  readonly reactions: readonly PersonalCommitReaction[];
+}
+
+/**
+ * Collects what personal mutations on `database` publish, for a transaction that `database` only
+ * borrows (the plugin engine's): its own release is not the commit, so the owner of the real
+ * transaction hands `take()` to the Home's hooks once that commits (`deliverPersonalCommits`), and
+ * drops it on rollback. A change of authority needs the Home's dispatch fence inside the
+ * transaction, which a borrowed one cannot reach: it is refused, as with no hooks at all.
+ */
+export function collectPersonalCommits(database: TargetDb) {
+  const commits: { notice: PersonalCommit["notice"]; reactions: PersonalCommitReaction[] }[] = [];
+  const remove = installPersonalMutationHooks(database, {
+    wake: (notice) => {
+      commits.push({
+        notice: {
+          deploymentId: notice.deploymentId,
+          head: notice.head,
+          floor: notice.floor,
+          changedScopes: [...notice.changedScopes],
+          resourceKinds: [...notice.resourceKinds],
+          changedTabs: [...notice.changedTabs],
+          ...(notice.doneAgentSessions ? { doneAgentSessions: notice.doneAgentSessions } : {}),
+        },
+        reactions: [],
+      });
+    },
+    react: (reaction) => {
+      // Each commit wakes before it reacts.
+      commits.at(-1)?.reactions.push(reaction);
+    },
+    // Only a closure reaction runs here (none of the borrowing stores registers one), and what
+    // runs after a commit cannot undo it.
+    onFailure: (error) => console.warn("A borrowed personal mutation's reaction failed", error),
+  });
+  return {
+    take(): PersonalCommit[] {
+      remove();
+      return commits.splice(0);
+    },
+  };
+}
+
+/** Commits another transaction made, published through `database`'s hooks as its own are. */
+export function deliverPersonalCommits(database: TargetDb, commits: readonly PersonalCommit[]) {
+  const listener = hooks.get(database);
+  if (!listener) return;
+  for (const { notice, reactions } of commits) {
+    notify(listener, "wake", () =>
+      listener.wake({
+        ...notice,
+        changedScopes: new Set(notice.changedScopes),
+        resourceKinds: new Set(notice.resourceKinds),
+        changedTabs: new Set(notice.changedTabs),
+      }),
+    );
+    if (listener.react)
+      for (const reaction of reactions)
+        notify(listener, "reaction", () => listener.react?.(reaction));
+  }
 }
 
 function notify(

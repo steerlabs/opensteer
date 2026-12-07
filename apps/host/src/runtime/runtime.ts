@@ -17,6 +17,7 @@ import { ResourceRevisions } from "./personal-resource-revisions.js";
 import { PersonalLiveText } from "./personal-live-text.js";
 import {
   commitPersonalMutation,
+  deliverPersonalCommits,
   installPersonalMutationHooks,
   type PersonalCommitReaction,
 } from "@opensteer/database/personal-mutation";
@@ -1872,6 +1873,8 @@ export async function createHostRuntime(
         return localProviders.providerCall(input, signal, elicit);
       },
       onResourcesChanged: (categories) => pluginsChanged(undefined, { categories }),
+      // What the engine's transactions changed in the Home, published once they commit.
+      onHomeCommitted: (commits) => deliverPersonalCommits(database, commits),
       onExecution: (execution) => pluginExecutions?.report(execution),
       purgeAccountData: async (plugins) => {
         const { ownerId } = await personalSettings(database);
@@ -2333,6 +2336,11 @@ export async function createHostRuntime(
           break;
         case "watchesChanged":
           watchService?.changed(reaction.environmentId);
+          break;
+        case "pluginBindingChanged":
+          // A replaced binding's cleanup is driven now, and the owner's connections are reread.
+          realtime.publishConnectionsChanged(reaction.ownerUserId);
+          connectionMaintenance?.wake();
           break;
         case "runnerRevoked":
           // Whoever removed it, and whether it was connected or not.
@@ -4173,12 +4181,6 @@ export async function createHostRuntime(
       hosting,
       server: servers,
       connections: connectionStore,
-      bindingChanged: (owner) => {
-        // An interface a plugin's connection published or activated may have moved or reverted.
-        uiBuilds?.changed();
-        realtime.publishConnectionsChanged(owner);
-        connectionMaintenance?.wake();
-      },
       call: (owner, input, signal, generation) =>
         pluginExecutions!.callOwner(owner, input, signal, generation),
       pages: pluginPages,

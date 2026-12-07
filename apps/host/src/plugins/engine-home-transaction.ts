@@ -1,6 +1,7 @@
 import type { Result } from "@effect/sql-pg/PgConnection";
 import type { DatabaseSchema } from "@opensteer/database";
-import { Effect, Option } from "effect";
+import { collectPersonalCommits, type PersonalCommit } from "@opensteer/database/personal-mutation";
+import { Context, Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import {
   CamelCasePlugin,
@@ -13,7 +14,24 @@ import {
   type Driver,
 } from "kysely";
 
-/** Lends the engine's open PostgreSQL transaction to the Home's stores for activation. */
+/**
+ * Where the Home's commit notices from an engine transaction go once it commits: to the Host,
+ * which publishes them as its own (`deliverPersonalCommits`).
+ */
+export const HomeCommits = Context.Reference<(commits: readonly PersonalCommit[]) => void>(
+  "opensteer/plugin-engine/HomeCommits",
+  {
+    defaultValue: () => () => {
+      throw new Error("The engine has nowhere to deliver the Home's commit notices");
+    },
+  },
+);
+
+/**
+ * Lends the engine's open PostgreSQL transaction to the Home's stores. What their personal
+ * mutations publish reaches the Host after the engine's transaction commits, and never if it
+ * rolls back: the savepoints the stores release here are not the commit.
+ */
 export function engineHomeTransaction<A>(
   sql: SqlClient.SqlClient,
   use: (database: Kysely<DatabaseSchema>) => Promise<A>,
@@ -65,7 +83,14 @@ export function engineHomeTransaction<A>(
       },
       plugins: [new CamelCasePlugin({ maintainNestedObjectKeys: true })],
     });
-    return yield* Effect.tryPromise({ try: () => use(database), catch: (error) => error });
+    const commits = collectPersonalCommits(database);
+    const result = yield* Effect.tryPromise({ try: () => use(database), catch: (error) => error });
+    const committed = commits.take();
+    if (committed.length) {
+      const deliver = yield* HomeCommits;
+      yield* sql.afterCommit(Effect.sync(() => deliver(committed)));
+    }
+    return result;
   });
 }
 

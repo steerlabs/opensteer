@@ -4,7 +4,7 @@ import {
 } from "./command-proposal-reach.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
+import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
 import {
   AgentGrantSchema,
   AppIdSchema,
@@ -301,6 +301,7 @@ export class AgentConnectionStore {
         (inherit && parentConnectionId && (!parent || !connectionActive(parent, now)))
       ) {
         await revokePluginChildren(tx, existing, now);
+        if (existing.length) bindingChanged(tx, input.userId);
         return;
       }
       let accessMode = chosen.accessMode;
@@ -367,6 +368,7 @@ export class AgentConnectionStore {
           .execute();
       await publishEndedConnections(tx, ended, successor);
       await closeEndedConnectionProposals(tx, ended);
+      if (ended.length || !current) bindingChanged(tx, input.userId);
     };
   }
 
@@ -1642,4 +1644,13 @@ function cleanIdentityNames<Identity extends object>(identity: Identity): Identi
         : value,
     ]),
   ) as Identity;
+}
+
+/**
+ * A plugin's own connection was replaced or ended in `tx`: once it commits, the Host drives the
+ * old binding's cleanup and tells the owner's clients, wherever the commit ran (the Host's own
+ * transaction, or the plugin engine's, whose notices reach the Host after it commits).
+ */
+function bindingChanged(tx: PersonalMutationTransaction, ownerUserId: UserId) {
+  activePersonalMutation(tx)?.react({ type: "pluginBindingChanged", ownerUserId });
 }
