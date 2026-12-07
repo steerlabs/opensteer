@@ -7,6 +7,8 @@ import { cloudSuggestionAllowed } from "./cloud-computer.js";
 import { cloudWords } from "./cloud-computer-copy.js";
 import { computerStatus, hostsDeployment, isServiceMachine } from "./computers.js";
 import { deviceWords } from "./devices-copy.js";
+import { mainComputerBackupLine } from "./main-computer.js";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import {
   deviceCapabilitiesView,
   deviceStoppedLabel,
@@ -251,8 +253,11 @@ function mainComputer(
   deploymentName: string,
   lastBackupAt: string | null,
   now: Date,
+  status: MainComputerStatus | null,
 ): MainComputerView {
-  const card = mainComputerCard(fact, machine, deploymentName, lastBackupAt, now);
+  const found = mainComputerCard(fact, machine, deploymentName, lastBackupAt, now);
+  // The Home's own word on its backups, on every kind of main computer, when it publishes one.
+  const card = status ? { ...found, backedUp: mainComputerBackupLine(status, now) } : found;
   const name = machine?.name ?? card.title;
   const cloudWord = cloudWords("cloud.shortTitle");
   // A Cloud Computer's machine may carry any name; the line says what it is unless the name does.
@@ -357,6 +362,8 @@ export function devicesScreen(input: {
   readonly devicesAvailable: boolean;
   /** Last backup time for the main computer when the client already holds one. */
   readonly lastBackupAt?: string | null | undefined;
+  /** The main computer as the Home publishes it; its backups win over `lastBackupAt`. */
+  readonly mainComputer?: MainComputerStatus | null | undefined;
   readonly now?: Date;
 }): DevicesScreen {
   const now = input.now ?? new Date();
@@ -375,6 +382,7 @@ export function devicesScreen(input: {
     input.deploymentName,
     input.lastBackupAt ?? null,
     now,
+    input.mainComputer ?? null,
   );
   const computers: DeviceScreenRow[] = [];
   const phones: DeviceScreenRow[] = [];

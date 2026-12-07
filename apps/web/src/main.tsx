@@ -144,6 +144,7 @@ async function renderOpensteer(): Promise<void> {
               createMockIphoneSetupPort,
               MockCloudComputerAccount,
               mockCloudComputerScenes,
+              mockMainComputerScenes,
               mockConnectedAgentScenes,
               mockAgentWorkLiveScenes,
               mockConnectedAgents,
@@ -206,6 +207,13 @@ async function renderOpensteer(): Promise<void> {
               if (search.has("mock-asleep-step")) client.mockAsleepStep();
               // `?mock-device-states`: a Device asleep and one waiting for an update.
               if (search.has("mock-device-states")) client.mockDeviceStates();
+              // `?mock-main=<scene>`: the main computer backed up, moving, paused or moved.
+              const mainScene = mockMainComputerScenes.find(
+                (scene) => scene === search.get("mock-main"),
+              );
+              if (mainScene) client.mockMainComputer(mainScene);
+              // `?mock-theme=light`: a light theme in use.
+              if (search.get("mock-theme") === "light") client.mockLightTheme();
               if (search.has("mock-task-origin")) {
                 const chatgpt = agentFixtures?.connections.find(({ label }) => label === "ChatGPT");
                 if (chatgpt) client.mockStartedTask(chatgpt.id);
@@ -243,7 +251,9 @@ async function renderOpensteer(): Promise<void> {
                   cloudScene
                     ? new MockCloudComputerAccount(
                         cloudScene,
-                        mockHome === "cloud" ? client.getSnapshot().deploymentId : null,
+                        mockHome === "cloud" || cloudScene === "waiting"
+                          ? client.getSnapshot().deploymentId
+                          : null,
                       )
                     : null,
                 );

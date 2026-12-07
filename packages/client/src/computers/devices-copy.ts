@@ -54,7 +54,7 @@ export const devicesCopy = {
   "devices.switch.filesDetail": "Read and change files",
   "devices.switch.commandsDetail": "Run commands in a shell",
   "devices.switch.agentsDetail": "Start and run tasks here",
-  "home.remoteAccess": "Remote access",
+  "home.account": "Opensteer account",
   "home.thisMac": "Running on this Mac",
   "main.kept": "This is your main computer, so it can’t be removed.",
   "home.address": "Address",

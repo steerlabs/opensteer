@@ -66,7 +66,7 @@ export class HomeAccountLinkClient {
       this.#publish({ status, error: null });
     } catch (cause) {
       this.#publish({
-        error: words(cause, "This Home's Opensteer account link couldn't be read."),
+        error: words(cause, "Couldn’t check this Opensteer’s account. Try again in a moment."),
       });
     }
   }
@@ -79,7 +79,7 @@ export class HomeAccountLinkClient {
       if (status.accountLink?.state === "activating")
         await resumePersonalHostAccountLink(this.#client);
       else await courier(status.authorityEnvelope);
-    }, "Linking didn't finish. Try again.");
+    }, "Adding it didn’t finish. Try again.");
   }
 
   async unlink(): Promise<void> {
@@ -91,7 +91,7 @@ export class HomeAccountLinkClient {
       });
       if (result.type !== "personal.accountLink.unlink")
         throw new Error("Unexpected Account link response");
-    }, "Unlinking didn't finish. Try again.");
+    }, "Removing it didn’t finish. Try again.");
   }
 
   async #act(step: () => Promise<void>, fallback: string): Promise<void> {
@@ -128,39 +128,39 @@ export function homeAccountLinkView(snapshot: HomeAccountLinkSnapshot): HomeAcco
   if (!status)
     return {
       title: "Opensteer account",
-      sentence: snapshot.error ?? "Checking this Home's Opensteer account link…",
+      sentence: snapshot.error ?? "Checking this Opensteer’s account…",
       action: null,
     };
   const link = status.accountLink;
   if (status.managed)
     return {
-      title: "Linked to your Opensteer account",
+      title: "In your Opensteer account",
       sentence:
-        "This Cloud Computer stays linked to the Opensteer account that owns it. Deleting the Cloud Computer ends the link.",
+        "This Cloud Computer belongs to the Opensteer account that bought it. It stays there until you delete it.",
       action: null,
     };
   if (link?.state === "activating")
     return {
-      title: "Finishing the link",
-      sentence: "This Home is almost linked to your Opensteer account.",
-      action: { id: "link", label: "Finish linking", confirm: null },
+      title: "Almost in your Opensteer account",
+      sentence: "Finish adding this Opensteer to your account.",
+      action: { id: "link", label: "Finish", confirm: null },
     };
   if (link)
     return {
-      title: "Linked to your Opensteer account",
-      sentence: "It's in the Opensteer app wherever you sign in with that account.",
+      title: "In your Opensteer account",
+      sentence: "It’s in the Opensteer app wherever you sign in with that account.",
       action: {
         id: "unlink",
-        label: "Unlink",
+        label: "Remove from account",
         confirm:
-          "Devices signed in to this Home through your Opensteer account will be signed out. Unlink?",
+          "Devices signed in to this Opensteer through your Opensteer account will be signed out. Remove it from your account?",
       },
     };
   return {
-    title: "Not linked to an Opensteer account",
+    title: "Not in an Opensteer account",
     sentence:
-      "Link this Home to find it in the Opensteer app on any device you sign in on, and to get its notifications.",
-    action: { id: "link", label: "Link account", confirm: null },
+      "Add this Opensteer to your account to find it in the Opensteer app on any device you sign in on, and to get its notifications.",
+    action: { id: "link", label: "Add to account", confirm: null },
   };
 }
 

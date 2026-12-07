@@ -30,6 +30,8 @@ export const mockCloudComputerScenes = [
   "unavailable",
   /** None, and checkout isn't selling one yet: the Account's offer is null. */
   "not-for-sale",
+  /** Bought for this Opensteer and waiting for it to move there. */
+  "waiting",
 ] as const;
 export type MockCloudComputerScene = (typeof mockCloudComputerScenes)[number];
 
@@ -119,7 +121,9 @@ export class MockCloudComputerAccount implements CloudComputerAccount {
             ? [view("needs_attention")]
             : scene === "suspended"
               ? [view("suspended")]
-              : [];
+              : scene === "waiting"
+                ? [view("waiting-for-opensteer", homeDeploymentId ?? mockCloudComputerDeploymentId)]
+                : [];
   }
 
   async read(): Promise<DesktopCloudComputerReadResult> {

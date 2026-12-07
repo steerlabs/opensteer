@@ -810,6 +810,22 @@ export class HttpHostClient {
       height: preview.height,
     };
   }
+  async exportEverything(): Promise<{ readonly blob: Blob; readonly filename: string }> {
+    const url = new URL("/maintenance/v1/archive", this.#baseUrl).toString();
+    const response = await this.#fetch(url, { method: "POST" });
+    if (!response.ok)
+      throw new HostClientRequestError({
+        code: response.status === 403 ? "forbidden" : "unavailable",
+        status: response.status,
+        message: "Couldn’t download everything. Try again in a moment.",
+      });
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const named = /filename="([^"]+)"/u.exec(disposition)?.[1];
+    return {
+      blob: await response.blob(),
+      filename: named ?? `opensteer-${new Date().toISOString().slice(0, 10)}.tar`,
+    };
+  }
   async uploadTabPreview(
     tabId: string,
     bytes: Uint8Array,
@@ -2339,6 +2355,8 @@ export class HttpHostClient {
         sessionSurface: session.sessionSurface,
       });
     }
+    const mainComputerChanged =
+      JSON.stringify(this.#snapshot.mainComputer) !== JSON.stringify(shell.mainComputer);
     const attentionChanged =
       old?.attention !== state.attention ||
       old.snapshot?.counts.pendingRequestCount !== shell.counts.pendingRequestCount ||
@@ -2354,6 +2372,7 @@ export class HttpHostClient {
       taskChanges ||
       visitsChanged ||
       attentionChanged ||
+      mainComputerChanged ||
       browserUsageDrop !== undefined ||
       connection !== this.#snapshot.connection
     ) {
@@ -2389,6 +2408,7 @@ export class HttpHostClient {
                 needsYouCount: shell.counts.needsYouCount,
               }
             : {}),
+          ...(mainComputerChanged ? { mainComputer: shell.mainComputer } : {}),
           ...(visitsChanged
             ? {
                 threadVisits: Object.fromEntries(
