@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { PluginHostingStore } from "@opensteer/database";
+import { AgentConnectionStore, PluginHostingStore } from "@opensteer/database";
 import { expect, it, vi, type TestContext } from "vitest";
 import { z } from "zod";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
@@ -520,6 +520,44 @@ it("keeps the earlier version when the sandbox does not build after the server s
     ]),
   );
 }, 480_000);
+
+it("answers a publish that committed with its receipt, whatever its caller holds by then", async (test) => {
+  const home = await publishingHome(test);
+  const { host, db } = home;
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  // The engine commits the version; before the publisher reads that it landed, the person
+  // narrows the connection to nothing. Asking again as the caller would now be refused.
+  const install = host.runtime.plugins.install.bind(host.runtime.plugins);
+  vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async (...input) => {
+    const installed = await install(...input);
+    const { narrowed } = await new AgentConnectionStore(db).update(host.ownerId, {
+      connectionId: agent.id,
+      expectedRevision: 1,
+      grant: { scope: "selected", tasks: false, resources: [] },
+    });
+    expect(narrowed).toBe(true);
+    return installed;
+  });
+  const idempotencyKey = randomUUID();
+  const answered = await agent.call("opensteer_command", {
+    command: {
+      type: "plugins.publish",
+      name: "Landed",
+      idempotencyKey,
+      parts: home.parts({ sandbox: "plain" }),
+    },
+  });
+  const [row] = await home.rows("Landed");
+  expect(row).toEqual({ id: expect.any(String), activeVersion: 1 });
+  // Not "this change may have happened": it did, and the receipt says which version.
+  expect(answered.structuredContent).toMatchObject({
+    status: "done",
+    result: { type: "plugins.publish", pluginId: row!.id, version: 1 },
+  });
+  expect(await home.rows("Landed")).toHaveLength(1);
+  expect(await home.call(row!.id, "count")).toMatchObject(counted(7));
+}, 240_000);
 
 it("lets a connection granted only the computer use a plugin's server tools, and nothing else of the plugin", async (test) => {
   const home = await publishingHome(test);

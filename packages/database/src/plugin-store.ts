@@ -512,8 +512,13 @@ export class PluginStore {
     this.database = database;
   }
 
+  /** The receipt of the publish a caller made under a key, once it committed. It only reads. */
+  published(input: Pick<PluginReserveInput, "ownerId" | "pluginId" | "callerKey" | "publishKey">) {
+    return this.#replay(this.database, input);
+  }
+
   async #replay(
-    tx: Transaction<DatabaseSchema>,
+    tx: Kysely<DatabaseSchema>,
     input: Pick<PluginReserveInput, "ownerId" | "pluginId" | "callerKey" | "publishKey">,
   ) {
     const receipt = await tx

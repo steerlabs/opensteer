@@ -19,7 +19,6 @@ import {
   type PluginCommitReceipt,
   type PluginPageSource,
   type PluginPlacedServer,
-  type PluginReservation,
   type PluginStore,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
@@ -140,7 +139,7 @@ export class PluginPublisher {
     const key = publishKey(context, command);
     // Agent home's files are read for a sandbox or pages part; a server admits its own placement.
     const admit = this.#admission(context, command, Boolean(sandbox || pages));
-    const { execution, binding, reserve, reservation } = await beforeEffect(
+    const { execution, binding, reservation } = await beforeEffect(
       (async () => {
         const execution = await admit(this.#options.database);
         if (!sandbox && command.pluginId) await this.#keepsSandbox(owner, command.pluginId);
@@ -150,20 +149,19 @@ export class PluginPublisher {
           subject: subjectOf(context),
           connection: command.connection,
         });
-        const reserve = () =>
-          this.#plugins.reserve({
-            ownerId: owner,
-            ...(command.pluginId ? { pluginId: command.pluginId } : {}),
-            name: command.name,
-            ...key,
-            source: { origin: "files" },
-            threadId: execution.threadId,
-            runId: execution.runId,
-            originConnectionId:
-              binding?.originConnectionId ?? execution.agentConnection?.agentConnectionId ?? null,
-            admit: async (tx) => void (await admit(tx)),
-          });
-        return { execution, binding, reserve, reservation: await reserve() };
+        const reservation = await this.#plugins.reserve({
+          ownerId: owner,
+          ...(command.pluginId ? { pluginId: command.pluginId } : {}),
+          name: command.name,
+          ...key,
+          source: { origin: "files" },
+          threadId: execution.threadId,
+          runId: execution.runId,
+          originConnectionId:
+            binding?.originConnectionId ?? execution.agentConnection?.agentConnectionId ?? null,
+          admit: async (tx) => void (await admit(tx)),
+        });
+        return { execution, binding, reservation };
       })(),
     );
     if (reservation.kind === "replay") return this.#published(context, reservation.receipt);
@@ -229,7 +227,7 @@ export class PluginPublisher {
           throw invalidPublication(
             buildErrorMessage(installed.error, "The sandbox did not build.").slice(0, 1_800),
           );
-        receipt = await this.#committed(reserve);
+        receipt = await this.#committed(owner, key);
       } else {
         receipt = await commitPersonalMutation(this.#options.database, (tx) =>
           this.#plugins.commitVersion(tx, {
@@ -242,7 +240,7 @@ export class PluginPublisher {
       }
     } catch (error) {
       // An engine that committed and then lost its reply did publish: the receipt says so.
-      const landed = await this.#landed(reserve);
+      const landed = await this.#landed(owner, key);
       if (landed) return this.#published(context, landed);
       await this.#abandon(owner, pluginId, staged);
       // A staged server ran and is confirmed stopped: a refusal the Home understood is a known
@@ -263,7 +261,7 @@ export class PluginPublisher {
     const key = publishKey(context, command);
     const { source } = command;
     const admit = this.#admission(context, command, false);
-    const reserve = () =>
+    const reservation = await beforeEffect(
       this.#plugins.reserve({
         ownerId: owner,
         // The engine names a catalog plugin when it reads the entry; the commit writes that name.
@@ -274,8 +272,8 @@ export class PluginPublisher {
             ? { origin: "catalog", catalogId: source.catalogId }
             : { origin: source.kind, url: source.url },
         admit: async (tx) => void (await admit(tx)),
-      });
-    const reservation = await beforeEffect(reserve());
+      }),
+    );
     if (reservation.kind === "replay")
       return { pluginId: reservation.receipt.pluginId, status: "installed" };
     const { pluginId, nextVersion } = reservation;
@@ -303,7 +301,7 @@ export class PluginPublisher {
       this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
       return { pluginId, ...installed };
     } catch (error) {
-      if (await this.#landed(reserve)) {
+      if (await this.#landed(owner, key)) {
         this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
         return { pluginId, status: "installed" };
       }
@@ -478,18 +476,21 @@ export class PluginPublisher {
     });
   }
 
-  /** The receipt of this publish when it committed, whether or not its reply arrived. */
-  async #landed(reserve: () => Promise<PluginReservation>): Promise<PluginCommitReceipt | null> {
-    const again = await reserve().catch(() => {
+  /**
+   * The receipt of this publish when it committed, whether or not its reply arrived. It only
+   * reads: what the caller holds now does not change what it published.
+   */
+  async #landed(owner: UserId, key: PublishKey): Promise<PluginCommitReceipt | null> {
+    const receipt = await this.#plugins.published({ ownerId: owner, ...key }).catch(() => {
       throw new OperationOutcomeUnknown(
         "Opensteer could not confirm whether this version was published.",
       );
     });
-    return again.kind === "replay" ? again.receipt : null;
+    return receipt ?? null;
   }
 
-  async #committed(reserve: () => Promise<PluginReservation>): Promise<PluginCommitReceipt> {
-    const receipt = await this.#landed(reserve);
+  async #committed(owner: UserId, key: PublishKey): Promise<PluginCommitReceipt> {
+    const receipt = await this.#landed(owner, key);
     if (!receipt)
       throw new OperationOutcomeUnknown(
         "The plugin engine installed the sandbox but its version is not in the registry.",
@@ -550,6 +551,7 @@ function subjectOf(context: PublisherContext): AuthoritySubject {
 }
 
 /** The same command from the same asker is the same publish, whatever it names. */
+type PublishKey = ReturnType<typeof publishKey>;
 function publishKey(context: PublisherContext, command: Publish | Install) {
   return {
     callerKey: context.authority?.caller.key ?? `person:${context.owner}`,

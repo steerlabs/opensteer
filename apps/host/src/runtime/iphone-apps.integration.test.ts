@@ -1643,7 +1643,8 @@ integration.sequential("iPhone integrations Host contract", () => {
         message: expect.stringContaining("Automatic approval is only for apps on a Mac."),
       },
     });
-    // A plugin's server never runs on a phone: to the publish, a phone is not a place at all.
+    // A plugin's server never runs on a phone: the computer hub refuses the launch, and the
+    // publish leaves no plugin and no placement behind.
     const refused = await command(host, {
       type: "plugins.publish",
       idempotencyKey: "iphone-plugin-server-refused",
@@ -1656,8 +1657,22 @@ integration.sequential("iPhone integrations Host contract", () => {
         },
       },
     });
-    expect(await refused.json()).toMatchObject({ error: { code: "not_found" } });
+    expect(await refused.json()).toEqual({
+      ok: false,
+      error: {
+        code: "conflict",
+        message: "Local servers can't run on an iPhone.",
+        retryable: false,
+      },
+    });
     expect(await host.store.database.selectFrom("pluginServers").selectAll().execute()).toEqual([]);
+    expect(
+      await host.store.database
+        .selectFrom("plugins")
+        .select("id")
+        .where("name", "=", "iPhone refusal fixture")
+        .execute(),
+    ).toEqual([]);
     const connection = await host.store.database
       .selectFrom("integrationConnections")
       .select("id")
