@@ -4,15 +4,19 @@ import {
   OpensteerError,
   raisedBeforeEffect,
   refused,
+  threadAccessModeAtMost,
   type ComputerFolder,
   type DeviceId,
   type RunId,
   type RunnerId,
+  type ThreadAccessMode,
+  type ThreadId,
   type UserId,
 } from "@opensteer/core";
 import type { AesGcmSecretVault } from "@opensteer/access/host";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import {
+  admitCommand,
   admitExecution,
   admitPluginServerCommand,
   admitServerPlacement,
@@ -48,7 +52,10 @@ import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
-import { requireRunnerDeviceAccess } from "../../administration/device-access.js";
+import {
+  DeviceAccessRefusal,
+  requireRunnerDeviceAccess,
+} from "../../administration/device-access.js";
 import {
   confirmedCommandFailure,
   isConfirmedCommandFailure,
@@ -611,26 +618,38 @@ export class ServerPart {
     this.#notice(stored.ownerId, pluginId);
   }
 
-  async stopConnectionServer(attempt: ServerAttempt): Promise<"ended" | undefined> {
+  async stopTaskServers(taskId: ThreadId, mode: ThreadAccessMode): Promise<void> {
+    for (const row of await this.#options.store.taskStartsAboveMode(taskId, mode)) {
+      const [attempt] = asAttempt(row);
+      if (attempt) await this.stopConnectionServer(attempt);
+    }
+  }
+
+  async stopConnectionServer(
+    attempt: ServerAttempt & { readonly terminalEvidenceAt?: Date | null },
+  ): Promise<"ended" | undefined> {
     const { store } = this.#options;
     if (attempt.backend !== "http-mcp") await store.fenceAttempt(attempt, "stop");
+    let ended = false;
     try {
-      if (attempt.backend === "http") await this.#stopHttp(attempt, undefined, true);
-      else if (!(await this.mcp.stopAttempt(attempt))) throw unknown(stoppedMessage);
-      await this.#confirmAttempt(attempt);
-      const row = (await store.list(attempt.runnerId)).find(
-        ({ pluginId }) => pluginId === attempt.resourceId,
-      );
-      if (row?.staged?.generation === attempt.generation) {
-        await store.finishStage(row.pluginId, attempt.generation, { confirmed: true });
-        this.#staging.delete(row.pluginId);
+      if (!attempt.terminalEvidenceAt) {
+        if (attempt.backend === "http") await this.#stopHttp(attempt, undefined, true);
+        else if (!(await this.mcp.stopAttempt(attempt))) throw unknown(stoppedMessage);
+        await this.#confirmAttempt(attempt);
       }
-      if (row) this.#notice(row.ownerId, row.pluginId);
-      return "ended";
+      ended = true;
     } catch {
       await store.recordContactLost(attempt.id);
-      return undefined;
     }
+    const row = (await store.list(attempt.runnerId)).find(
+      ({ pluginId }) => pluginId === attempt.resourceId,
+    );
+    if (ended && row?.staged?.generation === attempt.generation) {
+      await store.finishStage(row.pluginId, attempt.generation, { confirmed: true });
+      this.#staging.delete(row.pluginId);
+    }
+    if (row) this.#notice(row.ownerId, row.pluginId);
+    return ended ? "ended" : undefined;
   }
 
   async canFetchSnapshot(claims: SnapshotClaims): Promise<boolean> {
@@ -838,11 +857,12 @@ export class ServerPart {
     let attempt: ServerAttempt | undefined;
     let next: PluginPlacement;
     let execution: Execution | undefined;
-    let reconnectError: string | undefined;
+    let starterUnavailable = false;
+    let narrowedStarter: ReturnType<typeof asAttempt>[number] | undefined;
     try {
       if (input) execution = await this.#admit(store.database, input, before.runnerId);
       const fence =
-        connected || execution?.agentConnection
+        !input || connected || execution?.agentConnection
           ? await this.#fence(before.runnerId, before.descriptor.kind, input?.signal)
           : undefined;
       next = await store.setDesiredState({
@@ -852,39 +872,65 @@ export class ServerPart {
         desiredState: "running",
         sourceDigest: serverSnapshotDigest(before.descriptor),
         admit: async (tx) => {
-          const previous = input
-            ? undefined
-            : await new PluginServerStore(tx).startAuthority(before.pluginId, before.generation);
-          const subject: AuthoritySubject | undefined = previous?.connectionId
-            ? {
+          if (input) {
+            execution = await this.#admit(tx, input, before.runnerId);
+            return;
+          }
+          const previous = await new PluginServerStore(tx).startAuthority(
+            before.pluginId,
+            before.generation,
+          );
+          if (!previous?.connectionId) {
+            if (
+              (await admitServerPlacement(tx, person(before.owner), before.runnerId)).answer !==
+              "now"
+            )
+              throw notFound();
+            return;
+          }
+          // Device settings share this mutation fence. Temporary device refusals leave the
+          // existing generation eligible for the next reconcile.
+          await this.availability(before.runnerId, tx);
+          if (this.#options.runnerActivity?.(before.runnerId)?.asleep) throw offline();
+          try {
+            const admission = await admitCommand(tx, {
+              ownerUserId: before.owner,
+              subject: {
                 kind: "connection",
                 agentConnectionId: previous.connectionId,
                 ...(previous.threadId ? { threadId: previous.threadId } : {}),
-              }
-            : undefined;
-          execution = await this.#admit(
-            tx,
-            input ?? {
-              owner: before.owner,
+              },
               command: {
                 type: "plugins.server.start",
                 pluginId: before.pluginId,
                 idempotencyKey: "reconcile",
               },
-              ...(subject ? { subject } : {}),
-            },
-            before.runnerId,
-          ).catch((error: unknown) => {
-            if (subject && error instanceof OpensteerError) {
-              if (error.reason === "authority-changed")
-                reconnectError =
-                  "The agent that started this server can no longer start it without asking. Start it again.";
-              else if (error.code === "not_found" || error.code === "forbidden")
-                reconnectError =
-                  "The agent that started this server no longer has access to start it. Start it again.";
+            });
+            if (!admission.execution) throw notFound();
+            // The existing start established approval. Live admission checks reach and holds
+            // the connection row through the new attempt.
+            if (
+              (await admitServerPlacement(tx, admission.execution, before.runnerId)).answer ===
+                "not_found" ||
+              admission.answer === "not_found"
+            )
+              throw notFound();
+            if (
+              previous.threadId &&
+              previous.admittedAccessMode &&
+              !threadAccessModeAtMost(previous.admittedAccessMode, admission.execution.mode)
+            ) {
+              // The task change may have committed just before the Home went down.
+              [narrowedStarter] = asAttempt(previous);
+              throw notFound();
             }
+            execution = admission.execution;
+          } catch (error) {
+            starterUnavailable =
+              error instanceof OpensteerError &&
+              (error.code === "not_found" || error.code === "forbidden");
             throw error;
-          });
+          }
         },
         ...(fence
           ? {
@@ -901,9 +947,17 @@ export class ServerPart {
           : {}),
       });
     } catch (error) {
+      if (narrowedStarter) {
+        await this.stopConnectionServer(narrowedStarter);
+        return;
+      }
       if (
-        reconnectError &&
-        (await store.setLastError(before.pluginId, before.generation, reconnectError))
+        starterUnavailable &&
+        (await store.setLastError(
+          before.pluginId,
+          before.generation,
+          "The agent that started this server no longer has access to start it. Start it again.",
+        ))
       )
         this.#changed(before);
       throw raisedBeforeEffect(asFailure(error));
@@ -936,6 +990,10 @@ export class ServerPart {
       }
       if (submitted) await this.#haltGeneration(server);
       else await this.#confirmAttempt(attempt);
+      if (!input && execution?.agentConnection && error instanceof DeviceAccessRefusal) {
+        await store.finishStart(server.pluginId, server.generation, {});
+        return;
+      }
       const failure = asFailure(error);
       await store.finishStart(server.pluginId, server.generation, { error: failure.message });
       throw confirmedCommandFailure(failure);
@@ -1486,7 +1544,7 @@ function sameFence(left: PluginServerFence, right: PluginServerFence) {
 
 function asAttempt(
   row: PluginServerAttempt,
-): readonly (ServerAttempt & { readonly connectionId: string | null })[] {
+): readonly (ServerAttempt & Pick<PluginServerAttempt, "connectionId" | "terminalEvidenceAt">)[] {
   if (row.backend === "hosted" || !row.runnerId || !row.runnerBootId || !row.runnerConnectionId)
     return [];
   return [

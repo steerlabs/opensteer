@@ -760,6 +760,55 @@ it("keeps a replacement Start stopped when the earlier generation could not be s
   expect(f.dispatches.filter(({ type }) => type === "host.app.start")).toHaveLength(1);
 });
 
+it("keeps the HTTP starter's recorded authority when the Runner drops during reconcile", async (test) => {
+  const f = await fixture(test);
+  const connectionId = `agc_${randomUUID()}`;
+  await new AgentConnectionStore(f.database).createToken({
+    userId: f.home.userId,
+    label: "Server publisher",
+    connectionId,
+    tokenHash: randomBytes(32).toString("hex"),
+    accessMode: "full-access",
+    grant: { scope: "everything" },
+  });
+  const original = await f.first({ kind: "connection", agentConnectionId: connectionId });
+  // The fixture reserves the draft before it has the publisher's identity.
+  await f.database
+    .updateTable("plugins")
+    .set({ originConnectionId: connectionId })
+    .where("id", "=", original.pluginId)
+    .executeTakeFirstOrThrow();
+  const [attempt] = await f.store.attempts({ pluginId: original.pluginId });
+  expect(attempt).toMatchObject({ generation: original.generation, connectionId });
+  const restarted = f.boot();
+  let dropped = false;
+  const findAttempts = f.store.attempts.bind(f.store);
+  const observe = vi.spyOn(f.store, "attempts").mockImplementation(async (filter) => {
+    const attempts = await findAttempts(filter);
+    if (filter.pluginId === original.pluginId && filter.generation === original.generation) {
+      expect(attempts).toEqual([]);
+      dropped = true;
+      f.forgetRunner.abort();
+      await restarted.onRunnerDisconnected(f.home.runnerId, attempt!.runnerConnectionId!);
+    }
+    return attempts;
+  });
+  test.onTestFinished(() => {
+    observe.mockRestore();
+  });
+  await restarted.reconcile(f.home.runnerId);
+  expect(dropped).toBe(true);
+  expect(await f.store.get(f.home.userId, original.pluginId)).toMatchObject({
+    generation: original.generation,
+    desiredState: "running",
+    lastError: null,
+  });
+  expect(await f.store.startAuthority(original.pluginId, original.generation)).toMatchObject({
+    connectionId,
+  });
+  expect(f.dispatches.filter(({ type }) => type === "host.app.start")).toHaveLength(1);
+});
+
 it("leaves the connection's server attempt unsettled when Disconnect loses Runner contact", async (test) => {
   const f = await fixture(test);
   const connections = new AgentConnectionStore(f.database);

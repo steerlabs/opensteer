@@ -1152,8 +1152,7 @@ async function admitExecutionWith(
     if (threadId) {
       const thread = await ownedThread(database, threadId, ownerUserId);
       if (
-        (connection.grant.scope === "selected" ||
-          (subject.threadId && thread.originConnectionId !== null)) &&
+        connection.grant.scope === "selected" &&
         thread.originConnectionId !== connection.agentConnectionId
       )
         throw forbidden("Task is unavailable");

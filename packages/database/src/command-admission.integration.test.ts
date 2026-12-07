@@ -1047,6 +1047,68 @@ describeStore("one admission for Home commands", (it) => {
     expect(await activate(`connection:${withIt.id}`)).toBe("ask");
   });
 
+  it("admits a server start in another connection's task only with everything", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connect } = await setup(storeFixture);
+    const publisher = await connect({ scope: "everything" });
+    const other = await connect({ scope: "everything" });
+    const { session } = await beginAgentSession(database, {
+      userId: f.userId,
+      agentConnectionId: other.id,
+    });
+    const computerId = await storeFixture.enrollBrowserRunner(f.userId, "Server computer");
+    const deviceId = await storeFixture.store.requireSelfDeviceId(computerId);
+    const { pluginId } = await publishTestPlugin(database, {
+      ownerId: f.userId,
+      name: "Task server",
+      publishKey: randomUUID(),
+      originConnectionId: publisher.id,
+      computerId,
+      server: {
+        kind: "launch",
+        launch: {
+          type: "stdio",
+          command: "node",
+          args: ["server.js"],
+          cwd: "/plugin",
+          env: {},
+          secrets: [],
+        },
+      },
+      pageSource: null,
+    });
+    const start = () =>
+      admitCommand(database, {
+        ownerUserId: f.userId,
+        subject: {
+          kind: "connection",
+          agentConnectionId: publisher.id,
+          threadId: session.threadId,
+        },
+        command: { type: "plugins.server.start", pluginId, idempotencyKey: randomUUID() },
+      });
+    await expect(start()).resolves.toMatchObject({
+      answer: "now",
+      execution: { threadId: session.threadId },
+    });
+    await database
+      .updateTable("agentConnections")
+      .set({
+        grant: jsonValue({
+          scope: "selected",
+          tasks: true,
+          resources: [{ kind: "device", deviceId }],
+        } satisfies AgentGrant),
+      })
+      .where("id", "=", publisher.id)
+      .execute();
+    await expect(start()).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Task is unavailable",
+    });
+  });
+
   it("answers every plugin command for its Full-access publisher", async ({ storeFixture }) => {
     const { f, database, connect, workFor } = await setup(storeFixture);
     const publisher = await connect({ scope: "everything" });

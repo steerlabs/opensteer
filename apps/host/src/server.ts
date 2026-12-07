@@ -416,6 +416,10 @@ export interface HostServerDependencies {
   readonly ownerCommands?: (run: import("./commands/owner-commands.js").OwnerCommandRun) => void;
   /** The owner's plugin API; personal Hosts only. */
   readonly plugins?: import("./plugins/plugin-owner-api.js").PluginOwnerApi;
+  readonly stopTaskPluginServers?: (
+    threadId: import("@opensteer/core").ThreadId,
+    mode: import("@opensteer/core").ThreadAccessMode,
+  ) => Promise<void>;
   /** Coarse telemetry relay to an attached Desktop supervisor; personal Hosts only. */
   readonly personalTelemetry?: PersonalTelemetryRelay;
   readonly pluginAgentWorkStoppedSince?: (runnerId: RunnerId) => string | undefined;
@@ -2025,10 +2029,13 @@ export async function createHostServer(
         });
         if (!threadAccessModeAtMost(thread.accessMode, result.thread.accessMode)) {
           dependencies.browser.lowerStandardCdpTaskMode(command.threadId, result.thread.accessMode);
-          await dependencies.agentOperations?.lowerTaskMode?.(
-            command.threadId,
-            result.thread.accessMode,
-          );
+          await Promise.all([
+            dependencies.agentOperations?.lowerTaskMode?.(
+              command.threadId,
+              result.thread.accessMode,
+            ),
+            dependencies.stopTaskPluginServers?.(command.threadId, result.thread.accessMode),
+          ]);
         }
         return { ...result, type: command.type };
       }
