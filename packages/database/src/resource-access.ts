@@ -29,6 +29,7 @@ import {
   isExtensionUrl,
   minThreadAccessMode,
   OpensteerError,
+  raisedBeforeEffect,
   type AgentGrant,
   type AgentGrantResource,
   type RequestId,
@@ -60,6 +61,7 @@ import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
 import { connectionState } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
+import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 
@@ -952,6 +954,30 @@ async function bindingFacts(
         runMode: null,
       }
     : null;
+}
+
+/**
+ * Whether this Home may start work now: the one fact every starter reads (the dispatch of queued
+ * Runs, automation programs and messages steered into a Run, the schedule claim, channel ingress,
+ * a connected agent's direct effects). A Home the Account manages holds a `main_computer` row and
+ * may start work only while it is not superseded, not sealed and its lease has not run out; a Home
+ * without the row (one on its own server) always may. Held work waits, never fails: it stays
+ * queued and goes on when the lease is renewed or the Home is unsealed. Reads never ask this.
+ */
+export function homeWorkHeld(): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from main_computer held_home
+    where held_home.superseded_epoch is not null
+      or held_home.sealed_at is not null
+      or held_home.lease_until is null
+      or held_home.lease_until <= statement_timestamp())`;
+}
+
+/** Refuses, before any effect, work this Home may not start now (`homeWorkHeld`). */
+export async function assertHomeMayStartWork(database: Kysely<DatabaseSchema>): Promise<void> {
+  const row = await readMainComputer(database);
+  const standing = mainComputerStanding(row, new Date());
+  if (standing !== "ok") throw raisedBeforeEffect(new HomeWorkWaiting(standing));
 }
 
 /**

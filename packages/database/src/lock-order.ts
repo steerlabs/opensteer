@@ -11,6 +11,8 @@
  */
 export const databaseLockOrder = [
   "client_sync_state",
+  // A work claim reads this Home's main-computer row shared before the work it claims.
+  "main_computer",
   "browser_pool_slots",
   "browser_pool_controller_calls",
   "browser_pool_document_losses",

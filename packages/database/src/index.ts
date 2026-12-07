@@ -167,3 +167,4 @@ export * from "./browser-pool-store.js";
 export * from "./command-request-store.js";
 export * from "./command-proposal-reach.js";
 export * from "./home-problems.js";
+export * from "./main-computer-store.js";
