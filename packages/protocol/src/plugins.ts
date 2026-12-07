@@ -332,8 +332,11 @@ export type PluginWebhookView = z.infer<typeof PluginWebhookViewSchema>;
 
 /** A plugin's server part on its own screen. */
 export const PluginServerViewSchema = PluginServerSummaryViewSchema.extend({
-  /** `http` serves a page or MCP on a port; `stdio` and `attach` are MCP servers. */
-  kind: z.enum(["http", "stdio", "attach"]),
+  /**
+   * `start`: the Home starts a program that serves a page or MCP on a port. `launch`: the Home
+   * launches an MCP server over stdio. `attach`: an MCP server already running at an address.
+   */
+  kind: z.enum(["start", "launch", "attach"]),
   desiredState: z.enum(["running", "stopped"]),
   lastError: text(2_000).nullable(),
   /** Declared secrets, which `plugins.server.secrets.list` reads and the person sets. */

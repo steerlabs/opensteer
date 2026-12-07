@@ -22,7 +22,7 @@ function useShareActions(data: InstalledPluginView, reload: () => void) {
   const { hosted, plugin, share } = data;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const hostedServer = hosted?.kind ? hosted.kind !== "static" : data.server?.kind === "http";
+  const hostedServer = hosted?.kind ? hosted.kind !== "static" : data.server?.kind === "start";
   const status = hosted ? hostedStatus(hosted) : null;
   const entry = share?.entries[0];
   const shared = appIsShared(data);

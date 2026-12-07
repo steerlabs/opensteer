@@ -66,7 +66,7 @@ function server(
   return plugin({
     server: {
       computerId: "runner_1" as RunnerId,
-      kind: "http",
+      kind: "start",
       desiredState,
       state,
       lastError: null,

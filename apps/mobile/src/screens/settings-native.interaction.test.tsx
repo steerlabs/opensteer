@@ -696,7 +696,7 @@ it.each(["ios", "android"])(
         server: {
           computerId: null,
           state: "running",
-          kind: "stdio",
+          kind: "launch",
           desiredState: "running",
           lastError: null,
           secretCount: secrets.length,

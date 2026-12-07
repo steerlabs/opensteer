@@ -325,7 +325,7 @@ interface MockRequirement {
 }
 interface MockPluginServer {
   computerId: RunnerId | null;
-  kind: "http" | "stdio" | "attach";
+  kind: "start" | "launch" | "attach";
   state: PluginServerSummaryView["state"];
   desiredState: "running" | "stopped";
   lastError: string | null;
@@ -688,7 +688,7 @@ function seedPlugins(): MockPlugin[] {
       taskId: null,
       server: {
         computerId: "rnr_11111111-1111-4111-8111-111111111111" as RunnerId,
-        kind: "stdio",
+        kind: "launch",
         state: "running",
         desiredState: "running",
         lastError: null,
@@ -1043,7 +1043,7 @@ export class MockPlugins {
     };
     const httpServer = (state: PluginServerSummaryView["state"]): MockPluginServer => ({
       computerId: input.computerId,
-      kind: "http",
+      kind: "start",
       state,
       desiredState: state === "stopped" ? "stopped" : "running",
       lastError: state === "failed" ? "The server exited before it answered." : null,

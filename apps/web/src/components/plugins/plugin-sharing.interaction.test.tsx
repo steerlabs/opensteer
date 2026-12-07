@@ -46,7 +46,7 @@ async function shown(
       name === "Trip budget"
         ? null
         : {
-            kind: "http",
+            kind: "start",
             state: "running",
             desiredState: "running",
             computerId: null,
