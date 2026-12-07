@@ -56,7 +56,7 @@ describe("onThisMacRows", () => {
     expect(rows.map(({ id, detail }) => [id, detail])).toEqual([
       ["passwords", "Managed on Studio Mac"],
       ["chrome", "1 site · 1 Chrome profile connected"],
-      ["imessage", "Connected as bot@icloud.com"],
+      ["imessage", "Connected"],
     ]);
   });
 

@@ -53,14 +53,14 @@ export function onThisMacRows(input: OnThisMacInput): readonly OnThisMacRow[] | 
   ];
   if (input.chrome) {
     const connected = input.chrome.sources.filter((source) => source.connected).length;
-    const sites = input.chrome.sites.length;
+    const siteCount = input.chrome.sites.length;
     rows.push({
       id: "chrome",
       title: "Chrome sign-ins",
       detail:
         input.chrome.sources.length === 0
           ? "No Chrome connected"
-          : `${count(sites, "site", "sites")} · ${count(connected, "Chrome profile", "Chrome profiles")} connected`,
+          : `${count(siteCount, "site", "sites")} · ${count(connected, "Chrome profile", "Chrome profiles")} connected`,
       action: { kind: "go", label: "Manage", to: "/settings/sign-ins/chrome" },
     });
   }
@@ -73,7 +73,8 @@ export function onThisMacRows(input: OnThisMacInput): readonly OnThisMacRow[] | 
       detail: !account
         ? "Not connected"
         : account.status === "connected"
-          ? `Connected as ${account.handle ?? account.displayName}`
+          ? // The account's handle is an address: Messaging draws it as one, so it is not said here.
+            "Connected"
           : account.status === "paused"
             ? "Paused"
             : "Needs attention",
