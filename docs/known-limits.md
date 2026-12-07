@@ -26,6 +26,9 @@
   to the engine.** If the asking agent stops being able to ask for it while the sandbox builds, or
   the computer that holds Agent home goes to sleep, that build still commits. The commit checks
   that the asker still stands and that computer's Files switch.
+- **An install and a publish onto an existing plugin under one idempotency key are refused late.**
+  Whichever commits second is refused when it commits, not when it starts; an install refused
+  there reads as a storage error. Nothing of it is kept.
 - **Approving a workflow's start approves its run; narrowing the starter's access afterwards refuses its next step rather than asking.**
 - **Disconnecting an agent does not end what a plugin does with its own connection.** What a
   plugin does with its own connection is ended by disconnecting the plugin, not the agent that

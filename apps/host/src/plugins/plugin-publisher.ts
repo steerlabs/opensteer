@@ -452,13 +452,13 @@ export class PluginPublisher {
       for (const pluginId of await this.#plugins.drafts(owner))
         await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
       // A server not confirmed stopped, or a cloud copy not confirmed gone, keeps its plugin
-      // hidden for the next sweep.
+      // hidden for the next sweep, and says why.
       for (const pluginId of await this.#plugins.deleting(owner))
         await this.#removeHidden({
           owner,
           pluginId,
           command: { type: "plugins.remove", pluginId, idempotencyKey: `sweep:${pluginId}` },
-        }).catch(() => {});
+        }).catch(this.#options.onError);
     }
     const referenced = () => this.#plugins.referencedDigests();
     await this.#options.pages.collectGarbage(

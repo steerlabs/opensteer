@@ -559,9 +559,12 @@ test.each(["catalog", "url", "files"] as const)(
       ]);
     }
     if (kind === "url") {
-      // A reused key with a different source answers from the receipt and keeps its label.
+      // A reused key with a different source is another command: refused, and the label is kept.
       const relabel = { ...command, source: { kind: "catalog" as const, catalogId: "fixture" } };
-      expect(await freshOwnerApi().command(relabel, context)).toEqual(first);
+      await expect(freshOwnerApi().command(relabel, context)).rejects.toMatchObject({
+        code: "conflict",
+        message: "The idempotency key was already used for a different command",
+      });
       const [installed] = await service.list({}, owner);
       const version = { pluginId: installed!.id, version: installed!.activeVersion! };
       expect(
