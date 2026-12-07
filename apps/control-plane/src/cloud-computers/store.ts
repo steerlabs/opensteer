@@ -580,6 +580,13 @@ export class CloudComputerStore {
 
   async applyStripeEvent(event: StripeEvent): Promise<void> {
     await this.#db.transaction().execute(async (tx) => {
+      if (
+        event.operation !== "ignore" &&
+        event.operation !== "billing" &&
+        event.checkout.metadata.account_id === event.checkout.client_reference_id
+      ) {
+        await lockAccountDeploymentCapacity(tx, event.checkout.metadata.account_id);
+      }
       const recorded = await tx
         .insertInto("cloudComputerStripeEvents")
         .values({ id: event.id, type: event.type, receivedAt: this.#now() })
@@ -625,6 +632,16 @@ export class CloudComputerStore {
         .where("id", "=", accountId)
         .forNoKeyUpdate()
         .executeTakeFirst();
+      const owned =
+        owner && paid
+          ? await tx
+              .selectFrom("deployments")
+              .select("id")
+              .where("ownerAccountId", "=", accountId)
+              .orderBy("id", "asc")
+              .forKeyShare()
+              .executeTakeFirst()
+          : undefined;
       const attempt = await tx
         .selectFrom("cloudComputerCheckouts")
         .selectAll()
@@ -732,6 +749,9 @@ export class CloudComputerStore {
           .updateTable("cloudComputers")
           .where("id", "=", existing.id)
           .set({
+            ...(!existing.deploymentId && !existing.adoptDeploymentId && owned
+              ? { adoptDeploymentId: owned.id }
+              : {}),
             stripeCheckoutId: checkout.id,
             stripeCustomerId: payment.customer,
             stripeSubscriptionId: payment.subscription,
@@ -775,7 +795,7 @@ export class CloudComputerStore {
       await this.#createComputer(tx, {
         id,
         accountId,
-        adoptDeploymentId: attempt.adoptDeploymentId,
+        adoptDeploymentId: owned?.id ?? null,
         billing,
         renewsAt: subscriptionRenewal(subscription, billing),
         stripeCheckoutId: checkout.id,
@@ -2529,6 +2549,7 @@ export class CloudComputerStore {
     authorityEnvelope: HostDiscoveryEnvelope,
   ): Promise<void> {
     await this.#db.transaction().execute(async (tx) => {
+      await lockAccountDeploymentCapacity(tx, job.accountId);
       await tx
         .selectFrom("users")
         .select("id")
@@ -2551,18 +2572,26 @@ export class CloudComputerStore {
         row.deploymentId !== job.deploymentId ||
         row.accountId !== job.accountId ||
         row.tombstonedAt !== null ||
+        row.adoptDeploymentId !== null ||
         !row.sealedHostCredential
       )
         throw new CloudComputerClaimSupersededError();
       if (row.bootstrapReceiptAt) return;
       const now = this.#now();
       const deploymentId = DeploymentIdSchema.parse(job.deploymentId);
-      const listed = await tx
+      const matching = await tx
         .selectFrom("deployments")
-        .select(["canonicalOrigin", "hostKeyFingerprint", "ownerAccountId"])
-        .where("id", "=", deploymentId)
+        .select(["id", "canonicalOrigin", "hostKeyFingerprint", "ownerAccountId"])
+        .where((eb) =>
+          eb.or([eb("id", "=", deploymentId), eb("ownerAccountId", "=", job.accountId)]),
+        )
+        .orderBy("id", "asc")
         .forNoKeyUpdate()
-        .executeTakeFirst();
+        .execute();
+      const listed = matching.find((candidate) => candidate.id === deploymentId);
+      const existingOther = matching.find(
+        (candidate) => candidate.ownerAccountId === job.accountId && candidate.id !== deploymentId,
+      );
       if (listed && listed.ownerAccountId !== job.accountId)
         throw new ControlPlaneError("conflict", "This Home is already listed for another Account");
       // The owner's own listing is accepted only as this very Home with this very credential.
@@ -2586,7 +2615,7 @@ export class CloudComputerStore {
         )
           throw new ControlPlaneError("conflict", "This Home is already listed as another Home");
       }
-      if (!listed) {
+      if (!listed && !existingOther) {
         await tx
           .insertInto("deployments")
           .values({
@@ -2646,12 +2675,33 @@ export class CloudComputerStore {
         pinned.state !== "active" ||
         pinned.deletionRequestedAt ||
         pinned.tombstonedAt ||
+        pinned.adoptDeploymentId !== null ||
         pinned.deploymentId !== job.deploymentId ||
         pinned.hostKeyFingerprint !== job.hostKeyFingerprint ||
         pinned.sealedHostCredential !== row.sealedHostCredential
       )
         throw new CloudComputerClaimSupersededError();
       if (pinned.bootstrapReceiptAt) return;
+      if (!listed && existingOther) {
+        // The account already owns an Opensteer: adopt it instead of creating a second one.
+        await tx
+          .updateTable("cloudComputers")
+          .set({
+            adoptDeploymentId: existingOther.id,
+            deploymentId: null,
+            hostKeyFingerprint: null,
+            bootCompletedAt: null,
+            completedBootDigest: null,
+            bootstrapReceipt: null,
+            bootstrapReceiptAt: null,
+            restoreSnapshot: null,
+            claimNextAt: null,
+            updatedAt: now,
+          })
+          .where("id", "=", row.id)
+          .executeTakeFirstOrThrow();
+        return;
+      }
       await tx
         .updateTable("cloudComputers")
         .set({

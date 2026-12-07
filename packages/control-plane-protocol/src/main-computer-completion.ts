@@ -72,6 +72,19 @@ export type AccountDeploymentRestoreResponse = z.infer<
   typeof AccountDeploymentRestoreResponseSchema
 >;
 
+export const accountDeploymentAbandonPath = (deploymentId: string) =>
+  `/v1/account/deployments/${encodeURIComponent(deploymentId)}/abandon`;
+export const AccountDeploymentAbandonResponseSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("abandoned") }),
+  z.strictObject({
+    status: z.literal("lease-active"),
+    leaseEndsAt: z.iso.datetime({ offset: true }),
+  }),
+]);
+export type AccountDeploymentAbandonResponse = z.infer<
+  typeof AccountDeploymentAbandonResponseSchema
+>;
+
 /** The owner's own view of one transfer; `DELETE` cancels it before the flip. */
 export const accountTransferPath = (transferId: string) =>
   `/v1/account/transfers/${encodeURIComponent(transferId)}`;

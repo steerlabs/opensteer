@@ -256,7 +256,12 @@ export async function createControlPlaneServer(
   });
   registerNotificationRoutes(app, dependencies);
   if (dependencies.mainComputer)
-    registerMainComputerRoutes(app, dependencies.mainComputer, dependencies.authenticator);
+    registerMainComputerRoutes(
+      app,
+      dependencies.mainComputer,
+      dependencies.authenticator,
+      dependencies.connectLifecycle,
+    );
   if (dependencies.telemetry) {
     registerTelemetryRoutes(app, {
       store: dependencies.telemetry.store,

@@ -54,10 +54,10 @@ export interface AccountOpensteerExclusions {
  * that renews a Cloud Computer is that Cloud Computer.
  *
  * Every part is counted in one statement, so all of them read one snapshot.
- * Writers that move a slot from one part to another without the capacity lock
- * (a Cloud Computer's claim inserting its Deployment row, a paid checkout
- * becoming a Cloud Computer) do so in one transaction, so the snapshot sees the
- * slot on exactly one side of the move, never on neither.
+ * Writers that move a slot from one part to another (a Cloud Computer's claim
+ * inserting its Deployment row, a paid checkout becoming a Cloud Computer) also
+ * take the capacity lock and do so in one transaction, so no ordering can yield
+ * two Opensteers.
  */
 export async function accountOpensteerSlots(
   transaction: Transaction<ControlPlaneDatabaseSchema>,

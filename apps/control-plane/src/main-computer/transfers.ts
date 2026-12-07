@@ -35,7 +35,9 @@ import {
   type HostDiscoveryEnvelope,
 } from "@opensteer/deployment-authority";
 import { sql, type Kysely, type Transaction } from "kysely";
+import type { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { personalReachability, verifyHostEnvelope } from "../account/personal-host-proof.js";
+import { abandonDeployment } from "./abandon.js";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { lockConnectSession } from "../database/advisory-locks.js";
@@ -382,6 +384,18 @@ export class DeploymentTransferService {
         .execute();
       const opened = await lockTransfer(tx, id, deploymentId);
       return { status: "opened", ...(await restoreAnswer(tx, opened)) };
+    });
+  }
+
+  /** Removes a lost Opensteer with no completed backup once its lease has lapsed. */
+  abandon(
+    accountId: ControlPlaneAccountId,
+    deploymentId: DeploymentId,
+    connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff" | "revoke">,
+  ) {
+    return abandonDeployment(this.#database, accountId, deploymentId, {
+      ...(connectLifecycle ? { connectLifecycle } : {}),
+      now: this.#now,
     });
   }
 
@@ -816,6 +830,7 @@ export const leaseTransfer: LeaseTransferLookup = async (tx, deploymentId, epoch
     .where("deploymentId", "=", deploymentId)
     .where("kind", "=", "change")
     .where("fromEpoch", "=", epoch)
+    .orderBy(sql`case when state in ('preparing', 'ready') then 0 else 1 end`, "asc")
     .orderBy("createdAt", "desc")
     .limit(1)
     .executeTakeFirst();

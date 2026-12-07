@@ -338,4 +338,39 @@ describe("MainComputerLeaseKeeper", () => {
     expect(waiting).toEqual([{ computerId: "cc_bought", name: "Cloud Computer" }]);
     lease.close();
   });
+
+  it("stops for good when the Account rejects its credential with HTTP 401 (abandoned or removed)", async () => {
+    const { state, account, keeper: lease, standing, events } = keeper();
+    await lease.start();
+    expect(await standing()).toBe("ok");
+
+    vi.spyOn(account, "lease").mockRejectedValue(
+      new AccountRequestError({ request: "Lease API returned HTTP 401", status: 401 }),
+    );
+    await lease.renewNow();
+    expect(await standing()).toBe("moved");
+    expect(lease.superseded).toBe(true);
+    expect(state.row?.supersededEpoch).toBe(2);
+    expect(state.row?.leaseUntil).toBeNull();
+    expect(events.at(-1)).toBe("superseded:2:2");
+
+    const spy = vi.mocked(account.lease);
+    const attempts = spy.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * hostLeaseRenewIntervalMilliseconds);
+    expect(spy.mock.calls).toHaveLength(attempts);
+    lease.close();
+  });
+
+  it("keeps retrying on HTTP 409 (e.g. restore open) without marking itself superseded", async () => {
+    const { state, account, keeper: lease, standing } = keeper();
+    await lease.start();
+    vi.spyOn(account, "lease").mockRejectedValueOnce(
+      new AccountRequestError({ request: "Lease API returned HTTP 409", status: 409 }),
+    );
+    await lease.renewNow();
+    expect(lease.superseded).toBe(false);
+    expect(state.row?.supersededEpoch).toBeNull();
+    expect(await standing()).toBe("ok");
+    lease.close();
+  });
 });
