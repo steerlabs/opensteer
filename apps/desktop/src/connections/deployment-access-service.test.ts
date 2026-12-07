@@ -3809,9 +3809,50 @@ describe("the main computer", () => {
   });
 
   describe("with a marks file that can't be read", () => {
-    it("starts nothing while signed out, then once an account signs in, starts it and writes its marks anew", async () => {
+    /** This Mac's own Opensteer as the catalog lists it, as the account's list names it. */
+    const listedHere = (owner: { readonly issuer: string; readonly subject: string }) =>
+      deployment({
+        accountAccess: "owner",
+        accountOwner: owner,
+        id: readyPersonalStatus.deploymentId,
+        name: "Studio Mac",
+        onThisComputer: true,
+        source: "this-device",
+      });
+
+    it("starts nothing for a different account signing in, and leaves the file as it is", async () => {
       const here = readyPersonalStatus.deploymentId;
       const mac = mainComputer({
+        deployments: [listedHere(ada)],
+        link: "linked",
+        marks: "unreadable",
+        personal: { ...personalStatus, deploymentId: here },
+        reach: "connect",
+        signedIn: null,
+      });
+      await mac.start();
+      expect(mac.service.snapshot().mainComputer?.here).toBe("parked");
+      mac.fixture.emitAccount(signedInAccount(bea));
+      await settle();
+      await mac.service.mainComputerSettled();
+      await settle();
+      await mac.service.mainComputerSettled();
+      expect(mac.service.snapshot().mainComputer).toMatchObject({
+        accountKnown: true,
+        here: "other-account",
+        ownerEmail: null,
+      });
+      expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
+      expect(mac.port.marks.write).not.toHaveBeenCalled();
+      expect(mac.storedMarks()).toBe("unreadable");
+      expect(mac.link).not.toHaveBeenCalled();
+      mac.service.dispose();
+    });
+
+    it("starts it for the account whose list names it, and records that account as its owner", async () => {
+      const here = readyPersonalStatus.deploymentId;
+      const mac = mainComputer({
+        deployments: [listedHere(ada)],
         link: "linked",
         marks: "unreadable",
         personal: { ...personalStatus, deploymentId: here },
@@ -3820,22 +3861,44 @@ describe("the main computer", () => {
       });
       await mac.start();
       expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
-      expect(mac.service.snapshot().mainComputer?.here).toBe("parked");
       expect(mac.storedMarks()).toBe("unreadable");
       mac.fixture.emitAccount(signedInAccount(ada));
       await settle();
       await mac.service.mainComputerSettled();
+      await settle();
+      await mac.service.mainComputerSettled();
       expect(mac.fixture.ports.personal.start).toHaveBeenCalledTimes(1);
-      expect(mac.marks()).toEqual(marksFor(here));
-      // Its Host answers: it is Ada's, and that is what the marks say from now on.
+      expect(mac.marks()).toEqual(marksFor(here, { owner: { email: null, ...ada } }));
+      // Its Host answers: it is Ada's, as the account's list said.
       mac.fixture.emitPersonal(readyPersonalStatus);
       await settle();
       await mac.service.mainComputerSettled();
-      await settle();
-      await mac.service.mainComputerSettled();
-      expect(mac.marks()).toEqual(marksFor(here, { owner: { email: null, ...ada } }));
       expect(mac.service.snapshot().mainComputer?.here).toBe("main");
       expect(mac.link).not.toHaveBeenCalled();
+      mac.service.dispose();
+    });
+
+    it("stays stopped while the account's list can't be read, writing nothing", async () => {
+      const here = readyPersonalStatus.deploymentId;
+      const mac = mainComputer({
+        deployments: [listedHere(ada)],
+        link: "linked",
+        marks: "unreadable",
+        personal: { ...personalStatus, deploymentId: here },
+        reach: "connect",
+      });
+      mac.fixture.network.online = false;
+      (
+        mac.fixture.ports.directory.syncAccountDeployments as ReturnType<typeof vi.fn>
+      ).mockRejectedValue(new Error("The account list could not be read offline."));
+      await mac.start();
+      expect(mac.service.snapshot().mainComputer).toMatchObject({
+        accountKnown: false,
+        here: "parked",
+      });
+      expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
+      expect(mac.port.marks.write).not.toHaveBeenCalled();
+      expect(mac.storedMarks()).toBe("unreadable");
       mac.service.dispose();
     });
 

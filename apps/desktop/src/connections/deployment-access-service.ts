@@ -296,7 +296,8 @@ export class DeploymentAccessService {
           },
           recordOwner: async (owner, current) => {
             const local = this.#local;
-            if (!local || !current()) return;
+            // Unreadable marks are replaced only by a start the account's list backs.
+            if (!local || !current() || this.#marks === "unreadable") return;
             await this.#writeMarks({
               ...this.#currentMarks(local.deploymentId),
               owner: { email: owner.email, issuer: owner.issuer, subject: owner.subject },
@@ -1782,10 +1783,26 @@ export class DeploymentAccessService {
             .map(({ deploymentId, name }) => ({ deploymentId, name })),
         ]
       : [];
+    const accountKnown = this.#accountListKnown(who);
+    // Read from the same list as `ownedElsewhere`, and only once it is known for this account:
+    // the evidence that starts this Mac's Opensteer when its marks can't be read.
+    const ownedHere =
+      who !== null &&
+      local !== null &&
+      accountKnown &&
+      (this.#catalog.deployments.some(
+        (deployment) =>
+          deployment.id === local.deploymentId &&
+          deployment.accountAccess === "owner" &&
+          (!deployment.accountOwner || sameIdentity(deployment.accountOwner, who)),
+      ) ||
+        this.#unavailable.some(
+          (entry) => entry.accountAccess === "owner" && entry.deploymentId === local.deploymentId,
+        ));
     const refusalKey = this.#refusalKey();
     return {
       account: who ? { email: this.#account.email ?? null, ...who } : null,
-      accountKnown: this.#accountListKnown(who),
+      accountKnown,
       link: this.#personalLink,
       local,
       localReady:
@@ -1795,6 +1812,7 @@ export class DeploymentAccessService {
       marks: this.#marks,
       online: this.#ports.places.online(),
       ownedElsewhere,
+      ownedHere,
       refused: refusalKey !== null && refusalKey === this.#refusedFor,
     };
   }
@@ -1823,7 +1841,8 @@ export class DeploymentAccessService {
     const port = this.#ports.mainComputer;
     const local = this.#local;
     const who = accountIdentity(this.#account);
-    if (!port || !local || !who) return null;
+    // Unreadable marks mean it was never started here: nothing to stop, and the file stays.
+    if (!port || !local || !who || this.#marks === "unreadable") return null;
     if (mainComputerStanding(this.#mainComputerFacts()).here !== "main") return null;
     // Marked before it stops, so a quit or crash partway still comes back stopped, waiting
     // for this account, never running as nobody's; and marked as signing out, so the launch
@@ -1845,13 +1864,24 @@ export class DeploymentAccessService {
 
   /**
    * The account that Sign out stopped this Mac's Opensteer for signed in again: start it. Also
-   * what an account signing in does for one whose marks can't be read: fresh, valid marks are
-   * written (not parked, not retired), and its Host, once it answers, says whose it is.
+   * what the account does for one whose marks can't be read once its own known list names it as
+   * the account's: fresh marks recording that account as its owner replace the unreadable file.
+   * Without that evidence the file is left as it is and nothing starts.
    */
   async #resumeParked(): Promise<void> {
     const local = this.#local;
     if (!local) return;
-    await this.#writeMarks({ ...this.#currentMarks(local.deploymentId), parked: null });
+    if (this.#marks === "unreadable") {
+      const facts = this.#mainComputerFacts();
+      if (!facts.account || !facts.ownedHere) return;
+      const { email, issuer, subject } = facts.account;
+      await this.#writeMarks({
+        ...emptyMarks(local.deploymentId),
+        owner: { email, issuer, subject },
+      });
+    } else {
+      await this.#writeMarks({ ...this.#currentMarks(local.deploymentId), parked: null });
+    }
     if (this.#catalog.selectedDeploymentId === local.deploymentId) {
       this.#pendingAttachmentDeploymentId = local.deploymentId;
       this.#interactiveAttachment = false;
