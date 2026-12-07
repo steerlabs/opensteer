@@ -201,6 +201,16 @@ public final class IdentityStore {
       runnerId: identity.runnerId, sessionId: sessionId, issuedAt: issuedAt))
   }
 
+  /// A presence proof for one command in a session on the Deployment this identity was added to.
+  public func signPresence(deploymentId: String, sessionId: String, command: String, inputDigest: String, issuedAt: String) throws -> String {
+    lock.lock(); defer { lock.unlock() }
+    guard let identity = try load(), identity.state == .enrolled,
+      identity.browserErasurePending != true else { throw IdentityStoreError.notPrepared }
+    guard identity.deploymentId == deploymentId else { throw IdentityStoreError.wrongDeployment }
+    return try IphoneProofs.presence(try runnerKey(), deploymentId: deploymentId, sessionId: sessionId,
+      command: command, inputDigest: inputDigest, issuedAt: issuedAt)
+  }
+
   public func load() throws -> PersistedIphoneIdentity? {
     lock.lock(); defer { lock.unlock() }
     guard let bytes = try record.read() else {

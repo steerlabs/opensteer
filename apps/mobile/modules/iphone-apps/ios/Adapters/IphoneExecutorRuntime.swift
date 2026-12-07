@@ -377,6 +377,15 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     return ["runnerId": signed.runnerId, "issuedAt": issuedAt, "signature": signed.signature]
   }
 
+  func signPresence(deploymentId: String, sessionId: String, command: String, inputDigest: String) throws -> [String: String] {
+    lock.lock(); defer { lock.unlock() }
+    guard let storage else { throw IdentityStoreError.missingIdentity }
+    let issuedAt = ISO8601DateFormatter.leave.string(from: Date())
+    let signature = try storage.signPresence(deploymentId: deploymentId, sessionId: sessionId,
+      command: command, inputDigest: inputDigest, issuedAt: issuedAt)
+    return ["issuedAt": issuedAt, "signature": signature]
+  }
+
   func disconnect() -> [String: String?] {
     IphoneBrowserTransport.shared.offline(reason: "enrollment-removed")
     lock.lock()
