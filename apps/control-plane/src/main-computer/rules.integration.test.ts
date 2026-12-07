@@ -13,6 +13,7 @@ import { MainComputerLeaseStore } from "./lease.js";
 import {
   bearer,
   completionRequest,
+  endLease,
   insertAccount,
   insertMacDeployment,
   resetDatabase,
@@ -183,6 +184,31 @@ integration("main computer rules", () => {
     await expect(
       lease.renew(bearer(moved.deploymentCredential), renewal(third, 3)),
     ).resolves.toMatchObject({ status: "current", epoch: 3 });
+
+    // Restore is refused while the lease is live, and opens only once the lease runs out.
+    await expect(transfers.restore(owner, host.deploymentId)).resolves.toMatchObject({
+      status: "lease-active",
+    });
+    await endLease(database, host.deploymentId);
+    const restored = await transfers.restore(owner, host.deploymentId);
+    expect(restored.status).toBe("opened");
+    // While the restore is open, the old main computer cannot re-acquire its lease.
+    await expect(
+      lease.renew(bearer(moved.deploymentCredential), renewal(third, 3)),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-restore-open" });
+    const restoreTransferId = restored.status === "opened" ? restored.transfer.transferId : "";
+    const restoreClaim = await transfers.claimForMac(owner, restoreTransferId, {
+      claimantKey: randomBytes(32).toString("base64url"),
+    });
+    // Completing from a stale from-epoch never flips.
+    await database
+      .updateTable("deployments")
+      .set({ epoch: 4 })
+      .where("id", "=", host.deploymentId)
+      .execute();
+    await expect(
+      transfers.complete(restoreTransferId, completionRequest(restoreClaim, testHost(host.deploymentId))),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-epoch-moved" });
   });
 
   it("leaves a superseded instance unable to back up, move, renew, or reach Connect", async () => {
@@ -213,11 +239,29 @@ integration("main computer rules", () => {
     await expect(
       backups.signPart(bearer(credential), uploading.backupId, { partNumber: 1 }),
     ).rejects.toMatchObject(unauthorized);
+    await expect(
+      backups.complete(bearer(credential), uploading.backupId, {
+        parts: [{ partNumber: 1, etag: '"deadbeef"' }],
+        sizeBytes: 32,
+        manifest: {
+          archiveId: crypto.randomUUID(),
+          createdAt: clock.toISOString(),
+          quiesced: false,
+          sourceEpoch: 1,
+          hostVersion: "1.0.0",
+          postgresMajor: 17,
+          latestMigration: "0001_baseline",
+        },
+      }),
+    ).rejects.toMatchObject(unauthorized);
     await expect(backups.abort(bearer(credential), uploading.backupId)).rejects.toMatchObject(
       unauthorized,
     );
     await expect(
       transfers.begin(bearer(credential), { ...fence(host, 1), target: device }),
+    ).rejects.toMatchObject(unauthorized);
+    await expect(
+      transfers.attachArchive(bearer(credential), transferId, { backupId: uploading.backupId }),
     ).rejects.toMatchObject(unauthorized);
     await expect(transfers.cancelBySource(bearer(credential), transferId)).rejects.toMatchObject(
       unauthorized,
@@ -263,6 +307,21 @@ integration("main computer rules", () => {
     await expect(
       backups.signPart(bearer(strangerMac.credential), backupId, { partNumber: 1 }),
     ).rejects.toMatchObject(notFound);
+    await expect(
+      backups.complete(bearer(strangerMac.credential), backupId, {
+        parts: [{ partNumber: 1, etag: '"deadbeef"' }],
+        sizeBytes: 32,
+        manifest: {
+          archiveId: crypto.randomUUID(),
+          createdAt: clock.toISOString(),
+          quiesced: true,
+          sourceEpoch: 1,
+          hostVersion: "1.0.0",
+          postgresMajor: 17,
+          latestMigration: "0001_baseline",
+        },
+      }),
+    ).rejects.toMatchObject(notFound);
     await expect(backups.abort(bearer(strangerMac.credential), backupId)).rejects.toMatchObject(
       notFound,
     );
@@ -297,20 +356,45 @@ integration("main computer rules", () => {
   it("makes a forgotten backup unreadable: its row, its key and its bytes all go", async () => {
     const owner = await insertAccount(database);
     const { host, credential } = await insertMacDeployment(database, owner);
-    const { claim, backupId } = await claimedChange(owner, credential, host, 1);
+    const { transferId, claim, backupId } = await claimedChange(owner, credential, host, 1);
+    const stored = await database
+      .selectFrom("deploymentBackups")
+      .select("wrappedKey")
+      .where("id", "=", backupId)
+      .executeTakeFirstOrThrow();
     expect(storage.get(claim.archive.url)).toBeDefined();
 
     await database.deleteFrom("deploymentBackups").where("id", "=", backupId).execute();
-    await backups.sweep();
-    // The signed URL the claimer held now reads nothing, and no row keeps the wrapped key.
-    expect(storage.get(claim.archive.url)).toBeUndefined();
+    // Before storage erasure even runs, no wrapped key remains anywhere in the database and
+    // claiming the transfer can no longer recover a key.
     expect(
       await database
         .selectFrom("deploymentBackups")
-        .select("id")
+        .selectAll()
         .where("deploymentId", "=", host.deploymentId)
         .execute(),
     ).toEqual([]);
+    const purgesBeforeSweep = await database
+      .selectFrom("deploymentBackupPurges")
+      .selectAll()
+      .execute();
+    const transfersAfterDelete = await database
+      .selectFrom("deploymentTransfers")
+      .selectAll()
+      .where("id", "=", transferId)
+      .execute();
+    expect(JSON.stringify(purgesBeforeSweep)).not.toContain(stored.wrappedKey);
+    expect(JSON.stringify(transfersAfterDelete)).not.toContain(stored.wrappedKey);
+    await expect(
+      transfers.claimForMac(owner, transferId, {
+        claimantKey: randomBytes(32).toString("base64url"),
+        deviceId: device.deviceId,
+      }),
+    ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-transfer-not-ready" });
+
+    await backups.sweep();
+    // After the sweep, the stored bytes are erased too.
+    expect(storage.get(claim.archive.url)).toBeUndefined();
     expect(await database.selectFrom("deploymentBackupPurges").selectAll().execute()).toEqual([]);
   });
 });
