@@ -2952,8 +2952,10 @@ describeStore("an external agent's direct work through sessions", (it) => {
           },
         },
       });
-      const discovered = s.call("discover", {});
-      await reading.promise;
+      const discovered = s.call("discover", { id: createId("tab") });
+      expect(
+        await Promise.race([reading.promise.then(() => true), discovered.then(() => false)]),
+      ).toBe(true);
       const change = commands(storeFixture, s.f.userId, {
         afterStop: (connectionId, reason, cause) =>
           s.sessions.closeConnection(
