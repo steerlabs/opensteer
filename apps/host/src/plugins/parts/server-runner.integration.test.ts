@@ -32,16 +32,16 @@ it("reconciles launch, attach and start after a real Runner reconnects", async (
   });
 
   const servers = {
-    launch: { kind: "launch", launch: { command: "node", args: ["-e", stdio] } },
-    attach: { kind: "attach", url: `${attachOrigin}/mcp` },
+    launch: { kind: "launch" as const, launch: { command: "node", args: ["-e", stdio] } },
+    attach: { kind: "attach" as const, url: `${attachOrigin}/mcp` },
     start: {
-      kind: "start",
+      kind: "start" as const,
       source: "source",
       start: "node plugin.cjs",
       page: true,
       mcpPath: "/mcp",
     },
-  } as const;
+  };
   const pluginIds = new Map<string, string>();
   const ping = (pluginId: string) =>
     host.api["plugins.call"]({ pluginId, tool: "ping", input: {}, idempotencyKey: randomUUID() });
