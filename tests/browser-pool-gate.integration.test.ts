@@ -5398,30 +5398,32 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
     try {
       executed.length = 0;
       const privateErr = await tabHandlers
-        .tab_open({
+        .command(
           caller,
-          input: {
+          { kind: "binding", bindingId: caller.key },
+          {
+            type: "tab.open",
             target: { kind: "page", profileId: privateProfile.id, url: "https://example.com/" },
           },
-          operationKey: `v8-private-${randomUUID()}`,
-        })
+        )
         .catch((error: unknown) => error);
       privateStatements = [...executed];
       privateFailure = agentToolFailure(privateErr, "write", undefined, true);
 
       executed.length = 0;
       const missingErr = await tabHandlers
-        .tab_open({
+        .command(
           caller,
-          input: {
+          { kind: "binding", bindingId: caller.key },
+          {
+            type: "tab.open",
             target: {
               kind: "page",
               profileId: missingProfileId,
               url: "https://example.com/",
             },
           },
-          operationKey: `v8-missing-${randomUUID()}`,
-        })
+        )
         .catch((error: unknown) => error);
       missingStatements = [...executed];
       missingFailure = agentToolFailure(missingErr, "write", undefined, true);
@@ -5471,13 +5473,14 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
     // stopped-Run tool refusal ("Run tool authority has ended", forbidden) with no advice.
     const resume = holdResume(j.controller);
     const waitingTabOpen = tabHandlers
-      .tab_open({
+      .command(
         caller,
-        input: {
+        { kind: "binding", bindingId: caller.key },
+        {
+          type: "tab.open",
           target: { kind: "page", profileId: j.profile!.id, url: "https://example.com/" },
         },
-        operationKey: `v9-stop-wait-${randomUUID()}`,
-      })
+      )
       .catch((error: unknown) => error);
     await resume.seen;
     await home.service.detachAgentSessionsForBinding(`run:${j.task.runId}`);
