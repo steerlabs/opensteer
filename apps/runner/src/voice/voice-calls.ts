@@ -1,5 +1,6 @@
 import { stripRefs } from "@opensteer/shared/stripRefs";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdirSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { OpensteerError, type UserId, type RunId } from "@opensteer/core";
 import { Deferred, type HarnessVoiceCall } from "@opensteer/harness";
@@ -50,7 +51,8 @@ export class VoiceCalls {
     return this.#ready;
   }
   async #sweep(): Promise<void> {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    // Create the directory before yielding so startup cannot recreate state being removed.
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     for (const entry of await readdir(this.directory))
       if (entry.startsWith("call-"))
         await rm(join(this.directory, entry), { recursive: true, force: true });
