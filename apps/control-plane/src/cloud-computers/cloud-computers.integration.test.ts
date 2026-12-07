@@ -3884,7 +3884,8 @@ integration("Cloud Computer Account service", () => {
       expect(await slots(account.id)).toBe(1);
 
       // The link holds the capacity lock and stops right after its first count of owned
-      // Deployments. The claim, which never takes that lock, commits the Deployment row there.
+      // Deployments. The claim takes the same capacity lock, so it waits for the link to settle
+      // and neither ordering can ever admit a second Opensteer.
       const pause = new PauseAfterFirstDeploymentCount();
       const paused = new PersonalRemoteAccountService({
         auth,
@@ -3897,12 +3898,13 @@ integration("Cloud Computer Account service", () => {
       const linking = linkMac(account.id, paused);
       linking.catch(() => undefined);
       await pause.reached;
-      expect(
-        await claimer(fakeHome({ hostname: computer.hostname, boot: booted }).fetch).runOnce(),
-      ).toBe(1);
+      const claiming = claimer(
+        fakeHome({ hostname: computer.hostname, boot: booted }).fetch,
+      ).runOnce();
       pause.release();
 
       await expect(linking).rejects.toMatchObject(macRefusal);
+      await expect(claiming).resolves.toBe(1);
       expect(await slots(account.id)).toBe(1);
       await expect(directory.listDeployments(account.id)).resolves.toHaveLength(1);
       await expect(
@@ -3914,7 +3916,7 @@ integration("Cloud Computer Account service", () => {
       ).resolves.toEqual([]);
     });
 
-    it("re-claims a replaced Cloud Computer for an Account that kept a Mac from before the cap", async () => {
+    it("adopts the account's existing Opensteer instead of creating a second when a replaced Cloud Computer claims", async () => {
       const account = await createAccount();
       const order = purchase(account.id);
       expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
@@ -3925,9 +3927,8 @@ integration("Cloud Computer Account service", () => {
         .where("accountId", "=", account.id)
         .executeTakeFirstOrThrow();
       await claim(id);
-      // As a release before the cap left it: a Mac owned alongside the Cloud Computer.
+      // Suppose another Opensteer is already present when the Cloud Computer is replaced.
       const mac = await ownedMac(account.id);
-      expect(await slots(account.id)).toBe(2);
       const owned = () =>
         database
           .selectFrom("deployments")
@@ -3936,24 +3937,20 @@ integration("Cloud Computer Account service", () => {
           .orderBy("id")
           .execute()
           .then((rows) => rows.map((row) => row.id));
-      const listedAs = () =>
-        database
-          .selectFrom("cloudComputers")
-          .select("deploymentId")
-          .where("id", "=", id)
-          .executeTakeFirstOrThrow()
-          .then((row) => row.deploymentId!);
       const first = (await getDesired(id))!;
-      await expect(owned()).resolves.toEqual([await listedAs(), mac].sort());
 
-      // Replacing it forgets its Deployment row; the Cloud Computer still holds that slot and
-      // its replacement claims a Deployment again without any capacity check.
+      // Replacing it forgets its Deployment row; when the replacement claims, it sees the Mac's
+      // Opensteer under lock and switches to waiting-for-opensteer rather than creating a second.
       await cloud.mutate(id, "replace", undefined, "aabbccdd");
       await expect(owned()).resolves.toEqual([mac]);
-      expect(await slots(account.id)).toBe(2);
       await bootReplacement(id, first);
-      await expect(owned()).resolves.toEqual([await listedAs(), mac].sort());
-      expect(await slots(account.id)).toBe(2);
+      await expect(owned()).resolves.toEqual([mac]);
+      expect(await slots(account.id)).toBe(1);
+      expect(await cloud.show(id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: mac,
+      });
+      await expect(cloud.claimDue()).resolves.toBeUndefined();
     });
 
     it("refuses a checkout before Stripe while a Mac is linking the Account's Opensteer", async () => {
@@ -4503,25 +4500,118 @@ integration("Cloud Computer Account service", () => {
       }
     });
 
-    it("never refuses fulfillment or the claim on capacity once a checkout is paid", async () => {
+    it("adopts a Mac's Opensteer when the purchase started before the Mac linked and was paid after", async () => {
       const account = await createAccount();
       const order = purchase(account.id);
       expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
-      // Something already over the cap, as an Account from before it could be.
-      await ownedMac(account.id);
+      // The Mac's Opensteer appears while the checkout is open, before Stripe pays.
+      const mac = await ownedMac(account.id);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const bought = await database
+        .selectFrom("cloudComputers")
+        .select(["id", "adoptDeploymentId", "deploymentId"])
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      expect(bought.adoptDeploymentId).toBe(mac);
+      expect(bought.deploymentId).toBeNull();
+      const computer = (await getDesired(bought.id))!;
+      const booted = await bootable(computer);
+      expect(booted.adoptsDeploymentId).toBe(mac);
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: mac,
+      });
+      await expect(cloud.claimDue()).resolves.toBeUndefined();
+      await expect(
+        database
+          .selectFrom("deployments")
+          .select("id")
+          .where("ownerAccountId", "=", account.id)
+          .execute(),
+      ).resolves.toEqual([{ id: mac }]);
+      expect(await slots(account.id)).toBe(1);
+    });
+
+    it("adopts an existing Opensteer at recordClaim if one appeared after payment and before claim", async () => {
+      const account = await createAccount();
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
       expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
       const { id } = await database
         .selectFrom("cloudComputers")
         .select("id")
         .where("accountId", "=", account.id)
         .executeTakeFirstOrThrow();
-      await claim(id);
-      expect((await cloud.show(id, account.id)).status).toBe("ready");
-      // The claim listed the Cloud Computer although the Account was already over the cap.
-      await expect(directory.listDeployments(account.id)).resolves.toMatchObject([
-        { name: "Cloud Computer" },
+      const computer = (await getDesired(id))!;
+      const booted = await bootable(computer);
+      expect((await complete(computer)).statusCode).toBe(200);
+      expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
+
+      // A Mac's Opensteer appears before the claim records its Deployment.
+      const mac = await ownedMac(account.id);
+      expect(
+        await claimer(fakeHome({ hostname: computer.hostname, boot: booted }).fetch).runOnce(),
+      ).toBe(1);
+
+      const updated = await database
+        .selectFrom("cloudComputers")
+        .select(["adoptDeploymentId", "deploymentId", "hostKeyFingerprint", "bootstrapReceiptAt"])
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      expect(updated).toEqual({
+        adoptDeploymentId: mac,
+        deploymentId: null,
+        hostKeyFingerprint: null,
+        bootstrapReceiptAt: null,
+      });
+      expect(await cloud.show(id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: mac,
+      });
+      await expect(
+        database
+          .selectFrom("deployments")
+          .select("id")
+          .where("ownerAccountId", "=", account.id)
+          .execute(),
+      ).resolves.toEqual([{ id: mac }]);
+      expect(await slots(account.id)).toBe(1);
+      await expect(cloud.claimDue()).resolves.toBeUndefined();
+    });
+
+    it("never creates two Cloud Computers or two Opensteers when two purchases race", async () => {
+      const account = await createAccount();
+      const first = purchase(account.id);
+      const second = purchase(account.id);
+      const [firstStart, secondStart] = await Promise.all([
+        startCheckout(account, first.requestId),
+        startCheckout(account, second.requestId),
       ]);
-      expect(await slots(account.id)).toBe(2);
+      const statuses = [firstStart.statusCode, secondStart.statusCode].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 409]);
+      const winner = firstStart.statusCode === 200 ? first : second;
+      const loser = winner === first ? second : first;
+      const [firstPaid, secondPaid] = await Promise.all([
+        webhook("checkout.session.completed", winner.session),
+        webhook("checkout.session.completed", loser.session),
+      ]);
+      expect(firstPaid.statusCode).toBe(200);
+      expect(secondPaid.statusCode).toBe(200);
+      const computers = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .execute();
+      expect(computers).toHaveLength(1);
+      await claim(computers[0]!.id);
+      await expect(
+        database
+          .selectFrom("deployments")
+          .select("id")
+          .where("ownerAccountId", "=", account.id)
+          .execute(),
+      ).resolves.toHaveLength(1);
+      expect(await slots(account.id)).toBe(1);
     });
 
     it("re-checks out its own claimed Cloud Computer after its subscription ended", async () => {
