@@ -214,6 +214,11 @@ interface ConnectionOAuthOptions {
   readonly store: AgentConnectionStore;
   readonly signingKey: KeyObject;
   readonly verificationKey: KeyObject;
+  /**
+   * The public keys of the Host instances that ran this Deployment before it moved to this
+   * computer: a client they registered keeps working, so its agent need not connect again.
+   */
+  readonly predecessorVerificationKeys?: readonly KeyObject[];
   readonly now?: () => number;
   readonly onMaintenanceChanged?: () => void;
   /**
@@ -384,11 +389,14 @@ export class ConnectionOAuth {
       extra ||
       clientId.length > 16_384 ||
       !/^[A-Za-z0-9_-]+$/.test(signature) ||
-      !verify(
-        null,
-        Buffer.from(`opensteer-mcp-client-v1.${body}`),
-        this.#options.verificationKey,
-        Buffer.from(signature, "base64url"),
+      ![this.#options.verificationKey, ...(this.#options.predecessorVerificationKeys ?? [])].some(
+        (key) =>
+          verify(
+            null,
+            Buffer.from(`opensteer-mcp-client-v1.${body}`),
+            key,
+            Buffer.from(signature, "base64url"),
+          ),
       )
     )
       throw new ConnectionOAuthError("invalid_client");

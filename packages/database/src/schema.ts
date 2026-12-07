@@ -159,6 +159,17 @@ export interface DeploymentTable {
   createdAt: Timestamp;
   updatedAt: Timestamp;
   deploymentShape: JsonColumn<DeploymentShape>;
+  /** Raised by each adoption on another computer; starts at 1. */
+  epoch: Generated<number>;
+}
+
+/** A Host instance that ran this Deployment before an adoption moved it to another computer. */
+export interface DeploymentPredecessorTable {
+  hostInstanceId: HostInstanceId;
+  epoch: number;
+  /** Public keys only: what that Host signed long-lived credentials with. */
+  verificationKeys: JsonColumn<readonly { readonly algorithm: "Ed25519"; readonly spki: string }[]>;
+  supersededAt: Timestamp;
 }
 
 export interface UserTable {
@@ -1463,7 +1474,8 @@ export interface AutomationFailureNoticeTable {
     | "overran-schedule"
     | "watch-crash-loop"
     | "watch-halted"
-    | "outcome-unknown";
+    | "outcome-unknown"
+    | "skipped-after-restore";
   detail: string;
   attempts: Generated<number>;
   nextAttemptAt: Generated<Date>;
@@ -2252,6 +2264,7 @@ export interface DatabaseSchema {
   computerUseStops: ComputerUseStopTable;
   computerAppSetupRequests: ComputerAppSetupRequestTable;
   deployments: DeploymentTable;
+  deploymentPredecessors: DeploymentPredecessorTable;
   users: UserTable;
   authAccounts: AuthAccountTable;
   authSessions: AuthSessionTable;
@@ -2546,6 +2559,8 @@ export interface PersonalSettingsTable {
   ownerId: UserId;
   agentHomeComputerId: RunnerId;
   agentHomePath: string;
+  /** Set by adoption: the Agent home moves to the new main computer once it reports one. */
+  agentHomeRebind: Generated<boolean>;
   voiceThreadId: ThreadId | null;
   quietTaskDays: QuietTaskDays;
   executionPreferences: JsonColumn<ExecutionPreferences>;

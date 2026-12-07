@@ -113,6 +113,8 @@ import {
   reportAgentHomeInstructions,
   reportAgentHomeSkills,
   ensureDeployment,
+  assertNoUnfinishedDeploymentAdoption,
+  deploymentPredecessorVerificationKeys,
 } from "@opensteer/database";
 import { hostExposurePolicy, localMachineOwnerEmail } from "@opensteer/core";
 import { RequestHold } from "../mcp/request-hold.js";
@@ -125,7 +127,7 @@ import { ThreadService } from "../threads/thread-service.js";
 import { ConnectionOAuth, connectionCommandEffects } from "../mcp/connections/index.js";
 import { AgentDirectoryCache } from "../mcp/connections/agent-directory.js";
 import { AgentConnectionStore, recoverAssignmentResultWaits } from "@opensteer/database";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, createPublicKey, randomUUID } from "node:crypto";
 import { personalHomeKind, personalHomeKindOption } from "./home-kind.js";
 import { HomeProblems, problemReportDestination } from "../problems/home-problems.js";
 import { withFolderPluginPackage } from "../local-servers/folder-plugin-package.js";
@@ -613,6 +615,8 @@ export async function createHostRuntime(
   try {
     // One Host process owns a Home's database.
     authorityLease = await acquireDeploymentAuthorityLease(database);
+    // Never migrate or start a database a move to this computer left half done.
+    await assertNoUnfinishedDeploymentAdoption(database);
     // Conversion must finish before startup reads or creates a Deployment.
     await withUpgradeHeartbeat(
       () =>
@@ -861,6 +865,10 @@ export async function createHostRuntime(
       store: connectionStore,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
+      predecessorVerificationKeys: (await deploymentPredecessorVerificationKeys(database)).map(
+        (key) =>
+          createPublicKey({ key: Buffer.from(key.spki, "base64url"), format: "der", type: "spki" }),
+      ),
       onMaintenanceChanged: () => connectionMaintenance?.wake(),
       // Coalesced by the OAuth server: a flood of sign-ins is one notice a second.
       onPendingChanged: () => realtime.broadcast({ type: "host.connections-changed" }),

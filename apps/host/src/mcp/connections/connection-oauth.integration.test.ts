@@ -23,7 +23,13 @@ import { ownTestDatabaseProducer } from "@opensteer/database/test-support/databa
 import { IdentityService } from "@opensteer/identity";
 import { rpcSuccess, type HostApiHandlers } from "@opensteer/protocol";
 import Fastify from "fastify";
-import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import {
+  createHash,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  type KeyObject,
+} from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { HostAuthenticator } from "../../identity/auth.js";
 import { registerHostApi } from "../../server/host-api-registration.js";
@@ -60,6 +66,8 @@ async function fixture(
   options: {
     readonly directory?: AgentDirectoryDocument | null;
     readonly admit?: ConnectionRoutesOptions["admit"];
+    /** Public keys of the Host instances that ran this Deployment before it moved here. */
+    readonly predecessorVerificationKeys?: readonly KeyObject[];
   } = {},
 ) {
   const fixture = await createStoreFixture();
@@ -114,6 +122,9 @@ async function fixture(
       store: connections,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
+      ...(options.predecessorVerificationKeys
+        ? { predecessorVerificationKeys: options.predecessorVerificationKeys }
+        : {}),
       now: () => now,
       statusWaitMs: 2_000,
       onPendingChanged: () => {
@@ -685,6 +696,28 @@ integration("external MCP OAuth over HTTP", () => {
       expect(refused.json()).toEqual({ error: "invalid_target" });
       expect((await f.exchange(grant)).json()).toEqual({ error: "invalid_grant" });
     }
+  });
+
+  it("keeps a client registered by a Host this Deployment moved from, and no other", async () => {
+    const previous = generateKeyPairSync("ed25519");
+    const f = await fixture({ predecessorVerificationKeys: [previous.publicKey] });
+    const registeredBefore = (key: KeyObject) =>
+      new ConnectionOAuth({
+        deploymentId: createId("deployment"),
+        store: f.connections,
+        signingKey: key,
+        verificationKey: previous.publicKey,
+      }).register(origin, { client_name: "Earlier agent", redirect_uris: [redirectUri] }).client_id;
+    const clientId = registeredBefore(previous.privateKey);
+    const token = await f.exchange(await f.authorize("approval-required", { clientId }));
+    expect(token.statusCode, token.body).toBe(200);
+    const refreshed = await f.refresh({ refreshToken: token.json().refresh_token, clientId });
+    expect(refreshed.statusCode, refreshed.body).toBe(200);
+
+    const stranger = registeredBefore(generateKeyPairSync("ed25519").privateKey);
+    const { authorization } = await f.request({ clientId: stranger });
+    expect(authorization.statusCode).toBe(400);
+    expect(authorization.json()).toEqual({ error: "invalid_client" });
   });
 
   it("grants a refreshable connection for no scope, opensteer or offline_access", async () => {

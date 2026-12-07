@@ -18,6 +18,7 @@ export * from "./integration-platform-store.js";
 export { listIntegrationConnections } from "./integration-connections.js";
 export * from "./integration-connections.js";
 export * from "./migrations.js";
+export * from "./deployment-adoption.js";
 export * from "./notification-state.js";
 export * from "./owner-profile-store.js";
 export * from "./notification-store.js";

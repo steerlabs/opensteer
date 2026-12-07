@@ -4313,7 +4313,7 @@ async function principalIdForUser(transaction: Transaction<DatabaseSchema>, user
 function validateSource(source: TriggerSource): void {
   if (source.kind === "schedule") validateTriggerSchedule(source.schedule);
 }
-function resumedScheduleFireAt(
+export function resumedScheduleFireAt(
   schedule: Extract<
     TriggerSource,
     {

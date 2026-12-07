@@ -1,4 +1,5 @@
 import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
+import { deploymentTransferMigrationName } from "./deployment-transfer-migration.js";
 import { assignmentCancellationMigrationName } from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { RequestSchema, TabIdSchema, createId } from "@opensteer/core";
@@ -180,6 +181,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         taskWorkMigrationName,
         assignmentCancellationMigrationName,
         removeChromeTabsMigrationName,
+        deploymentTransferMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
