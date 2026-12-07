@@ -24,7 +24,6 @@ import {
   preparingPlacement,
   resolveComposerExecution,
   usageLimitNotice,
-  type ExecutionComputer,
   type ExecutionSelection,
   type HostClient,
   type HostSnapshot,
@@ -79,7 +78,6 @@ import { AppText, DisplayTitle, type HeroSize } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
 import { useReadingColumn } from "../ui/screen.js";
 import { ComposerPills } from "./composer-pills.js";
-import { ComputerPill } from "./computer-pill.js";
 import { UsageNotice } from "./usage-notice.js";
 import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
 import {
@@ -436,14 +434,6 @@ export function FirstMessageComposer(props: {
   readonly blocker: FirstMessageBlocker | null;
   /** What scrolls above the composer: the invitation and its notices. */
   readonly children: ReactNode;
-  /** Shown beside the AI pill only when more than one computer can run tasks. */
-  readonly computerPicker?:
-    | {
-        readonly computers: readonly ExecutionComputer[];
-        readonly onSelect: (environmentId: string) => void;
-        readonly selectedEnvironmentId: string | null;
-      }
-    | undefined;
   /** The draft store and key backing this first message, so dictation saves durably. */
   readonly draft?: { readonly drafts: ThreadDraftStore; readonly key: string } | undefined;
   readonly held: boolean;
@@ -874,22 +864,9 @@ export function FirstMessageComposer(props: {
                   owner={owner}
                   snapshot={speech.snapshot}
                 />
-              ) : !open ? undefined : props.computerPicker &&
-                props.computerPicker.computers.length > 1 ? (
-                <View style={styles.pillsRow}>
-                  <View style={styles.pillsPrimary}>{pills}</View>
-                  <ComputerPill
-                    computers={props.computerPicker.computers}
-                    disabledReason={
-                      held || sending ? "Wait for the current change to finish." : null
-                    }
-                    onSelect={props.computerPicker.onSelect}
-                    selectedEnvironmentId={props.computerPicker.selectedEnvironmentId}
-                  />
-                </View>
-              ) : (
+              ) : open ? (
                 pills
-              )
+              ) : undefined
             }
             action={
               <View style={styles.actions}>
@@ -1133,6 +1110,11 @@ function FirstMessageStage(props: {
 }
 
 /** The large question a first message answers, and a line on where it would run. */
+/** Whether the invitation stands centred in a wide pane, as what stands under its question must. */
+export function useInvitationCentered(): boolean {
+  return use(StageContext).centered;
+}
+
 export function FirstMessageInvitation(props: {
   readonly context?: ReactNode;
   readonly title: string;
@@ -1282,8 +1264,6 @@ const styles = StyleSheet.create({
   invitationCentered: { alignItems: "center" },
   lane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight },
   leading: { flexDirection: "row" },
-  pillsPrimary: { flexShrink: 1, minWidth: 0 },
-  pillsRow: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
   reason: { paddingHorizontal: space[12] },
   row: {
     borderBottomColor: color.line,

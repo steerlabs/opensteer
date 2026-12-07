@@ -675,15 +675,6 @@ function NewTask(props: {
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
-      computerPicker={
-        computers.length > 1
-          ? {
-              computers,
-              onSelect: selectComputer,
-              selectedEnvironmentId: execution.environmentId,
-            }
-          : undefined
-      }
       draft={{ drafts, key: draftKey }}
       voice={props.voice === true}
       onVoiceLine={setLine}
@@ -751,6 +742,17 @@ function NewTask(props: {
             context={
               <HomeContextLine
                 agentHome={selectedComputer === null || selectedComputer.home ? agentHome : null}
+                choice={
+                  computers.length > 1
+                    ? {
+                        computers,
+                        disabledReason:
+                          otherStart === null ? null : "Wait for the current change to finish.",
+                        onSelect: selectComputer,
+                        selectedEnvironmentId: execution.environmentId,
+                      }
+                    : undefined
+                }
                 name={selectedComputer?.name ?? computerName}
                 status={
                   phase !== "ready"

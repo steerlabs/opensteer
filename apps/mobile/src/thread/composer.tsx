@@ -61,7 +61,7 @@ import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.j
 import { NativeMenu, type NativeMenuOption, type NativeMenuSection } from "./composer-menu.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
-import { ComputerBadge } from "./computer-pill.js";
+import { ComputerBadge } from "./computer-badge.js";
 import {
   attachmentKey,
   draftAttachmentPart,
