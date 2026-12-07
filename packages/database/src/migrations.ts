@@ -95,6 +95,8 @@ import {
   iphoneDeviceKindMigrationName,
 } from "./iphone-device-kind-migration.js";
 export { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
+import { applyRestoreSignIn, restoreSignInMigrationName } from "./restore-sign-in-migration.js";
+export { restoreSignInMigrationName } from "./restore-sign-in-migration.js";
 export { taskWorkMigrationName } from "./task-work-migration.js";
 import { TABS_AND_APPS_SQL, tabsAndAppsMigrationName } from "./tabs-apps-migration.js";
 import {
@@ -1433,6 +1435,7 @@ export function migrationProvider(options?: {
               [sessionSignedInAtMigrationName]: { up: applySessionSignedInAt },
               [deviceConnectedNoticesMigrationName]: { up: applyDeviceConnectedNotices },
               [iphoneDeviceKindMigrationName]: { up: applyIphoneDeviceKind },
+              [restoreSignInMigrationName]: { up: applyRestoreSignIn },
             }
           : {}),
       };

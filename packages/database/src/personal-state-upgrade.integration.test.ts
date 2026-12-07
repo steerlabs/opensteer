@@ -9,6 +9,7 @@ import {
   deviceConnectedNoticesMigrationName,
   dropAccountDirectoryMigrationName,
   mainComputerMigrationName,
+  restoreSignInMigrationName,
   sessionSignedInAtMigrationName,
 } from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
@@ -199,6 +200,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         sessionSignedInAtMigrationName,
         deviceConnectedNoticesMigrationName,
         iphoneDeviceKindMigrationName,
+        restoreSignInMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
@@ -977,6 +979,10 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
     // added here as 0140 adds it (idempotent, so 0140 still runs below); 0125 does not read it.
     await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
     await applyDeviceConnectedNotices(database);
+    // So does whether it has to be signed in again after a restore, as 0165 adds it.
+    await sql`alter table runners add column if not exists sign_in_required_at timestamptz`.execute(
+      database,
+    );
     const removedRunnerId = createId("runner");
     await enrollTestRunner(store, {
       createdBy: owner.userId,
