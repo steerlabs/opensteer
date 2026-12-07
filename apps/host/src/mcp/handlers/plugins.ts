@@ -20,7 +20,6 @@ import type { PluginChange } from "@opensteer/protocol";
 import {
   commandNotFoundMessage,
   PluginStore,
-  pluginListLimit,
   type OpensteerStore,
   type PluginAgentStore,
 } from "@opensteer/database";
@@ -534,9 +533,10 @@ export class PluginToolHandlers {
     const pluginId = serverId
       ? (
           await new PluginStore(o.store.database).inventoryPage(caller.userId, {
-            limit: pluginListLimit,
+            serverProviderId: serverId,
+            limit: 1,
           })
-        ).items.find((item) => item.server && (item.transportId ?? item.id) === serverId)?.id
+        ).items[0]?.id
       : target.plugin;
     if (!pluginId) throw unavailable();
     const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;
