@@ -3,8 +3,14 @@ import type {
   UpdateAccountProfileRequest,
 } from "@opensteer/control-plane-protocol";
 import { OpensteerError, type PersonName, type UserId } from "@opensteer/core";
-import type { OwnerNameLink, OwnerProfile, OwnerProfileStore } from "@opensteer/database";
+import type {
+  DatabaseSchema,
+  OwnerNameLink,
+  OwnerProfile,
+  OwnerProfileStore,
+} from "@opensteer/database";
 import type { OwnerProfileView } from "@opensteer/protocol";
+import type { Kysely } from "kysely";
 
 /** The linked Account as this Host reaches it; null while no link is active. */
 export interface OwnerProfileAccount {
@@ -51,8 +57,8 @@ export class OwnerProfileService {
     this.#report = options.report;
   }
 
-  async view(): Promise<OwnerProfileView | null> {
-    const profile = await this.#store.read();
+  async view(database?: Kysely<DatabaseSchema>): Promise<OwnerProfileView | null> {
+    const profile = await this.#store.read(database);
     return profile ? ownerProfileView(profile) : null;
   }
 

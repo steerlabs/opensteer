@@ -19,6 +19,7 @@ import {
   type OpensteerStore,
   type sharedChromeAttempts,
   type AuthoritySubject,
+  type TabDatabase,
 } from "@opensteer/database";
 import { createBrowserSessionId, type BrowserSessionId } from "@opensteer/protocol";
 import {
@@ -120,6 +121,7 @@ type DeviceAccess = (
   deviceId: DeviceId,
   list: boolean,
   person: boolean,
+  database?: TabDatabase,
 ) => Promise<string>;
 
 export interface ChromeSharedTab {
@@ -240,9 +242,14 @@ export class ChromeSharedTabs {
       }));
   }
 
-  async tabPlaces(ownerId: UserId, subject: AuthoritySubject): Promise<Tab[]> {
+  async tabPlaces(
+    ownerId: UserId,
+    subject: AuthoritySubject,
+    database?: TabDatabase,
+  ): Promise<Tab[]> {
     if (this.#shares.size === 0) return [];
-    return (await this.#visible(ownerId, subject)).flatMap(({ share, computerName, execution }) => {
+    const visible = await this.#visible(ownerId, subject, database);
+    return visible.flatMap(({ share, computerName, execution }) => {
       const computerId = share.source.deviceId;
       if (!computerId || !computerName) return [];
       const { group } = share;
@@ -278,12 +285,15 @@ export class ChromeSharedTabs {
     });
   }
 
-  async #visible(ownerId: UserId, subject: AuthoritySubject) {
-    const execution = await this.#store.admitExecution({ ownerUserId: ownerId, subject });
+  async #visible(ownerId: UserId, subject: AuthoritySubject, database?: TabDatabase) {
+    const execution = await this.#store.admitExecution({ ownerUserId: ownerId, subject }, database);
     const sources = await Promise.all(
       [...this.#sources.values()].map(async (source) => {
         try {
-          return { source, computerName: await this.#authorizeSource(execution, source, true) };
+          return {
+            source,
+            computerName: await this.#authorizeSource(execution, source, true, database),
+          };
         } catch (error) {
           if (error instanceof OpensteerError && error.code !== "internal") return null;
           throw error;
@@ -652,7 +662,12 @@ export class ChromeSharedTabs {
     return { kind: "binding", bindingId: authority.agentBindingId };
   }
 
-  async #authorizeSource(execution: ExecutionAuthority, source: ChromeSource, list: boolean) {
+  async #authorizeSource(
+    execution: ExecutionAuthority,
+    source: ChromeSource,
+    list: boolean,
+    database?: TabDatabase,
+  ) {
     if (
       source.stopping ||
       source.ownerId !== execution.ownerUserId ||
@@ -673,7 +688,7 @@ export class ChromeSharedTabs {
     )
       throw unavailable();
     return source.deviceId
-      ? this.#device(source.ownerId, source.deviceId, list, execution.actor === "person")
+      ? this.#device(source.ownerId, source.deviceId, list, execution.actor === "person", database)
       : null;
   }
 

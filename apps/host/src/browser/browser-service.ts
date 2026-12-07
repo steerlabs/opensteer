@@ -41,8 +41,7 @@ import {
 } from "./standard-cdp-transport.js";
 import type { AgentGrantTarget, DeviceId } from "@opensteer/core";
 import { authorizeTabTarget, tabReadAuthority } from "../tabs/tab-authority.js";
-import type { PageTabsPort } from "../tabs/tab-service.js";
-import type { TabActor } from "../tabs/ports.js";
+import type { PageTabsPort, TabActor } from "../tabs/ports.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import {
   TabStore,
@@ -51,12 +50,14 @@ import {
   admitExecution,
   getBrowserPoolSessionForTeardown,
   listBrowserStandardCdpLeases,
+  listBrowserProfiles,
   readLiveAgentConnectionRow,
   releaseBrowserStandardCdpLease,
   executionAccess,
   executionMayManageExtensions,
   selectedGrantOf,
   type RequestOriginInput,
+  type TabDatabase,
   type TabRecord,
   type TabWrite,
 } from "@opensteer/database";
@@ -529,7 +530,18 @@ export interface BrowserSessionWithAttachmentCountRecord extends BrowserSessionR
   readonly activeAttachmentCount: number;
 }
 
+type BrowserAdmissionRepository = Pick<
+  BrowserSessionRepository,
+  | "database"
+  | "getBrowserSessionForOwner"
+  | "listBrowserSessions"
+  | "resolveResourceAccess"
+  | "runCapabilityScope"
+  | "assertActiveGrant"
+>;
+
 export interface BrowserSessionRepository {
+  readonly database?: TabDatabase;
   recordRunTabPlace(input: {
     readonly runId: RunId;
     readonly bindingGeneration: number;
@@ -975,9 +987,15 @@ export interface TabPlaceHooks {
 }
 
 interface BrowserServiceOptions {
-  readonly requireAgentAccess?: (runnerId: RunnerId) => Promise<void>;
+  readonly requireAgentAccess?: (
+    runnerId: RunnerId,
+    database: TabDatabase | undefined,
+  ) => Promise<void>;
   /** Whether agents may see this computer's tabs, online or not; refuses like `requireAgentAccess`. */
-  readonly requireAgentVisibility?: (runnerId: RunnerId) => Promise<void>;
+  readonly requireAgentVisibility?: (
+    runnerId: RunnerId,
+    database: TabDatabase | undefined,
+  ) => Promise<void>;
   readonly detachRunnerAgents?: (runnerId: RunnerId) => Promise<readonly BrowserSessionId[]>;
   readonly deploymentId: DeploymentId;
   readonly hostOrigin: URL;
@@ -1239,8 +1257,14 @@ export class BrowserService {
     code: "forbidden",
     message: "This device's browser access was turned off.",
   });
-  readonly #requireAgentAccess: (runnerId: RunnerId) => Promise<void>;
-  readonly #requireAgentVisibility: (runnerId: RunnerId) => Promise<void>;
+  readonly #requireAgentAccess: (
+    runnerId: RunnerId,
+    database: TabDatabase | undefined,
+  ) => Promise<void>;
+  readonly #requireAgentVisibility: (
+    runnerId: RunnerId,
+    database: TabDatabase | undefined,
+  ) => Promise<void>;
   readonly #detachRunnerAgents: BrowserServiceOptions["detachRunnerAgents"];
   readonly standardCdpTickets = new StandardCdpTickets();
   readonly #standardCdpAttachments = new Map<string, StandardCdpEntry>();
@@ -2892,7 +2916,7 @@ export class BrowserService {
           agent.agentBindingId,
           signal,
           async () => {
-            await this.#requireAgentAccess(runnerId);
+            await this.#requireAgentAccess(runnerId, this.#repository.database);
             await this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, {
               profileId,
             });
@@ -2937,7 +2961,7 @@ export class BrowserService {
               // before the post-wait, post-attach, or selection recheck refuses with no tab or
               // data (`not_found` for a connected agent, or authority-ended for an ended Run),
               // which avoids adding a cross-path grant fence on every browser open.
-              await this.#requireAgentAccess(candidateRunnerId);
+              await this.#requireAgentAccess(candidateRunnerId, this.#repository.database);
               await this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, {
                 profileId,
               });
@@ -3465,7 +3489,8 @@ export class BrowserService {
                       opening && "profileId" in opening ? (opening.profileId ?? null) : null,
                   },
             );
-            if (!record || budget.pool) await this.#requireAgentAccess(runnerId);
+            if (!record || budget.pool)
+              await this.#requireAgentAccess(runnerId, this.#repository.database);
           }
           const pooled = this.#pool(runnerId);
           if (
@@ -3489,7 +3514,7 @@ export class BrowserService {
                             opening && "profileId" in opening ? (opening.profileId ?? null) : null,
                         },
                   );
-                  await this.#requireAgentAccess(runnerId);
+                  await this.#requireAgentAccess(runnerId, this.#repository.database);
                 }
               : undefined;
             if (budget.pool?.target !== pooled) {
@@ -3573,7 +3598,7 @@ export class BrowserService {
                 await this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, {
                   profileId: openingProfileId,
                 });
-                await this.#requireAgentAccess(runnerId);
+                await this.#requireAgentAccess(runnerId, this.#repository.database);
               } catch (error) {
                 await this.stop(ownerId, openingSessionId).catch(() => undefined);
                 throw error;
@@ -3804,7 +3829,7 @@ export class BrowserService {
                       this.#requireOpenableSession(current);
                       if (agent) {
                         await this.admitAgentBrowser(agent, "read-write", [current]);
-                        await this.#requireAgentAccess(record.runnerId);
+                        await this.#requireAgentAccess(record.runnerId, this.#repository.database);
                       }
                       await budget.browserSend?.recheck();
                     },
@@ -4793,14 +4818,7 @@ export class BrowserService {
       readonly agentBindingId?: string;
     },
     sessionId: BrowserSessionId,
-    repository: Pick<
-      BrowserSessionRepository,
-      | "getBrowserSessionForOwner"
-      | "listBrowserSessions"
-      | "resolveResourceAccess"
-      | "runCapabilityScope"
-      | "assertActiveGrant"
-    > = this.#repository,
+    repository: BrowserAdmissionRepository = this.#repository,
   ): Promise<BrowserSessionRecord | null> {
     const session = await repository.getBrowserSessionForOwner(sessionId, input.ownerId);
     return session !== null &&
@@ -5145,8 +5163,9 @@ export class BrowserService {
         await this.#flushTabDescriptors(row.pageBinding.sessionId);
       }
     },
-    states: (ownerId, rows) => this.#workspacePageStates(ownerId, rows),
-    state: async (ownerId, row) => (await this.#workspacePageStates(ownerId, [row])).get(row.id)!,
+    states: (ownerId, rows, database) => this.#workspacePageStates(ownerId, rows, database),
+    state: async (ownerId, row, database) =>
+      (await this.#workspacePageStates(ownerId, [row], database)).get(row.id)!,
     activate: async (ownerId, row) => {
       const pooledSession =
         this.#pools.size && row.pageBinding
@@ -5263,9 +5282,9 @@ export class BrowserService {
     },
   };
 
-  async #workspacePageStates(ownerId: UserId, rows: TabRecord[]) {
+  async #workspacePageStates(ownerId: UserId, rows: TabRecord[], database: TabDatabase) {
     const profiles = rows.some((row) => row.profileId)
-      ? new Set((await this.#repository.listBrowserProfiles(ownerId)).map((profile) => profile.id))
+      ? new Set((await listBrowserProfiles(database, ownerId)).map((profile) => profile.id))
       : new Set();
     return new Map<BrowserSurfaceId, import("../tabs/ports.js").NativeTabTargetState>(
       rows.map((row) => {
@@ -5685,7 +5704,7 @@ export class BrowserService {
                   ? "This tab is unavailable to this task. Use discover to find an open tab and pass its tabId."
                   : "This tab is unavailable to this task. Use tab_list to find an open page tab.",
               );
-            await this.#requireAgentAccess(existing.runnerId);
+            await this.#requireAgentAccess(existing.runnerId, this.#repository.database);
             await this.admitAgentBrowser(agent, "read-write", [], this.#repository, false, {
               profileId: existing.profileId,
             });
@@ -6169,7 +6188,7 @@ export class BrowserService {
         });
       }
       const pool = this.#pool(record.runnerId);
-      if (pool) await this.#requireAgentAccess(record.runnerId);
+      if (pool) await this.#requireAgentAccess(record.runnerId, this.#repository.database);
       const reservation = pool
         ? await this.#reserveAgentPool(
             pool.gate,
@@ -6302,7 +6321,7 @@ export class BrowserService {
       });
     }
     return this.withRunnerAdmission(record.runnerId, async () => {
-      await this.#requireAgentAccess(record.runnerId);
+      await this.#requireAgentAccess(record.runnerId, this.#repository.database);
       await this.stop(input.ownerId, record.id);
       return record.id;
     });
@@ -6701,7 +6720,7 @@ export class BrowserService {
     if (!held.some(({ id }) => id === record.id))
       throw new BrowserCdpConnectionEnded("This task does not have access to that browser tab.");
     await this.admitAgentBrowser(authority, "read-write", [record]);
-    await this.#requireAgentAccess(record.runnerId);
+    await this.#requireAgentAccess(record.runnerId, this.#repository.database);
     return pooled.gate.reserve(
       AbortSignal.any([this.#closing.signal, AbortSignal.timeout(browserOpenWorkMs)]),
       { sessionId: record.id },
@@ -7352,7 +7371,7 @@ export class BrowserService {
       if (!(this.#repository instanceof OpensteerStore))
         throw new BrowserCdpConnectionEnded("This pooled connection has no durable attempt.");
       await this.admitAgentBrowser(input, "read-write", [record]);
-      await this.#requireAgentAccess(record.runnerId);
+      await this.#requireAgentAccess(record.runnerId, this.#repository.database);
       const gate = await this.#reserveAgentPool(
         pool.gate,
         input.agentBindingId,
@@ -8090,7 +8109,7 @@ export class BrowserService {
                       recheck: async () => {
                         writeAccessGeneration =
                           this.#runnerAccessGeneration.get(record.runnerId) ?? 0;
-                        await this.#requireAgentAccess(record.runnerId);
+                        await this.#requireAgentAccess(record.runnerId, this.#repository.database);
                         if (lease && !(await fillAllowed())) throw new BrowserCdpConnectionEnded();
                         await browserSend.recheck();
                         if (
@@ -8115,7 +8134,10 @@ export class BrowserService {
                         recheck: async () => {
                           writeAccessGeneration =
                             this.#runnerAccessGeneration.get(record.runnerId) ?? 0;
-                          await this.#requireAgentAccess(record.runnerId);
+                          await this.#requireAgentAccess(
+                            record.runnerId,
+                            this.#repository.database,
+                          );
                           await this.admitAgentBrowser(input, "read-write", [record]);
                           assertAttached(false);
                         },
@@ -9634,7 +9656,8 @@ export class BrowserService {
       (await this.#waitForBrowser(homes, placement.runnerId, input.operationBudget?.signal))
     )
       return this.#admitStart(input, onInitialPage, personNavigation, poolStart);
-    if (origin !== "person") await this.#requireAgentAccess(placement.runnerId);
+    if (origin !== "person")
+      await this.#requireAgentAccess(placement.runnerId, this.#repository.database);
     // On a pooled computer a session is created bound to its target, or not at all (W11): with
     // no coordinator here (before its target is adopted, between two targets) it is refused
     // before any row is written and without falling back to a local runtime.
@@ -9654,7 +9677,7 @@ export class BrowserService {
         : undefined;
       const startRecheck = startAgent
         ? async () => {
-            await this.#requireAgentAccess(placement.runnerId);
+            await this.#requireAgentAccess(placement.runnerId, this.#repository.database);
             await this.admitAgentBrowser(startAgent, "read-write", [], this.#repository, false, {
               profileId: profile?.id ?? null,
             });
@@ -9786,7 +9809,7 @@ export class BrowserService {
           false,
           { profileId: profile?.id ?? null },
         );
-        await this.#requireAgentAccess(placement.runnerId);
+        await this.#requireAgentAccess(placement.runnerId, this.#repository.database);
       }
       const record = await this.#repository.createBrowserSession({
         id: sessionId,
@@ -10220,7 +10243,7 @@ export class BrowserService {
         );
       if (origin === "person" && !input.agentBindingId) return admit();
       return this.withRunnerAdmission(placement.runnerId, async () => {
-        await this.#requireAgentAccess(placement.runnerId);
+        await this.#requireAgentAccess(placement.runnerId, this.#repository.database);
         return admit();
       });
     });
@@ -10299,7 +10322,7 @@ export class BrowserService {
       ) {
         await this.withRunnerAdmission(runnerId, async () => {
           if (onDisabled) await onDisabled();
-          else await this.#requireAgentAccess(runnerId);
+          else await this.#requireAgentAccess(runnerId, this.#repository.database);
         });
         throw new BrowserCdpConnectionEnded("This device's browser access was turned off.");
       }
@@ -10403,7 +10426,7 @@ export class BrowserService {
         throw new BrowserCdpConnectionEnded("This task's browser access has ended.");
       // Its connection's own token check ends it; until then the command only answers.
       const record = await this.#loadUsableOwnedSession(input, sessionId);
-      await this.#requireAgentAccess(record.runnerId);
+      await this.#requireAgentAccess(record.runnerId, this.#repository.database);
       return record;
     }
     let scope: Awaited<ReturnType<OpensteerStore["runCapabilityScope"]>> = null;
@@ -10467,7 +10490,7 @@ export class BrowserService {
           message: "This connected agent needs a saved browser profile. Guest is unavailable.",
         });
     }
-    await this.#requireAgentAccess(record.runnerId);
+    await this.#requireAgentAccess(record.runnerId, this.#repository.database);
     if (scope) await this.#repository.assertActiveGrant?.(scope);
     if (this.#endedBindings.has(input.agentBindingId))
       throw new BrowserCdpConnectionEnded("This task's browser access has ended.");
@@ -10517,14 +10540,7 @@ export class BrowserService {
     input: { ownerId: UserId; agentBindingId?: string },
     access: "read" | "read-write" = "read-write",
     records: readonly BrowserSessionRecord[] = [],
-    repository: Pick<
-      BrowserSessionRepository,
-      | "getBrowserSessionForOwner"
-      | "listBrowserSessions"
-      | "resolveResourceAccess"
-      | "runCapabilityScope"
-      | "assertActiveGrant"
-    > = this.#repository,
+    repository: BrowserAdmissionRepository = this.#repository,
     endedBindingAnswers = false,
     /** A browser about to start or restore: its exact profile, or null for Guest. */
     opening?: { readonly profileId: BrowserProfileId | null },
@@ -10542,7 +10558,7 @@ export class BrowserService {
       if (records.length) {
         await Promise.all(
           [...new Set(records.map((record) => record.runnerId))].map((runnerId) =>
-            this.#requireAgentAccess(runnerId),
+            this.#requireAgentAccess(runnerId, repository.database),
           ),
         );
       }
@@ -10634,7 +10650,7 @@ export class BrowserService {
         });
       await Promise.all(
         [...new Set(records.map((record) => record.runnerId))].map((runnerId) =>
-          this.#requireAgentAccess(runnerId),
+          this.#requireAgentAccess(runnerId, repository.database),
         ),
       );
     }
@@ -10647,14 +10663,7 @@ export class BrowserService {
   async agentMayAccessSession(
     input: { ownerId: UserId; agentBindingId?: string },
     record: BrowserSessionRecord,
-    repository: Pick<
-      BrowserSessionRepository,
-      | "getBrowserSessionForOwner"
-      | "listBrowserSessions"
-      | "resolveResourceAccess"
-      | "runCapabilityScope"
-      | "assertActiveGrant"
-    > = this.#repository,
+    repository: BrowserAdmissionRepository = this.#repository,
     access: "read" | "read-write" = "read-write",
   ): Promise<boolean> {
     await this.admitAgentBrowser(input, access, [record], repository);
@@ -10664,14 +10673,7 @@ export class BrowserService {
   async agentReachableSavedSessions(
     input: { ownerId: UserId; agentBindingId: string },
     access: "read" | "read-write" = "read",
-    repository: Pick<
-      BrowserSessionRepository,
-      | "getBrowserSessionForOwner"
-      | "listBrowserSessions"
-      | "resolveResourceAccess"
-      | "runCapabilityScope"
-      | "assertActiveGrant"
-    > = this.#repository,
+    repository: BrowserAdmissionRepository = this.#repository,
   ) {
     await this.admitAgentBrowser(input, access, [], repository);
     const grant = repository.resolveResourceAccess
@@ -10696,7 +10698,7 @@ export class BrowserService {
     const runners = [...new Set(records.map((record) => record.runnerId))];
     // An offline computer's tabs stay listed; using one says the computer is offline.
     const admissions = await Promise.allSettled(
-      runners.map((runnerId) => this.#requireAgentVisibility(runnerId)),
+      runners.map((runnerId) => this.#requireAgentVisibility(runnerId, repository.database)),
     );
     for (const admission of admissions) {
       if (
@@ -10787,7 +10789,8 @@ export class BrowserService {
             accessChanged(),
           );
           if (mustRecheck) await this.#admitAgentSession(input, record.id, false);
-          else if (options?.requireAccess) await this.#requireAgentAccess(record.runnerId);
+          else if (options?.requireAccess)
+            await this.#requireAgentAccess(record.runnerId, this.#repository.database);
           // Run attachment and usage sequentially so they never contend on client_sync_state,
           // and skip repeat session-only usage writes only when this binding's last recorded
           // session and this session's last recorded binding are both unchanged.

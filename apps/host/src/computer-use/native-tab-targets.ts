@@ -1,3 +1,4 @@
+import type { TabDatabase } from "@opensteer/database";
 import { computerConnectionDeviceId, type DeviceComputerConnection } from "./device-drivers.js";
 import type { ComputerTargetId } from "../computer-apps/computer-app-hub.js";
 import {
@@ -29,8 +30,11 @@ export interface NativeWindowQueryResult {
 }
 export interface NativeTabTargetsOptions {
   views: Pick<ComputerViewService, "openForTab" | "closeTabViews" | "list">;
-  connections(ownerId: UserId): Promise<readonly DeviceComputerConnection[]>;
-  owns(ownerId: UserId, computerId: ComputerTargetId): Promise<boolean>;
+  connections(
+    ownerId: UserId,
+    database?: TabDatabase,
+  ): Promise<readonly DeviceComputerConnection[]>;
+  owns(ownerId: UserId, computerId: ComputerTargetId, database?: TabDatabase): Promise<boolean>;
   connected(computerId: ComputerTargetId): boolean;
   /** Lease-free window.resolve on the current authenticated helper connection. */
   queryWindow(
@@ -411,10 +415,13 @@ export class NativeTabTargets implements NativeTabTargetsPort {
       );
     }
   }
-  async #connections(ownerId: UserId, computerId: ComputerTargetId) {
-    if (!(await this.#options.owns(ownerId, computerId)))
+  async #connections(ownerId: UserId, computerId: ComputerTargetId, database?: TabDatabase) {
+    if (!(await this.#options.owns(ownerId, computerId, database)))
       throw refused("not_found", "This computer is unavailable.");
-    return this.#filterComputerConnections(await this.#options.connections(ownerId), computerId);
+    return this.#filterComputerConnections(
+      await this.#options.connections(ownerId, database),
+      computerId,
+    );
   }
   async resolveWindow(
     ownerId: UserId,
@@ -512,11 +519,14 @@ export class NativeTabTargets implements NativeTabTargetsPort {
     computerId: ComputerTargetId,
     windowId: WindowId,
     app?: ComputerAppIdentity | null,
+    database?: TabDatabase,
   ): Promise<NativeTabTargetState> {
     const sentinel = "tab_single" as TabId;
-    const states = await this.windowStates(ownerId, [
-      { tabId: sentinel, computerId, windowId, app },
-    ]);
+    const states = await this.windowStates(
+      ownerId,
+      [{ tabId: sentinel, computerId, windowId, app }],
+      database,
+    );
     return states.get(sentinel)!;
   }
   async windowStates(
@@ -527,6 +537,7 @@ export class NativeTabTargets implements NativeTabTargetsPort {
       readonly windowId: WindowId;
       readonly app?: ComputerAppIdentity | null | undefined;
     }[],
+    database?: TabDatabase,
   ): Promise<Map<TabId, NativeTabTargetState>> {
     const states = new Map<TabId, NativeTabTargetState>();
     if (!windows.length) return states;
@@ -544,7 +555,7 @@ export class NativeTabTargets implements NativeTabTargetsPort {
       await Promise.all(
         computers.map(async (computerId) => {
           try {
-            return [computerId, await this.#options.owns(ownerId, computerId)] as const;
+            return [computerId, await this.#options.owns(ownerId, computerId, database)] as const;
           } catch {
             return [computerId, false] as const;
           }
@@ -555,7 +566,7 @@ export class NativeTabTargets implements NativeTabTargetsPort {
     let allConnections: readonly DeviceComputerConnection[] | null = null;
     if (ownedComputers.length) {
       try {
-        allConnections = await this.#options.connections(ownerId);
+        allConnections = await this.#options.connections(ownerId, database);
       } catch {
         allConnections = null;
       }
@@ -615,10 +626,14 @@ export class NativeTabTargets implements NativeTabTargetsPort {
     }
     return states;
   }
-  async phoneState(ownerId: UserId, computerId: ComputerTargetId): Promise<NativeTabTargetState> {
+  async phoneState(
+    ownerId: UserId,
+    computerId: ComputerTargetId,
+    database?: TabDatabase,
+  ): Promise<NativeTabTargetState> {
     let connections: readonly DeviceComputerConnection[];
     try {
-      connections = await this.#connections(ownerId, computerId);
+      connections = await this.#connections(ownerId, computerId, database);
     } catch {
       return unavailable("access-denied", "This phone is unavailable.");
     }

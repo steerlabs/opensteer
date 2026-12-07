@@ -27,7 +27,7 @@ import {
   type DatabaseSchema,
 } from "@opensteer/database";
 import { PluginCommandResultSchema, type HostApiCommand } from "@opensteer/protocol";
-import { commandActivity } from "../../commands/activity.js";
+import { commandActivity, reconcileCommandActivity } from "../../commands/activity.js";
 import {
   commandFamilies,
   commandRow,
@@ -604,20 +604,15 @@ export class CommandTools {
         // The door's commands as an agent reads them: no Home sentence or looked-up name, and,
         // under a connection's grant, only what it still reaches now, read in one transaction.
         const subject = commandSubject(caller.key);
+        const activity = { userId: caller.userId, ...of };
+        const requests = this.#requests();
+        if (requests) await reconcileCommandActivity(this.#database, requests, activity);
         const commands = await withDatabaseTransaction(this.#database, (transaction) =>
-          commandActivity(
-            transaction,
-            {
-              name: async () => null,
-              reconcileShown: (rows) => this.#requests()?.reconcileShown(rows) ?? Promise.resolve(),
-            },
-            { userId: caller.userId, ...of } as Parameters<typeof commandActivity>[2],
-            {
-              reaches: async (command) =>
-                !connectionId ||
-                stillReaches(transaction, caller.userId, subject, command as HostApiCommand),
-            },
-          ),
+          commandActivity(transaction, { name: async () => null }, activity, {
+            reaches: async (command) =>
+              !connectionId ||
+              stillReaches(transaction, caller.userId, subject, command as HostApiCommand),
+          }),
         );
         return { area: input.area, view: { ...view, commands: [...commands] } };
       }

@@ -210,9 +210,9 @@ export class LocalServerRegistry {
       await Promise.all(installations.map(({ id }) => this.#installationDevices(id)))
     ).flat();
     const removed = await this.#options.devices.withDeviceAdmissions(devices, async () => {
+      await authorize?.();
       const { result, applied } = await store.administer(administration, async (scoped) => {
         await scoped.plugins.assertCanRemove(pluginId, actor);
-        await authorize?.();
         // Plugin writes precede installation locks, as they do on install and update.
         await scoped.plugins.remove(pluginId);
         const changes = [];
@@ -317,14 +317,12 @@ export class LocalServerRegistry {
       const mutation = unchanged
         ? await (async () => {
             if (setupThreadId !== undefined) {
-              await input.authorize?.();
               await scoped.plugins.recordSetupThread(pluginId, setupThreadId);
             }
             return { installation: unchanged };
           })()
         : await scoped.install({
             beforeInstall: async (transaction) => {
-              await input.authorize?.();
               if (updating)
                 await scoped.plugins.update(
                   { pluginId, source: { directory: input.directory }, ...version },
@@ -370,6 +368,7 @@ export class LocalServerRegistry {
         : undefined;
       return { ...mutation, registration };
     };
+    await input.authorize?.();
     const { result: mutation, applied } = input.administration
       ? await store.administer(input.administration, persist)
       : { result: await persist(store), applied: true };

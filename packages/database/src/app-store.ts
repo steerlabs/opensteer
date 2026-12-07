@@ -281,12 +281,12 @@ export class AppStore {
   }
 
   /** A published app the owner can see; deleting apps and reservations are missing. */
-  async get(ownerId: UserId, appId: string): Promise<PublishedApp> {
+  async get(ownerId: UserId, appId: string, database = this.database): Promise<PublishedApp> {
     const parsed = AppIdSchema.safeParse(appId);
     if (!parsed.success) throw missing();
-    await requireOwner(this.database, ownerId);
+    await requireOwner(database, ownerId);
     const [app] = await this.#records(
-      this.database,
+      database,
       (query) => query.where("apps.id", "=", parsed.data).where("apps.ownerId", "=", ownerId),
       undefined,
       true,

@@ -50,14 +50,45 @@ export type CommandActivityEntry = Omit<AgentCommandActivity, "status"> & {
  */
 interface ActivityNaming {
   name(resource: CommandResource, owner: UserId): Promise<string | null>;
-  /** An approval whose receipt was lost reads as what its attempt says, before it is shown. */
-  reconcileShown?(
-    requests: readonly { readonly id: string; readonly command?: unknown }[],
-  ): Promise<void>;
 }
 type ActivityInput = { readonly userId: UserId } & CommandActivityOf & CommandActivitySpan;
 interface ActivityAgent {
   readonly reaches: (command: Command) => Promise<boolean>;
+}
+
+function asksOf(database: Kysely<DatabaseSchema>, input: ActivityInput) {
+  let asks = database
+    .selectFrom("requests")
+    .where("requestedBy", "=", input.userId)
+    .where("command", "is not", null);
+  asks = input.connectionId
+    ? asks.where(sql<string>`command->'proposer'->>'key'`, "=", `connection:${input.connectionId}`)
+    : asks.where("originatingThreadId", "=", input.threadId!);
+  if (input.before) asks = asks.where("createdAt", "<", input.before.createdAt);
+  if (input.since) asks = asks.where("createdAt", ">=", input.since);
+  return asks;
+}
+
+/**
+ * Settles lost approval receipts before reading activity. The request store writes through its
+ * own connection, so call this before opening any transaction for the activity read.
+ */
+export async function reconcileCommandActivity(
+  database: Kysely<DatabaseSchema>,
+  requests: {
+    reconcileShown(
+      rows: readonly { readonly id: string; readonly command: unknown }[],
+    ): Promise<void>;
+  },
+  input: ActivityInput,
+): Promise<void> {
+  const rows = await asksOf(database, input)
+    .select(["id", "command"])
+    .where(sql<string>`command->'outcome'->>'status'`, "=", "running")
+    .orderBy("createdAt", "desc")
+    .limit(pageLimit)
+    .execute();
+  await requests.reconcileShown(rows);
 }
 
 /** The person's activity: its own list of statuses. */
@@ -75,14 +106,8 @@ export async function commandActivity(
 ): Promise<readonly CommandActivityEntry[]>;
 export async function commandActivity(
   database: Kysely<DatabaseSchema>,
-  naming: {
-    name(resource: CommandResource, owner: UserId): Promise<string | null>;
-    /** An approval whose receipt was lost reads as what its attempt says, before it is shown. */
-    reconcileShown?(
-      requests: readonly { readonly id: string; readonly command?: unknown }[],
-    ): Promise<void>;
-  },
-  input: { readonly userId: UserId } & CommandActivityOf & CommandActivitySpan,
+  naming: ActivityNaming,
+  input: ActivityInput,
   /**
    * The page as an agent reads it (rule 5): no name is looked up and no Home sentence is shown
    * (a row reads as its command's type and status), and a row is there only while the caller
@@ -107,35 +132,16 @@ export async function commandActivity(
           .select(sql<string>`'run:' || runs.id`.as("key"))
           .where("runs.threadId", "=", input.threadId!),
       );
-  let asks = database
-    .selectFrom("requests")
-    .select(["id", "status", "command", "createdAt", "response"])
-    .where("requestedBy", "=", input.userId)
-    .where("command", "is not", null);
-  asks = input.connectionId
-    ? asks.where(sql<string>`command->'proposer'->>'key'`, "=", `connection:${input.connectionId}`)
-    : asks.where("originatingThreadId", "=", input.threadId!);
-  if (input.before) {
-    ledger = ledger.where("commands.createdAt", "<", input.before.createdAt);
-    asks = asks.where("createdAt", "<", input.before.createdAt);
-  }
-  if (input.since) {
-    ledger = ledger.where("commands.createdAt", ">=", input.since);
-    asks = asks.where("createdAt", ">=", input.since);
-  }
-  const askPage = () => asks.orderBy("createdAt", "desc").limit(pageLimit).execute();
-  const [done, firstAsked] = await Promise.all([
+  if (input.before) ledger = ledger.where("commands.createdAt", "<", input.before.createdAt);
+  if (input.since) ledger = ledger.where("commands.createdAt", ">=", input.since);
+  const [done, asked] = await Promise.all([
     ledger.orderBy("commands.createdAt", "desc").limit(pageLimit).execute(),
-    askPage(),
+    asksOf(database, input)
+      .select(["id", "status", "command", "createdAt", "response"])
+      .orderBy("createdAt", "desc")
+      .limit(pageLimit)
+      .execute(),
   ]);
-  let asked = firstAsked;
-  const running = (row: (typeof asked)[number]) =>
-    (row.command as { readonly outcome?: { readonly status?: unknown } } | null)?.outcome
-      ?.status === "running";
-  if (naming.reconcileShown && asked.some(running)) {
-    await naming.reconcileShown(asked);
-    asked = await askPage();
-  }
 
   // Who sent what ran at once: the connection by its own name, or the engine of the task's Run.
   const sender = done.length ? await senderOf(database, input) : null;
