@@ -63,9 +63,31 @@
   Run uses the latest reported Agent home `AGENTS.md` snapshot. A missing file or a Home that
   has yet to report a snapshot supplies no instructions. An unusable file report fails the Run.
 
+## One account, one Opensteer
+
+- **One account has one Opensteer, on one main computer** (a Mac or a Cloud Computer). The
+  Account refuses a second one by any path, counting an Opensteer the person owns, a membership
+  of someone else's, a link in progress, and a Cloud Computer being bought or set up.
+- **The main computer cannot be changed.** Moving Opensteer to another Mac or to a Cloud
+  Computer is not built, so an account that has Opensteer on a Mac cannot buy a Cloud Computer.
+  The choice exists once, for an account that has none.
+- **An account that had several before this rule keeps each one it still has,** and cannot add
+  another. Unlinking one of them is one-way while the account still holds another.
+- **Signing out on the main computer stops Opensteer there** until someone signs in again:
+  agents, automations and other devices stop, and nothing is deleted. A sign-in that ends on its
+  own does not stop it.
+- **A Mac's earlier Opensteer stays on its disk, unshown,** once the Mac is added to the
+  account's Opensteer as a device. Nothing imports its tasks or files.
+- **A Mac is not backed up, and nothing restores Opensteer onto a new computer.** "Last backup"
+  exists only for a Cloud Computer.
+- **A phone or a Mac reaches Opensteer through the Account.** Adding by pairing code or by
+  address, and setting up a private network from the Mac app, are no longer offered; a Home
+  already reachable that way keeps working.
+
 ## Not built, on purpose
 
-Fleets of micro-VMs, a broker across server providers, throwaway CI sandboxes, model or Git
+Sharing live Chrome tabs with agents (the Chrome extension only copies one site's sign-in after
+approval), fleets of micro-VMs, a broker across server providers, throwaway CI sandboxes, model or Git
 proxies, cookie or event blocklists on the browser protocol, per-site allowlists, per-app tools,
 "take over and give back" modes, a Home shared by several people, an organization above a person
 that caps what they may grant, a builder for custom roles, and card filling on another device.
