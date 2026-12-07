@@ -1,6 +1,10 @@
 import { OpensteerError } from "@opensteer/core";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
-import { runCommandEffect, type CommandAttempts } from "./command-effect.js";
+import {
+  runCommandEffect,
+  type CommandAttempts,
+  type CommandEffectStatus,
+} from "./command-effect.js";
 import { sanitizeCommandRequestWithSecretDigests } from "./secret-digest.js";
 import {
   admitCommand,
@@ -78,8 +82,13 @@ export type AgentCommandOutcome =
 /** The earlier name of the waiting outcome. */
 export type CommandAsk = Extract<AgentCommandOutcome, { readonly status: "ask" }>;
 
-/** Registers an effect's own commit evidence for the in-flight call's receipt. */
-export type RegisterCommandReceipt = (type: CommandType, committed: () => Promise<boolean>) => void;
+/** Gives the caller access to the effect's status separately from its result. */
+export type ObserveCommandEffect = (
+  type: CommandType,
+  status: () => CommandEffectStatus | Promise<CommandEffectStatus>,
+) => void;
+/** Registers evidence for a handler whose reply can be lost after it commits. */
+type RegisterCommandReceipt = (committed: () => Promise<boolean>) => void;
 
 export interface CommandDoor {
   readonly registry: CommandRegistry;
@@ -91,7 +100,8 @@ export interface CommandDoor {
 }
 /** The door as an agent meets it: the same registry, and the one admission. */
 export interface AgentCommandDoor extends CommandDoor {
-  readonly registerReceipt?: RegisterCommandReceipt | undefined;
+  readonly observeEffect?: ObserveCommandEffect | undefined;
+  readonly signal?: AbortSignal | undefined;
   /** Private Host HMAC key (derived from credentialKey) for secret-field idempotency digests. */
   readonly secretDigestKey: Buffer;
   readonly admit: (
@@ -247,6 +257,7 @@ export async function dispatchCommand(
   if (admission.answer === "not_found") throw notFound();
   const runsNow = admission.answer === "now";
   assertNoSecretPaths(row, command, runsNow);
+  door.signal?.throwIfAborted();
   if (runsNow) {
     // Every type the rule can run has the agents' handler (`listing-truth.test.ts` holds it).
     const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
@@ -262,14 +273,25 @@ export async function dispatchCommand(
         code: "internal",
         message: "An agent's admission names its subject",
       });
+    let status: CommandEffectStatus = "unknown";
+    let committed: (() => Promise<boolean>) | undefined;
+    const { observeEffect } = door;
     const authority = commandAuthority(
       actor,
       subject,
       command,
       row,
       door.secretDigestKey,
-      door.registerReceipt,
+      observeEffect &&
+        ((read) => {
+          committed = read;
+        }),
     );
+    observeEffect?.(command.type, async () => {
+      // A durable commit can settle an effect whose handler has not received its reply.
+      const landed = status === "unknown" && (await committed?.().catch(() => false));
+      return status === "unknown" && landed ? "done" : status;
+    });
     const readmit = door.readmit;
     const effect = await runCommandEffect({
       row,
@@ -286,6 +308,9 @@ export async function dispatchCommand(
         idempotencyKey: (command as { readonly idempotencyKey: string }).idempotencyKey,
       },
       readmit: readmit ? (transaction) => readmit(transaction, actor, command, subject) : undefined,
+      onStatus: (next) => {
+        status = next;
+      },
       act: (replaying) => {
         if (
           replaying &&
@@ -324,6 +349,12 @@ export async function dispatchCommand(
     };
   if (answers || !door.propose) return ask;
   const proposed = await door.propose(actor, command, ask, admission.face);
+  if (proposed.status === "answered") {
+    const { status } = proposed.outcome;
+    door.observeEffect?.(command.type, () => (status === "running" ? "unknown" : status));
+  } else if (proposed.status === "done-by-person") {
+    door.observeEffect?.(command.type, () => "done");
+  }
   if (
     proposed.status === "answered" &&
     proposed.outcome.status === "done" &&

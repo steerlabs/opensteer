@@ -166,7 +166,6 @@ export class PluginPublisher {
       })(),
     );
     context.authority?.registerReceipt?.(
-      command.type,
       async () => reservation.kind === "replay" || (await this.#landed(owner, key)) !== null,
     );
     if (reservation.kind === "replay") return this.#published(context, reservation.receipt);

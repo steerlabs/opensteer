@@ -2,7 +2,7 @@ import type { AgentTool } from "@opensteer/agent-tools";
 import type { Tab } from "@opensteer/core";
 import type { z } from "zod";
 import type { AgentCaller } from "../agent-caller.js";
-import type { RegisterCommandReceipt } from "../../commands/dispatch.js";
+import type { ObserveCommandEffect } from "../../commands/dispatch.js";
 
 type ToolByName = { [T in AgentTool as T["name"]]: T };
 export type ToolInput<Name extends AgentTool["name"]> = z.output<ToolByName[Name]["input"]>;
@@ -11,7 +11,7 @@ export type ToolCall<Name extends AgentTool["name"]> = {
   readonly input: ToolInput<Name>;
   readonly operationKey: string;
   readonly signal?: AbortSignal;
-  readonly registerCommandReceipt?: RegisterCommandReceipt;
+  readonly observeCommandEffect?: ObserveCommandEffect;
   /**
    * `false`: a call that needs the person's answer returns `pending` at once instead of waiting
    * for it. Only a plugin's sandbox code asks this; its invocation has its own deadline.

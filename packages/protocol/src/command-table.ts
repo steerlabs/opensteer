@@ -1093,7 +1093,7 @@ export const commandTable: CommandTable = {
   "plugins.schedule.configure": {
     family: "plugins",
     scope: "nameable",
-    // A fresh schedule runs under its enabler. Re-enabling someone else's schedule asks.
+    // A fresh schedule runs under its enabler. A connection asks to re-enable another lineage's.
     faces: two({ class: "widen-self", lineage: true }, { class: "narrow" }),
     face: (c) => (c.enabled ? 0 : 1),
     governsKinds: ["plugin"],
@@ -1102,7 +1102,7 @@ export const commandTable: CommandTable = {
   "plugins.schedule.run": {
     family: "plugins",
     scope: "nameable",
-    // Running a copy early uses its saved enabler's authority (X11).
+    // Running a copy early uses its saved enabler's authority; another lineage's asks (X11).
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
