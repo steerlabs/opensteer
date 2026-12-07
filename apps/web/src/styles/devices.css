@@ -1031,3 +1031,45 @@ a.devices-row:focus-visible {
 .phone-card__dismiss {
   align-self: flex-start;
 }
+
+/* Opensteer moving onto this Mac: the steps in order, the one under way marked. */
+.moving-here__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.moving-here__step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+}
+
+.moving-here__step::before {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border: 1px solid var(--rim-control);
+  border-radius: 50%;
+  content: "";
+}
+
+.moving-here__step--done::before {
+  border-color: var(--muted);
+  background: var(--muted);
+}
+
+.moving-here__step--now {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.moving-here__step--now::before {
+  border-color: var(--ember);
+  background: var(--ember);
+}

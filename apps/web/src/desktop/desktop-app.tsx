@@ -32,6 +32,8 @@ import { pendingSetupStep } from "../components/first-run/setup-memory.js";
 import {
   AddThisMacScreen,
   CheckingAccount,
+  MainComputerNotice,
+  MovingHereScreen,
   entryGate,
   OtherAccountScreen,
   SignInGate,
@@ -460,7 +462,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     );
   }
   if (!snapshot || !places) return <DesktopLoadingScreen />;
-  return <DesktopPlacesProvider value={places}>{surface(snapshot, places)}</DesktopPlacesProvider>;
+  return (
+    <DesktopPlacesProvider value={places}>
+      {surface(snapshot, places)}
+      <MainComputerNotice places={places} />
+    </DesktopPlacesProvider>
+  );
 
   function surface(snapshot: DeploymentAccessSnapshot, places: DesktopPlaces) {
     const choosing = chooserFor !== null && chooserFor === selected?.id;
@@ -516,6 +523,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (gate?.kind === "other-account") return <OtherAccountScreen places={places} />;
     if (gate?.kind === "add-this-mac")
       return <AddThisMacScreen places={places} replacing={gate.replacing} />;
+    if (gate?.kind === "moving") return <MovingHereScreen places={places} />;
     if (gate?.kind === "checking") return <CheckingAccount />;
 
     if (selected && removedHere && !choosing) {
