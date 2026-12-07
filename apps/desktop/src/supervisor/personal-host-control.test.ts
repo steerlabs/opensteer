@@ -570,6 +570,30 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     }
   });
 
+  it("sends main-computer lease release and renew requests with the supervisor capability", async () => {
+    const capability = `Bearer ${"c".repeat(43)}`;
+    const requests: Request[] = [];
+    const host = new NativePersonalRemoteHostControl({
+      executorAuthorization: () => capability,
+      fetch: async (_deploymentId, input, init) => {
+        requests.push(new Request(input, init));
+        return new Response(null, { status: 204 });
+      },
+    });
+    await host.releaseMainComputerLease(runtime, { timeoutMs: 3_000 });
+    await host.renewMainComputerLease(runtime, { timeoutMs: 3_000 });
+    expect(requests.map((request) => `${request.method} ${new URL(request.url).pathname}`)).toEqual(
+      [
+        "DELETE /v1/personal-remote-access/executor/main-computer-lease",
+        "POST /v1/personal-remote-access/executor/main-computer-lease/renew",
+      ],
+    );
+    for (const request of requests) {
+      expect(request.headers.get("authorization")).toBe(capability);
+      expect(request.credentials).toBe("omit");
+    }
+  });
+
   it("maps a rejected grant to the refreshable recovery and nothing else to it", async () => {
     await expect(
       refusal("personal-account-link-grant-expired", 403).consumeAccountLink(runtime, consumeInput),

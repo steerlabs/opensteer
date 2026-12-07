@@ -418,6 +418,8 @@ export interface HostServerDependencies {
       target: Extract<Command, { type: "mainComputer.change.start" }>["target"],
     ) => Promise<MainComputerStatus>;
     readonly cancelChange: () => Promise<MainComputerStatus>;
+    readonly releaseLease?: () => Promise<void>;
+    readonly renewLease?: () => Promise<void>;
   };
   /** This Home's problems and the report it sends; see problems/home-problems.ts. */
   readonly problems?: Pick<import("./problems/home-problems.js").HomeProblems, "view">;
@@ -1106,7 +1108,7 @@ export async function createHostServer(
       );
       return reply.status(204).send();
     });
-    if (supervisor)
+    if (supervisor) {
       for (const rotate of [false, true]) {
         app.post(
           `/v1/personal-remote-access/executor/connect-${rotate ? "rotate" : "provision"}`,
@@ -1121,6 +1123,23 @@ export async function createHostServer(
           },
         );
       }
+      app.delete(
+        "/v1/personal-remote-access/executor/main-computer-lease",
+        async (request, reply) => {
+          supervisor.requireSupervisor(request.headers.authorization);
+          await dependencies.mainComputer?.releaseLease?.();
+          return reply.status(204).send();
+        },
+      );
+      app.post(
+        "/v1/personal-remote-access/executor/main-computer-lease/renew",
+        async (request, reply) => {
+          supervisor.requireSupervisor(request.headers.authorization);
+          await dependencies.mainComputer?.renewLease?.();
+          return reply.status(204).send();
+        },
+      );
+    }
     app.delete("/v1/personal-remote-access/connect-resource", async (request, reply) => {
       const caller = await dependencies.authenticator.authenticateSessionContext(request.headers, {
         mutation: true,

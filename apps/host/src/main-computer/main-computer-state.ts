@@ -5,6 +5,7 @@ import {
   readMainComputerName,
   recordBackupCompleted,
   recordBackupRunning,
+  recordDeclinedCloudComputer,
   recordLeaseRenewed,
   recordSuperseded,
   recordTransferCompleted,
@@ -37,6 +38,7 @@ export interface MainComputerState {
   recordBackupRunning(at: Date | null): Promise<void>;
   recordBackupCompleted(at: Date): Promise<void>;
   writeChange(change: Readonly<Record<string, unknown>> | null): Promise<void>;
+  recordDeclinedCloudComputer(computerId: string): Promise<void>;
   computerName(): Promise<string | null>;
 }
 
@@ -61,6 +63,7 @@ export function databaseMainComputerState(database: Kysely<DatabaseSchema>): Mai
     recordBackupRunning: (at) => recordBackupRunning(database, at),
     recordBackupCompleted: (at) => recordBackupCompleted(database, at),
     writeChange: (change) => writeMainComputerChange(database, change),
+    recordDeclinedCloudComputer: (computerId) => recordDeclinedCloudComputer(database, computerId),
     computerName: () => readMainComputerName(database),
   };
 }

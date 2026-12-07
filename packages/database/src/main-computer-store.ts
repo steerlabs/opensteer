@@ -1,5 +1,6 @@
 import {
   OpensteerError,
+  createId,
   type DeviceId,
   type RunId,
   type ThreadId,
@@ -307,6 +308,54 @@ export async function writeMainComputerChange(
       updatedAt: new Date(),
     })
     .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/**
+ * Remembers that an automatic move onto `computerId` was cancelled or failed, so the lease keeper
+ * will not auto-start a move for it again. Idempotent.
+ */
+export async function recordDeclinedCloudComputer(
+  database: Kysely<DatabaseSchema>,
+  computerId: string,
+): Promise<void> {
+  const entry = JSON.stringify([computerId]);
+  await database
+    .updateTable("mainComputer")
+    .set({
+      declinedCloudComputerIds: sql<readonly string[]>`
+        case
+          when declined_cloud_computer_ids @> ${entry}::jsonb then declined_cloud_computer_ids
+          else declined_cloud_computer_ids || ${entry}::jsonb
+        end
+      `,
+      updatedAt: new Date(),
+    })
+    .where("singletonKey", "=", "primary")
+    .execute();
+}
+
+/** Records in the Home's audit log that Opensteer started moving to a newly bought Cloud Computer. */
+export async function recordCloudComputerAutoMoveAudit(
+  database: Kysely<DatabaseSchema>,
+  target: { readonly computerId: string; readonly name: string },
+): Promise<void> {
+  await database
+    .insertInto("securityAudit")
+    .values({
+      id: createId("securityAudit"),
+      action: "main-computer.cloud-computer-auto-move.started",
+      actorUserId: null,
+      actorSessionId: null,
+      requestId: null,
+      targetType: "cloud-computer",
+      targetId: target.computerId,
+      metadata: jsonValue({
+        reason: "cloud-computer-purchased",
+        computerId: target.computerId,
+        name: target.name,
+      }),
+    })
     .execute();
 }
 

@@ -1094,6 +1094,20 @@ const doorRoutes = new Map<string, DoorRoute>([
     "POST /v1/personal-remote-access/executor/connect-rotate",
     { kind: "executor", of: "personal.remoteAccess.request" },
   ],
+  [
+    "DELETE /v1/personal-remote-access/executor/main-computer-lease",
+    {
+      kind: "not a Home command",
+      why: "releases the main computer's lease at sign-out (removes authority only); requires the local supervisor token",
+    },
+  ],
+  [
+    "POST /v1/personal-remote-access/executor/main-computer-lease/renew",
+    {
+      kind: "not a Home command",
+      why: "wakes the Host's own authenticated lease renewal early without accepting any target or mutation input; requires the local supervisor token",
+    },
+  ],
   ["POST /internal/v1/browser-sources/pair", { kind: "executor", of: "browser.source.pair" }],
   [
     "POST /internal/v1/browser-sources/pair/challenge",

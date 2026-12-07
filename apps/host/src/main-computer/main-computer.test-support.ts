@@ -3,10 +3,12 @@ import { OpensteerError } from "@opensteer/core";
 import type {
   HostBackupBeginRequest,
   HostBackupCompleteRequest,
+  HostLeaseReleaseRequest,
   HostLeaseRequest,
   HostLeaseResponse,
   HostTransferBeginRequest,
   TransferView,
+  WaitingCloudComputer,
 } from "@opensteer/control-plane-protocol/main-computer";
 import type {
   HostTransferCompleteRequest,
@@ -45,6 +47,7 @@ export class MemoryMainComputerState implements MainComputerState {
       change: null,
       pendingCompletionTransferId: null,
       pendingCompletionToken: null,
+      declinedCloudComputerIds: [],
       updatedAt: new Date(),
     };
   }
@@ -117,6 +120,12 @@ export class MemoryMainComputerState implements MainComputerState {
     this.writes.push(`change:${change === null ? "null" : String(change.step)}`);
     if (this.row) this.row.change = change === null ? null : { ...change };
   }
+  async recordDeclinedCloudComputer(computerId: string) {
+    this.writes.push(`declined:${computerId}`);
+    if (this.row && !this.row.declinedCloudComputerIds.includes(computerId)) {
+      this.row.declinedCloudComputerIds = [...this.row.declinedCloudComputerIds, computerId];
+    }
+  }
   async computerName() {
     return this.name;
   }
@@ -129,7 +138,10 @@ export class FakeMainComputerAccount implements MainComputerAccount {
   supersededAt: number | null = null;
   leaseSeconds = 3_600;
   transfer: TransferView | null = null;
+  waitingCloudComputer: WaitingCloudComputer | undefined;
   readonly leases: HostLeaseRequest[] = [];
+  readonly releases: { readonly request: HostLeaseReleaseRequest; readonly timeoutMs?: number }[] =
+    [];
   readonly calls: string[] = [];
   readonly backups = new Map<
     string,
@@ -160,7 +172,18 @@ export class FakeMainComputerAccount implements MainComputerAccount {
       epoch: this.epoch,
       leaseSeconds: this.leaseSeconds,
       transfer: this.transfer,
+      ...(this.waitingCloudComputer ? { waitingCloudComputer: this.waitingCloudComputer } : {}),
     };
+  }
+  async releaseLease(
+    request: HostLeaseReleaseRequest,
+    options?: { readonly timeoutMs?: number },
+  ): Promise<void> {
+    this.#reach("lease.release");
+    this.releases.push({
+      request,
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
   }
   async beginBackup(request: HostBackupBeginRequest) {
     this.#reach("backup.begin");

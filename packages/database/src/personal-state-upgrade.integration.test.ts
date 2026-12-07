@@ -7,6 +7,7 @@ import {
   assignmentCancellationMigrationName,
   deviceConnectedNoticesMigrationName,
   dropAccountDirectoryMigrationName,
+  mainComputerAutoMoveMigrationName,
   mainComputerMigrationName,
   sessionSignedInAtMigrationName,
 } from "./migrations.js";
@@ -197,6 +198,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         mainComputerMigrationName,
         sessionSignedInAtMigrationName,
         deviceConnectedNoticesMigrationName,
+        mainComputerAutoMoveMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

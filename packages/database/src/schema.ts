@@ -195,6 +195,8 @@ export interface MainComputerTable {
   /** Durable pending completion written by `deployment-transfer adopt` until the Account confirms. */
   pendingCompletionTransferId: Generated<string | null>;
   pendingCompletionToken: Generated<string | null>;
+  /** Cloud Computer ids that an automatic move failed or was cancelled for, so it does not loop. */
+  declinedCloudComputerIds: Generated<readonly string[]>;
   updatedAt: Generated<Date>;
 }
 

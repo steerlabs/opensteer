@@ -5,6 +5,7 @@ import {
   type DeviceId,
 } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { commandTable } from "@opensteer/protocol/command-table";
 import type { TransferTarget } from "@opensteer/control-plane-protocol/main-computer";
 import { describe, expect, it } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
@@ -32,6 +33,7 @@ async function harness(
   }
   const account = input.account ?? new FakeMainComputerAccount();
   const steps: string[] = [];
+  const audits: { readonly computerId: string; readonly name: string }[] = [];
   let renewals = 0;
   const ports: MainComputerChangePorts = {
     state,
@@ -72,6 +74,9 @@ async function harness(
     renewLease: async () => {
       renewals += 1;
     },
+    recordAutomaticMoveAudit: async (target) => {
+      audits.push(target);
+    },
     retryBaseMs: 1,
     sleep: () => new Promise((resolve) => setImmediate(resolve)),
     now: () => now,
@@ -82,6 +87,7 @@ async function harness(
     state,
     account,
     steps,
+    audits,
     renewals: () => renewals,
     advance: (ms: number) => {
       now += ms;
@@ -282,5 +288,113 @@ describe("MainComputerChange", () => {
     expect(account.transfer?.state).toBe("cancelled");
     expect(state.row!.sealedTransferId).toBeNull();
     expect(state.row!.change).toBeNull();
+  });
+
+  it("auto-starts a move to a waiting Cloud Computer once, records audit, and does not loop after cancel or failure", async () => {
+    const cloudTarget = { computerId: "cc_bought", name: "Cloud Computer" };
+    const { change, state, account, audits } = await harness();
+
+    // Auto-start once via the same Change path and record audit.
+    await expect(change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(true);
+    expect(audits).toEqual([cloudTarget]);
+    // A second hint while moving is ignored.
+    await expect(change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(false);
+    await change.idle();
+    expect(account.transfers).toEqual([
+      {
+        request: {
+          deploymentId,
+          hostInstanceId,
+          epoch: 1,
+          target: { kind: "cloud-computer", computerId: "cc_bought" },
+        },
+        backupId: "bkp_moving",
+      },
+    ]);
+    expect(account.transfer?.state).toBe("ready");
+    // Still waiting for the Cloud Computer: another hint does nothing.
+    await expect(change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(false);
+
+    // Person cancels: does NOT auto-start for this computer again, but manual start still works.
+    await change.cancel();
+    await change.idle();
+    expect(state.row!.declinedCloudComputerIds).toContain("cc_bought");
+    await expect(change.startAutomaticCloudComputerMove(cloudTarget)).resolves.toBe(false);
+    expect(account.transfers).toHaveLength(1);
+
+    // Manual start from the Change dialog still works for the same computer id.
+    await change.start({ kind: "cloud-computer", computerId: "cc_bought" });
+    await change.idle();
+    expect(account.transfers).toHaveLength(2);
+    expect(audits).toHaveLength(1);
+  });
+
+  it("does not loop after beginTransfer refusal or Account-side cancellation, and never auto-starts while sealed", async () => {
+    // 1. Account refuses beginTransfer (failure): computer id is remembered as declined.
+    const refused = await harness();
+    refused.account.beginTransfer = async () => {
+      throw new AccountRequestError({
+        request: "Transfer begin returned HTTP 409",
+        status: 409,
+      });
+    };
+    await expect(
+      refused.change.startAutomaticCloudComputerMove({
+        computerId: "cc_refused",
+        name: "Cloud Computer",
+      }),
+    ).resolves.toBe(true);
+    await refused.change.idle({ attempts: 1 });
+    expect(refused.state.row!.change).toBeNull();
+    expect(refused.state.row!.declinedCloudComputerIds).toContain("cc_refused");
+    await expect(
+      refused.change.startAutomaticCloudComputerMove({
+        computerId: "cc_refused",
+        name: "Cloud Computer",
+      }),
+    ).resolves.toBe(false);
+
+    // 2. Cloud Computer purchase cancelled while moving: Account cancels transfer -> Mac unseals and returns to normal without looping.
+    const cancelledByAccount = await harness();
+    await expect(
+      cancelledByAccount.change.startAutomaticCloudComputerMove({
+        computerId: "cc_cancelled",
+        name: "Cloud Computer",
+      }),
+    ).resolves.toBe(true);
+    await cancelledByAccount.change.idle();
+    expect(cancelledByAccount.state.row!.sealedTransferId).toBe("trf_1");
+    cancelledByAccount.advance(60_000);
+    cancelledByAccount.change.onTransfer(null, new Date(Date.parse("2026-12-07T12:01:00.000Z")));
+    await cancelledByAccount.change.idle();
+    expect(cancelledByAccount.state.row!.sealedTransferId).toBeNull();
+    expect(cancelledByAccount.state.row!.change).toBeNull();
+    expect(cancelledByAccount.state.row!.declinedCloudComputerIds).toContain("cc_cancelled");
+    await expect(
+      cancelledByAccount.change.startAutomaticCloudComputerMove({
+        computerId: "cc_cancelled",
+        name: "Cloud Computer",
+      }),
+    ).resolves.toBe(false);
+
+    // 3. Never auto-starts while already sealed (even if change row is somehow absent).
+    const sealed = await harness();
+    await sealed.state.seal({ transferId: "trf_existing", at: new Date() });
+    await expect(
+      sealed.change.startAutomaticCloudComputerMove({
+        computerId: "cc_other",
+        name: "Cloud Computer",
+      }),
+    ).resolves.toBe(false);
+    expect(sealed.account.transfers).toHaveLength(0);
+  });
+
+  it("cannot be triggered by an agent: no agent mode can run mainComputer.change.start and auto-move is not a command", () => {
+    const rule = commandTable["mainComputer.change.start"];
+    expect(rule.faces.every((face) => face.personOnly === true)).toBe(true);
+    expect(Object.keys(commandTable).filter((key) => key.startsWith("mainComputer."))).toEqual([
+      "mainComputer.change.start",
+      "mainComputer.change.cancel",
+    ]);
   });
 });
