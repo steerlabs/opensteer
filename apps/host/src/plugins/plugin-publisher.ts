@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   OpensteerError,
@@ -23,6 +24,7 @@ import {
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import type { PluginChange, PluginCommand } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
@@ -581,12 +583,16 @@ function subjectOf(context: PublisherContext): AuthoritySubject {
   return context.authority?.subject ?? context.subject ?? { kind: "person" };
 }
 
-/** The same command from the same asker is the same publish, whatever it names. */
+/**
+ * The same command from the same asker is the same publish, whatever it names. The key is bound
+ * to that exact command: another under it is an idempotency conflict, never answered as this one.
+ */
 type PublishKey = ReturnType<typeof publishKey>;
 function publishKey(context: PublisherContext, command: Publish | Install) {
   return {
     callerKey: context.authority?.caller.key ?? `person:${context.owner}`,
     publishKey: command.idempotencyKey,
+    command: createHash("sha256").update(canonicalJson(command)).digest("hex"),
   };
 }
 

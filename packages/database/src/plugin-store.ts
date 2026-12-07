@@ -44,7 +44,7 @@ import {
   type ThreadId,
 } from "@opensteer/core";
 import type { DatabaseSchema, PluginStaticPages } from "./schema.js";
-import { jsonValue } from "./store-primitives.js";
+import { idempotencyConflict, jsonValue } from "./store-primitives.js";
 
 async function renamePluginRecord(
   tx: Transaction<DatabaseSchema>,
@@ -163,6 +163,8 @@ export interface PluginCommitReceipt {
   readonly activationGeneration: number;
   readonly retiredServer: PluginPlacedServer | null;
   readonly revokedAccess: readonly string[];
+  /** The command it answers, where its publisher named one: no other command under its key. */
+  readonly command?: string;
 }
 
 export interface PluginReserveInput {
@@ -171,6 +173,8 @@ export interface PluginReserveInput {
   readonly name: string;
   readonly callerKey: string;
   readonly publishKey: string;
+  /** A digest of the exact command the key was given to. */
+  readonly command?: string;
   readonly source: Readonly<Record<string, unknown>>;
   readonly namespace?: string | null;
   readonly description?: string | null;
@@ -196,6 +200,7 @@ export interface PluginCommitInput extends PluginParts {
   readonly nextVersion: number;
   readonly callerKey: string;
   readonly publishKey: string;
+  readonly command?: string;
   readonly name: string;
   readonly namespace?: string | null;
   readonly description?: string | null;
@@ -508,6 +513,15 @@ async function updateCards(
   mutation.bumpResource("tab");
 }
 
+type PublishKey = Pick<
+  PluginReserveInput,
+  "ownerId" | "pluginId" | "callerKey" | "publishKey" | "command"
+>;
+
+/** A draft's key: who reserved it, under which key, and for which command where one is named. */
+const draftKey = (input: Pick<PublishKey, "callerKey" | "publishKey" | "command">) =>
+  JSON.stringify([input.callerKey, input.publishKey, ...(input.command ? [input.command] : [])]);
+
 export class PluginStore {
   readonly database: Kysely<DatabaseSchema>;
 
@@ -516,14 +530,11 @@ export class PluginStore {
   }
 
   /** The receipt of the publish a caller made under a key, once it committed. It only reads. */
-  published(input: Pick<PluginReserveInput, "ownerId" | "pluginId" | "callerKey" | "publishKey">) {
+  published(input: PublishKey) {
     return this.#replay(this.database, input);
   }
 
-  async #replay(
-    tx: Kysely<DatabaseSchema>,
-    input: Pick<PluginReserveInput, "ownerId" | "pluginId" | "callerKey" | "publishKey">,
-  ) {
+  async #replay(tx: Kysely<DatabaseSchema>, input: PublishKey) {
     const receipt = await tx
       .selectFrom("pluginVersions as version")
       .innerJoin("plugins as plugin", "plugin.id", "version.pluginId")
@@ -539,6 +550,10 @@ export class PluginStore {
       .where("version.publishKey", "=", input.publishKey)
       .executeTakeFirst();
     if (!receipt) return;
+    // A key answers the command it was given to: another one under it is never answered as that.
+    const answers = receipt.publishReceipt?.command;
+    if (answers !== undefined && answers !== input.command)
+      throw idempotencyConflict(input.publishKey);
     if (input.pluginId && receipt.id !== input.pluginId) throw versionChanged();
     return (
       receipt.publishReceipt ?? {
@@ -562,17 +577,22 @@ export class PluginStore {
         const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
         return { kind: "reserved", pluginId: plugin.id, nextVersion: plugin.latestVersion + 1 };
       }
-      const creationKey = JSON.stringify([input.callerKey, input.publishKey]);
+      const creationKey = draftKey(input);
+      // The caller's key up to its command: a draft another command reserved under it is found.
+      const key = JSON.stringify([input.callerKey, input.publishKey]).slice(0, -1);
       const draft = await tx
         .selectFrom("plugins")
-        .select("id")
+        .select(["id", "creationKey"])
         .where("ownerId", "=", input.ownerId)
-        .where("creationKey", "=", creationKey)
+        .where(sql<boolean>`starts_with(creation_key, ${key})`)
         .where("activeVersion", "is", null)
         .where("deleting", "=", false)
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (draft) return { kind: "reserved", pluginId: draft.id, nextVersion: 1 };
+      if (draft) {
+        if (draft.creationKey !== creationKey) throw idempotencyConflict(input.publishKey);
+        return { kind: "reserved", pluginId: draft.id, nextVersion: 1 };
+      }
       const { count } = await tx
         .selectFrom("plugins")
         .select((eb) => eb.fn.countAll<string>().as("count"))
@@ -633,11 +653,7 @@ export class PluginStore {
       await lockCardThreads(tx, input.pluginId, input.threadId ?? before?.threadId);
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
       if (plugin.latestVersion + 1 !== input.nextVersion) throw versionChanged();
-      if (
-        !plugin.activeVersion &&
-        plugin.creationKey !== JSON.stringify([input.callerKey, input.publishKey])
-      )
-        throw versionChanged();
+      if (!plugin.activeVersion && plugin.creationKey !== draftKey(input)) throw versionChanged();
       const version = plugin.latestVersion + 1;
       const name = pluginName(input.name);
       const priorPlacement = await new PluginServerStore(tx).get(input.ownerId, input.pluginId);
@@ -739,6 +755,7 @@ export class PluginStore {
         activationGeneration,
         retiredServer,
         revokedAccess,
+        ...(input.command ? { command: input.command } : {}),
       };
       await tx
         .updateTable("pluginVersions")

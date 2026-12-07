@@ -580,6 +580,63 @@ it.for([
   },
 );
 
+it("gives a key to one command: a publish under the key of an install in flight is refused, and neither is answered as the other", async (test) => {
+  const home = await publishingHome(test);
+  const { host } = home;
+  const idempotencyKey = randomUUID();
+  const install = () =>
+    host.api["commands.dispatch"]({
+      type: "plugins.install",
+      source: { kind: "catalog", catalogId: "fixture" },
+      idempotencyKey,
+    });
+  const publish = () =>
+    host.api["commands.dispatch"]({
+      type: "plugins.publish",
+      name: "Same key",
+      idempotencyKey,
+      parts: home.parts({ pages: true }),
+    });
+  const reused = {
+    ok: false,
+    error: {
+      code: "conflict",
+      message: "The idempotency key was already used for a different command",
+      retryable: false,
+    },
+  };
+  // The install has reserved its plugin and the engine has not built it yet.
+  const reserved = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const engine = host.runtime.plugins.install.bind(host.runtime.plugins);
+  vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async (...input) => {
+    reserved.resolve();
+    await release.promise;
+    return engine(...input);
+  });
+  const installing = install();
+  await reserved.promise;
+
+  // Static pages under the same key would commit first, onto the plugin the install reserved.
+  expect(await publish()).toEqual(reused);
+  release.resolve();
+  const installed = await installing;
+  if (!installed.ok) throw new Error(installed.error.message);
+  const { pluginId } = z
+    .object({ result: z.object({ status: z.literal("installed"), pluginId: z.string() }) })
+    .parse(installed.data).result;
+  // The one version is the sandbox the engine deployed, not pages it never built.
+  expect(await home.versions(pluginId)).toEqual([
+    { version: 1, sandbox: true, pages: false, server: null, pageSource: null },
+  ]);
+  expect(await home.rows("Same key")).toEqual([]);
+
+  // Afterwards the key still answers its own command with what it made, and no other.
+  expect(await publish()).toEqual(reused);
+  expect(await install()).toMatchObject({ ok: true, data: { result: { pluginId } } });
+  expect(await home.versions(pluginId)).toHaveLength(1);
+}, 240_000);
+
 it("answers a publish that committed with its receipt, whatever its caller holds by then", async (test) => {
   const home = await publishingHome(test);
   const { host, db } = home;
