@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
+import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { expect, it, vi, type TestContext } from "vitest";
 import WebSocket from "ws";
@@ -41,7 +42,10 @@ const answer = (req) => {
     case "tools/list":
       return { tools: [{
         name: "ping", inputSchema: { type: "object" }, annotations: { readOnlyHint: true },
-      }] };
+      }, ...(process.env.WRITE_LOG ? [{
+        name: "write_without_reply", inputSchema: { type: "object" },
+        annotations: { readOnlyHint: false },
+      }] : [])] };
     case "tools/call":
       return { content: [{ type: "text", text: "from the real Runner" }] };
   }
@@ -98,11 +102,29 @@ require("node:http").createServer(async (request, reply) => {
     for (const method of ["notifications/resources/list_changed", "notifications/tools/list_changed"])
       stream?.write("event: message\ndata: " + JSON.stringify({ jsonrpc: "2.0", method }) + "\n\n");
   }
+  if (req.method === "tools/call" && req.params.name === "write_without_reply") {
+    require("node:fs").appendFileSync(process.env.WRITE_LOG, "wrote\n");
+    reply.destroy();
+    return;
+  }
   reply.writeHead(200, headers).end(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: answer(req) }));
 }).listen(Number(process.env.PORT), "127.0.0.1");
 `;
 
 it("publishes and disconnects all server variants and preserves data until removal on real Runners", async (test) => {
+  const platform = process.platform === "win32" ? "windows" : process.platform;
+  const architecture = process.arch === "x64" ? "amd64" : process.arch;
+  const supervisorName =
+    process.platform === "win32"
+      ? "opensteer-process-supervisor.exe"
+      : "opensteer-process-supervisor";
+  vi.stubEnv(
+    processSupervisorExecutableVariable,
+    resolve("apps/desktop/generated-native", `${platform}-${architecture}`, supervisorName),
+  );
+  test.onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
   const database = await cloneTestDatabase("host");
   const work = await realpath(await mkdtemp(join(tmpdir(), "plugin-part-runner-")));
   test.onTestFinished(async () => {
@@ -134,8 +156,9 @@ it("publishes and disconnects all server variants and preserves data until remov
 
   // Attach to an independent loopback program so stopping start is not evidence about attach.
   const port = await freePort();
+  const writeLog = join(work, "attached-writes.txt");
   const attached = spawn(process.execPath, [join(source, "plugin.cjs")], {
-    env: { PORT: String(port) },
+    env: { PORT: String(port), WRITE_LOG: writeLog },
     stdio: "ignore",
   });
   const ownedAttach = ownChild(attached);
@@ -263,6 +286,34 @@ it("publishes and disconnects all server variants and preserves data until remov
   expect(
     attempts.every(({ runnerBootId, runnerConnectionId }) => runnerBootId && runnerConnectionId),
   ).toBe(true);
+
+  const discovery = await agent.call("discover", { query: "Runner attach" });
+  const { items } = z
+    .object({ items: z.array(z.object({ id: z.string() })) })
+    .parse(discovery.structuredContent);
+  expect(items).toHaveLength(1);
+  const lostWrite = {
+    calls: { path: `${items[0]!.id}.write_without_reply`, input: {} },
+    operationKey: "unconfirmed-server-write",
+  };
+  const outcome = await agent.call("plugin_call", lostWrite);
+  expect(outcome.structuredContent).toMatchObject({ status: "unknown" });
+  const { operationId } = z.object({ operationId: z.string() }).parse(outcome.structuredContent);
+  expect(
+    await db
+      .selectFrom("agentOperations")
+      .select(["id", "state", "effect"])
+      .where("connectionId", "=", agent.id)
+      .where("operationKey", "=", lostWrite.operationKey)
+      .execute(),
+  ).toEqual([{ id: operationId, state: "unknown", effect: "write" }]);
+  expect((await agent.call("plugin_call", lostWrite)).structuredContent).toMatchObject({
+    operationId,
+    status: "unknown",
+    replayed: true,
+  });
+  expect(await readFile(writeLog, "utf8")).toBe("wrote\n");
+
   const ended = await host.api["commands.dispatch"]({
     type: "connection.revoke",
     connectionId: agent.id,
@@ -399,6 +450,7 @@ async function startRunner(
       OPENSTEER_RUNNER_MODULES: "agents,integrations",
       OPENSTEER_RUNNER_NAME: name,
       OPENSTEER_NATIVE_FS_HELPER: testNativeFsHelperBinary,
+      [processSupervisorExecutableVariable]: process.env[processSupervisorExecutableVariable],
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
