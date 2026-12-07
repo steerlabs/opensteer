@@ -28,6 +28,7 @@ import {
   commandNotFoundMessage,
   hostedAttempt,
   hostedSource,
+  isShareablePage,
   openHostedAttempt,
   openHostedAttempts,
   recordHostedAttempt,
@@ -142,7 +143,7 @@ export class PluginHosting {
       if (replay) return replay;
       const hostedApps = this.#options.hostedApps;
       if (!hostedApps) throw sharingUnavailable();
-      const current = await this.#plugin(ownerId, appId, "shared");
+      const current = await this.#plugin(ownerId, appId, "shareable");
       if (!current.hosted) {
         if (!(await hostedApps.isAvailable())) throw sharingUnavailable();
         throw raisedBeforeEffect(
@@ -213,7 +214,7 @@ export class PluginHosting {
       await this.#readmitCommandActor(actor, ownerId, command);
       const replay = await this.#replayAccessCommand<{ revoked: readonly string[] }>(identity);
       if (replay) return { revoked: replay.revoked.length };
-      const current = await this.#plugin(ownerId, appId, "shared");
+      const current = await this.#plugin(ownerId, appId, "linked");
       const hostedApps = this.#options.hostedApps;
       let remote: HostedAppSummary | null | undefined;
       let removed = false;
@@ -1223,8 +1224,10 @@ export class PluginHosting {
 
   /**
    * Who other than the person may open the page, and the plugin's cloud copy, as the person's own
-   * detail shows them. Only a page the Home's gateway or a server serves is shared, so `share`
-   * is null for any other page source. Links are a capability: only the person's reads carry them.
+   * detail shows them. Only a page the Home's gateway or a server serves can be shared. A cloud
+   * copy keeps the links it has whatever the active version's page is, so the person always sees
+   * every link that works; with no such link, `share` is null for any other page source. Links
+   * are a capability: only the person's reads carry them.
    */
   async detail(
     ownerId: UserId,
@@ -1232,10 +1235,11 @@ export class PluginHosting {
     options?: { readonly refreshCloud?: boolean },
   ): Promise<{ share: AppAccessView | null; hosted: AppHostedView | null }> {
     const pluginId = parseAppId(plugin.id);
-    const shareable = plugin.pageSource === "pages" || plugin.pageSource === "server";
+    const shareable = isShareablePage(plugin.pageSource);
+    const linked = shareable || Boolean(plugin.hosted);
     const [records, hostedAvailable] = await Promise.all([
-      shareable ? this.#hosting.access(ownerId, [pluginId]) : [],
-      shareable && this.#options.hostedApps ? this.#options.hostedApps.isAvailable() : false,
+      linked ? this.#hosting.access(ownerId, [pluginId]) : [],
+      linked && this.#options.hostedApps ? this.#options.hostedApps.isAvailable() : false,
     ]);
     let entries = records.flatMap((entry) =>
       entry.externalLink
@@ -1273,24 +1277,32 @@ export class PluginHosting {
       }
     }
     return {
-      share: shareable ? { available: Boolean(hosted), hostedAvailable, entries } : null,
+      share:
+        shareable || entries.length
+          ? { available: shareable && Boolean(hosted), hostedAvailable, entries }
+          : null,
       hosted: hosted ? hostedView(hosted) : null,
     };
   }
 
-  /** The plugin with an active version, or the one refusal an ungranted or absent one reads as. */
+  /**
+   * The plugin with an active version, or the one refusal an ungranted or absent one reads as.
+   * `shareable` asks for a page that can be shared; `linked` also takes a plugin whose cloud copy
+   * may still hold links, which are the person's to end whatever its page is now.
+   */
   async #plugin(
     ownerId: UserId,
     pluginId: string,
-    page: "any" | "shared" = "any",
+    page: "any" | "shareable" | "linked" = "any",
     version?: number,
   ): Promise<HostedPlugin> {
     const record = await this.#plugins.get(ownerId, pluginId, version);
-    const source = record?.version?.pageSource;
     if (
       !record?.version ||
       record.deleting ||
-      (page === "shared" && source !== "pages" && source !== "server")
+      (page !== "any" &&
+        !isShareablePage(record.version.pageSource) &&
+        !(page === "linked" && record.hosted))
     )
       throw notFound();
     return record as HostedPlugin;

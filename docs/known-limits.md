@@ -14,8 +14,9 @@
 - **Disconnected can include an uncertain end.** "Check its last action" marks it.
 - **A connected agent's server start requires an online Runner.** The Home does not queue an offline start for that agent.
 - **Not every plugin page can be shared by link.** A sandbox plugin's page, and the pages of a
-  plugin whose server is a launched or attached MCP server, have no share link; their detail
-  shows no `share`.
+  plugin whose server is a launched or attached MCP server, get no share link; their detail
+  shows no `share`. A cloud copy shipped from an earlier version keeps its links until the person
+  turns them off or removes the copy, and the detail lists them.
 - **A batch of direct plugin calls uses one runtime.** Call a composite plugin's sandbox tools
   and server tools in separate operations.
 - **A plugin keeps its sandbox once it has one.** Publishing or activating a later version

@@ -27,6 +27,7 @@ import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "../packages/database/src/test-database.test-support.js";
+import { commitPersonalMutation } from "../packages/database/src/personal-mutation.js";
 import { personalComputerGrant } from "../packages/database/src/runner-store.js";
 import {
   describeStore,
@@ -341,13 +342,13 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       });
     let hosting = makeHosting();
     // No Runner answers in this Home: the publisher's server steps are never reached by a page
-    // plugin's removal, which is all it removes here.
-    const publisher = () =>
+    // plugin's removal or by a publish with no server part, which is all it does here.
+    const publisher = (sandbox = {} as PluginPublisherOptions["sandbox"]) =>
       new PluginPublisher({
         database,
         plugins: pluginStore,
         pages: pagesPart,
-        sandbox: {} as PluginPublisherOptions["sandbox"],
+        sandbox,
         server: {
           remove: async () => {},
           deliverDataRemovals: async () => {},
@@ -630,6 +631,55 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
           { owner: ownerId },
           { type: "plugins.remove", idempotencyKey: randomUUID(), pluginId },
         ),
+      /**
+       * The person publishes a sandbox, with static pages when `pages` names their folder. The
+       * engine's build is stood in for: it commits the version as the engine does, and the
+       * sandbox has a page of its own (`ui/index.html`).
+       */
+      publishSandbox: (
+        name: string,
+        more: { pluginId?: string; pages?: string; pageSource?: "sandbox" | "pages" } = {},
+      ) =>
+        publisher({
+          source: async () => ({ files: [], page: true }),
+          install: async ({ commit }) => {
+            await commitPersonalMutation(database, (tx) =>
+              pluginStore.commitVersion(tx, {
+                ...commit,
+                namespace: name.toLowerCase(),
+                sandbox: {
+                  deploymentId: randomUUID(),
+                  buildId: "build",
+                  sourceCommit: "commit",
+                  sourceRef: "source.json",
+                  hasPage: true,
+                },
+                pageSource: commit.pageSource ?? null,
+              }),
+            );
+            return { status: "installed" };
+          },
+          activate: async () => {},
+          remove: async () => {},
+        }).publish(
+          { owner: ownerId },
+          {
+            type: "plugins.publish",
+            idempotencyKey: randomUUID(),
+            name,
+            ...(more.pluginId ? { pluginId: more.pluginId } : {}),
+            ...(more.pageSource ? { pageSource: more.pageSource } : {}),
+            parts: {
+              sandbox: { path: "sandbox" },
+              ...(more.pages ? { pages: { path: more.pages } } : {}),
+            },
+          },
+        ),
+      /** A visitor with no account opens a share link for the first time. */
+      redeem: (link: string) => {
+        const { pathname, search, host } = new URL(link);
+        return edgeRequest(edgePort, `${pathname}${search}`, { host });
+      },
       moveServer,
       filesSwitch: files_,
       secondComputer,
@@ -1217,6 +1267,177 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       expect(h.traffic.filter((line) => line === `POST /v1/apps/${pluginId}/deploy`)).toHaveLength(
         1,
       );
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("deploys and shares a sandbox plugin's static pages, and reads a sandbox's own page as not found", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const person = { kind: "person", ownerId: h.ownerId } as const;
+      h.tree["site/index.html"] = "<!doctype html><h1>Static pages</h1>";
+      const both = await h.publishSandbox("Both", { pages: "site", pageSource: "pages" });
+      const pluginId = both.pluginId as AppId;
+      expect((await h.plugins.get(h.ownerId, pluginId))?.version).toMatchObject({
+        version: 1,
+        sandbox: { hasPage: true },
+        pages: { bundle: { "index.html": expect.any(Object) } },
+        pageSource: "pages",
+      });
+
+      // Its page source is its static pages: they ship, whatever else the version has.
+      const agent = await h.agent();
+      await agent.owns(pluginId);
+      expect(
+        await agent.send({ type: "plugins.hosted.deploy", idempotencyKey: "both", pluginId }),
+      ).toMatchObject({ status: "done", output: { version: 1 } });
+      expect(await h.cloud(pluginId)).toMatchObject({
+        kind: "static",
+        status: "live",
+        live: { sourceVersion: 1 },
+      });
+      expect(await h.read(pluginId)).toMatchObject({
+        share: { available: true, entries: [] },
+        hosted: { kind: "static", status: "live" },
+      });
+      const page = await h.visit(pluginId);
+      expect(await page()).toMatchObject({
+        status: 200,
+        body: expect.stringContaining("Static pages"),
+      });
+      expect((await h.read(pluginId)).share?.entries).toHaveLength(1);
+
+      // A sandbox's own page needs the engine: it is not shipped and not shared. Asked for, it
+      // reads as a plugin that is not there, to the person and to the agent that made it.
+      const own = await h.publishSandbox("Own page");
+      expect((await h.plugins.get(h.ownerId, own.pluginId))?.version).toMatchObject({
+        pages: null,
+        pageSource: "sandbox",
+      });
+      await agent.owns(own.pluginId);
+      const told = (work: Promise<unknown>) =>
+        work.then(
+          () => "ran",
+          (error: unknown) => ({ ...(error as object), message: (error as Error).message }),
+        );
+      const absent = `app_${randomUUID()}` as AppId;
+      const answers = async (id: AppId) => ({
+        agentDeploy: await told(
+          agent.send({ type: "plugins.hosted.deploy", idempotencyKey: randomUUID(), pluginId: id }),
+        ),
+        deploy: await told(
+          h.hosting.deploy(person, {
+            type: "plugins.hosted.deploy",
+            idempotencyKey: randomUUID(),
+            pluginId: id,
+          }),
+        ),
+        share: await told(
+          h.hosting.grantAccess(person, {
+            type: "plugins.share.grant",
+            idempotencyKey: randomUUID(),
+            pluginId: id,
+            kind: "link",
+          }),
+        ),
+      });
+      const before = h.traffic.length;
+      const refused = await answers(own.pluginId as AppId);
+      expect(refused).toMatchObject({
+        agentDeploy: { code: "not_found", message: "That item is unavailable." },
+        deploy: { code: "not_found", message: "That item is unavailable." },
+        share: { code: "not_found", message: "That item is unavailable." },
+      });
+      expect(refused).toEqual(await answers(absent));
+      // Nothing of either was sent to the cloud.
+      expect(h.traffic.slice(before).filter((line) => !line.startsWith("GET"))).toEqual([]);
+      expect(await h.attempts(own.pluginId)).toEqual([]);
+      expect(await h.read(own.pluginId)).toEqual({ share: null, hosted: null });
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("keeps a cloud copy's links when the page moves to the sandbox, until the person turns one off or removes the copy", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const person = { kind: "person", ownerId: h.ownerId } as const;
+      h.tree["site/index.html"] = "<!doctype html><h1>Static pages</h1>";
+      const { pluginId: id } = await h.publishSandbox("Moves", {
+        pages: "site",
+        pageSource: "pages",
+      });
+      const pluginId = id as AppId;
+      await h.hosting.deploy(person, {
+        type: "plugins.hosted.deploy",
+        idempotencyKey: randomUUID(),
+        pluginId,
+      });
+      const first = await h.visit(pluginId);
+      const second = await h.visit(pluginId);
+      const links = (await h.read(pluginId)).share!.entries;
+      expect(links).toHaveLength(2);
+
+      // The next version's page is the sandbox's own. The cloud copy is the version the person
+      // shipped: it stays live, its links still open it, and the person still sees them.
+      expect(await h.publishSandbox("Moves", { pluginId, pageSource: "sandbox" })).toEqual({
+        pluginId,
+        version: 2,
+      });
+      expect(await h.read(pluginId)).toMatchObject({
+        share: { available: false, entries: links },
+        hosted: { status: "live", live: { sourceVersion: 1 } },
+      });
+      expect((await first()).status).toBe(200);
+      expect((await second()).status).toBe(200);
+      expect((await h.redeem(links[0]!.link!)).status).toBe(303);
+      // No new link: the page that is active now cannot be shared.
+      await expect(
+        h.hosting.grantAccess(person, {
+          type: "plugins.share.grant",
+          idempotencyKey: randomUUID(),
+          pluginId,
+          kind: "link",
+        }),
+      ).rejects.toMatchObject({ code: "not_found", message: "That item is unavailable." });
+
+      // The person turns one link off: the cloud ends it, and the other still works.
+      expect(
+        await h.hosting.revokeAccess(person, {
+          type: "plugins.share.revoke",
+          idempotencyKey: randomUUID(),
+          pluginId,
+          accessId: links[0]!.accessId,
+        }),
+      ).toEqual({ revoked: 1 });
+      expect((await h.read(pluginId)).share).toMatchObject({
+        available: false,
+        entries: [links[1]],
+      });
+      expect((await h.cloud(pluginId))?.access.map((entry) => entry.accessId)).toEqual([
+        links[1]!.accessId,
+      ]);
+      expect((await first()).status).toBe(403);
+      expect((await h.redeem(links[0]!.link!)).status).toBe(403);
+      expect((await second()).status).toBe(200);
+      expect((await h.redeem(links[1]!.link!)).status).toBe(303);
+
+      // Removing the cloud copy ends the rest, and nothing is left to list.
+      await h.hosting.remove(person, {
+        type: "plugins.hosted.remove",
+        idempotencyKey: randomUUID(),
+        pluginId,
+      });
+      expect(await h.cloud(pluginId)).toBeNull();
+      expect((await second()).status).toBe(403);
+      expect((await h.redeem(links[1]!.link!)).status).toBe(403);
+      expect(await h.read(pluginId)).toEqual({ share: null, hosted: null });
+      expect(await h.hostingStore.access(h.ownerId, [pluginId])).toEqual([]);
     } finally {
       await h.close();
     }

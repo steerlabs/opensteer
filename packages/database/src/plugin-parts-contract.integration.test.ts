@@ -547,7 +547,7 @@ it("commits seven part combinations and adds or drops parts without changing ide
   expect(await plugins.referencedDigests()).toEqual({ html: [digest], blobs: [] });
 });
 
-it("shares a sandbox and pages version, revokes its links on a sandbox-only publish and activates a retired start placement", async () => {
+it("shares a sandbox and pages version, keeps its cloud link through a sandbox-only publish until the person revokes it, and activates a retired start placement", async () => {
   await migrateToLatest(database);
   const store = new PluginStore(database);
   const hosting = new PluginHostingStore(database);
@@ -591,6 +591,20 @@ it("shares a sandbox and pages version, revokes its links on a sandbox-only publ
       },
     });
   const link = await grant("new-share");
+  // A link the Home itself served, as an earlier release wrote it: it has no cloud address.
+  const local = randomUUID();
+  await database
+    .insertInto("pluginAccess")
+    .values({
+      id: local,
+      pluginId,
+      kind: "link",
+      grantedBy: JSON.stringify({ kind: "user-session", userId: ownerId }) as never,
+      createdAt: now,
+      expiresAt: null,
+      externalLink: null,
+    })
+    .execute();
   expect(await store.get(ownerId, pluginId)).toMatchObject({
     shared: true,
     hosted: { status: "live" },
@@ -601,12 +615,36 @@ it("shares a sandbox and pages version, revokes its links on a sandbox-only publ
     { sandbox, pageSource: "sandbox" },
     pluginId,
   );
-  expect(replacement.revokedAccess).toEqual([link.accessId]);
-  expect(await hosting.access(ownerId, [pluginId])).toEqual([]);
+  // The page can no longer be shared: the Home's own link ends, and no new one is made. The
+  // cloud copy is a version the person shipped, so its link stays listed until they end it.
+  expect(replacement.revokedAccess).toEqual([local]);
+  expect(await hosting.access(ownerId, [pluginId])).toMatchObject([
+    { id: link.accessId, externalLink: "https://hosted.example.invalid/link" },
+  ]);
+  expect(await store.get(ownerId, pluginId)).toMatchObject({
+    shared: true,
+    hosted: { status: "live" },
+  });
   await expect(grant("private-share")).rejects.toMatchObject({
     code: "not_found",
     message: "That item is unavailable.",
   });
+  expect(
+    await hosting.revokeAccess({
+      ownerId,
+      pluginId,
+      accessId: link.accessId,
+      identity: {
+        requestedBy: ownerId,
+        idempotencyKey: "end-share",
+        type: "plugins.share.revoke",
+        request: { pluginId, accessId: link.accessId },
+        authoritySource: { kind: "user-session", userId: ownerId },
+      },
+    }),
+  ).toEqual({ revoked: [link.accessId] });
+  expect(await hosting.access(ownerId, [pluginId])).toEqual([]);
+  expect(await store.get(ownerId, pluginId)).toMatchObject({ shared: false });
   const activation = await commitPersonalMutation(database, (tx) =>
     store.activateVersion(tx, {
       ownerId,

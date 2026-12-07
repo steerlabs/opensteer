@@ -701,9 +701,11 @@ export class PluginStore {
         ? await servers.promoteStage(tx, plugin.id, version, input.stagedServer)
         : null;
       const retiredServer = placement ? null : await this.#retire(tx, plugin.id, priorPlacement);
+      // A page nobody else can open any more ends the Home's own links. A cloud copy is a
+      // version the person shipped: its links stay with it until they end them there.
       const revokedAccess = isShareablePage(input.pageSource)
         ? []
-        : await revokePluginAccess(tx, plugin.id);
+        : await revokePluginAccess(tx, plugin.id, "local");
       if (placement && input.stagedServer)
         await servers.replaceTools(tx, placement, input.server?.transportId ?? plugin.id, {
           tools: input.stagedServer.tools,
@@ -802,7 +804,7 @@ export class PluginStore {
       }
       const revokedAccess = isShareablePage(version.pageSource)
         ? []
-        : await revokePluginAccess(tx, plugin.id);
+        : await revokePluginAccess(tx, plugin.id, "local");
       if (prior && sameServer)
         await carryPluginServerCatalogue(tx, prior, {
           version: version.version,

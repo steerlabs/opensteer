@@ -852,20 +852,22 @@ export class PluginHostingStore {
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 /**
- * Ends every live entry of an app's access list, in the caller's transaction under the app's
- * row, and answers which ended.
+ * Ends the live entries of an app's access list that are the Home's own (`local`) or its cloud
+ * copy's (`hosted`), in the caller's transaction under the app's row, and answers which ended.
+ * A cloud copy's links end only with the cloud's word: the person revokes them there, or the
+ * copy is removed.
  */
 export async function revokePluginAccess(
   tx: Transaction<DatabaseSchema>,
   pluginId: string,
-  scope: "all" | "hosted" = "all",
+  scope: "local" | "hosted",
 ): Promise<string[]> {
   const query = tx
     .selectFrom("pluginAccess")
     .select("id")
     .where("pluginId", "=", pluginId)
     .where("revokedAt", "is", null)
-    .$if(scope === "hosted", (qb) => qb.where("externalLink", "is not", null));
+    .where("externalLink", scope === "hosted" ? "is not" : "is", null);
   const ids = (await query.orderBy("id").forNoKeyUpdate().execute()).map((row) => row.id);
   if (ids.length) {
     await tx

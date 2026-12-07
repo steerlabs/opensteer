@@ -356,7 +356,7 @@ export class PluginPublisher {
           admit: async (inner) => void (await admit(inner)),
         }),
       );
-    // A page the gateway or a server no longer serves has no links left: their visitors end too.
+    // A page the gateway or a server no longer serves: the Home's own visitors end too.
     if (target.pageSource !== "pages" && target.pageSource !== "server")
       this.#options.hosting.endVisits(pluginId);
     this.#options.revoked(pluginId);
