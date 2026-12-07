@@ -34,7 +34,7 @@ export const RunnerAppResultSchema = z.strictObject({
   ok: z.boolean(),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   port: z.number().int().min(49152).max(65535).optional(),
-  reason: z.enum(["port_in_use", "termination_unknown"]).optional(),
+  reason: z.enum(["port_in_use", "termination_unknown", "data_removal_failed"]).optional(),
   error: z.string().max(2_000).optional(),
   logTail: z.string().max(16_384).optional(),
 });
@@ -60,6 +60,7 @@ export const HostAppRequestSchema = z.discriminatedUnion("type", [
     appId: PublishedAppIdSchema,
     generation,
     removePrepared: z.literal(true).optional(),
+    removeData: z.literal(true).optional(),
   }),
   z.strictObject({ ...request, type: z.literal("host.app.cancel"), appId: PublishedAppIdSchema }),
 ]);

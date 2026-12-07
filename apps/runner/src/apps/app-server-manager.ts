@@ -14,6 +14,7 @@ import {
 import type { HarnessProcessLaunchWrapper } from "@opensteer/harness";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { removePluginData } from "@opensteer/shared/privateFiles";
 import type { ProgramLaunchPlanner } from "../agent/script-executor.js";
 import type { TerminationProof } from "../runtime/execution-containment.js";
 
@@ -39,7 +40,7 @@ export interface AppServerState {
 }
 export class AppServerError extends Error {
   readonly logTail: string;
-  readonly reason: "port_in_use" | "termination_unknown" | undefined;
+  readonly reason: "port_in_use" | "termination_unknown" | "data_removal_failed" | undefined;
   constructor(message: string, logTail: string, reason?: AppServerError["reason"]) {
     super(message);
     this.logTail = logTail;
@@ -166,7 +167,12 @@ export class AppServerManager {
   }
 
   /** Stops this app at or below `generation` and refuses any later start up to it. */
-  stop(appId: string, generation: number, removePrepared = false): Promise<void> {
+  stop(
+    appId: string,
+    generation: number,
+    removePrepared = false,
+    removeData = false,
+  ): Promise<void> {
     this.#stopped.set(appId, Math.max(this.#stopped.get(appId) ?? 0, generation));
     // Abort readiness before joining the queue, so a pending start cannot hold Stop for 30 seconds.
     const pending = this.#starting.get(appId);
@@ -177,13 +183,34 @@ export class AppServerManager {
       const preparation = this.#preparations.get(appId);
       if (preparation && preparation.generation <= generation) await preparation.stop();
       const server = this.#servers.get(appId);
-      if (server && server.spec.generation > generation) return;
-      if (server) {
+      const newer =
+        (server?.spec.generation ?? 0) > generation ||
+        (this.#starting.get(appId)?.generation ?? 0) > generation;
+      if (server && server.spec.generation <= generation) {
         await this.#stop(server);
         this.#emit({ appId, version: server.spec.version, generation, state: "stopped" });
       }
-      if (removePrepared && (this.#starting.get(appId)?.generation ?? 0) <= generation)
+      if (removeData && newer)
+        throw new AppServerError(
+          "A newer server generation still owns this plugin data.",
+          "",
+          "data_removal_failed",
+        );
+      if (removeData) {
+        try {
+          if (!this.#options.pluginDataDirectory) throw new Error("Plugin data is unavailable");
+          await removePluginData(this.#options.pluginDataDirectory, appId);
+          await rm(join(this.#preparedRoot(), appId), { recursive: true, force: true });
+        } catch {
+          throw new AppServerError(
+            "Could not remove this plugin's data or prepared server files.",
+            "",
+            "data_removal_failed",
+          );
+        }
+      } else if (removePrepared && !newer) {
         await rm(join(this.#preparedRoot(), appId), { recursive: true, force: true });
+      }
     });
   }
 

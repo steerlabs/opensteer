@@ -46,7 +46,10 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
 import { requireRunnerDeviceAccess } from "../../administration/device-access.js";
-import { confirmedCommandFailure } from "../../commands/command-effect.js";
+import {
+  confirmedCommandFailure,
+  isConfirmedCommandFailure,
+} from "../../commands/command-effect.js";
 import type { CommandAuthority } from "../../commands/dispatch.js";
 import {
   ComputerMcpSessionError,
@@ -108,6 +111,8 @@ export interface ServerPartOptions {
   readonly deviceId: (runnerId: RunnerId) => Promise<DeviceId>;
   readonly runnerActivity?: (runnerId: RunnerId) => ServerComputerActivity | undefined;
 }
+
+type ServerCleanup = "prepared" | "data";
 
 const stoppedMessage = "The computer did not confirm the plugin server stopped.";
 const notFound = () => refused("not_found", commandNotFoundMessage);
@@ -354,7 +359,7 @@ export class ServerPart {
       if (!server) throw raisedBeforeEffect(notFound());
       if (before!.staged)
         throw raisedBeforeEffect(refused("conflict", "A server publication is in flight."));
-      await this.#stop(input, server, false);
+      await this.#stop(input, server);
     });
   }
 
@@ -376,12 +381,19 @@ export class ServerPart {
       if (!row) return;
       if (row.staged) await this.#haltStaged(stagedGeneration(row));
       const server = currentGeneration(row);
-      if (server && !row.retired)
+      const pending = await this.#attempts({ pluginId: input.pluginId });
+      if (
+        server &&
+        (server.descriptor.kind === "start" ||
+          (!row.retired && row.desiredState === "running") ||
+          pending.length)
+      ) {
         await this.#stop(
           { owner: input.owner, pluginId: input.pluginId, command: input.command },
           server,
-          true,
+          "data",
         );
+      }
       const removals = new Map<RunnerId, Set<string>>();
       const remember = (runnerId: RunnerId, dataKey: string) => {
         const keys = removals.get(runnerId) ?? new Set<string>();
@@ -404,6 +416,26 @@ export class ServerPart {
   async deliverDataRemovals(runnerId?: RunnerId): Promise<void> {
     for (const row of await this.#options.store.pendingDataRemovals(runnerId))
       await this.#options.computer.removePluginData(row.runnerId, row.pluginId);
+  }
+
+  /** The computer hub has validated the ACK against its current integrations stream. */
+  async onDataRemoved(runnerId: RunnerId, dataKey: string): Promise<void> {
+    await this.#options.store.confirmDataRemoval(runnerId, dataKey);
+  }
+
+  async recover(): Promise<void> {
+    const { store } = this.#options;
+    for (const row of await store.list()) {
+      if (
+        row.staged &&
+        !this.#staging.has(row.pluginId) &&
+        !(await this.#attempts({ pluginId: row.pluginId, generation: row.staged.generation }))
+          .length
+      ) {
+        await this.#clearStage(stagedGeneration(row), false);
+      }
+    }
+    await this.deliverDataRemovals();
   }
 
   async connect(owner: UserId, pluginId: string, version: number, signal: AbortSignal) {
@@ -561,7 +593,7 @@ export class ServerPart {
     const { store } = this.#options;
     if (attempt.backend !== "http-mcp") await store.fenceAttempt(attempt);
     try {
-      if (attempt.backend === "http") await this.#stopHttp(attempt, false, true);
+      if (attempt.backend === "http") await this.#stopHttp(attempt, undefined, true);
       else if (!(await this.mcp.stopAttempt(attempt))) throw unknown(stoppedMessage);
       await this.#confirmAttempt(attempt);
       const row = (await store.list(attempt.runnerId)).find(
@@ -672,7 +704,8 @@ export class ServerPart {
     this.#staging.add(server.pluginId);
     let opening = false;
     try {
-      if (previous && !before!.retired) await this.#haltGeneration(previous, moving);
+      if (previous && !before!.retired)
+        await this.#haltGeneration(previous, moving ? "prepared" : undefined);
       const stopped = {
         ...server,
         computerId: runnerId,
@@ -686,7 +719,7 @@ export class ServerPart {
         if (!(error instanceof OpensteerError) || error.reason !== "server-secret-required")
           throw error;
         await this.#confirmAttempt(attempt);
-        return stopped;
+        return { ...stopped, desiredState: "running" };
       }
       opening = true;
       const tools = await this.#launch(server, attempt, input.signal);
@@ -715,8 +748,12 @@ export class ServerPart {
     const { store } = this.#options;
     if (!(await store.finishStage(server.pluginId, server.generation, { confirmed: true })))
       throw unknown(stoppedMessage);
-    if (!restore) return;
     const previous = await store.get(server.owner, server.pluginId);
+    if (!restore) {
+      if (previous?.version === null)
+        await this.#plugins.remove(server.owner, server.pluginId, { draft: true });
+      return;
+    }
     if (
       previous &&
       previous.desiredState === "running" &&
@@ -814,7 +851,7 @@ export class ServerPart {
     }
   }
 
-  async #stop(input: ServerCommand, server: ServerGeneration, remove: boolean) {
+  async #stop(input: ServerCommand, server: ServerGeneration, cleanup?: ServerCleanup) {
     const { store } = this.#options;
     try {
       await store.setDesiredState({
@@ -830,13 +867,13 @@ export class ServerPart {
       throw raisedBeforeEffect(asFailure(error));
     }
     try {
-      await this.#haltGeneration(server, remove);
+      await this.#haltGeneration(server, cleanup);
     } finally {
       this.#changed(server);
     }
   }
 
-  async #haltGeneration(server: ServerGeneration, remove = false): Promise<void> {
+  async #haltGeneration(server: ServerGeneration, cleanup?: ServerCleanup): Promise<void> {
     const { store } = this.#options;
     const attempts = (
       await this.#attempts({ pluginId: server.pluginId, computerId: server.runnerId })
@@ -854,7 +891,7 @@ export class ServerPart {
           transportResourceId: transportId,
           generation: server.generation,
         } as const;
-        await this.#stopHttp(handoff, remove);
+        await this.#stopHttp(handoff, cleanup);
         await closing;
         for (const attempt of attempts) {
           if (
@@ -890,12 +927,17 @@ export class ServerPart {
       )
         throw unknown(stoppedMessage);
       this.#mark(server, current, "stopped");
-    } catch {
+    } catch (error) {
+      if (isConfirmedCommandFailure(error)) throw error;
       throw unknown(stoppedMessage);
     }
   }
 
-  async #stopHttp(attempt: Omit<ServerAttempt, "id">, remove: boolean, exactConnection = false) {
+  async #stopHttp(
+    attempt: Omit<ServerAttempt, "id">,
+    cleanup?: ServerCleanup,
+    exactConnection = false,
+  ) {
     const { tunnels } = this.#options;
     const conn = tunnels.connection(attempt.runnerId);
     if (
@@ -908,7 +950,30 @@ export class ServerPart {
     const appId = httpId(attempt.transportResourceId ?? attempt.resourceId, attempt.resourceId);
     const observed = this.#actual.get(attempt.resourceId);
     if (!observed || observed.generation <= attempt.generation) tunnels.close(appId);
-    await tunnels.stop(attempt.runnerId, conn, appId, attempt.generation, remove);
+    try {
+      await tunnels.stop(
+        attempt.runnerId,
+        conn,
+        appId,
+        attempt.generation,
+        cleanup === "data"
+          ? { removeData: true }
+          : cleanup === "prepared"
+            ? { removePrepared: true }
+            : undefined,
+      );
+    } catch (error) {
+      if (!(error instanceof PluginTunnelError) || error.reason !== "data_removal_failed")
+        throw error;
+      await this.#options.store.confirmStop(attempt);
+      throw confirmedCommandFailure(
+        new OpensteerError({
+          code: "conflict",
+          reason: error.reason,
+          message: error.message,
+        }),
+      );
+    }
     await this.#options.store.confirmStop(attempt);
   }
 
@@ -927,7 +992,7 @@ export class ServerPart {
           wire,
           AbortSignal.any([
             AbortSignal.timeout(
-              descriptor.spec.prepare ? appServerPreparedStartTimeoutMs + 5_000 : 35_000,
+              descriptor.spec.prepare ? appServerPreparedStartTimeoutMs + 5_000 : 30_000,
             ),
             ...(signal ? [signal] : []),
           ]),
@@ -1159,7 +1224,7 @@ export class ServerPart {
     if (
       ready &&
       computer &&
-      !(await withTimeout(computer.ready, 85_000, {
+      !(await withTimeout(computer.ready, 30_000, {
         ...(signal ? { signal } : {}),
         timeoutError: () => unknown("The computer did not finish reconciling its plugin servers."),
       }))
