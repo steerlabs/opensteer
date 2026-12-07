@@ -16,14 +16,12 @@ shift || true
 
 case "$action" in
   adopt)
-    [[ $# == 7 ]] || fail "Usage: managed-adopt.sh adopt ARCHIVE DATA_KEY_FILE TOKEN_FILE TRANSFER_ID KIND ARCHIVE_ID DEPLOYMENT_ID"
+    [[ $# == 5 ]] || fail "Usage: managed-adopt.sh adopt ARCHIVE DATA_KEY_FILE TOKEN_FILE TRANSFER_ID KIND"
     archive_path=$1
     data_key_file=$2
     token_file=$3
     transfer_id=$4
     kind=$5
-    archive_id=$6
-    deployment_id=$7
     [[ -f $archive_path && ! -L $archive_path ]] || fail "Missing archive file."
     [[ -f $data_key_file && ! -L $data_key_file ]] || fail "Missing data key file."
     [[ -f $token_file && ! -L $token_file ]] || fail "Missing completion token file."
@@ -36,22 +34,18 @@ case "$action" in
     trap 'rm -rf -- "$stage"' EXIT
     install -o 10001 -g 10001 -m 0600 "$data_key_file" "$stage/data.key"
     install -o 10001 -g 10001 -m 0600 "$token_file" "$stage/completion.token"
-    install -m 0444 "$release_dir/unseal-adopt.mjs" "$stage/unseal-adopt.mjs"
 
     write_caddyfile
     compose up -d --wait --wait-timeout 240 --pull never postgres
     status=0
+    # The sealed archive goes to the Host's own adopt tool, which places nothing until the whole
+    # archive has authenticated under the data key the account issued for it.
     compose run --rm -T --no-deps --network none \
       -v "$stage/data.key:/run/adopt/data.key:ro" \
       -v "$stage/completion.token:/run/adopt/completion.token:ro" \
-      -v "$stage/unseal-adopt.mjs:/run/adopt/unseal-adopt.mjs:ro" \
-      host node /run/adopt/unseal-adopt.mjs \
-        --data-key-file /run/adopt/data.key \
-        --expected-archive-id "$archive_id" \
-        --expected-deployment-id "$deployment_id" \
-        -- \
-        dist/deployment-transfer.js adopt \
+      host node dist/deployment-transfer.js adopt \
         --input - \
+        --data-key-file /run/adopt/data.key \
         --kind "$kind" \
         --transfer-id "$transfer_id" \
         --completion-token-file /run/adopt/completion.token \

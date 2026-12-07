@@ -1,14 +1,29 @@
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { sql, type Kysely } from "kysely";
-import { expect, it } from "vitest";
-import { createId, type EnvironmentId } from "@opensteer/core";
+import { expect, it, vi } from "vitest";
+import { createId, type DeploymentId, type EnvironmentId } from "@opensteer/core";
 import type { HostConfig } from "@opensteer/config";
 import {
+  acquireDeploymentAuthorityLease,
   beginDeploymentAdoption,
   databaseIsEmpty,
+  deploymentAdoptionUnfinished,
   deploymentPredecessorVerificationKeys,
   DeploymentAdoptionUnfinishedError,
   ensureDeployment,
@@ -27,9 +42,11 @@ import {
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
 import { createStoreFixture, enrollTestRunner } from "@opensteer/database/test-support/store";
-import { packArchive, type ArchiveManifest } from "@opensteer/deployment-archive";
+import { packArchive, sealArchive, type ArchiveManifest } from "@opensteer/deployment-archive";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { archivedTreeDeletions } from "./archived-tree-deletions.js";
+import { ensureArchivedHostTrees } from "./archived-trees.js";
 import { privateMachineHostConfig } from "../runtime/private-machine-host.test-support.js";
 import {
   DeploymentArchiveNeedsUpdateError,
@@ -106,6 +123,28 @@ async function computer(
   return { directory, config, close: () => rm(directory, { recursive: true, force: true }) };
 }
 
+/** The data key the Opensteer account makes for an archive; each test makes its own. */
+const dataKey = randomBytes(32);
+
+/** Exports a Home sealed, as every archive the product adopts is. */
+async function exportSealed(
+  config: HostConfig,
+  path: string,
+  deploymentId: DeploymentId,
+  options: { readonly quiesced: boolean; readonly agentHome: string },
+) {
+  const archiveId = `arc_${randomUUID()}` as const;
+  const sealing = sealArchive(dataKey, { archiveId, deploymentId }, { chunkBytes: 64 * 1024 });
+  const written = pipeline(sealing, createWriteStream(path, { flags: "wx" }));
+  const result = await exportDeployment(config, sealing, { ...options, archiveId });
+  await written;
+  return result;
+}
+
+function sealedFile(path: string) {
+  return { sealed: createReadStream(path), dataKey };
+}
+
 async function seedSource(bin: string, kind: "change" | "restore") {
   const fixture = await createStoreFixture();
   const run = await fixture.startRunFixture(kind);
@@ -117,6 +156,7 @@ async function seedSource(bin: string, kind: "change" | "restore") {
     `${JSON.stringify({ hostInstanceId: run.hostInstanceId, schemaVersion: 1 })}\n`,
     { mode: 0o600 },
   );
+  await ensureArchivedHostTrees(source.config.dataDirectory);
   await mkdir(join(source.config.dataDirectory, "plugins", "notes"), { recursive: true });
   await writeFile(join(source.config.dataDirectory, "plugins", "notes", "plugin.json"), "{}\n");
   await mkdir(join(source.config.dataDirectory, "host-keys-not-travelling"), { recursive: true });
@@ -140,11 +180,30 @@ it(
       const bin = await postgresTools(scratch);
       const { run, occurrence, source, credentialKey, hostKeys } = await seedSource(bin, "change");
       const archivePath = join(scratch, "home.osarchive");
-      const exported = await exportDeployment(
-        source.config,
-        createWriteStream(archivePath, { flags: "wx" }),
-        { quiesced: true, agentHome: source.config.personal!.agentHome },
-      );
+      // Deletions in the trees wait while the export runs, and go on once it has finished.
+      const hold = archivedTreeDeletions.hold.bind(archivedTreeDeletions);
+      let deleted = false;
+      let deletedWhileHeld: boolean | undefined;
+      let deleting: Promise<void> | undefined;
+      const spy = vi.spyOn(archivedTreeDeletions, "hold").mockImplementation(() => {
+        const release = hold();
+        deleting = archivedTreeDeletions.delete(async () => {
+          deleted = true;
+        });
+        return () => {
+          deletedWhileHeld = deleted;
+          release();
+        };
+      });
+      const exported = await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(deletedWhileHeld).toBe(false);
+      await deleting;
+      expect(deleted).toBe(true);
+      spy.mockRestore();
       expect(exported.manifest).toMatchObject({
         deploymentId: run.deploymentId,
         quiesced: true,
@@ -153,7 +212,7 @@ it(
 
       const target = await emptyDatabase();
       const destination = await computer("destination", target.url, bin);
-      const adopted = await adoptDeployment(destination.config, createReadStream(archivePath), {
+      const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {
         kind: "change",
       });
       expect(adopted.adoption).toMatchObject({
@@ -280,7 +339,7 @@ it(
       // A second adoption into what is now a Home is refused before anything is written.
       const again = await computer("again", target.url, bin);
       await expect(
-        adoptDeployment(again.config, createReadStream(archivePath), { kind: "change" }),
+        adoptDeployment(again.config, sealedFile(archivePath), { kind: "change" }),
       ).rejects.toThrow(/database is not empty/u);
       await again.close();
       await destination.close();
@@ -328,7 +387,7 @@ it(
         tokenSuffix: `device-${deviceRunnerId}`,
       });
       const archivePath = join(scratch, "backup.osarchive");
-      await exportDeployment(source.config, createWriteStream(archivePath, { flags: "wx" }), {
+      await exportSealed(source.config, archivePath, run.deploymentId, {
         quiesced: false,
         agentHome: source.config.personal!.agentHome,
       });
@@ -336,7 +395,7 @@ it(
       const target = await emptyDatabase();
       const destination = await computer("studio", target.url, bin, deviceEnvironmentId);
       const now = new Date();
-      const adopted = await adoptDeployment(destination.config, createReadStream(archivePath), {
+      const adopted = await adoptDeployment(destination.config, sealedFile(archivePath), {
         kind: "restore",
         promoteRunnerId: deviceRunnerId,
         now: () => now,
@@ -385,6 +444,326 @@ it(
   wholeLoopMs,
 );
 
+it(
+  "exports and adopts only the credential key that opens the Home's secrets",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-key-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { source, credentialKey } = await seedSource(bin, "change");
+      const keyPath = join(source.config.dataDirectory, "keys", "credential-v1.key");
+      const options = { quiesced: true, agentHome: source.config.personal!.agentHome };
+      const exportTo = (name: string) =>
+        exportDeployment(
+          source.config,
+          createWriteStream(join(scratch, name), { flags: "wx" }),
+          options,
+        );
+
+      // A missing key is not made up for the export.
+      await rm(keyPath);
+      await expect(exportTo("no-key.osarchive")).rejects.toThrow(/credential encryption key/u);
+      await expect(readFile(keyPath)).rejects.toMatchObject({ code: "ENOENT" });
+      // Nor does another key pass.
+      await writeFile(keyPath, `${randomBytes(32).toString("base64url")}\n`, { mode: 0o600 });
+      await expect(exportTo("other-key.osarchive")).rejects.toThrow(
+        /does not open this Home's secrets/u,
+      );
+
+      // An archive carrying another key is refused before the adoption completes.
+      await writeFile(keyPath, `${credentialKey.toString("base64url")}\n`, { mode: 0o600 });
+      await exportTo("home.osarchive");
+      const plain = gunzipSync(await readFile(join(scratch, "home.osarchive")));
+      // The key entry's 32 bytes come just before its padding and the two end blocks.
+      randomBytes(32).copy(plain, plain.length - 1024 - 512);
+      const altered = join(scratch, "altered.osarchive");
+      await writeFile(altered, gzipSync(plain));
+      const target = await emptyDatabase();
+      const destination = await computer("wrong-key", target.url, bin);
+      await expect(
+        adoptDeployment(
+          destination.config,
+          { unauthenticatedPlain: createReadStream(altered) },
+          { kind: "change" },
+        ),
+      ).rejects.toThrow(/does not open this Home's secrets/u);
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
+      await destination.close();
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);
+
+it(
+  "refuses restored verification keys that would stop the next Host start",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-keys-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { fixture, run, source } = await seedSource(bin, "change");
+      // An earlier Host's row, carrying a key that is not an Ed25519 public key.
+      await fixture.database
+        .insertInto("deploymentPredecessors")
+        .values({
+          hostInstanceId: createId("hostInstance"),
+          epoch: 1,
+          verificationKeys: sql<
+            readonly { readonly algorithm: "Ed25519"; readonly spki: string }[]
+          >`${JSON.stringify([{ algorithm: "Ed25519", spki: "MCowBQYDK2VwAyEA" }])}::jsonb`,
+          supersededAt: new Date(),
+        })
+        .execute();
+      const archivePath = join(scratch, "home.osarchive");
+      await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
+      const target = await emptyDatabase();
+      const destination = await computer("bad-keys", target.url, bin);
+      await expect(
+        adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+      ).rejects.toThrow(/not an Ed25519 public key/u);
+      // The marker stays: no Host starts on what this adoption left.
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
+      await destination.close();
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);
+
+it(
+  "starts an interrupted adoption over with the same archive, and refuses another one meanwhile",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-resume-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { run, source, credentialKey } = await seedSource(bin, "change");
+      // Enough that the archive is many chunks, so a cut leaves its manifest.
+      await writeFile(
+        join(source.config.personal!.agentHome, "noise.bin"),
+        randomBytes(512 * 1024),
+      );
+      const options = { quiesced: true, agentHome: source.config.personal!.agentHome };
+      const first = join(scratch, "first.osarchive");
+      const second = join(scratch, "second.osarchive");
+      await exportSealed(source.config, first, run.deploymentId, options);
+      await exportSealed(source.config, second, run.deploymentId, options);
+      const whole = await readFile(first);
+      const cut = join(scratch, "cut.osarchive");
+      await writeFile(cut, whole.subarray(0, sealedFrames(whole).frames.at(-1)!.start));
+
+      const target = await emptyDatabase();
+      const destination = await computer("resume", target.url, bin);
+      const memory = join(destination.config.personal!.agentHome, "MEMORY.md");
+      const keyPath = join(destination.config.dataDirectory, "keys", "credential-v1.key");
+
+      // Interrupted before anything was restored.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(cut), { kind: "change" }),
+      ).rejects.toThrow();
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
+      // Another archive over it is refused, saying what to do.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(second), { kind: "change" }),
+      ).rejects.toThrow(/Adopt that archive again, or move this computer's database/u);
+
+      // Interrupted after the database, the trees and the key were all in place.
+      await expect(
+        adoptDeployment(destination.config, sealedFile(first), {
+          kind: "change",
+          promoteRunnerId: createId("runner"),
+        }),
+      ).rejects.toThrow(/not one of the owner's computers/u);
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
+      expect(await readFile(memory, "utf8")).toBe("remember\n");
+      await expect(readFile(keyPath)).resolves.toBeDefined();
+      await expect(
+        adoptDeployment(destination.config, sealedFile(second), { kind: "change" }),
+      ).rejects.toThrow(/did not finish/u);
+
+      // The same archive again discards all of that and completes.
+      const adopted = await adoptDeployment(destination.config, sealedFile(first), {
+        kind: "change",
+      });
+      expect(adopted.adoption).toMatchObject({ epoch: 2, formerMainRunnerIds: [run.runnerId] });
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(false);
+      expect(await readFile(memory, "utf8")).toBe("remember\n");
+      expect(
+        (
+          await loadOrCreateCredentialKey({ dataDirectory: destination.config.dataDirectory })
+        ).equals(credentialKey),
+      ).toBe(true);
+      expect(
+        (await readdir(destination.config.dataDirectory)).filter((name) => name.startsWith(".")),
+      ).toEqual([]);
+      await destination.close();
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs * 2,
+);
+
+/** The same tools, with a pg_restore that leaves a mark each time it starts. */
+async function watchedTools(bin: string, directory: string) {
+  const watched = join(directory, "watched-bin");
+  const mark = join(directory, "pg_restore-ran");
+  await mkdir(watched);
+  await writeFile(join(watched, "pg_dump"), `#!/bin/sh\nexec "${join(bin, "pg_dump")}" "$@"\n`);
+  await writeFile(
+    join(watched, "pg_restore"),
+    `#!/bin/sh\necho ran >> "${mark}"\nexec "${join(bin, "pg_restore")}" "$@"\n`,
+  );
+  await chmod(join(watched, "pg_dump"), 0o700);
+  await chmod(join(watched, "pg_restore"), 0o700);
+  return {
+    bin: watched,
+    ran: () =>
+      readFile(mark, "utf8").then(
+        () => true,
+        () => false,
+      ),
+  };
+}
+
+/** Each chunk frame of a sealed archive, after its header. */
+function sealedFrames(sealed: Buffer) {
+  let offset = 8 + 1 + 4 + 32;
+  for (let field = 0; field < 2; field += 1) offset += 2 + sealed.readUInt16BE(offset);
+  const headerEnd = offset;
+  const frames: { start: number; end: number }[] = [];
+  while (offset < sealed.length) {
+    const end = offset + 5 + sealed.readUInt32BE(offset + 1) + 16;
+    frames.push({ start: offset, end });
+    offset = end;
+  }
+  return { headerEnd, frames };
+}
+
+it(
+  "refuses an altered, cut or reordered sealed archive before pg_restore runs, placing nothing",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-tamper-")));
+    try {
+      const tools = await watchedTools(await postgresTools(scratch), scratch);
+      const { run, source } = await seedSource(tools.bin, "change");
+      // Enough that the archive is many chunks.
+      await writeFile(
+        join(source.config.personal!.agentHome, "noise.bin"),
+        randomBytes(512 * 1024),
+      );
+      const archivePath = join(scratch, "home.osarchive");
+      await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
+      const whole = await readFile(archivePath);
+      const { headerEnd, frames } = sealedFrames(whole);
+      expect(frames.length).toBeGreaterThanOrEqual(4);
+      const flip = (offset: number) => {
+        const copy = Buffer.from(whole);
+        copy[offset]! ^= 0x01;
+        return copy;
+      };
+      const middle = frames[Math.floor(frames.length / 2)]!;
+      const last = frames.at(-1)!;
+      const variants: [string, Buffer][] = [
+        ["a header bit", flip(20)],
+        // The manifest is the first bytes of the first chunk.
+        ["a manifest bit", flip(frames[0]!.start + 5 + 100)],
+        ["a middle chunk bit", flip(middle.start + 5 + 10)],
+        ["a last chunk bit", flip(last.end - 20)],
+        ["a cut at a chunk boundary", whole.subarray(0, last.start)],
+        ["a cut inside the last chunk", whole.subarray(0, last.end - 1)],
+        [
+          "two chunks swapped",
+          Buffer.concat([
+            whole.subarray(0, frames[1]!.start),
+            whole.subarray(frames[2]!.start, frames[2]!.end),
+            whole.subarray(frames[1]!.start, frames[1]!.end),
+            whole.subarray(frames[3]!.start),
+          ]),
+        ],
+      ];
+      expect(headerEnd).toBe(frames[0]!.start);
+      for (const [name, bytes] of variants) {
+        const target = await emptyDatabase();
+        const destination = await computer("tampered", target.url, tools.bin);
+        const path = join(scratch, `${name.replaceAll(" ", "-")}.osarchive`);
+        await writeFile(path, bytes);
+        await expect(
+          adoptDeployment(destination.config, sealedFile(path), { kind: "change" }),
+          name,
+        ).rejects.toThrow();
+        expect(await tools.ran(), name).toBe(false);
+        expect(await readdir(destination.config.dataDirectory).catch(() => []), name).toEqual([
+          "host-instance.json",
+        ]);
+        await expect(readdir(destination.config.personal!.agentHome), name).rejects.toThrow(
+          /ENOENT/u,
+        );
+        expect((await readdir(destination.directory)).sort(), name).toEqual(["data"]);
+        await destination.close();
+      }
+
+      // The same archive, untouched, goes through.
+      const target = await emptyDatabase();
+      const destination = await computer("intact", target.url, tools.bin);
+      await adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" });
+      expect(await tools.ran()).toBe(true);
+      await destination.close();
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs * 2,
+);
+
+/** A made-up manifest for an archive that is refused before its database is read. */
+function plainManifest(): ArchiveManifest {
+  return {
+    format: 1,
+    deploymentId: createId("deployment"),
+    archiveId: `arc_${randomUUID()}`,
+    createdAt: new Date().toISOString(),
+    quiesced: true,
+    source: {
+      hostInstanceId: createId("hostInstance"),
+      epoch: 1,
+      shape: { kind: "personal" },
+      hostVersion: "99.0.0",
+      verificationKeys: [
+        {
+          algorithm: "Ed25519",
+          spki: generateKeyPairSync("ed25519")
+            .publicKey.export({ format: "der", type: "spki" })
+            .toString("base64url"),
+        },
+      ],
+    },
+    trees: [],
+    database: { postgresMajor: 18, latestMigration: "0003_browser_source_binding" },
+  };
+}
+
+function plainArchiveInput(dump: string, spool: string) {
+  return {
+    manifest: plainManifest(),
+    databaseDumpPath: dump,
+    trees: [],
+    credentialKey: Buffer.alloc(32, 1),
+    spoolDirectory: spool,
+  };
+}
+
 it("refuses an archive a newer Opensteer made, writing nothing", async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-newer-")));
   try {
@@ -393,33 +772,98 @@ it("refuses an archive a newer Opensteer made, writing nothing", async () => {
     const dump = join(scratch, "database.dump");
     await writeFile(dump, "not read");
     const manifest: ArchiveManifest = {
-      format: 1,
-      deploymentId: createId("deployment"),
-      archiveId: `arc_${crypto.randomUUID()}`,
-      createdAt: new Date().toISOString(),
-      quiesced: true,
-      source: {
-        hostInstanceId: createId("hostInstance"),
-        epoch: 1,
-        shape: { kind: "personal" },
-        hostVersion: "99.0.0",
-        verificationKeys: [{ algorithm: "Ed25519", spki: "AAAA" }],
-      },
+      ...plainManifest(),
       database: { postgresMajor: 18, latestMigration: "9999_from_the_future" },
     };
-    const { stream } = packArchive({
-      manifest,
-      databaseDumpPath: dump,
-      trees: [],
-      credentialKey: Buffer.alloc(32, 1),
-      spoolDirectory: scratch,
-    });
-    const error = await adoptDeployment(destination.config, stream, { kind: "change" }).catch(
-      (caught: unknown) => caught,
+    const archivePath = join(scratch, "newer.osarchive");
+    await packArchive(
+      { ...plainArchiveInput(dump, scratch), manifest },
+      createWriteStream(archivePath, { flags: "wx" }),
     );
+    const error = await adoptDeployment(
+      destination.config,
+      { unauthenticatedPlain: createReadStream(archivePath) },
+      { kind: "change" },
+    ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(DeploymentArchiveNeedsUpdateError);
     expect((error as Error).message).toMatch(/^Update Opensteer on this computer\./u);
     expect(await databaseIsEmpty(target.database)).toBe(true);
+    await destination.close();
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+it("refuses a live backup as a move, writing nothing", async () => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-live-")));
+  try {
+    const target = await emptyDatabase();
+    const destination = await computer("live", target.url, scratch);
+    const dump = join(scratch, "database.dump");
+    await writeFile(dump, "not read");
+    const archivePath = join(scratch, "live.osarchive");
+    await packArchive(
+      { ...plainArchiveInput(dump, scratch), manifest: { ...plainManifest(), quiesced: false } },
+      createWriteStream(archivePath, { flags: "wx" }),
+    );
+    await expect(
+      adoptDeployment(
+        destination.config,
+        { unauthenticatedPlain: createReadStream(archivePath) },
+        { kind: "change" },
+      ),
+    ).rejects.toThrow(/can only be restored/u);
+    expect(await databaseIsEmpty(target.database)).toBe(true);
+    await destination.close();
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+it("holds the lock a Host takes to start, from its first check until it ends", async () => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-authority-")));
+  try {
+    const target = await emptyDatabase();
+    const destination = await computer("authority", target.url, scratch);
+    // A Host already owns this database: adoption refuses before it checks anything.
+    const host = await acquireDeploymentAuthorityLease(target.database);
+    await expect(
+      adoptDeployment(
+        destination.config,
+        { unauthenticatedPlain: Readable.from([]) },
+        { kind: "restore" },
+      ),
+    ).rejects.toThrow(/Another Host process already owns/u);
+    await host.close();
+
+    // While an adoption is reading its archive, a Host cannot start on the database.
+    const archive = new PassThrough();
+    // The adoption may not be reading yet when the archive stops; its own refusal is asserted.
+    archive.on("error", () => undefined);
+    const adopting = adoptDeployment(
+      destination.config,
+      { unauthenticatedPlain: archive },
+      { kind: "restore" },
+    ).catch((error: unknown) => error);
+    // Wait, without taking it, until the adoption holds the lock; then a Host start is refused.
+    await vi.waitFor(
+      async () => {
+        const held = await sql<{ count: string }>`
+          select count(*)::text as count from pg_locks
+          where locktype = 'advisory' and granted and database = (
+            select oid from pg_database where datname = current_database())
+        `.execute(target.database);
+        expect(held.rows[0]?.count).not.toBe("0");
+      },
+      { timeout: 60_000, interval: 50 },
+    );
+    await expect(acquireDeploymentAuthorityLease(target.database)).rejects.toThrow(
+      /Another Host process already owns/u,
+    );
+    archive.destroy(new Error("the archive stopped"));
+    expect(await adopting).toBeInstanceOf(Error);
+    // Once the adoption ends, the lock is free again.
+    await (await acquireDeploymentAuthorityLease(target.database)).close();
     await destination.close();
   } finally {
     await rm(scratch, { recursive: true, force: true });

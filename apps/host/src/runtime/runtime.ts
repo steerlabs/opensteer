@@ -123,7 +123,7 @@ import { ThreadService } from "../threads/thread-service.js";
 import { ConnectionOAuth, connectionCommandEffects } from "../mcp/connections/index.js";
 import { AgentDirectoryCache } from "../mcp/connections/agent-directory.js";
 import { AgentConnectionStore, recoverAssignmentResultWaits } from "@opensteer/database";
-import { createHmac, createPublicKey, randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { personalHomeKind, personalHomeKindOption } from "./home-kind.js";
 import { HomeProblems, problemReportDestination } from "../problems/home-problems.js";
 import { withFolderPluginPackage } from "../local-servers/folder-plugin-package.js";
@@ -270,6 +270,8 @@ import { HostAuthenticator } from "../identity/auth.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { HarnessAuthenticationCoordinator } from "../identity/harness-authentication-coordinator.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
+import { ensureArchivedHostTrees } from "../transfer/archived-trees.js";
+import { verificationKeySet, verificationPublicKey } from "@opensteer/deployment-archive";
 import {
   loadOrCreateHostKeys,
   SignedTokenService,
@@ -586,6 +588,7 @@ export async function createHostRuntime(
     dataDirectory,
     config.deploymentIdentity?.hostInstanceId,
   );
+  await ensureArchivedHostTrees(dataDirectory);
   const database = createDatabase({
     applicationName: "opensteer-host",
     connectionString: config.databaseUrl,
@@ -877,10 +880,9 @@ export async function createHostRuntime(
       store: connectionStore,
       signingKey: keys.privateKey,
       verificationKey: keys.publicKey,
-      predecessorVerificationKeys: (await deploymentPredecessorVerificationKeys(database)).map(
-        (key) =>
-          createPublicKey({ key: Buffer.from(key.spki, "base64url"), format: "der", type: "spki" }),
-      ),
+      predecessorVerificationKeys: verificationKeySet(
+        await deploymentPredecessorVerificationKeys(database),
+      ).map(verificationPublicKey),
       onMaintenanceChanged: () => connectionMaintenance?.wake(),
       // Coalesced by the OAuth server: a flood of sign-ins is one notice a second.
       onPendingChanged: () => realtime.broadcast({ type: "host.connections-changed" }),

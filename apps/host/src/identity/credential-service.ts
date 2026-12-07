@@ -30,10 +30,20 @@ import { constants as fsConstants } from "node:fs";
 import { mkdir, open, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
+/** The Home's existing credential key; never makes one. */
+export function loadCredentialKey(options: {
+  readonly dataDirectory: string;
+  readonly keyPath?: string;
+  readonly environment?: NodeJS.ProcessEnv;
+}): Promise<Buffer> {
+  return loadOrCreateCredentialKey({ ...options, create: false });
+}
+
 export async function loadOrCreateCredentialKey(options: {
   readonly dataDirectory: string;
   readonly keyPath?: string;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly create?: boolean;
 }): Promise<Buffer> {
   if (options.keyPath === personalCredentialKeySource) {
     const encoded = readProcessSecrets(options.environment ?? process.env)[
@@ -48,6 +58,7 @@ export async function loadOrCreateCredentialKey(options: {
     dataDirectory: options.dataDirectory,
     fileName: "credential-v1.key",
     label: "Credential",
+    create: options.create ?? true,
     ...(options.keyPath ? { keyPath: options.keyPath } : {}),
   });
 }
@@ -57,8 +68,9 @@ async function loadOrCreateHostEncryptionKey(options: {
   readonly fileName: string;
   readonly keyPath?: string;
   readonly label: string;
+  readonly create: boolean;
 }): Promise<Buffer> {
-  const generated = options.keyPath === undefined;
+  const generated = options.create && options.keyPath === undefined;
   const path = resolve(options.keyPath ?? join(options.dataDirectory, "keys", options.fileName));
   if (generated) {
     await mkdir(dirname(path), { mode: 0o700, recursive: true });
@@ -131,6 +143,30 @@ export class CredentialService {
     if (opened.value !== "opensteer-credential-vault-canary-v1") {
       throw new Error("Credential vault canary is invalid");
     }
+  }
+
+  /**
+   * Proves the key opens this Home's existing secrets: the canary the Host sealed with it must
+   * open. Unlike `initialize`, it never makes a canary, so a key cannot pass by being new.
+   */
+  async assertOpensExistingSecrets(): Promise<void> {
+    const canary = await this.#store.credentialVaultCanary(1);
+    if (!canary)
+      throw new Error(
+        "This Home has no credential canary, so its credential key cannot be checked",
+      );
+    let opened: { readonly value?: unknown };
+    try {
+      opened = await this.#canaryVault.open(canary.encryptedPayload, {
+        purpose: "credential-vault-canary",
+        recordId: "credential-vault",
+        scope: "host",
+      });
+    } catch (error) {
+      throw new Error("The credential key does not open this Home's secrets", { cause: error });
+    }
+    if (opened.value !== "opensteer-credential-vault-canary-v1")
+      throw new Error("The credential key does not open this Home's secrets");
   }
 
   async prepare(input: {

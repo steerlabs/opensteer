@@ -661,8 +661,6 @@ class AdoptionController:
             str(self.token_path),
             str(claim["transferId"]),
             str(claim["kind"]),
-            str(claim["archiveId"]),
-            str(claim["deploymentId"]),
         )
         return result.returncode
 

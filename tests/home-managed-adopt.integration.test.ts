@@ -40,7 +40,6 @@ import { exportDeployment } from "../apps/host/src/transfer/deployment-transfer.
 
 const root = resolve(import.meta.dirname, "..");
 const adoptScript = join(root, "deploy/home/managed-adopt.py");
-const unsealScript = join(root, "deploy/home/unseal-adopt.mjs");
 const transferCli = join(root, "apps/host/dist/deployment-transfer.js");
 
 const postgresImage =
@@ -114,7 +113,7 @@ async function computer(
   return { directory, config };
 }
 
-it("adopts a real sealed deployment archive end to end through managed-adopt.py, unseal-adopt.mjs, and deployment-transfer adopt", async () => {
+it("adopts a real sealed deployment archive end to end through managed-adopt.py and deployment-transfer adopt", async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-vm-adopt-e2e-")));
   scratchDirs.push(scratch);
 
@@ -276,8 +275,8 @@ it("adopts a real sealed deployment archive end to end through managed-adopt.py,
     claimExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
   };
 
-  // Ops wrapper that pipes the downloaded sealed archive through the real unseal-adopt.mjs
-  // into the real deployment-transfer-main.ts CLI against the real empty PostgreSQL database.
+  // Ops wrapper that hands the downloaded sealed archive and its data key to the real
+  // deployment-transfer CLI against the real empty PostgreSQL database.
   const opsCmd = join(scratch, "real-adopt-ops.sh");
   await writeFile(
     opsCmd,
@@ -285,7 +284,7 @@ it("adopts a real sealed deployment archive end to end through managed-adopt.py,
 set -euo pipefail
 case "$1" in
   adopt)
-    archive=$2 data_key=$3 token=$4 transfer_id=$5 kind=$6 archive_id=$7 dep_id=$8
+    archive=$2 data_key=$3 token=$4 transfer_id=$5 kind=$6
     OPENSTEER_AUTH_SECRET="identity-secret-that-is-at-least-thirty-two-bytes" \\
     OPENSTEER_DEPLOYMENT_KIND="personal" \\
     OPENSTEER_BIND_ADDRESS="127.0.0.1" \\
@@ -297,12 +296,9 @@ case "$1" in
     OPENSTEER_POSTGRES_BIN_DIR="${bin}" \\
     OPENSTEER_AGENT_HOME="${target.config.personal!.agentHome}" \\
     OPENSTEER_HOSTING_ENVIRONMENT_ID="${target.config.personal!.environmentId}" \\
-    "${process.execPath}" "${unsealScript}" \\
-      --data-key-file "$data_key" \\
-      --expected-archive-id "$archive_id" \\
-      --expected-deployment-id "$dep_id" \\
-      -- "${transferCli}" adopt \\
+    "${process.execPath}" "${transferCli}" adopt \\
       --input - \\
+      --data-key-file "$data_key" \\
       --kind "$kind" \\
       --transfer-id "$transfer_id" \\
       --completion-token-file "$token" \\

@@ -3,8 +3,10 @@ export {
   ArchiveFormatError,
   packArchive,
   unpackArchive,
+  type ArchiveInput,
+  type ArchiveStaging,
   type ArchiveTreeSource,
-  type ArchiveUnpackTargets,
+  type UnpackedArchive,
   type ArchiveWriteInput,
   type ArchiveWriteReport,
 } from "./container.js";

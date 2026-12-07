@@ -13,7 +13,6 @@ import {
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
@@ -22,13 +21,11 @@ import {
   type TransferClaim,
 } from "../packages/control-plane-protocol/src/main-computer-completion.js";
 import { DeploymentIdSchema } from "../packages/core/src/index.js";
-import { sealArchive } from "../packages/deployment-archive/src/sealing.js";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(import.meta.dirname, "..");
 const deployHome = join(root, "deploy/home");
 const adoptScript = join(deployHome, "managed-adopt.py");
-const unsealScript = join(deployHome, "unseal-adopt.mjs");
 
 const computerId = "cc_9f04810f-1a2b-48d6-8e66-9698269adee3";
 const deploymentId = DeploymentIdSchema.parse("dep_9f04810f-1a2b-48d6-8e66-9698269adee3");
@@ -762,122 +759,6 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
       expect(account.getClaimRequests()).toBe(0);
       expect(existsSync(ops.logPath)).toBe(false);
     }
-  });
-});
-
-describe("unseal-adopt.mjs archive decryption bridge", () => {
-  async function sealBytes(plaintext: Buffer, key: Buffer, archiveId: string, depId: string) {
-    const chunks: Buffer[] = [];
-    const stream = Readable.from([plaintext]).pipe(
-      sealArchive(key, { archiveId, deploymentId: depId }, { chunkBytes: 1024 }),
-    );
-    for await (const chunk of stream) chunks.push(chunk as Buffer);
-    return Buffer.concat(chunks);
-  }
-
-  function runUnseal(
-    sealed: Buffer,
-    keyFile: string,
-    expectedArchiveId: string,
-    expectedDeploymentId: string,
-    childScript: string,
-  ) {
-    return spawnSync(
-      process.execPath,
-      [
-        unsealScript,
-        "--data-key-file",
-        keyFile,
-        "--expected-archive-id",
-        expectedArchiveId,
-        "--expected-deployment-id",
-        expectedDeploymentId,
-        "--",
-        childScript,
-      ],
-      { input: sealed, encoding: "utf8" },
-    );
-  }
-
-  it("unseals a multi-chunk sealed archive to child stdin and forwards exit codes", async () => {
-    const work = makeTempDir("unseal-ok-");
-    const key = randomBytes(32);
-    const keyFile = join(work, "data.key");
-    writeFileSync(keyFile, `${key.toString("base64")}\n`, { mode: 0o600 });
-    const plaintext = randomBytes(5000);
-    const sealed = await sealBytes(plaintext, key, "arc_test_1", deploymentId);
-
-    const outFile = join(work, "captured.bin");
-    const captureScript = join(work, "capture.mjs");
-    writeFileSync(
-      captureScript,
-      `import { createWriteStream } from "node:fs";
-import { pipeline } from "node:stream/promises";
-await pipeline(process.stdin, createWriteStream(${JSON.stringify(outFile)}));
-`,
-    );
-    const ok = runUnseal(sealed, keyFile, "arc_test_1", deploymentId, captureScript);
-    expect(ok.status, ok.stderr).toBe(0);
-    expect(readFileSync(outFile)).toEqual(plaintext);
-
-    // Child exit code 3 (update-required) is preserved even if child exits before reading EOF.
-    const exit3Script = join(work, "exit3.mjs");
-    writeFileSync(exit3Script, "process.exit(3);\n");
-    const needsUpdate = runUnseal(sealed, keyFile, "arc_test_1", deploymentId, exit3Script);
-    expect(needsUpdate.status).toBe(3);
-  });
-
-  it("rejects non-0600 key file, wrong key, tampered ciphertext, truncated stream, trailing bytes, and header mismatch", async () => {
-    const work = makeTempDir("unseal-fail-");
-    const key = randomBytes(32);
-    const wrongKey = randomBytes(32);
-    const keyFile = join(work, "data.key");
-    const looseKeyFile = join(work, "loose.key");
-    const wrongKeyFile = join(work, "wrong.key");
-    writeFileSync(keyFile, `${key.toString("base64")}\n`, { mode: 0o600 });
-    writeFileSync(looseKeyFile, `${key.toString("base64")}\n`, { mode: 0o644 });
-    writeFileSync(wrongKeyFile, `${wrongKey.toString("base64")}\n`, { mode: 0o600 });
-
-    const plaintext = randomBytes(3000);
-    const sealed = await sealBytes(plaintext, key, "arc_ok", deploymentId);
-    const drainScript = join(work, "drain.mjs");
-    writeFileSync(drainScript, "process.stdin.resume();\n");
-
-    // Non-0600 key file
-    expect(runUnseal(sealed, looseKeyFile, "arc_ok", deploymentId, drainScript).status).not.toBe(0);
-    // Wrong key
-    expect(runUnseal(sealed, wrongKeyFile, "arc_ok", deploymentId, drainScript).status).not.toBe(0);
-    // Header archiveId mismatch
-    expect(runUnseal(sealed, keyFile, "arc_other", deploymentId, drainScript).status).not.toBe(0);
-    // Header deploymentId mismatch
-    expect(
-      runUnseal(sealed, keyFile, "arc_ok", "dep_00000000-0000-4000-8000-000000000000", drainScript)
-        .status,
-    ).not.toBe(0);
-    // Tampered ciphertext byte
-    const tampered = Buffer.from(sealed);
-    tampered[tampered.byteLength - 20] = (tampered[tampered.byteLength - 20] ?? 0) ^ 0xff;
-    expect(runUnseal(tampered, keyFile, "arc_ok", deploymentId, drainScript).status).not.toBe(0);
-    // Truncated stream
-    expect(
-      runUnseal(
-        sealed.subarray(0, sealed.byteLength - 10),
-        keyFile,
-        "arc_ok",
-        deploymentId,
-        drainScript,
-      ).status,
-    ).not.toBe(0);
-    // Trailing bytes after final chunk
-    expect(
-      runUnseal(
-        Buffer.concat([sealed, Buffer.from([0])]),
-        keyFile,
-        "arc_ok",
-        deploymentId,
-        drainScript,
-      ).status,
-    ).not.toBe(0);
   });
 });
 
