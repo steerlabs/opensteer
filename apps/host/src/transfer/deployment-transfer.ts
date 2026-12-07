@@ -14,6 +14,7 @@ import {
   postgresConnection,
   restoreDatabase,
   unpackArchive,
+  verificationKeySet,
   type ArchiveId,
   type ArchiveInput,
   type ArchiveManifest,
@@ -26,6 +27,7 @@ import {
   createDatabase,
   databaseIsEmpty,
   deploymentAdoptionUnfinished,
+  deploymentPredecessorVerificationKeys,
   findPersonalSettings,
   migrateToLatest,
   migrationProvider,
@@ -363,6 +365,14 @@ export async function adoptDeployment(
       key: credentialKey,
       store: new OpensteerStore(database),
     }).assertOpensExistingSecrets();
+    // The keys every Host here will verify with: the restored predecessors' and the source's
+    // own, each an Ed25519 public key, each once, within the bound, or the adoption stops here.
+    const restoredKeys = await deploymentPredecessorVerificationKeys(database);
+    const restored = new Set(restoredKeys.map((key) => key.spki));
+    const verificationKeys = verificationKeySet([
+      ...restoredKeys,
+      ...manifest.source.verificationKeys,
+    ]).filter((key) => !restored.has(key.spki));
     const origin = config.canonicalOrigin.origin;
     const adoption = await completeDeploymentAdoption(
       database,
@@ -373,7 +383,7 @@ export async function adoptDeployment(
         source: {
           hostInstanceId: manifest.source.hostInstanceId,
           epoch: manifest.source.epoch,
-          verificationKeys: manifest.source.verificationKeys,
+          verificationKeys,
         },
         target: {
           hostInstanceId: hostInstance.hostInstanceId,

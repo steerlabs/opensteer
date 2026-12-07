@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import {
   link,
   mkdir,
@@ -43,7 +44,14 @@ const manifest: ArchiveManifest = {
     epoch: 1,
     shape: { kind: "personal" },
     hostVersion: "1.2.3",
-    verificationKeys: [{ algorithm: "Ed25519", spki: "MCowBQYDK2VwAyEA" }],
+    verificationKeys: [
+      {
+        algorithm: "Ed25519",
+        spki: generateKeyPairSync("ed25519")
+          .publicKey.export({ format: "der", type: "spki" })
+          .toString("base64url"),
+      },
+    ],
   },
   trees: ["host/plugins", "host/attachments", "agent-home"],
   database: { postgresMajor: 18, latestMigration: "0154_deployment_epoch" },

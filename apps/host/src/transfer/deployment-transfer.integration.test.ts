@@ -468,6 +468,46 @@ it(
   wholeLoopMs,
 );
 
+it(
+  "refuses restored verification keys that would stop the next Host start",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-keys-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { fixture, run, source } = await seedSource(bin, "change");
+      // An earlier Host's row, carrying a key that is not an Ed25519 public key.
+      await fixture.database
+        .insertInto("deploymentPredecessors")
+        .values({
+          hostInstanceId: createId("hostInstance"),
+          epoch: 0,
+          verificationKeys: sql<
+            readonly { readonly algorithm: "Ed25519"; readonly spki: string }[]
+          >`${JSON.stringify([{ algorithm: "Ed25519", spki: "MCowBQYDK2VwAyEA" }])}::jsonb`,
+          supersededAt: new Date(),
+        })
+        .execute();
+      const archivePath = join(scratch, "home.osarchive");
+      await exportSealed(source.config, archivePath, run.deploymentId, {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
+      const target = await emptyDatabase();
+      const destination = await computer("bad-keys", target.url, bin);
+      await expect(
+        adoptDeployment(destination.config, sealedFile(archivePath), { kind: "change" }),
+      ).rejects.toThrow(/not an Ed25519 public key/u);
+      // The marker stays: no Host starts on what this adoption left.
+      expect(await deploymentAdoptionUnfinished(target.database)).toBe(true);
+      await destination.close();
+      await source.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);
+
 /** The same tools, with a pg_restore that leaves a mark each time it starts. */
 async function watchedTools(bin: string, directory: string) {
   const watched = join(directory, "watched-bin");
