@@ -151,6 +151,66 @@ it("reconciles an agent's launch with the widened grant after reconnect", async 
   );
 }, 120_000);
 
+it("reconciles under the starter's connection row, so a Disconnect holding it lands first and nothing is handed off", async (test) => {
+  const { host, work, device, db } = await runnerHome(test);
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  const pluginId = await publishLaunchAs(agent, device.id);
+  const attempts = () =>
+    db.selectFrom("pluginServerAttempts").select("id").where("resourceId", "=", pluginId).execute();
+  const [first] = await attempts();
+  expect(first).toBeDefined();
+
+  await device.close();
+  await vi.waitFor(() =>
+    expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+  );
+  const waitingForConnectionRow = async () => {
+    const { rows } = await sql<{ waiting: number }>`
+      select count(*)::int as waiting from pg_stat_activity
+      where datname = current_database() and wait_event_type = 'Lock'
+        and query ilike '%agent_connections%for share%'`.execute(db);
+    return rows[0]?.waiting ?? 0;
+  };
+  await db.transaction().execute(async (tx) => {
+    // A Disconnect holds its connection family this way while it ends the connection's work.
+    await tx
+      .selectFrom("agentConnections")
+      .select("id")
+      .where("id", "=", agent.id)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+    await vi.waitFor(
+      async () => {
+        expect(await attempts()).toEqual([{ id: first!.id }]);
+        expect(await waitingForConnectionRow()).toBeGreaterThan(0);
+      },
+      { timeout: 15_000 },
+    );
+    await tx
+      .updateTable("agentConnections")
+      .set({ revokedAt: new Date() })
+      .where("id", "=", agent.id)
+      .execute();
+  });
+  await vi.waitFor(
+    async () =>
+      expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
+        ok: true,
+        data: {
+          server: {
+            state: "failed",
+            lastError:
+              "The agent that started this server no longer has access to start it. Start it again.",
+          },
+        },
+      }),
+    { timeout: 15_000 },
+  );
+  expect(await attempts()).toEqual([{ id: first!.id }]);
+}, 120_000);
+
 it("keeps a reconnect failure visible after the starter's task mode requires approval", async (test) => {
   const { host, work, device, db } = await runnerHome(test);
   const agent = await connectAgent(host, { scope: "everything" });
