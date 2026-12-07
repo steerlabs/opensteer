@@ -1217,7 +1217,7 @@ describe("what a connected agent may use on the phone, device by device", () => 
     });
   });
 
-  it("shares an account at its widest level with the level as a menu under it, and Read only where limited", async () => {
+  it("shares an account at its widest level with the level as a menu under it", async () => {
     const client = await open(helper, covering());
     const dispatch = vi.spyOn(client, "dispatch");
     await vi.waitFor(
@@ -1226,7 +1226,9 @@ describe("what a connected agent may use on the phone, device by device", () => 
     );
     const account = (label: string) =>
       section("accounts")!.rows.find((candidate) => candidate.label === label)!;
-    expect(account("Stripe")).toMatchObject({ kind: "toggle", detail: "Read only" });
+    // Its owner set it to All (a plugin is Off, and not offered, or All): no limit to say.
+    expect(account("Stripe")).toMatchObject({ kind: "toggle" });
+    expect(account("Stripe")).not.toHaveProperty("detail");
     expect(section("accounts")!.rows.some(({ kind }) => kind === "chips")).toBe(false);
     await turn(account("GitHub"), true);
     expect(dispatch.mock.lastCall![0]).toMatchObject({
