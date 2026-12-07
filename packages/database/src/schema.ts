@@ -2332,8 +2332,9 @@ export interface DatabaseSchema {
   };
   /**
    * A plugin server's or hosted publish's durable attempt. Runner attempts carry their exact
-   * stream; a hosted attempt (`backend: "hosted"`) is named by its operation ID, its plugin and
-   * version, and has a connection only when an agent started it.
+   * stream and the agent's admitted mode. Native Runs record their task and mode without a
+   * connection. A hosted attempt (`backend: "hosted"`) is named by its operation ID, plugin and
+   * version.
    */
   pluginServerAttempts: {
     id: string;

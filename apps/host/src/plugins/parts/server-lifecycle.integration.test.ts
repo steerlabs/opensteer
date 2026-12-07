@@ -31,6 +31,7 @@ import { sql } from "kysely";
 import { expect, it, vi, type TestContext } from "vitest";
 import { pluginPartsTestMigrationProvider } from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
+import { createPersonalRunFixturePort } from "@opensteer/database/test-support/personal-run";
 import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
 import { isConfirmedCommandFailure } from "../../commands/command-effect.js";
 import { SignedTokenService } from "../../identity/host-keys.js";
@@ -808,6 +809,49 @@ it("keeps the HTTP starter's recorded authority when the Runner drops during rec
   });
   expect(f.dispatches.filter(({ type }) => type === "host.app.start")).toHaveLength(1);
 });
+
+it.for(["live", "reconcile"] as const)(
+  "ends a native Run's server when its task narrows through %s",
+  async (path, test) => {
+    const f = await fixture(test);
+    const store = new OpensteerStore(f.database);
+    const tasks = createPersonalRunFixturePort(store);
+    const { threadId } = await tasks.createTask({
+      ownerId: f.home.userId,
+      suffix: "native-server",
+    });
+    await store.updateThreadAccessMode({
+      requestedBy: f.home.userId,
+      threadId,
+      accessMode: "full-access",
+    });
+    const { run } = await tasks.startTask(threadId, "Start the server");
+    const server = await f.first({ kind: "binding", bindingId: `run:${run.id}` });
+    const attempts = () => f.store.attempts({ pluginId: server.pluginId });
+    const authority = { threadId, connectionId: null, admittedAccessMode: "full-access" };
+    expect(await attempts()).toMatchObject([authority]);
+    if (path === "reconcile") {
+      await f.boot().reconcile(f.home.runnerId);
+      expect(await attempts()).toMatchObject([authority]);
+      expect((await attempts())[0]?.generation).toBeGreaterThan(server.generation);
+    }
+    await store.updateThreadAccessMode({
+      requestedBy: f.home.userId,
+      threadId,
+      accessMode: "approval-required",
+    });
+    if (path === "live") await f.part.stopTaskServers(threadId, "approval-required");
+    else await f.boot().reconcile(f.home.runnerId);
+    expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+      desiredState: "stopped",
+      lastError: null,
+    });
+    expect(await attempts()).toEqual([]);
+    expect(f.dispatches.filter(({ type }) => type === "host.app.start")).toHaveLength(
+      path === "live" ? 1 : 2,
+    );
+  },
+);
 
 it("leaves the connection's server attempt unsettled when Disconnect loses Runner contact", async (test) => {
   const f = await fixture(test);

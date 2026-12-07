@@ -564,7 +564,11 @@ export class CommandRequestService {
         });
       if (begun.closed) throw proposerGone();
       const connectionId = stored.command.proposer.connectionId;
-      const subject = standingSubject({ ...stored, connectionId });
+      const standing = standingSubject({ ...stored, connectionId });
+      const subject =
+        standing?.kind === "connection"
+          ? { ...standing, threadId: stored.originatingThreadId }
+          : standing;
       // The proposer once more, where the store makes the change in a transaction it shares (a
       // tab group's): a group that gained a tab it does not hold since is refused, nothing changes.
       const readmit = async (transaction: Kysely<DatabaseSchema>) => {
