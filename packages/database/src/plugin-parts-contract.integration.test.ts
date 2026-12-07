@@ -736,7 +736,7 @@ it("keeps the active placement during staging and fences a lost stage until exac
   await store.recordContactLost(attemptId);
   expect(await store.validateHandoff(exact, attemptId)).toBe(false);
   expect(await store.finishStage(pluginId, staged.generation, { confirmed: true })).toBe(false);
-  expect(await store.fenceAttempt(exact)).toBe(true);
+  expect(await store.fenceAttempt(exact, "stop")).toBe(true);
   expect((await store.get(owner, pluginId))?.staged?.fenced).toBe(true);
   await expect(
     database.transaction().execute((tx) =>
@@ -811,16 +811,24 @@ it("keeps approved tools and their definitions while a placement is stopped or f
     runnerBootId: "tool-boot",
     runnerConnectionId: "tool-stream",
   };
+  let attemptId = "";
   const started = await servers.setDesiredState({
     ownerId,
     pluginId,
     expectedGeneration: stopped.generation,
     desiredState: "running",
     handoff: async (tx, current) => {
-      await servers.recordHandoff(tx, { ...stream, generation: current.generation });
+      attemptId = await servers.recordHandoff(tx, { ...stream, generation: current.generation });
     },
   });
-  expect(await servers.fenceAttempt({ ...stream, generation: started.generation })).toBe(true);
+  const attempt = { ...stream, generation: started.generation };
+  expect(await servers.fenceAttempt(attempt, "preserve")).toBe(true);
+  expect(await servers.get(ownerId, pluginId)).toMatchObject({ desiredState: "running" });
+  expect(await servers.validateHandoff(attempt, attemptId)).toBe(false);
+  expect(await servers.finishStart(pluginId, started.generation, { tools: [], attemptId })).toBe(
+    false,
+  );
+  expect(await servers.fenceAttempt(attempt, "stop")).toBe(true);
   const fenced = (await servers.get(ownerId, pluginId))!;
   expect(fenced.desiredState).toBe("stopped");
   expect(await servers.tools(ownerId, pluginId)).toEqual([

@@ -496,8 +496,22 @@ export class ServerPart {
       this.#computers.set(runnerId, computer);
     }
     const httpReady = computer ? await computer.ready : false;
+    const mcpFence = this.#options.computer.mcpServerFence(runnerId);
+    const staleMcp = mcpFence
+      ? Map.groupBy(
+          (await this.#attempts({ computerId: runnerId })).filter(
+            (attempt) => attempt.backend === "mcp" && !sameFence(attempt, mcpFence),
+          ),
+          (attempt) => attempt.resourceId,
+        )
+      : undefined;
     for (const named of await this.#options.store.list(runnerId)) {
       await this.#mutations.run(named.pluginId, async () => {
+        for (const attempt of staleMcp?.get(named.pluginId) ?? []) {
+          await this.#options.store.fenceAttempt(attempt, "preserve");
+          if (!(await this.mcp.stopAttempt(attempt, mcpFence))) return;
+          await this.#confirmAttempt(attempt);
+        }
         const row = await this.#options.store.get(named.ownerId, named.pluginId);
         if (!row) return;
         if (!row.staged) this.#staging.delete(row.pluginId);
@@ -516,8 +530,18 @@ export class ServerPart {
           !row.descriptor ||
           (row.descriptor.kind === "start"
             ? !httpReady
-            : !this.#options.computer.mcpServerFence(runnerId)) ||
-          this.observed(row.pluginId, row.generation) === "running"
+            : !this.#options.computer.mcpServerFence(runnerId))
+        )
+          return;
+        const observed = this.#actual.get(row.pluginId);
+        const connectionId =
+          row.descriptor.kind === "start"
+            ? computer?.connection.connectionId
+            : mcpFence?.runnerConnectionId;
+        if (
+          observed?.state === "running" &&
+          observed.generation === row.generation &&
+          observed.connectionId === connectionId
         )
           return;
         if (
@@ -543,9 +567,9 @@ export class ServerPart {
         this.#actual.delete(id);
     for (const attempt of await this.#attempts({ computerId: runnerId })) {
       if (attempt.runnerConnectionId !== connectionId) continue;
-      await this.#options.store.recordContactLost(attempt.id);
-      if (attempt.connectionId && attempt.backend !== "http-mcp")
-        await this.#options.store.fenceAttempt(attempt);
+      if (attempt.backend !== "http-mcp")
+        await this.#options.store.fenceAttempt(attempt, "preserve");
+      else await this.#options.store.recordContactLost(attempt.id);
     }
     for (const row of await this.#options.store.list(runnerId))
       this.#notice(row.ownerId, row.pluginId);
@@ -586,7 +610,7 @@ export class ServerPart {
 
   async stopConnectionServer(attempt: ServerAttempt): Promise<"ended" | undefined> {
     const { store } = this.#options;
-    if (attempt.backend !== "http-mcp") await store.fenceAttempt(attempt);
+    if (attempt.backend !== "http-mcp") await store.fenceAttempt(attempt, "stop");
     try {
       if (attempt.backend === "http") await this.#stopHttp(attempt, undefined, true);
       else if (!(await this.mcp.stopAttempt(attempt))) throw unknown(stoppedMessage);
@@ -825,10 +849,39 @@ export class ServerPart {
         sourceDigest: serverSnapshotDigest(before.descriptor),
         admit: async (tx) => {
           if (input) execution = await this.#admit(tx, input, before.runnerId);
-          else if (
-            (await admitServerPlacement(tx, person(before.owner), before.runnerId)).answer !== "now"
-          )
-            throw notFound();
+          else {
+            const previous = await new PluginServerStore(tx).startAuthority(
+              before.pluginId,
+              before.generation,
+            );
+            if (previous?.connectionId) {
+              await tx
+                .selectFrom("agentConnections")
+                .select("id")
+                .where("id", "=", previous.connectionId)
+                .forShare()
+                .executeTakeFirst();
+              execution = await admitExecution(tx, {
+                ownerUserId: before.owner,
+                subject: { kind: "connection", agentConnectionId: previous.connectionId },
+                ...(previous.threadId ? { threadId: previous.threadId } : {}),
+              });
+              if (
+                execution.agentConnection?.grantRevision !== previous.admittedGrantRevision ||
+                execution.mode !== previous.admittedAccessMode
+              )
+                throw notFound();
+            }
+            const admitted = await admitServerPlacement(
+              tx,
+              execution ?? person(before.owner),
+              before.runnerId,
+              {
+                activity: this.#options.runnerActivity?.(before.runnerId),
+              },
+            );
+            if (admitted.answer === "not_found") throw notFound();
+          }
         },
         ...(fence
           ? {
@@ -860,10 +913,16 @@ export class ServerPart {
       await this.secrets.values(server);
       submitted = true;
       const tools = await this.#launch(server, attempt, input?.signal);
-      await store.finishStart(server.pluginId, server.generation, { tools });
+      if (
+        !(await store.finishStart(server.pluginId, server.generation, {
+          tools,
+          attemptId: attempt.id,
+        }))
+      )
+        throw unknown("The computer did not confirm the plugin server started.");
     } catch (error) {
       if (error instanceof OperationOutcomeUnknown) {
-        await store.fenceAttempt(attempt);
+        await store.fenceAttempt(attempt, submitted ? "preserve" : "stop");
         if (!submitted) await this.#confirmAttempt(attempt);
         throw error;
       }
@@ -1071,10 +1130,8 @@ export class ServerPart {
       if (!result.ok || connection.signal.aborted) return false;
       for (const attempt of open) {
         if (attempt.backend === "mcp") continue;
-        const row = rows.find((row) => row.pluginId === attempt.resourceId);
-        if ((attempt.connectionId && attempt.backend === "http") || row?.launchPending)
-          await store.fenceAttempt(attempt);
-        if (
+        if (attempt.backend === "http") await store.fenceAttempt(attempt, "preserve");
+        else if (
           !sameFence(attempt, {
             runnerId,
             runnerBootId: connection.bootId,
@@ -1347,10 +1404,10 @@ export class ServerPart {
   ) {
     const { store } = this.#options;
     if (evidence) await this.#confirmAttempt(attempt);
-    else await store.recordContactLost(attempt.id);
-    if (!evidence) await store.fenceAttempt(attempt);
+    if (!evidence) await store.fenceAttempt(attempt, "preserve");
     else if (error) await store.setLastError(server.pluginId, server.generation, error.message);
-    this.#mark(server, attempt, evidence && error ? "failed" : "stopped");
+    if (this.#actual.get(server.pluginId)?.generation === server.generation)
+      this.#mark(server, attempt, evidence && error ? "failed" : "stopped");
     this.#changed(server);
   }
 

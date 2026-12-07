@@ -35,10 +35,8 @@ export class PluginHomeTools {
   }
 
   async list(binding: PluginHomeBinding) {
-    return withPluginToolSlot(binding.pluginId, async () => {
-      const caller = await this.caller(binding);
-      return caller ? this.#tools.listInternalTools(caller) : [];
-    });
+    const caller = await this.caller(binding);
+    return caller ? this.#tools.listInternalTools(caller) : [];
   }
 
   async call(
@@ -52,16 +50,14 @@ export class PluginHomeTools {
       readonly hold?: false;
     },
   ) {
-    return withPluginToolSlot(binding.pluginId, async () => {
-      const caller = await this.caller(binding);
-      if (!caller) throw unavailable();
-      const resolveCaller = async () => {
-        const current = await this.caller(binding);
-        if (!current || current.connectionId !== caller.connectionId) throw unavailable();
-        return current;
-      };
-      return this.#tools.callInternalToolResult(caller, resolveCaller, name, input, identity);
-    });
+    const caller = await this.caller(binding);
+    if (!caller) throw unavailable();
+    const resolveCaller = async () => {
+      const current = await this.caller(binding);
+      if (!current || current.connectionId !== caller.connectionId) throw unavailable();
+      return current;
+    };
+    return this.#tools.callInternalToolResult(caller, resolveCaller, name, input, identity);
   }
 }
 
@@ -69,29 +65,6 @@ export type PluginHomeToolService = Pick<
   OpensteerMcpService,
   "pluginCaller" | "listInternalTools" | "callInternalToolResult"
 >;
-
-const maxInFlightPerPlugin = 8;
-const inFlight = new Map<string, number>();
-
-/** The shared resource bound for Home and own-tool calls, including recursive calls. */
-export async function withPluginToolSlot<T>(pluginId: string, run: () => Promise<T>): Promise<T> {
-  const count = inFlight.get(pluginId) ?? 0;
-  if (count >= maxInFlightPerPlugin)
-    throw new OpensteerError({
-      code: "resource_exhausted",
-      reason: "plugin-tool-concurrency-limit",
-      message: "This plugin has too many tool calls in progress.",
-      retryable: true,
-    });
-  inFlight.set(pluginId, count + 1);
-  try {
-    return await run();
-  } finally {
-    const remaining = inFlight.get(pluginId)! - 1;
-    if (remaining) inFlight.set(pluginId, remaining);
-    else inFlight.delete(pluginId);
-  }
-}
 
 function unavailable() {
   return new OpensteerError({ code: "not_found", message: "That item is unavailable." });

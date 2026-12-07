@@ -4375,6 +4375,7 @@ export async function createHostRuntime(
     pluginHomeCalls = new PluginHomeCalls({
       database,
       homeTools: new PluginHomeTools(database, agentTools),
+      authority: pluginAuthority,
       callOwner: (...input) => pluginExecutions!.callOwner(...input),
       engineProcess: () => pluginService?.currentEngine() ?? null,
     });

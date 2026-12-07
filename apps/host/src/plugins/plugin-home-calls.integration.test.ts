@@ -105,6 +105,26 @@ const slow = mutation({ input: object({ key: string() }) }, (ctx, { key }) =>
   answer(() => callOwn(ctx, "nap", {}, key)));
 // This plugin's own read and write tools under the invocation's own authority.
 const ownRead = query({ input: object({}) }, (ctx) => answer(() => ctx.opensteer.tools.call("count", {})));
+const parallelReads = mutation({ input: object({ count: number() }) }, async (ctx, { count }) => {
+  const results = await Promise.allSettled(
+    Array.from({ length: count }, () => ctx.opensteer.home.tools.call("opensteer_task_list", {})));
+  const refused = results.flatMap((result) => result.status === "rejected"
+    ? [result.reason.code + ": " + result.reason.message]
+    : result.value.isError ? [JSON.stringify(result.value.structuredContent)] : []);
+  return JSON.stringify({ succeeded: results.length - refused.length, refused });
+});
+const recurse = query({ input: object({ remaining: number(), path: string() }) }, async (ctx, { remaining, path }) => {
+  if (remaining === 0) return JSON.stringify({ finished: true });
+  try {
+    const input = { remaining: remaining - 1, path };
+    const result = path && remaining % 2 === 1
+      ? (await ctx.opensteer.home.tools.call("plugin_call", { calls: { path, input } })).structuredContent.result
+      : await ctx.opensteer.tools.call("recurse", input);
+    return result.execution.value.value;
+  } catch (error) {
+    return JSON.stringify({ code: error.code, message: error.message });
+  }
+});
 const broken = query({ input: object({}) }, async () => "x".repeat(60_000));
 const ownFailure = query({ input: object({}) }, (ctx) => answer(() => ctx.opensteer.tools.call("broken", {})));
 const ownWrite = query({ input: object({}) }, (ctx) =>
@@ -149,7 +169,7 @@ const start = mutation({ input: object({ title: string(), workflow: string() }) 
 const cascade = workflow({ input: object({ title: string() }) }, async (ctx, { title }) =>
   ctx.step.runMutation("start", start, { title: title + " child", workflow: "ownFlow" }));
 export default defineApp({}, {
-  tools: router({ home, tools, signal, count, own, linger, start, asking, nap, slow, ownRead, ownFailure, broken, ownWrite, nestedWrite, ownWriteFromWrite }),
+  tools: router({ home, tools, signal, count, own, linger, start, asking, nap, slow, ownRead, ownFailure, broken, ownWrite, nestedWrite, ownWriteFromWrite, parallelReads, recurse }),
   workflows: { flow, stepFlow, ownFlow, cascade },
   schedules: {
     asked: userInterval({ hours: 1 }, asking, { key: "scheduled-ask" }),
@@ -276,6 +296,32 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       .select("id")
       .where("status", "=", "pending")
       .execute();
+
+  it("answers twelve Home reads sent in parallel from sandbox code", async () => {
+    await connect({ grant: { scope: "everything" }, accessMode: "full-access" });
+    expect(await run("parallelReads", { count: 12 })).toEqual({ succeeded: 12, refused: [] });
+  });
+
+  it("refuses deeply nested own-tool calls and lets the plugin continue", async () => {
+    expect(await run("recurse", { remaining: 2, path: "" })).toEqual({ finished: true });
+    const refusal = {
+      code: "resource_exhausted",
+      message: "This plugin's tool calls are nested too deeply.",
+    };
+    expect(await run("recurse", { remaining: 24, path: "" })).toEqual(refusal);
+    await connect({ grant: { scope: "everything" }, accessMode: "full-access" });
+    const found = (await run("home", {
+      name: "discover",
+      args: JSON.stringify({ query: "Caller" }),
+      key: "",
+    })) as {
+      value: { structuredContent: { items: { id: string; name: string }[] } };
+    };
+    const path = `${found.value.structuredContent.items.find(({ name }) => name === "Caller")!.id}.recurse`;
+    expect(await run("recurse", { remaining: 2, path })).toEqual({ finished: true });
+    expect(await run("recurse", { remaining: 24, path })).toEqual(refusal);
+    expect(await run("count", {})).toBe(7);
+  });
 
   it("creates a task as the plugin's own connection, recording the attempt before the effect", async () => {
     await connect({

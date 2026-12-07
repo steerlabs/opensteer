@@ -512,6 +512,7 @@ export class PluginServerStore {
     pluginId: string,
     generation: number,
     result: {
+      readonly attemptId?: string;
       readonly error?: string;
       readonly tools?: readonly IntegrationToolMaterial[];
     },
@@ -520,7 +521,26 @@ export class PluginServerStore {
       const row = await this.#placedDescriptor(tx, pluginId);
       if (!row || Number(row.generation) !== generation || row.retired || !row.descriptor)
         return false;
-      const changed = await this.setLastErrorIn(tx, pluginId, generation, result.error ?? null);
+      if (
+        result.attemptId &&
+        !(await tx
+          .selectFrom("pluginServerAttempts")
+          .select("id")
+          .where("id", "=", result.attemptId)
+          .where("resourceId", "=", pluginId)
+          .where("generation", "=", generation)
+          .where("contactLostAt", "is", null)
+          .where("terminalEvidenceAt", "is", null)
+          .executeTakeFirst())
+      )
+        return false;
+      const changed = await this.setLastErrorIn(
+        tx,
+        pluginId,
+        generation,
+        result.error ?? null,
+        result.error === undefined ? undefined : "stopped",
+      );
       if (changed && result.tools)
         await this.replaceTools(tx, pluginPlacement(row), row.descriptor.transportId ?? pluginId, {
           tools: result.tools,
@@ -541,10 +561,12 @@ export class PluginServerStore {
     return fenced.numUpdatedRows > 0n;
   }
 
-  async fenceAttempt(handoff: PluginServerHandoff): Promise<boolean> {
+  async fenceAttempt(handoff: PluginServerHandoff, intent: "preserve" | "stop"): Promise<boolean> {
     return commitPersonalMutation(this.database, async (tx) => {
       const row = await lockedPlacement(tx, handoff.resourceId);
-      if (!row || !(await exactAttempt(tx, handoff).select("id").executeTakeFirst())) return false;
+      const attempt = await exactAttempt(tx, handoff).select("id").executeTakeFirst();
+      if (!row || !attempt) return false;
+      if (intent === "preserve") await new PluginServerStore(tx).recordContactLost(attempt.id);
       if (
         row.staged?.generation === handoff.generation &&
         row.staged.computerId === handoff.runnerId
@@ -556,22 +578,28 @@ export class PluginServerStore {
           .execute();
         return true;
       }
+      // Contact loss fences handoff through contactLostAt. Keep the intent's generation
+      // until reconciliation so Disconnect can still withdraw it and find its authority.
       const generation = Math.max(Number(row.generationFloor), Number(row.generation)) + 1;
       const changed = await tx
         .updateTable("pluginServers")
         .set({
-          generation,
-          generationFloor: generation,
-          desiredState: "stopped",
+          ...(intent === "stop"
+            ? {
+                generation,
+                generationFloor: generation,
+                desiredState: "stopped" as const,
+                launchDigest: null,
+              }
+            : {}),
           launchPending: false,
-          launchDigest: null,
         })
         .where("pluginId", "=", handoff.resourceId)
         .where("generation", "=", handoff.generation)
         .where("computerId", "=", handoff.runnerId)
         .executeTakeFirst();
       if (!changed.numUpdatedRows) return false;
-      if (row.version !== null)
+      if (intent === "stop" && row.version !== null)
         await carryPluginServerCatalogue(tx, row, { version: row.version, generation });
       return true;
     });
@@ -659,10 +687,11 @@ export class PluginServerStore {
     pluginId: string,
     generation: number,
     error: string | null,
+    desiredState?: PluginPlacement["desiredState"],
   ) {
     const updated = await db
       .updateTable("pluginServers")
-      .set({ lastError: error, launchPending: false, updatedAt: new Date() })
+      .set({ lastError: error, launchPending: false, updatedAt: new Date(), desiredState })
       .where("pluginId", "=", pluginId)
       .where("generation", "=", generation)
       .executeTakeFirst();
@@ -686,6 +715,16 @@ export class PluginServerStore {
     if (filter.connectionId !== undefined)
       query = query.where("connectionId", "=", filter.connectionId);
     return query.orderBy("id").execute();
+  }
+
+  async startAuthority(pluginId: string, generation: number) {
+    return this.database
+      .selectFrom("pluginServerAttempts")
+      .select(["connectionId", "admittedGrantRevision", "admittedAccessMode", "threadId"])
+      .where("resourceId", "=", pluginId)
+      .where("generation", "=", generation)
+      .where("backend", "in", ["http", "mcp"])
+      .executeTakeFirst();
   }
 
   /** The caller admits the command under its connection row lock before staging or starting. */

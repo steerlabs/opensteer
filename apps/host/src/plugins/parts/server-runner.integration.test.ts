@@ -13,8 +13,147 @@ import WebSocket from "ws";
 import { z } from "zod";
 import { ownChild } from "../../agents/owned-child.test-support.js";
 import { connectAgent } from "../../runtime/connected-agent.test-support.js";
+import { createHostRuntime } from "../../runtime/runtime.js";
 import { ServerMcp } from "./server-mcp.js";
 import { pluginFixture, runnerHome, startRunner, stdio } from "./server-runner.test-support.js";
+
+it("reconciles launch, attach and start after a real Runner reconnects", async (test) => {
+  const { host, work, device, source, db } = await runnerHome(test);
+  const port = await freePort();
+  const attachOrigin = `http://127.0.0.1:${port}`;
+  const attached = spawn(process.execPath, [join(source, "plugin.cjs")], {
+    env: { PORT: String(port) },
+    stdio: "ignore",
+  });
+  const ownedAttach = ownChild(attached);
+  test.onTestFinished(() => ownedAttach.close(() => attached.kill("SIGTERM")));
+  await vi.waitFor(async () => {
+    expect((await fetch(attachOrigin)).status).toBe(200);
+  });
+
+  const servers = {
+    launch: { kind: "launch" as const, launch: { command: "node", args: ["-e", stdio] } },
+    attach: { kind: "attach" as const, url: `${attachOrigin}/mcp` },
+    start: {
+      kind: "start" as const,
+      source: "source",
+      start: "node plugin.cjs",
+      page: true,
+      mcpPath: "/mcp",
+    },
+  };
+  const pluginIds = new Map<string, string>();
+  const ping = (pluginId: string) =>
+    host.api["plugins.call"]({ pluginId, tool: "ping", input: {}, idempotencyKey: randomUUID() });
+  for (const [kind, server] of Object.entries(servers)) {
+    const published = await host.api["commands.dispatch"]({
+      type: "plugins.publish",
+      name: `Reconnect ${kind}`,
+      idempotencyKey: `reconnect-${kind}`,
+      parts: { server: { ...server, targetDeviceId: device.id } },
+    });
+    if (!published.ok) throw new Error(`${kind}: ${JSON.stringify(published)}`);
+    const { pluginId } = z.object({ pluginId: z.string() }).parse(published.data);
+    pluginIds.set(kind, pluginId);
+    expect(await ping(pluginId)).toMatchObject({ ok: true });
+  }
+
+  const placements = () =>
+    db.selectFrom("pluginServers").select(["pluginId", "desiredState", "generation"]).execute();
+  const before = await placements();
+  await device.close();
+  await vi.waitFor(() =>
+    expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
+  );
+  const reconnected = await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+  expect(reconnected.runnerId).toBe(device.runnerId);
+  await vi.waitFor(
+    async () => {
+      const current = await placements();
+      expect(current).toHaveLength(before.length);
+      for (const placement of before) {
+        const recovered = current.find(({ pluginId }) => pluginId === placement.pluginId);
+        expect(recovered).toMatchObject({ desiredState: "running" });
+        expect(Number(recovered!.generation)).toBeGreaterThan(Number(placement.generation));
+      }
+      const results = await Promise.all(
+        [...pluginIds].map(async ([kind, pluginId]) => [kind, await ping(pluginId)] as const),
+      );
+      for (const [kind, result] of results) expect(result, kind).toMatchObject({ ok: true });
+    },
+    { timeout: 30_000, interval: 500 },
+  );
+}, 120_000);
+
+it("reconciles a running launch after a Host-only restart", async (test) => {
+  const { host, device, db } = await runnerHome(test);
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  const published = await agent.call("opensteer_command", {
+    command: {
+      type: "plugins.publish",
+      name: "Host restart launch",
+      idempotencyKey: "host-restart-launch",
+      parts: {
+        server: {
+          kind: "launch",
+          launch: { command: "node", args: ["-e", stdio] },
+          targetDeviceId: device.id,
+        },
+      },
+    },
+  });
+  expect(published.structuredContent).toMatchObject({ status: "done" });
+  const { pluginId } = z
+    .object({ pluginId: z.string() })
+    .parse(published.structuredContent?.result);
+  const ping = () =>
+    host.api["plugins.call"]({ pluginId, tool: "ping", input: {}, idempotencyKey: randomUUID() });
+  expect(await ping()).toMatchObject({ ok: true });
+  const before = host.runtime.computerApps.mcpServerFence(device.runnerId);
+  expect(before).toBeDefined();
+  const attempt = await db
+    .selectFrom("pluginServerAttempts")
+    .select(["id", "generation"])
+    .where("resourceId", "=", pluginId)
+    .executeTakeFirstOrThrow();
+
+  await host.runtime.close();
+  const restarted = await createHostRuntime(host.config, { logger: false });
+  test.onTestFinished(() => restarted.close());
+  await restarted.listen();
+  await vi.waitFor(
+    async () => {
+      expect(restarted.computerApps.mcpServerFence(device.runnerId)).toMatchObject({
+        runnerId: device.runnerId,
+        runnerBootId: before!.runnerBootId,
+        runnerConnectionId: expect.not.stringMatching(before!.runnerConnectionId),
+      });
+      expect(await ping()).toMatchObject({ ok: true });
+    },
+    { timeout: 30_000, interval: 500 },
+  );
+  expect(
+    await restarted.store.database
+      .selectFrom("pluginServerAttempts")
+      .select("terminalEvidenceAt")
+      .where("id", "=", attempt.id)
+      .executeTakeFirstOrThrow(),
+  ).toMatchObject({ terminalEvidenceAt: expect.any(Date) });
+  expect(
+    await restarted.store.database
+      .selectFrom("pluginServerAttempts")
+      .select(["connectionId", "generation"])
+      .where("resourceId", "=", pluginId)
+      .where("terminalEvidenceAt", "is", null)
+      .execute(),
+  ).toEqual([
+    {
+      connectionId: agent.id,
+      generation: Number(attempt.generation) + 1,
+    },
+  ]);
+}, 120_000);
 
 it("publishes and disconnects all server variants and preserves data until removal on real Runners", async (test) => {
   const { host, work, device, source, db } = await runnerHome(test);
@@ -390,7 +529,7 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
   const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
   const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
   test.onTestFinished(() => registry.close());
-  const { host, device, db } = await runnerHome(test, {
+  const { host, device, db, work } = await runnerHome(test, {
     pluginEngine: {
       npmRegistry: registry.origin,
       catalogUrl: `${registry.origin}/catalog`,
@@ -629,10 +768,11 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
     if (pausedBatch && input.name === "ping") readAnswered = true;
     return answer;
   });
-  const heldReply = agent.call("plugin_call", {
+  const heldCall = {
     calls: [batch.calls[0]!, { path: batch.calls[1]!.path, input: { holdReply: true } }],
     operationKey: "runner-lost-after-write",
-  });
+  };
+  const heldReply = agent.call("plugin_call", heldCall);
   void heldReply.catch(() => undefined);
   const beforeWrite = secondAgent.call("plugin_call", {
     calls: batch.calls.map(({ path }) => ({ path, input: { pauseBeforeHandoff: true } })),
@@ -686,5 +826,21 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
       },
     },
   });
+  const replacement = await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
+  expect(replacement.runnerId).toBe(device.runnerId);
+  await vi.waitFor(
+    async () => {
+      expect(
+        await host.api["plugins.call"]({
+          pluginId,
+          tool: "ping",
+          input: {},
+          idempotencyKey: randomUUID(),
+        }),
+      ).toMatchObject({ ok: true });
+    },
+    { timeout: 15_000 },
+  );
+  expect((await agent.call("plugin_call", heldCall)).structuredContent).toEqual(lost);
   expect(await writes()).toBe(5);
 }, 240_000);
