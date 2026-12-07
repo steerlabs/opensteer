@@ -449,8 +449,14 @@ export class PluginServerStore {
       if (
         row.staged?.generation === handoff.generation &&
         row.staged.computerId === handoff.runnerId
-      )
+      ) {
+        await tx
+          .updateTable("pluginServers")
+          .set({ staged: jsonValue({ ...row.staged, fenced: true as const }) })
+          .where("pluginId", "=", handoff.resourceId)
+          .execute();
         return true;
+      }
       const generation = Math.max(Number(row.generationFloor), Number(row.generation)) + 1;
       const changed = await tx
         .updateTable("pluginServers")
@@ -623,7 +629,9 @@ export class PluginServerStore {
     if (!placement) return;
     const stage = placement.staged;
     const descriptor =
-      stage?.generation === handoff.generation && stage.computerId === handoff.runnerId && !stage.fenced
+      stage?.generation === handoff.generation &&
+      stage.computerId === handoff.runnerId &&
+      !stage.fenced
         ? stage.descriptor
         : Number(placement.generation) === handoff.generation &&
             placement.computerId === handoff.runnerId &&
@@ -659,6 +667,17 @@ export class PluginServerStore {
       .where("backend", "<>", "hosted")
       .where("terminalEvidenceAt", "is", null)
       .where("contactLostAt", "is", null)
+      .executeTakeFirst();
+    return result.numUpdatedRows > 0n;
+  }
+
+  async confirmAttempt(attemptId: string): Promise<boolean> {
+    const result = await this.database
+      .updateTable("pluginServerAttempts")
+      .set({ terminalEvidenceAt: new Date() })
+      .where("id", "=", attemptId)
+      .where("backend", "<>", "hosted")
+      .where("terminalEvidenceAt", "is", null)
       .executeTakeFirst();
     return result.numUpdatedRows > 0n;
   }

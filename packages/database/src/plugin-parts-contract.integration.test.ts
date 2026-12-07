@@ -1,0 +1,626 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { createIntegrationId } from "@opensteer/integration-core/ids";
+import { sql, type Kysely, type KyselyPlugin } from "kysely";
+import { beforeEach, expect, it } from "vitest";
+import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "../../access/src/vault.js";
+import { AgentConnectionStore } from "./agent-connection-store.js";
+import { createDatabase } from "./connection.js";
+import {
+  migrateToLatest,
+  migrationProvider,
+  pluginFinalCutoverMigrationName,
+} from "./migrations.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { PluginHostingStore } from "./plugin-hosting-store.js";
+import {
+  applyPluginPartsContract,
+  pluginPartsContractMigrationName,
+} from "./plugin-parts-contract-migration.js";
+import { PluginServerStore, type PluginServerDescriptor } from "./plugin-server-store.js";
+import { PluginStore, type PluginParts } from "./plugin-store.js";
+import { seedPrivatePublisher } from "./private-publisher.test-support.js";
+import type { DatabaseSchema } from "./schema.js";
+import { jsonValue } from "./store-primitives.js";
+import { cloneTestDatabase } from "./test-database.test-support.js";
+
+const digest = "a".repeat(64);
+const appId = () => `app_${randomUUID()}`;
+const sandbox = {
+  deploymentId: "engine-deployment",
+  buildId: "engine-build",
+  sourceRef: "files",
+  sourceCommit: null,
+  hasPage: true,
+};
+const pages = { sha256: digest, sizeBytes: 32 };
+const launch = {
+  type: "stdio",
+  command: "node",
+  args: ["index.js"],
+  cwd: ".",
+  env: {},
+  secrets: [],
+} as const;
+const attach = { type: "streamable-http", url: "http://127.0.0.1:4012/mcp", headers: {} } as const;
+const kindValues = ["http", "stdio", "attach", "composite", "package"] as const;
+const sealing = (id: string) => ({
+  purpose: "local-mcp-server-secrets",
+  recordId: id,
+  scope: "integration-server",
+});
+let database: Kysely<DatabaseSchema>;
+let home: Awaited<ReturnType<typeof seedPrivatePublisher>>;
+
+const beforeParts = {
+  async getMigrations() {
+    const migrations = await migrationProvider().getMigrations();
+    return Object.fromEntries(
+      Object.entries(migrations).filter(([name]) => name <= pluginFinalCutoverMigrationName),
+    );
+  },
+};
+const withParts = {
+  async getMigrations() {
+    const migrations = await migrationProvider().getMigrations();
+    // The 0153 fixture also runs on the C1 branch while WS-A's 0154 is in flight.
+    return { ...migrations, [pluginPartsContractMigrationName]: { up: applyPluginPartsContract } };
+  },
+};
+
+beforeEach(async (context) => {
+  const clone = await cloneTestDatabase("host");
+  database = createDatabase({ connectionString: clone.url });
+  context.onTestFinished(async () => {
+    try {
+      await database.destroy();
+    } finally {
+      await clone.drop();
+    }
+  });
+  await sql`drop schema public cascade; create schema public`.execute(database);
+  await migrateToLatest(database, beforeParts);
+  home = await seedPrivatePublisher(database);
+});
+
+async function oldPlugin(id: string, source: Record<string, unknown>) {
+  await database
+    .insertInto("plugins")
+    .values({
+      id,
+      ownerId: home.userId,
+      name: id,
+      source: jsonValue(source),
+      namespace: null,
+      description: null,
+      threadId: null,
+      runId: null,
+      creationKey: null,
+      originConnectionId: null,
+      activeVersion: null,
+      activeVersionBase: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .execute();
+}
+
+function spec() {
+  return { folder: home.agentHome, command: "node index.js", snapshotDigest: digest };
+}
+
+async function oldEstate() {
+  const vault = new AesGcmSecretVault(
+    new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
+  );
+  const staging = appId();
+  await oldPlugin(staging, { kind: "app", serverPreparation: { backendId: staging } });
+  const estate = new Map<
+    string,
+    { kind: (typeof kindValues)[number]; transportId: string; dataKey: string }
+  >();
+  for (const kind of kindValues) {
+    const id = appId();
+    const transportId = kind === "http" ? id : createIntegrationId("server");
+    const dataKey = `legacy-data-${kind}`;
+    const source = {
+      kind: kind === "http" ? "app" : kind === "composite" ? "engine" : "package",
+      installation: { id: createIntegrationId("installation") },
+      computerId: home.runnerId,
+      directory: "/tmp/fixture",
+    };
+    await oldPlugin(id, source);
+    const server =
+      kind === "http"
+        ? ({ kind, source: "package", page: true, spec: spec() } as const)
+        : kind === "package"
+          ? null
+          : {
+              kind: kind === "attach" ? ("attach" as const) : ("stdio" as const),
+              source: "package" as const,
+              page: false as const,
+              launch:
+                kind === "attach"
+                  ? { ...attach }
+                  : {
+                      ...launch,
+                      args: [...launch.args],
+                      secrets: [],
+                      pluginId: dataKey,
+                      packageDigest: digest,
+                    },
+              dataKey,
+              computerId: home.runnerId,
+              serverName: "Legacy server",
+              backendServerId: createIntegrationId("server"),
+              installationId: source.installation.id,
+              snapshotDigest: digest,
+            };
+    if (server && server.kind !== "http")
+      server.backendServerId = transportId as typeof server.backendServerId;
+    await database
+      .insertInto("pluginVersions")
+      .values({
+        pluginId: id,
+        version: 1,
+        sandbox: kind === "composite" ? jsonValue(sandbox) : null,
+        pages: kind === "composite" ? jsonValue(pages) : null,
+        server: server ? jsonValue(server) : null,
+        pageSource: kind === "http" ? "server" : kind === "composite" ? "pages" : null,
+        packageDigest: kind === "package" ? digest : null,
+        packageFormat: kind === "package" ? "agent-plugins" : null,
+        packageManifest:
+          kind === "package" ? jsonValue({ name: "skills", skills: ["sample"] }) : null,
+        createdByRun: null,
+        publishCallerKey: null,
+        publishKey: null,
+        prunedAt: null,
+        createdAt: new Date(),
+      })
+      .execute();
+    await database
+      .updateTable("plugins")
+      .set({
+        latestVersion: 1,
+        activeVersion: 1,
+        activeVersionBase: 1,
+      })
+      .where("id", "=", id)
+      .execute();
+    if (server) {
+      await database
+        .insertInto("pluginServers")
+        .values({
+          pluginId: id,
+          version: kind === "stdio" ? null : 1,
+          runtimeVersion: kind === "http" ? null : 1,
+          runtimeRequested: kind === "stdio",
+          runtimeFailed: kind === "attach",
+          status: kind === "attach" ? "needs-attention" : "active",
+          computerId: home.runnerId,
+          port: kind === "http" ? 50321 : null,
+          desiredState: kind === "http" ? "running" : "stopped",
+          generation: 6,
+          lastError: null,
+        })
+        .execute();
+      const sealed = await vault.seal({ TOKEN: dataKey }, sealing(transportId));
+      await database
+        .insertInto("pluginServerSecrets")
+        .values({
+          pluginId: id,
+          computerId: home.runnerId,
+          sealedRecordId: transportId,
+          encryptedPayload: sealed.envelope,
+          updatedAt: new Date(),
+        })
+        .execute();
+    }
+    if (kind === "composite")
+      await database
+        .insertInto("pluginAgentSettings")
+        .values({
+          ownerUserId: home.userId,
+          pluginId: id,
+          access: "all",
+          author: "catalog",
+          versionAuthors: jsonValue({ [sandbox.deploymentId]: "catalog" }),
+        })
+        .execute();
+    estate.set(id, { kind, transportId, dataKey });
+  }
+  return { estate, staging, vault };
+}
+
+it("moves a Stage 5 estate forward, boots again, and decrypts every retained server secret", async () => {
+  const { estate, staging, vault } = await oldEstate();
+  expect((await migrateToLatest(database, withParts)).results).toContainEqual({
+    migrationName: pluginPartsContractMigrationName,
+    direction: "Up",
+    status: "Success",
+  });
+  expect((await migrateToLatest(database, withParts)).results).toEqual([]);
+  const stores = new PluginStore(database);
+  const servers = new PluginServerStore(database);
+  expect(await stores.owner(staging)).toBeNull();
+  const rows = await stores.inventoryPage(home.userId, { limit: 10 });
+  expect(rows.items).toHaveLength(estate.size);
+  for (const [id, { kind, transportId, dataKey }] of estate) {
+    const plugin = await stores.get(home.userId, id);
+    expect(plugin).toBeTruthy();
+    expect(plugin?.source).not.toHaveProperty("kind");
+    expect(plugin?.source).not.toHaveProperty("computerId");
+    expect(plugin?.source).not.toHaveProperty("installation");
+    expect(plugin?.source.origin).toBe(
+      kind === "http" ? "files" : kind === "composite" ? "catalog" : "package",
+    );
+    if (kind === "package") {
+      expect(plugin?.version?.packageManifest).toEqual({ name: "skills", skills: ["sample"] });
+      expect(plugin?.version?.server).toBeNull();
+      continue;
+    }
+    const descriptor = plugin?.version?.server;
+    expect(descriptor?.kind).toBe(
+      kind === "http" ? "start" : kind === "attach" ? "attach" : "launch",
+    );
+    expect(descriptor).not.toHaveProperty("installationId");
+    expect(descriptor).not.toHaveProperty("backendServerId");
+    if (kind !== "http") expect(descriptor).toMatchObject({ dataKey, transportId });
+    if (kind === "stdio")
+      expect(plugin?.placement).toMatchObject({
+        desiredState: "running",
+        version: 1,
+        generation: 6,
+      });
+    if (kind === "attach")
+      expect(plugin?.placement?.lastError).toBe("The previous server start failed.");
+    if (kind === "composite")
+      expect(plugin).toMatchObject({ author: "catalog", version: { sandbox, pages } });
+    const sealed = await servers.readSecrets(
+      home.userId,
+      id,
+      home.runnerId,
+      descriptor?.transportId ?? id,
+    );
+    expect(sealed).toBeInstanceOf(Buffer);
+    await expect(vault.open(sealed!, sealing(transportId))).resolves.toEqual({ TOKEN: dataKey });
+  }
+  const columns = await database.introspection.getTables();
+  expect(
+    columns.find(({ name }) => name === "plugin_servers")?.columns.map(({ name }) => name),
+  ).not.toEqual(
+    expect.arrayContaining(["runtime_requested", "runtime_version", "approved_launch_digest"]),
+  );
+});
+
+it.each([
+  ["staging plugin has an open server attempt", "attempt"],
+  ["unknown server kind", "kind"],
+  ["launch or attach version has no backend server ID", "alias"],
+  ["placement owns a missing server attempt", "owner"],
+  ["server secret has an unknown sealing ID", "secret"],
+  ["a setting, grant, tab or transcript references a staging plugin", "setting"],
+  ["a setting, grant, tab or transcript references a staging plugin", "grant"],
+] as const)("rejects %s (%s) before moving or deleting data", async (message, defect) => {
+  const { estate, staging } = await oldEstate();
+  const stdio = [...estate].find(([, entry]) => entry.kind === "stdio")![0];
+  if (defect === "attempt" || defect === "grant") {
+    const connectionId = `agc_${randomUUID()}`;
+    await new AgentConnectionStore(database).createToken({
+      userId: home.userId,
+      connectionId,
+      tokenHash: randomBytes(32).toString("hex"),
+      label: "Fixture",
+      accessMode: "auto",
+      grant: { scope: "everything" },
+    });
+    if (defect === "attempt")
+      await database
+        .insertInto("pluginServerAttempts")
+        .values({
+          id: randomUUID(),
+          connectionId,
+          admittedGrantRevision: 1,
+          admittedAccessMode: "auto",
+          threadId: null,
+          resourceId: staging,
+          backend: "http",
+          generation: 1,
+          runnerId: home.runnerId,
+          runnerBootId: "legacy-boot",
+          runnerConnectionId: "legacy-stream",
+        })
+        .execute();
+    else
+      await database
+        .updateTable("agentConnections")
+        .set({
+          grant: jsonValue({
+            scope: "selected",
+            tasks: false,
+            resources: [
+              {
+                kind: "plugin",
+                access: "read-write",
+                target: { kind: "installed", pluginId: staging },
+              },
+            ],
+          }),
+        })
+        .where("id", "=", connectionId)
+        .execute();
+  } else if (defect === "kind" || defect === "alias") {
+    await sql`update plugin_versions set server = ${
+      defect === "kind"
+        ? sql`jsonb_set(server, '{kind}', '"unknown"')`
+        : sql`server - 'backendServerId'`
+    }
+      where plugin_id = ${stdio}`.execute(database);
+  } else if (defect === "owner") {
+    await database
+      .updateTable("pluginServers")
+      .set({ runtimeOwnerAttemptId: "missing-attempt" })
+      .where("pluginId", "=", stdio)
+      .execute();
+  } else if (defect === "secret") {
+    await database
+      .updateTable("pluginServerSecrets")
+      .set({ sealedRecordId: "wrong-seal-id" })
+      .where("pluginId", "=", stdio)
+      .execute();
+  } else {
+    await database
+      .insertInto("pluginAgentSettings")
+      .values({
+        ownerUserId: home.userId,
+        pluginId: staging,
+        author: "agent",
+        access: "off",
+        versionAuthors: {},
+      })
+      .execute();
+  }
+  const before = await database.selectFrom("plugins").selectAll().orderBy("id").execute();
+  const versions = await database
+    .selectFrom("pluginVersions")
+    .selectAll()
+    .orderBy("pluginId")
+    .execute();
+  await expect(migrateToLatest(database, withParts)).rejects.toMatchObject({
+    cause: { message: `Plugin parts: ${message}` },
+  });
+  expect(await database.selectFrom("plugins").selectAll().orderBy("id").execute()).toEqual(before);
+  expect(
+    await database.selectFrom("pluginVersions").selectAll().orderBy("pluginId").execute(),
+  ).toEqual(versions);
+  const ledger =
+    await sql`select 1 from kysely_migration where name = ${pluginPartsContractMigrationName}`.execute(
+      database,
+    );
+  expect(ledger.rows).toEqual([]);
+});
+
+function start(): PluginServerDescriptor {
+  return { kind: "start", spec: spec() };
+}
+
+async function publication(key: string, name: string, parts: PluginParts, pluginId?: string) {
+  const store = new PluginStore(database);
+  const server = new PluginServerStore(database);
+  const selection = { ownerId: home.userId, callerKey: home.userId, publishKey: key, name };
+  const reserve = await store.reserve({
+    ...selection,
+    ...(pluginId ? { pluginId } : {}),
+    source: { origin: "files" },
+  });
+  if (reserve.kind === "replay") return reserve.receipt;
+  const staged = parts.server
+    ? await server.stage({
+        ownerId: home.userId,
+        pluginId: reserve.pluginId,
+        computerId: home.runnerId,
+        descriptor: parts.server,
+        version: reserve.nextVersion,
+      })
+    : undefined;
+  return commitPersonalMutation(database, (tx) =>
+    store.commitVersion(tx, {
+      ...selection,
+      ...parts,
+      ...reserve,
+      ...(staged
+        ? {
+            stagedServer: {
+              computerId: staged.computerId,
+              generation: staged.generation,
+              tools: [],
+            },
+          }
+        : {}),
+    }),
+  );
+}
+
+it("commits seven part combinations and adds or drops parts without changing identity, KV or receipts", async () => {
+  await migrateToLatest(database, withParts);
+  const plugins = new PluginStore(database);
+  const hosting = new PluginHostingStore(database);
+  const combinations = [
+    { pages, pageSource: "pages" },
+    { sandbox, pageSource: "sandbox" },
+    { server: start(), pageSource: "server" },
+    { pages, sandbox, pageSource: "pages" },
+    { pages, server: start(), pageSource: "pages" },
+    { sandbox, server: start(), pageSource: "sandbox" },
+    { pages, sandbox, server: start(), pageSource: "pages" },
+  ] as const;
+  const installed = [];
+  for (const [index, parts] of combinations.entries()) {
+    const receipt = await publication(`publish-${index}`, `Plugin ${index}`, parts);
+    installed.push(receipt.pluginId);
+    expect(await publication(`publish-${index}`, `Plugin ${index}`, parts)).toEqual(receipt);
+    expect((await plugins.get(home.userId, receipt.pluginId))?.version).toMatchObject({
+      version: 1,
+      sandbox: "sandbox" in parts ? sandbox : null,
+      pages: "pages" in parts ? pages : null,
+      server: "server" in parts ? parts.server : null,
+      pageSource: parts.pageSource,
+    });
+  }
+  const id = installed[0]!;
+  await hosting.kvSet(home.userId, id, "retained", 42);
+  await publication("add-sandbox", "Plugin 0", { sandbox, pages, pageSource: "pages" }, id);
+  await publication(
+    "add-server",
+    "Plugin 0",
+    { sandbox, server: start(), pageSource: "server" },
+    id,
+  );
+  await publication(
+    "switch-server",
+    "Plugin 0",
+    {
+      sandbox,
+      server: { kind: "launch", launch: { ...launch, args: ["index.js"], secrets: [] } },
+      pageSource: "sandbox",
+    },
+    id,
+  );
+  const dropped = await publication("drop-server", "Plugin 0", { pages, pageSource: "pages" }, id);
+  expect(dropped.retiredServer?.descriptor?.kind).toBe("launch");
+  expect((await plugins.versions(home.userId, id)).map(({ version }) => version)).toEqual([
+    5, 4, 3, 2, 1,
+  ]);
+  expect(await hosting.kvGet(home.userId, id, "retained")).toMatchObject({ value: 42 });
+  expect((await plugins.inventoryPage(home.userId, { limit: 20 })).items).toHaveLength(7);
+  expect(await plugins.referencedDigests()).toEqual({ html: [digest], blobs: [] });
+});
+
+it("keeps the active placement during staging and fences a lost stage until exact stop evidence", async () => {
+  await migrateToLatest(database, withParts);
+  const current = await publication("first", "Server", { server: start(), pageSource: "server" });
+  const owner = home.userId;
+  const pluginId = current.pluginId;
+  const store = new PluginServerStore(database);
+  const oldPlacement = (await store.get(owner, pluginId))!;
+  const stream = {
+    backend: "http" as const,
+    resourceId: pluginId,
+    runnerId: home.runnerId,
+    runnerBootId: "stage-boot",
+    runnerConnectionId: "stage-stream",
+  };
+  let attemptId = "";
+  const staged = await store.stage({
+    ownerId: owner,
+    pluginId,
+    computerId: home.runnerId,
+    descriptor: start(),
+    handoff: async (tx, placement) => {
+      attemptId = await store.recordHandoff(tx, { ...stream, generation: placement.generation });
+    },
+  });
+  const exact = { ...stream, generation: staged.generation };
+  expect(await store.get(owner, pluginId)).toMatchObject({
+    version: oldPlacement.version,
+    generation: oldPlacement.generation,
+    port: oldPlacement.port,
+    staged: { generation: staged.generation, port: oldPlacement.port },
+  });
+  expect(await store.validateHandoff(exact, attemptId)).toBe(true);
+  expect(await store.canFetchSnapshot(exact, digest)).toBe(true);
+  expect(await store.canFetchSnapshot({ ...exact, runnerConnectionId: "other" }, digest)).toBe(
+    false,
+  );
+  const sibling = await database.transaction().execute((tx) => store.recordHandoff(tx, exact));
+  await store.confirmAttempt(sibling);
+  expect((await store.attempts({ pluginId })).map(({ id }) => id)).toEqual([attemptId]);
+  await store.recordContactLost(attemptId);
+  expect(await store.validateHandoff(exact, attemptId)).toBe(false);
+  expect(await store.finishStage(pluginId, staged.generation, { confirmed: true })).toBe(false);
+  expect(await store.fenceAttempt(exact)).toBe(true);
+  expect((await store.get(owner, pluginId))?.staged?.fenced).toBe(true);
+  await expect(
+    database.transaction().execute((tx) =>
+      store.promoteStage(tx, pluginId, 2, {
+        computerId: staged.computerId,
+        generation: staged.generation,
+        tools: [],
+      }),
+    ),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await store.confirmStop(exact, true);
+  expect(await store.finishStage(pluginId, staged.generation, { confirmed: true })).toBe(true);
+  const restored = await store.setDesiredState({
+    ownerId: owner,
+    pluginId,
+    expectedGeneration: oldPlacement.generation,
+    desiredState: "running",
+  });
+  expect(restored.generation).toBeGreaterThan(staged.generation);
+  expect(restored.version).toBe(1);
+});
+
+it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps the complete owner's inventory", async () => {
+  await migrateToLatest(database, withParts);
+  await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+    select 'fixture-' || g, ${home.userId}, 'Fixture ' || lpad(g::text, 3, '0'), '{"origin":"files"}', 1, 1, now(), now()
+    from generate_series(1, 300) g`.execute(database);
+  await sql`insert into plugin_versions (plugin_id, version, pages, page_source, server, created_at)
+    select id, 1, case when right(id, 1) = '1' then '{"sha256":"digest","sizeBytes":1}'::jsonb end,
+      case when right(id, 1) = '1' then 'pages' end,
+      '{"kind":"attach","launch":{"type":"streamable-http","url":"http://127.0.0.1:1234","headers":{}}}'::jsonb, now()
+    from plugins`.execute(database);
+  await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
+    select id, ${home.runnerId}, 1, 3, 'running' from plugins`.execute(database);
+  let statements = 0;
+  const counter: KyselyPlugin = {
+    transformQuery({ node }) {
+      statements++;
+      return node;
+    },
+    async transformResult({ result }) {
+      return result;
+    },
+  };
+  const store = new PluginStore(database.withPlugin(counter));
+  const all = await store.inventoryPage(home.userId, { limit: 300 });
+  expect(statements).toBe(1);
+  expect(all.items).toHaveLength(300);
+  expect(
+    all.items.every(({ placement, server }) => server && placement?.computerId === home.runnerId),
+  ).toBe(true);
+  const page = await store.inventoryPage(home.userId, { limit: 10 });
+  await publication("insert-before-cursor", "A fixture", { pages, pageSource: "pages" });
+  const after = await store.inventoryPage(home.userId, { limit: 10, cursor: page.nextCursor! });
+  expect(after.items.map(({ id }) => id)).toEqual(all.items.slice(10, 20).map(({ id }) => id));
+  const pagesOnly = await store.inventoryPage(home.userId, {
+    limit: 100,
+    hasPage: true,
+    query: "Fixture 0",
+  });
+  expect(pagesOnly.items.map(({ id }) => id)).toEqual([
+    "fixture-1",
+    "fixture-11",
+    "fixture-21",
+    "fixture-31",
+    "fixture-41",
+    "fixture-51",
+    "fixture-61",
+    "fixture-71",
+    "fixture-81",
+    "fixture-91",
+  ]);
+  await sql`insert into plugins (id, owner_id, name, source, created_at, updated_at)
+    select 'draft-' || g, ${home.userId}, 'Draft', '{"origin":"catalog"}', now(), now() from generate_series(1, 199) g`.execute(
+    database,
+  );
+  await expect(
+    store.reserve({
+      ownerId: home.userId,
+      name: "Too many",
+      callerKey: "inventory",
+      publishKey: "overflow",
+      source: { origin: "package" },
+    }),
+  ).rejects.toMatchObject({ code: "resource_exhausted" });
+});
