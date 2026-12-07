@@ -15,8 +15,8 @@ import { space, touchTarget } from "../theme.js";
 import { AppText, SecondaryButton, SwitchRow } from "../ui/primitives.js";
 
 /**
- * What agents may use on a device besides its switches: its own apps, each opening its page,
- * Terminal and shared folders. Who may use Terminal and folders is the device page's chips.
+ * What agents may use on a device besides its one switch: its own apps, each opening its page,
+ * and shared folders. Who may use folders and Run commands is the device page's chips.
  */
 export function SettingsDeviceCapabilities({
   host,
@@ -88,15 +88,8 @@ export function SettingsDeviceCapabilities({
       ))}
       {machine.access ? (
         <>
-          {/* Who can use it is chosen on the Device page, as chips. */}
-          {machine.allowedModules.includes("shell") ? (
-            <SwitchRow
-              label="Terminal"
-              value={machine.access.policy.commands}
-              disabled={pending}
-              onChange={(commands) => change({ ...machine.access!.policy, commands })}
-            />
-          ) : null}
+          {/* Who can use it is chosen on the Device page, as chips; Run commands is on its
+              Allowed list. */}
           <AppText>Folders</AppText>
           {machine.access.policy.shares.map((share) => (
             <View key={share.path}>
