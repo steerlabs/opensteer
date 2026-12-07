@@ -1513,12 +1513,11 @@ async function migrateRegisteredLineage(
     const known = new Set(migrationNames);
     const applied = await sql<{
       name: string;
-    }>`select name from public.kysely_migration order by timestamp, name`.execute(database);
+    }>`select name from public.kysely_migration`.execute(database);
     hasAppliedMigrations = applied.rows.length > 0;
     for (const { name } of applied.rows) appliedNames.add(name);
     const unknown = applied.rows.map((row) => row.name).filter((name) => !known.has(name));
     if (unknown.length) throw new MigrationLineageError(unknown);
-    assertMigrationOrder(migrationNames, [...appliedNames]);
     // Every migrated lineage has its Deployment row; a team server's is refused before any
     // migration, schema or data, or the personal conversion touches its database.
     if (hasAppliedMigrations) {
@@ -1540,7 +1539,7 @@ async function migrateRegisteredLineage(
     if (existing.rows.length) throw new MigrationLineageError(["unversioned-database"]);
   }
   // Kysely has no hook as a migration starts: each pending one says so before its own body.
-  const pending = migrationNames.filter((name) => !appliedNames.has(name));
+  const pending = migrationNames.filter((name) => !appliedNames.has(name)).sort();
   const migrations = await provider.getMigrations();
   const announced: MigrationProvider = beforeMigration
     ? {
@@ -1561,8 +1560,9 @@ async function migrateRegisteredLineage(
   const result = await new Migrator({
     db: database,
     provider: announced,
-    // Each parent could already have applied its half of the fork. The ledger check above
-    // permits that order and still rejects gaps within either parent or the shared sequence.
+    // The parent upgrade tests prove these migrations converge in either order and on a fresh
+    // database. A real build applies every migration it registers, so gaps in the combined
+    // ledger only represent migrations that the earlier build did not know about.
     allowUnorderedMigrations: true,
   }).migrateToLatest();
   const failure = result.results?.find((entry) => entry.status === "Error");
@@ -1571,36 +1571,4 @@ async function migrateRegisteredLineage(
       cause: result.error,
     });
   return result;
-}
-
-const mainForkMigrations = [
-  tabPreviewsMigrationName,
-  retiredHarnessConfigMigrationName,
-  agentHomeInstructionsMigrationName,
-  taskWorkMigrationName,
-  assignmentCancellationMigrationName,
-];
-
-function assertMigrationOrder(registered: readonly string[], applied: readonly string[]): void {
-  const main = new Set(mainForkMigrations);
-  const beforeFork = (name: string) => name <= appUnifiedHostedPublishingMigrationName;
-  const fromMain = (name: string) => main.has(name);
-  const fromThin = (name: string) =>
-    !beforeFork(name) && !fromMain(name) && name <= uiBuildConnectionsMigrationName;
-  const afterFork = (name: string) => name > uiBuildConnectionsMigrationName;
-  const sorted = registered.toSorted();
-  for (const branch of [beforeFork, fromMain, fromThin, afterFork]) {
-    const sequence = sorted.filter(branch);
-    const history = applied.filter(branch);
-    const mismatch = history.find((name, index) => name !== sequence[index]);
-    if (mismatch) throw new MigrationLineageError([mismatch]);
-  }
-  const names = new Set(applied);
-  const missing = sorted.filter(
-    (name) =>
-      !names.has(name) &&
-      ((beforeFork(name) && applied.some((entry) => !beforeFork(entry))) ||
-        (!afterFork(name) && applied.some(afterFork))),
-  );
-  if (missing.length) throw new MigrationLineageError(missing);
 }

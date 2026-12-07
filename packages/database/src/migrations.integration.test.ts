@@ -1488,6 +1488,48 @@ describe("fresh personal/team lineage", () => {
       expect(upgradedSchema).toEqual(await publicSchema());
     },
   );
+  it("upgrades a thin database that already ran the server admission migration", async () => {
+    // `thin/r4-fix-servers` (5e21c765b) registers thin's history and 0158 with none of main's
+    // five: a Home run from that commit holds exactly this ledger.
+    const all = await migrationProvider().getMigrations();
+    const main = [
+      tabPreviewsMigrationName,
+      retiredHarnessConfigMigrationName,
+      agentHomeInstructionsMigrationName,
+      taskWorkMigrationName,
+      assignmentCancellationMigrationName,
+    ];
+    const thin = Object.fromEntries(Object.entries(all).filter(([name]) => !main.includes(name)));
+    await migrateToLatest(database, { getMigrations: async () => thin });
+    const upgrade = await migrateToLatest(database);
+    expect(upgrade.results?.map(({ migrationName }) => migrationName)).toEqual(main);
+  });
+  it("accepts a newly registered earlier migration after the merged tip and converges", async () => {
+    await migrateToLatest(database);
+    const name = "0157_z_merged_upgrade_fixture";
+    const all = await migrationProvider().getMigrations();
+    const provider = {
+      getMigrations: async () => ({
+        ...all,
+        [name]: {
+          up: async (db: Kysely<unknown>) => {
+            await sql`create table merge_upgrade_fixture (id integer primary key)`.execute(db);
+          },
+        },
+      }),
+    };
+    const upgraded = await migrateToLatest(database, provider);
+    expect(upgraded.results?.map(({ migrationName }) => migrationName)).toEqual([name]);
+    const schema = await publicSchema();
+    expect((await migrateToLatest(database, provider)).results).toEqual([]);
+
+    await sql`drop schema public cascade; create schema public`.execute(database);
+    const fresh = await migrateToLatest(database, provider);
+    expect(fresh.results?.map(({ migrationName }) => migrationName)).toEqual(
+      [...Object.keys(all), name].sort(),
+    );
+    expect(await publicSchema()).toEqual(schema);
+  });
   it.each([
     ["plugin_versions", "pages", "jsonb", "NO"],
     ["computer_app_setup_requests", "app", "jsonb", "NO"],

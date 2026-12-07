@@ -719,10 +719,7 @@ export async function createHostRuntime(
     });
     const realtime = new RealtimeHub();
     let queuePluginSync: (identity?: RunnerIdentity) => void = () => undefined;
-    const resourceRevisions = new ResourceRevisions((kinds) => {
-      realtime.resourcesChanged(kinds);
-      if (kinds.has("plugin")) queuePluginSync();
-    });
+    const resourceRevisions = new ResourceRevisions((kinds) => realtime.resourcesChanged(kinds));
     const readLiveTail = (threadId: import("@opensteer/core").ThreadId) =>
       void database
         .selectFrom("threads")
@@ -877,8 +874,13 @@ export async function createHostRuntime(
       viewers: (target) => pluginSettings.affectedViewers(target),
     });
     pluginChangeNotices = notices;
-    const pluginsChanged = (owner?: UserId, change: PluginChange = {}) =>
-      owner ? notices.pluginChanged(owner, change) : notices.notify({}, change);
+    const pluginsChanged = (owner?: UserId, change: PluginChange = {}) => {
+      // The Runner inventory follows committed plugin changes, independent of which client
+      // resources or named plugins the notice refreshes.
+      queuePluginSync();
+      if (owner) notices.pluginChanged(owner, change);
+      else notices.notify({}, change);
+    };
     const connectionStore = new AgentConnectionStore(database);
     const directory = agentDirectoryFor(
       config.personalAccountIssuer ?? config.managedHome?.accountOrigin,

@@ -969,6 +969,13 @@ export function presentIdentity(identity: AgentConnectionIdentityAtConsent) {
   const presentation = describeIdentity(identity);
   return { ...presentation, origins: [...presentation.origins] };
 }
+
+export function withConnectionIdentity(connection: AgentConnection): AgentConnection {
+  return connection.identityAtConsent
+    ? { ...connection, identity: presentIdentity(connection.identityAtConsent) }
+    : connection;
+}
+
 function matchesResource(requested: unknown, origin: string): boolean {
   if (requested === undefined) return true;
   if (typeof requested !== "string") return false;

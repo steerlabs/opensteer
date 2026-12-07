@@ -103,6 +103,8 @@ export function grantOffersTool(
   coveredPluginAccess?: "read" | "read-write",
 ): boolean {
   if (!grant) return true;
+  // Even an empty grant may read its own connection and activity.
+  if (name === "opensteer_state") return true;
   const family = agentToolFamilies[name];
   if (grant.scope === "everything")
     return accessMode === "full-access" || family === "widen" || family === "owner-context"
