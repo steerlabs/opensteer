@@ -68,7 +68,7 @@ export function Welcome(props: WelcomeProps): ReactNode {
             </RNHostView>
             {view.mode === "opening" ? (
               <>
-                <ProgressView />
+                {view.failure === null ? <ProgressView /> : null}
                 <Text modifiers={[font({ textStyle: "body" }), secondary, centred]}>
                   {view.title}
                 </Text>
@@ -134,7 +134,8 @@ export function Welcome(props: WelcomeProps): ReactNode {
               prominent={link === null && hintSwitch === null}
             />
           ) : null}
-          {view.mode === "unreachable" && props.onRefresh !== undefined ? (
+          {(view.mode === "unreachable" || (view.mode === "opening" && view.failure !== null)) &&
+          props.onRefresh !== undefined ? (
             <Wide
               disabled={props.refreshing === true}
               label={welcomeCopy.tryAgain}

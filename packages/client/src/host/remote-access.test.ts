@@ -92,7 +92,12 @@ describe("remoteAccessView", () => {
     {
       name: "Connect unavailable in this build",
       facts: facts({ status: status({ accountLink: null }, { accountIssuer: null }) }),
-      expected: { state: "connect-unavailable", primary: null, privateNetwork: true },
+      expected: {
+        state: "connect-unavailable",
+        primary: null,
+        advanced: [],
+        sentence: "Opening Opensteer from anywhere isn’t available in this version.",
+      },
     },
     {
       name: "off",
@@ -111,13 +116,12 @@ describe("remoteAccessView", () => {
       expected: { sentence: "Only this computer can use Opensteer." },
     },
     {
-      name: "off and signed out: Turn on signs in first, and a private network needs no account",
+      name: "off and signed out: Turn on signs in first",
       facts: facts({ signedIn: false, status: status({ accountLink: null }) }),
       expected: {
         state: "off-signed-out",
         primary: { id: "turn-on" },
         advanced: [],
-        privateNetwork: true,
       },
     },
     {
@@ -181,7 +185,6 @@ describe("remoteAccessView", () => {
         primary: { id: "turn-off", label: "Turn off" },
         secondary: [],
         advanced: [{ id: "reset-key" }, { id: "remove-link" }],
-        privateNetwork: true,
       },
     },
     {
@@ -199,7 +202,6 @@ describe("remoteAccessView", () => {
           { id: "use-account", confirm: expect.any(String) },
           { id: "remove-link", confirm: expect.any(String) },
         ],
-        privateNetwork: true,
       },
     },
     {
@@ -210,12 +212,12 @@ describe("remoteAccessView", () => {
           { accountIssuer: null },
         ),
       }),
-      expected: { state: "on-private", advanced: [], privateNetwork: true },
+      expected: { state: "on-private", advanced: [] },
     },
     {
       name: "off and linked: removing the link is under Advanced",
       facts: facts(),
-      expected: { state: "off", advanced: [{ id: "remove-link" }], privateNetwork: true },
+      expected: { state: "off", advanced: [{ id: "remove-link" }] },
     },
     {
       name: "failed turn-on",
@@ -294,7 +296,6 @@ describe("remoteAccessView", () => {
         state: "link-activating",
         primary: { id: "finish-adding", label: "Finish adding" },
         secondary: [{ id: "remove-link" }],
-        privateNetwork: true,
       },
     },
     {
@@ -317,7 +318,6 @@ describe("remoteAccessView", () => {
         tone: "busy",
         primary: null,
         advanced: [],
-        privateNetwork: false,
       },
     },
     {
@@ -345,13 +345,13 @@ describe("remoteAccessView", () => {
 
   it("tries a failed change again as the change that failed", () => {
     const failedOff = facts({ status: { ...on, operation: operation(off, "failed") } });
-    expect(remoteAccessActionGoal("try-again", failedOff, { kind: "idle" })?.goal).toBe("turn-off");
+    expect(remoteAccessActionGoal("try-again", failedOff, { kind: "idle" })).toBe("turn-off");
     expect(
       remoteAccessActionGoal("try-again", facts(), {
         goal: "remove-link",
         kind: "failed",
         message: "x",
-      })?.goal,
+      }),
     ).toBe("remove-link");
   });
 });
@@ -479,33 +479,17 @@ describe("RemoteAccessRunner", () => {
     expect(test.requests).toEqual([{ action: "recover", operationId: failed.id }]);
   });
 
-  it("tries again only the private address that failed, never another device's change", async () => {
-    const privateA = {
-      action: "configure" as const,
-      mode: "private" as const,
-      privateOrigin: "https://a.example",
-    };
-    const failed = operation(privateA, "failed");
+  it("tries an earlier release's failed private address again by turning on through the account", () => {
+    const failed = operation(
+      { action: "configure", mode: "private", privateOrigin: "https://a.example" },
+      "failed",
+    );
     const seen = facts({ status: status({}, { operation: failed }) });
-    const test = harness(seen);
-    const choice = remoteAccessActionGoal("try-again", seen, { kind: "idle" });
-    expect(choice).toEqual({ goal: "use-private", privateOrigin: "https://a.example" });
-    test.request.mockImplementationOnce(async (intent) => {
-      test.requests.push(intent);
-      // Another device's Off failed after this one saw the failed address.
-      queueMicrotask(() =>
-        test.set({ status: status({}, { operation: operation(off, "failed") }) }),
-      );
-      throw new HostClientRequestError({
-        code: "conflict",
-        message: "This changed on another device. Check it and try again.",
-        reason: "remote-access-changed",
-        status: 409,
-      });
+    expect(remoteAccessActionGoal("try-again", seen, { kind: "idle" })).toBe("turn-on");
+    expect(remoteAccessView(seen)).toMatchObject({
+      state: "turn-on-failed",
+      primary: { id: "try-again" },
     });
-    test.runner.start(choice!.goal, choice!.privateOrigin);
-    await expect(test.settled()).resolves.toEqual({ kind: "idle" });
-    expect(test.requests).toEqual([{ action: "recover", operationId: failed.id }]);
   });
 
   it("lets Off supersede a pending turn-on rather than failing", async () => {
@@ -598,9 +582,7 @@ describe("RemoteAccessRunner", () => {
     const failedOn = operation(connect, "failed");
     const unpublished = facts({ status: { ...on, operation: failedOn } });
     const published = harness(unpublished);
-    published.runner.start(
-      remoteAccessActionGoal("try-again", unpublished, { kind: "idle" })!.goal,
-    );
+    published.runner.start(remoteAccessActionGoal("try-again", unpublished, { kind: "idle" })!);
     await published.settled();
     expect(published.requests).toEqual([{ action: "recover", operationId: failedOn.id }]);
 
@@ -609,39 +591,6 @@ describe("RemoteAccessRunner", () => {
     cleaned.runner.start("turn-off");
     await cleaned.settled();
     expect(cleaned.requests).toEqual([{ action: "recover", operationId: failedOff.id }]);
-  });
-
-  it("shows a refused private network address and sends the same one again", async () => {
-    const test = harness(facts());
-    test.request.mockRejectedValueOnce(
-      new HostClientRequestError({
-        code: "bad_request",
-        message: "Use an HTTPS address.",
-        provenance: "host",
-        status: 400,
-      }),
-    );
-    test.runner.start("use-private", "https://studio.tailnet.test");
-    const failed = await test.settled();
-    expect(failed).toEqual({
-      goal: "use-private",
-      kind: "failed",
-      message: "Use an HTTPS address.",
-      privateOrigin: "https://studio.tailnet.test",
-    });
-    expect(remoteAccessView(facts(), failed)).toMatchObject({
-      state: "turn-on-failed",
-      sentence: "Use an HTTPS address.",
-      primary: { id: "try-again" },
-    });
-    test.runner.start("use-private", "https://studio.tailnet.test");
-    await test.settled();
-    const sent = {
-      action: "configure",
-      mode: "private",
-      privateOrigin: "https://studio.tailnet.test",
-    };
-    expect(test.request.mock.calls.map(([intent]) => intent)).toEqual([sent, sent]);
   });
 
   it("reports a step that never shows up instead of repeating it", async () => {

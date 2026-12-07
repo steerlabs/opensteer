@@ -141,7 +141,9 @@ export interface MobileSelection {
 
 export interface PendingComputer {
   readonly deploymentId: DeploymentId;
-  readonly status: "needs-sign-in" | "finding" | "not-listed" | "offline" | "error";
+  /** `empty-account`: the signed-in account has no Opensteer at all; its own screen says so. */
+  readonly status:
+    "needs-sign-in" | "finding" | "not-listed" | "empty-account" | "offline" | "error";
 }
 
 export interface MobileClientState {
@@ -259,6 +261,8 @@ export interface MobileClientOptions {
  */
 export class MobileClient {
   readonly portalOrigin: string | null;
+  /** A build with an account service opens nothing until the phone is signed in to it. */
+  readonly signInRequired: boolean;
   #pendingComputer: PendingComputer | null = null;
   #pendingGeneration = 0;
   #pendingAccount: string | null = null;
@@ -373,6 +377,7 @@ export class MobileClient {
     this.#afterMessageSent = options.afterMessageSent;
     this.#forgetMessageFiles = options.forgetMessageFiles;
     this.portalOrigin = options.portalOrigin ?? null;
+    this.signInRequired = options.accountOrigin !== null;
     this.#notificationPreviews = options.notificationPreviews ?? null;
     this.#savedViewCache = new SavedViewCache({
       store: options.savedViewStore ?? createMemorySavedViews(),
@@ -640,11 +645,8 @@ export class MobileClient {
   openComputer(deploymentId: DeploymentId | string, signInProvider?: AccountSignInProvider): void {
     const id = DeploymentIdSchema.parse(deploymentId);
     const parsedHint = AccountSignInProviderSchema.safeParse(signInProvider);
-    if (parsedHint.success) {
-      this.#signInHint = parsedHint.data;
-      this.#signInHintUpdated = true;
-      void this.#signInHintFile.write(parsedHint.data).catch(noop);
-    }
+    // The hint belongs to this link: a link without one replaces an earlier link's.
+    this.#setSignInHint(parsedHint.success ? parsedHint.data : null);
     this.#pendingGeneration += 1;
     this.#pendingAccount = null;
     this.#pendingComputer = {
@@ -656,10 +658,26 @@ export class MobileClient {
   }
 
   cancelOpenComputer(): void {
+    this.#setSignInHint(null);
+    this.#dropPendingComputer();
+  }
+
+  #dropPendingComputer(): void {
     this.#pendingGeneration += 1;
     this.#pendingAccount = null;
     this.#pendingComputer = null;
     this.#publishPending();
+  }
+
+  /**
+   * The provider a Mac's link hinted lasts as long as that link: until it is replaced,
+   * cancelled, or opened, or the account signs out. It is kept across a relaunch meanwhile.
+   */
+  #setSignInHint(hint: AccountSignInProvider | null): void {
+    if (this.#signInHintUpdated && this.#signInHint === hint) return;
+    this.#signInHint = hint;
+    this.#signInHintUpdated = true;
+    void this.#signInHintFile.write(hint).catch(noop);
   }
 
   #publishPending(): void {
@@ -725,7 +743,11 @@ export class MobileClient {
           connection.source.subject === identity.subject,
       );
       if (!entry || !this.#directoryIds.includes(pending.deploymentId)) {
-        status("not-listed");
+        status(
+          this.#directoryIds.length === 0 && this.#directoryState.unavailable.length === 0
+            ? "empty-account"
+            : "not-listed",
+        );
         return;
       }
       if (entry.reachability === "routed" && entry.personalAccessRoute === null) {
@@ -746,6 +768,7 @@ export class MobileClient {
         }
         this.#pendingComputer = null;
         this.#pendingAccount = null;
+        this.#setSignInHint(null);
         this.#publishPending();
         if (attempt !== null) void this.#attachSelection(pending.deploymentId, attempt).catch(noop);
       });
@@ -776,6 +799,9 @@ export class MobileClient {
       this.#signInHint = rememberedHint;
     }
     for (const deploymentId of signedOut) this.#signedOut.add(deploymentId);
+    // Another owner's Opensteer an older catalog kept goes with its login on this phone.
+    for (const deploymentId of this.catalog.memberDeploymentIdsLeftOut())
+      await this.sessions.clear(deploymentId);
     const removed = this.#iphoneApps?.removedDeploymentId?.();
     if (removed) this.#signedOut.add(removed);
     this.#selectionPreference = remembered;
@@ -784,7 +810,9 @@ export class MobileClient {
       for (const connection of this.#seed) await this.catalog.upsertAndSelect(connection);
     }
     await this.oauth.reconcileCatalog();
-    if (remembered !== null && remembered !== undefined) {
+    // Signed out, nothing saved opens: signing in is how this phone reaches an Opensteer.
+    const signedIn = !this.signInRequired || this.oauth.accountIdentity() !== null;
+    if (signedIn && remembered !== null && remembered !== undefined) {
       // A Deployment this phone no longer holds is an ordinary thing to have
       // remembered — it was removed here, or dropped from the Account — and
       // forgetting it is the answer, not refusing to start.
@@ -797,7 +825,7 @@ export class MobileClient {
         await this.deselect();
       }
     }
-    if (this.#attachedDeploymentId === null && this.#pendingComputer === null) {
+    if (signedIn && this.#attachedDeploymentId === null && this.#pendingComputer === null) {
       await this.#operations.run(async () => {
         if (this.#attachedDeploymentId !== null || this.#pendingComputer !== null) return;
         const catalog = await this.catalog.load();
@@ -1411,7 +1439,8 @@ export class MobileClient {
   dispose(): void {
     if (this.#disposed) return;
     this.#authorizationEpoch += 1;
-    this.cancelOpenComputer();
+    // Closing the app leaves a link's hint for the next launch to use.
+    this.#dropPendingComputer();
     this.#disposed = true;
     for (const controller of this.#integrationReturnControllers.keys())
       controller.abort(new IntegrationAuthorizationCancelledError());
@@ -2852,6 +2881,8 @@ export class MobileClient {
         return;
       }
       if (this.#disposed || generation !== this.#directoryGeneration) return;
+      await this.#removeEntriesNotOwned();
+      if (this.#disposed || generation !== this.#directoryGeneration) return;
       this.#directoryIds = result.syncedDeploymentIds;
       this.#directoryState = {
         detail: null,
@@ -2880,6 +2911,26 @@ export class MobileClient {
         await this.#republish();
       }
       throw error;
+    }
+  }
+
+  /**
+   * A saved entry the signed-in account does not own leaves this phone with its login here once
+   * the account is read: the directory's own reconciliation drops another account's entries,
+   * and this drops an address an earlier release saved by hand.
+   */
+  async #removeEntriesNotOwned(): Promise<void> {
+    if (this.oauth.accountIdentity() === null) return;
+    const catalog = await this.catalog.load();
+    const unowned = catalog.deployments.filter(({ source }) => source.kind === "manual");
+    for (const { authority } of unowned) {
+      const id = authority.document.deploymentId;
+      await this.#integrationAttempts.clear(id);
+      await this.#notificationPreviews?.clear(id);
+      await this.#invalidateSavedView(id);
+      await this.#operations
+        .run(() => this.#removeNow(id, { revoke: false, removed: false }))
+        .catch(noop);
     }
   }
 

@@ -44,6 +44,7 @@ describe("Deployments presentation", () => {
       deploymentsPresentation({
         directoryStatus: "idle",
         hasAccountIdentity: false,
+        signInRequired: true,
         rows: [],
         unavailableCount: 0,
       }),
@@ -55,6 +56,7 @@ describe("Deployments presentation", () => {
       deploymentsPresentation({
         directoryStatus: "loading",
         hasAccountIdentity: true,
+        signInRequired: true,
         rows: [],
         unavailableCount: 0,
       }),
@@ -65,20 +67,36 @@ describe("Deployments presentation", () => {
       deploymentsPresentation({
         directoryStatus: "ready",
         hasAccountIdentity: true,
+        signInRequired: true,
         rows: [row()],
         unavailableCount: 0,
       }),
     ).toBe("opening");
 
-    // One legacy non-account stored entry with no account directory entry
+    // One legacy non-account stored entry in a build with no account service
     expect(
       deploymentsPresentation({
         directoryStatus: "idle",
         hasAccountIdentity: false,
         rows: [row({ accountManaged: false })],
+        signInRequired: false,
         unavailableCount: 0,
       }),
     ).toBe("opening");
+  });
+
+  it("welcomes a signed-out phone whatever it has saved", () => {
+    for (const rows of [[row({ accountManaged: false })], [row(), row({ name: "Studio" })]]) {
+      expect(
+        deploymentsPresentation({
+          directoryStatus: "idle",
+          hasAccountIdentity: false,
+          rows,
+          signInRequired: true,
+          unavailableCount: 0,
+        }),
+      ).toBe("welcome");
+    }
   });
 
   it("shows signed-in-empty when signed in with zero entries and a ready directory", () => {
@@ -86,6 +104,7 @@ describe("Deployments presentation", () => {
       deploymentsPresentation({
         directoryStatus: "ready",
         hasAccountIdentity: true,
+        signInRequired: true,
         rows: [],
         unavailableCount: 0,
       }),
@@ -97,6 +116,7 @@ describe("Deployments presentation", () => {
       deploymentsPresentation({
         directoryStatus: "ready",
         hasAccountIdentity: true,
+        signInRequired: true,
         rows: [],
         unavailableCount: 1,
       }),
@@ -105,6 +125,7 @@ describe("Deployments presentation", () => {
       deploymentsPresentation({
         directoryStatus: "error",
         hasAccountIdentity: true,
+        signInRequired: true,
         rows: [],
         unavailableCount: 0,
       }),
@@ -121,6 +142,7 @@ describe("Deployments presentation", () => {
       deploymentsPresentation({
         directoryStatus: "ready",
         hasAccountIdentity: true,
+        signInRequired: true,
         rows: [first, second],
         unavailableCount: 0,
       }),

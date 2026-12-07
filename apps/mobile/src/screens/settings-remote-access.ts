@@ -10,14 +10,11 @@ import { addressDetail } from "../ui/sentence-parts.js";
 /**
  * "Remote access" on a phone. What it says and offers is the shared
  * `RemoteAccessView`, word for word the same as on the computer; this file only
- * lays it out as native rows. The phone adds two things the view leaves to each
- * surface: re-reading after a failed read, and the sheet for typing a private
- * network address.
+ * lays it out as native rows. The phone adds one thing the view leaves to each
+ * surface: re-reading after a failed read.
  */
 export type RemoteAccessRowAction =
-  | { readonly kind: "view"; readonly action: RemoteAccessAction }
-  | { readonly kind: "private" }
-  | { readonly kind: "reload" };
+  { readonly kind: "view"; readonly action: RemoteAccessAction } | { readonly kind: "reload" };
 
 export interface RemoteAccessSectionsInput {
   readonly view: RemoteAccessView;
@@ -96,30 +93,14 @@ export function remoteAccessSections(
     })),
   ];
 
-  const advanced: NativeSettingsRow[] = [
-    ...(view.privateNetwork
-      ? [
-          {
-            key: "private",
-            kind: "button" as const,
-            label:
-              view.state === "on-private" ? "Your own network address" : "Use your own network",
-            ...(view.state === "on-private"
-              ? addressDetail(view.address ?? "")
-              : { detail: "Your own VPN or network, instead of your Opensteer account" }),
-            onPress: () => act({ kind: "private" }),
-          },
-        ]
-      : []),
-    ...view.advanced.map((action) => ({
-      key: action.id,
-      kind: "button" as const,
-      label: action.label,
-      detail: action.detail ?? "",
-      destructive: destructive(action),
-      onPress: () => act({ kind: "view", action }),
-    })),
-  ];
+  const advanced: NativeSettingsRow[] = view.advanced.map((action) => ({
+    key: action.id,
+    kind: "button" as const,
+    label: action.label,
+    detail: action.detail ?? "",
+    destructive: destructive(action),
+    onPress: () => act({ kind: "view", action }),
+  }));
   return [
     {
       key: "remote",

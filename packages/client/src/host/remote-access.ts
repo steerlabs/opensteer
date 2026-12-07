@@ -57,7 +57,6 @@ export type RemoteAccessGoal =
   | "remove-link"
   | "finish-adding"
   | "repair-link"
-  | "use-private"
   | "recover";
 
 export type RemoteAccessRunStep = "checking" | "sign-in" | "link" | "resume" | "repair" | "request";
@@ -73,8 +72,6 @@ export type RemoteAccessRunState =
       readonly kind: "failed";
       readonly goal: RemoteAccessGoal;
       readonly message: string;
-      /** The address a refused `use-private` asked for, so Try again sends it again. */
-      readonly privateOrigin?: string;
     };
 
 export type RemoteAccessState =
@@ -133,8 +130,6 @@ export interface RemoteAccessView {
   readonly secondary: readonly RemoteAccessAction[];
   /** Rare, technical actions every surface keeps under Advanced. */
   readonly advanced: readonly RemoteAccessAction[];
-  /** Whether Advanced offers typing a private network address. */
-  readonly privateNetwork: boolean;
   readonly steps: readonly RemoteAccessStep[] | null;
   /** The address it is reachable at, when on. */
   readonly address: string | null;
@@ -173,26 +168,16 @@ function outstanding(
 }
 
 function intentGoal(intent: PersonalRemoteAdministrationOperation["intent"]): RemoteAccessGoal {
-  if (intent.action === "configure")
-    return intent.mode === "connect"
-      ? "turn-on"
-      : intent.mode === "off"
-        ? "turn-off"
-        : "use-private";
+  // A private address an earlier release set up turns access on too; trying it again turns on
+  // through the account, the one way any surface offers now.
+  if (intent.action === "configure") return intent.mode === "off" ? "turn-off" : "turn-on";
   if (intent.action === "rotate") return "reset-key";
   if (intent.action === "unlink") return "remove-link";
   return "recover";
 }
 
-function goalIntent(
-  goal: RemoteAccessGoal,
-  privateOrigin: string | null,
-): PersonalRemoteAdministrationIntent | null {
+function goalIntent(goal: RemoteAccessGoal): PersonalRemoteAdministrationIntent | null {
   switch (goal) {
-    case "use-private":
-      return privateOrigin === null
-        ? null
-        : { action: "configure", mode: "private", privateOrigin };
     case "turn-on":
       return { action: "configure", mode: "connect", privateOrigin: null };
     case "turn-off":
@@ -212,11 +197,7 @@ function sameIntent(
 ): boolean {
   if (left.action !== right.action) return false;
   if (left.action !== "configure") return true;
-  return (
-    right.action === "configure" &&
-    left.mode === right.mode &&
-    (left.mode !== "private" || left.privateOrigin === right.privateOrigin)
-  );
+  return right.action === "configure" && left.mode === right.mode;
 }
 
 /**
@@ -236,7 +217,6 @@ export function nextRemoteAccessStep(
   goal: RemoteAccessGoal,
   facts: RemoteAccessFacts,
   port: Pick<RemoteAccessPort, "repair" | "signIn">,
-  privateOrigin: string | null = null,
 ):
   | { readonly kind: "done" }
   | { readonly kind: "checking" }
@@ -254,7 +234,7 @@ export function nextRemoteAccessStep(
   // for it: an equivalent one is this goal in progress, and anything else
   // must finish (or be turned off) first.
   if (outstanding(status.operation) && goal !== "turn-off") return { kind: "done" };
-  const intent = goalIntent(goal, privateOrigin);
+  const intent = goalIntent(goal);
   // Trying a failed change again keeps its identity, so a retried key reset
   // or Connect setup is the same change to the Account, not a second one.
   // It still has work left even when the mode already matches.
@@ -288,13 +268,6 @@ export function nextRemoteAccessStep(
     } else if (status.access.mode === "off" && !retry) return { kind: "done" };
   }
   if (
-    goal === "use-private" &&
-    !retry &&
-    status.access.mode === "private" &&
-    status.access.route?.document.route.origin === privateOrigin
-  )
-    return { kind: "done" };
-  if (
     goal === "remove-link" &&
     !retry &&
     status.access.accountLink === null &&
@@ -315,7 +288,7 @@ function capitalized(text: string): string {
 
 const unreadableSentence = "Couldn’t check this right now. Try again in a moment.";
 const connectUnavailableSentence =
-  "Opening Opensteer from anywhere isn’t available in this version. You can use a private network instead, in Advanced.";
+  "Opening Opensteer from anywhere isn’t available in this version.";
 const elsewhereSentence = (name: string) =>
   `${capitalized(name)} is in a different Opensteer account. Remove the link to add it to yours.`;
 const repairSentence = (name: string) =>
@@ -372,10 +345,7 @@ function view(
   title: string,
   sentence: string,
   options: Partial<
-    Pick<
-      RemoteAccessView,
-      "address" | "advanced" | "on" | "primary" | "privateNetwork" | "secondary" | "steps"
-    >
+    Pick<RemoteAccessView, "address" | "advanced" | "on" | "primary" | "secondary" | "steps">
   > = {},
 ): RemoteAccessView {
   return {
@@ -383,7 +353,6 @@ function view(
     advanced: options.advanced ?? [],
     on: options.on ?? false,
     primary: options.primary ?? null,
-    privateNetwork: options.privateNetwork ?? false,
     secondary: options.secondary ?? [],
     state,
     steps: options.steps ?? null,
@@ -481,8 +450,7 @@ export function remoteAccessView(
   }
   if (run.kind === "running" && run.step !== "checking") return busy(run.goal, null);
 
-  // Settled from here on: Advanced is open, and a private network can be set
-  // up without an Opensteer account.
+  // Settled from here on: Advanced is open.
   const removeLink = action(
     "remove-link",
     "Remove from account",
@@ -500,18 +468,11 @@ export function remoteAccessView(
     view(state, tone, title, sentence, {
       address,
       on,
-      privateNetwork: true,
       ...options,
     });
 
   const failure = (goal: RemoteAccessGoal, message: string): RemoteAccessView => {
-    if (
-      !on &&
-      (goal === "turn-on" ||
-        goal === "recover" ||
-        goal === "finish-adding" ||
-        goal === "use-private")
-    )
+    if (!on && (goal === "turn-on" || goal === "recover" || goal === "finish-adding"))
       return settled("turn-on-failed", "attention", "Couldn’t turn on", message, {
         primary: tryAgain,
       });
@@ -628,45 +589,31 @@ export function remoteAccessView(
 }
 
 /** The goal a view action starts, given the state it was offered in. */
-export interface RemoteAccessChoice {
-  readonly goal: RemoteAccessGoal;
-  /** The address `use-private` sets, including when trying a failed one again. */
-  readonly privateOrigin: string | null;
-}
-
 export function remoteAccessActionGoal(
   id: RemoteAccessActionId,
   facts: RemoteAccessFacts,
   run: RemoteAccessRunState,
-): RemoteAccessChoice | null {
-  const choice = (goal: RemoteAccessGoal): RemoteAccessChoice => ({ goal, privateOrigin: null });
+): RemoteAccessGoal | null {
   switch (id) {
     case "turn-on":
     case "use-account":
-      return choice("turn-on");
+      return "turn-on";
     case "turn-off":
     case "cancel":
-      return choice("turn-off");
+      return "turn-off";
     case "reset-key":
-      return choice("reset-key");
+      return "reset-key";
     case "remove-link":
-      return choice("remove-link");
+      return "remove-link";
     case "finish-adding":
-      return choice("finish-adding");
+      return "finish-adding";
     case "repair-link":
-      return choice("repair-link");
+      return "repair-link";
     case "try-again": {
-      if (run.kind === "failed")
-        return { goal: run.goal, privateOrigin: run.privateOrigin ?? null };
+      if (run.kind === "failed") return run.goal;
       const failed = facts.status ? standingFailure(facts.status) : null;
       if (!failed || failed.intent.action === "recover") return null;
-      return {
-        goal: intentGoal(failed.intent),
-        privateOrigin:
-          failed.intent.action === "configure" && failed.intent.mode === "private"
-            ? failed.intent.privateOrigin
-            : null,
-      };
+      return intentGoal(failed.intent);
     }
   }
 }
@@ -737,23 +684,17 @@ export class RemoteAccessRunner {
     // A failure stops standing once what it tried is true anyway.
     if (
       this.#state.kind === "failed" &&
-      nextRemoteAccessStep(
-        this.#state.goal,
-        this.#current(),
-        this.#port,
-        this.#state.privateOrigin ?? null,
-      ).kind === "done"
+      nextRemoteAccessStep(this.#state.goal, this.#current(), this.#port).kind === "done"
     )
       this.#set(idle);
     for (const waiter of this.#waiters) waiter();
   }
 
-  /** `privateOrigin` is the address `use-private` sets. */
-  start(goal: RemoteAccessGoal, privateOrigin: string | null = null): void {
+  start(goal: RemoteAccessGoal): void {
     this.#run?.abort();
     const controller = new AbortController();
     this.#run = controller;
-    void this.#execute(goal, privateOrigin, controller.signal);
+    void this.#execute(goal, controller.signal);
   }
 
   /** Ends the steps not yet sent. */
@@ -771,11 +712,7 @@ export class RemoteAccessRunner {
     return { ...this.#facts, status: { ...status, operation: unseen.operation } };
   }
 
-  async #execute(
-    goal: RemoteAccessGoal,
-    privateOrigin: string | null,
-    signal: AbortSignal,
-  ): Promise<void> {
+  async #execute(goal: RemoteAccessGoal, signal: AbortSignal): Promise<void> {
     const tried = new Set<RemoteAccessRunStep>();
     let step: RemoteAccessRunStep = "checking";
     try {
@@ -788,7 +725,7 @@ export class RemoteAccessRunner {
       }
       for (;;) {
         signal.throwIfAborted();
-        let next = nextRemoteAccessStep(goal, this.#current(), this.#port, privateOrigin);
+        let next = nextRemoteAccessStep(goal, this.#current(), this.#port);
         // Off is the only way to know a change the Host may hold is not left running.
         if (
           next.kind === "done" &&
@@ -841,7 +778,7 @@ export class RemoteAccessRunner {
           await this.#until(
             () =>
               this.#unseen === null ||
-              nextRemoteAccessStep(goal, this.#facts, this.#port, privateOrigin).kind === "done",
+              nextRemoteAccessStep(goal, this.#facts, this.#port).kind === "done",
             signal,
           ).catch(() => signal.throwIfAborted());
           break;
@@ -875,7 +812,6 @@ export class RemoteAccessRunner {
           step === "request" || error instanceof RemoteAccessPortError
             ? remoteAccessFailureMessage(error)
             : stepFailureSentence(step, computerName(this.#facts)),
-        ...(goal === "use-private" && privateOrigin !== null ? { privateOrigin } : {}),
       });
     } finally {
       if (this.#run?.signal === signal) this.#run = null;

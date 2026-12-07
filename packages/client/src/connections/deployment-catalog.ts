@@ -703,6 +703,7 @@ export class DeploymentCatalogStore {
   readonly #mutations = new MutationQueue();
   readonly #listeners = new Set<() => void>();
   #loaded: { readonly bytes: Uint8Array | null; readonly catalog: DeploymentCatalog } | undefined;
+  #memberDeploymentIds: readonly DeploymentId[] = [];
 
   constructor(options: DeploymentCatalogStoreOptions) {
     this.#filePath = options.filePath;
@@ -713,6 +714,14 @@ export class DeploymentCatalogStore {
 
   get filePath(): string {
     return this.#filePath;
+  }
+
+  /**
+   * The Deployments the last read of an older catalog left out because they were recorded as
+   * another owner's, so the application can clear what it kept on this device for them.
+   */
+  memberDeploymentIdsLeftOut(): readonly DeploymentId[] {
+    return this.#memberDeploymentIds;
   }
 
   subscribe(listener: () => void): () => void {
@@ -758,10 +767,12 @@ export class DeploymentCatalogStore {
         (decoded.schemaVersion !== 4 && decoded.schemaVersion !== 5)
       )
         return emptyDeploymentCatalog();
+      const leftOut: DeploymentId[] = [];
       const migrated = DeploymentCatalogSchema.safeParse({
-        ...withoutAccountRelation(decoded),
+        ...withoutAccountRelation(decoded, leftOut),
         schemaVersion: deploymentCatalogSchemaVersion,
       });
+      this.#memberDeploymentIds = leftOut;
       return migrated.success ? migrated.data : emptyDeploymentCatalog();
     }
     try {
@@ -1384,16 +1395,31 @@ export function isVisiblyNotPersonal(row: unknown): boolean {
 }
 
 /**
- * A catalog saved by a release that also served team servers may hold one; such
- * a row is left out, its selection moves to the first Home left, and the rest of
- * the catalog reads as before. The next write keeps the catalog without it.
+ * Versions 4 and 5 recorded an Account relation per row; every listed row is now the owner's.
+ * A row recorded as a member's is another owner's Opensteer and is left out, as a team server
+ * is; the owner's own listing repopulates from the Account directory.
  */
-/** Versions 4 and 5 recorded an Account relation per row; every listed row is now the owner's. */
-function withoutAccountRelation(decoded: object): object {
-  if (!("deployments" in decoded) || !Array.isArray(decoded.deployments)) return decoded;
+function withoutAccountRelation(decoded: object, leftOut: DeploymentId[]): object {
+  const owned = withoutDeployments(decoded, (row) => {
+    if (
+      typeof row !== "object" ||
+      row === null ||
+      !("accountAccess" in row) ||
+      row.accountAccess !== "member"
+    )
+      return false;
+    const id = DeploymentIdSchema.safeParse(
+      (row as { authority?: { document?: { deploymentId?: unknown } } }).authority?.document
+        ?.deploymentId,
+    );
+    if (id.success) leftOut.push(id.data);
+    return true;
+  });
+  if (typeof owned !== "object" || owned === null) return decoded;
+  if (!("deployments" in owned) || !Array.isArray(owned.deployments)) return owned;
   return {
-    ...decoded,
-    deployments: decoded.deployments.map((row: unknown) => {
+    ...owned,
+    deployments: owned.deployments.map((row: unknown) => {
       if (typeof row !== "object" || row === null || !("accountAccess" in row)) return row;
       const { accountAccess: _accountAccess, ...rest } = row;
       return rest;
@@ -1401,12 +1427,21 @@ function withoutAccountRelation(decoded: object): object {
   };
 }
 
+/**
+ * A catalog saved by a release that also served team servers may hold one; such
+ * a row is left out, its selection moves to the first Home left, and the rest of
+ * the catalog reads as before. The next write keeps the catalog without it.
+ */
 function withoutRetiredDeployments(decoded: unknown): unknown {
+  return withoutDeployments(decoded, isVisiblyNotPersonal);
+}
+
+function withoutDeployments(decoded: unknown, leftOut: (row: unknown) => boolean): unknown {
   if (typeof decoded !== "object" || decoded === null || !("deployments" in decoded))
     return decoded;
   const { deployments } = decoded;
   if (!Array.isArray(deployments)) return decoded;
-  const kept = deployments.filter((row) => !isVisiblyNotPersonal(row));
+  const kept = deployments.filter((row) => !leftOut(row));
   if (kept.length === deployments.length) return decoded;
   const selected = "selectedDeploymentId" in decoded ? decoded.selectedDeploymentId : null;
   const stillSelected = kept.some(

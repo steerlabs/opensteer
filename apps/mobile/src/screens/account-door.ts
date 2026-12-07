@@ -59,10 +59,11 @@ export type DeploymentsPresentation =
 
 /**
  * Decides what the root screen shows:
+ * - signed out: Welcome, whatever this phone has saved (only a build with no account service
+ *   presents saved entries without a sign-in);
  * - more than one openable entry (held from before one Account had one Opensteer): a list;
  * - one openable entry: short "Opening…" state while opening directly;
  * - blocked legacy entries only: list so the person can see why they cannot open;
- * - zero entries, signed out: Welcome;
  * - zero entries, signed in, directory still loading: "Opening…";
  * - zero entries, signed in, unreachable/error directory: unreachable state;
  * - zero entries, signed in, empty directory: empty setup state.
@@ -70,9 +71,11 @@ export type DeploymentsPresentation =
 export function deploymentsPresentation(input: {
   readonly rows: readonly DeploymentRow[];
   readonly hasAccountIdentity: boolean;
+  readonly signInRequired: boolean;
   readonly directoryStatus: "error" | "idle" | "loading" | "ready";
   readonly unavailableCount: number;
 }): DeploymentsPresentation {
+  if (!input.hasAccountIdentity && input.signInRequired) return "welcome";
   const openableCount = input.rows.filter(deploymentCanOpen).length;
   if (openableCount > 1) return "list";
   if (openableCount === 1) return "opening";

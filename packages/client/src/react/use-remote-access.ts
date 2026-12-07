@@ -18,8 +18,6 @@ export interface RemoteAccessController {
   readonly view: RemoteAccessView;
   /** Runs an action the view offered. Ask its `confirm` first, if it has one. */
   readonly act: (action: RemoteAccessActionId) => void;
-  /** Sets up the private network address typed under Advanced (`view.privateNetwork`). */
-  readonly setPrivateNetwork: (origin: string) => void;
   /** Stops the steps not yet sent, as closing the view does. */
   readonly stop: () => void;
 }
@@ -70,15 +68,11 @@ export function useRemoteAccess(input: {
   const view = useMemo(() => remoteAccessView(facts, run), [facts, run]);
   const act = useCallback(
     (action: RemoteAccessActionId) => {
-      const choice = remoteAccessActionGoal(action, facts, run);
-      if (choice) runner.start(choice.goal, choice.privateOrigin);
+      const goal = remoteAccessActionGoal(action, facts, run);
+      if (goal) runner.start(goal);
     },
     [facts, run, runner],
   );
-  const setPrivateNetwork = useCallback(
-    (origin: string) => runner.start("use-private", origin),
-    [runner],
-  );
   const stop = useCallback(() => runner.stop(), [runner]);
-  return { act, stop, setPrivateNetwork, view };
+  return { act, stop, view };
 }
