@@ -317,6 +317,9 @@ class AdoptionController:
         self.data_key_path = self.adopt_dir / "data.key"
         self.archive_path = self.adopt_dir / "archive.sealed"
         self.archive_part_path = self.adopt_dir / "archive.sealed.part"
+        # Where managed-adopt.sh puts the Host user's copies of the data key and completion token
+        # while the adopt tool runs; removed after every adopt, on resume and on completion.
+        self.run_copies_dir = self.adopt_dir / "run"
 
         origin = args.account_origin.rstrip("/")
         if not ACCOUNT_ORIGIN_RE.match(origin):
@@ -590,7 +593,15 @@ class AdoptionController:
             if error.errno != errno.ENOENT:
                 raise
 
+    def _clear_run_copies(self) -> None:
+        if self.run_copies_dir.is_symlink() or self.run_copies_dir.is_file():
+            self._unlink_quiet(self.run_copies_dir)
+        elif self.run_copies_dir.exists():
+            shutil.rmtree(self.run_copies_dir)
+            sync_dir(self.adopt_dir)
+
     def _clear_attempt_secrets_and_archive(self) -> None:
+        self._clear_run_copies()
         for path in (
             self.token_path,
             self.data_key_path,
@@ -654,14 +665,17 @@ class AdoptionController:
         return result.returncode == 0
 
     def _ops_adopt(self, claim: dict[str, Any]) -> int:
-        result = self._run_ops(
-            "adopt",
-            str(self.archive_path),
-            str(self.data_key_path),
-            str(self.token_path),
-            str(claim["transferId"]),
-            str(claim["kind"]),
-        )
+        try:
+            result = self._run_ops(
+                "adopt",
+                str(self.archive_path),
+                str(self.data_key_path),
+                str(self.token_path),
+                str(claim["transferId"]),
+                str(claim["kind"]),
+            )
+        finally:
+            self._clear_run_copies()
         return result.returncode
 
     def _poll_interval_with_jitter(self) -> float:
@@ -787,6 +801,7 @@ class AdoptionController:
             if phase == "adopting":
                 # Interrupted before the Host ever started: clean up partial volumes safely.
                 log("Recovering interrupted adoption attempt before Host start.")
+                self._clear_run_copies()
                 self._ops_reset_attempt()
                 claim = self._load_claim_metadata()
                 if (

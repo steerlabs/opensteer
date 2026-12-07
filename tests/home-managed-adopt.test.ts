@@ -205,6 +205,8 @@ function createFakeOpsScript(
     readonly hostStatuses: readonly string[];
     readonly adoptExitCodes?: readonly number[];
     readonly inspectModes?: boolean;
+    /** adopt leaves the Host user's secret copies behind, as a power loss mid-adopt would. */
+    readonly leaveRunCopies?: boolean;
   },
 ) {
   const opsPath = join(dir, "fake-ops.sh");
@@ -212,6 +214,7 @@ function createFakeOpsScript(
   const counterPath = join(dir, "status-index");
   const adoptCounterPath = join(dir, "adopt-index");
   const modesPath = join(dir, "modes.log");
+  const adoptDirPath = join(dir, "adopt-dir");
   writeFileSync(counterPath, "0");
   writeFileSync(adoptCounterPath, "0");
 
@@ -236,9 +239,15 @@ set -euo pipefail
 action=$1
 shift || true
 printf '%s %s\\n' "$action" "$*" >> "${logPath}"
+# Whether managed-adopt.sh's secret copies exist as each action starts.
+if [[ $action == adopt ]]; then dirname -- "$2" > "${adoptDirPath}"; fi
+if [[ -f "${adoptDirPath}" && -e "$(cat "${adoptDirPath}")/run" ]]; then
+  printf 'run-copies-present %s\n' "$action" >> "${logPath}"
+fi
 case "$action" in
   adopt)
     ${modeCheck}
+    ${options.leaveRunCopies ? 'mkdir -p "$(dirname -- "$2")/run" && cp "$2" "$(dirname -- "$2")/run/data.key"' : ""}
     codes=(${adoptList})
     idx=$(cat "${adoptCounterPath}")
     printf '%s' "$((idx + 1))" > "${adoptCounterPath}"
@@ -694,13 +703,20 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
         JSON.stringify({ phase: "adopting", transferId: claim.transferId }),
         { mode: 0o600 },
       );
+      // The Host user's copies a power loss mid-adopt left behind, and that adopt left again.
+      mkdirSync(join(adoptDir, "run"), { mode: 0o700 });
+      writeFileSync(join(adoptDir, "run/data.key"), `${claim.archive.dataKey}\n`, { mode: 0o600 });
 
-      const ops = createFakeOpsScript(work, { hostStatuses: ["ok"] });
+      const ops = createFakeOpsScript(work, { hostStatuses: ["ok"], leaveRunCopies: true });
       const res = await runAdopt(home, account.origin, account.cert, ops.opsPath);
       expect(res.code, res.stderr).toBe(0);
       const lines = readFileSync(ops.logPath, "utf8").trim().split("\n");
       expect(lines[0]).toMatch(/^reset-attempt/u);
       expect(lines[1]).toMatch(/^adopt /u);
+      // Gone before the retry, and again as soon as that adopt returned.
+      expect(lines).not.toContain("run-copies-present adopt");
+      expect(lines).not.toContain("run-copies-present host-status");
+      expect(existsSync(join(adoptDir, "run"))).toBe(false);
       expect(account.getClaimRequests()).toBe(0);
       expect(account.getDownloadRequests()).toBe(0);
     }
@@ -760,6 +776,127 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
       expect(existsSync(ops.logPath)).toBe(false);
     }
   });
+});
+
+const composeAvailable = spawnSync("docker", ["compose", "version"]).status === 0;
+
+describe("managed-adopt.sh adopt (the Compose run of the Host's adoption tool)", () => {
+  it("runs the tool under the no-network Compose layer, with one fixed private copy of its secrets", () => {
+    const work = makeTempDir("adopt-ops-");
+    const home = join(work, "home");
+    const adoptDir = join(home, "boot/adopt");
+    mkdirSync(adoptDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(home, "config.env"),
+      "COMPOSE_PROJECT_NAME='opensteer-home'\nOPENSTEER_HOME_HOSTNAME=cc.example.test\n",
+    );
+    const archive = join(adoptDir, "archive.sealed");
+    writeFileSync(archive, "sealed archive bytes", { mode: 0o600 });
+    writeFileSync(join(adoptDir, "data.key"), "key\n", { mode: 0o600 });
+    writeFileSync(join(adoptDir, "completion.token"), "token\n", { mode: 0o600 });
+    // A copy a power loss left behind is replaced, never kept beside the new one.
+    mkdirSync(join(adoptDir, "run"), { mode: 0o755 });
+    writeFileSync(join(adoptDir, "run/stale"), "old");
+    const calls = join(work, "calls");
+    const run = join(adoptDir, "run");
+    // Compose is reached through `env -i … docker compose`; the stand-ins record what it was given.
+    const stubs = `
+env() {
+  printf '%s\\n' "$*" >> "${calls}"
+  if [[ " $* " == *" run "* ]]; then
+    printf 'stdin=%s\\n' "$(cat)" >> "${calls}"
+    printf 'run=%s\\n' "$(ls "${run}" | tr '\\n' ' ')" >> "${calls}"
+    printf 'mode=%s\\n' "$(stat -f %Lp "${run}" 2>/dev/null || stat -c %a "${run}")" >> "${calls}"
+  fi
+}
+install() {
+  local args=()
+  while (($#)); do case $1 in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac; done
+  command install "\${args[@]}"
+}
+write_caddyfile() { :; }
+export -f env install`;
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `${stubs}\nexec bash "${join(deployHome, "managed-adopt.sh")}" adopt "$@"`,
+        "managed-adopt.sh",
+        archive,
+        join(adoptDir, "data.key"),
+        join(adoptDir, "completion.token"),
+        "dtr_1",
+        "change",
+      ],
+      { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const said = readFileSync(calls, "utf8");
+    const runLine = said.split("\n").find((line) => line.includes(" run "))!;
+    expect(runLine).not.toContain("--network");
+    // The no-network layer is the last file, so no other layer gives the Host a network back.
+    const files = [...runLine.matchAll(/ -f (\S+)/gu)].map((match) => match[1]);
+    expect(files.at(-1)).toBe(join(deployHome, "compose.adopt.yaml"));
+    expect(runLine).toContain(`-v ${run}/data.key:/run/adopt/data.key:ro`);
+    expect(said).toContain("stdin=sealed archive bytes\n");
+    expect(said).toContain("run=completion.token data.key \n");
+    expect(said).toContain("mode=700\n");
+    expect(existsSync(run)).toBe(false);
+    // Every release carries the layer.
+    expect(readFileSync(join(deployHome, "common.sh"), "utf8")).toMatch(
+      /release_files=\([^)]*compose\.adopt\.yaml/u,
+    );
+  });
+
+  it.skipIf(!composeAvailable)(
+    "gives the Host no network but its PostgreSQL socket, as Compose itself reads the layers",
+    () => {
+      const work = makeTempDir("adopt-compose-");
+      const env = join(work, "env");
+      writeFileSync(
+        env,
+        ["HOST", "GATEWAY", "RUNNER", "BROWSER_RUNTIME", "BROWSER_EGRESS", "CHANNEL_RUNTIME"]
+          .map((name) => `OPENSTEER_HOME_${name}_IMAGE=example.invalid/${name.toLowerCase()}:1`)
+          .concat(["OPENSTEER_HOME_HOSTNAME=cc.example.test", "OPENSTEER_HOME_RELEASE_DIR=/tmp"])
+          .join("\n"),
+      );
+      const config = execFileSync(
+        "docker",
+        [
+          "compose",
+          "--project-directory",
+          work,
+          "--env-file",
+          env,
+          ...["compose.yaml", "compose.ipv6.yaml", "compose.adopt.yaml"].flatMap((file) => [
+            "-f",
+            join(deployHome, file),
+          ]),
+          "config",
+          "--format",
+          "json",
+          "--no-path-resolution",
+        ],
+        { encoding: "utf8" },
+      );
+      const host = (
+        JSON.parse(config) as {
+          services: {
+            host: {
+              network_mode?: string;
+              ports?: unknown;
+              volumes: { source: string; target: string }[];
+            };
+          };
+        }
+      ).services.host;
+      expect(host.network_mode).toBe("none");
+      expect(host.ports ?? []).toEqual([]);
+      expect(host.volumes.map((volume) => `${volume.source}:${volume.target}`)).toContain(
+        "postgres-socket:/var/run/postgresql",
+      );
+    },
+  );
 });
 
 describe("Host mounts, PostgreSQL 18 tools, and backup deduplication", () => {
@@ -904,19 +1041,28 @@ ${script}`,
     `);
     expect(checkNormal.status).not.toBe(0);
 
-    // 2. Simulate opensteer-home maintain catching superseded -> writes marker and stops pod.
-    const maintainCatch = runSnippet(`
-      pod_snapshot() { echo 'host running healthy 101'; }
-      host_is_superseded() { return 0; }
-      if [[ -f "$home_dir/superseded" ]]; then exit 99; fi
-      snapshot=$(pod_snapshot)
-      pid=$(snapshot_host_pid "$snapshot")
-      if [[ -n $pid ]] && host_is_superseded; then
-        durable_marker "$home_dir/superseded"
-        compose down
-      fi
-    `);
-    expect(maintainCatch.status).toBe(0);
+    // 2. The real `opensteer-home maintain` catches superseded: writes the marker, stops the pod.
+    // Only its root and Home-directory checks give way to this test's Home, and its lock and
+    // recovery to no-ops; every line of the maintain branch runs as shipped.
+    const command = readFileSync(join(deployHome, "opensteer-home"), "utf8");
+    const prelude = /^\[\[ \$EUID == 0 \]\][^\n]*\n[\s\S]*?\n {2}exit 1\nfi\n/mu;
+    expect(command).toMatch(prelude);
+    const stubs = `sync() { :; }
+lock_release() { :; }
+recover_home() { :; }
+compose() { printf 'compose %s\\n' "$*" >> "${callsLog}"; }
+pod_snapshot() { echo 'host running healthy 101'; }
+host_is_superseded() { return 0; }
+`;
+    const testable = command
+      .replace(prelude, `own="${join(deployHome, "opensteer-home")}"\nhome_dir="${home}"\n`)
+      .replace('case "\${1:-}" in', `${stubs}case "\${1:-}" in`);
+    expect(testable).toContain(stubs);
+    const commandPath = join(work, "opensteer-home");
+    writeFileSync(commandPath, testable, { mode: 0o700 });
+    const maintainCatch = spawnSync("bash", [commandPath, "maintain"], { encoding: "utf8" });
+    expect(maintainCatch.status, maintainCatch.stderr).toBe(0);
+    expect(maintainCatch.stdout).toContain("This Home moved to another computer; stopping it.");
     expect(existsSync(join(home, "superseded"))).toBe(true);
     expect(readFileSync(callsLog, "utf8")).toContain("compose down");
 
