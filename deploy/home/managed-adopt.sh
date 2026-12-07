@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Thin Docker/Compose operations wrapper invoked by managed-adopt.py.
+# All adoption decisions and state transitions live in managed-adopt.py; this
+# script only executes container, database, and Host probes under Compose.
+set -euo pipefail
+umask 077
+
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=deploy/home/common.sh
+source "$source_dir/common.sh"
+# shellcheck source=deploy/home/backup.sh
+source "$source_dir/backup.sh"
+
+action=${1:-}
+shift || true
+
+case "$action" in
+  adopt)
+    [[ $# == 7 ]] || fail "Usage: managed-adopt.sh adopt ARCHIVE DATA_KEY_FILE TOKEN_FILE TRANSFER_ID KIND ARCHIVE_ID DEPLOYMENT_ID"
+    archive_path=$1
+    data_key_file=$2
+    token_file=$3
+    transfer_id=$4
+    kind=$5
+    archive_id=$6
+    deployment_id=$7
+    [[ -f $archive_path && ! -L $archive_path ]] || fail "Missing archive file."
+    [[ -f $data_key_file && ! -L $data_key_file ]] || fail "Missing data key file."
+    [[ -f $token_file && ! -L $token_file ]] || fail "Missing completion token file."
+    [[ $kind == change || $kind == restore ]] || fail "Invalid adoption kind."
+
+    # Stage tiny secret copies owned by uid 10001 (the Host container user) with mode 0600
+    # inside a root-only directory so deployment-transfer's 0600 check succeeds without
+    # loosening permissions on the VM's root-owned boot/adopt files.
+    stage=$(mktemp -d "$home_dir/adopt-run.XXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    install -o 10001 -g 10001 -m 0600 "$data_key_file" "$stage/data.key"
+    install -o 10001 -g 10001 -m 0600 "$token_file" "$stage/completion.token"
+    install -m 0444 "$release_dir/unseal-adopt.mjs" "$stage/unseal-adopt.mjs"
+
+    write_caddyfile
+    compose up -d --wait --wait-timeout 240 --pull never postgres
+    status=0
+    compose run --rm -T --no-deps --network none \
+      -v "$stage/data.key:/run/adopt/data.key:ro" \
+      -v "$stage/completion.token:/run/adopt/completion.token:ro" \
+      -v "$stage/unseal-adopt.mjs:/run/adopt/unseal-adopt.mjs:ro" \
+      host node /run/adopt/unseal-adopt.mjs \
+        --data-key-file /run/adopt/data.key \
+        --expected-archive-id "$archive_id" \
+        --expected-deployment-id "$deployment_id" \
+        -- \
+        dist/deployment-transfer.js adopt \
+        --input - \
+        --kind "$kind" \
+        --transfer-id "$transfer_id" \
+        --completion-token-file /run/adopt/completion.token \
+      < "$archive_path" || status=$?
+    exit "$status"
+    ;;
+
+  start)
+    [[ $# == 0 ]] || fail "Usage: managed-adopt.sh start"
+    snapshot=$(pod_snapshot 2>/dev/null) || snapshot=''
+    if [[ -n $snapshot ]] && pod_healthy "$snapshot"; then
+      exit 0
+    fi
+    start_pod
+    ;;
+
+  host-status)
+    [[ $# == 1 ]] || fail "Usage: managed-adopt.sh host-status EXPECTED_DEPLOYMENT_ID"
+    expected_deployment_id=$1
+    snapshot=$(pod_snapshot 2>/dev/null) || snapshot=''
+    if [[ -z $snapshot ]] || ! snapshot_host_pid "$snapshot" >/dev/null 2>&1; then
+      echo down
+      exit 0
+    fi
+    health=$(host_healthz 2>/dev/null) || { echo down; exit 0; }
+    if jq -e '.superseded == true' <<< "$health" >/dev/null 2>&1; then
+      echo superseded
+      exit 0
+    fi
+    if ! jq -e '.ok == true' <<< "$health" >/dev/null 2>&1; then
+      echo waiting
+      exit 0
+    fi
+    standing=$(postgres_tool psql -tAc "
+      select case
+        when superseded_epoch is not null then 'superseded'
+        when pending_completion_transfer_id is not null then 'waiting'
+        when lease_until is not null and lease_until > now() then 'ok'
+        else 'waiting'
+      end
+      from main_computer
+      where singleton_key = 'primary'
+    " 2>/dev/null | tr -d '[:space:]') || standing='waiting'
+    case "$standing" in
+      superseded)
+        echo superseded
+        ;;
+      ok)
+        # Confirm the live Host serves the expected Deployment and the pod is healthy.
+        discovery=$(local_discovery 2>/dev/null) || { echo waiting; exit 0; }
+        actual=$(jq -r '.deploymentId // empty' <<< "$discovery" 2>/dev/null) || actual=''
+        if [[ $actual == "$expected_deployment_id" ]] && pod_healthy "$snapshot"; then
+          echo ok
+        else
+          echo waiting
+        fi
+        ;;
+      *)
+        echo waiting
+        ;;
+    esac
+    ;;
+
+  reset-attempt)
+    [[ $# == 0 ]] || fail "Usage: managed-adopt.sh reset-attempt"
+    compose down --volumes
+    ;;
+
+  *)
+    fail "Usage: managed-adopt.sh {adopt|start|host-status|reset-attempt}"
+    ;;
+esac

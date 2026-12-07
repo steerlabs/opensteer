@@ -47,9 +47,11 @@ To add a Linux server as a task-execution computer of an existing Home (rather t
 - **CA roots:** Home Node services use Node's built-in roots and the container's system roots. The Home CLI loads only its explicit set of release Compose files. In a service's environment, `OPENSTEER_SYSTEM_CERTIFICATES=off` disables system roots. Explicit `NODE_EXTRA_CA_CERTS` still apply.
 - **Health problem reports (BYO):** off by default. To forward the 15-minute `Settings → General → Problems` report to your collector (`POST /v1/problem-reports`), set `OPENSTEER_HOME_PROBLEM_REPORTS_URL` (`https://`, or numeric loopback `127.0.0.0/8` / `[::1]`) and `OPENSTEER_HOME_PROBLEM_REPORTS_TOKEN` (16–512 printable chars; verify `Authorization: Bearer <token>` on your collector).
 
-## Backup and restore
+## Backup and restore (self-hosted Linux Homes)
 
-Daily backups run automatically once these mode-`0600` files exist in root-only `/etc/opensteer-home/secrets/` (keep independent copies off the VM):
+Managed Cloud Computers run always-on encrypted backups directly from the Host to the Opensteer Account and do not install the host-level restic backup timer.
+
+On a self-hosted Linux Home, daily restic backups run automatically once these mode-`0600` files exist in root-only `/etc/opensteer-home/secrets/` (keep independent copies off the VM):
 
 - `backup_repository` (e.g. `s3:https://s3.example.com/bucket/home`)
 - `backup_password` (restic password)
