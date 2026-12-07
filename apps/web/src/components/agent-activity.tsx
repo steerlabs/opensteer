@@ -882,7 +882,7 @@ const TranscriptRow = memo(
           data-joined={joined || undefined}
           data-transcript-row={rowKey}
         >
-          {group.kind === "app" ? (
+          {group.kind === "plugin" ? (
             <AppCard entry={group.entry} />
           ) : group.kind === "turn" ? (
             <TurnView turn={group.turn} turnKey={group.key} reveal={reveal} />

@@ -307,7 +307,9 @@ describe("one mixed list", () => {
     const { container } = await mount();
     expect(rowTitles(container)).toEqual([...launchPrep, ...outside]);
     expect(button(container, "Launch prep, group of 4 tabs")).toBeDefined();
-    expect(row(container, "Inventory sync").getAttribute("aria-label")).toContain("App stopped");
+    expect(row(container, "Inventory sync").getAttribute("aria-label")).toContain(
+      "This plugin's server is stopped.",
+    );
     expect(row(container, "Old draft").getAttribute("aria-label")).toContain("Window closed");
     expect(row(container, "Old draft").querySelector("[data-app-icon]")).toMatchObject({
       dataset: { appIcon: "com.apple.iWork.Pages" },

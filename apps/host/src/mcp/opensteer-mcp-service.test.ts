@@ -899,7 +899,6 @@ describe("Opensteer MCP spine", () => {
         "host.requests-changed",
         "host.notification",
         "host.triggers-changed",
-        "host.apps.changed",
         "host.browser-history-changed",
         "host.computer-presence",
         "host.machine.access.session.started",
@@ -1713,7 +1712,7 @@ describe("Opensteer MCP spine", () => {
       f.service.callTool(
         "run",
         "opensteer_plugin_install",
-        { source: "folder", directory: "plugin" },
+        { source: "catalog", catalogId: "plugin" },
         { operationKey: "settings" },
       ),
     ).rejects.toThrow("requires full-access");

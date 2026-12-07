@@ -97,36 +97,8 @@
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
   },
-  "app.start": {
-    "own-full": "refused:computer_offline",
-    "own-supervised": "refused:conflict",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
-  "app.stop": {
-    "own-full": "allowed",
-    "own-supervised": "refused:access_denied",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
-  "app.delete": {
-    "own-full": "allowed",
-    "own-supervised": "refused:access_denied",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
   "plugins.install": {
     "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
-  "plugins.install (folder)": {
-    "own-full": "refused:conflict",
     "own-supervised": "refused:not_offered",
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
@@ -148,28 +120,21 @@
   },
   "plugins.schedule.configure": {
     "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
+    "own-supervised": "asked",
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
   },
   "plugins.workflow.start": {
     "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
+    "own-supervised": "not_found",
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
   },
   "plugins.workflow.stop": {
     "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
-    "selected-not": "not_found"
-  },
-  "plugin.remove": {
-    "own-full": "allowed",
-    "own-supervised": "refused:not_offered",
+    "own-supervised": "not_found",
     "everything": "refused:not_offered",
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
@@ -370,14 +335,14 @@
     "selected-covering": "refused:not_offered",
     "selected-not": "not_found"
   },
-  "app.access.grant": {
+  "plugins.share.grant": {
     "own-full": "refused:conflict",
     "own-supervised": "asked",
     "everything": "asked",
     "selected-covering": "not_found",
     "selected-not": "not_found"
   },
-  "app.access.revoke": {
+  "plugins.share.revoke": {
     "own-full": "allowed",
     "own-supervised": "asked",
     "everything": "allowed",

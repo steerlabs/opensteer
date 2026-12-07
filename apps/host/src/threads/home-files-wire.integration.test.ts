@@ -1,3 +1,4 @@
+import { text } from "node:stream/consumers";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
@@ -593,10 +594,19 @@ it("serves Agent home files, published output images, folder plugins, static app
       path: "apps/hello.html",
     });
     await rm(join(expectedCanonicalAgentHome, "apps/hello.html"));
-    const viewed = await appService.view(settings.ownerId, publishedApp.appId, "light");
-    const token = viewed.path.split("/").at(-2)!;
-    const renderedHtml = await appService.content(publishedApp.appId, token, "light");
-    expect(renderedHtml).toContain("Wire App");
+    const rendered = await appService.ownerPageResponse(
+      {
+        appId: publishedApp.appId,
+        theme: "light",
+        method: "GET",
+        path: "/",
+        prefix: "",
+        headers: { accept: "text/html" },
+        signal: AbortSignal.timeout(2_000),
+      },
+      settings.ownerId,
+    );
+    expect(await text(rendered.body)).toContain("Wire App");
 
     finishTurn.resolve();
     const runRow = await waitUntil(async () => {

@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { lockRequestThreads } from "./request-persistence.js";
 import { outsideName } from "@opensteer/shared/outsideName";
-import { cleanPluginDeviceName } from "./plugin-store.js";
+import { cleanPluginDeviceName, packagePluginId, packagePlugins } from "./plugin-store.js";
+import { findPersonalSettings } from "./personal-settings-store.js";
 import { liveConnection } from "./connection-liveness.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import {
@@ -21,7 +22,11 @@ import {
   administrationCommand,
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
-import { replaceSecrets, type LocalMcpSecretsUpdate } from "./local-mcp-server-store.js";
+import {
+  placedRunnerPlugins,
+  replaceRunnerSecrets,
+  type LocalMcpSecretsUpdate,
+} from "./local-mcp-server-store.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
   connectionStandsAsAdmitted,
@@ -34,7 +39,7 @@ import {
 import {
   integrationConnectionGrantAccess,
   integrationConnectionGrantTargets,
-  localServerGrantAccess,
+  runnerTransportGrantAccess,
 } from "./agent-grant-targets.js";
 import { requestSettlementActor } from "./request-settlement.js";
 
@@ -49,7 +54,6 @@ import {
   IntegrationDefinitionSummarySchema,
   IntegrationInstallationSchema,
   IntegrationServerSchema,
-  IntegrationServerTransportSchema,
   IntegrationToolSchema,
   IntegrationToolMaterialSchema,
   type IntegrationToolMaterial,
@@ -684,9 +688,7 @@ export async function uninstallIntegrationInTransaction(
     .selectAll()
     .where("id", "=", input.installationId)
     .executeTakeFirst();
-  if (!existing) {
-    throw new OpensteerError({ code: "not_found", message: "Integration installation not found" });
-  }
+  if (!existing) return uninstallRunnerIntegration(transaction, input);
   // The shared prefix in ./lock-order.ts serializes competing operations on
   // this installation identity before either materializes its resources.
   await lockIntegrationInstallationIdentityInTransaction(transaction, {
@@ -947,6 +949,18 @@ export async function installIntegrationInTransaction(
   input: InstallIntegrationInput,
 ): Promise<InstallIntegrationMutation> {
   validateInstallation(input);
+  if (
+    input.servers.some((server) => server.transport.type === "runner") ||
+    (input.installation.sourceKind === "plugin" &&
+      input.servers.length === 0 &&
+      input.installation.pluginId &&
+      (await packagePlugins(transaction, input.installation.pluginId)
+        .select("plugin.id")
+        .limit(1)
+        .executeTakeFirst()))
+  ) {
+    return installRunnerIntegration(transaction, input);
+  }
   await lockIntegrationInstallationIdentityInTransaction(transaction, input.installation);
   const current = await transaction
     .selectFrom("integrationInstallations")
@@ -1061,23 +1075,6 @@ export async function installIntegrationInTransaction(
         .executeTakeFirstOrThrow();
 
   await cancellation?.lockThreads();
-  for (const existing of existingServers) {
-    const discovered = input.servers.find((s) => s.name === existing.name);
-    if (!discovered) continue;
-    const retained = input.retainedServer?.(
-      { ...existing, transport: IntegrationServerTransportSchema.parse(existing.transport) },
-      discovered,
-    );
-    if (retained && discovered.transport.type === "runner" && discovered.transport.runnerId) {
-      await replaceSecrets(
-        transaction,
-        existing.id,
-        discovered.transport.runnerId,
-        retained.secrets,
-        now,
-      );
-    }
-  }
   await cancellation?.apply();
   if (existingServers.length > 0) {
     const serverIds = existingServers.map(({ id }) => id);
@@ -1094,23 +1091,7 @@ export async function installIntegrationInTransaction(
   const retainedServerIds: IntegrationServerId[] = [];
   for (const discovered of input.servers) {
     const existing = serverByName.get(discovered.name);
-    const runtimeRequested =
-      discovered.transport.type === "runner" && input.startRunnerServers === true;
     const generation = (existing?.toolGeneration ?? 0) + 1;
-    const runtimeOwnerAttemptId = runtimeRequested
-      ? (input.runnerStart?.attemptId() ?? null)
-      : null;
-    const previousRunner = existing ? runnerOf(existing.transport) : null;
-    if (
-      installation.pluginId &&
-      previousRunner &&
-      previousRunner !== runnerOf(discovered.transport)
-    )
-      await transaction
-        .insertInto("runnerPluginDataRemovals")
-        .values({ runnerId: previousRunner as RunnerId, pluginId: installation.pluginId })
-        .onConflict((oc) => oc.columns(["runnerId", "pluginId"]).doNothing())
-        .execute();
     const server = existing
       ? await transaction
           .updateTable("integrationServers")
@@ -1119,20 +1100,8 @@ export async function installIntegrationInTransaction(
             status: discovered.status,
             statusDetail: discovered.statusDetail,
             toolGeneration: generation,
-            runtimeRequested,
-            runtimeFailed: false,
-            runtimeStartKey: null,
-            runtimeOwnerAttemptId,
-            runtimeVersion: null,
             transport: jsonValue(discovered.transport),
             updatedAt: now,
-            // Consent belongs to the computer that gave it; another one is asked.
-            // A declined or retired server that returns is asked again too, even
-            // as a launch it once approved.
-            ...(runnerOf(existing.transport) === runnerOf(discovered.transport) &&
-            existing.status !== "disabled"
-              ? {}
-              : { approvedLaunchDigest: null }),
           })
           .where("id", "=", existing.id)
           .returningAll()
@@ -1147,9 +1116,6 @@ export async function installIntegrationInTransaction(
             status: discovered.status,
             statusDetail: discovered.statusDetail,
             toolGeneration: generation,
-            runtimeRequested,
-            runtimeFailed: false,
-            runtimeOwnerAttemptId,
             transport: jsonValue(discovered.transport),
             updatedAt: now,
           })
@@ -1162,7 +1128,6 @@ export async function installIntegrationInTransaction(
         serverId: server.id,
         catalog: discovered.catalog,
       });
-    if (runtimeRequested) await input.runnerStart?.record(transaction, server.id, generation);
   }
   if (retainedServerIds.length === 0) {
     await transaction
@@ -1171,10 +1136,6 @@ export async function installIntegrationInTransaction(
         status: "disabled",
         statusDetail: null,
         updatedAt: now,
-        runtimeRequested: false,
-        runtimeFailed: false,
-        runtimeStartKey: null,
-        runtimeOwnerAttemptId: null,
       })
       .where("installationId", "=", installation.id)
       .execute();
@@ -1185,10 +1146,6 @@ export async function installIntegrationInTransaction(
         status: "disabled",
         statusDetail: null,
         updatedAt: now,
-        runtimeRequested: false,
-        runtimeFailed: false,
-        runtimeStartKey: null,
-        runtimeOwnerAttemptId: null,
       })
       .where("installationId", "=", installation.id)
       .where("id", "not in", retainedServerIds)
@@ -1226,6 +1183,359 @@ export async function installIntegrationInTransaction(
   return {
     installation: installationFromRow(installation),
     retiredSessions: retiredRunnerSessions(existingServers),
+  };
+}
+
+async function uninstallRunnerIntegration(
+  tx: Transaction<DatabaseSchema>,
+  input: UninstallIntegrationInput,
+): Promise<UninstallIntegrationMutation> {
+  const plugins = await runnerInstallationQuery(tx)
+    .select("plugin.id")
+    .where(sql<boolean>`plugin.source->'installation'->>'id' = ${input.installationId}`)
+    .where("plugin.ownerId", "=", input.actorUserId)
+    .orderBy("plugin.id")
+    // FOR UPDATE: Package removal may delete these plugins in the same transaction.
+    .forUpdate("plugin")
+    .execute();
+  if (!plugins[0])
+    throw new OpensteerError({ code: "not_found", message: "Integration installation not found" });
+  const installation = IntegrationInstallationSchema.parse(plugins[0].installation);
+  const ids = plugins.map(({ id }) => id);
+  const placements = await tx
+    .selectFrom("pluginServers")
+    .select(["pluginId", "desiredState"])
+    .where("pluginId", "in", ids)
+    .orderBy("pluginId")
+    // FOR UPDATE: Uninstall deletes the locked placements and their secrets.
+    .forUpdate()
+    .execute();
+  if (placements.some(({ desiredState }) => desiredState === "running"))
+    throw new OpensteerError({ code: "conflict", message: "The server must stop before removal." });
+  const servers = await tx
+    .selectFrom(placedRunnerPlugins(tx).as("server"))
+    .select(["runnerId", "id", "toolGeneration"])
+    .where("pluginId", "in", ids)
+    .orderBy("pluginId")
+    .execute();
+  if (installation.pluginId && servers.length)
+    await tx
+      .insertInto("runnerPluginDataRemovals")
+      .values(
+        [...new Set(servers.map(({ runnerId }) => runnerId))].map((runnerId) => ({
+          runnerId,
+          pluginId: installation.pluginId!,
+        })),
+      )
+      .onConflict((conflict) => conflict.columns(["runnerId", "pluginId"]).doNothing())
+      .execute();
+  await tx
+    .updateTable("plugins")
+    .set(({ ref }) => ({
+      source: sql`${ref("source")} - 'installation'`,
+    }))
+    .where("id", "in", ids)
+    .execute();
+  await tx.deleteFrom("pluginServers").where("pluginId", "in", ids).execute();
+  await tx
+    .selectFrom("pluginServerSecrets")
+    .select(["pluginId", "computerId"])
+    .where("pluginId", "in", ids)
+    .orderBy("pluginId")
+    .orderBy("computerId")
+    // FOR UPDATE: Uninstall deletes the secrets attached to these plugins.
+    .forUpdate()
+    .execute();
+  await tx.deleteFrom("pluginServerSecrets").where("pluginId", "in", ids).execute();
+  await tx
+    .insertInto("securityAudit")
+    .values({
+      action: "integration.installation.removed",
+      actorSessionId: null,
+      actorUserId: input.actorUserId,
+      id: createId("securityAudit"),
+      requestId: input.requestId,
+      targetId: installation.id,
+      targetType: "integration-installation",
+      metadata: jsonValue({ name: installation.name, sourceKind: installation.sourceKind }),
+    })
+    .execute();
+  return {
+    installation,
+    cancelledRequestIds: [],
+    removedConnectionIds: [],
+    removedApps: [],
+    removedServerIds: servers.map(({ id }) => id),
+    retiredSessions: servers.map(({ id, runnerId, toolGeneration }) => ({
+      id,
+      runnerId,
+      toolGeneration,
+    })),
+  };
+}
+
+function runnerInstallationQuery(database: Kysely<DatabaseSchema>) {
+  return database
+    .selectFrom("plugins as plugin")
+    .select(sql<unknown>`plugin.source->'installation'`.as("installation"))
+    .where(sql<boolean>`plugin.source ? 'installation'`)
+    .where("plugin.deleting", "=", false);
+}
+
+async function installRunnerIntegration(
+  tx: Transaction<DatabaseSchema>,
+  input: InstallIntegrationInput,
+): Promise<InstallIntegrationMutation> {
+  const owner = input.actorUserId ?? (await findPersonalSettings(tx))?.ownerId;
+  if (!owner) throw forbidden("The Home owner is unavailable.");
+  const previous = await tx
+    .selectFrom(placedRunnerPlugins(tx).as("server"))
+    .selectAll()
+    .where("server.installationId", "=", input.installation.id)
+    .orderBy("server.pluginId")
+    .execute();
+  const packageId = input.installation.pluginId;
+  const packageRows = packageId
+    ? await packagePlugins(tx, packageId)
+        .selectAll("plugin")
+        .where("plugin.ownerId", "=", owner)
+        .orderBy("plugin.id")
+        .forNoKeyUpdate("plugin")
+        .execute()
+    : [];
+  const primary = packageRows[0];
+  const previousInstallation = IntegrationInstallationSchema.safeParse(
+    primary?.source.installation ?? previous[0]?.source.installation,
+  ).data;
+  const now = new Date();
+  const installation = IntegrationInstallationSchema.parse({
+    ...input.installation,
+    title: outsideName(input.installation.title, 160) || "Plugin",
+    manifest: cleanPluginDeviceName(input.installation.manifest),
+    createdAt: previousInstallation?.createdAt ?? now.toISOString(),
+    updatedAt: now.toISOString(),
+    revision: (previousInstallation?.revision ?? 0) + 1,
+  });
+  const retainedIds = new Set<string>();
+  for (const [index, discovered] of input.servers.entries()) {
+    if (discovered.transport.type !== "runner")
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Use a separate installation for servers on different transports.",
+      });
+    const { runnerId, launch } = discovered.transport;
+    if (!runnerId)
+      throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const existing = previous.find((server) => server.name === discovered.name);
+    const id = existing?.id ?? discovered.id;
+    const pluginId =
+      existing?.pluginId ??
+      (index === 0 ? primary?.id : undefined) ??
+      packagePluginId(id, "server");
+    const plugin = await tx
+      .selectFrom("plugins")
+      .selectAll()
+      .where("id", "=", pluginId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    const reuse =
+      plugin?.activeVersion !== null &&
+      plugin?.activeVersion !== undefined &&
+      (!existing || plugin.activeVersion !== existing.version);
+    const version = reuse ? plugin.activeVersion! : (plugin?.latestVersion ?? 0) + 1;
+    const intent = input.startRunnerServers === true && discovered.status !== "disabled";
+    const generation = (existing?.toolGeneration ?? 0) + 1;
+    const ownerAttempt = intent ? (input.runnerStart?.attemptId() ?? null) : null;
+    const source = {
+      kind: "package",
+      ...plugin?.source,
+      installation,
+      ...(packageId ? { packageId } : {}),
+    };
+    const server = {
+      kind: launch.type === "stdio" ? "stdio" : "attach",
+      source: "package",
+      page: false,
+      launch,
+      dataKey: (launch.type === "stdio" ? launch.pluginId : null) ?? packageId ?? null,
+      computerId: runnerId,
+      backendServerId: id,
+      serverName: discovered.name,
+      installationId: installation.id,
+      snapshotDigest:
+        typeof installation.provenance.snapshotDigest === "string"
+          ? installation.provenance.snapshotDigest
+          : null,
+      connectionRequirement: discovered.connectionRequirement,
+    } as const;
+    if (plugin) {
+      await tx
+        .updateTable("plugins")
+        .set({
+          name: installation.title,
+          description: installation.description,
+          activeVersion: version,
+          latestVersion: version,
+          source: jsonValue(source),
+          updatedAt: now,
+        })
+        .where("id", "=", pluginId)
+        .execute();
+    } else {
+      await tx
+        .insertInto("plugins")
+        .values({
+          id: pluginId,
+          ownerId: owner,
+          name: installation.title,
+          namespace: null,
+          description: installation.description,
+          source: jsonValue(source),
+          threadId: primary?.threadId ?? null,
+          runId: null,
+          creationKey: null,
+          originConnectionId: primary?.originConnectionId ?? null,
+          activeVersion: version,
+          activeVersionBase: null,
+          latestVersion: version,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute();
+    }
+    if (reuse) {
+      await tx
+        .updateTable("pluginVersions")
+        .set({ server: jsonValue(server) })
+        .where("pluginId", "=", pluginId)
+        .where("version", "=", version)
+        .execute();
+    } else {
+      const retained = await tx
+        .selectFrom("pluginVersions")
+        .selectAll()
+        .where("pluginId", "=", primary?.id ?? pluginId)
+        .where("version", "=", primary?.activeVersion ?? existing?.version ?? 0)
+        .executeTakeFirst();
+      await tx
+        .insertInto("pluginVersions")
+        .values({
+          pluginId,
+          version,
+          sandbox: null,
+          pages: retained?.pages ? jsonValue(retained.pages) : null,
+          server: jsonValue(server),
+          pageSource: retained?.pageSource ?? null,
+          packageDigest: retained?.packageDigest ?? server.snapshotDigest,
+          packageFormat: retained?.packageFormat ?? null,
+          packageManifest: jsonValue(retained?.packageManifest ?? installation.manifest),
+          createdByRun: retained?.createdByRun ?? null,
+          publishKey: null,
+          publishCallerKey: null,
+          createdAt: now,
+          prunedAt: null,
+        })
+        .execute();
+    }
+    const placed = {
+      version,
+      computerId: runnerId,
+      generation,
+      desiredState: intent ? ("running" as const) : ("stopped" as const),
+      retired: false,
+      runtimeRequested: intent,
+      runtimeFailed: false,
+      runtimeStartKey: null,
+      runtimeOwnerAttemptId: ownerAttempt,
+      status: discovered.status,
+      lastError: discovered.statusDetail,
+      approvedLaunchDigest:
+        existing?.runnerId === runnerId && existing.status !== "disabled"
+          ? existing.approvedLaunchDigest
+          : null,
+      updatedAt: now,
+    };
+    await tx
+      .insertInto("pluginServers")
+      .values({ ...placed, pluginId, port: null })
+      .onConflict((conflict) => conflict.column("pluginId").doUpdateSet(placed))
+      .execute();
+    if (existing && packageId && existing.runnerId !== runnerId)
+      await tx
+        .insertInto("runnerPluginDataRemovals")
+        .values({ runnerId: existing.runnerId, pluginId: packageId })
+        .onConflict((conflict) => conflict.columns(["runnerId", "pluginId"]).doNothing())
+        .execute();
+    const retention =
+      existing &&
+      input.retainedServer?.(
+        {
+          ...existing,
+          transport: { type: "runner", runnerId: existing.runnerId, launch: existing.launch },
+        },
+        discovered,
+      );
+    if (retention) await replaceRunnerSecrets(tx, pluginId, id, runnerId, retention.secrets, now);
+    if (discovered.catalog)
+      await replaceRunnerPluginTools(tx, {
+        pluginId,
+        version,
+        generation,
+        serverId: id,
+        catalog: discovered.catalog,
+        now,
+      });
+    if (intent) await input.runnerStart?.record(tx, id, generation);
+    retainedIds.add(pluginId);
+  }
+  for (const server of previous) {
+    if (retainedIds.has(server.pluginId)) continue;
+    await tx
+      .updateTable("pluginServers")
+      .set({
+        desiredState: "stopped",
+        status: "disabled",
+        runtimeRequested: false,
+        runtimeFailed: false,
+        runtimeStartKey: null,
+        runtimeOwnerAttemptId: null,
+        updatedAt: now,
+      })
+      .where("pluginId", "=", server.pluginId)
+      .execute();
+  }
+  if (!input.servers.length && primary)
+    await tx
+      .updateTable("plugins")
+      .set({ source: jsonValue({ ...primary.source, installation }) })
+      .where("id", "=", primary.id)
+      .execute();
+  await tx
+    .insertInto("securityAudit")
+    .values({
+      action: previousInstallation
+        ? "integration.installation.updated"
+        : "integration.installation.created",
+      actorSessionId: null,
+      actorUserId: input.actorUserId,
+      id: createId("securityAudit"),
+      requestId: input.requestId,
+      targetId: installation.id,
+      targetType: "integration-installation",
+      metadata: jsonValue({
+        name: installation.name,
+        revision: installation.revision,
+        sourceKind: installation.sourceKind,
+      }),
+    })
+    .execute();
+  return {
+    installation,
+    retiredSessions: previous.map(({ id, runnerId, toolGeneration }) => ({
+      id,
+      runnerId,
+      toolGeneration,
+    })),
   };
 }
 
@@ -1282,9 +1592,15 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       rows.push(...page);
       if (page.length < discoveryInventoryPage) break;
     }
-    return rows
-      .map(installationFromRow)
-      .sort((left, right) => (left.title < right.title ? -1 : left.title > right.title ? 1 : 0));
+    const runner = await runnerInstallationQuery(this.database).execute();
+    const installed = new Map(rows.map((row) => [row.id, installationFromRow(row)]));
+    for (const { installation } of runner) {
+      const parsed = IntegrationInstallationSchema.parse(installation);
+      if (!installed.has(parsed.id)) installed.set(parsed.id, parsed);
+    }
+    return [...installed.values()].sort((left, right) =>
+      left.title < right.title ? -1 : left.title > right.title ? 1 : 0,
+    );
   }
 
   /** The installations of one plugin, however many installations there are. */
@@ -1295,7 +1611,17 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       .where("pluginId", "=", pluginId)
       .orderBy("id", "asc")
       .execute();
-    return rows.map(installationFromRow);
+    const runner = await runnerInstallationQuery(this.database)
+      .where(sql<boolean>`plugin.source->'installation'->>'pluginId' = ${pluginId}`)
+      .execute();
+    return [
+      ...new Map(
+        [
+          ...rows.map(installationFromRow),
+          ...runner.map(({ installation }) => IntegrationInstallationSchema.parse(installation)),
+        ].map((installation) => [installation.id, installation]),
+      ).values(),
+    ];
   }
 
   async listComputerDeviceIdsForInstallation(
@@ -1343,18 +1669,12 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       .orderBy("deviceDrivers.runnerId", "asc")
       .execute();
     const servers = await this.database
-      .selectFrom("integrationServers")
-      .select("transport")
-      .where("installationId", "=", installationId)
+      .selectFrom(placedRunnerPlugins(this.database).as("server"))
+      .select("server.runnerId")
+      .where("server.installationId", "=", installationId)
       .execute();
     return [
-      ...new Set([
-        ...rows.flatMap(({ runnerId }) => (runnerId === null ? [] : [runnerId])),
-        ...servers.flatMap(({ transport }) => {
-          const parsed = IntegrationServerTransportSchema.parse(transport);
-          return parsed.type === "runner" && parsed.runnerId ? [parsed.runnerId] : [];
-        }),
-      ]),
+      ...new Set([...rows, ...servers].flatMap(({ runnerId }) => (runnerId ? [runnerId] : []))),
     ].sort();
   }
 
@@ -1418,11 +1738,33 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
         if (next.length < discoveryInventoryPage) return rows;
       }
     };
-    const [installations, authority, grants] = await Promise.all([
+    const [shared, local, authority, grants] = await Promise.all([
       allInstallations(),
+      provider && !("serverId" in provider)
+        ? []
+        : this.database
+            .selectFrom(placedRunnerPlugins(this.database).as("server"))
+            .select(sql<unknown>`server.source->'installation'`.as("installation"))
+            .where("server.ownerId", "=", input.ownerUserId)
+            .$if(provider !== undefined && "serverId" in provider, (query) =>
+              query.where(
+                "server.id",
+                "=",
+                (provider as { serverId: IntegrationServerId }).serverId,
+              ),
+            )
+            .execute(),
       this.authoritySnapshot(input.ownerUserId),
       this.activeGrants({ ownerUserId: input.ownerUserId }),
     ]);
+    const installations = new Map(shared.map((item) => [item.id, installationFromRow(item)]));
+    const runnerInstallations = new Set<IntegrationInstallationId>();
+    for (const { installation } of local) {
+      const parsed = IntegrationInstallationSchema.safeParse(installation).data;
+      if (!parsed) continue;
+      runnerInstallations.add(parsed.id);
+      if (!installations.has(parsed.id)) installations.set(parsed.id, parsed);
+    }
     const { connections } = authority;
     const requesterAccess = await resolveResourceAccess(this.database, requesterSubject(input));
     const lineageGrant = requesterAccess.execution.agentConnection?.grant;
@@ -1470,11 +1812,10 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
           )
         : null;
     const entries = await Promise.all(
-      installations.map(async (row) => {
-        const installation = installationFromRow(row);
+      [...installations.values()].map(async (installation) => {
         const [servers, allTools] = await Promise.all([
-          this.listServers(row.id),
-          this.listTools(row.id, input.ownerUserId),
+          this.listServers(installation.id),
+          this.listTools(installation.id, input.ownerUserId),
         ]);
         const tools = allTools.filter(({ connectionId }) => visible(connectionId ?? null));
         const serverById = new Map(servers.map((server) => [server.id, server]));
@@ -1496,6 +1837,7 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
           requiredAccess: IntegrationAccess,
         ) => {
           if (!integrationAccessCovers(requesterAccess.runAccess, requiredAccess)) return false;
+          if (connectionId === null && runnerInstallations.has(installation.id)) return true;
           const connection =
             connectionId === null
               ? null
@@ -1593,7 +1935,7 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       );
       const servers = entry.servers.filter((server) =>
         server.transport.type === "runner"
-          ? localServerGrantAccess(lineageGrant, server.id) !== null
+          ? runnerTransportGrantAccess(lineageGrant, server.id) !== null
           : accounts.length > 0,
       );
       if (!servers.length) return [];
@@ -1633,7 +1975,32 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       .orderBy("name", "asc")
       .limit(100)
       .execute();
-    return rows.map(serverFromRow);
+    const runner = await this.database
+      .selectFrom(placedRunnerPlugins(this.database).as("server"))
+      .selectAll()
+      .where("server.installationId", "=", installationId)
+      .where("server.status", "!=", "disabled")
+      .orderBy("server.name")
+      .limit(100)
+      .execute();
+    return [
+      ...rows.map(serverFromRow),
+      ...runner.map((row) =>
+        IntegrationServerSchema.parse({
+          id: row.id,
+          installationId: row.installationId,
+          name: row.name,
+          status: row.status,
+          statusDetail: row.statusDetail,
+          connectionRequirement: row.connectionRequirement,
+          toolGeneration: row.toolGeneration,
+          updatedAt: row.updatedAt.toISOString(),
+          transport: { type: "runner", runnerId: row.runnerId, launch: row.launch },
+        }),
+      ),
+    ]
+      .sort((left, right) => left.name.localeCompare(right.name))
+      .slice(0, 100);
   }
 
   async listTools(
@@ -1664,7 +2031,40 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       .orderBy("integrationTools.name", "asc")
       .limit(5_000)
       .execute();
-    return rows.map(toolFromRow);
+    const runner = await this.database
+      .selectFrom(placedRunnerPlugins(this.database).as("server"))
+      .innerJoin("pluginServerTools as tool", (join) =>
+        join
+          .onRef("tool.pluginId", "=", "server.pluginId")
+          .onRef("tool.version", "=", "server.version")
+          .onRef("tool.generation", "=", "server.toolGeneration"),
+      )
+      .select([
+        "tool.annotations",
+        "tool.description",
+        "tool.id",
+        "tool.name",
+        "tool.schemaDigest",
+        "tool.status",
+        "tool.title",
+        "server.id as serverId",
+      ])
+      .where("server.installationId", "=", installationId)
+      .where("server.status", "!=", "disabled")
+      .where("tool.status", "=", "active")
+      .orderBy("server.name")
+      .orderBy("tool.name")
+      .limit(5_000)
+      .execute();
+    return [
+      ...rows.map(toolFromRow),
+      ...runner.map((tool) =>
+        IntegrationToolSchema.parse({
+          ...tool,
+          connectionId: null,
+        }),
+      ),
+    ].slice(0, 5_000);
   }
 }
 
@@ -1898,7 +2298,7 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
         const target = tool.grant.connectionId ? targets?.get(tool.grant.connectionId) : undefined;
         const allowed =
           tool.server.transport.type === "runner"
-            ? localServerGrantAccess(grant, tool.server.id)
+            ? runnerTransportGrantAccess(grant, tool.server.id)
             : target
               ? agentGrantAccess(grant, target)
               : null;
@@ -1915,7 +2315,11 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
       const generation = await this.authorityGeneration(input.ownerUserId);
       const cached = this.#callableToolsCache.get({ ...scope, generation });
       if (cached) return permitted(cached);
-      const resolved = await this.resolveCallableTools(input);
+      const [shared, runner] = await Promise.all([
+        this.resolveCallableTools(input),
+        this.resolveRunnerTools(input.ownerUserId),
+      ]);
+      const resolved = [...shared, ...runner];
       const verifiedGeneration = await this.authorityGeneration(input.ownerUserId);
       if (verifiedGeneration !== generation) continue;
       this.#callableToolsCache.set({ ...scope, generation }, resolved);
@@ -1948,14 +2352,33 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
       )
       .where("integrationTools.id", "=", toolId)
       .executeTakeFirst();
-    if (!row) return null;
-    if (storedToolSchemaDigest(row) !== row.schemaDigest) {
+    const stored =
+      row ??
+      (await this.database
+        .selectFrom("pluginServerTools as tool")
+        .leftJoin("pluginServerToolDefinitions as catalogue", (join) =>
+          join
+            .onRef("catalogue.pluginId", "=", "tool.pluginId")
+            .onRef("catalogue.version", "=", "tool.version")
+            .onRef("catalogue.generation", "=", "tool.generation"),
+        )
+        .select(["tool.inputSchema", "tool.outputSchema", "tool.schemaDigest", "tool.status"])
+        .select(
+          sql<IntegrationToolSchemas["definitions"]>`coalesce((
+        select jsonb_object_agg(name, catalogue.definitions->name) from unnest(tool.definition_names) as name
+        where catalogue.definitions ? name
+      ), '{}'::jsonb)`.as("definitions"),
+        )
+        .where("tool.id", "=", toolId)
+        .executeTakeFirst());
+    if (!stored) return null;
+    if (storedToolSchemaDigest(stored) !== stored.schemaDigest) {
       throw new OpensteerError({
         code: "conflict",
         message: "Integration operation changed; search again",
       });
     }
-    return row;
+    return stored;
   }
 
   private async authorityGeneration(ownerUserId: UserId): Promise<number> {
@@ -1985,6 +2408,85 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
       input.lent?.approvals,
     );
     return grants.length ? this.resolveCallableTools(input, grants) : [];
+  }
+
+  private async resolveRunnerTools(ownerId: UserId): Promise<readonly CallableIntegrationTool[]> {
+    const rows = await this.database
+      .selectFrom(placedRunnerPlugins(this.database).as("server"))
+      .innerJoin("pluginServerTools as tool", (join) =>
+        join
+          .onRef("tool.pluginId", "=", "server.pluginId")
+          .onRef("tool.version", "=", "server.version")
+          .onRef("tool.generation", "=", "server.toolGeneration"),
+      )
+      .leftJoin("pluginAgentSettings as settings", (join) =>
+        join
+          .onRef("settings.pluginId", "=", "server.pluginId")
+          .onRef("settings.ownerUserId", "=", "server.ownerId"),
+      )
+      .selectAll("server")
+      .select([
+        "tool.id as toolId",
+        "tool.name as toolName",
+        "tool.title",
+        "tool.description",
+        "tool.annotations",
+        "tool.schemaDigest",
+        "settings.access as pluginAccess",
+      ])
+      .where("server.ownerId", "=", ownerId)
+      .where("server.status", "=", "active")
+      .where("server.desiredState", "=", "running")
+      .where("tool.status", "=", "active")
+      .where("settings.access", "is distinct from", "off")
+      .orderBy("server.name")
+      .orderBy("tool.name")
+      .execute();
+    return rows.flatMap((row) => {
+      const installation = IntegrationInstallationSchema.safeParse(row.source.installation).data;
+      if (!installation || installation.status !== "active") return [];
+      const access = row.pluginAccess === "read-only" ? ("read" as const) : ("read-write" as const);
+      if (access === "read" && integrationToolEffect(row.annotations) !== "read") return [];
+      return [
+        {
+          installation,
+          grant: {
+            access,
+            alias: installation.title.slice(0, 80),
+            connectionId: null,
+            createdAt: installation.createdAt,
+            id: sharedApprovalGrantId(ownerId, row.id),
+            installationId: installation.id,
+            isDefault: true,
+            ownerUserId: ownerId,
+            revokedAt: null,
+            status: "active" as const,
+          },
+          server: IntegrationServerSchema.parse({
+            id: row.id,
+            installationId: row.installationId,
+            name: row.name,
+            status: row.status,
+            statusDetail: row.statusDetail,
+            connectionRequirement: row.connectionRequirement,
+            toolGeneration: row.toolGeneration,
+            updatedAt: row.updatedAt.toISOString(),
+            transport: { type: "runner", runnerId: row.runnerId, launch: row.launch },
+          }),
+          tool: IntegrationToolSchema.parse({
+            id: row.toolId,
+            serverId: row.id,
+            connectionId: null,
+            name: row.toolName,
+            title: row.title,
+            description: row.description,
+            annotations: row.annotations,
+            schemaDigest: row.schemaDigest,
+            status: "active",
+          }),
+        },
+      ];
+    });
   }
 
   private async resolveCallableTools(
@@ -2651,6 +3153,78 @@ export async function replaceServerToolsInTransaction(
     now: input.now,
     serverId: input.serverId,
   });
+}
+
+export async function replaceRunnerPluginTools(
+  transaction: Transaction<DatabaseSchema>,
+  input: {
+    pluginId: string;
+    version: number;
+    generation: number;
+    serverId: IntegrationServerId;
+    catalog: IntegrationToolCatalog;
+    now: Date;
+  },
+) {
+  const material = await prepareToolCatalog(transaction, input.catalog, input.serverId, null);
+  const existing = await transaction
+    .selectFrom("pluginServerTools")
+    .select(["id", "name", "target"])
+    .where("pluginId", "=", input.pluginId)
+    .orderBy("id", "asc")
+    .forNoKeyUpdate()
+    .execute();
+  const byIdentity = new Map(
+    existing.map((tool) => [toolIdentity({ ...tool, connectionId: null }), tool.id]),
+  );
+  await transaction
+    .updateTable("pluginServerTools")
+    .set({ status: "disabled", updatedAt: input.now })
+    .where("pluginId", "=", input.pluginId)
+    .where("status", "=", "active")
+    .execute();
+  for (const tool of material.tools) {
+    const values = {
+      pluginId: input.pluginId,
+      version: input.version,
+      generation: input.generation,
+      name: tool.name,
+      title: tool.title,
+      description: tool.description,
+      inputSchema: jsonValue(tool.inputSchema),
+      outputSchema: tool.outputSchema && jsonValue(tool.outputSchema),
+      annotations: jsonValue(tool.annotations),
+      schemaDigest: tool.schemaDigest,
+      definitionNames: [...tool.definitionNames],
+      target: tool.target ? jsonValue(tool.target) : null,
+      status: tool.status,
+      updatedAt: input.now,
+    };
+    const id = byIdentity.get(toolIdentity(tool));
+    if (id) {
+      await transaction.updateTable("pluginServerTools").set(values).where("id", "=", id).execute();
+    } else {
+      await transaction
+        .insertInto("pluginServerTools")
+        .values({ ...values, id: tool.id, createdAt: input.now })
+        .execute();
+    }
+  }
+  await transaction
+    .insertInto("pluginServerToolDefinitions")
+    .values({
+      pluginId: input.pluginId,
+      version: input.version,
+      generation: input.generation,
+      definitions: jsonValue(material.definitions),
+      updatedAt: input.now,
+    })
+    .onConflict((conflict) =>
+      conflict
+        .columns(["pluginId", "version", "generation"])
+        .doUpdateSet({ definitions: jsonValue(material.definitions), updatedAt: input.now }),
+    )
+    .execute();
 }
 
 /** The grants a connection's grant lends of the person's device approvals; never stored. */

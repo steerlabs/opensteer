@@ -1,6 +1,8 @@
 import { BlockedSchema } from "@opensteer/core";
+import { PluginCommandSchema } from "@opensteer/protocol";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
+import { opensteer_command } from "./commands.js";
 import { directInput, directOutput } from "./tabs.js";
 
 const id = z.string().min(1).max(256);
@@ -45,7 +47,7 @@ export const plugin_search = defineAgentTool({
   access: "read",
   callers: discoveryCallers,
   description:
-    "Find plugin tools by words in their paths, descriptions and labels. Returns exact paths, one-line descriptions and input types, with plugins and linked accounts listed once. Pass a path to plugin_call or plugin_describe, or use tools.<plugin>.<tool>() in plugin_execute. Omit query to list a namespace. Read the following page by passing next as the whole input; null ends paging. Approved device data apps (Calendar, Contacts, Reminders, Messages, iPhone Location and Photos) and local servers are plugins too, with stable namespaces returned by discovery; blocked namespaces and tool items carry code, message and next; follow the target's next step. Read tools remain usable when a write needs more access. A task's ceiling and the person's access are separate. Only the person can change Read-only or Off in Plugins.",
+    "Find tools by path, description or label. Results show exact paths, inputs, linked accounts and any action needed before a call. Use the paths with plugin_call or plugin_describe. Filter by namespace or pass the next input to continue. Device data tools appear under their own namespaces.",
   input: searchInput,
   output: z.object({
     items: z.array(
@@ -124,15 +126,18 @@ export const plugin_resume = defineAgentTool({
   input: z.strictObject({ ...directInput, executionId: id }),
   output: directExecutionOutput,
 });
+const versionNumber = z.number().int().positive();
 export const opensteer_plugin_list = defineAgentTool({
   name: "opensteer_plugin_list",
   title: "List plugins",
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List installed plugins, versions, connected accounts, agent access and status. Includes device data apps and local servers with tool counts. Pass cursor to continue until it is null. Pass pluginId for a single plugin with every kept version. Use plugin_search for callable tools.",
+    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions and linked accounts. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. A server shows its computer and state, and a page server its localUrl to call from that computer.",
   input: z.strictObject({
     pluginId: id.optional(),
+    hasPage: z.boolean().optional(),
+    query: z.string().trim().min(1).max(200).optional(),
     cursor: z.string().min(1).max(2048).optional(),
   }),
   output: z.object({
@@ -152,9 +157,17 @@ export const opensteer_plugin_list = defineAgentTool({
       z.object({
         id,
         name: z.string(),
-        slug: z.string(),
-        activeVersion: z.string().nullable(),
-        versions: z.array(z.object({ id, active: z.boolean() })),
+        slug: z.string().nullable(),
+        version: versionNumber.nullable(),
+        hasPage: z.boolean(),
+        server: z
+          .object({
+            computerId: z.string().nullable(),
+            state: z.string(),
+            localUrl: z.string().optional(),
+          })
+          .nullable(),
+        versions: z.array(z.object({ version: versionNumber, active: z.boolean() })),
         versionCount: z.number().int().nonnegative(),
         requirements: z.record(
           z.string(),
@@ -164,6 +177,7 @@ export const opensteer_plugin_list = defineAgentTool({
         links: z.array(
           z.object({ requirement: z.string(), scope: z.string(), account: z.string() }),
         ),
+        toolCount: z.number().int().nonnegative().optional(),
         status: z.string(),
         blocked: BlockedSchema.optional(),
       }),
@@ -178,14 +192,12 @@ export const opensteer_plugin_install = defineAgentTool({
   access: "settings",
   callers: ["run", "program"],
   description:
-    "Install without approval from a catalog id, a URL (MCP, OpenAPI or GraphQL), or a folder inside Agent home. A folder contains sandboxed TypeScript plugin source, not the old Agent Plugins folder format. Pass pluginId with a folder to deploy a new version. Build errors return as data. OpenAPI warnings explain which operations were left out. The deployed version is the truth. Installation never links an account; that always needs the person. Read opensteer:plugins before writing a plugin.",
+    "Install from a catalog ID or an MCP, OpenAPI or GraphQL URL. Use opensteer_plugin_publish for your own code. Installation leaves accounts unlinked. Build errors and import warnings are returned with the result.",
   input: z.strictObject({
-    source: z.enum(["catalog", "mcp", "openapi", "graphql", "folder"]),
+    source: z.enum(["catalog", "mcp", "openapi", "graphql"]),
     catalogId: id.optional(),
     url: z.url().optional(),
     name: id.optional(),
-    directory: z.string().min(1).max(4096).optional(),
-    pluginId: id.optional(),
   }),
   output: z.object({
     status: z.enum(["installed", "build-error"]),
@@ -196,16 +208,50 @@ export const opensteer_plugin_install = defineAgentTool({
     next: z.string().optional(),
   }),
 });
+const publishCommand = PluginCommandSchema.options[0];
+export const opensteer_plugin_publish = defineAgentTool({
+  name: "opensteer_plugin_publish",
+  title: "Publish a plugin",
+  access: "write",
+  callers: ["run", "program"],
+  capability: "apps",
+  description:
+    "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A page publication adds a card. Use tab_open with kind plugin to open it.",
+  input: publishCommand.omit({ type: true, idempotencyKey: true }),
+  output: opensteer_command.output,
+});
+export const opensteer_plugin_start = defineAgentTool({
+  name: "opensteer_plugin_start",
+  title: "Start a plugin server",
+  access: "write",
+  callers: ["run", "program"],
+  capability: "apps",
+  description:
+    "Start the plugin server on its assigned computer. It remains running until stopped or its authority ends. Opening its page does not start it.",
+  input: z.strictObject({ pluginId: id }),
+  output: opensteer_command.output,
+});
+export const opensteer_plugin_stop = defineAgentTool({
+  name: "opensteer_plugin_stop",
+  title: "Stop a plugin server",
+  access: "write",
+  callers: ["run", "program"],
+  capability: "apps",
+  description:
+    "Stop this plugin server and keep it stopped on reconnect. Its version, data, and page tabs stay.",
+  input: z.strictObject({ pluginId: id }),
+  output: opensteer_command.output,
+});
 export const opensteer_plugin_export = defineAgentTool({
   name: "opensteer_plugin_export",
   title: "Export plugin source",
   access: "settings",
   callers: ["run", "program"],
   description:
-    "Write a deployed plugin version's source into a new folder inside Agent home. Edit that draft and install the folder with pluginId to deploy a new version. Existing folders are refused.",
+    "Write a sandbox plugin version's retained source into a new Agent home folder. Edit it and publish with the same plugin ID. Source export excludes stored secrets and connections; a page or server part is not exported.",
   input: z.strictObject({
     pluginId: id,
-    versionId: id.optional(),
+    version: versionNumber.optional(),
     directory: z.string().min(1).max(4096),
   }),
   output: z.object({ directory: z.string(), files: z.number().int(), next: z.string() }),
@@ -216,9 +262,9 @@ export const opensteer_plugin_activate = defineAgentTool({
   access: "settings",
   callers: ["run", "program"],
   description:
-    "Make an installed earlier version the running plugin version. Rollback changes code, not plugin data; widened credential destinations require the person to consent again.",
-  input: z.strictObject({ pluginId: id, versionId: id }),
-  output: z.object({ ok: z.literal(true) }),
+    "Activate a retained plugin version. This restores that version's code and page while keeping plugin storage. Provider credentials follow their linked account scopes.",
+  input: z.strictObject({ pluginId: id, version: versionNumber }),
+  output: opensteer_command.output,
 });
 export const opensteer_plugin_remove = defineAgentTool({
   name: "opensteer_plugin_remove",
@@ -227,9 +273,9 @@ export const opensteer_plugin_remove = defineAgentTool({
   callers: ["run", "program"],
   destructive: true,
   description:
-    "Remove an installed plugin. This does not authorize account linking or change another plugin's access.",
+    "Remove an installed plugin, close its page tabs and revoke its links. This stops its managed servers and disconnects its plugin connection.",
   input: z.strictObject({ pluginId: id }),
-  output: z.object({ ok: z.literal(true) }),
+  output: opensteer_command.output,
 });
 export const plugin_account_request = defineAgentTool({
   name: "plugin_account_request",
@@ -238,7 +284,7 @@ export const plugin_account_request = defineAgentTool({
   callers: ["run", "program"],
   opensRequest: true,
   description:
-    "Ask the person in Needs you to connect or link an account to a plugin requirement. Installation needs no approval; account linking always does, including reusing an existing saved account. Never enter, collect or link credentials yourself. Pending is waiting on the person, not permission; continue other work and do not repeat the request.",
+    "Ask the person in Needs you to link an account to a plugin requirement. Account linking includes use of an existing saved account. Leave credentials to the person. When a request is pending, continue other work and wait for its answer.",
   input: z.strictObject({
     pluginId: id,
     requirement: id,
@@ -288,7 +334,7 @@ export const plugin_resources = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "Read a plugin's schedules and runs, workflow declarations and runs (newest first, even if current declarations fail), or webhook subscriptions. The first page carries schedule/workflow definitions with names and input schemas for configuration and starting; null means current definitions could not be evaluated, while durable runs remain readable. Pass the returned next cursor for older runs. Run outputs are shown only to your own tasks while the plugin is on; otherwise a run shows what ran, when and how it ended. These reads do not start work or reveal webhook setup secrets. Scheduled approval answers and manual webhook setup/cleanup confirmation belong to the person in Plugins.",
+    "Read a sandbox plugin's schedules, workflows, runs or webhook subscriptions. Use its plugin ID and pass the cursor for older runs. The first page includes current declarations when available.",
   input: z.strictObject({
     pluginId: id,
     resource: z.enum(["schedules", "workflows", "webhooks"]),
@@ -299,11 +345,11 @@ export const plugin_resources = defineAgentTool({
 export const opensteer_plugin_resource_update = defineAgentTool({
   name: "opensteer_plugin_resource_update",
   title: "Manage plugin background work",
-  access: "settings",
+  access: "write",
   callers: ["run", "program"],
   openWorld: true,
   description:
-    "Configure a declared schedule, run it now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities; cursor paging keeps every live workflow reachable. Starting a workflow needs a unique key: reusing that key recovers the same start. Manual provider cleanup and its confirmation, scheduled approval settings and answers, webhook secret setup and account links remain person-only.",
+    "Configure a declared schedule through your task's mode. At Full access, also run a schedule now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
   input: z.strictObject({
     pluginId: id,
     change: z.discriminatedUnion("action", [
@@ -332,6 +378,9 @@ export const pluginTools = [
   plugin_resume,
   opensteer_plugin_list,
   opensteer_plugin_install,
+  opensteer_plugin_publish,
+  opensteer_plugin_start,
+  opensteer_plugin_stop,
   opensteer_plugin_export,
   opensteer_plugin_activate,
   opensteer_plugin_remove,

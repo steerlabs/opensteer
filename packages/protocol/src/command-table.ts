@@ -210,12 +210,6 @@ export interface CommandRow<K extends CommandType = CommandType> {
    */
   readonly agentMaySet?: readonly string[];
   /**
-   * Kinds of a top-level input field that only your own agents send: under a connection's grant
-   * the schema has no such kind, in its listing and at the door, so one sent anyway reads like any
-   * kind the schema does not know (rule 5).
-   */
-  readonly ownAgentsOnly?: readonly { readonly field: string; readonly kind: string }[];
-  /**
    * The faces that answer an ask the person already has (a Request, a consent, a setup, a plugin
    * approval) and what they answer. An agent's ask on such a face points at that ask; it never
    * opens another one.
@@ -892,23 +886,6 @@ export const commandTable: CommandTable = {
     governsKinds: ["device-app"],
     governs: (c) => resource("device-app", c.connectionId),
   },
-  "plugin.remove": {
-    family: "device-apps",
-    scope: "nameable",
-    step: "A",
-    faces: one("destroy"),
-    governsKinds: ["device-plugin"],
-    governs: (c) => resource("device-plugin", c.pluginId),
-  },
-  "integration.server.secrets.set": {
-    family: "device-apps",
-    scope: "nameable",
-    step: "none",
-    faces: one("secret"),
-    governsKinds: ["local-server"],
-    governs: (c) => resource("local-server", c.serverId),
-    secretFields: ["secrets"],
-  },
   "settings.plugin.enabled.set": {
     family: "device-apps",
     scope: "nameable",
@@ -1087,8 +1064,6 @@ export const commandTable: CommandTable = {
     step: "A",
     // Its code runs later wherever the plugin is used, in no connection's lineage (X11).
     faces: one("widen-self", { lineage: true }),
-    // A folder is inside Agent home, which only your own agents' tasks have.
-    ownAgentsOnly: [{ field: "source", kind: "folder" }],
     governsKinds: ["plugin"],
     governs: () => resource("plugin"),
   },
@@ -1109,6 +1084,42 @@ export const commandTable: CommandTable = {
     faces: one("destroy"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.rename": {
+    family: "plugins",
+    scope: "nameable",
+    step: "B",
+    faces: one("preference"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.share.grant": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    // Anyone with the link may open the page: it widens who sees the person's data, and the link
+    // works on after the command, in no connection's Disconnect set (X11). Full access runs now;
+    // below it, and for a connection, the person is asked.
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.share.revoke": {
+    family: "plugins",
+    scope: "nameable",
+    step: "A",
+    faces: one("narrow"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.server.secrets.set": {
+    family: "plugins",
+    scope: "nameable",
+    step: "none",
+    faces: one("secret"),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+    secretFields: ["secrets"],
   },
   "plugins.server.start": {
     family: "plugins",
@@ -1210,23 +1221,8 @@ export const commandTable: CommandTable = {
     family: "plugins",
     scope: "nameable",
     step: "A",
-    stepFor: { connections: "B" },
-    // Approval set to automatic lifts the browser approval the person would otherwise give.
-    // A schedule switched on runs on in the plugin engine, as the person's (AD4, X11).
-    faces: [
-      { class: "widen-self", lineage: true },
-      { class: "narrow" },
-      // Your own agent at Full access makes it as today's tool does (the lead's ruling on D0a).
-      { class: "approve", ownFullAccess: true },
-    ],
-    // Left out, an enabled schedule takes the default the store applies, which on the person's own
-    // path is automatic: only an explicit browser approval keeps it from approving itself.
-    face: (c) =>
-      c.approvalMode === "automatic" || (c.enabled && c.approvalMode === undefined)
-        ? 2
-        : c.enabled
-          ? 0
-          : 1,
+    faces: two({ class: "widen-self", lineage: true }, { class: "narrow" }),
+    face: (c) => (c.enabled ? 0 : 1),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
   },
@@ -1620,86 +1616,6 @@ export const commandTable: CommandTable = {
     faces: one("narrow", { readWrite: "connections" }),
     governsKinds: ["tab-group"],
     governs: (c) => resource("tab-group", c.groupId),
-  },
-  "app.rename": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "B",
-    faces: one("preference"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.start": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("widen-self", { lineage: true, fullAccess: true }),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.stop": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.delete": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("destroy"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.access.grant": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    // Anyone with the link may open the app: it widens who sees the person's data, and the link
-    // works on after the command, in no connection's Disconnect set (X11). Full access runs now;
-    // below it, and for a connection, the person is asked.
-    faces: one("widen-self", { lineage: true }),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.access.revoke": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.host.deploy": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    // Uploads the app's snapshot (static HTML/bundle or server folder) to Opensteer's standalone
-    // hosted-apps publishing service (X11). Optional `env` carries runtime secrets and is
-    // redacted from transcripts and stored Requests (`secretFields` + `agentMaySet`).
-    faces: one("widen-self", { fullAccess: true, lineage: true }),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-    secretFields: ["env"],
-    agentMaySet: ["env"],
-  },
-  "app.host.cancel": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("narrow"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
-  },
-  "app.host.remove": {
-    family: "tabs-apps",
-    scope: "home",
-    step: "A",
-    faces: one("destroy"),
-    governsKinds: ["app"],
-    governs: (c) => resource("app", c.appId),
   },
 
   // Automations

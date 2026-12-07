@@ -51,9 +51,6 @@ export const hostApiScopes = {
   "tabs.get": "session",
   "tabs.state": "session",
   "ui.get": "session",
-  "apps.list": "session",
-  "apps.get": "session",
-  "apps.view": "mutation",
   "attachment.upload": "mutation",
   "attachment.get": "session",
   "attachment.content": "session",
@@ -83,8 +80,10 @@ export const hostApiScopes = {
   "devices.overview.get": "session",
   "plugins.installed.list": "session",
   "plugins.installed.page": "session",
-  "plugins.local.get": "session",
   "plugins.get": "session",
+  "devices.data-tools.get": "session",
+  "plugins.hosted.logs": "session",
+  "plugins.server.secrets.list": "session",
   "plugins.tools.list": "session",
   "plugins.skills.list": "session",
   "plugins.versions.list": "session",
@@ -116,7 +115,6 @@ export const hostApiScopes = {
   "integration.computer.policy.get": "session",
   "integration.computer.setup.review": "mutation",
   "integration.computer.setup.list": "session",
-  "integration.server.secrets.list": "session",
   "computer.app.windows": "mutation",
   "integration.computer.apps.approved": "session",
   "integration.computer.apps.installed": "mutation",
@@ -141,8 +139,6 @@ export const hostApiScopes = {
   "references.resolve": "session",
   "triggers.get": "session",
   "triggers.list": "session",
-  "apps.versions": "session",
-  "apps.hosted.logs": "session",
 } satisfies Record<keyof typeof hostApi, HostApiScope>;
 
 export function registerHostApi(

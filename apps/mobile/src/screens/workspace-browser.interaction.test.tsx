@@ -18,13 +18,7 @@ import { AccessibilityInfo, Alert } from "react-native";
 import { motion } from "../../test-support/native-chrome.js";
 import * as Clipboard from "expo-clipboard";
 import { fitOffer, pictureBox, pinched, slideFor } from "../browser/browser-page.js";
-import {
-  BrowserPageContentPartSchema,
-  TabIdSchema,
-  type App,
-  type Tab,
-  type TabId,
-} from "@opensteer/core";
+import { BrowserPageContentPartSchema, TabIdSchema, type Tab, type TabId } from "@opensteer/core";
 import type { BrowserViewerSurface } from "@opensteer/protocol/browser-tabs";
 import {
   MemoryPrivateFilesystem,
@@ -195,7 +189,7 @@ vi.mock("@opensteer/client/react", async () => {
             retry: () => undefined,
             view: {
               app: { title: "Budget" },
-              url: `https://host.test/v1/apps/${args[1]}/dark/token/`,
+              url: `https://host.test/v1/plugin-pages/${args[1]}/dark/token/`,
             },
           },
     useBrowserPopupFollow: (
@@ -925,14 +919,14 @@ type TestRoute = Omit<Partial<TabRoute>, "tabId" | "threadId"> & {
   readonly threadId?: string | undefined;
 };
 
-/** The Host's activation: a page in the browser listing it, an app as itself. */
+/** The Host's activation: a page in the browser listing it, a plugin page as itself. */
 async function activate(
   tabId: string,
   options?: { answered?: (tab: Tab) => void },
 ): Promise<TabViewer> {
   if (state.activate) return state.activate(tabId, options);
   const tab = tabs.get(tabId);
-  if (tab?.kind === "app") return { appId: tab.appId!, kind: "app" };
+  if (tab?.kind === "plugin") return { kind: "plugin", pluginId: tab.pluginId! };
   const held = pagesOf(state.snapshot).find(({ page }) => page.id === tabId);
   const browser = held?.session ?? state.snapshot?.browserSessions[0];
   if (!browser) throw new Error("No browser holds this page.");
@@ -1004,8 +998,9 @@ async function setup(
   state.hostClient.runPlace ??= () => null;
   state.hostClient.subscribeRunPlace ??= () => () => undefined;
   state.hostClient.tabViewer ??= () => null;
-  state.hostClient.getApp ??= async (appId: string) => {
-    throw new Error(`No app ${appId}.`);
+  const rpc = (state.hostClient.rpc ??= {}) as Record<string, unknown>;
+  rpc["plugins.get"] ??= async ({ pluginId }: { pluginId: string }) => {
+    throw new Error(`No plugin ${pluginId}.`);
   };
   state.drafts ??= createThreadDraftStore({
     filePath: "/private/drafts.json",
@@ -2024,31 +2019,41 @@ describe("the page's bar", () => {
  * stops its server; a tab closed elsewhere keeps running; the keyboard lifts
  * the wrong pane.
  */
-describe("an app open as a tab", () => {
-  const appId = "app_11111111-1111-4111-8111-111111111111" as Tab["appId"] & string;
+describe("a plugin page open as a tab", () => {
+  const pluginId = "app_11111111-1111-4111-8111-111111111111";
   const budget = () =>
     tabFixture({
       tabId: TabIdSchema.parse("tab_budget"),
-      kind: "app",
-      appId,
+      kind: "plugin",
+      pluginId,
       title: "Budget",
       computer: studio,
     });
-  /** The app open as its tab; `taskId` is the conversation the app record says made it. */
+  /** The plugin page open as its tab; `taskId` is the conversation its record says published it. */
   async function openApp(taskId: string | null = null) {
     const closeTabs = vi.fn(async (tabIds: readonly string[]) => ({ closed: tabIds, failed: [] }));
-    const viewApp = vi.fn(async () => ({
-      app: { title: "Budget" },
-      url: `https://host.test/v1/apps/${appId}/dark/token/`,
+    const viewPluginPage = vi.fn(async () => ({
+      title: "Budget",
+      url: `https://host.test/v1/plugin-pages/${pluginId}/dark/token/`,
     }));
-    const getApp = vi.fn(async () => ({ appId, name: "Budget", taskId }) as unknown as App);
-    const stopApp = vi.fn();
-    state.hostClient = { closeTabs, getApp, stopApp, viewApp };
+    const record = (publishedBy: string | null) => ({
+      ok: true,
+      data: { plugin: { id: pluginId, name: "Budget", taskId: publishedBy } },
+    });
+    const getPlugin = vi.fn(async () => record(taskId));
+    const dispatch = vi.fn();
+    state.hostClient = {
+      closeTabs,
+      dispatch,
+      rpc: { "plugins.get": getPlugin },
+      subscribePluginsChanged: () => () => undefined,
+      viewPluginPage,
+    };
     state.extraTabs = [budget()];
     const opened = await setup({ tabId: "tab_budget" });
     state.snapshot = withAgents([]);
     await opened.render();
-    return { ...opened, closeTabs, getApp, stopApp, viewApp };
+    return { ...opened, closeTabs, dispatch, getPlugin, record, viewPluginPage };
   }
   const webView = () => document.querySelector("[data-testid='app-webview']");
   /** The app's menu, behind its name in the native bar. */
@@ -2065,7 +2070,28 @@ describe("an app open as a tab", () => {
     );
     expect(JSON.parse(webView()!.getAttribute("data-style")!)).toMatchObject({ flex: 1 });
     expect(document.querySelector("[data-testid='page-toolbar']")).toBeNull();
-    expect(webView()?.getAttribute("data-uri")).toContain(appId);
+    expect(webView()?.getAttribute("data-uri")).toContain(pluginId);
+  });
+
+  it("links a stopped plugin tab to its settings without activating it", async () => {
+    state.extraTabs = [
+      {
+        ...budget(),
+        state: "unavailable",
+        unavailableCode: "plugin-stopped",
+        unavailableReason: "This plugin's server is stopped.",
+      },
+    ];
+    const { container } = await setup({ tabId: "tab_budget" });
+    expect(container.textContent).toContain("This plugin's server is stopped.");
+    expect(container.textContent).toContain("Close tab");
+    await pressAsync(container, "Plugin settings");
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      name: "PluginDetail",
+      params: { deploymentId: "deployment-a", pluginId },
+      type: "PUSH",
+    });
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
   });
 
   it("carries the Tabs button in its bar, as every tab's bar does", async () => {
@@ -2082,7 +2108,7 @@ describe("an app open as a tab", () => {
   });
 
   it("asks in and opens the conversation that made it, as its record says, and neither once that is gone", async () => {
-    const { getApp, render } = await openApp("thread-app");
+    const { getPlugin, record, render } = await openApp("thread-app");
     const made = {
       name: "Thread",
       params: { deploymentId: "deployment-a", threadId: "thread-app" },
@@ -2093,9 +2119,9 @@ describe("an app open as a tab", () => {
     state.dispatch.mockClear();
     press(appMenu(), "Ask about this app");
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(made);
-    // The conversation is deleted: the app's next record names none.
-    getApp.mockResolvedValue({ appId, name: "Budget", taskId: null } as unknown as App);
-    state.snapshot = { ...state.snapshot!, appsRevision: 1 } as HostSnapshot;
+    // The conversation is deleted: the plugin's next record names none.
+    getPlugin.mockResolvedValue(record(null));
+    state.snapshot = { ...state.snapshot!, pluginsRevision: 1 } as HostSnapshot;
     await render();
     expect(appMenu().textContent).not.toContain("Open its conversation");
     expect(appMenu().textContent).not.toContain("Ask about this app");
@@ -2103,10 +2129,10 @@ describe("an app open as a tab", () => {
   });
 
   it("closes only its tab from the bar, never its server, and leaves once the list drops it", async () => {
-    const { closeTabs, render, stopApp } = await openApp();
+    const { closeTabs, dispatch, render } = await openApp();
     await pressAsync(appMenu(), "Close tab");
     expect(closeTabs).toHaveBeenCalledExactlyOnceWith(["tab_budget"]);
-    expect(stopApp).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
     state.extraTabs = [];
     state.snapshot = withAgents([]);
     await render();
@@ -2125,14 +2151,14 @@ describe("an app open as a tab", () => {
 
   it("retries a failed app load from the tab's Reload menu", async () => {
     state.realAppView = true;
-    const { container, viewApp } = await openApp();
+    const { container, viewPluginPage } = await openApp();
     const first = webView();
     expect(first).not.toBeNull();
     await pressAsync(container, "Fail app load");
     expect(webView()).toBeNull();
     expect(container.textContent).toContain("Could not load this app");
     await pressAsync(appMenu(), "Reload");
-    expect(viewApp).toHaveBeenCalledTimes(2);
+    expect(viewPluginPage).toHaveBeenCalledTimes(2);
     expect(webView()).not.toBeNull();
     expect(webView()).not.toBe(first);
   });

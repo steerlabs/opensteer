@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { AppIdSchema, type AppHostedDeploymentId } from "@opensteer/core";
+import { AppIdSchema, OpensteerError, type AppHostedDeploymentId } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql, type Kysely, type Selectable } from "kysely";
 import { beforeEach, expect, it } from "vitest";
 import { AppStore, appVersionRetentionLimit, type AppHostedRecord } from "./app-store.js";
 import { createDatabase } from "./connection.js";
+import { migrateToLatest } from "./migrations.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { PluginStore } from "./plugin-store.js";
@@ -12,7 +13,7 @@ import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
 
-/** Stage 1 adapters project each legacy writer's commit into the registry, never stricter. */
+/** The plugin stores keep version, placement, share and package state in the registry. */
 
 const sha = "a".repeat(64);
 const otherSha = "b".repeat(64);
@@ -69,121 +70,31 @@ const identity = (type: string) => {
   };
 };
 
-/** The registry projection the legacy app rows imply, read from both sides. */
-async function expectMirrored(
+async function expectStored(
   appId: string,
   expectedKv?: readonly Selectable<DatabaseSchema["pluginKv"]>[],
 ) {
-  const app = await database
-    .selectFrom("apps")
-    .selectAll()
-    .where("id", "=", appId as never)
-    .executeTakeFirst();
-  const plugin = await database
-    .selectFrom("pluginRegistryPlugins")
-    .selectAll()
-    .where("id", "=", appId)
-    .executeTakeFirst();
-  if (!app) {
-    expect(plugin).toBeUndefined();
-    // The ID map stays as a tombstone, so a receipt or grant never names a new plugin.
-    expect(
-      await database
-        .selectFrom("pluginRegistryIds")
-        .selectAll()
-        .where("pluginId", "=", appId)
-        .execute(),
-    ).toEqual([{ kind: "app", legacyId: appId, pluginId: appId, packageId: null }]);
+  const item = await registry.get(p.userId, appId);
+  if (!item) {
+    await expect(store.get(p.userId, appId)).rejects.toBeInstanceOf(OpensteerError);
     return;
   }
-  const versions = await database
-    .selectFrom("appVersions")
-    .selectAll()
-    .where("appId", "=", appId)
-    .orderBy("version")
-    .execute();
-  const resolved =
-    app.activeVersionBase === app.latestVersion
-      ? (app.activeVersion ?? app.latestVersion)
-      : app.latestVersion;
-  expect(plugin).toMatchObject({
-    ownerId: app.ownerId,
+  const app = await store.get(p.userId, appId);
+  expect(item).toMatchObject({
     name: app.name,
-    threadId: app.threadId,
-    runId: app.runId,
-    creationKey: app.creationKey,
     latestVersion: app.latestVersion,
-    activeVersion: versions.some((version) => version.version === resolved) ? resolved : null,
-    activeVersionBase: app.activeVersionBase,
-    deleting: app.deleting,
-    updatedAt: app.updatedAt,
+    activeVersion: app.version.version,
   });
-  expect(
-    await database
-      .selectFrom("pluginRegistryVersions")
-      .select([
-        "version",
-        "pages",
-        "server",
-        "pageSource",
-        "createdByRun",
-        "publishKey",
-        "prunedAt",
-      ])
-      .where("pluginId", "=", appId)
-      .orderBy("version")
-      .execute(),
-  ).toEqual(
-    versions.map((version) => ({
-      version: version.version,
-      pages: version.bundle
-        ? { bundle: version.bundle, sizeBytes: version.sizeBytes }
-        : version.sha256
-          ? { sha256: version.sha256, sizeBytes: version.sizeBytes }
-          : null,
-      server: version.server
-        ? { kind: "http", source: "in-place", page: true, spec: version.server }
-        : null,
-      pageSource: version.server ? "server" : version.sha256 || version.bundle ? "pages" : null,
-      createdByRun: version.createdByRun,
-      publishKey: version.publishKey,
-      prunedAt:
-        version.prunedAt ??
-        (version.sha256 || version.bundle || version.server ? null : version.createdAt),
-    })),
-  );
-  const access = await database
-    .selectFrom("appAccess")
-    .selectAll()
-    .where("appId", "=", appId as never)
-    .orderBy("id")
-    .execute();
-  expect(
-    await database
-      .selectFrom("pluginAccess")
-      .selectAll()
-      .where("pluginId", "=", appId)
-      .orderBy("id")
-      .execute(),
-  ).toEqual(access.map(({ appId: pluginId, ...row }) => ({ ...row, pluginId })));
-  const kv =
-    expectedKv ??
-    (
+  if (expectedKv) {
+    expect(
       await database
-        .selectFrom("appKv")
+        .selectFrom("pluginKv")
         .selectAll()
-        .where("appId", "=", appId as never)
+        .where("pluginId", "=", appId)
         .orderBy("key")
-        .execute()
-    ).map(({ appId: pluginId, ...row }) => ({ ...row, pluginId }));
-  expect(
-    await database
-      .selectFrom("pluginKv")
-      .selectAll()
-      .where("pluginId", "=", appId)
-      .orderBy("key")
-      .execute(),
-  ).toEqual(kv);
+        .execute(),
+    ).toEqual(expectedKv);
+  }
 }
 
 async function registrySnapshot() {
@@ -193,10 +104,8 @@ async function registrySnapshot() {
         order by ${sql.raw(order)}`.execute(database)
     ).rows;
   return {
-    ids: await rows("plugin_registry_ids", "kind, legacy_id"),
-    plugins: await rows("plugin_registry_plugins", "id"),
-    versions: await rows("plugin_registry_versions", "plugin_id, version"),
-    versionIds: await rows("plugin_registry_version_ids", "plugin_id, legacy_version_id"),
+    plugins: await rows("plugins", "id"),
+    versions: await rows("plugin_versions", "plugin_id, version"),
     servers: await rows("plugin_servers", "plugin_id"),
     access: await rows("plugin_access", "id"),
     kv: await rows("plugin_kv", "plugin_id, key"),
@@ -242,15 +151,15 @@ async function share(appId: string) {
   });
 }
 
-it("projects publish with pruning, rollback, access, KV, hosted state and delete through AppStore", async () => {
+it("stores publications with pruning, rollback, access, KV, hosted state and delete through AppStore", async () => {
   const { appId } = await html("first");
-  await expectMirrored(appId);
+  await expectStored(appId);
   for (let index = 2; index <= appVersionRetentionLimit + 2; index += 1)
     await html(`publish-${index}`, appId, index % 2 ? sha : otherSha);
   // The oldest versions lost their payloads and stay as pruned replay receipts.
   expect(
     await database
-      .selectFrom("pluginRegistryVersions")
+      .selectFrom("pluginVersions")
       .select(["version", "prunedAt", "pages"])
       .where("pluginId", "=", appId)
       .where("prunedAt", "is not", null)
@@ -260,11 +169,11 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
     { version: 1, pages: null },
     { version: 2, pages: null },
   ]);
-  await expectMirrored(appId);
+  await expectStored(appId);
 
   await store.rollback(p.userId, appId, 5);
   expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: 5 });
-  await expectMirrored(appId);
+  await expectStored(appId);
 
   await store.kvSet(p.userId, appId, "counter", { value: 1 });
   const counter = await store.kvSet(p.userId, appId, "counter", { value: 2 });
@@ -279,7 +188,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
       updatedAt: counter.updatedAt,
     },
   ];
-  await expectMirrored(appId, expectedKv);
+  await expectStored(appId, expectedKv);
 
   // A link is shared only through the hosted service, so the page is published there first.
   const publishedAt = new Date("2026-11-01T00:00:00Z");
@@ -299,7 +208,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
     updatedAt: publishedAt,
   };
   await store.upsertHostedDeployment(p.userId, appId, page);
-  await expectMirrored(appId, expectedKv);
+  await expectStored(appId, expectedKv);
   const granted = await store.grantAccess({
     ownerId: p.userId,
     appId,
@@ -308,7 +217,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
     identity: identity("app.access.grant"),
     externalLink: "https://page.example.invalid/share/link",
   });
-  await expectMirrored(appId, expectedKv);
+  await expectStored(appId, expectedKv);
   await store.revokeAccess({
     ownerId: p.userId,
     appId,
@@ -322,7 +231,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
       .where("id", "=", granted.accessId)
       .executeTakeFirstOrThrow(),
   ).toMatchObject({ revokedAt: expect.any(Date) });
-  await expectMirrored(appId, expectedKv);
+  await expectStored(appId, expectedKv);
   // Unsharing while a newer upload is being cancelled, then archiving, each project.
   const unsharedAt = new Date("2026-11-02T00:00:00Z");
   const unshared: AppHostedRecord = {
@@ -334,7 +243,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
     updatedAt: unsharedAt,
   };
   expect(await store.updateHostedDeployment(p.userId, appId, unshared)).toBe("updated");
-  await expectMirrored(appId, expectedKv);
+  await expectStored(appId, expectedKv);
   expect(
     await database
       .selectFrom("pluginHostedDeployments")
@@ -360,7 +269,7 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
       updatedAt: archivedAt,
     }),
   ).toBe("updated");
-  await expectMirrored(appId, expectedKv);
+  await expectStored(appId, expectedKv);
 
   // Hosted state belongs to a server app.
   const reservation = await store.reserve({
@@ -401,19 +310,19 @@ it("projects publish with pruning, rollback, access, KV, hosted state and delete
     updatedAt: deployedAt,
   };
   await store.upsertHostedDeployment(p.userId, server.appId, hosted);
-  await expectMirrored(server.appId);
+  await expectStored(server.appId);
   expect(
     await store.updateHostedDeployment(p.userId, server.appId, { ...hosted, operation: null }),
   ).toBe("updated");
-  await expectMirrored(server.appId);
+  await expectStored(server.appId);
 
   // Removing an app with a cloud copy queues its cloud removal, kept after the app is gone.
   await store.remove(appId, async () => []);
-  await expectMirrored(appId);
+  await expectStored(appId);
   expect(await database.selectFrom("pluginKv").selectAll().execute()).toEqual([]);
-  await expectMirrored(server.appId);
+  await expectStored(server.appId);
   await store.remove(server.appId, async () => []);
-  await expectMirrored(server.appId);
+  await expectStored(server.appId);
   expect(
     await database
       .selectFrom("pluginHostedCleanupQueue")
@@ -444,42 +353,56 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
   const accessId = randomUUID();
   await database.transaction().execute(async (tx) => {
     await tx
-      .insertInto("apps")
+      .insertInto("plugins")
       .values({
         id: appId,
         ownerId: p.userId,
-        computerId: p.runnerId,
+        source: { kind: "app", computerId: p.runnerId },
+        namespace: null,
+        description: null,
+        originConnectionId: null,
+        activeVersionBase: null,
         threadId: p.threadId,
         runId: p.runId,
         name: "One transaction",
+        createdAt: new Date(),
+        updatedAt: new Date(),
         creationKey: appId,
         latestVersion: 1,
+        activeVersion: 1,
       })
       .execute();
     await tx
-      .insertInto("appKv")
-      .values({ appId, key: "k", value: JSON.stringify(1) as never, sizeBytes: 1 })
+      .insertInto("pluginVersions")
+      .values({
+        pluginId: appId,
+        version: 1,
+        createdAt: new Date(),
+        pages: { sha256: sha, sizeBytes: 10 },
+        pageSource: "pages",
+        sandbox: null,
+        server: null,
+        packageDigest: null,
+        packageFormat: null,
+        packageManifest: null,
+        publishCallerKey: null,
+        publishKey: appId,
+        createdByRun: null,
+      })
       .execute();
     await tx
-      .insertInto("appAccess")
+      .insertInto("pluginKv")
+      .values({ pluginId: appId, key: "k", value: JSON.stringify(1) as never, sizeBytes: 1 })
+      .execute();
+    await tx
+      .insertInto("pluginAccess")
       .values({
         id: accessId,
-        appId,
+        pluginId: appId,
         kind: "link",
         grantedBy: { kind: "user-session" } as never,
         createdAt: new Date(),
         externalLink: null,
-      })
-      .execute();
-    await tx
-      .insertInto("appVersions")
-      .values({
-        appId,
-        version: 1,
-        sha256: sha,
-        sizeBytes: 10,
-        publishKey: appId,
-        createdByRun: null,
       })
       .execute();
     // The hosted row names a version the registry already holds when the deferred checks run.
@@ -499,7 +422,7 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
       })
       .execute();
   });
-  await expectMirrored(appId);
+  await expectStored(appId);
   expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: 1 });
   // The hosted row names a version of its own plugin, checked when the writer commits.
   expect(
@@ -518,73 +441,74 @@ it("lets a writer create an app with its KV, access and hosted rows in one trans
   ).rejects.toThrow(/plugin_hosted_deployments_operation_version_fkey/u);
 });
 
-it("commits every legacy-legal app row, projecting what the registry cannot hold as pruned or inactive", async () => {
+it("keeps a pruned receipt and an inactive pointer until an app version is published", async () => {
   const appId = AppIdSchema.parse(`app_${randomUUID()}`);
-  // A published pointer before its version exists commits, with no active version yet.
   await database
-    .insertInto("apps")
+    .insertInto("plugins")
     .values({
       id: appId,
       ownerId: p.userId,
-      computerId: p.runnerId,
+      name: "Early pointer",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      source: { kind: "app", computerId: p.runnerId },
+      namespace: null,
+      description: null,
+      originConnectionId: null,
       threadId: null,
       runId: null,
-      name: "Early pointer",
       creationKey: appId,
-      latestVersion: 2,
+      latestVersion: 1,
+      activeVersion: null,
+      activeVersionBase: null,
     })
     .execute();
-  await expectMirrored(appId);
-  expect(await registry.get(p.userId, appId)).toMatchObject({
-    latestVersion: 2,
-    activeVersion: null,
-  });
-  // An unpruned version with no payload commits as a pruned registry version.
+  expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: null });
   await database
-    .insertInto("appVersions")
+    .insertInto("pluginVersions")
     .values({
-      appId,
+      pluginId: appId,
       version: 1,
-      sha256: null,
-      sizeBytes: null,
+      createdAt: new Date(),
+      createdByRun: null,
       publishKey: "empty",
-      createdByRun: null,
+      pages: null,
+      pageSource: null,
+      sandbox: null,
+      server: null,
+      packageDigest: null,
+      packageFormat: null,
+      packageManifest: null,
+      publishCallerKey: null,
+      prunedAt: new Date(),
     })
     .execute();
-  await expectMirrored(appId);
-  await database
-    .insertInto("appVersions")
-    .values({
-      appId,
-      version: 2,
-      sha256: sha,
-      sizeBytes: 10,
-      publishKey: "two",
-      createdByRun: null,
-    })
-    .execute();
-  expect(await registry.get(p.userId, appId)).toMatchObject({ activeVersion: 2 });
-  await expectMirrored(appId);
+  await html("two", appId);
+  expect(await registry.get(p.userId, appId)).toMatchObject({ latestVersion: 2, activeVersion: 2 });
+  expect(
+    await database
+      .selectFrom("pluginVersions")
+      .select(["version", "prunedAt"])
+      .where("pluginId", "=", appId)
+      .orderBy("version")
+      .execute(),
+  ).toEqual([
+    { version: 1, prunedAt: expect.any(Date) },
+    { version: 2, prunedAt: null },
+  ]);
 });
 
-it("writes nothing for a legacy update that changes no projected column", async () => {
+it("keeps canonical rows unchanged on an idempotent publication", async () => {
   const { appId } = await html("first");
-  const granted = await share(appId);
+  await share(appId);
   await store.kvSet(p.userId, appId, "counter", { value: 1 });
   for (let index = 2; index <= 4; index += 1) await html(`publish-${index}`, appId);
   const before = await registrySnapshot();
-
-  await database.updateTable("apps").set({ name: "Notes" }).where("id", "=", appId).execute();
-  await sql`update app_versions set sha256 = sha256 where app_id = ${appId}`.execute(database);
-  await sql`update app_access set last_used_at = last_used_at where id = ${granted.accessId}`.execute(
-    database,
-  );
-  await sql`update app_kv set value = value where app_id = ${appId}`.execute(database);
+  await html("publish-4", appId);
   expect(await registrySnapshot()).toEqual(before);
 
-  // A projected change rewrites only its own row: the app, not every version.
   await database
-    .updateTable("apps")
+    .updateTable("plugins")
     .set({ updatedAt: new Date("2026-12-01T00:00:00Z") })
     .where("id", "=", appId)
     .execute();
@@ -594,17 +518,22 @@ it("writes nothing for a legacy update that changes no projected column", async 
   expect({ ...after, plugins: before.plugins }).toEqual(before);
 });
 
-it("reruns the app and engine adapters over a projected Home without changing the registry", async () => {
+it("keeps registry state across migration reruns with no mirror writers installed", async () => {
   const { appId } = await html("first");
   await html("second", appId);
   await share(appId);
   const before = await registrySnapshot();
-  await sql`select registry_sync_app(id) from apps order by id`.execute(database);
-  await sql`select install_engine_plugin_registry_adapter()`.execute(database);
+  await migrateToLatest(database);
   expect(await registrySnapshot()).toEqual(before);
+  expect(
+    (
+      await sql`select to_regprocedure('registry_sync_app(text)') as app,
+    to_regprocedure('install_engine_plugin_registry_adapter()') as engine`.execute(database)
+    ).rows,
+  ).toEqual([{ app: null, engine: null }]);
 });
 
-it("projects local package register and update through PluginStore", async () => {
+it("stores local package register and update through PluginStore", async () => {
   const id = createIntegrationId("installation");
   const plugins = new PluginStore(database);
   await plugins.install({
@@ -619,16 +548,15 @@ it("projects local package register and update through PluginStore", async () =>
   const canonical = async () =>
     (
       await database
-        .selectFrom("pluginRegistryIds")
-        .select("pluginId")
-        .where("kind", "=", "package")
-        .where("legacyId", "=", id)
+        .selectFrom("plugins")
+        .select("id")
+        .where(sql<boolean>`source->>'packageId' = ${id}`)
         .executeTakeFirstOrThrow()
-    ).pluginId;
+    ).id;
   const pluginId = await canonical();
   const versions = () =>
     database
-      .selectFrom("pluginRegistryVersions")
+      .selectFrom("pluginVersions")
       .selectAll()
       .where("pluginId", "=", pluginId)
       .orderBy("version", "desc")

@@ -17,7 +17,6 @@ export const EngineScheduleSettingsSchema = z.object({
   name: id,
   actor: id.nullable(),
   enabled: z.boolean(),
-  approvalMode: z.enum(["automatic", "browser"]),
   timing: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("interval"), milliseconds: z.number().int().min(60_000) }),
     z.object({ kind: z.literal("cron"), calendar: z.object({ expression: id, timezone: id }) }),

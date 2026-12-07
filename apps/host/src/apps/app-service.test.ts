@@ -91,6 +91,22 @@ async function text(body: Readable) {
   return result;
 }
 
+it("only retries publication recovery for a connection that survived app reconciliation", async () => {
+  const app = serverApp();
+  const f = fixture(app);
+  const disconnected = new AbortController();
+  f.tunnels.connection.mockReturnValueOnce({
+    connectionId: f.connectionId,
+    signal: disconnected.signal,
+  });
+  f.sync.mockImplementationOnce(async () => {
+    disconnected.abort();
+    return { ok: false };
+  });
+  await expect(f.service.onRunnerConnected(app.computerId)).resolves.toBe(false);
+  await expect(f.service.onRunnerConnected(app.computerId)).resolves.toBe(true);
+});
+
 it("connects a viewer only to a reconciled running server, never starting a stopped, failed or offline one", async () => {
   const html =
     "<!DOCTYPE HTML>\n<html><head><title>Exact</title></head><body>original</body></html>";
@@ -109,18 +125,19 @@ it("connects a viewer only to a reconciled running server, never starting a stop
     stream: connect({ host: "127.0.0.1", port: address.port, signal }),
     port: address.port,
   }));
-  const { path } = await f.service.view(app.ownerId, app.id, "dark");
   const view = () =>
-    f.service.response({
-      appId: app.id,
-      token: path.split("/").at(-2)!,
-      theme: "dark",
-      method: "GET",
-      path: "/",
-      prefix: path.slice(0, -1),
-      headers: { accept: "text/html" },
-      signal: AbortSignal.timeout(2_000),
-    });
+    f.service.ownerPageResponse(
+      {
+        appId: app.id,
+        theme: "dark",
+        method: "GET",
+        path: "/",
+        prefix: "",
+        headers: { accept: "text/html" },
+        signal: AbortSignal.timeout(2_000),
+      },
+      app.ownerId,
+    );
   try {
     const offline = await view();
     expect(offline.status).toBe(503);
@@ -180,20 +197,21 @@ it("explains an app removed while its tunnel decision waited", async () => {
     generation: 1,
     state: "running",
   });
-  const { path } = await f.service.view(app.ownerId, app.id, "dark");
   f.apps.get
     .mockResolvedValueOnce(app)
     .mockRejectedValueOnce(new OpensteerError({ code: "not_found", message: "App removed" }));
-  const response = await f.service.response({
-    appId: app.id,
-    token: path.split("/").at(-2)!,
-    theme: "dark",
-    method: "GET",
-    path: "/",
-    prefix: path.slice(0, -1),
-    headers: {},
-    signal: AbortSignal.timeout(2_000),
-  });
+  const response = await f.service.ownerPageResponse(
+    {
+      appId: app.id,
+      theme: "dark",
+      method: "GET",
+      path: "/",
+      prefix: "",
+      headers: {},
+      signal: AbortSignal.timeout(2_000),
+    },
+    app.ownerId,
+  );
   expect(response.status).toBe(404);
   expect(await text(response.body)).toContain("This app is no longer available");
   expect(f.connectApp).not.toHaveBeenCalled();
@@ -247,10 +265,11 @@ it("serves stored HTML with origin bootstrap while keeping the capability docume
     expect(html).toContain("opensteer-app:ready");
     expect(result.headers["content-security-policy"]).toBe("frame-ancestors app://opensteer");
     expect(result.headers["cache-control"]).toBe("private, no-store");
-    const view = await service.view(app.ownerId, app.id, "dark");
-    expect(view.app).toMatchObject({ kind: "html", state: "running", server: null });
-    const capability = await service.content(app.id, view.path.split("/").at(-2)!, "dark");
-    expect(capability).not.toContain("Object.defineProperty(document,'cookie'");
+    expect(await service.read(app.ownerId, app.id)).toMatchObject({
+      kind: "html",
+      state: "running",
+      server: null,
+    });
     expect(f.connectApp).not.toHaveBeenCalled();
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -340,7 +359,7 @@ it("scopes change effects per mutation and suppresses duplicate unchanged runner
   expect(changed).toHaveBeenCalledTimes(2);
 });
 
-it("maps AppChangeEffect into host.apps.changed and tab notifications via dispatchAppChange", () => {
+it("maps AppChangeEffect into host.plugins-changed and tab notifications via dispatchAppChange", () => {
   const ownerId = createId("user");
   const appId = `app_${crypto.randomUUID()}` as AppId;
   const notifyRealtime = vi.fn();
@@ -350,31 +369,105 @@ it("maps AppChangeEffect into host.apps.changed and tab notifications via dispat
 
   // Metadata-only change skips view reloads, surface refetches, and tab projections.
   dispatchAppChange(targets, ownerId, [appId], { view: false, tab: false });
-  expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
-    type: "host.apps.changed",
-    appIds: [appId],
-    viewAppIds: [],
+  expect(notifyRealtime).toHaveBeenNthCalledWith(1, ownerId, {
+    type: "host.plugins-changed",
+    pluginIds: [appId],
+    viewPluginIds: [],
   });
   expect(notifyTabs).not.toHaveBeenCalled();
   expect(announceTabResource).not.toHaveBeenCalled();
 
   // Rename updates tabs and surfaces without reloading open app views.
   dispatchAppChange(targets, ownerId, [appId], { view: false, tab: true });
-  expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
-    type: "host.apps.changed",
-    appIds: [appId],
-    viewAppIds: [],
+  expect(notifyRealtime).toHaveBeenNthCalledWith(2, ownerId, {
+    type: "host.plugins-changed",
+    pluginIds: [appId],
+    viewPluginIds: [],
   });
   expect(notifyTabs).toHaveBeenCalledTimes(1);
   expect(announceTabResource).toHaveBeenCalledTimes(1);
 
   // Omitted effect defaults to full view + tab + surface invalidation.
   dispatchAppChange(targets, ownerId, [appId]);
-  expect(notifyRealtime).toHaveBeenLastCalledWith(ownerId, {
-    type: "host.apps.changed",
-    appIds: [appId],
-    viewAppIds: [appId],
+  expect(notifyRealtime).toHaveBeenNthCalledWith(3, ownerId, {
+    type: "host.plugins-changed",
+    pluginIds: [appId],
+    viewPluginIds: [appId],
   });
   expect(notifyTabs).toHaveBeenCalledTimes(2);
   expect(announceTabResource).toHaveBeenCalledTimes(2);
+});
+
+it("reads a pages path by its form: an .html file is one page, anything else a folder", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-pages-form-"));
+  // Agent home: a built site folder, one page, and a text file.
+  const tree: Record<string, { name: string; kind: "file" | "directory"; body?: string }[]> = {
+    "": [
+      { name: "site", kind: "directory" },
+      { name: "chart.html", kind: "file", body: "<p>Chart</p>" },
+      { name: "notes.txt", kind: "file", body: "notes" },
+    ],
+    site: [
+      { name: "index.html", kind: "file", body: "<p>Site</p>" },
+      { name: "app.js", kind: "file", body: "console.log(1)" },
+    ],
+  };
+  const bodies = new Map<string, string>();
+  const files = {
+    list: vi.fn(async ({ parentKey }: { parentKey: string }) => ({
+      rootScope: "home",
+      cursor: null,
+      entries: (tree[parentKey] ?? []).map(({ name, kind, body }) => {
+        const key = parentKey ? `${parentKey}/${name}` : name;
+        if (body !== undefined) bodies.set(key, body);
+        return { name, kind, key, revision: "r1", sizeBytes: body?.length ?? 0 };
+      }),
+    })),
+    download: vi.fn(async (key: string) => new Response(bodies.get(key) ?? "")),
+  };
+  const app = serverApp();
+  const f = fixture(app);
+  const service = new AppService({
+    dataDirectory: directory,
+    apps: f.apps as unknown as AppStore,
+    files: files as unknown as ConstructorParameters<typeof AppService>[0]["files"],
+    agentHome: async () => ({ computerId: app.computerId, path: "/fixture/home" }),
+    tokens: { reauthorize: async (scope) => scope },
+    tunnels: f.tunnels as unknown as ConstructorParameters<typeof AppService>[0]["tunnels"],
+    tabs: { removeTabs: async () => [] },
+    changed: vi.fn(),
+  });
+  try {
+    // A folder holding index.html publishes as a bundle with no flag.
+    const folder = await service.preparePages({ path: "site" }, {});
+    expect("bundle" in folder && Object.keys(folder.bundle.manifest).sort()).toEqual([
+      "app.js",
+      "index.html",
+    ]);
+    // An .html file publishes as one page.
+    const page = await service.preparePages({ path: "chart.html" }, {});
+    expect("html" in page && page.html.sizeBytes).toBe("<p>Chart</p>".length);
+    // A path that is neither says what is wrong with it, and never suggests a server.
+    const refusals = await Promise.all(
+      ["notes.txt", "missing"].map((path) =>
+        service.preparePages({ path }, {}).then(
+          () => null,
+          (error: unknown) => error,
+        ),
+      ),
+    );
+    expect(refusals).toEqual([
+      expect.objectContaining({
+        code: "bad_request",
+        message: "notes.txt is a file, not a folder",
+      }),
+      expect.objectContaining({
+        code: "bad_request",
+        message: "No folder is at missing in Agent home",
+      }),
+    ]);
+    for (const refusal of refusals) expect(String(refusal)).not.toMatch(/start|server/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

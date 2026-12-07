@@ -214,8 +214,8 @@ it("stores plugin KV with limits and refuses writes after deletion", async () =>
   });
 });
 
-it("keeps active_version downgrade-safe when an older Host bumps latest_version", async () => {
-  await withStore(async ({ store, database, publisher, scope }) => {
+it("activates a new publication after the current version was rolled back", async () => {
+  await withStore(async ({ store, publisher, scope }) => {
     const v1 = await store.commit({
       scope,
       name: "Downgrade Safe",
@@ -233,28 +233,13 @@ it("keeps active_version downgrade-safe when an older Host bumps latest_version"
     await store.rollback(publisher.userId, v1.appId, 1);
     expect((await store.get(publisher.userId, v1.appId)).version.version).toBe(1);
 
-    // Simulate an older Host that only knows latest_version publishing v3 without touching active_version.
-    await database
-      .insertInto("appVersions")
-      .values({
-        appId: v1.appId,
-        version: 3,
-        sha256: "3".repeat(64),
-        sizeBytes: 44,
-        bundle: null,
-        server: null,
-        createdByRun: scope.runId,
-        publishKey: "ds-v3-old-host",
-        createdAt: new Date(),
-      })
-      .execute();
-    await database
-      .updateTable("apps")
-      .set({ latestVersion: 3 })
-      .where("id", "=", v1.appId)
-      .execute();
-
-    // New Host sees active_version_base (2) !== latest_version (3) and serves v3 instead of stale v1.
+    await store.commit({
+      scope,
+      appId: v1.appId,
+      name: "Downgrade Safe",
+      publishKey: "ds-v3",
+      html: { sha256: "3".repeat(64), sizeBytes: 44 },
+    });
     const fetched = await store.get(publisher.userId, v1.appId);
     expect(fetched.version.version).toBe(3);
     expect(fetched.latestVersion).toBe(3);

@@ -61,10 +61,7 @@ export type AdministrationDependencies = Pick<
   | "deviceDrivers"
 > & {
   readonly reconcileIdleCompaction?: () => Promise<void>;
-  readonly integrations: Pick<
-    HostServerDependencies["integrations"],
-    "devices" | "localServerRegistry" | "continuations"
-  >;
+  readonly integrations: Pick<HostServerDependencies["integrations"], "devices" | "continuations">;
 };
 const coreTypes = [
   "viewer.timeZone.update",
@@ -110,7 +107,6 @@ export const agentAdministrationTypes: ReadonlySet<string> = new Set([
   ...coreTypes,
   "browser.site.remove",
   "channel.connection.status.set",
-  "plugin.remove",
   "integration.grant.revoke",
   "integration.disconnect",
 ]);
@@ -320,17 +316,12 @@ export class AdministrationService {
     const dependencies = this.dependencies;
     if (isDeviceAdministrationCommand(command)) {
       const result = await executeDeviceAdministration(
-        {
-          devices: dependencies.integrations.devices,
-          localServers: dependencies.integrations.localServerRegistry,
-        },
+        { devices: dependencies.integrations.devices },
         actor,
         command,
         command.idempotencyKey,
         administration,
       );
-      if (command.type.startsWith("plugin."))
-        dependencies.realtime.publishConnectionsChanged(userId);
       return result;
     }
     switch (command.type) {

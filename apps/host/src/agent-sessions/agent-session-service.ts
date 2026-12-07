@@ -8,12 +8,10 @@ import {
   agentOperationEndingSentence,
   agentOperationEndingWords,
   agentOperationHoldMs,
-  agentOperationGrantTarget,
   agentSessionIdleMs,
   refused,
   requestOperationCallsMaxLength,
   threadAccessModeAtMost,
-  type AgentGrantTarget,
   type AgentOperationDecision,
   type AgentOperationEnding,
   type AgentOperationId,
@@ -32,7 +30,7 @@ import {
 } from "@opensteer/core";
 import {
   admitAgentOperation,
-  PluginRegistryStore,
+  agentOperationGrantTarget,
   admitExecution,
   askForAgentOperation,
   beginAgentSession,
@@ -57,6 +55,7 @@ import {
   type AgentOperationRow,
   type BrowserPoolTargetIdentity,
   type ExecutionAuthority,
+  type ExecutionGrantTarget,
   type OpensteerStore,
 } from "@opensteer/database";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
@@ -514,24 +513,6 @@ export class AgentSessionService {
       );
     if (!operation.target && operation.effect !== "read")
       throw new Error("An effect needs a concrete target");
-    const originalTarget = operation.target;
-    if (
-      originalTarget?.grant.kind === "plugin" &&
-      originalTarget.grant.target.kind === "local-server"
-    ) {
-      const { serverId } = originalTarget.grant.target;
-      const pluginId = await new PluginRegistryStore(this.#store.database).localServerId(serverId);
-      if (!pluginId)
-        throw new OpensteerError({ code: "not_found", message: "Operation is unavailable." });
-      operation = {
-        ...operation,
-        target: {
-          ...originalTarget,
-          serverId,
-          grant: { kind: "plugin", target: { kind: "installed", pluginId } },
-        },
-      };
-    }
     const argumentDigest = operationArgumentDigest(operation.tool, operation.input);
     const existing = await findAgentOperation(this.#store.database, {
       userId: operation.ownerUserId,
@@ -884,7 +865,7 @@ export class AgentSessionService {
 
   async #admitStoredTarget(
     operation: Pick<DirectOperation<unknown>, "ownerUserId" | "agentConnectionId">,
-    storedTarget: AgentGrantTarget,
+    storedTarget: ExecutionGrantTarget,
   ): Promise<ExecutionAuthority> {
     let execution: ExecutionAuthority;
     try {

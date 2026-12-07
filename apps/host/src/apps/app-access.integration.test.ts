@@ -9,11 +9,11 @@ import { parseHostConfig } from "@opensteer/config";
 import {
   createId,
   type AgentGrant,
-  type App,
   type ThreadAccessMode,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
+import type { InstalledPluginView } from "@opensteer/protocol";
 import {
   DeployHostedAppMetadataSchema,
   HostedAppIdSchema,
@@ -320,11 +320,11 @@ it("publishes and shares a static app through Opensteer cloud while keeping the 
     const read = async () => {
       const answered = await host.app.inject({
         method: "GET",
-        url: `/v1/rpc/apps.get?input=${encodeURIComponent(JSON.stringify({ appId }))}`,
+        url: `/v1/rpc/plugins.get?input=${encodeURIComponent(JSON.stringify({ pluginId: appId }))}`,
         headers: { ...throughProxy, origin: home, cookie: session },
       });
       expect(answered.statusCode, answered.body).toBe(200);
-      return answered.json<{ data: App }>().data;
+      return answered.json<{ data: InstalledPluginView }>().data;
     };
 
     // Link an active Opensteer Account row so the Host can mint publish tokens.
@@ -380,33 +380,31 @@ it("publishes and shares a static app through Opensteer cloud while keeping the 
     const appHost = `${appOriginKey(appId)}.${suffix}`;
 
     expect(await read()).toMatchObject({
-      shared: false,
-      access: { available: false, hostedAvailable: true, entries: [] },
+      share: { available: false, hostedAvailable: true, entries: [] },
     });
 
     // Publish the static app to Opensteer cloud synchronously, then mint a share link.
-    await person({ type: "app.host.deploy", appId });
+    await person({ type: "plugins.hosted.deploy", pluginId: appId });
     const grantCommand = {
-      type: "app.access.grant",
-      appId,
+      type: "plugins.share.grant",
+      pluginId: appId,
       kind: "link",
       idempotencyKey: randomUUID(),
     };
     const granted = await person<Record<string, unknown>>(grantCommand);
     expect(granted).toEqual({
-      type: "app.access.grant",
-      appId,
+      type: "plugins.share.grant",
+      pluginId: appId,
       shared: true,
       accessId: expect.any(String),
       createdAt: expect.any(String),
       expiresAt: null,
-      next: "The person copies the link from this app's Share control in Opensteer.",
+      next: "The person copies the link from this plugin's Share control in Opensteer.",
     });
     const viewed = await read();
-    expect(viewed.shared).toBe(true);
     expect(viewed.hosted?.kind).toBe("static");
     expect(viewed.hosted?.status).toBe("live");
-    expect(viewed.access?.entries).toEqual([
+    expect(viewed.share?.entries).toEqual([
       expect.objectContaining({
         accessId: granted.accessId,
         link: expect.stringMatching(
@@ -419,7 +417,7 @@ it("publishes and shares a static app through Opensteer cloud while keeping the 
     ]);
 
     // The Home's own gateway stays 100% private: visitors with or without share tokens get 403.
-    const link = new URL(viewed.access!.entries[0]!.link);
+    const link = new URL(viewed.share!.entries[0]!.link);
     const visitorOnHome = await host.app.inject({
       method: "GET",
       url: link.pathname + link.search,
@@ -428,10 +426,14 @@ it("publishes and shares a static app through Opensteer cloud while keeping the 
     expect(visitorOnHome.statusCode).toBe(403);
 
     // Revoking makes it private again.
-    const revokeCommand = { type: "app.access.revoke", appId, idempotencyKey: randomUUID() };
+    const revokeCommand = {
+      type: "plugins.share.revoke",
+      pluginId: appId,
+      idempotencyKey: randomUUID(),
+    };
     const revoked = await person<{ revoked: number }>(revokeCommand);
     expect(revoked).toMatchObject({ revoked: 1 });
-    expect(await read()).toMatchObject({ shared: false, access: { entries: [] } });
+    expect(await read()).toMatchObject({ share: { entries: [] } });
 
     // A connected agent with everything: a link would outlive its Disconnect, so the person is
     // asked, in plain words; approving does exactly that, as the person's act.
@@ -461,7 +463,7 @@ it("publishes and shares a static app through Opensteer cloud while keeping the 
     const everything = await connect({ scope: "everything" });
     const asked = await everything.callTool({
       name: "opensteer_command",
-      arguments: { command: { type: "app.access.grant", appId, kind: "link" } },
+      arguments: { command: { type: "plugins.share.grant", pluginId: appId, kind: "link" } },
     });
     expect(asked.structuredContent).toMatchObject({ status: "pending" });
     const request = await waitForValue(
@@ -474,25 +476,27 @@ it("publishes and shares a static app through Opensteer cloud while keeping the 
           .executeTakeFirst()) ?? undefined,
     );
     expect(JSON.stringify(request.presentation)).toContain(
-      "Share an app with anyone who has the link: “Trip budget”",
+      "Share a plugin's page with anyone who has the link: “Trip budget”",
     );
-    expect(JSON.stringify(request)).toContain("Anyone who has the link could open this app");
-    expect((await read()).shared).toBe(false);
+    expect(JSON.stringify(request)).toContain(
+      "Anyone who has the link could open this plugin's page",
+    );
+    expect((await read()).share?.entries).toEqual([]);
     await person({
       type: "request.command.approve",
       requestId: request.id,
       expectedRevision: (await host.store.requests.revision(request.id))!,
     });
     const approved = await read();
-    expect(approved.access?.entries).toEqual([
+    expect(approved.share?.entries).toEqual([
       expect.objectContaining({ grantedBy: { kind: "person" } }),
     ]);
     cloud.mockClear();
     expect(await person(grantCommand)).toEqual(granted);
     expect(await person(revokeCommand)).toEqual(revoked);
     expect(cloud).not.toHaveBeenCalled();
-    expect((await read()).access?.entries).toEqual(approved.access?.entries);
-    const approvedLink = new URL(approved.access!.entries[0]!.link);
+    expect((await read()).share?.entries).toEqual(approved.share?.entries);
+    const approvedLink = new URL(approved.share!.entries[0]!.link);
     // No record holds a link: not the approved Request, its outcome or any message of a task.
     const value = approvedLink.searchParams.get("opensteer-share")!;
     for (const table of ["requests", "messages", "commands", "command_attempts"] as const) {
@@ -506,11 +510,11 @@ it("publishes and shares a static app through Opensteer cloud while keeping the 
     const selected = await connect({ scope: "selected", tasks: true, resources: [] } as never);
     const outside = await selected.callTool({
       name: "opensteer_command",
-      arguments: { command: { type: "app.access.revoke", appId } },
+      arguments: { command: { type: "plugins.share.revoke", pluginId: appId } },
     });
     expect(outside.isError).toBe(true);
     expect(JSON.stringify(outside)).toContain("not_found");
-    expect((await read()).shared).toBe(true);
+    expect((await read()).share?.entries).toHaveLength(1);
   } finally {
     for (const done of close) await done();
     await database.drop();
@@ -571,35 +575,45 @@ it("puts your own agents' sharing through the one door, and refuses it without a
       owner,
       "Local page",
     );
-    const grant = { command: { type: "app.access.grant", appId, kind: "link" } };
+    const grant = { command: { type: "plugins.share.grant", pluginId: appId, kind: "link" } };
 
     // The person: refused, in one sentence; the person's read says sharing is not available.
     await expect(
       testRpcData(
         host.origin,
         "commands.dispatch",
-        { type: "app.access.grant", idempotencyKey: randomUUID(), appId, kind: "link" } as never,
+        {
+          type: "plugins.share.grant",
+          idempotencyKey: randomUUID(),
+          pluginId: appId,
+          kind: "link",
+        },
         { headers: host.ownerHeaders },
       ),
     ).rejects.toThrow(JSON.stringify(signInRequired).slice(1, -1));
     expect(
-      await testRpcData(host.origin, "apps.get", { appId }, { headers: host.ownerHeaders }),
+      await testRpcData(
+        host.origin,
+        "plugins.get",
+        { pluginId: appId },
+        { headers: host.ownerHeaders },
+      ),
     ).toMatchObject({
-      shared: false,
-      access: { available: false, hostedAvailable: false, entries: [] },
+      share: { available: false, hostedAvailable: false, entries: [] },
     });
 
     // Full access: admitted now, so its handler answers, with the same sentence; revoking acts.
     const full = await runFor("full-access", "share-full");
     const listed = await full.callTool({
       name: "opensteer_commands",
-      arguments: { family: "tabs-apps" },
+      arguments: { family: "plugins" },
     });
     expect((listed.structuredContent as { commands?: unknown } | undefined)?.commands).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ type: "app.access.grant", answer: "now" }),
-        expect.objectContaining({ type: "app.access.revoke", answer: "now" }),
-        expect.objectContaining({ type: "app.host.cancel", answer: "now" }),
+        // A plugin outside the agent's own lineage is asked for: the listing names both.
+        expect.objectContaining({ type: "plugins.share.grant", answer: "now or ask" }),
+        expect.objectContaining({ type: "plugins.share.revoke", answer: "now" }),
+        expect.objectContaining({ type: "plugins.hosted.cancel", answer: "now" }),
       ]),
     );
     const refused = await full.callTool({ name: "opensteer_command", arguments: grant });
@@ -609,26 +623,20 @@ it("puts your own agents' sharing through the one door, and refuses it without a
       (
         await full.callTool({
           name: "opensteer_command",
-          arguments: { command: { type: "app.access.revoke", appId } },
+          arguments: { command: { type: "plugins.share.revoke", pluginId: appId } },
         })
       ).structuredContent,
-    ).toMatchObject({ status: "done", result: { type: "app.access.revoke", revoked: 0 } });
-    // Its list of apps says whether each is shared, and nothing more.
-    const apps = await full.callTool({ name: "app_list", arguments: {} });
-    expect(apps.structuredContent).toMatchObject({
-      apps: [expect.objectContaining({ appId, shared: false })],
-    });
-    expect(JSON.stringify(apps)).not.toContain('"access"');
+    ).toMatchObject({ status: "done", result: { type: "plugins.share.revoke", revoked: 0 } });
 
     // Supervised: the grant waits for the person, as the table's face says.
     const supervised = await runFor("approval-required", "share-supervised");
     const marked = await supervised.callTool({
       name: "opensteer_commands",
-      arguments: { family: "tabs-apps" },
+      arguments: { family: "plugins" },
     });
     expect((marked.structuredContent as { commands?: unknown } | undefined)?.commands).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ type: "app.access.grant", answer: "ask" }),
+        expect.objectContaining({ type: "plugins.share.grant", answer: "ask" }),
       ]),
     );
     const held = supervised.callTool({ name: "opensteer_command", arguments: grant });
@@ -642,7 +650,7 @@ it("puts your own agents' sharing through the one door, and refuses it without a
           .executeTakeFirst()) ?? undefined,
     );
     expect(JSON.stringify(request.presentation)).toContain(
-      "Share an app with anyone who has the link: “Local page”",
+      "Share a plugin's page with anyone who has the link: “Local page”",
     );
     await testRpcData(
       host.origin,
@@ -657,14 +665,14 @@ it("puts your own agents' sharing through the one door, and refuses it without a
       { headers: host.ownerHeaders },
     );
     expect((await held).isError).not.toBe(true);
-    expect(await host.store.database.selectFrom("appAccess").select("id").execute()).toEqual([]);
+    expect(await host.store.database.selectFrom("pluginAccess").select("id").execute()).toEqual([]);
   } finally {
     for (const done of close) await done();
     await database.drop();
   }
 });
 
-/** A page app as `app_publish` leaves it: its version committed, its bytes in the Home's store. */
+/** A page app as a publication leaves it: its version committed, its bytes in the Home's store. */
 async function publishPage(
   database: Kysely<DatabaseSchema>,
   dataDirectory: string,
@@ -678,34 +686,46 @@ async function publishPage(
   await writeFile(join(directory, sha256), bytes, { mode: 0o600 });
   const appId = `app_${randomUUID()}`;
   const now = new Date();
-  await database
-    .insertInto("apps")
-    .values({
-      id: appId as never,
-      ownerId: owner.ownerId,
-      computerId: owner.agentHomeComputerId as never,
-      threadId: null,
-      runId: null,
-      name,
-      creationKey: null,
-      latestVersion: 1,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .execute();
-  await database
-    .insertInto("appVersions")
-    .values({
-      appId,
-      version: 1,
-      sha256,
-      sizeBytes: bytes.byteLength,
-      server: null,
-      createdByRun: null,
-      publishKey: `publish-${randomUUID()}`,
-      createdAt: now,
-    })
-    .execute();
+  await database.transaction().execute(async (tx) => {
+    await tx
+      .insertInto("plugins")
+      .values({
+        id: appId as never,
+        ownerId: owner.ownerId,
+        source: { kind: "app", computerId: owner.agentHomeComputerId },
+        namespace: null,
+        description: null,
+        originConnectionId: null,
+        activeVersion: 1,
+        activeVersionBase: null,
+        threadId: null,
+        runId: null,
+        name,
+        creationKey: null,
+        latestVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await tx
+      .insertInto("pluginVersions")
+      .values({
+        pluginId: appId,
+        version: 1,
+        sandbox: null,
+        pages: { sha256, sizeBytes: bytes.byteLength },
+        pageSource: "pages",
+        packageDigest: null,
+        packageFormat: null,
+        packageManifest: null,
+        publishCallerKey: null,
+        server: null,
+        createdByRun: null,
+        publishKey: `publish-${randomUUID()}`,
+        createdAt: now,
+      })
+      .execute();
+  });
   return appId;
 }
 

@@ -97,7 +97,10 @@ import { AgentHomeFiles } from "../threads/agent-home-files.js";
 import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import { HostOutputImageStore } from "../threads/host-output-images.js";
 import {
+  admitPluginSchedule,
   findPersonalSettings,
+  scheduleRequestsDecided,
+  settlePluginSchedule,
   personalSettings,
   reportAgentHomeSettings,
   reportAgentHomeSkills,
@@ -140,6 +143,7 @@ import {
   type EnvironmentId,
   type RunId,
   type RunnerId,
+  type AgentSessionId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -678,6 +682,8 @@ export async function createHostRuntime(
     // Only the Host knows the origin its own web app answers on, so it is the
     // Host that teaches the store how to name a Thread in a channel message.
     let tabs: TabService | undefined;
+    /** The plugin side of tabs: built after tabs, read only when a plugin tab is shown. */
+    let pluginTabPages: Pick<PluginOwnerApi, "pageState"> | undefined;
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
     let agentSessionsLate: AgentSessionService | undefined;
     let apps: AppService | undefined;
@@ -834,13 +840,30 @@ export async function createHostRuntime(
       listHarnessCatalogs: store.listHarnessCatalogs.bind(store),
     };
     const pluginSettings = new PluginSettingsStore(database);
-    const pluginsChanged = (_owner?: UserId, change?: PluginChange) =>
-      announceResources(
-        ...(change?.categories?.map((category) => pluginCategoryResources[category]) ?? ["plugin"]),
-      );
+    /**
+     * One plugin change notice for every backing: the plugins whose records changed, and those
+     * whose served page changed and reloads. A change that names no plugin rereads every one.
+     */
+    const pluginsNoticed = (viewers: readonly UserId[], change: PluginChange = {}) => {
+      // A plugin's tab shows its page: a change to the plugin is a change to its tab.
+      tabs?.pluginsChanged(change.pluginIds ?? []);
+      if (!viewers.length) return;
+      realtime.sendToUsers([...viewers], {
+        type: "host.plugins-changed",
+        ...(change.pluginIds ? { pluginIds: change.pluginIds } : {}),
+        ...(change.viewPluginIds ? { viewPluginIds: change.viewPluginIds } : {}),
+      });
+    };
+    const pluginsChanged = (owner?: UserId, change?: PluginChange) => {
+      if (change?.categories)
+        announceResources(
+          ...change.categories.map((category) => pluginCategoryResources[category]),
+        );
+      else pluginsNoticed(owner ? [owner] : [], change);
+    };
     const notices = createPluginChangeNotices(
       (target) => pluginSettings.affectedViewers(target),
-      () => pluginsChanged(),
+      (viewers) => pluginsNoticed(viewers),
     );
     pluginChangeNotices = notices;
     const connectionStore = new AgentConnectionStore(database);
@@ -1802,6 +1825,24 @@ export async function createHostRuntime(
       owner: "personal",
       agentWorkStopped: hostingComputerStopped,
       authorize: (input, signal) => pluginAuthority.authorize(input, signal),
+      schedules: {
+        admit: async (input, process) => {
+          const settings = await findPersonalSettings(database);
+          if (!settings) return "decline";
+          try {
+            return await admitPluginSchedule(database, settings.ownerId, input, process);
+          } catch (error) {
+            app.log.error(
+              { err: error, scheduleRunId: input.id },
+              "Scheduled plugin admission failed",
+            );
+            throw error;
+          }
+        },
+        decided: (runs) => scheduleRequestsDecided(database, runs),
+        settled: ({ runId, outcome, answered, reason }) =>
+          settlePluginSchedule(database, runId, outcome, answered, reason),
+      },
       oauthConfiguration: (linked) =>
         pluginOAuth ? pluginOAuth.configuration(linked) : Promise.resolve({ clients: [] }),
       oauthBroker: (operation, input) => {
@@ -1984,7 +2025,9 @@ export async function createHostRuntime(
       pages: browser.pageTabs,
       nativeTargets: nativeTabs,
       deviceNativeTargets: nativeTabs,
-      apps: { get: (owner, id) => requiredService(apps, "Apps").get(owner, id) },
+      plugins: {
+        page: (owner, id) => requiredService(pluginTabPages, "Plugins").pageState(owner, id),
+      },
       computer: async (owner, id, db) => {
         const computer = await tabComputer(owner, id, db);
         return {
@@ -3165,7 +3208,7 @@ export async function createHostRuntime(
             tabs?.changed();
             void apps
               ?.onRunnerConnected(identity.runnerId)
-              .then(() => settlePluginPublications?.())
+              .then((appConnected) => (appConnected ? settlePluginPublications?.() : undefined))
               .catch((error) => app.log.warn({ err: error }, "App reconciliation failed"));
             notices.notify({ runnerId: identity.runnerId });
             // macOS applies a Full Disk Access grant only once the app has quit
@@ -3935,7 +3978,7 @@ export async function createHostRuntime(
         dispatchAppChange(
           {
             notifyRealtime: (ownerId, message) => realtime.sendToUsers([ownerId], message),
-            notifyTabs: (appIds) => tabs?.appsChanged(appIds),
+            notifyTabs: (pluginIds) => tabs?.pluginsChanged(pluginIds),
             announceTabResource: () => announceResources("tab"),
           },
           owner,
@@ -4037,11 +4080,7 @@ export async function createHostRuntime(
           channels: { service: channels, relay: messagingRelay },
           realtime,
           reconcileIdleCompaction: () => idleCompactionService?.reconcile() ?? Promise.resolve(),
-          integrations: {
-            continuations,
-            devices,
-            localServerRegistry,
-          },
+          integrations: { continuations, devices },
         },
         (id) => administrationCatalogs?.schedule(id),
       ),
@@ -4054,23 +4093,21 @@ export async function createHostRuntime(
         (await personalSettings(database)).ownerId,
         { temporaryExpiry: { connectionGeneration } },
       );
-    const pluginRegistry = new PluginRegistryStore(database, runnerActivity);
+    const pluginCatalog = new PluginRegistryStore(database, runnerActivity);
     const pluginPages = new PluginPages({
       service: pluginService,
-      registry: pluginRegistry,
+      registry: pluginCatalog,
       assertOwner: (userId) => requirePersonalOwner(database, userId),
-      access: async (userId, plugin) =>
-        (await pluginAgentStore.settings(userId)).find((row) => row.pluginId === plugin)?.access ??
-        "all",
       staticPages: {
-        find: (user, plugin, version) => pluginRegistry.staticPage(user, plugin, version),
+        find: (user, plugin, version) => pluginCatalog.staticPage(user, plugin, version),
         respond: (input, page, token) => apps.staticPageResponse(input, page, token),
       },
       serverPages: {
-        find: (user, plugin, version) => pluginRegistry.serverPage(user, plugin, version),
+        find: (user, plugin, version) => pluginCatalog.serverPage(user, plugin, version),
         respond: (input, user, server, version) =>
           apps.componentPageResponse(input, user, server, version),
       },
+      apps,
     });
     const pluginTools = new PluginToolHandlers({
       service: pluginService,
@@ -4078,14 +4115,12 @@ export async function createHostRuntime(
       authority: pluginAuthority,
       executions: pluginExecutions,
       sessions: () => agentSessions,
+      command: (call) => commandTools.opensteer_command(call),
       store,
       settings: pluginAgentStore,
       removed: (plugin) => pluginPages.forget(plugin),
       changed: pluginsChanged,
-      folder: async (caller, directory) => {
-        requirePluginRun(caller);
-        return withFolderPluginPackage({ directory, files, install: pluginSourceFiles });
-      },
+      owner: () => pluginOwnerApi,
       exportFiles: async (caller, directory, source, authorize, signal) => {
         requirePluginRun(caller);
         await exportPluginSource(files, directory, source.files, authorize, signal);
@@ -4100,9 +4135,9 @@ export async function createHostRuntime(
         connectionMaintenance?.wake();
       },
       call: (owner, input, signal) => pluginExecutions!.callOwner(owner, input, signal),
-      registry: pluginRegistry,
+      registry: pluginCatalog,
       published: {
-        registry: pluginRegistry,
+        registry: pluginCatalog,
         apps,
         servers: localServers,
         packages: localServerRegistry,
@@ -4119,7 +4154,9 @@ export async function createHostRuntime(
       cancelPlugin: (owner, plugin) =>
         pluginExecutions?.cancelPlugin(owner, plugin) ?? Promise.resolve(),
       changed: pluginsChanged,
+      pagePublished: () => personalTelemetry?.emitFeature("app_publish"),
     });
+    pluginTabPages = pluginOwnerApi;
     await pluginOwnerApi.recoverServerPublications();
     settlePluginPublications = () => pluginOwnerApi.settleServerPublications();
     pluginOAuth = new PluginOAuthService({
@@ -4199,6 +4236,34 @@ export async function createHostRuntime(
       },
       onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
     });
+    const tabTools = new TabToolHandlers(
+      tabs,
+      agentSessions,
+      (owner, grant) => grantedDeviceApprovals(store.database, owner, grant),
+      async (sessionId) =>
+        (
+          await database
+            .selectFrom("agentSessions")
+            .select("threadId")
+            .where("id", "=", sessionId as AgentSessionId)
+            .executeTakeFirst()
+        )?.threadId,
+    );
+    const commandTools = new CommandTools({
+      database,
+      reads: () => personReadHandlers,
+      registry: agentCommandRegistry(
+        administration.service,
+        triggerTools,
+        ui,
+        pluginOwnerApi,
+        tabTools,
+      ),
+      requests: () => commandRequestsForTools,
+      sessions: agentSessions,
+      administration,
+      secretDigestKey: commandSecretDigestKey,
+    });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
       connectedAgentActivity,
       connectionPasswords: () => {
@@ -4226,27 +4291,9 @@ export async function createHostRuntime(
       store,
       handlers: agentToolHandlers({
         administration,
-        commands: new CommandTools({
-          database,
-          reads: () => personReadHandlers,
-          registry: agentCommandRegistry(
-            administration.service,
-            triggerTools,
-            apps,
-            ui,
-            pluginOwnerApi,
-          ),
-          requests: () => commandRequestsForTools,
-          sessions: agentSessions,
-          administration,
-          secretDigestKey: commandSecretDigestKey,
-        }),
+        commands: commandTools,
         plugins: pluginTools,
-        localServers: localServerRegistry,
-        apps,
-        tabs: new TabToolHandlers(tabs, agentSessions, (owner, grant) =>
-          grantedDeviceApprovals(store.database, owner, grant),
-        ),
+        tabs: tabTools,
         discoverSources: { tabs, browserSources, store },
         browser: new BrowserToolHandlers({
           sessions: agentSessions,

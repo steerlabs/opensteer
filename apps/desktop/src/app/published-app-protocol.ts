@@ -6,6 +6,8 @@ import {
 import type { DesktopHostTransport } from "../connections/host-transport.js";
 import { desktopAppOrigin, type DesktopProtocolRegistrar } from "./app-protocol.js";
 
+const pluginPagePrefix = "/v1/plugin-pages/";
+
 export function isPublishedAppUrl(value: string): boolean {
   try {
     return appPath(new URL(value)) !== null;
@@ -23,8 +25,8 @@ function appPath(url: URL): string | null {
     url.password
   )
     return null;
-  const path = `${url.pathname}${url.search}`;
-  if (!/^\/v1\/apps\/app_[0-9a-f-]{36}\/(light|dark)\/[A-Za-z0-9_-]{43}\//u.test(path)) return null;
+  if (!/^\/v1\/plugin-pages\/[^/]{1,200}\/(light|dark)\/[A-Za-z0-9_-]{43}\//u.test(url.pathname))
+    return null;
   for (const part of url.pathname.split("/")) {
     let decoded: string;
     try {
@@ -34,7 +36,7 @@ function appPath(url: URL): string | null {
     }
     if (decoded === "." || decoded === ".." || /[\\/\0\r\n]/u.test(decoded)) return null;
   }
-  return path;
+  return `${url.pathname}${url.search}`;
 }
 
 export function createPublishedAppProtocolHandler(
@@ -85,7 +87,7 @@ export function createPublishedAppProtocolHandler(
       );
       responseHeaders.delete("x-frame-options");
       const location = responseHeaders.get("location");
-      if (location && location.startsWith("/v1/apps/"))
+      if (location && location.startsWith(pluginPagePrefix))
         responseHeaders.set("location", `${appFrameScheme}://view${location}`);
       return new Response(
         [204, 205, 304].includes(result.status) || request.method === "HEAD" ? null : result.body,

@@ -4,12 +4,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ComputerAppHub } from "../apps/host/src/computer-apps/computer-app-hub.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ComputerUseBridgeError, createHelperAppProvider } from "../apps/runner/src/index.js";
-import { TriggerStore } from "../packages/database/src/index.js";
+import { PluginRegistryStore, TriggerStore } from "../packages/database/src/index.js";
 import { DeviceToolHandlers } from "../apps/host/src/mcp/handlers/devices.js";
 import { AccessRequests } from "../apps/host/src/devices/access-requests.js";
 import { deviceDefinitions } from "../packages/integration-catalog/src/devices.js";
 import type { AgentCaller } from "../apps/host/src/mcp/agent-caller.js";
-import type { ThreadId } from "../packages/core/src/index.js";
+import { DeviceIdSchema, RequestIdSchema, type ThreadId } from "../packages/core/src/index.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import {
@@ -456,7 +456,7 @@ return { found, described, refused };`,
     // The list counts a local tool's tools; its own page reads them.
     const calendarTool = await testRpcData(
       host.origin,
-      "plugins.local.get",
+      "devices.data-tools.get",
       { id: `app_device_${calendar.connection.id}` },
       { headers: host.ownerHeaders },
     );
@@ -518,7 +518,7 @@ return { found, described, refused };`,
     expect(
       await testRpcData(
         host.origin,
-        "plugins.local.get",
+        "devices.data-tools.get",
         { id: reminderPlugin },
         { headers: host.ownerHeaders },
       ),
@@ -535,7 +535,7 @@ return { found, described, refused };`,
     expect(
       await testRpcData(
         host.origin,
-        "plugins.local.get",
+        "devices.data-tools.get",
         { id: reminderPlugin },
         { headers: host.ownerHeaders },
       ),
@@ -618,7 +618,7 @@ return { found, described, refused };`,
     await pluginPath(gateway, "list_events", "list_events");
     const page = { events: [{ id: "E1" }], nextCursor: null };
     helper.answer = () => page;
-    const caller = await triggerCaller(host, hosting, run.threadId);
+    const { caller, mcp } = await triggerCaller(host, hosting, run.threadId);
     const result = await host.runtime.pluginTools!.handlers().plugin_execute!({
       caller,
       operationKey: "trigger-device-call",
@@ -641,39 +641,79 @@ return { found, described, refused };`,
         store: devices.store,
       }),
     });
+    // The person's own server on the hosting computer: a plugin this Trigger may ask to change.
     expect(
-      await gateway.call("local_server_add", {
-        name: "policy-fixture",
-        computerId: computer.runnerId,
-        launch: { command: "node", args: ["fixture-server.js"] },
-      }),
+      await host.runtime.localServers.add(
+        { userId: host.ownerId, threadId: run.threadId },
+        {
+          name: "policy-fixture",
+          computerId: DeviceIdSchema.parse(computer.runnerId),
+          launch: { command: "node", args: ["fixture-server.js"] },
+        },
+        randomUUID(),
+      ),
     ).toMatchObject({ server: { name: "policy-fixture" } });
-    for (const [operationKey, target] of [
-      ["trigger-calendar-access", { dataApp: "calendar" }],
-      ["trigger-server-access", { server: "policy-fixture" }],
-    ] as const) {
-      const call = {
-        caller,
-        operationKey,
-        input: { ...target, access: "read-write", reason: "Use this tool on the morning schedule" },
-      } as const;
-      const asked = await handlers.app_access_request(call);
-      expect(asked).toMatchObject({
-        kind: "integration.access",
-        status: "pending",
-        replayed: false,
-        next: expect.stringContaining("A later occurrence can check access"),
-      });
-      expect(await handlers.app_access_request(call)).toMatchObject({
-        requestId: asked.requestId,
-        replayed: true,
-        status: "pending",
-      });
+    const call = {
+      caller,
+      operationKey: "trigger-calendar-access",
+      input: {
+        dataApp: "calendar",
+        access: "read-write",
+        reason: "Use this tool on the morning schedule",
+      },
+    } as const;
+    const asked = await handlers.app_access_request(call);
+    expect(asked).toMatchObject({
+      kind: "integration.access",
+      status: "pending",
+      replayed: false,
+      next: expect.stringContaining("A later occurrence can check access"),
+    });
+    expect(await handlers.app_access_request(call)).toMatchObject({
+      requestId: asked.requestId,
+      replayed: true,
+      status: "pending",
+    });
+
+    const database = host.store.database;
+    const servers = await host.runtime.localServers.options.store.localMcp.list();
+    const pluginId = await new PluginRegistryStore(database).localServerId(
+      servers.find(({ pluginName }) => pluginName === "policy-fixture")!.id,
+    );
+    expect(pluginId).toBeDefined();
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "plugins.access.set",
+        idempotencyKey: randomUUID(),
+        pluginId: pluginId!,
+        access: "off",
+      },
+      { headers: host.ownerHeaders },
+    );
+    const triggerGateway = await integrationGateway(mcp);
+    closers.unshift(() => triggerGateway.close());
+    const command = {
+      command: { type: "plugins.access.set", pluginId, access: "all" },
+      reason: "Use this tool on the morning schedule",
+    };
+    const proposal = await triggerGateway.call("opensteer_command", command);
+    expect(proposal).toMatchObject({
+      status: "pending",
+      requestId: expect.any(String),
+      next: expect.stringContaining("The person decides in Opensteer"),
+    });
+    expect(await triggerGateway.call("opensteer_command", command)).toMatchObject({
+      requestId: proposal.requestId,
+      status: "pending",
+    });
+    for (const requestId of [asked.requestId!, RequestIdSchema.parse(proposal.requestId)]) {
       expect(
-        await host.store.database
+        await database
           .selectFrom("requests")
           .select(["originatingOccurrenceId", "originatingRunId", "mode"])
-          .where("id", "=", asked.requestId!)
+          .where("id", "=", requestId)
           .executeTakeFirstOrThrow(),
       ).toEqual({
         originatingOccurrenceId: caller.program.occurrenceId,
@@ -681,10 +721,10 @@ return { found, described, refused };`,
         mode: "durable",
       });
       expect(
-        await host.store.database
+        await database
           .selectFrom("requestContinuations")
           .select("status")
-          .where("requestId", "=", asked.requestId!)
+          .where("requestId", "=", requestId)
           .executeTakeFirst(),
       ).toBeUndefined();
     }
@@ -720,7 +760,11 @@ async function triggerCaller(
     readonly type: string;
     readonly command?: {
       readonly type: string;
-      readonly context?: { readonly executionGeneration: number; readonly triggerId: string };
+      readonly context?: {
+        readonly executionGeneration: number;
+        readonly triggerId: string;
+        readonly mcp: { readonly token: string; readonly url: string };
+      };
     };
   };
   const dispatched = waitForMessage(hosting.primary.socket, (message) => {
@@ -741,7 +785,7 @@ async function triggerCaller(
   const runnerId = hosting.runnerId;
   const runnerBootId = hosting.primary.bootId;
   const now = Math.floor(Date.now() / 1000);
-  return {
+  const caller = {
     kind: "program" as const,
     key: `trigger:${occurrence.id}`,
     userId: host.ownerId,
@@ -763,4 +807,5 @@ async function triggerCaller(
       threadId: anchor.id,
     },
   } satisfies AgentCaller;
+  return { caller, mcp: started.mcp };
 }

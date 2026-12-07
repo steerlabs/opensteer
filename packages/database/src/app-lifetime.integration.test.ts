@@ -122,7 +122,7 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
       });
     const secondPage = await page();
     if (secondPage.kind !== "page") throw new Error("Expected app history");
-    const projection = secondPage.items.find((item) => item.kind === "app");
+    const projection = secondPage.items.find((item) => item.kind === "plugin");
     expect(projection).toMatchObject({
       id: `app:${reservation.appId}`,
       version: 2,
@@ -139,11 +139,11 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
     expect(third.version).toBe(3);
     const latest = await page();
     if (latest.kind !== "page" || !projection) throw new Error("Expected latest app card");
-    const cards = latest.items.filter((item) => item.kind === "app");
+    const cards = latest.items.filter((item) => item.kind === "plugin");
     expect(cards).toEqual([
       expect.objectContaining({
         id: projection.id,
-        appId: reservation.appId,
+        pluginId: reservation.appId,
         version: 3,
         view: { title: "Budget 3" },
       }),
@@ -173,7 +173,7 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
       limit: 3,
     });
     if (overlap.kind !== "page") throw new Error("Expected overlapping app history");
-    expect(overlap.items.filter((item) => item.kind === "app")).toEqual(cards);
+    expect(overlap.items.filter((item) => item.kind === "plugin")).toEqual(cards);
     const again = await store.prepareServer({
       scope,
       appId: reservation.appId,
@@ -214,7 +214,7 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
       server: { port: reservation.port },
     });
     expect(
-      (await database.selectFrom("appVersions").select("createdByRun").execute()).map(
+      (await database.selectFrom("pluginVersions").select("createdByRun").execute()).map(
         (row) => row.createdByRun,
       ),
     ).toEqual([null, null, null]);
@@ -224,8 +224,8 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
     await tabs.open(
       {
         id: tabId,
-        kind: "app",
-        appId: other.appId,
+        kind: "plugin",
+        pluginId: other.appId,
         ownerId: p.userId,
         computerId: DeviceIdSchema.parse(p.agentHome.computerId),
         title: "Notes",
@@ -251,9 +251,9 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
     expect(removing).toEqual([reservation.appId]);
     expect(
       await database
-        .selectFrom("appServers")
-        .select("appId")
-        .where("appId", "=", reservation.appId)
+        .selectFrom("pluginServers")
+        .select("pluginId")
+        .where("pluginId", "=", reservation.appId)
         .execute(),
     ).toEqual([]);
   } finally {

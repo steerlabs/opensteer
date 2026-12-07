@@ -37,7 +37,7 @@ it("reads the ready shown page as automatic context and leaves blank tabs out", 
 
 it("keeps app tabs out of a draft's choices and its automatic context", async () => {
   const page = { kind: "page" } as unknown as PlaceItem;
-  const app = { availability: "ready", kind: "app" } as unknown as PlaceItem;
+  const app = { availability: "ready", kind: "plugin" } as unknown as PlaceItem;
   expect(attachablePlaces([page, app])).toEqual([page]);
   expect(await autoPlacePart({} as unknown as HostClient, app)).toBeNull();
 });

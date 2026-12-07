@@ -1292,7 +1292,7 @@ export async function createWorld(
       bind: vi.fn(),
       closeViewers: vi.fn(),
     },
-    apps: { get: vi.fn() },
+    plugins: { page: vi.fn() },
     computer: async (ownerId, computerId, db) => ({
       ...(await tabComputer(ownerId, computerId, db)),
       connected: hub.attached(await store.requireDeviceSelfRunnerId(computerId)),

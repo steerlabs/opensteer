@@ -43,7 +43,7 @@ const places = [
   place("b", "studio"),
   place("c", "studio", "window", true),
   place("phone", "pixel", "phone"),
-  place("budget", null, "app"),
+  place("budget", null, "plugin"),
 ];
 
 describe("the device each row names", () => {

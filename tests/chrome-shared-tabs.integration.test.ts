@@ -752,7 +752,7 @@ async function proveChromeShares(
         closeOwnerViews: unexpected,
         onTargetAcquired: () => () => {},
       },
-      apps: { get: unexpected },
+      plugins: { page: unexpected },
       computer: unexpected,
       canRead: canReadTab,
       readAuthority: tabReadAuthority,

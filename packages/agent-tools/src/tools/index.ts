@@ -1,6 +1,5 @@
 import { discover } from "./discover.js";
 import { tabTools } from "./tabs.js";
-import { appTools } from "./apps.js";
 import { aiAccountTools } from "./ai-accounts.js";
 import {
   opensteer_request_list,
@@ -9,7 +8,6 @@ import {
   opensteer_request_withdraw,
 } from "./requests.js";
 import { pluginTools } from "./plugins.js";
-import { localServerTools } from "./local-servers.js";
 import {
   opensteer_task_create,
   opensteer_delegation_wait,
@@ -43,11 +41,9 @@ export const agentTools = [
   ...commandTools,
   ...aiAccountTools,
   ...tabTools,
-  ...appTools,
   ...computerTools,
   ...browserTools,
   ...pluginTools,
-  ...localServerTools,
   opensteer_request_list,
   opensteer_request_read,
   opensteer_request_answer,
@@ -86,13 +82,11 @@ export const requestToolNames: readonly AgentToolName[] = agentTools
   .map(({ name }) => name);
 
 export { connectionStateAreas, connectionStateDescription, type StateArea } from "./commands.js";
-export * from "./apps.js";
 export * from "./browser.js";
 export * from "./computer.js";
 export * from "./ai-accounts.js";
 export * from "./person.js";
 export * from "./plugins.js";
-export * from "./local-servers.js";
 export * from "./requests.js";
 export * from "./threads.js";
 export * from "./triggers.js";

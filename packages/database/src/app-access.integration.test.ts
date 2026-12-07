@@ -169,7 +169,7 @@ it("keeps hosted releases and cloud links when retiring local Home links at upgr
       liveVersion: 2,
       persistentData: true,
     });
-    const entries = await database.selectFrom("appAccess").selectAll().execute();
+    const entries = await database.selectFrom("pluginAccess").selectAll().execute();
     expect(entries.find(({ id }) => id === localId)).toMatchObject({ revokedAt: expect.any(Date) });
     expect(entries.find(({ id }) => id === cloudId)).toMatchObject({
       revokedAt: null,
@@ -272,16 +272,16 @@ it("ends entries one by one or all at once, preserves cloud links across local r
     expect((await store.access(p.userId, [other])).map((row) => row.id)).toEqual([kept.accessId]);
 
     await database
-      .updateTable("apps")
+      .updateTable("plugins")
       .set({ deleting: true })
       .where("id", "=", appId as never)
       .execute();
     await store.remove(appId as never, async () => []);
     expect(
       await database
-        .selectFrom("appAccess")
+        .selectFrom("pluginAccess")
         .select("id")
-        .where("appId", "=", appId as never)
+        .where("pluginId", "=", appId)
         .execute(),
     ).toEqual([]);
   }));

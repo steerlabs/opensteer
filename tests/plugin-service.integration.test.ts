@@ -570,19 +570,22 @@ test("publishes a sandbox and static pages as one version and restores its selec
   const registry = new PluginRegistryStore(database);
   const pages = { sha256: "a".repeat(64), sizeBytes: 42 };
   const api = new PluginOwnerApi({
-    service,
-    settings,
-    published: { registry, apps: { preparePages: async () => ({ html: pages }) } },
-    folder: async () => ({
-      kind: "files",
-      files: [
-        ...pluginFixtureFiles(1),
-        { path: "ui/index.html", content: "<!doctype html><title>Sandbox page</title>" },
-      ],
-    }),
-    assertOwner: async () => {},
-    changed: () => {},
-  } as unknown as PluginOwnerApiOptions);
+    registry,
+    ...({
+      service,
+      settings,
+      published: { registry, apps: { preparePages: async () => ({ html: pages }) } },
+      folder: async () => ({
+        kind: "files",
+        files: [
+          ...pluginFixtureFiles(1),
+          { path: "ui/index.html", content: "<!doctype html><title>Sandbox page</title>" },
+        ],
+      }),
+      assertOwner: async () => {},
+      changed: () => {},
+    } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+  });
   const session = testHostApiContext(personal.userId);
   const command = {
     type: "plugins.publish",
@@ -596,7 +599,7 @@ test("publishes a sandbox and static pages as one version and restores its selec
   expect(await registry.staticPage(personal.userId, first.pluginId)).toEqual(pages);
   expect(
     await database
-      .selectFrom("pluginRegistryVersions")
+      .selectFrom("pluginVersions")
       .selectAll()
       .where("pluginId", "=", first.pluginId)
       .where("version", "=", first.version)

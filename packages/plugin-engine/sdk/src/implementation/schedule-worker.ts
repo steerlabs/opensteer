@@ -3,7 +3,7 @@ import { WebhookSourceHost } from "../contracts/webhooks.ts";
 import { Effect, Queue, Schedule, Schema, Semaphore } from "effect";
 import { traceFailure } from "@opensteer/plugin-engine-telemetry/failed-span";
 import type { PluginEngine } from "../contracts/pluginEngine.ts";
-import type { ScheduleAuthority } from "../contracts/scheduler.ts";
+import type { ScheduleAuthority, ScheduleDispatch } from "../contracts/scheduler.ts";
 import { ScheduleHostReady, ScheduleWorkerOptions } from "../contracts/schedule-worker.ts";
 
 /** Start scoped polling and return a bounded wake signal for committed webhook source changes. */
@@ -11,6 +11,7 @@ export const startScheduleWorker = (
   pluginEngine: PluginEngine,
   authorize: (target: ScheduleAuthority) => Effect.Effect<void, Error>,
   options: ScheduleWorkerOptions,
+  dispatch?: ScheduleDispatch,
 ) =>
   Effect.gen(function* () {
     const config = yield* Schema.decodeUnknownEffect(ScheduleWorkerOptions)(options);
@@ -24,6 +25,7 @@ export const startScheduleWorker = (
         runner: config.runner,
         maxCandidates: config.concurrency,
         authorize,
+        ...(dispatch ? { dispatch } : {}),
         // Each operation a pass finds is one trace, rooted in a dispatch as a Cloud
         // coordinator's pass is.
         execute: (operation) =>
@@ -59,7 +61,7 @@ export const startScheduleWorker = (
     }).pipe(Effect.forkIn(scope));
     yield* Effect.gen(function* () {
       yield* Effect.flatten(ScheduleHostReady);
-      yield* pluginEngine.scheduler.recover(config.runner);
+      yield* pluginEngine.scheduler.recover(config.runner, dispatch);
       yield* tick.pipe(Effect.repeat(Schedule.spaced(config.pollMilliseconds)));
     }).pipe(Effect.forkIn(scope));
     return { wakeWebhookSources: Queue.offer(sourcesChanged, undefined).pipe(Effect.asVoid) };

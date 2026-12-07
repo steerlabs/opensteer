@@ -511,8 +511,8 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       });
       await service.onRunnerConnected(fixture.runnerId);
       await service.deployHosted(person, {
-        type: "app.host.deploy",
-        appId,
+        type: "plugins.hosted.deploy",
+        pluginId: appId,
         idempotencyKey: randomUUID(),
       });
       await vi.waitFor(async () => {
@@ -617,9 +617,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       service.grantAccess(
         { kind: "person", ownerId },
         {
-          type: "app.access.grant",
+          type: "plugins.share.grant",
           idempotencyKey: randomUUID(),
-          appId,
+          pluginId: appId,
           kind: "link",
         },
       ),
@@ -632,9 +632,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     ) =>
       (
         await service.deployHosted(person, {
-          type: "app.host.deploy",
+          type: "plugins.hosted.deploy",
           idempotencyKey,
-          appId,
+          pluginId: appId,
           ...input,
         })
       ).app;
@@ -677,12 +677,12 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     // 3. A link can be made at once, before anything is live; it never leaks into results or
     //    agent list items.
     const grantResult = await service.grantAccess(person, {
-      type: "app.access.grant",
+      type: "plugins.share.grant",
       idempotencyKey: randomUUID(),
-      appId,
+      pluginId: appId,
       kind: "link",
     });
-    expect(grantResult.shared).toBe(true);
+    expect(grantResult).toMatchObject({ appId, accessId: expect.any(String) });
     expect("link" in grantResult).toBe(false);
 
     // 4. The Host follows the cloud's deploy into the app's record until it is live; the
@@ -739,9 +739,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     expect(logs.logs).toContain("python3 server.py");
 
     const revoked = await service.revokeAccess(person, {
-      type: "app.access.revoke",
+      type: "plugins.share.revoke",
       idempotencyKey: randomUUID(),
-      appId,
+      pluginId: appId,
     });
     expect(revoked.revoked).toBe(1);
     expect(deployed.get(appId)?.revokedAccessIds).toContain(grantResult.accessId);
@@ -752,9 +752,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
 
     // Re-sharing clears unsharedAt/cleanupAt immediately.
     await service.grantAccess(person, {
-      type: "app.access.grant",
+      type: "plugins.share.grant",
       idempotencyKey: randomUUID(),
-      appId,
+      pluginId: appId,
       kind: "link",
     });
     const reshared = await service.read(ownerId, appId);
@@ -766,9 +766,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     hosted.settleWith({ kind: "pending" });
     await deploy();
     const removed = await service.removeHosted(person, {
-      type: "app.host.remove",
+      type: "plugins.hosted.remove",
       idempotencyKey: randomUUID(),
-      appId,
+      pluginId: appId,
     });
     expect(removed.hosted).toBeUndefined();
     expect(deployed.has(appId)).toBe(false);
@@ -865,9 +865,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
         html: { sha256: htmlSha, sizeBytes: htmlBytes.byteLength },
       });
       const staticDeployed = await service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: staticCommitted.appId,
+        pluginId: staticCommitted.appId,
       });
       expect(staticDeployed.app.hosted).toMatchObject({
         kind: "static",
@@ -878,12 +878,15 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       expect(hosted.deployed.get(staticCommitted.appId)?.files).toEqual(["index.html"]);
 
       const staticShare = await service.grantAccess(person, {
-        type: "app.access.grant",
+        type: "plugins.share.grant",
         idempotencyKey: randomUUID(),
-        appId: staticCommitted.appId,
+        pluginId: staticCommitted.appId,
         kind: "link",
       });
-      expect(staticShare.shared).toBe(true);
+      expect(staticShare).toMatchObject({
+        appId: staticCommitted.appId,
+        accessId: expect.any(String),
+      });
       expect((await service.read(ownerId, staticCommitted.appId)).access.entries).toHaveLength(1);
 
       // 2. Static multi-file bundle also publishes synchronously with all assets included.
@@ -923,9 +926,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
         },
       });
       const bundleDeployed = await service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: bundleCommitted.appId,
+        pluginId: bundleCommitted.appId,
       });
       expect(bundleDeployed.app.hosted?.kind).toBe("static");
       expect(bundleDeployed.app.hosted?.status).toBe("live");
@@ -964,20 +967,20 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       //     deploying before live automatically cancels and cleans up the draft cloud record!
       hosted.settleWith({ kind: "pending" });
       await service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: reservation.appId,
+        pluginId: reservation.appId,
       });
       await service.grantAccess(person, {
-        type: "app.access.grant",
+        type: "plugins.share.grant",
         idempotencyKey: randomUUID(),
-        appId: reservation.appId,
+        pluginId: reservation.appId,
         kind: "link",
       });
       await service.revokeAccess(person, {
-        type: "app.access.revoke",
+        type: "plugins.share.revoke",
         idempotencyKey: randomUUID(),
-        appId: reservation.appId,
+        pluginId: reservation.appId,
       });
       const afterAccidentalRevoke = await service.read(ownerId, reservation.appId);
       expect(afterAccidentalRevoke.hosted).toBeUndefined();
@@ -985,14 +988,14 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
 
       // 3b. Explicit `cancelHosted` with `removeIfNeverLive: true` cleans up draft cleanly.
       await service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: reservation.appId,
+        pluginId: reservation.appId,
       });
       const afterCancel = await service.cancelHosted(person, {
-        type: "app.host.cancel",
+        type: "plugins.hosted.cancel",
         idempotencyKey: randomUUID(),
-        appId: reservation.appId,
+        pluginId: reservation.appId,
         removeIfNeverLive: true,
       });
       expect(afterCancel.hosted).toBeUndefined();
@@ -1002,9 +1005,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       //     `persistentData: false` overrides it.
       hosted.settleWith({ kind: "live" });
       await service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: reservation.appId,
+        pluginId: reservation.appId,
       });
       await vi.waitFor(
         async () => {
@@ -1017,9 +1020,9 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
       expect((await service.read(ownerId, reservation.appId)).hosted?.persistentData).toBe(true);
 
       await service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: reservation.appId,
+        pluginId: reservation.appId,
         persistentData: false,
       });
       await vi.waitFor(
@@ -1231,7 +1234,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
 
     await service.deployHosted(
       { kind: "person", ownerId },
-      { type: "app.host.deploy", idempotencyKey: randomUUID(), appId },
+      { type: "plugins.hosted.deploy", idempotencyKey: randomUUID(), pluginId: appId },
     );
     await vi.waitFor(async () => {
       expect((await store.get(ownerId, appId)).hosted?.operation?.stage).toBe("building");
@@ -1239,7 +1242,7 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     await expect(
       service.cancelHosted(
         { kind: "person", ownerId },
-        { type: "app.host.cancel", idempotencyKey: randomUUID(), appId },
+        { type: "plugins.hosted.cancel", idempotencyKey: randomUUID(), pluginId: appId },
       ),
     ).rejects.toThrow("Opensteer could not confirm the publish was cancelled in the cloud.");
 
@@ -1287,20 +1290,20 @@ describeStore("Hosted apps on Home (AppService + AppStore + HostedAppsClient)", 
     changes.length = 0;
     const person = { kind: "person", ownerId } as const;
     await service.grantAccess(person, {
-      type: "app.access.grant",
+      type: "plugins.share.grant",
       idempotencyKey: randomUUID(),
-      appId,
+      pluginId: appId,
       kind: "link",
     });
     await service.revokeAccess(person, {
-      type: "app.access.revoke",
+      type: "plugins.share.revoke",
       idempotencyKey: randomUUID(),
-      appId,
+      pluginId: appId,
     });
     await service.removeHosted(person, {
-      type: "app.host.remove",
+      type: "plugins.hosted.remove",
       idempotencyKey: randomUUID(),
-      appId,
+      pluginId: appId,
     });
     expect(changes).toEqual([
       { ownerId, appIds: [appId], effect: { view: false, tab: false } },

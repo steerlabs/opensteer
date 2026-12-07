@@ -58,7 +58,6 @@ const administrationTypes = [
   "channel.connection.status.set",
   "integration.disconnect",
   "integration.grant.revoke",
-  "plugin.remove",
 ] as const satisfies readonly CommandType[];
 /** What the administration service refused every agent before the table existed. */
 const refusedToEveryAgent = new Set<CommandType>([
@@ -1019,6 +1018,45 @@ describeStore("one admission for Home commands", (it) => {
       ).answer;
     expect(await activate(`connection:${without.id}`)).toBe("not_found");
     expect(await activate(`connection:${withIt.id}`)).toBe("ask");
+  });
+
+  it("holds a plugin's name and its page's share links to a grant that writes the plugin", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connect } = await setup(storeFixture);
+    const granted = (access: "read" | "read-write") =>
+      connect({
+        scope: "selected",
+        tasks: true,
+        resources: [{ kind: "plugin", target: { kind: "installed", pluginId: "board" }, access }],
+      });
+    const reads = await granted("read");
+    const writes = await granted("read-write");
+    const commands = [
+      { type: "plugins.rename", pluginId: "board", name: "Board" },
+      { type: "plugins.share.grant", pluginId: "board", kind: "link" },
+      { type: "plugins.share.revoke", pluginId: "board" },
+    ];
+    const answers = async (key: string) =>
+      Promise.all(
+        commands.map(
+          async (command) =>
+            (
+              await admitCommand(database, {
+                ownerUserId: f.userId,
+                subject: commandSubject(key),
+                command: { ...command, idempotencyKey: randomUUID() } as never,
+              })
+            ).answer,
+        ),
+      );
+    // Reading a plugin never ends or widens who may open its page: outside, like no plugin.
+    expect(await answers(`connection:${reads.id}`)).toEqual([
+      "not_found",
+      "not_found",
+      "not_found",
+    ]);
+    expect(await answers(`connection:${writes.id}`)).not.toContain("not_found");
   });
 
   it("refuses at commit when the governed task's mode rises or a tab moves out of the grant", async ({

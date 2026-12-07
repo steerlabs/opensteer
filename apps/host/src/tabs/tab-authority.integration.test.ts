@@ -2,7 +2,7 @@ import { createIntegrationId } from "@opensteer/integration-core";
 import { upsertSelfDeviceInTransaction } from "@opensteer/database";
 import { DeviceIdSchema } from "@opensteer/core";
 import { createId, TabIdSchema, WindowIdSchema, type TabId } from "@opensteer/core";
-import { TabStore } from "@opensteer/database";
+import { AgentConnectionStore, TabStore } from "@opensteer/database";
 import { createStoreFixture } from "@opensteer/database/test-support/store";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
@@ -66,7 +66,7 @@ integration("production tab authority", () => {
           return () => {};
         },
       },
-      apps: { get: unused },
+      plugins: { page: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: false,
@@ -535,6 +535,109 @@ integration("production tab authority", () => {
       await t.f.close();
     }
   });
+  it("opens a plugin's page under a selected grant on that plugin, and no other plugin's", async () => {
+    const t = await fixture();
+    try {
+      await t.f.database
+        .updateTable("devices")
+        .set({ accessPolicy: sql`'{"browser":true,"apps":true,"files":true}'::jsonb` })
+        .where("id", "=", DeviceIdSchema.parse(t.run.runnerId))
+        .execute();
+      const plugin = async (name: string) => {
+        const pluginId = `app_${randomUUID()}`,
+          now = new Date();
+        // The plugin's active version is checked at commit: both rows land in one transaction.
+        await t.f.database.transaction().execute(async (tx) => {
+          await tx
+            .insertInto("plugins")
+            .values({
+              id: pluginId,
+              ownerId: t.run.userId,
+              source: { kind: "app", computerId: t.run.runnerId },
+              namespace: null,
+              description: null,
+              activeVersion: 1,
+              activeVersionBase: null,
+              originConnectionId: null,
+              name,
+              createdAt: now,
+              updatedAt: now,
+              threadId: null,
+              runId: null,
+              creationKey: null,
+              latestVersion: 1,
+            })
+            .execute();
+          await tx
+            .insertInto("pluginVersions")
+            .values({
+              pluginId,
+              version: 1,
+              pages: { sha256: "0".repeat(64), sizeBytes: 10 },
+              pageSource: "pages",
+              server: null,
+              sandbox: null,
+              packageDigest: null,
+              packageFormat: null,
+              packageManifest: null,
+              createdByRun: null,
+              publishCallerKey: null,
+              publishKey: null,
+              createdAt: now,
+            })
+            .execute();
+        });
+        return pluginId;
+      };
+      const granted = await plugin("Granted"),
+        other = await plugin("Other");
+      // The Run works for a connection whose selected grant names only the first plugin.
+      const connections = new AgentConnectionStore(t.f.database);
+      const connection = await connections.create({
+        userId: t.run.userId,
+        label: "Selected agent",
+        clientName: "Selected agent",
+        accessMode: "full-access",
+        resource: "https://opensteer.test/mcp",
+        expiresAt: new Date(Date.now() + 3_600_000),
+        grant: {
+          scope: "selected",
+          tasks: true,
+          resources: [
+            {
+              kind: "plugin",
+              target: { kind: "installed", pluginId: granted },
+              access: "read-write",
+            },
+          ],
+        },
+      });
+      await connections.connect(connection.id, { accessHash: randomUUID() });
+      await t.f.database
+        .updateTable("threads")
+        .set({ originConnectionId: connection.id })
+        .where("id", "=", t.run.threadId)
+        .execute();
+      await t.f.database
+        .updateTable("runs")
+        .set({ connectionId: connection.id })
+        .where("id", "=", t.run.runId)
+        .execute();
+      t.service.options.plugins.page = async () => ({ name: "Granted", state: "open" });
+      const opened = await t.service.open(
+        t.actor,
+        { kind: "plugin", pluginId: granted },
+        "granted",
+      );
+      expect(opened.tab).toMatchObject({ kind: "plugin", title: "Granted", state: "open" });
+      await expect(
+        t.service.open(t.actor, { kind: "plugin", pluginId: other }, "other"),
+      ).rejects.toMatchObject({ code: "not_found" });
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
 });
 
 integration("tab projection database cost", () => {
@@ -595,7 +698,7 @@ integration("tab projection database cost", () => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      apps: { get: unused },
+      plugins: { page: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,

@@ -72,7 +72,7 @@ type Located = PluginHostProvider & {
   readonly serverId: string;
   readonly connectionId: string | null;
   readonly transport: "computer" | "runner";
-  /** What app_access_request names this provider by: a data app's name or a server's. */
+  /** A data app's name for app_access_request, or a server's name. */
   readonly requestName: string;
   /** The app's own title, without its device. */
   readonly title: string;
@@ -108,7 +108,11 @@ export class LocalProviders {
 
   async #components(owner: UserId, plugin?: string) {
     const rows = await this.#options.registry?.componentProviders(owner, plugin);
-    return new Map((rows ?? []).map((row) => [`app_server_${row.legacyId}`, row]));
+    return new Map(
+      (rows ?? [])
+        .filter(({ sandbox }) => sandbox !== null)
+        .map((row) => [`app_server_${row.legacyId}`, row]),
+    );
   }
 
   async providers(context: PluginCaller): Promise<PluginHostProvider[]> {
@@ -421,6 +425,13 @@ export class LocalProviders {
    */
   async owned(owner: UserId, id?: string) {
     const { providers } = await this.#list({ kind: "owner", userId: owner }, id);
+    const pluginIds = new Map(
+      providers.some(({ transport }) => transport === "runner")
+        ? (await this.#options.registry?.componentProviders(owner, id))?.map(
+            (row) => [row.legacyId, row.id] as const,
+          )
+        : undefined,
+    );
     const phonesByName = new Map<string, Map<DeviceId, Date>>();
     for (const { computer, phoneAddedAt } of providers) {
       if (!computer || !phoneAddedAt) continue;
@@ -440,6 +451,7 @@ export class LocalProviders {
       const suffix = setup ? ` · Setup ${setup}` : "";
       return {
         id: entry.id,
+        pluginId: pluginIds.get(entry.serverId),
         kind: entry.kind,
         name: entry.slug,
         title: `${entry.name.slice(0, 240 - suffix.length)}${suffix}`,
@@ -459,17 +471,20 @@ export class LocalProviders {
       await this.#options.store.listCallableTools({ ownerUserId: owner, kind: "person" })
     ).find((entry) => entry.server.id === backend.legacyId && entry.tool.name === tool);
     if (!callable) return undefined;
-    return (
-      args: Record<string, unknown>,
-      recordOwnerHandoff: NonNullable<ToolCaller["authorizeAtHandoff"]>,
-      signal: AbortSignal,
-    ) =>
-      this.#options.localServers.callTool(
-        callable,
-        args,
-        { kind: "person", run: null, recordOwnerHandoff },
-        signal,
-      );
+    return {
+      readOnly: integrationToolEffect(callable.tool.annotations) === "read",
+      call: (
+        args: Record<string, unknown>,
+        recordOwnerHandoff: NonNullable<ToolCaller["authorizeAtHandoff"]>,
+        signal: AbortSignal,
+      ) =>
+        this.#options.localServers.callTool(
+          callable,
+          args,
+          { kind: "person", run: null, recordOwnerHandoff },
+          signal,
+        ),
+    };
   }
 
   #withToolBlockers(
@@ -479,7 +494,6 @@ export class LocalProviders {
     readOnlyConnections: ReadonlyMap<string, boolean>,
     canAsk: boolean,
     lookup: "discover" | "plugin_search",
-    connection: boolean,
   ): Located {
     // Every operation that cannot run carries its own reason, whether or not anything else of its
     // app can: a call is about that one operation (a read is never refused for a write's reason).
@@ -530,18 +544,11 @@ export class LocalProviders {
                 readOnlyConnections.get(provider.connectionId) === true,
               operation: tool.name,
               canAsk,
-              connection,
             })
           : // A local server's own state on its computer keeps each operation as it keeps the app,
             // in the same words and code (its app's line says it once).
             (provider.launchBlocked ??
-            localTargetBlocked(
-              state,
-              provider.name,
-              { server: provider.requestName },
-              canAsk,
-              connection,
-            ));
+            localTargetBlocked(state, provider.name, { server: provider.requestName }, canAsk));
       return [
         tool.name,
         blocked ??
@@ -682,7 +689,6 @@ export class LocalProviders {
                           computerId: connection.deviceId,
                         },
                         canAsk,
-                        connected,
                       ),
                 unavailable: ready
                   ? undefined
@@ -755,13 +761,12 @@ export class LocalProviders {
                     server: serverName,
                   },
                   canAsk,
-                  connected,
                 ) ??
                 (!runnerId
                   ? {
                       code: "setup_required",
                       message: `${entry.installation.title} has no computer to run on.`,
-                      next: "Call local_server_add again, choosing its computer.",
+                      next: "Publish the plugin again with opensteer_plugin_publish, choosing its computer.",
                     }
                   : undefined),
               unavailable:
@@ -790,7 +795,6 @@ export class LocalProviders {
             readOnlyConnections,
             canAsk,
             caller.kind === "connection" ? "discover" : "plugin_search",
-            connected,
           ),
         );
     // A data app its device cannot serve now (its Apps switch off, offline, asleep, stopped) reads

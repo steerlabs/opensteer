@@ -126,7 +126,6 @@ it("serves every Personal caller whose window overlaps, and refuses the rest bef
       "/v1/plugin-oauth/client-metadata.json",
       "/v1/plugin-oauth/callback?state=x&code=y",
       `/v1/integration-authorizations/${crypto.randomUUID()}/launch?ticket=x`,
-      `/v1/apps/${appId}/light/${viewToken}/index.html`,
       `/v1/plugin-pages/${appId}/light/${viewToken}/index.html`,
     ])
       expect(JSON.stringify((await unversioned(url)).body), url).not.toContain(

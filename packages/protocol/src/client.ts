@@ -8,7 +8,6 @@ import {
 } from "./places.js";
 import { TabBootstrapSchema } from "./tabs.js";
 import { HostTabsSchema } from "./tabs.js";
-import { HostAppsChangedSchema } from "./apps.js";
 import { NeedsYouPageSchema } from "./needs-you.js";
 import { PluginChangeSchema, PluginEngineStateViewSchema } from "./plugins.js";
 
@@ -297,7 +296,6 @@ const ProtocolErrorViewSchema = z.object(ProtocolErrorSchema.shape);
 export const HostToClientMessageSchema = z.discriminatedUnion("type", [
   PersonShowMessageSchema,
   HostTabsSchema,
-  HostAppsChangedSchema,
   ComputerViewChangedSchema,
   ComputerViewRemovedSchema,
   z.object({

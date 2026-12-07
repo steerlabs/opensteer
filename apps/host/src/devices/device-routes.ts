@@ -6,7 +6,6 @@ import {
 } from "@opensteer/integration-core";
 import { ComputerAppSetupRequestViewSchema } from "@opensteer/integration-core/computer-app-setup";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
-import { localMcpLaunchSecrets } from "@opensteer/integration-core/local-mcp";
 import { OpensteerError, type UserId } from "@opensteer/core";
 import {
   hostApi,
@@ -17,8 +16,6 @@ import {
   type HostApiServerContext,
 } from "@opensteer/protocol";
 import type { HostAuthenticator } from "../identity/auth.js";
-import type { LocalServerRegistry } from "../local-servers/local-server-registry.js";
-import type { LocalServerService } from "../local-servers/local-server-service.js";
 import { requirePersonalSession, requireSurface } from "../server/rpc-context.js";
 import {
   executeDeviceAdministration,
@@ -36,8 +33,6 @@ export interface DeviceRpcOptions {
   readonly listConnections: (
     ownerUserId: UserId,
   ) => Promise<readonly IntegrationConnectionSummary[]>;
-  readonly localServers: Pick<LocalServerService, "setServerSecrets">;
-  readonly localServerRegistry: Pick<LocalServerRegistry, "removePlugin">;
   readonly pluginsChanged?: (viewers: readonly UserId[]) => void;
 }
 
@@ -53,7 +48,6 @@ export function createDeviceRpcHandlers(
   | "integration.computer.setup.review"
   | "integration.computer.setup.list"
   | "integration.computer.policy.get"
-  | "integration.server.secrets.list"
 > {
   const store = options.devices.store;
   const approvals = options.devices.computerAppApprovals;
@@ -134,17 +128,6 @@ export function createDeviceRpcHandlers(
         },
       });
     },
-    "integration.server.secrets.list": async (_input, context) =>
-      rpcSuccess({
-        servers: (await store.localMcp.withSecretsOwnedBy(await owner(context))).map((server) => ({
-          computer: server.runnerName,
-          installationId: server.installationId,
-          id: server.id,
-          name: server.name,
-          plugin: server.installationTitle,
-          secrets: [...localMcpLaunchSecrets(server.launch)],
-        })),
-      }),
     "integration.computer.setup.list": async (_input, context) =>
       rpcSuccess({
         requests: await Promise.all(
@@ -171,7 +154,6 @@ export type DeviceCommand = Extract<
   HostApiCommand,
   {
     readonly type:
-      | "plugin.remove"
       | "integration.disconnect"
       | "integration.computer.setup.set"
       | "integration.computer.setup.respond"
@@ -181,8 +163,7 @@ export type DeviceCommand = Extract<
       | "integration.computer.setup.cancel"
       | "integration.computer.session.stop"
       | "integration.grant.create"
-      | "integration.grant.revoke"
-      | "integration.server.secrets.set";
+      | "integration.grant.revoke";
   }
 >;
 
@@ -193,12 +174,8 @@ export async function handleDeviceCommand(
 ): Promise<HostApiCommandOutput> {
   const store = options.devices.store;
   const owner = (await requirePersonalSession(context, store.connections)).user.id;
-  const viewers =
-    options.pluginsChanged && command.type === "plugin.remove"
-      ? await store.settings.affectedViewers({ pluginId: command.pluginId })
-      : [];
   const result = await executeDeviceCommand(options, command, context);
-  options.pluginsChanged?.([...new Set([owner, ...viewers])]);
+  options.pluginsChanged?.([owner]);
   return result;
 }
 
@@ -212,7 +189,7 @@ async function executeDeviceCommand(
   const session = await requirePersonalSession(context, store.connections);
   if (isDeviceAdministrationCommand(command))
     return executeDeviceAdministration(
-      { devices: options.devices, localServers: options.localServerRegistry },
+      { devices: options.devices },
       { userId: session.user.id },
       command,
       context.requestId,
@@ -281,13 +258,6 @@ async function executeDeviceCommand(
               message: "Your session changed. Review this approval again.",
             });
         },
-      });
-      return { type: command.type };
-    case "integration.server.secrets.set":
-      await options.localServers.setServerSecrets({
-        actorUserId: session.user.id,
-        secrets: command.secrets,
-        serverId: command.serverId,
       });
       return { type: command.type };
     case "integration.computer.setup.set": {

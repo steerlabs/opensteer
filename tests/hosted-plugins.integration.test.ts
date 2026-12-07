@@ -339,13 +339,16 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
     let service = makeService();
     const plugins = () =>
       new PluginOwnerApi({
-        published: {
-          registry: new PluginRegistryStore(database),
-          apps: service,
-          deviceRunner: async () => f.runnerId,
-        },
-        changed: () => {},
-      } as unknown as PluginOwnerApiOptions);
+        registry: new PluginRegistryStore(database),
+        ...({
+          published: {
+            registry: new PluginRegistryStore(database),
+            apps: service,
+            deviceRunner: async () => f.runnerId,
+          },
+          changed: () => {},
+        } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+      });
     const connections = new AgentConnectionStore(database);
     const agent = async (grant: AgentGrant = { scope: "everything" }) => {
       const connection = await connections.create({
@@ -372,7 +375,6 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         registry: agentCommandRegistry(
           {} as AdministrationService,
           undefined,
-          service,
           undefined,
           plugins(),
         ),
@@ -386,7 +388,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
          */
         async owns(pluginId: string) {
           await database
-            .updateTable("pluginRegistryPlugins")
+            .updateTable("plugins")
             .set({ originConnectionId: connection.id })
             .where("id", "=", pluginId)
             .execute();
@@ -529,7 +531,12 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
     const visit = async (pluginId: AppId, path = "/") => {
       await service.grantAccess(
         { kind: "person", ownerId },
-        { type: "app.access.grant", idempotencyKey: randomUUID(), appId: pluginId, kind: "link" },
+        {
+          type: "plugins.share.grant",
+          idempotencyKey: randomUUID(),
+          pluginId,
+          kind: "link",
+        },
       );
       const entries = (await service.read(ownerId, pluginId)).access.entries;
       const link = new URL(entries.at(-1)!.link!);
@@ -706,14 +713,14 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const uploads = () => h.traffic.filter((line) => line === "PUT upload").length;
       const uploadsBefore = uploads();
       const first = await h.service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: key,
-        appId: pluginId,
+        pluginId,
       });
       const again = await h.service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: key,
-        appId: pluginId,
+        pluginId,
       });
       expect(again.operationId).toBe(first.operationId);
       await h.settledAttempt(first.operationId);
@@ -804,7 +811,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       // its activation generation, which carries its connection binding, stay as they were.
       const activation = () =>
         h.database
-          .selectFrom("pluginRegistryPlugins")
+          .selectFrom("plugins")
           .select(["activeVersion", "activationGeneration"])
           .where("id", "=", pluginId)
           .executeTakeFirstOrThrow();
@@ -841,7 +848,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       await h.apps.rollback(h.ownerId, pluginId, 2);
       await expect(
         h.database
-          .deleteFrom("pluginRegistryVersions")
+          .deleteFrom("pluginVersions")
           .where("pluginId", "=", pluginId)
           .where("version", "=", 1)
           .execute(),
@@ -873,9 +880,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       });
       const person = { kind: "person", ownerId: h.ownerId } as const;
       const live = await h.service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: pluginId,
+        pluginId,
       });
       expect((await h.settledAttempt(live.operationId)).outcome).toBe("live");
 
@@ -941,9 +948,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const person = { kind: "person", ownerId: h.ownerId } as const;
       const deploy = () =>
         h.service.deployHosted(person, {
-          type: "app.host.deploy",
+          type: "plugins.hosted.deploy",
           idempotencyKey: randomUUID(),
-          appId: pluginId,
+          pluginId,
         });
       const crashDuringUpload = async () => {
         const upload = gate();
@@ -1203,9 +1210,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         await upload.opened;
       });
       const inFlight = await h.service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: pluginId,
+        pluginId,
       });
       await upload.reached;
       const before = h.traffic.length;
@@ -1347,9 +1354,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       // Pages: a server's stop needs its computer, which this Home's Runners never answer.
       const pluginId = await h.pageVersion("Gone", "<!doctype html><h1>gone</h1>");
       const live = await h.service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: pluginId,
+        pluginId,
       });
       expect((await h.settledAttempt(live.operationId)).outcome).toBe("live");
       const sources = (id: string) =>
@@ -1374,9 +1381,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       });
       const pending = h.service
         .deployHosted(person, {
-          type: "app.host.deploy",
+          type: "plugins.hosted.deploy",
           idempotencyKey: randomUUID(),
-          appId: racing,
+          pluginId: racing,
         })
         .then(
           () => "done",
@@ -1444,9 +1451,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       // The switch is the computer's: the person's own publish cannot read it either.
       await expect(
         h.service.deployHosted(person, {
-          type: "app.host.deploy",
+          type: "plugins.hosted.deploy",
           idempotencyKey: randomUUID(),
-          appId: pluginId,
+          pluginId,
         }),
       ).rejects.toMatchObject({ code: "not_found" });
       expect(await h.attempts(pluginId)).toEqual([]);
@@ -1490,9 +1497,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const person = { kind: "person", ownerId: h.ownerId } as const;
       const { pluginId } = await h.serverPlugin("Mover", { "server.py": "print('mover')\n" });
       const first = await h.service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: pluginId,
+        pluginId,
       });
       expect((await h.settledAttempt(first.operationId)).outcome).toBe("live");
       const open = await h.visit(pluginId);
@@ -1507,15 +1514,15 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const target = await h.secondComputer();
       // Its Runner's stop is not driven here: the server is recorded stopped, as the stop leaves it.
       await h.database
-        .updateTable("appServers")
+        .updateTable("pluginServers")
         .set({ desiredState: "stopped" })
-        .where("appId", "=", pluginId)
+        .where("pluginId", "=", pluginId)
         .execute();
       const app = await h.apps.get(h.ownerId, pluginId);
       const { generation } = await h.database
-        .selectFrom("appServers")
+        .selectFrom("pluginServers")
         .select("generation")
-        .where("appId", "=", pluginId)
+        .where("pluginId", "=", pluginId)
         .executeTakeFirstOrThrow();
       await h.apps.commit({
         scope: h.scope,
@@ -1561,17 +1568,17 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       const person = { kind: "person", ownerId: h.ownerId } as const;
       const { pluginId } = await h.serverPlugin("Vanished", { "server.py": "print('gone')\n" });
       const first = await h.service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: pluginId,
+        pluginId,
       });
       expect((await h.settledAttempt(first.operationId)).outcome).toBe("live");
       await h.visit(pluginId);
       const links = () =>
         h.database
-          .selectFrom("appAccess")
+          .selectFrom("pluginAccess")
           .select(["id", "revokedAt"])
-          .where("appId", "=", pluginId)
+          .where("pluginId", "=", pluginId)
           .where("externalLink", "is not", null)
           .execute();
       expect(await links()).toMatchObject([{ revokedAt: null }]);
@@ -1585,9 +1592,9 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         await upload.opened;
       });
       const second = await h.service.deployHosted(person, {
-        type: "app.host.deploy",
+        type: "plugins.hosted.deploy",
         idempotencyKey: randomUUID(),
-        appId: pluginId,
+        pluginId,
       });
       await upload.reached;
       await h.forget(pluginId);

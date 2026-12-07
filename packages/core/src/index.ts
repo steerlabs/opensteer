@@ -12,6 +12,7 @@ export * from "./events.js";
 export * from "./execution-preferences.js";
 export * from "./harness-catalog.js";
 export * from "./ids.js";
+export * from "./plugin-id.js";
 export * from "./identity.js";
 export * from "./live.js";
 export * from "./model-registry.js";

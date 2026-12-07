@@ -58,7 +58,7 @@ const expectedFamily = (type: CommandType): string => {
   if (type.startsWith("plugin.authorization.") || type.startsWith("plugin.oauthApp."))
     return "plugin-sign-in";
   if (type.startsWith("trigger.")) return "triggers";
-  if (type === "plugin.remove" || type.startsWith("integration.")) return "devices";
+  if (type.startsWith("integration.")) return "devices";
   if (type.startsWith("channel.")) return "channels";
   return "core";
 };
@@ -112,6 +112,11 @@ describe("the command registry", () => {
       "plugins.hosted.deploy",
       "plugins.hosted.cancel",
       "plugins.hosted.remove",
+      "plugins.share.grant",
+      "plugins.share.revoke",
+      "plugins.version.activate",
+      "plugins.remove",
+      "plugins.schedule.configure",
     ]);
     for (const type of Object.keys(commandTable) as CommandType[]) {
       routed.family.length = 0;

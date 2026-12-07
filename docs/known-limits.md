@@ -13,6 +13,9 @@
   attempts.
 - **Disconnected can include an uncertain end.** "Check its last action" marks it.
 - **A connected agent's server start requires an online Runner.** The Home does not queue an offline start for that agent.
+- **Not every plugin page can be shared by link.** A sandbox plugin's page, and the pages of a
+  plugin whose server is a launched or attached MCP server, have no share link; their detail
+  shows no `share`.
 - **A batch of direct plugin calls uses one runtime.** Call a composite plugin's sandbox tools
   and server tools in separate operations.
 - **Opensteer can stop what happens next, not undo what was done.** That includes everything the

@@ -10,7 +10,7 @@ import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { appOriginKey } from "@opensteer/shared/appFrame";
 import { closeHttpServerNow } from "@opensteer/shared/httpServer";
 import { appCertificateNames, registerAppCertificateRoute } from "./app-certificate.js";
-import { AppGateway } from "./app-gateway.js";
+import { AppGateway, registryPages } from "./app-gateway.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -147,9 +147,9 @@ function appDatabase(database: unknown): Kysely<DatabaseSchema> {
 function appCards(database: Kysely<DatabaseSchema>, runId: RunId) {
   return database
     .selectFrom("transcriptItems")
-    .select(["appId", "view"])
+    .select(["pluginId as appId", "view"])
     .where("runId", "=", runId)
-    .where("kind", "=", "app")
+    .where("kind", "=", "plugin")
     .execute();
 }
 
@@ -196,14 +196,14 @@ describeStore("published app HTML", (it) => {
       await writeFile(join(directory, "apps", htmlDigest), "retained HTML");
       await writeFile(join(directory, "apps", "blobs", bundleDigest), "retained bundle");
       await writeFile(join(directory, "apps", "blobs", orphan), "unreferenced");
-      await sql`insert into plugin_registry_plugins (id, owner_id, name, source, latest_version, created_at, updated_at)
+      await sql`insert into plugins (id, owner_id, name, source, latest_version, created_at, updated_at)
         values (${plugin}, ${fixture.userId}, 'MCP pages', '{"kind":"package"}', 2, now(), now())`.execute(
         f.database,
       );
       const bundle = JSON.stringify({
         "index.html": { sha256: bundleDigest, sizeBytes: 15, contentType: "text/html" },
       });
-      await sql`insert into plugin_registry_versions (plugin_id, version, created_at, pages, server, page_source)
+      await sql`insert into plugin_versions (plugin_id, version, created_at, pages, server, page_source)
         values (${plugin}, 1, now(), jsonb_build_object('sha256', ${htmlDigest}::text, 'sizeBytes', 13), '{"kind":"attach"}', 'pages'),
         (${plugin}, 2, now(), jsonb_build_object('bundle', ${bundle}::jsonb, 'sizeBytes', 15), '{"kind":"attach"}', 'pages')`.execute(
         f.database,
@@ -229,14 +229,17 @@ describeStore("published app HTML", (it) => {
     }).service;
     const owner = { kind: "person", ownerId: fixture.userId } as const;
     const api = new PluginOwnerApi({
-      assertOwner: async () => {},
-      changed: () => {},
-      published: {
-        registry: new PluginRegistryStore(f.database),
-        apps: service,
-        deviceRunner: async () => fixture.runnerId,
-      },
-    } as unknown as PluginOwnerApiOptions);
+      registry: new PluginRegistryStore(f.database),
+      ...({
+        assertOwner: async () => {},
+        changed: () => {},
+        published: {
+          registry: new PluginRegistryStore(f.database),
+          apps: service,
+          deviceRunner: async () => fixture.runnerId,
+        },
+      } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+    });
     const command = {
       type: "plugins.publish",
       idempotencyKey: "both-page-parts",
@@ -262,7 +265,7 @@ describeStore("published app HTML", (it) => {
       const { pluginId, version } = result;
       expect(
         await f.database
-          .selectFrom("pluginRegistryVersions")
+          .selectFrom("pluginVersions")
           .selectAll()
           .where("pluginId", "=", pluginId)
           .where("version", "=", version)
@@ -445,8 +448,8 @@ describeStore("published app HTML", (it) => {
               const execution = await admitExecution(tx, { ownerUserId: fixture.userId, subject });
               expect(
                 authorizeTarget(execution, {
-                  kind: "plugin",
-                  target: { kind: "local-server", serverId: appId },
+                  kind: "plugin-server",
+                  pluginId: appId,
                 }),
               ).toBe("read-write");
               expect(
@@ -911,12 +914,14 @@ describeStore("published app HTML", (it) => {
       identity,
       signingKey: Buffer.alloc(32, 5),
       canonicalOrigin: "http://127.0.0.1:1234",
-      pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
+      ...registryPages(new PluginRegistryStore(database)),
       apps: {
         onRevoked: () => () => undefined,
         connect: async () => {
           throw new Error("Not a server app");
         },
+      },
+      plugins: {
         response: async (input) => ({
           status: 200,
           headers: { "content-type": "text/event-stream" },
@@ -1049,12 +1054,14 @@ describeStore("published app HTML", (it) => {
       identity,
       signingKey: Buffer.alloc(32, 5),
       canonicalOrigin: home,
-      pageActivation: (...args) => new PluginRegistryStore(database).pageActivation(...args),
+      ...registryPages(new PluginRegistryStore(database)),
       apps: {
         onRevoked: () => () => undefined,
         connect: async () => {
           throw new Error("Not a server app");
         },
+      },
+      plugins: {
         response: async () => ({
           status: 200,
           headers: { "content-type": "text/html" },
@@ -1128,34 +1135,30 @@ describeStore("published app HTML", (it) => {
       // Another Home's app, a malformed name: no.
       expect(await ask(nameOf(`app_${crypto.randomUUID()}`))).toBe(404);
       expect(await ask(`x.${nameOf(published.appId)}`)).toBe(404);
-      // A plugin page: no until the engine has state, then only while its active version has one.
-      expect(
-        (
-          await sql<{
-            present: boolean;
-          }>`select to_regclass('plugin_engine.plugin_engine_apps') is not null as present`.execute(
-            database,
-          )
-        ).rows[0]?.present,
-      ).toBe(false);
+      // The registry's active sandbox deployment is the authority for an engine page.
       expect(await ask(nameOf(plugin))).toBe(404);
-      await sql`create schema plugin_engine`.execute(database);
-      await sql`create table plugin_engine.plugin_engine_apps (id varchar(255) primary key, active_deployment varchar(255))`.execute(
-        database,
-      );
-      await sql`insert into plugin_engine.plugin_engine_apps values (${plugin}, 'v2')`.execute(
-        database,
-      );
-      expect(await ask(nameOf(plugin))).toBe(204);
-      for (const version of ["v1", null]) {
-        await sql`update plugin_engine.plugin_engine_apps set active_deployment = ${version} where id = ${plugin}`.execute(
-          database,
+      await database.transaction().execute(async (tx) => {
+        await sql`insert into plugins
+          (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+          values (${plugin}, ${viewer}, 'Engine page', '{"kind":"engine"}', 2, 2, now(), now())`.execute(
+          tx,
         );
+        await sql`insert into plugin_versions (plugin_id, version, sandbox, created_at)
+          values (${plugin}, 1, '{"deploymentId":"v1","hasPage":null}', now()),
+            (${plugin}, 2, '{"deploymentId":"v2","hasPage":null}', now())`.execute(tx);
+      });
+      expect(await ask(nameOf(plugin))).toBe(204);
+      for (const version of [1, null]) {
+        await database
+          .updateTable("plugins")
+          .set({ activeVersion: version })
+          .where("id", "=", plugin)
+          .execute();
         expect(await ask(nameOf(plugin))).toBe(404);
       }
       // An app being deleted, then deleted: no, and the gateway refuses it whatever it holds.
       await appDatabase(database)
-        .updateTable("apps")
+        .updateTable("plugins")
         .set({ deleting: true })
         .where("id", "=", published.appId)
         .execute();
@@ -1164,7 +1167,7 @@ describeStore("published app HTML", (it) => {
         (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
       ).toBe(403);
       await appDatabase(database)
-        .updateTable("apps")
+        .updateTable("plugins")
         .set({ deleting: false })
         .where("id", "=", published.appId)
         .execute();
@@ -1208,11 +1211,10 @@ describeStore("published app HTML", (it) => {
       expect(await appCards(database, f.run.id)).toMatchObject([
         { appId: first.appId, view: { version: 1, title: "Budget" } },
       ]);
-      const view = await service.view(f.userId, first.appId, "dark");
-      expect(view.app).toMatchObject({ kind: "html", state: "running", server: null });
-      expect(view.app).not.toHaveProperty("localUrl");
-      const token = view.path.split("/").at(-2)!;
-      expect(await service.content(first.appId, token, "dark")).toContain("First");
+      const read = await service.read(f.userId, first.appId);
+      expect(read).toMatchObject({ kind: "html", state: "running", server: null });
+      expect(read).not.toHaveProperty("localUrl");
+      expect(await ownerPage(service, f.userId, first.appId, "dark")).toContain("First");
       bytes = Buffer.from(html.replace("First", "Latest"));
       const updates = await Promise.all(
         ["publish-2", "publish-3"].map((key) =>
@@ -1232,11 +1234,8 @@ describeStore("published app HTML", (it) => {
         { appId: first.appId, view: { version: 3 } },
       ]);
       expect(await service.get(f.userId, first.appId)).toMatchObject({ version: 3 });
-      expect(await service.content(first.appId, token, "light")).toContain("Latest");
+      expect(await ownerPage(service, f.userId, first.appId, "light")).toContain("Latest");
       await expect(service.get(createId("user"), first.appId)).rejects.toMatchObject({
-        code: "not_found",
-      });
-      await expect(service.content(first.appId, "x".repeat(43), "light")).rejects.toMatchObject({
         code: "not_found",
       });
 
@@ -1281,7 +1280,7 @@ describeStore("published app HTML", (it) => {
       expect(await service.get(f.userId, first.appId)).toMatchObject({ taskId: null, version: 4 });
       await service.collectGarbage();
       expect(await readdir(join(directory, "apps"))).toHaveLength(2);
-      expect(await service.content(first.appId, token, "dark")).toContain("Latest");
+      expect(await ownerPage(service, f.userId, first.appId, "dark")).toContain("Latest");
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -1330,7 +1329,7 @@ describeStore("published app HTML", (it) => {
       reason: "asks-person",
     });
     expect(await appCards(database, f.run.id)).toEqual([]);
-    expect(await database.selectFrom("apps").selectAll().execute()).toEqual([]);
+    expect(await database.selectFrom("plugins").selectAll().execute()).toEqual([]);
   });
 
   it("fences app reads, publication, stop and delete by current Run authority inside the personal transaction", async ({
@@ -1511,9 +1510,9 @@ describeStore("published app HTML", (it) => {
         const reserved = await reserve(...args);
         if (reserved.published) return reserved;
         await database
-          .updateTable("appServers")
+          .updateTable("pluginServers")
           .set({ port: reservedPort })
-          .where("appId", "=", reserved.appId)
+          .where("pluginId", "=", reserved.appId)
           .execute();
         return { ...reserved, port: reservedPort };
       };
@@ -1539,7 +1538,7 @@ describeStore("published app HTML", (it) => {
         reason: "app_start_failed",
         message: expect.stringContaining("failure tail"),
       });
-      expect(await database.selectFrom("apps").selectAll().execute()).toEqual([]);
+      expect(await database.selectFrom("plugins").selectAll().execute()).toEqual([]);
       expect(await appCards(database, f.run.id)).toEqual([]);
 
       const published = await service.publish(toolScope(f), "notes", {
@@ -1563,8 +1562,6 @@ describeStore("published app HTML", (it) => {
         server: { desiredState: "running", lastError: null },
       });
       expect(await (await fetch(running.localUrl!)).text()).toBe(appId);
-      const { path } = await service.view(f.userId, appId, "dark");
-      const token = path.split("/").at(-2)!;
 
       // Offline Stop records intent; reconnecting keeps the server stopped.
       await runner.disconnect();
@@ -1578,16 +1575,18 @@ describeStore("published app HTML", (it) => {
       expect(runner.serving(appId)).toBe(false);
       // Viewing a stopped server explains itself and never starts it.
       const starts = runner.starts.length;
-      const viewed = await service.response({
-        appId,
-        token,
-        theme: "dark",
-        method: "GET",
-        path: "/",
-        prefix: path.slice(0, -1),
-        headers: { accept: "text/html" },
-        signal: AbortSignal.timeout(2_000),
-      });
+      const viewed = await service.ownerPageResponse(
+        {
+          appId,
+          theme: "dark",
+          method: "GET",
+          path: "/",
+          prefix: "",
+          headers: { accept: "text/html" },
+          signal: AbortSignal.timeout(2_000),
+        },
+        f.userId,
+      );
       expect(viewed.status).toBe(503);
       expect(await text(viewed.body)).toContain("stopped");
       expect(runner.starts).toHaveLength(starts);
@@ -1629,21 +1628,19 @@ describeStore("published app HTML", (it) => {
       expect(await service.get(f.userId, appId)).toMatchObject({ taskId: null, state: "running" });
 
       // Delete stops the server, removes tabs and records, revokes viewing, keeps the folder.
-      const view = await service.view(f.userId, appId, "light");
-      const viewToken = view.path.split("/").at(-2)!;
       await service.delete(person, appId);
       expect(runner.serving(appId)).toBe(false);
       await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
       expect(built.removedTabs).toEqual([appId]);
       await expect(service.get(f.userId, appId)).rejects.toMatchObject({ code: "not_found" });
-      await expect(service.authorizeView(appId, viewToken)).rejects.toMatchObject({
+      await expect(ownerPage(service, f.userId, appId, "light")).rejects.toMatchObject({
         code: "not_found",
       });
       expect(
         await appDatabase(database)
-          .selectFrom("appServers")
+          .selectFrom("pluginServers")
           .selectAll()
-          .where("appId", "=", appId)
+          .where("pluginId", "=", appId)
           .execute(),
       ).toEqual([]);
       expect((await stat(join(folder, "README.md"))).isFile()).toBe(true);
@@ -1709,19 +1706,16 @@ describeStore("app lifecycle admission", (it) => {
     const registry = new PluginRegistryStore(database);
     const deviceId = await new IntegrationPlatformStore(database).requireSelfDeviceId(f.runnerId);
     const plugins = new PluginOwnerApi({
-      published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
-      folder: async () => ({ kind: "files", files: [] }),
-      changed: () => {},
-    } as unknown as PluginOwnerApiOptions);
+      registry,
+      ...({
+        published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
+        folder: async () => ({ kind: "files", files: [] }),
+        changed: () => {},
+      } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+    });
     const door = agentCommandDoor({
       database,
-      registry: agentCommandRegistry(
-        {} as AdministrationService,
-        undefined,
-        b.service,
-        undefined,
-        plugins,
-      ),
+      registry: agentCommandRegistry({} as AdministrationService, undefined, undefined, plugins),
       secretDigestKey: Buffer.alloc(32),
     });
     const command = (idempotencyKey: string, source = ".") => ({
@@ -1780,9 +1774,9 @@ describeStore("app lifecycle admission", (it) => {
     );
     const lost = (await attempts()).find(({ terminalEvidenceAt }) => !terminalEvidenceAt);
     const reservation = await database
-      .selectFrom("appServers")
+      .selectFrom("pluginServers")
       .select("launchPending")
-      .where("appId", "=", lost!.resourceId as AppId)
+      .where("pluginId", "=", lost!.resourceId as AppId)
       .executeTakeFirstOrThrow();
     expect(reservation.launchPending).toBe(true);
     expect(lost?.terminalEvidenceAt).toBeNull();
@@ -1869,9 +1863,12 @@ describeStore("app lifecycle admission", (it) => {
       const registry = new PluginRegistryStore(database);
       const deviceId = await new IntegrationPlatformStore(database).requireSelfDeviceId(f.runnerId);
       const plugins = new PluginOwnerApi({
-        published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
-        changed: () => {},
-      } as unknown as PluginOwnerApiOptions);
+        registry,
+        ...({
+          published: { registry, apps: b.service, deviceRunner: async () => f.runnerId },
+          changed: () => {},
+        } as unknown as Omit<PluginOwnerApiOptions, "registry">),
+      });
       const caller = {
         kind: "connection" as const,
         key: `connection:${connection.id}`,
@@ -1883,13 +1880,7 @@ describeStore("app lifecycle admission", (it) => {
       };
       const door = agentCommandDoor({
         database,
-        registry: agentCommandRegistry(
-          {} as AdministrationService,
-          undefined,
-          b.service,
-          undefined,
-          plugins,
-        ),
+        registry: agentCommandRegistry({} as AdministrationService, undefined, undefined, plugins),
         secretDigestKey: Buffer.alloc(32),
       });
       await b.service.onRunnerConnected(f.runnerId);
@@ -1935,17 +1926,15 @@ describeStore("app lifecycle admission", (it) => {
           ).toMatchObject({ status: "done" });
         } else {
           const plugin = await database
-            .selectFrom("pluginRegistryPlugins")
+            .selectFrom("plugins")
             .select("id")
             .where("originConnectionId", "=", connection.id)
             .executeTakeFirstOrThrow();
-          const start = lost
-            ? { type: "app.start" as const, idempotencyKey: "start", appId: plugin.id }
-            : {
-                type: "plugins.server.start" as const,
-                idempotencyKey: "start",
-                pluginId: plugin.id,
-              };
+          const start = {
+            type: "plugins.server.start" as const,
+            idempotencyKey: "start",
+            pluginId: plugin.id,
+          };
           await b.service.stop({ kind: "person", ownerId: f.userId }, plugin.id);
           expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });
           expect(await dispatchCommand(caller, start, door)).toMatchObject({ status: "done" });
@@ -2194,42 +2183,17 @@ describeStore("app lifecycle admission", (it) => {
     const { store: apps } = serviceFor(database, f.agentHome);
     const ids = Array.from({ length: 500 }, () => `app_${crypto.randomUUID()}` as AppId).sort();
     const server = { folder: f.agentHome, command: "node app.js" };
-    await database
-      .insertInto("apps")
-      .values(
-        ids.map((id) => ({
-          id,
-          computerId: f.runnerId,
-          ownerId: f.userId,
-          name: "Stored",
-          creationKey: id,
-          latestVersion: 1,
-        })),
-      )
-      .execute();
-    await database
-      .insertInto("appServers")
-      .values(
-        ids.map((appId, index) => ({
-          appId,
-          computerId: f.runnerId,
-          port: 49_152 + index,
-          desiredState: index === 499 ? ("running" as const) : ("stopped" as const),
-        })),
-      )
-      .execute();
-    await database
-      .insertInto("appVersions")
-      .values(
-        ids.map((appId) => ({
-          appId,
-          version: 1,
-          server,
-          publishKey: appId,
-          createdByRun: f.run.id,
-        })),
-      )
-      .execute();
+    await database.transaction().execute(async (tx) => {
+      await sql`insert into plugins (id, owner_id, name, source, latest_version, active_version, created_at, updated_at)
+        select id, ${f.userId}, 'Stored', '{"kind":"app"}', 1, 1, now(), now()
+        from unnest(${ids}::text[]) as id`.execute(tx);
+      await sql`insert into plugin_versions (plugin_id, version, server, created_by_run, publish_key, created_at)
+        select id, 1, jsonb_build_object('kind','http','source','in-place','page',true,'spec', ${JSON.stringify(server)}::jsonb),
+          ${f.run.id}, id, now() from unnest(${ids}::text[]) as id`.execute(tx);
+      await sql`insert into plugin_servers (plugin_id, version, computer_id, port, desired_state)
+        select id, 1, ${f.runnerId}, 49151 + n, case when n = 500 then 'running' else 'stopped' end
+        from unnest(${ids}::text[]) with ordinality as plugin(id, n)`.execute(tx);
+    });
     expect(await apps.runtimeSet(f.runnerId)).toHaveLength(500);
     expect((await apps.runtimeSet(f.runnerId)).at(-1)).toMatchObject({
       id: ids[499],
@@ -2346,7 +2310,7 @@ describeStore("app lifecycle admission", (it) => {
             start: "pending",
           }),
         ).rejects.toThrow();
-        appId = (await database.selectFrom("apps").select("id").executeTakeFirstOrThrow()).id;
+        appId = (await database.selectFrom("plugins").select("id").executeTakeFirstOrThrow()).id;
       } else {
         appId = (
           await service.publish(toolScope(f), "published", {
@@ -2359,9 +2323,9 @@ describeStore("app lifecycle admission", (it) => {
           {
             id: createId("tab"),
             ownerId: f.userId,
-            kind: "app",
+            kind: "plugin",
             computerId: DeviceIdSchema.parse(f.runnerId),
-            appId,
+            pluginId: appId,
             title: "App",
             openedBy: "person",
           },
@@ -2395,7 +2359,11 @@ describeStore("app lifecycle admission", (it) => {
         server: { port: expect.any(Number), desiredState: "stopped" },
       });
       expect(
-        await database.selectFrom("personalTabs").selectAll().where("appId", "=", appId).execute(),
+        await database
+          .selectFrom("personalTabs")
+          .selectAll()
+          .where("pluginId", "=", appId)
+          .execute(),
       ).toEqual([]);
       const fresh = await setup(database, f.agentHome);
       fresh.tunnels.sync.mockResolvedValueOnce({ ok: false });
@@ -2448,6 +2416,28 @@ describeStore("app lifecycle admission", (it) => {
     }
   });
 });
+
+/** The owner's page as the page route serves it. */
+async function ownerPage(
+  service: AppService,
+  userId: UserId,
+  appId: string,
+  theme: "light" | "dark",
+): Promise<string> {
+  const page = await service.ownerPageResponse(
+    {
+      appId,
+      theme,
+      method: "GET",
+      path: "/",
+      prefix: "",
+      headers: { accept: "text/html" },
+      signal: AbortSignal.timeout(2_000),
+    },
+    userId,
+  );
+  return text(page.body);
+}
 
 async function text(body: Readable): Promise<string> {
   let result = "";

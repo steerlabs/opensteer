@@ -1,17 +1,8 @@
 import { Readable } from "node:stream";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
 import { unversionedRoute } from "../server/unversioned-route.js";
-import { appTunnelMaxFrameBytes } from "@opensteer/protocol";
+import { appTunnelMaxFrameBytes, PluginIdSchema } from "@opensteer/protocol";
 import { appCorsHeaders } from "./app-proxy.js";
-import { AppIdSchema, type AppId, type UserId } from "@opensteer/core";
-import {
-  rpcSuccess,
-  type AppCommand,
-  type AppCommandResult,
-  type HostApiServerContext,
-} from "@opensteer/protocol";
-import type { AppTheme } from "@opensteer/shared/appFrame";
-import type { AppsListInputSchema } from "@opensteer/protocol";
 import {
   appFrameAncestors,
   appFrameContentSecurityPolicy,
@@ -19,113 +10,25 @@ import {
 } from "@opensteer/shared/appFrame";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { requireSession } from "../server/rpc-context.js";
-import type { AppGateway } from "./app-gateway.js";
+import type { PluginPages } from "../plugins/plugin-pages.js";
 import type { AppService } from "./app-service.js";
 
-export function createAppHandlers(
-  apps: Pick<AppService, "read" | "list" | "view" | "hostedLogs" | "listVersions">,
-  gateway?: Pick<AppGateway, "entryUrl" | "requireAppAddress">,
-) {
-  return {
-    "apps.list": async (input: AppsListInput, context: HostApiServerContext) =>
-      rpcSuccess({
-        apps: await apps.list(
-          { kind: "person", ownerId: requireSession(context).user.id },
-          input.query,
-        ),
-      }),
-    "apps.get": async (input: { appId: string }, context: HostApiServerContext) =>
-      rpcSuccess(
-        await apps.read(requireSession(context).user.id, input.appId, { refreshCloud: true }),
-      ),
-    "apps.hosted.logs": async (input: { appId: string }, context: HostApiServerContext) =>
-      rpcSuccess(await apps.hostedLogs(requireSession(context).user.id, input.appId)),
-    "apps.view": async (
-      input: { appId: string; theme: AppTheme },
-      context: HostApiServerContext,
-    ) => {
-      const session = requireSession(context);
-      gateway?.requireAppAddress();
-      const view = await apps.view(session.user.id, input.appId, input.theme);
-      const entryUrl = gateway?.entryUrl(
-        input.appId,
-        session,
-        input.theme,
-        context.headers,
-        "app",
-        view.app.version,
-      );
-      return rpcSuccess({ ...view, ...(entryUrl ? { entryUrl } : {}) });
-    },
-    "apps.versions": async (input: { appId: AppId }, context: HostApiServerContext) =>
-      rpcSuccess({
-        versions: await apps.listVersions(requireSession(context).user.id, input.appId),
-      }),
-  };
-}
-
-/** The person's app commands; each one goes through `commands.dispatch`. */
-export async function handleAppCommand(
-  apps: Pick<
-    AppService,
-    | "rename"
-    | "start"
-    | "stop"
-    | "delete"
-    | "grantAccess"
-    | "revokeAccess"
-    | "deployHosted"
-    | "cancelHosted"
-    | "removeHosted"
-  >,
-  command: AppCommand,
-  ownerId: UserId,
-): Promise<AppCommandResult> {
-  const actor = { kind: "person", ownerId } as const;
-  switch (command.type) {
-    case "app.access.grant":
-      return apps.grantAccess(actor, command);
-    case "app.access.revoke":
-      return apps.revokeAccess(actor, command);
-    case "app.host.deploy":
-      return { type: command.type, app: (await apps.deployHosted(actor, command)).app };
-    case "app.host.cancel":
-      return { type: command.type, app: await apps.cancelHosted(actor, command) };
-    case "app.host.remove":
-      return { type: command.type, app: await apps.removeHosted(actor, command) };
-    case "app.rename":
-      return { type: command.type, app: await apps.rename(ownerId, command.appId, command.name) };
-    case "app.start":
-      return { type: command.type, app: await apps.start(actor, command.appId) };
-    case "app.stop":
-      return { type: command.type, app: await apps.stop(actor, command.appId) };
-    case "app.delete":
-      await apps.delete(actor, command.appId);
-      return { type: command.type, appId: command.appId, deleted: true };
-  }
-}
-
-/** This download has its own capability; ambient Opensteer credentials confer no access. */
-type AppsListInput = z.infer<typeof AppsListInputSchema>;
+/** The one route every plugin page is served from; its token is the authority. */
+const pageRoute = "/v1/plugin-pages";
 
 export function registerAppRoutes(
   app: FastifyInstance,
-  apps: Pick<AppService, "authorizeView" | "response" | "acceptTunnel">,
-  pages?: import("../plugins/plugin-pages.js").PluginPages,
+  apps: Pick<AppService, "acceptTunnel">,
+  pages?: Pick<PluginPages, "authorizeView" | "response">,
   /** The Home's own origins its web app frames these from, besides the one serving them. */
   framingOrigins: () => readonly string[] = () => [],
 ): void {
-  void app.register(async (proxy) => {
-    proxy.removeAllContentTypeParsers();
-    proxy.addContentTypeParser("*", (_request, payload, done) => done(null, payload));
-    const targets = [
-      { route: "/v1/apps", target: apps },
-      ...(pages ? [{ route: "/v1/plugin-pages", target: pages }] : []),
-    ];
-    for (const { route, target } of targets)
+  if (pages)
+    void app.register(async (proxy) => {
+      proxy.removeAllContentTypeParsers();
+      proxy.addContentTypeParser("*", (_request, payload, done) => done(null, payload));
       proxy.all(
-        `${route}/:appId/:theme/:token/*`,
+        `${pageRoute}/:appId/:theme/:token/*`,
         // An app's own frame loads these documents and resources; its token is the authority.
         { logLevel: "silent", bodyLimit: 32 * 1_024 * 1_024, config: unversionedRoute },
         async (request, reply) => {
@@ -142,7 +45,7 @@ export function registerAppRoutes(
           }
           const parsed = z
             .object({
-              appId: AppIdSchema,
+              appId: PluginIdSchema,
               theme: z.enum(["light", "dark"]),
               token: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
               "*": z.string(),
@@ -150,7 +53,7 @@ export function registerAppRoutes(
             .safeParse(request.params);
           if (!parsed.success) return reply.code(404).send("App not found");
           const { appId, theme, token } = parsed.data;
-          const prefix = `${route}/${appId}/${theme}/${token}`;
+          const prefix = `${pageRoute}/${appId}/${theme}/${token}`;
           const host = request.headers.host;
           // Explicit HTTP sources also match HTTPS, including behind TLS-terminating ingress.
           if (host && /^[A-Za-z0-9.[\]:_-]+$/u.test(host))
@@ -174,9 +77,7 @@ export function registerAppRoutes(
           });
           try {
             if (request.method === "OPTIONS" && request.headers["access-control-request-method"]) {
-              const latest = await target.authorizeView(appId, token);
-              if ("version" in latest && !latest.version.server)
-                return reply.code(404).type("text/plain").send("App not found");
+              await pages.authorizeView(appId, token);
               reply.header(
                 "access-control-allow-methods",
                 request.headers["access-control-request-method"],
@@ -187,7 +88,7 @@ export function registerAppRoutes(
               return reply.code(204).send();
             }
             const path = request.raw.url!.slice(prefix.length) || "/";
-            const result = await target.response({
+            const result = await pages.response({
               appId,
               token,
               theme,
@@ -207,7 +108,7 @@ export function registerAppRoutes(
           }
         },
       );
-  });
+    });
   app.get(
     hostInternalRoutePaths.appTunnel,
     { websocket: true, logLevel: "silent" },

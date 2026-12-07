@@ -54,7 +54,7 @@ function online(t) {
 }
 function openPage(tabId) { return record('openPage', {tabId}, () => {
   const t = findTab(tabId);
-  if (t.kind !== 'page') throw coded('unsupported', 'Tab ' + tabId + ' is a ' + t.kind + ' tab. Use computer_use tab(tabId) for windows and phones, or app_list and its localUrl for apps.');
+  if (t.kind !== 'page') throw coded('unsupported', 'Tab ' + tabId + ' is a ' + t.kind + ' tab. Use computer_use tab(tabId) for windows and phones, or opensteer_plugin_list and a server localUrl for plugin pages.');
   online(t);
   if (t.state === 'unavailable') throw coded('conflict', t.unavailableReason);
   t.state = 'open';

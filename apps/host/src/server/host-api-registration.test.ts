@@ -29,7 +29,6 @@ const session: AuthenticatedSession = {
 };
 const commands = [
   { type: "tab.close", tabIds: ["tab-from-list"] },
-  { type: "app.delete", appId: `app_${crypto.randomUUID()}` },
   {
     type: "plugin.authorization.return",
     attemptId: createIntegrationId("oauthAttempt"),

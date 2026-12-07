@@ -157,7 +157,7 @@ export function fakeNativeMedia(input?: {
       url: null,
       profileId: null,
       profileName: null,
-      appId: null,
+      pluginId: null,
       pageBinding: null,
       favicon: null,
       iconRef: null,

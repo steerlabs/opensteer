@@ -38,7 +38,8 @@ interface LegacyActivity {
   readonly runnerOrdinal: number | null;
   readonly runnerBindingGeneration: number | null;
   readonly createdAt: Date;
-  readonly type: AgentEvent["type"];
+  /** Legacy rows also hold event types the Home no longer writes. */
+  readonly type: AgentEvent["type"] | "app.published";
   readonly data: unknown;
   readonly attemptId: RunAttemptId | null;
   readonly nodeId: ExecutionNodeId | null;

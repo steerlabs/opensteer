@@ -892,6 +892,12 @@ export const version4017Tables = {
   eventSubscriptions: selectingEventSubscriptions,
 };
 
+const { approvalMode: _approvalMode, ...scheduleColumns } = version4017Tables.schedules.columns;
+export const version4018Tables = {
+  ...version4017Tables,
+  schedules: table("plugin_engine_schedules", scheduleColumns),
+};
+
 /** Selections across an owner's apps are matched by owner. */
 export const eventSelectionIndexes = [
   "CREATE INDEX IF NOT EXISTS plugin_engine_event_subscriptions_owner_selection ON plugin_engine_event_subscriptions (owner, status) WHERE app IS NULL",

@@ -1,5 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
-import { AppIdSchema, normalizeThreadFolder, type TabId } from "@opensteer/core";
+import { normalizeThreadFolder, type TabId } from "@opensteer/core";
 import type { AppUiAction } from "@opensteer/shared/appSdk";
 import { useNavigation } from "@react-navigation/native";
 import { useCallback } from "react";
@@ -30,16 +30,18 @@ export function useAppUiActionHandler(
         } else if ("tabId" in target) {
           navigateTo("WorkspaceBrowser", tabRoute(deploymentId, target.tabId as TabId));
         } else if ("appId" in target && hostClient) {
-          const parsed = AppIdSchema.safeParse(target.appId);
-          if (!parsed.success) return;
+          // The page SDK names a plugin with a page by its `appId`, which is the plugin's ID.
+          const pluginId = target.appId;
+          if (typeof pluginId !== "string" || pluginId.length === 0 || pluginId.length > 200)
+            return;
           for (const tab of hostClient.getSnapshot().tabs.rows.values()) {
-            if (tab.kind === "app" && tab.appId === parsed.data) {
+            if (tab.kind === "plugin" && tab.pluginId === pluginId) {
               navigateTo("WorkspaceBrowser", tabRoute(deploymentId, tab.tabId));
               return;
             }
           }
           void hostClient
-            .openTab({ kind: "app", appId: parsed.data })
+            .openTab({ kind: "plugin", pluginId })
             .then((tab) => {
               if (typeof navigation.isFocused === "function" && !navigation.isFocused()) return;
               navigateTo("WorkspaceBrowser", tabRoute(deploymentId, tab.tabId));

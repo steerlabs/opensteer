@@ -118,12 +118,17 @@ export function pluginServerCommandHandler(
   if (
     type !== "plugins.publish" &&
     type !== "plugins.connection.set" &&
+    type !== "plugins.schedule.configure" &&
     type !== "plugins.server.start" &&
     type !== "plugins.server.stop" &&
     type !== "plugins.server.place" &&
     type !== "plugins.hosted.deploy" &&
     type !== "plugins.hosted.cancel" &&
-    type !== "plugins.hosted.remove"
+    type !== "plugins.hosted.remove" &&
+    type !== "plugins.share.grant" &&
+    type !== "plugins.share.revoke" &&
+    type !== "plugins.version.activate" &&
+    type !== "plugins.remove"
   )
     return;
   return {
@@ -230,7 +235,6 @@ function familyHandler(
 
 function isDeviceCommand(type: CommandType): boolean {
   switch (type) {
-    case "plugin.remove":
     case "integration.disconnect":
     case "integration.computer.setup.request":
     case "integration.computer.setup.cancel":
@@ -241,7 +245,6 @@ function isDeviceCommand(type: CommandType): boolean {
     case "integration.computer.app.block":
     case "integration.grant.create":
     case "integration.grant.revoke":
-    case "integration.server.secrets.set":
       return true;
     default:
       return false;

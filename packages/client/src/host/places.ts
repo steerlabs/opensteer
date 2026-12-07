@@ -48,7 +48,7 @@ export interface PlaceItem {
   readonly device: { readonly machineId: string; readonly name: string };
   readonly occupants: readonly PlaceOccupant[];
   readonly availability: "ready" | "unavailable";
-  /** Why the tab cannot be shown now, as the Host words it ("Window closed", "App stopped"). */
+  /** Why the tab cannot be shown now, as the Host words it ("Window closed", "This plugin's server is stopped."). */
   readonly unavailableReason: string | null;
   readonly asleep: boolean;
 }
@@ -95,8 +95,9 @@ function fallbackTitle(tab: Tab): string {
       return tab.appName ?? "Window";
     case "phone":
       return tab.computer.name || "Phone";
-    case "app":
-      return "App";
+    case "plugin":
+    default:
+      return "Plugin";
   }
 }
 function iconOf(tab: Tab): PlaceIcon {
@@ -112,7 +113,8 @@ function iconOf(tab: Tab): PlaceIcon {
       };
     case "phone":
       return { kind: "phone" };
-    case "app":
+    case "plugin":
+    default:
       return { kind: "opensteer-app" };
   }
 }

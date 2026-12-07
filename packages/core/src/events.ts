@@ -3,7 +3,6 @@ import { TabIdSchema } from "./ids.js";
 import { CompactionReturnHintSchema } from "./idle-compaction.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { AppIdSchema, AppNameSchema } from "./apps.js";
 
 import { z } from "zod";
 import {
@@ -196,11 +195,6 @@ const placeSiteSchema = z
   }, "Site must be an origin");
 
 const eventDataSchemas = {
-  "app.published": z.strictObject({
-    appId: AppIdSchema,
-    version: z.number().int().positive(),
-    title: AppNameSchema,
-  }),
   "place.entered": z.strictObject({
     tabId: TabIdSchema,
     title: z.string().max(1024),
@@ -476,11 +470,7 @@ const eventDataSchemas = {
  * the Host holds.
  */
 // Place entries are exclusively Host-authored.
-const {
-  "place.entered": _hostPlaceEntered,
-  "app.published": _hostAppPublished,
-  ...runnerWritableEventDataSchemas
-} = eventDataSchemas;
+const { "place.entered": _hostPlaceEntered, ...runnerWritableEventDataSchemas } = eventDataSchemas;
 const runnerEventDataSchemas = {
   ...runnerWritableEventDataSchemas,
   "run.completed": eventDataSchemas["run.completed"].omit({
@@ -524,7 +514,6 @@ const runnerEventDataSchemas = {
 } as const;
 
 const eventDataViewSchemas = {
-  "app.published": z.object(eventDataSchemas["app.published"].shape),
   "place.entered": z.object({
     ...eventDataSchemas["place.entered"].shape,
   }),
@@ -727,7 +716,6 @@ export const AgentEventSchema = z
     makeEventVariant("thread.continuation-established"),
     makeEventVariant("thread.access-mode-updated"),
     PlaceEnteredEventSchema,
-    makeEventVariant("app.published").extend({ runId: RunIdSchema }),
   ])
   .refine(
     (event) =>
@@ -785,7 +773,6 @@ export const AgentEventViewSchema = z
     makeEventViewVariant("thread.continuation-established"),
     makeEventViewVariant("thread.access-mode-updated"),
     PlaceEnteredEventViewSchema,
-    makeEventViewVariant("app.published").extend({ runId: RunIdSchema }),
   ])
   .refine(
     (event) =>

@@ -67,12 +67,12 @@ function fixture(grant?: AgentGrant) {
     total: 0,
     nextCursor: null,
   }));
-  const settingsHandler = vi.fn(async (_call: ToolCall<"local_server_remove">) => ({
+  const settingsHandler = vi.fn(async (_call: ToolCall<"opensteer_plugin_remove">) => ({
     ok: true as const,
   }));
   const service = new OpensteerMcpService({
     callers,
-    handlers: { computer_apps: handler, local_server_remove: settingsHandler },
+    handlers: { computer_apps: handler, opensteer_plugin_remove: settingsHandler },
     store: {
       readTask: async () => thread,
       threadOrigins: async () => new Map(),
@@ -391,8 +391,8 @@ it("re-authenticates a native Run after activity.start so a mode lowered during 
   const pending = f.call({
     callId: crypto.randomUUID(),
     // A settings tool this release still has: the administration tools became the door (A5).
-    name: "local_server_remove",
-    input: { name: "parity-server" },
+    name: "opensteer_plugin_remove",
+    input: { pluginId: "parity-plugin" },
   });
   await withTimeout(entered.promise, 1_000, {
     timeoutError: () => new Error("activity.start did not begin"),
@@ -483,11 +483,11 @@ it("redacts secret fields before recording relay activity for admitted and refus
   expect(refusedRes.statusCode).toBe(200);
   expect(refusedRes.body).not.toContain(refusedMarker);
 
-  // 3. Another secret-bearing command (integration.server.secrets.set): also redacted.
+  // 3. Another secret-bearing command (plugins.server.secrets.set): also redacted.
   await post({
     command: {
-      type: "integration.server.secrets.set",
-      serverId: "srv_1",
+      type: "plugins.server.secrets.set",
+      pluginId: "app_1",
       secrets: { API_KEY: otherCmdMarker },
     },
   });
@@ -519,8 +519,8 @@ it("redacts secret fields before recording relay activity for admitted and refus
   });
   expect(savedArgs[2]).toMatchObject({
     command: {
-      type: "integration.server.secrets.set",
-      serverId: "srv_1",
+      type: "plugins.server.secrets.set",
+      pluginId: "app_1",
       secrets: "[redacted]",
     },
   });

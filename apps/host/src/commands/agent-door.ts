@@ -1,16 +1,16 @@
 import { OpensteerError } from "@opensteer/core";
 import type { DatabaseSchema } from "@opensteer/database";
 import type { HostApiCommand } from "@opensteer/protocol";
-import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
+import { commandTable, type Command, type CommandType } from "@opensteer/protocol/command-table";
 import type { Kysely } from "kysely";
 import {
   agentAdministrationTypes,
   type AdministrationCommand,
   type AdministrationService,
 } from "../administration/administration-service.js";
-import type { AppService } from "../apps/app-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
+import type { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { commandAttempts } from "./command-effect.js";
 import {
   agentCommandAdmission,
@@ -33,30 +33,6 @@ export const agentAutomationTypes: ReadonlySet<CommandType> = new Set([
   "trigger.secrets.set",
 ]);
 
-/** The app commands a handler runs for agents as well as the person: access list and cloud hosting. */
-export const agentAppTypes: ReadonlySet<CommandType> = new Set([
-  "app.start",
-  "app.stop",
-  "app.access.grant",
-  "app.access.revoke",
-  "app.host.deploy",
-  "app.host.cancel",
-  "app.host.remove",
-]);
-type AppDoorCommand = Extract<
-  HostApiCommand,
-  {
-    readonly type:
-      | "app.start"
-      | "app.stop"
-      | "app.access.grant"
-      | "app.access.revoke"
-      | "app.host.deploy"
-      | "app.host.cancel"
-      | "app.host.remove";
-  }
->;
-
 export interface AgentAutomationExecutor {
   execute(
     actor: AgentCaller,
@@ -73,19 +49,9 @@ export interface AgentAutomationExecutor {
 export function agentCommandRegistry(
   administration: AdministrationService,
   automations?: AgentAutomationExecutor,
-  apps?: Pick<
-    AppService,
-    | "get"
-    | "start"
-    | "stop"
-    | "grantAccess"
-    | "revokeAccess"
-    | "deployHosted"
-    | "cancelHosted"
-    | "removeHosted"
-  >,
   ui?: Pick<UiBuildService, "command">,
   plugins?: PluginOwnerApi,
+  tabs?: Pick<TabToolHandlers, "commandOpen">,
 ): CommandRegistry {
   const personOnly = {
     accepts: "person" as const,
@@ -101,6 +67,25 @@ export function agentCommandRegistry(
       type,
       uiCommandHandler(type, ui) ??
         (plugins && pluginServerCommandHandler(type, plugins)) ??
+        (tabs && type === "tab.open"
+          ? {
+              accepts: "any" as const,
+              run: async (
+                actor: { readonly kind: string },
+                command: unknown,
+                { authority }: { readonly authority: CommandAuthority | null },
+              ) => {
+                if (actor.kind === "person" || !authority)
+                  throw new OpensteerError({ code: "internal", message: "Not the person's door" });
+                // Opened as the subject the door admitted; the tab authority admits it again.
+                return tabs.commandOpen(
+                  actor as AgentCaller,
+                  authority.subject,
+                  command as Command<"tab.open">,
+                );
+              },
+            }
+          : undefined) ??
         (agentAdministrationTypes.has(type)
           ? {
               accepts: "any" as const,
@@ -120,80 +105,27 @@ export function agentCommandRegistry(
                 );
               },
             }
-          : apps && agentAppTypes.has(type)
+          : automations && agentAutomationTypes.has(type)
             ? {
                 accepts: "any" as const,
                 run: async (
                   actor: { readonly kind: string },
                   command: unknown,
-                  {
-                    authority,
-                    replaying,
-                  }: { readonly authority: CommandAuthority | null; readonly replaying?: boolean },
+                  { authority }: { readonly authority: CommandAuthority | null },
                 ) => {
-                  if (actor.kind === "person" || !authority)
+                  if (actor.kind === "person")
                     throw new OpensteerError({
                       code: "internal",
                       message: "Not the person's door",
                     });
-                  // The store admits it again where it writes, as the door admitted it.
-                  const appCmd = command as AppDoorCommand;
-                  const agentActor = { kind: "agent" as const, authority };
-                  switch (appCmd.type) {
-                    case "app.start":
-                    case "app.stop":
-                      return {
-                        type: appCmd.type,
-                        app: replaying
-                          ? await apps.get(authority.caller.userId, appCmd.appId)
-                          : await apps[appCmd.type === "app.start" ? "start" : "stop"](
-                              { kind: "command", authority, command: appCmd },
-                              appCmd.appId,
-                            ),
-                      };
-                    case "app.access.grant":
-                      return apps.grantAccess(agentActor, appCmd);
-                    case "app.access.revoke":
-                      return apps.revokeAccess(agentActor, appCmd);
-                    case "app.host.deploy":
-                      return {
-                        type: appCmd.type,
-                        app: (await apps.deployHosted(agentActor, appCmd)).app,
-                      };
-                    case "app.host.cancel":
-                      return {
-                        type: appCmd.type,
-                        app: await apps.cancelHosted(agentActor, appCmd),
-                      };
-                    case "app.host.remove":
-                      return {
-                        type: appCmd.type,
-                        app: await apps.removeHosted(agentActor, appCmd),
-                      };
-                  }
+                  return automations.execute(
+                    actor as AgentCaller,
+                    command as TriggerCommand,
+                    authority!,
+                  );
                 },
               }
-            : automations && agentAutomationTypes.has(type)
-              ? {
-                  accepts: "any" as const,
-                  run: async (
-                    actor: { readonly kind: string },
-                    command: unknown,
-                    { authority }: { readonly authority: CommandAuthority | null },
-                  ) => {
-                    if (actor.kind === "person")
-                      throw new OpensteerError({
-                        code: "internal",
-                        message: "Not the person's door",
-                      });
-                    return automations.execute(
-                      actor as AgentCaller,
-                      command as TriggerCommand,
-                      authority!,
-                    );
-                  },
-                }
-              : personOnly),
+            : personOnly),
     ]),
   ) as unknown as CommandRegistry;
 }

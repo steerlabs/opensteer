@@ -3,7 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pluginPackageFormat, snapshotLocalServerPackage } from "@opensteer/agent-plugins";
+import { z } from "zod";
 import {
+  DeviceIdSchema,
   OpensteerError,
   isRaisedBeforeEffect,
   raisedBeforeEffect,
@@ -13,7 +15,6 @@ import {
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import { local_server_add } from "@opensteer/agent-tools/tools";
 import { fingerprint } from "../mcp/operations.js";
 import {
   AgentConnectionStore,
@@ -30,7 +31,7 @@ import {
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { confirmedCommandFailure, isConfirmedCommandFailure } from "../commands/command-effect.js";
 import type { Command } from "@opensteer/protocol/command-table";
-import { sql, type Kysely } from "kysely";
+import { type Kysely } from "kysely";
 import {
   createIntegrationId,
   pluginDeviceFromManifest,
@@ -47,7 +48,22 @@ import {
   type LocalServerService,
 } from "./local-server-service.js";
 
-const registrationResult = local_server_add.output.required({ server: true });
+/** A registration's receipt: the server as it was registered, and what to fix about it. */
+const registrationResult = z.object({
+  server: z.object({
+    name: z.string(),
+    pluginId: z.string(),
+    path: z.string(),
+    computer: z.string().nullable(),
+    computerId: DeviceIdSchema.nullable(),
+    kind: z.enum(["program", "loopback"]),
+    state: z.enum(["approved", "waiting", "declined", "unavailable"]),
+    detail: z.string().optional(),
+    device: z.object({ name: z.string(), kind: z.string() }).optional(),
+  }),
+  issues: z.array(z.string()),
+  next: z.string(),
+});
 
 interface ServerPublication {
   readonly command: Command;
@@ -62,6 +78,11 @@ interface ServerPublication {
   readonly binding?: PluginBindingRequest | undefined;
   readonly expectedPackageId?: string | undefined;
   readonly componentPackageId?: string | undefined;
+  /**
+   * The plugin's display name, as the publisher gave it. Its package takes a slug of it, unique
+   * among the owner's packages, or keeps the one it was first published under.
+   */
+  readonly title?: string | undefined;
 }
 
 export interface LocalServerRegistration {
@@ -254,7 +275,7 @@ export class LocalServerRegistry {
       throw new OpensteerError({
         code: "not_found",
         message: `No local server is named ${name}.`,
-        next: "Use local_server_list for the registered names.",
+        next: "Use opensteer_plugin_list for the installed plugins.",
       });
     await this.removePlugin(actor, plugin.id, requestId, administration, authorize);
     return { ok: true as const };
@@ -286,8 +307,6 @@ export class LocalServerRegistry {
       const { result, applied } = await store.administer(administration, async (scoped) => {
         await scoped.plugins.assertCanRemove(pluginId, actor);
         await authorize?.();
-        // Plugin writes precede installation locks, as they do on install and update.
-        await scoped.plugins.remove(pluginId);
         const changes = [];
         for (const installation of installations)
           changes.push(
@@ -297,6 +316,7 @@ export class LocalServerRegistry {
               requestId,
             }),
           );
+        await scoped.plugins.remove(pluginId);
         return { pluginId, changes };
       });
       if (!applied) return;
@@ -354,11 +374,21 @@ export class LocalServerRegistry {
     readonly registration?: ReturnType<typeof registrationResult.parse> | undefined;
   }> {
     const { store, localServers } = this.#options;
-    const name = input.registration.name;
-    const currentPlugin = (await store.plugins.list()).find(
-      (p) => p.name === name && p.installedBy === input.actorUserId,
+    const owned = (await store.plugins.list()).filter(
+      ({ installedBy }) => installedBy === input.actorUserId,
     );
     const expectedPackageId = input.publication?.expectedPackageId;
+    const title = input.publication?.title;
+    const name =
+      title === undefined
+        ? input.registration.name
+        : expectedPackageId === undefined
+          ? availablePackageName(
+              slugify(title),
+              owned.map((plugin) => plugin.name),
+            )
+          : (owned.find(({ id }) => id === expectedPackageId)?.name ?? "");
+    const currentPlugin = owned.find((p) => p.name === name);
     if (expectedPackageId !== undefined && currentPlugin?.id !== expectedPackageId)
       throw raisedBeforeEffect(refused("not_found", commandNotFoundMessage));
     const componentPackageId = input.publication?.componentPackageId;
@@ -372,7 +402,14 @@ export class LocalServerRegistry {
     // database keeps that one and this registration is refused inside its transaction.
     const pluginId = currentPlugin?.id ?? componentPackageId ?? createIntegrationId("installation");
     const previous = updating ? (await store.installationsForPlugin(pluginId))[0] : undefined;
-    const { computerId: _computer, folder: _folder, ...registration } = input.registration;
+    const {
+      computerId: _computer,
+      folder: _folder,
+      ...registration
+    } = {
+      ...input.registration,
+      name,
+    };
     const plugin = await snapshotLocalServerPackage({
       registration,
       pluginId,
@@ -492,9 +529,6 @@ export class LocalServerRegistry {
                 );
                 if (bind)
                   applyBinding = async () => {
-                    await sql`set constraints mirror_registry_local_source, mirror_registry_local_secret immediate`.execute(
-                      transaction,
-                    );
                     const plugin = await registry.packageServer(input.actorUserId, pluginId);
                     if (!plugin?.activeVersion) throw refused("not_found", commandNotFoundMessage);
                     await bind(plugin.id, plugin.activeVersion);
@@ -538,7 +572,11 @@ export class LocalServerRegistry {
               sourceKind: "plugin",
               // A server waiting for its computer's approval is not broken.
               status: servers.length > 0 || plugin.skills.length > 0 ? "active" : "needs-attention",
-              title: pluginDeviceFromManifest(plugin.manifest)?.name ?? plugin.manifest.name,
+              title:
+                pluginDeviceFromManifest(plugin.manifest)?.name ??
+                title ??
+                previous?.title ??
+                plugin.manifest.name,
               trust: "administrator-approved",
               version: null,
             },
@@ -624,15 +662,6 @@ export class LocalServerRegistry {
           const [server] = await store.localMcp.list(mutation.installation.id);
           if (server?.runtimeRequested)
             await localServers.requestState(input.actorUserId, server.id, false);
-          await store.createGrant({
-            ownerUserId: input.actorUserId,
-            createdBy: input.actorUserId,
-            installationId: mutation.installation.id,
-            connectionId: null,
-            access: "read-write",
-            alias: name,
-            isDefault: true,
-          });
         }
       }
       if (unchanged)
@@ -663,7 +692,7 @@ export class LocalServerRegistry {
       throw new OpensteerError({
         code: "bad_request",
         message: `${name} was not registered: ${issues.join(" ") || "its launch is invalid"}`,
-        next: "Correct the launch or URL and call local_server_add again.",
+        next: "Correct the launch or URL and publish the plugin again.",
       });
     // The receipt is written before the deferred registry projection. A new registration already
     // wrote its start intent in this transaction, while an unchanged one keeps its current state.
@@ -693,6 +722,9 @@ export class LocalServerRegistry {
       await this.#installationDevices(input.installationId),
       async () => {
         await input.authorize?.();
+        for (const server of await store.localMcp.list(input.installationId))
+          if (server.runnerId)
+            await this.#options.localServers.stopForRemoval(input.actorUserId, server.id);
         const removed = await store.uninstall(input);
         await devices.endSessionsForRemovedApps(removed.removedApps);
         return removed;
@@ -725,6 +757,17 @@ export class LocalServerRegistry {
 }
 
 /** How the engine addresses a namespace in programs: a hyphenated name needs brackets. */
+/** A package name for a new plugin: its slug, numbered past the owner's taken and reserved ones. */
+function availablePackageName(slug: string, taken: readonly string[]): string {
+  const names = new Set([...taken, "opensteer"]);
+  if (!names.has(slug)) return slug;
+  for (let index = 2; ; index++) {
+    const suffix = `-${index}`;
+    const candidate = `${slug.slice(0, 64 - suffix.length).replace(/-+$/u, "")}${suffix}`;
+    if (!names.has(candidate)) return candidate;
+  }
+}
+
 function toolsPath(name: string): string {
   return /^[a-z_$][a-z0-9_$]*$/u.test(name) ? `tools.${name}` : `tools[${JSON.stringify(name)}]`;
 }

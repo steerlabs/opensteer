@@ -8,8 +8,8 @@ import {
   readPluginSnapshot,
   readVerifiedPluginSnapshot,
 } from "@opensteer/agent-plugins";
+import { placedRunnerPlugins } from "@opensteer/database";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
-import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -23,13 +23,15 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { LocalMcpServers } from "@opensteer/runner";
-import { createId, DeviceIdSchema, type RequestId } from "@opensteer/core";
-import { computer_list, local_server_add } from "@opensteer/agent-tools/tools";
+import { createId, DeviceIdSchema, refused, type RequestId, type ThreadId } from "@opensteer/core";
+import { computer_list } from "@opensteer/agent-tools/tools";
 import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { ComputerMcpTransport } from "./computer-mcp-transport.js";
 import { DeviceService } from "../devices/device-service.js";
 import { LocalServerService } from "./local-server-service.js";
+import type { LocalServerRegistration } from "./local-server-registry.js";
+import { mcpToolCallId } from "../mcp/call-id.js";
 import {
   connectionCredentialPrefix,
   credentialHash,
@@ -119,7 +121,7 @@ integration("local servers as plugin tools", () => {
             await database
               .selectFrom("pluginServerAttempts")
               .selectAll()
-              .where("resourceId", "=", input.serverId)
+              .where("transportResourceId", "=", input.serverId)
               .executeTakeFirstOrThrow(),
           ).toMatchObject({
             id: input.owner?.id,
@@ -149,16 +151,14 @@ integration("local servers as plugin tools", () => {
       } finally {
         opening.mockRestore();
       }
-      const server = await database
-        .selectFrom("integrationServers")
-        .selectAll()
-        .executeTakeFirstOrThrow();
+      const server = await placedRunnerPlugins(database).executeTakeFirstOrThrow();
       expect(server.status).toBe("active");
       expect(
         await database
-          .selectFrom("integrationTools")
+          .selectFrom("pluginServerTools")
           .select("name")
-          .where("serverId", "=", server.id)
+          .where("pluginId", "=", server.pluginId)
+          .where("version", "=", server.version)
           .where("name", "=", "status")
           .executeTakeFirstOrThrow(),
       ).toEqual({ name: "status" });
@@ -167,16 +167,16 @@ integration("local servers as plugin tools", () => {
         const attempt = await database
           .selectFrom("pluginServerAttempts")
           .selectAll()
-          .where("resourceId", "=", server.id)
+          .where("resourceId", "=", server.pluginId)
           .executeTakeFirstOrThrow();
         expect(attempt.terminalEvidenceAt).toBeInstanceOf(Date);
         expect(attempt.contactLostAt).toBeNull();
       });
       expect(
         await database
-          .selectFrom("integrationServers")
+          .selectFrom("pluginServers")
           .select("runtimeRequested")
-          .where("id", "=", server.id)
+          .where("pluginId", "=", server.pluginId)
           .executeTakeFirstOrThrow(),
       ).toEqual({ runtimeRequested: false });
     },
@@ -233,20 +233,21 @@ integration("local servers as plugin tools", () => {
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
+    const registrations = localServers(host, run);
     const { computers } = computer_list.output.parse(await gateway.call("computer_list", {}));
     const byName = (name: string) =>
       DeviceIdSchema.parse(computers.find((computer) => computer.name === name)?.computerId);
     const computerId = byName("Second Mac");
     expect(computerId).toBe(id);
     const launch = { name: "fixture-placement", url: "http://127.0.0.1:12345/mcp" };
-    expect(await gateway.call("local_server_add", { ...launch, computerId })).toMatchObject({
+    expect(await registrations.add({ ...launch, computerId })).toMatchObject({
       server: { computerId: id, state: "approved" },
     });
-    expect(await gateway.call("local_server_list", {})).toMatchObject({
+    expect(await registrations.list()).toMatchObject({
       servers: [{ name: launch.name, computerId: id }],
     });
     await expect(
-      gateway.call("local_server_add", {
+      registrations.add({
         ...launch,
         name: "wrong-device",
         computerId: byName("Screen-only iPhone"),
@@ -256,16 +257,15 @@ integration("local servers as plugin tools", () => {
     expect(servers).toMatchObject([{ runnerId: computer.runnerId }]);
     const [installed] = servers;
     if (!installed) throw new Error("Placement fixture did not install");
-    expect(
-      await testRpcData(
-        host.origin,
-        "plugins.local.get",
-        { id: `app_server_${installed.id}` },
-        {
-          headers: host.ownerHeaders,
-        },
-      ),
-    ).not.toHaveProperty("waitingForLaunchApproval");
+    const { local } = await testRpcData(
+      host.origin,
+      "plugins.installed.list",
+      {},
+      { headers: host.ownerHeaders },
+    );
+    const listed = local.find(({ id }) => id === `app_server_${installed.id}`);
+    expect(listed).toBeDefined();
+    expect(listed).not.toHaveProperty("waitingForLaunchApproval");
 
     const hub = host.runtime.computerApps;
     const openingEntered = Promise.withResolvers<void>();
@@ -310,7 +310,7 @@ integration("local servers as plugin tools", () => {
           queued.resolve("uninstalled");
           return uninstall.call(this, input);
         });
-      const removing = gateway.call("local_server_remove", { name: launch.name });
+      const removing = registrations.remove({ name: launch.name });
       void removing.catch(() => {});
       try {
         expect(
@@ -339,17 +339,14 @@ integration("local servers as plugin tools", () => {
         opened.mockRestore();
       }
     }
-    expect(await gateway.call("local_server_list", {})).toEqual({ servers: [] });
+    expect(await registrations.list()).toEqual({ servers: [] });
 
     // Lose the first responses, then let the person replace the registration.
-    const add = (args: Record<string, unknown>) =>
-      gateway
-        .call("local_server_add", args)
-        .then(local_server_add.output.required({ server: true }).parse);
+    const add = (args: Parameters<typeof registrations.add>[0]) => registrations.add(args);
     const input = { ...launch, computerId, operationKey: randomUUID() };
     const removal = { name: launch.name, operationKey: randomUUID() };
     const first = await add(input);
-    await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
+    await expect(registrations.remove(removal)).resolves.toEqual({ ok: true });
     const replacementUrl = "http://127.0.0.1:12346/mcp";
     const discovery = Promise.withResolvers<void>();
     const open = hub.openMcpSession.bind(hub);
@@ -365,33 +362,30 @@ integration("local servers as plugin tools", () => {
         operationKey: randomUUID(),
       });
       expect(replacement.server.pluginId).not.toBe(first.server.pluginId);
-      await expect(gateway.call("local_server_remove", removal)).resolves.toEqual({ ok: true });
-      await expect(gateway.call("local_server_list", {})).resolves.toEqual({
+      await expect(registrations.remove(removal)).resolves.toEqual({ ok: true });
+      await expect(registrations.list()).resolves.toEqual({
         servers: [replacement.server],
       });
       await expect(add(input)).resolves.toEqual(first);
-      await expect(gateway.call("local_server_list", {})).resolves.toEqual({
+      await expect(registrations.list()).resolves.toEqual({
         servers: [replacement.server],
       });
     } finally {
       holdDiscovery.mockRestore();
       discovery.resolve();
     }
-    for (const [tool, args] of [
-      ["local_server_add", { ...input, url: "http://127.0.0.1:12347/mcp" }],
-      ["local_server_remove", { ...removal, name: "other-server" }],
-    ] as const)
-      expect(await gateway.callRaw(tool, args)).toMatchObject({
-        isError: true,
-        structuredContent: { error: { code: "conflict" } },
-      });
+    for (const attempt of [
+      () => registrations.add({ ...input, url: "http://127.0.0.1:12347/mcp" }),
+      () => registrations.remove({ ...removal, name: "other-server" }),
+    ])
+      await expect(attempt()).rejects.toMatchObject({ code: "conflict" });
     const current = (await host.runtime.localServers.options.store.localMcp.list())[0]!;
     const canonical = await new PluginRegistryStore(database).localServerId(current.id);
     expect(canonical).toBeDefined();
     await dispatch(host, { type: "plugins.server.stop", pluginId: canonical });
     const reopen = vi.spyOn(ComputerAppHub.prototype, "openMcpSession");
     try {
-      expect(await gateway.call("local_server_list", {})).toMatchObject({
+      expect(await registrations.list()).toMatchObject({
         servers: [{ state: "unavailable", detail: "Stopped." }],
       });
       await gateway.call("plugin_search", { query: launch.name });
@@ -418,27 +412,32 @@ integration("local servers as plugin tools", () => {
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
+    const registrations = localServers(host, run);
     const add = (url: string) =>
-      gateway.call("local_server_add", { name: "twin", computerId: computer.runnerId, url });
+      registrations.add({ name: "twin", computerId: DeviceIdSchema.parse(computer.runnerId), url });
     await add("http://127.0.0.1:12351/mcp");
     // What migration 0036 leaves when one person had two plugins of one name: the later is
     // renamed, while its package manifest still says the old name.
     await host.store.database
       .updateTable("plugins")
-      .set({ name: "twin-000000bb" })
+      .set({
+        name: "twin-000000bb",
+        source: sql`jsonb_set(source, '{packageName}', '"twin-000000bb"'::jsonb)`,
+      })
       .where("name", "=", "twin")
       .execute();
     await add("http://127.0.0.1:12352/mcp");
-    const { servers } = (await gateway.call("local_server_list", {})) as {
-      servers: { name: string; path: string }[];
-    };
+    const { servers } = await registrations.list();
     expect(servers.map(({ name }) => name).toSorted()).toEqual(["twin", "twin-000000bb"]);
-    const { local } = (await gateway.call("opensteer_plugin_list", {})) as {
-      local: { id: string; slug: string }[];
+    // A registered server lists as a plugin of the registry, by the slug its tools are found by.
+    const { plugins } = (await gateway.call("opensteer_plugin_list", {})) as {
+      plugins: { id: string; slug: string | null }[];
     };
+    const registry = new PluginRegistryStore(host.store.database);
     for (const server of await host.runtime.localServers.options.store.localMcp.list()) {
       const listed = servers.find(({ name }) => name === server.pluginName);
-      const found = local.find(({ id }) => id === `app_server_${server.id}`);
+      const pluginId = await registry.localServerId(server.id);
+      const found = plugins.find(({ id }) => id === pluginId);
       expect(listed?.path).toContain(`"${found?.slug}"`);
     }
   }, 60_000);
@@ -464,11 +463,12 @@ integration("local servers as plugin tools", () => {
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
-    const added = (await gateway.call("local_server_add", {
+    const registrations = localServers(host, run);
+    const added = await registrations.add({
       name: "tv",
-      computerId: computer.runnerId,
+      computerId: DeviceIdSchema.parse(computer.runnerId),
       launch: { command: "node", args: [program] },
-    })) as { server: { path: string } };
+    });
     const status = `${added.server.path}.status`;
     const database = host.store.database;
     const callable = () =>
@@ -483,51 +483,47 @@ integration("local servers as plugin tools", () => {
       );
     const installed = await vi.waitFor(
       async () => {
-        const row = await database
-          .selectFrom("integrationServers")
-          .select(["id", "installationId", "status", "transport"])
-          .executeTakeFirstOrThrow();
+        const row = await placedRunnerPlugins(database).executeTakeFirstOrThrow();
         expect(row.status, "The server was not discovered").toBe("active");
         return row;
       },
       { timeout: 15_000 },
     );
-    await dispatch(host, {
-      type: "integration.grant.create",
-      input: {
-        access: "read-write",
-        alias: "TV",
-        connectionId: null,
-        installationId: installed.installationId,
-        isDefault: true,
-      },
-    });
     await callable();
 
     // As a release before package formats were recorded left it: the same files, stored and
     // allowed under that release's digest of them, which no reader accepts now.
     const packages = join(host.runtime.localServers.options.dataDirectory, "plugins/data/packages");
-    const transport = installed.transport as { launch: LocalMcpLaunch };
-    const digest = transport.launch.packageDigest!;
+    const digest = installed.launch.packageDigest!;
     const files = await readPluginSnapshot(join(packages, digest));
     const hash = createHash("sha256");
     for (const file of files.toSorted((left, right) => left.path.localeCompare(right.path)))
       hash.update(file.path).update("\0").update(String(file.mode)).update("\0").update(file.bytes);
     const earlier = hash.digest("hex");
     await rename(join(packages, digest), join(packages, earlier));
-    const launch = { ...transport.launch, packageDigest: earlier };
+    const launch = { ...installed.launch, packageDigest: earlier };
     await database
       .updateTable("pluginVersions")
-      .set({ digest: earlier, packageFormat: null })
-      .where("digest", "=", digest)
+      .set({
+        packageDigest: earlier,
+        packageFormat: null,
+        server: sql`jsonb_set(jsonb_set(server, '{launch,packageDigest}', to_jsonb(${earlier}::text)), '{snapshotDigest}', to_jsonb(${earlier}::text))`,
+      })
+      .where("pluginId", "=", installed.pluginId)
+      .where("version", "=", installed.version)
       .execute();
-    await sql`update integration_installations
-      set provenance = jsonb_set(provenance, '{snapshotDigest}', to_jsonb(${earlier}::text))
-      where id = ${installed.installationId}`.execute(database);
-    await sql`update integration_servers
-      set transport = jsonb_set(transport, '{launch,packageDigest}', to_jsonb(${earlier}::text)),
-        approved_launch_digest = ${localMcpLaunchDigest(launch)}
-      where id = ${installed.id}`.execute(database);
+    await database
+      .updateTable("plugins")
+      .set({
+        source: sql`jsonb_set(source, '{installation,provenance,snapshotDigest}', to_jsonb(${earlier}::text))`,
+      })
+      .where("id", "=", installed.pluginId)
+      .execute();
+    await database
+      .updateTable("pluginServers")
+      .set({ approvedLaunchDigest: localMcpLaunchDigest(launch) })
+      .where("pluginId", "=", installed.pluginId)
+      .execute();
 
     // What the upgraded Host does as it starts.
     const service = host.runtime.localServers.options.localServers as LocalServerService;
@@ -539,15 +535,18 @@ integration("local servers as plugin tools", () => {
       files.length,
     );
     expect(
-      await database.selectFrom("pluginVersions").select(["digest", "packageFormat"]).execute(),
+      await database
+        .selectFrom("pluginVersions")
+        .select(["packageDigest as digest", "packageFormat"])
+        .execute(),
     ).toEqual(
       expect.arrayContaining([
         { digest: earlier, packageFormat: null },
         { digest, packageFormat: pluginPackageFormat },
       ]),
     );
-    expect(await database.selectFrom("pluginVersions").select("id").execute()).toHaveLength(2);
-    expect(await gateway.call("local_server_list", {})).toMatchObject({
+    expect(await database.selectFrom("pluginVersions").select("version").execute()).toHaveLength(2);
+    expect(await registrations.list()).toMatchObject({
       servers: [{ name: "tv", state: "approved" }],
     });
     expect(
@@ -558,9 +557,9 @@ integration("local servers as plugin tools", () => {
     const pluginId = (await registry.localServerId(installed.id))!;
     const prior = (await registry.backend(host.ownerId, pluginId))?.activeVersion;
     expect(prior).toBeGreaterThan(0);
-    await gateway.call("local_server_add", {
+    await registrations.add({
       name: "tv",
-      computerId: computer.runnerId,
+      computerId: DeviceIdSchema.parse(computer.runnerId),
       launch: { command: "node", args: [program], env: { PLUGIN_FIXTURE_REVISION: "replacement" } },
     });
     expect((await registry.backend(host.ownerId, pluginId))?.activeVersion).toBeGreaterThan(prior!);
@@ -597,9 +596,10 @@ integration("local servers as plugin tools", () => {
     closers.unshift(() => gateway.close());
 
     // The agent registers the server on the Mac, where discovery starts it.
-    const added = await gateway.call("local_server_add", {
+    const registrations = localServers(host, first);
+    const added = await registrations.add({
       name: "tv",
-      computerId: computer.runnerId,
+      computerId: DeviceIdSchema.parse(computer.runnerId),
       launch: { command: "node", args: [server] },
       device: { name: "Living room TV", kind: "tv" },
     });
@@ -613,98 +613,56 @@ integration("local servers as plugin tools", () => {
     });
     const pair = `${(added as { server: { path: string } }).server.path}.pair`;
     expect(
-      await gateway.call("local_server_add", {
+      await registrations.add({
         name: "tv",
-        computerId: computer.runnerId,
+        computerId: DeviceIdSchema.parse(computer.runnerId),
         launch: { command: "node", args: [server] },
         device: { name: "Living room TV", kind: "tv" },
       }),
     ).toEqual(added);
     expect(await host.store.database.selectFrom("plugins").select("id").execute()).toHaveLength(1);
     expect(
-      await host.store.database.selectFrom("pluginVersions").select("id").execute(),
+      await host.store.database.selectFrom("pluginVersions").select("version").execute(),
     ).toHaveLength(1);
     expect(
       await host.runtime.localServers.options.store.listComputerAppSetupRequests(host.ownerId),
     ).toEqual([]);
     const installation = await vi.waitFor(
       async () => {
-        const row = await host.store.database
-          .selectFrom("integrationServers")
-          .select(["id", "installationId", "status"])
-          .executeTakeFirst();
+        const row = await placedRunnerPlugins(host.store.database).executeTakeFirst();
         expect(row?.status, "The server was not discovered").toBe("active");
         return row!;
       },
       { timeout: 15_000 },
     );
-    const blocked = await gateway.call("plugin_search", {
-      namespace: /"([^"]+)"/u.exec(pair)?.[1],
-    });
-    // Its saved tools are listed; its namespace says once why none can be called yet, asking
-    // for what its changes need. A tool carries a reason only where its own differs from the
-    // app's, as its call says it (pluginToolReason): the read asks for reading only. Pin moved
-    // with 2601faaec: before it, the read's item said nothing while its call asked for "read".
-    expect(blocked).toMatchObject({
-      items: expect.arrayContaining([expect.objectContaining({ path: pair })]),
-      namespaces: [
-        {
-          blocked: {
-            code: "access_required",
-            message: expect.any(String),
-            next: expect.stringContaining('"server":"tv","access":"read-write"'),
-          },
-        },
-      ],
-      unavailableApps: [],
-    });
-    const items = blocked.items as { path: string; blocked?: { code: string; next: string } }[];
-    expect(items.find((item) => item.path === pair)?.blocked).toBeUndefined();
-    expect(items.filter((item) => item.blocked).map((item) => item.path)).toEqual([
-      pair.replace(/\.pair$/u, ".status"),
-    ]);
-    expect(items.find((item) => item.blocked)?.blocked).toMatchObject({
-      code: "access_required",
-      next: expect.stringContaining('"server":"tv","access":"read"'),
-    });
     await dispatch(host, {
-      type: "integration.grant.create",
-      input: {
-        access: "read",
-        alias: "TV",
-        connectionId: null,
-        installationId: installation.installationId,
-        isDefault: true,
-      },
+      type: "plugins.access.set",
+      pluginId: installation.pluginId,
+      access: "off",
     });
+    await expectPluginSettingRefusal(gateway, /"([^"]+)"/u.exec(pair)![1]!, pair, {}, "Off");
+    await dispatch(host, {
+      type: "plugins.access.set",
+      pluginId: installation.pluginId,
+      access: "read-only",
+    });
+    const statusBeforePair = pair.replace(/\.pair$/u, ".status");
     const readable = await gateway.call("plugin_search", {
       namespace: /"([^"]+)"/u.exec(pair)?.[1],
     });
     expect(
-      (readable.items as { path: string; blocked?: unknown }[]).find((item) => item.path === pair),
-    ).toMatchObject({
-      blocked: { code: "access_required", next: expect.stringContaining('"server":"tv"') },
-    });
-    expect(
-      (readable.items as { path: string; blocked?: unknown }[]).find((item) =>
-        item.path.endsWith(".status"),
+      (readable.items as { path: string; blocked?: unknown }[]).find(
+        ({ path }) => path === statusBeforePair,
       ),
     ).not.toHaveProperty("blocked");
-    expect(
-      JSON.stringify(await gateway.callRaw("plugin_call", { calls: { path: pair, input: {} } })),
-    ).toContain("app_access_request");
+    await expectPluginSettingRefusal(gateway, /"([^"]+)"/u.exec(pair)![1]!, pair, {}, "Read-only");
     await expect(readFile(join(work, "calls"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await dispatch(host, {
-      type: "integration.grant.create",
-      input: {
-        access: "read-write",
-        alias: "TV",
-        connectionId: null,
-        installationId: installation.installationId,
-        isDefault: true,
-      },
+      type: "plugins.access.set",
+      pluginId: installation.pluginId,
+      access: "all",
     });
-    expect(await gateway.call("local_server_list", {})).toMatchObject({
+    expect(await registrations.list()).toMatchObject({
       servers: [{ name: "tv", state: "approved", device: { name: "Living room TV" } }],
     });
     await vi.waitFor(
@@ -728,14 +686,14 @@ integration("local servers as plugin tools", () => {
     ] as const) {
       await dispatch(host, {
         type: "plugins.access.set",
-        pluginId: `app_server_${installation.id}`,
+        pluginId: installation.pluginId,
         access,
       });
       await expectPluginSettingRefusal(gateway, namespace, path, {}, label);
     }
     await dispatch(host, {
       type: "plugins.access.set",
-      pluginId: `app_server_${installation.id}`,
+      pluginId: installation.pluginId,
       access: "all",
     });
 
@@ -822,13 +780,10 @@ integration("local servers as plugin tools", () => {
       await withTimeout(entered.promise, 10000, {
         timeoutError: () => new Error("Call did not enter the session queue"),
       });
-      const serverRow = await host.store.database
-        .selectFrom("integrationServers")
-        .select("id")
-        .executeTakeFirstOrThrow();
+      const serverRow = await placedRunnerPlugins(host.store.database).executeTakeFirstOrThrow();
       await dispatch(host, {
         type: "plugins.access.set",
-        pluginId: `app_server_${serverRow.id}`,
+        pluginId: serverRow.pluginId,
         access: "off",
       });
       releaseTurn.resolve();
@@ -839,7 +794,7 @@ integration("local servers as plugin tools", () => {
       expect(await readFile(join(work, "calls"), "utf8")).toBe(beforeQueued);
       await dispatch(host, {
         type: "plugins.access.set",
-        pluginId: `app_server_${serverRow.id}`,
+        pluginId: serverRow.pluginId,
         access: "all",
       });
     } finally {
@@ -953,12 +908,12 @@ integration("local servers as plugin tools", () => {
               });
       const attempt = (
         operation === "add"
-          ? gateway.call("local_server_add", {
+          ? registrations.add({
               name: "later",
-              computerId: computer.runnerId,
+              computerId: DeviceIdSchema.parse(computer.runnerId),
               launch: { command: "node", args: [server] },
             })
-          : gateway.call("local_server_remove", { name: "tv" })
+          : registrations.remove({ name: "tv" })
       ).then(
         (value) => ({ value }),
         (error: unknown) => ({ error }),
@@ -974,7 +929,7 @@ integration("local servers as plugin tools", () => {
         });
         release.resolve();
         expect(await attempt).toHaveProperty("error");
-        expect(await gateway.call("local_server_list", {})).toMatchObject({
+        expect(await registrations.list()).toMatchObject({
           servers: [{ name: "tv" }],
         });
       } finally {
@@ -992,7 +947,7 @@ integration("local servers as plugin tools", () => {
     // Removed: its tools are gone and its data removal reaches the Mac.
     const pendingRemoval = call(otherGateway, "pair-b", "pending-removal");
     const ending = await pendingInput(host);
-    await gateway.call("local_server_remove", { name: "tv" });
+    await registrations.remove({ name: "tv" });
     expect(await host.store.requests.get(ending.id)).toMatchObject({
       status: "cancelled",
       cancellationReason: "plugin-interrupted",
@@ -1000,18 +955,61 @@ integration("local servers as plugin tools", () => {
     await withTimeout(pendingRemoval, 10_000, {
       timeoutError: () => new Error("Removed server's call remained pending"),
     });
-    expect(await gateway.call("local_server_list", {})).toEqual({ servers: [] });
+    expect(await registrations.list()).toEqual({ servers: [] });
     const after = await gateway.call("plugin_search", { query: "pair" });
     expect(after.items).toEqual([]);
-    expect(
-      await host.store.database.selectFrom("integrationServers").select("id").execute(),
-    ).toEqual([]);
+    expect(await placedRunnerPlugins(host.store.database).execute()).toEqual([]);
     // The Mac that ran it deletes its data when it confirms; delivery is the existing removal path.
     expect(
       await host.store.database.selectFrom("runnerPluginDataRemovals").select("runnerId").execute(),
     ).toEqual([{ runnerId: computer.runnerId }]);
   }, 300_000);
 });
+
+/**
+ * Registering, listing and removing a local server by name, as the task's tools did before a
+ * server became a plugin's part: the same registry, one administration key per operation key
+ * (so a repeated key replays and a changed one conflicts), the task's own binding as the subject,
+ * and its live Full access checked again before a change is written.
+ */
+function localServers(
+  host: MachineAccessHost,
+  run: { readonly runId: string; readonly threadId: ThreadId },
+) {
+  const registry = host.runtime.localServers;
+  const key = `run:${run.runId}`;
+  const requestId = (tool: string, operationKey: string | undefined) =>
+    mcpToolCallId(key, operationKey ?? randomUUID(), "operation", tool);
+  const live = async () => {
+    const thread = await host.store.getThreadForOwner(run.threadId, host.ownerId);
+    if (thread?.accessMode !== "full-access")
+      throw refused("forbidden", "Changing settings requires full-access");
+  };
+  return {
+    add: ({
+      operationKey,
+      ...registration
+    }: LocalServerRegistration & { readonly operationKey?: string }) =>
+      registry.add(
+        {
+          userId: host.ownerId,
+          threadId: run.threadId,
+          subject: { kind: "binding", bindingId: key },
+        },
+        registration,
+        requestId("local_server_add", operationKey),
+        live,
+      ),
+    list: async () => ({ servers: await registry.list(host.ownerId) }),
+    remove: ({ name, operationKey }: { readonly name: string; readonly operationKey?: string }) =>
+      registry.remove(
+        { userId: host.ownerId },
+        name,
+        requestId("local_server_remove", operationKey),
+        live,
+      ),
+  };
+}
 
 /** The person's form answer through the same command every client sends. */
 async function respond(

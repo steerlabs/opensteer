@@ -4,10 +4,9 @@ import { mkdir, mkdtemp, realpath, rm, writeFile, readFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { type HostApiCommand, runnerIntegrationsProtocolVersion } from "@opensteer/protocol";
+import { runnerIntegrationsProtocolVersion } from "@opensteer/protocol";
 import { LocalMcpServers } from "@opensteer/runner";
 import { IntegrationPlatformStore } from "@opensteer/database";
-import { testRpcData } from "../server/test-host-api-request.js";
 import { connectComputerAppMachine } from "../computer-apps/computer-apps.test-support.js";
 import {
   createMachineAccessDatabase,
@@ -45,16 +44,6 @@ it("queues plugin cleanup atomically, gates old Runners, acknowledges and replay
     const plugin = join(work, "plugin");
     await mkdir(plugin);
 
-    const dispatch = (input: Extract<HostApiCommand, { type: "plugin.remove" }>) =>
-      testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          ...input,
-          idempotencyKey: globalThis.crypto.randomUUID(),
-        },
-        { headers: host.ownerHeaders },
-      );
     await host.runtime.localServers.installPackage({
       actorUserId: host.ownerId,
       directory: plugin,
@@ -65,27 +54,60 @@ it("queues plugin cleanup atomically, gates old Runners, acknowledges and replay
       requestId: globalThis.crypto.randomUUID(),
       runnerId: capable.runnerId,
     });
-    const installed = await host.store.database
-      .selectFrom("plugins")
-      .select("id")
-      .where("name", "=", "removal-fixture")
-      .executeTakeFirstOrThrow();
-    const servers = await host.store.database
-      .selectFrom("integrationServers")
-      .selectAll()
-      .execute();
-    const server = servers.find((row) => row.transport.runnerId === capable.runnerId);
+    const connection = host.store.database;
+    const installed = (await host.runtime.localServers.options.store.plugins.list()).find(
+      ({ name }) => name === "removal-fixture",
+    )!;
+    const server = (await host.runtime.localServers.options.store.localMcp.list()).find(
+      (row) => row.runnerId === capable.runnerId,
+    );
     if (!server) throw new Error("Plugin server was not installed on the capable Runner");
     // A second server on an older computer must leave a durable cleanup obligation.
-    await host.store.database
-      .insertInto("integrationServers")
-      .values({
-        ...server,
-        id: `isrv_${globalThis.crypto.randomUUID()}` as typeof server.id,
-        name: "old-device",
-        transport: { ...server.transport, runnerId: old.runnerId },
-      })
-      .execute();
+    const backing = await connection
+      .selectFrom("plugins")
+      .selectAll()
+      .where("name", "=", "removal-fixture")
+      .executeTakeFirstOrThrow();
+    const active = await connection
+      .selectFrom("pluginVersions")
+      .selectAll()
+      .where("pluginId", "=", backing.id)
+      .where("version", "=", backing.activeVersion!)
+      .executeTakeFirstOrThrow();
+    if (!active.server || active.server.kind === "http")
+      throw new Error("Expected a Runner server");
+    const serverPart = active.server;
+    const sibling = `app_${globalThis.crypto.randomUUID()}`;
+    await connection.transaction().execute(async (tx) => {
+      await tx
+        .insertInto("plugins")
+        .values({ ...backing, id: sibling, name: "old-device", namespace: null, creationKey: null })
+        .execute();
+      await tx
+        .insertInto("pluginVersions")
+        .values({
+          ...active,
+          pluginId: sibling,
+          server: {
+            ...serverPart,
+            computerId: old.runnerId,
+            backendServerId: `isv_${globalThis.crypto.randomUUID()}` as typeof server.id,
+            serverName: "old-device",
+          },
+        })
+        .execute();
+      await tx
+        .insertInto("pluginServers")
+        .values({
+          pluginId: sibling,
+          version: active.version,
+          computerId: old.runnerId,
+          desiredState: "stopped",
+          port: null,
+          lastError: null,
+        })
+        .execute();
+    });
     const data = join(work, "plugin-data", installed.id);
     await mkdir(data, { recursive: true });
     await writeFile(join(data, "pairing"), "secret");
@@ -98,18 +120,10 @@ it("queues plugin cleanup atomically, gates old Runners, acknowledges and replay
       requestId: globalThis.crypto.randomUUID(),
     });
     expect(
-      await host.store.database
-        .selectFrom("integrationInstallations")
-        .select("id")
-        .where("id", "=", server.installationId)
-        .execute(),
+      await host.runtime.localServers.options.store.installationsForPlugin(installed.id),
     ).toEqual([]);
     expect(
-      await host.store.database
-        .selectFrom("integrationServers")
-        .select("id")
-        .where("installationId", "=", server.installationId)
-        .execute(),
+      await host.runtime.localServers.options.store.localMcp.list(server.installationId),
     ).toEqual([]);
     expect(
       await host.store.database
@@ -122,11 +136,11 @@ it("queues plugin cleanup atomically, gates old Runners, acknowledges and replay
       await new IntegrationPlatformStore(host.store.database).plugins.pendingDataRemovals(),
     ).toEqual([]);
     expect(remove).not.toHaveBeenCalled();
-    await dispatch({
-      idempotencyKey: globalThis.crypto.randomUUID(),
-      type: "plugin.remove",
-      pluginId: installed.id,
-    });
+    await host.runtime.localServers.removePlugin(
+      { userId: host.ownerId },
+      installed.id,
+      globalThis.crypto.randomUUID(),
+    );
     await vi.waitFor(
       () =>
         expect(remove, "Attached capable Runner did not receive cleanup").toHaveBeenCalledTimes(1),

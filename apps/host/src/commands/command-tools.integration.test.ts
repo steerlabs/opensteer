@@ -980,7 +980,6 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     // a plain GET of the same session shows.
     const readTask = await task("Read only", "full-access");
     const reads: readonly (readonly [string, Record<string, unknown>])[] = [
-      ["apps.view", { appId: `app_${randomUUID()}`, theme: "light" }],
       ["asset.urls", { assets: [{ path: "/tmp/opensteer-read-only.png", variant: "preview" }] }],
       ["attention.get", {}],
       ["browser.password-sign-in.get", { requestId: `req_${randomUUID()}` }],
@@ -1184,24 +1183,10 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
-    "DELETE /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
-    },
-  ],
-  [
     "DELETE /v1/plugin-pages/:appId/:theme/:token/*",
     {
       kind: "not a Home command",
       why: "a plugin’s own page, served to it: what it changes is the plugin’s",
-    },
-  ],
-  [
-    "PATCH /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
     },
   ],
   [
@@ -1212,24 +1197,10 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
-    "POST /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
-    },
-  ],
-  [
     "POST /v1/plugin-pages/:appId/:theme/:token/*",
     {
       kind: "not a Home command",
       why: "a plugin’s own page, served to it: what it changes is the plugin’s",
-    },
-  ],
-  [
-    "PUT /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
     },
   ],
   [
@@ -1240,24 +1211,10 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
-    "QUERY /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
-    },
-  ],
-  [
     "QUERY /v1/plugin-pages/:appId/:theme/:token/*",
     {
       kind: "not a Home command",
       why: "a plugin’s own page, served to it: what it changes is the plugin’s",
-    },
-  ],
-  [
-    "TRACE /v1/apps/:appId/:theme/:token/*",
-    {
-      kind: "not a Home command",
-      why: "an app’s own page, served to it: what it changes is the app’s, inside its own server",
     },
   ],
   [
@@ -1453,10 +1410,6 @@ const doorRoutes = new Map<string, DoorRoute>([
   [
     "POST /v1/rpc/auth.signOut",
     { kind: "not a Home command", why: "signing in or out: the person’s own session" },
-  ],
-  [
-    "POST /v1/rpc/apps.view",
-    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
   [
     "POST /v1/rpc/asset.urls",
@@ -1826,7 +1779,7 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
         resources: [
           {
             kind: "plugin",
-            target: { kind: "local-server", serverId: `isv_${randomUUID()}` },
+            target: { kind: "installed", pluginId: `app_${randomUUID()}` },
             access: "read",
           },
         ],
@@ -1886,7 +1839,7 @@ it("keeps the plugin engine idle when a connected agent discovers an empty inven
       const partial = await client.callTool({ name: "discover", arguments: {} });
       expect(partial.isError, JSON.stringify(partial.content)).not.toBe(true);
       expect(partial.structuredContent).toMatchObject({ items: expect.any(Array) });
-      if (index < 2)
+      if (index < 3)
         expect(partial.structuredContent).toHaveProperty(
           "next",
           "Installed plugins are currently unavailable.",

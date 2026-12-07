@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { MockHostClient, mockAgentWorkThreads, mockConnectedAgents } from "@opensteer/client/mock";
+import type { PluginEntry } from "@opensteer/client/host";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +49,11 @@ vi.mock("../ui/primitives.js", () => ({
   SectionLabel: (props: { children?: ReactNode }) => <h2>{props.children}</h2>,
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../report-mail.js", () => ({ contactSupport: vi.fn() }));
+vi.mock("./app-frame.js", () => ({ AppFrame: () => null }));
+vi.mock("./attachment-views.js", async () => ({
+  TranscriptHostClientContext: (await import("react")).createContext(null),
+}));
 vi.mock("../screens/external-agent-mark.js", () => ({
   ExternalAgentMark: (props: { providerId: string | null; initial?: string }) => (
     <i data-mark={props.providerId ?? props.initial} />
@@ -151,6 +157,35 @@ const button = (container: HTMLElement, label: string) =>
   );
 
 describe("a connected agent's own task on the phone", () => {
+  it("shows its published plugin and opens the page from the card", async () => {
+    const client = seeded();
+    const threadId = idOf(client, "Find flights to Lisbon");
+    const pluginId = "app_10000000-0000-4000-8000-000000000001";
+    const entry: PluginEntry = {
+      createdAt: new Date().toISOString(),
+      id: "plugin:publication",
+      kind: "plugin",
+      pluginId,
+      runId: "run_00000000-0000-4000-8000-000000000001",
+      title: "Trip budget",
+      version: 1,
+    };
+    const source = client.getThreadTranscript(threadId);
+    const view = { ...source.getSnapshot(), entries: [entry] };
+    vi.spyOn(client, "getThreadTranscript").mockReturnValue({
+      getSnapshot: () => view,
+      subscribe: source.subscribe,
+    });
+    const open = vi.spyOn(client, "openTab");
+    const page = await render(client, threadId);
+    const opener = button(page, "Open Trip budget");
+    expect(opener).toBeDefined();
+    await act(async () => opener!.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "plugin", pluginId });
+    const tab = await open.mock.results[0]!.value;
+    expect(showTab).toHaveBeenLastCalledWith(tab.tabId);
+  });
+
   it.each([390, 1440])("reads the task activity and has no composer at %d px", async (width) => {
     vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
     const client = seeded();

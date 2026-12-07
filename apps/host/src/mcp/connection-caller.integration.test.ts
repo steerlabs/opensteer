@@ -566,7 +566,6 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       "opensteer_ai_account_list",
       "opensteer_request_list",
       "opensteer_automation_list",
-      "app_list",
       "computer_apps",
     ]) {
       await expectUnknownTool(agent.client, name);

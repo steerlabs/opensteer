@@ -1,6 +1,9 @@
+import { historicalPluginSchema } from "./migration-replay.test-support.js";
 import { OpensteerError, type RunnerId, type UserId } from "@opensteer/core";
 import type { IntegrationServerId } from "@opensteer/integration-core/ids";
-import type { Kysely, Transaction } from "kysely";
+import { IntegrationServerTransportSchema } from "@opensteer/integration-core/models";
+import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { requireSelfDeviceId } from "./device-inventory-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { requestSettlementActor } from "./request-settlement.js";
@@ -9,12 +12,10 @@ import {
   insertComputerAppSetupRequestInTransaction,
 } from "./computer-app-setup.js";
 import { machineOwnershipIn } from "./machine-ownership.js";
-import {
-  LocalMcpServerStore,
-  replaceSecrets,
-  type LocalMcpSecretsUpdate,
-} from "./local-mcp-server-store.js";
+import type { LocalMcpSecretsUpdate } from "./local-mcp-server-store.js";
 import type { DatabaseSchema } from "./schema.js";
+import type { InstallIntegrationInput } from "./integration-platform-stores.js";
+import { jsonValue } from "./store-primitives.js";
 
 const waitingSentence = "Waiting for approval on the computer that runs it.";
 const startingSentence = "Starting on the computer that runs it.";
@@ -26,11 +27,109 @@ const removedSentence =
   "The computer that ran it was removed. Register it again with local_server_add, choosing another computer.";
 
 /** Test writer for server launch reviews from before the plugin cutover. */
-export class LegacyMcpLaunchReviews extends LocalMcpServerStore {
+export class LegacyMcpLaunchReviews {
   readonly #database: Kysely<DatabaseSchema>;
   constructor(database: Kysely<DatabaseSchema>) {
-    super(database);
     this.#database = database;
+  }
+
+  async get(id: IntegrationServerId) {
+    return (await legacyServers(this.#database, id))[0] ?? null;
+  }
+
+  async approvals(owner: UserId) {
+    const rows = await this.#database
+      .selectFrom("computerAppSetupRequests")
+      .selectAll()
+      .where("ownerUserId", "=", owner)
+      .where("kind", "=", "server")
+      .orderBy("createdAt")
+      .execute();
+    return rows.map(computerAppSetupRequestFromRow);
+  }
+
+  async secrets(id: IntegrationServerId, runner: RunnerId) {
+    const row = await historicalPluginSchema(this.#database)
+      .selectFrom("integrationServerSecrets")
+      .select("encryptedPayload")
+      .where("serverId", "=", id)
+      .where("runnerId", "=", runner)
+      .executeTakeFirst();
+    return row?.encryptedPayload ?? null;
+  }
+
+  async install(input: InstallIntegrationInput) {
+    return commitPersonalMutation(this.#database, async (tx) => {
+      const installation = input.installation;
+      await tx
+        .insertInto("integrationInstallations")
+        .values({
+          id: installation.id,
+          name: installation.name,
+          title: installation.title,
+          description: installation.description,
+          sourceKind: installation.sourceKind,
+          status: installation.status,
+          trust: installation.trust,
+          version: installation.version,
+          manifest: jsonValue(installation.manifest),
+          provenance: jsonValue(installation.provenance),
+          createdBy: input.actorUserId,
+          revision: 1,
+        })
+        .onConflict((conflict) => conflict.column("id").doNothing())
+        .execute();
+      for (const server of input.servers) {
+        const previous = (await legacyServers(tx, server.id))[0];
+        const values = {
+          transport: jsonValue(server.transport),
+          name: server.name,
+          status: server.status,
+          statusDetail: server.statusDetail,
+          connectionRequirement: jsonValue(server.connectionRequirement),
+          toolGeneration: (previous?.toolGeneration ?? 0) + 1,
+          approvedLaunchDigest:
+            previous &&
+            previous.status !== "disabled" &&
+            server.transport.type === "runner" &&
+            previous.runnerId === server.transport.runnerId
+              ? previous.approvedLaunchDigest
+              : null,
+        };
+        await historicalPluginSchema(tx)
+          .insertInto("integrationServers")
+          .values({ ...values, id: server.id, installationId: installation.id })
+          .onConflict((conflict) => conflict.column("id").doUpdateSet(values))
+          .execute();
+      }
+    });
+  }
+
+  async setSecrets(input: {
+    readonly actorUserId: UserId;
+    readonly serverId: IntegrationServerId;
+    readonly launchDigest: string;
+    readonly secrets: LocalMcpSecretsUpdate;
+  }) {
+    const named = await this.get(input.serverId);
+    if (!named?.runnerId)
+      throw new OpensteerError({ code: "not_found", message: "Server not found." });
+    const runnerId = named.runnerId;
+    return commitPersonalMutation(this.#database, async (tx) => {
+      await lockComputer(tx, runnerId);
+      await lockServer(tx, input.serverId);
+      const current = (await legacyServers(tx, input.serverId))[0];
+      if (!current || current.runnerId !== runnerId || current.status === "disabled")
+        throw new OpensteerError({ code: "not_found", message: "Server not found." });
+      if ((await machineOwnershipIn(tx, runnerId))?.effectiveOwner !== input.actorUserId)
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Only its computer owner can change secrets.",
+        });
+      if (current.launchDigest !== input.launchDigest)
+        throw new OpensteerError({ code: "conflict", message: "The launch changed." });
+      await replaceLegacySecrets(tx, input.serverId, runnerId, input.secrets, new Date());
+    });
   }
   /**
    * Asks each computer about every server pinned to it that it has not
@@ -40,7 +139,7 @@ export class LegacyMcpLaunchReviews extends LocalMcpServerStore {
    */
   async requestApprovals(now = new Date()): Promise<readonly RunnerId[]> {
     const changed = new Set<RunnerId>();
-    for (const server of await this.list()) {
+    for (const server of await legacyServers(this.#database)) {
       if (server.runnerId === null || server.status === "disabled") continue;
       if (server.approvedLaunchDigest === server.launchDigest) continue;
       const runnerId = server.runnerId;
@@ -49,7 +148,7 @@ export class LegacyMcpLaunchReviews extends LocalMcpServerStore {
         // server approval takes them in, and the one computer apps use.
         await lockComputer(transaction, runnerId);
         await lockServer(transaction, server.id);
-        const locked = await new LocalMcpServerStore(transaction).get(server.id);
+        const [locked] = await legacyServers(transaction, server.id);
         if (
           !locked ||
           locked.runnerId !== runnerId ||
@@ -60,7 +159,7 @@ export class LegacyMcpLaunchReviews extends LocalMcpServerStore {
         }
         const ownership = await machineOwnershipIn(transaction, runnerId);
         const owner = ownership?.effectiveOwner ?? null;
-        const setup = await transaction
+        const setup = await historicalPluginSchema(transaction)
           .selectFrom("integrationInstallations")
           .innerJoin("plugins", "plugins.id", "integrationInstallations.pluginId")
           .innerJoin("threads", "threads.id", "plugins.setupThreadId")
@@ -150,7 +249,7 @@ export class LegacyMcpLaunchReviews extends LocalMcpServerStore {
         .deleteFrom("computerAppSetupRequests")
         .where("id", "=", request.id)
         .execute();
-      await transaction
+      await historicalPluginSchema(transaction)
         .updateTable("integrationServers")
         .set({
           approvedLaunchDigest: server.launchDigest,
@@ -160,7 +259,7 @@ export class LegacyMcpLaunchReviews extends LocalMcpServerStore {
         })
         .where("id", "=", server.id)
         .execute();
-      await replaceSecrets(transaction, server.id, input.runnerId, input.secrets, now);
+      await replaceLegacySecrets(transaction, server.id, input.runnerId, input.secrets, now);
       await requestSettlementActor(transaction, input.actorUserId, input.settlementSessionId);
       return { launchDigest: server.launchDigest, serverId: server.id };
     });
@@ -203,7 +302,6 @@ async function answeredRequest(
     .select("definitionId")
     .where("id", "=", input.setupRequestId)
     .where("kind", "=", "server")
-    .where("withdrawnAt", "is", null)
     .executeTakeFirst();
   if (!named) {
     throw new OpensteerError({ code: "conflict", message: "This approval is no longer waiting." });
@@ -218,7 +316,6 @@ async function answeredRequest(
     .where("id", "=", input.setupRequestId)
     .where("runnerId", "=", await requireSelfDeviceId(transaction, input.runnerId))
     .where("kind", "=", "server")
-    .where("withdrawnAt", "is", null)
     // FOR UPDATE: Approval and denial delete this server setup request.
     .forUpdate()
     .executeTakeFirst();
@@ -233,9 +330,7 @@ async function answeredRequest(
     });
   }
   const request = computerAppSetupRequestFromRow(row);
-  const server = await new LocalMcpServerStore(transaction).get(
-    request.definitionId as IntegrationServerId,
-  );
+  const [server] = await legacyServers(transaction, request.definitionId as IntegrationServerId);
   if (
     !server ||
     server.runnerId !== input.runnerId ||
@@ -247,6 +342,37 @@ async function answeredRequest(
     });
   }
   return { request, server };
+}
+
+async function legacyServers(database: Kysely<DatabaseSchema>, id?: IntegrationServerId) {
+  const rows = await historicalPluginSchema(database)
+    .selectFrom("integrationServers as server")
+    .innerJoin(
+      "integrationInstallations as installation",
+      "installation.id",
+      "server.installationId",
+    )
+    .leftJoin("runners as runner", (join) =>
+      join.on(sql<boolean>`runner.id = server.transport->>'runnerId'`),
+    )
+    .selectAll("server")
+    .select(["installation.title as installationTitle", "runner.name as runnerName"])
+    .where(sql<boolean>`server.transport->>'type' = 'runner'`)
+    .$if(id !== undefined, (query) => query.where("server.id", "=", id!))
+    .execute();
+  return rows.flatMap(({ transport, ...row }) => {
+    const value = IntegrationServerTransportSchema.parse(transport);
+    return value.type === "runner"
+      ? [
+          {
+            ...row,
+            runnerId: value.runnerId,
+            launch: value.launch,
+            launchDigest: localMcpLaunchDigest(value.launch),
+          },
+        ]
+      : [];
+  });
 }
 
 /**
@@ -269,7 +395,7 @@ async function lockServer(
   transaction: Transaction<DatabaseSchema>,
   serverId: IntegrationServerId,
 ): Promise<void> {
-  await transaction
+  await historicalPluginSchema(transaction)
     .selectFrom("integrationServers")
     .select("id")
     .where("id", "=", serverId)
@@ -284,9 +410,41 @@ async function setStatus(
   detail: string,
   now: Date,
 ): Promise<void> {
-  await transaction
+  await historicalPluginSchema(transaction)
     .updateTable("integrationServers")
     .set({ status, statusDetail: detail, updatedAt: now })
     .where("id", "=", serverId)
+    .execute();
+}
+
+/** What was entered for another computer is not kept for this one. */
+async function replaceLegacySecrets(
+  transaction: Transaction<DatabaseSchema>,
+  serverId: IntegrationServerId,
+  runnerId: RunnerId,
+  update: LocalMcpSecretsUpdate,
+  now: Date,
+): Promise<void> {
+  const current = await historicalPluginSchema(transaction)
+    .selectFrom("integrationServerSecrets")
+    .select(["encryptedPayload", "runnerId"])
+    .where("serverId", "=", serverId)
+    .executeTakeFirst();
+  const next = await update(current?.runnerId === runnerId ? current.encryptedPayload : null);
+  if (next === null) {
+    if (current) {
+      await historicalPluginSchema(transaction)
+        .deleteFrom("integrationServerSecrets")
+        .where("serverId", "=", serverId)
+        .execute();
+    }
+    return;
+  }
+  await historicalPluginSchema(transaction)
+    .insertInto("integrationServerSecrets")
+    .values({ encryptedPayload: next, runnerId, serverId, updatedAt: now })
+    .onConflict((conflict) =>
+      conflict.column("serverId").doUpdateSet({ encryptedPayload: next, runnerId, updatedAt: now }),
+    )
     .execute();
 }

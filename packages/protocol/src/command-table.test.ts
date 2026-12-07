@@ -87,7 +87,7 @@ describe("the command table", () => {
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(160);
+    expect(types).toHaveLength(153);
   });
 
   it("says what the data file says, row by row and face by face", () => {
@@ -162,12 +162,8 @@ describe("the command table", () => {
     expect(classOf(defaults, { accessMode: "approval-required" })).toBe("preference");
     expect(classOf(defaults, { accessMode: "full-access" })).toBe("the store decides");
     const schedule = "plugins.schedule.configure";
-    expect(classOf(schedule, { enabled: true, approvalMode: "automatic" })).toBe("approve");
-    expect(classOf(schedule, { enabled: false, approvalMode: "automatic" })).toBe("approve");
-    // Left out, the store's default may be automatic (D5); browser approval says it is not.
-    expect(classOf(schedule, { enabled: true })).toBe("approve");
-    expect(classOf(schedule, { enabled: true, approvalMode: "browser" })).toBe("widen-self");
-    expect(classOf(schedule, { enabled: false, approvalMode: "browser" })).toBe("narrow");
+    expect(classOf(schedule, { enabled: true })).toBe("widen-self");
+    expect(classOf(schedule, { enabled: false })).toBe("narrow");
     expect(classOf("connection.authorize", { decision: { kind: "deny" } })).toBe("narrow");
     expect(classOf("connection.authorize", { decision: { kind: "approve" } })).toBe("widen-other");
     expect(classOf("plugins.schedule.answer", { action: "decline" })).toBe("narrow");
@@ -208,17 +204,6 @@ describe("the command table", () => {
     expect(faceOf("trigger.update", { input: { script: {} } }).fullAccess).toBe(true);
     // Today's tool refuses a Supervised agent even a rename (D0a).
     expect(faceOf("trigger.update", { input: { name: "New" } }).fullAccess).toBe(true);
-  });
-
-  it("treats a schedule whose approval is left out as one that may approve itself (D5)", () => {
-    const row = commandTable["plugins.schedule.configure"] as unknown as {
-      face: (c: unknown) => number;
-      faces: readonly { class: string }[];
-    };
-    const classOf = (input: Record<string, unknown>) => row.faces[row.face(input)]!.class;
-    expect(classOf({ enabled: true })).toBe("approve");
-    expect(classOf({ enabled: true, approvalMode: "browser" })).toBe("widen-self");
-    expect(classOf({ enabled: false })).toBe("narrow");
   });
 
   it("returns an agent nothing a secret or identity command hands out, and names changes in the Home's words", () => {
@@ -900,9 +885,9 @@ describe("the command table", () => {
     ).toBe(true);
     expect(
       parseCommandArguments({
-        type: "integration.server.secrets.set",
+        type: "plugins.server.secrets.set",
         idempotencyKey: "proposal",
-        serverId: "isv_00000000-0000-4000-8000-000000000001",
+        pluginId: "app_00000000-0000-4000-8000-000000000001",
       }).success,
     ).toBe(true);
   });

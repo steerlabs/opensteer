@@ -23,7 +23,7 @@ import {
   type Tab,
   type ToolFailureReceipt,
 } from "@opensteer/core";
-import { authorizeTarget, type OpensteerStore } from "@opensteer/database";
+import { authorizeTarget, coveredPluginServers, type OpensteerStore } from "@opensteer/database";
 import { z } from "zod";
 import { AgentOperationFailure } from "../../agent-sessions/agent-session-service.js";
 import type { BrowserSourceService } from "../../browser/browser-source-service.js";
@@ -280,7 +280,9 @@ export function discoverHandler(
           return unavailable();
         return caller;
       })());
-    const families = agentGrantToolFamilies((await currentCaller()).grant);
+    const { grant } = await currentCaller();
+    const families = new Set(agentGrantToolFamilies(grant));
+    if (coveredPluginServers(grant).length) families.add("plugins");
     const scope = createHash("sha256")
       .update(JSON.stringify([call.caller.connectionId, id, query]))
       .digest("base64url");
@@ -471,7 +473,13 @@ export function discoverHandler(
         opensteer_plugin_list.output,
       );
       return {
-        items: [...result.plugins, ...result.local].map((plugin): DiscoverItem => {
+        // A plugin with only a page has no tools to discover.
+        items: [
+          ...result.plugins.flatMap((plugin) =>
+            plugin.slug === null ? [] : [{ ...plugin, slug: plugin.slug }],
+          ),
+          ...result.local,
+        ].map((plugin): DiscoverItem => {
           const pluginId = localToolPath(plugin.slug);
           const { blocked } = plugin;
           return {

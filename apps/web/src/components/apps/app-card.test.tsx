@@ -3,10 +3,10 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AppIdSchema, TabIdSchema, createId } from "@opensteer/core";
+import { TabIdSchema, createId } from "@opensteer/core";
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
-import type { AppEntry, TranscriptFixtureSnapshot } from "@opensteer/client/host";
-import { useApp, useAppView } from "@opensteer/client/react";
+import type { PluginEntry, TranscriptFixtureSnapshot } from "@opensteer/client/host";
+import { useAppView, usePlugin } from "@opensteer/client/react";
 import { MockHostClient } from "@opensteer/client/mock";
 import { AppCard } from "./app-card.js";
 import { TranscriptHostClientContext } from "../attachments/message-attachments.js";
@@ -28,13 +28,13 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-const appId = "app_11111111-1111-4111-8111-111111111111";
-const appUrl = `https://host.test/v1/apps/${appId}/dark/${"a".repeat(43)}/`;
-const entry: AppEntry = {
-  appId,
+const pluginId = "app_11111111-1111-4111-8111-111111111111";
+const appUrl = `https://host.test/v1/plugin-pages/${pluginId}/dark/${"a".repeat(43)}/`;
+const entry: PluginEntry = {
+  pluginId,
   createdAt: new Date().toISOString(),
-  id: "app:event",
-  kind: "app",
+  id: "plugin:event",
+  kind: "plugin",
   runId: createId("run"),
   title: "Budget",
   version: 1,
@@ -63,8 +63,8 @@ async function mount(
 }
 const tab = tabFixture({
   tabId: TabIdSchema.parse("tab_11111111-1111-4111-8111-111111111111"),
-  kind: "app",
-  appId: AppIdSchema.parse(appId),
+  kind: "plugin",
+  pluginId,
   title: "Budget",
 });
 const destination = { kind: "tab", tabId: tab.tabId } as const;
@@ -79,7 +79,7 @@ function inWorkspace(client: MockHostClient) {
     };
   });
   vi.spyOn(client, "getSnapshot").mockImplementation(() => snapshot);
-  vi.spyOn(client, "viewApp").mockResolvedValue({ title: metadata.title, url: appUrl });
+  vi.spyOn(client, "viewPluginPage").mockResolvedValue({ title: metadata.title, url: appUrl });
   const showPlace = vi.fn();
   const nav = { showPlace, beginPlaceOperation: () => showPlace } as unknown as WorkspaceNavigation;
   return {
@@ -103,7 +103,7 @@ function inWorkspace(client: MockHostClient) {
 }
 it("uses an opaque sandbox, caps tall inline content, ignores foreign messages, and stays readable without height reports", async () => {
   const client = new MockHostClient();
-  vi.spyOn(client, "viewApp").mockResolvedValue({
+  vi.spyOn(client, "viewPluginPage").mockResolvedValue({
     title: metadata.title,
     url: "https://host.test/app?version=1",
   });
@@ -159,7 +159,7 @@ it("reloads already-rendered cards on republish", async () => {
     };
   });
   vi.spyOn(client, "getSnapshot").mockImplementation(() => snapshot);
-  const read = vi.spyOn(client, "viewApp").mockImplementation(async () => ({
+  const read = vi.spyOn(client, "viewPluginPage").mockImplementation(async () => ({
     title: `Budget ${latest}`,
     url: appUrl,
   }));
@@ -167,7 +167,7 @@ it("reloads already-rendered cards on republish", async () => {
   expect(read).toHaveBeenCalledTimes(2);
   const original = container.querySelector("iframe");
   latest = 2;
-  snapshot = { ...snapshot, appVersions: { [appId]: 2 } };
+  snapshot = { ...snapshot, pluginViewVersions: { [pluginId]: 2 } };
   await act(async () => {
     for (const listener of listeners) listener();
   });
@@ -188,7 +188,7 @@ it("opens as a tab at once, runs no second copy there, and comes back live when 
   await act(async () =>
     container.querySelector<HTMLButtonElement>(".app-card__header button")!.click(),
   );
-  expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "app", appId });
+  expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "plugin", pluginId });
   await setOpen(true);
   await act(async () => opened.resolve(tab));
   expect(showPlace).toHaveBeenCalledExactlyOnceWith(destination);
@@ -201,14 +201,13 @@ it("opens as a tab at once, runs no second copy there, and comes back live when 
   expect(container.querySelector("iframe")?.src).toBe(appUrl);
 });
 
-it("coalesces concurrent in-flight useApp reads, reads fresh on later remounts, and retries after failures", async () => {
+it("coalesces concurrent in-flight usePlugin reads, reads fresh on later remounts, and retries after failures", async () => {
   const client = new MockHostClient();
-  const parsedId = AppIdSchema.parse(appId);
   let snapshot = {
     ...client.getSnapshot(),
-    appsRevision: 0,
-    appsResyncRevision: 0,
-    appRecordVersions: {} as Record<string, number>,
+    pluginsRevision: 0,
+    pluginsResyncRevision: 0,
+    pluginRecordVersions: {} as Record<string, number>,
   };
   const listeners = new Set<() => void>();
   vi.spyOn(client, "subscribe").mockImplementation((listener) => {
@@ -218,19 +217,29 @@ it("coalesces concurrent in-flight useApp reads, reads fresh on later remounts, 
     };
   });
   vi.spyOn(client, "getSnapshot").mockImplementation(() => snapshot);
-  const firstRead = Promise.withResolvers<Awaited<ReturnType<MockHostClient["getApp"]>>>();
-  const makeApp = (name: string) =>
-    ({ appId: parsedId, name }) as unknown as Awaited<ReturnType<MockHostClient["getApp"]>>;
-  const getApp = vi.spyOn(client, "getApp").mockReturnValueOnce(firstRead.promise);
+  const rpc = client.rpc;
+  const detail = await rpc["plugins.get"]({ pluginId: "plg_linear" });
+  if (!detail.ok) throw new Error("Missing mock plugin");
+  const firstRead = Promise.withResolvers<typeof detail>();
+  const makePlugin = (name: string) => ({
+    ...detail,
+    data: { ...detail.data, plugin: { ...detail.data.plugin, id: pluginId, name } },
+  });
+  const getPlugin = vi.fn(rpc["plugins.get"]).mockReturnValueOnce(firstRead.promise);
+  Object.defineProperty(client, "rpc", {
+    value: new Proxy(rpc, {
+      get: (target, name) => (name === "plugins.get" ? getPlugin : Reflect.get(target, name)),
+    }),
+  });
 
   function Reader({ label }: { readonly label: string }) {
-    const app = useApp(client, parsedId);
-    return <span data-reader={label}>{app?.name ?? "pending"}</span>;
+    const { plugin } = usePlugin(client, pluginId);
+    return <span data-reader={label}>{plugin?.plugin.name ?? "pending"}</span>;
   }
 
   const container = document.createElement("div");
   root = createRoot(container);
-  // Two siblings mounting together share a single in-flight getApp RPC.
+  // Two siblings mounting together share a single in-flight plugins.get RPC.
   await act(async () =>
     root!.render(
       <>
@@ -239,12 +248,12 @@ it("coalesces concurrent in-flight useApp reads, reads fresh on later remounts, 
       </>,
     ),
   );
-  expect(getApp).toHaveBeenCalledTimes(1);
-  await act(async () => firstRead.resolve(makeApp("First")));
+  expect(getPlugin).toHaveBeenCalledTimes(1);
+  await act(async () => firstRead.resolve(makePlugin("First")));
   expect(container.textContent).toBe("FirstFirst");
 
   // Once settled, a late-mounting reader issues a fresh read instead of inheriting stale data.
-  getApp.mockResolvedValueOnce(makeApp("Fresh"));
+  getPlugin.mockResolvedValueOnce(makePlugin("Fresh"));
   await act(async () =>
     root!.render(
       <>
@@ -254,31 +263,33 @@ it("coalesces concurrent in-flight useApp reads, reads fresh on later remounts, 
       </>,
     ),
   );
-  expect(getApp).toHaveBeenCalledTimes(2);
+  expect(getPlugin).toHaveBeenCalledTimes(2);
   expect(container.querySelector('[data-reader="c"]')?.textContent).toBe("Fresh");
 
-  // Unrelated app record changes do not refetch this appId.
+  // Unrelated app record changes do not refetch this pluginId.
   await act(async () => {
     snapshot = {
       ...snapshot,
-      appsRevision: 1,
-      appRecordVersions: { "app_99999999-9999-4999-8999-999999999999": 1 },
+      pluginsRevision: 1,
+      pluginRecordVersions: { "app_99999999-9999-4999-8999-999999999999": 1 },
     };
     for (const listener of listeners) listener();
   });
-  expect(getApp).toHaveBeenCalledTimes(2);
+  expect(getPlugin).toHaveBeenCalledTimes(2);
 
   // A failed read is never cached; the next revision or mount retries cleanly.
-  getApp.mockRejectedValueOnce(new Error("transient")).mockResolvedValueOnce(makeApp("Recovered"));
+  getPlugin
+    .mockRejectedValueOnce(new Error("transient"))
+    .mockResolvedValueOnce(makePlugin("Recovered"));
   await act(async () => {
     snapshot = {
       ...snapshot,
-      appsRevision: 2,
-      appRecordVersions: { ...snapshot.appRecordVersions, [parsedId]: 1 },
+      pluginsRevision: 2,
+      pluginRecordVersions: { ...snapshot.pluginRecordVersions, [pluginId]: 1 },
     };
     for (const listener of listeners) listener();
   });
-  expect(getApp).toHaveBeenCalledTimes(3);
+  expect(getPlugin).toHaveBeenCalledTimes(3);
   await act(async () =>
     root!.render(
       <>
@@ -287,7 +298,7 @@ it("coalesces concurrent in-flight useApp reads, reads fresh on later remounts, 
       </>,
     ),
   );
-  expect(getApp).toHaveBeenCalledTimes(4);
+  expect(getPlugin).toHaveBeenCalledTimes(4);
   expect(container.querySelector('[data-reader="d"]')?.textContent).toBe("Recovered");
 });
 it("says why an open failed and leaves the running card usable", async () => {
@@ -312,7 +323,7 @@ it("says why an open failed and leaves the running card usable", async () => {
 });
 it("stays inline where there is no stage to open it in", async () => {
   const client = new MockHostClient();
-  vi.spyOn(client, "viewApp").mockResolvedValue({ title: metadata.title, url: appUrl });
+  vi.spyOn(client, "viewPluginPage").mockResolvedValue({ title: metadata.title, url: appUrl });
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...client.getSnapshot(),
     tabs: tabStoreFixture([tab]),
@@ -323,7 +334,7 @@ it("stays inline where there is no stage to open it in", async () => {
 });
 it("offers retry when a view read fails", async () => {
   const client = new MockHostClient();
-  vi.spyOn(client, "viewApp")
+  vi.spyOn(client, "viewPluginPage")
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValue({ title: metadata.title, url: "https://host.test/app" });
   const container = await mount(client);
@@ -337,7 +348,7 @@ it("offers retry when a view read fails", async () => {
 it("passes a theme change to the existing frame without reloading the interactive app", async () => {
   const client = new MockHostClient();
   const read = vi
-    .spyOn(client, "viewApp")
+    .spyOn(client, "viewPluginPage")
     .mockResolvedValue({ title: metadata.title, url: "https://host.test/app" });
   const previous = document.documentElement.style.colorScheme;
   try {
@@ -345,12 +356,21 @@ it("passes a theme change to the existing frame without reloading the interactiv
     const container = await mount(client);
     const frame = container.querySelector("iframe")!;
     const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    await act(() =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: "null",
+          data: { type: "opensteer-app:ready" },
+        }),
+      ),
+    );
     await act(async () => {
       document.documentElement.style.colorScheme = "light";
     });
     expect(post).toHaveBeenCalledWith({ type: "opensteer-app:theme", theme: "light" }, "*");
     expect(container.querySelector("iframe")).toBe(frame);
-    expect(read).toHaveBeenCalledExactlyOnceWith(appId, "dark", expect.any(AbortSignal));
+    expect(read).toHaveBeenCalledExactlyOnceWith(pluginId, "dark", expect.any(AbortSignal));
   } finally {
     await act(async () => {
       document.documentElement.style.colorScheme = previous;
@@ -361,7 +381,7 @@ it("passes a theme change to the existing frame without reloading the interactiv
 it("retries a document that loaded without its bootstrap, ignoring forged ready messages", async () => {
   const client = new MockHostClient();
   const read = vi
-    .spyOn(client, "viewApp")
+    .spyOn(client, "viewPluginPage")
     .mockResolvedValueOnce({ title: metadata.title, url: "https://host.test/app?expired" })
     .mockResolvedValue({ title: metadata.title, url: "https://host.test/app?fresh" });
   const container = await mount(client);
@@ -408,10 +428,10 @@ it("keeps a live app view during a link blip and invalidates it for a publicatio
     };
   });
   const read = vi
-    .spyOn(client, "viewApp")
+    .spyOn(client, "viewPluginPage")
     .mockResolvedValue({ title: metadata.title, url: appUrl });
   function Probe() {
-    const { view } = useAppView(client, appId, "dark");
+    const { view } = useAppView(client, pluginId, "dark");
     return <span>{view?.url ?? "loading"}</span>;
   }
   const container = document.createElement("div");
@@ -432,7 +452,7 @@ it("keeps a live app view during a link blip and invalidates it for a publicatio
     });
     expect(container.textContent).toBe(appUrl);
     await act(async () => {
-      snapshot = { ...snapshot, appVersions: { [appId]: 2 } };
+      snapshot = { ...snapshot, pluginViewVersions: { [pluginId]: 2 } };
       for (const listener of listeners) listener();
     });
     expect(container.textContent).toBe("loading");
@@ -443,10 +463,10 @@ it("keeps a live app view during a link blip and invalidates it for a publicatio
 
 it("waits while a networked Home's app name gets its certificate, and offers a retry or its own page when the frame cannot load", async () => {
   const { appOriginFrameSandbox, appOriginKey } = await import("@opensteer/shared/appFrame");
-  const origin = `https://${appOriginKey(appId)}.cc-1234.home-trial.example.test`;
+  const origin = `https://${appOriginKey(pluginId)}.cc-1234.home-trial.example.test`;
   const client = new MockHostClient();
   const read = vi
-    .spyOn(client, "viewApp")
+    .spyOn(client, "viewPluginPage")
     .mockResolvedValueOnce({ title: metadata.title, url: `${origin}/?opensteer-ticket=first` })
     .mockResolvedValue({ title: metadata.title, url: `${origin}/?opensteer-ticket=fresh` });
   const container = await mount(client);
@@ -496,10 +516,10 @@ it("waits while a networked Home's app name gets its certificate, and offers a r
 
 it("keeps real-origin frames isolated and authenticates their messages under the desktop parent", async () => {
   const { appOriginFrameSandbox, appOriginKey } = await import("@opensteer/shared/appFrame");
-  const url = `https://${appOriginKey(appId)}-${"1".repeat(32)}.example.test/?opensteer-ticket=test`;
+  const url = `https://${appOriginKey(pluginId)}-${"1".repeat(32)}.example.test/?opensteer-ticket=test`;
   vi.stubGlobal("location", { protocol: "app:" });
   const client = new MockHostClient();
-  vi.spyOn(client, "viewApp").mockResolvedValue({ title: metadata.title, url });
+  vi.spyOn(client, "viewPluginPage").mockResolvedValue({ title: metadata.title, url });
   const container = await mount(client);
   const frame = container.querySelector("iframe")!;
   expect(frame.src).toBe(url);
@@ -526,7 +546,7 @@ it("keeps real-origin frames isolated and authenticates their messages under the
 
 it("retains a running origin across reconnect tickets and refreshes it on every identity or publication change", async () => {
   const { appOriginKey } = await import("@opensteer/shared/appFrame");
-  let origin = `http://${appOriginKey(appId)}.localhost:4310`;
+  let origin = `http://${appOriginKey(pluginId)}.localhost:4310`;
   const client = new MockHostClient();
   let snapshot: TranscriptFixtureSnapshot = { ...client.getSnapshot(), connection: "connected" };
   const listeners = new Set<() => void>();
@@ -538,12 +558,12 @@ it("retains a running origin across reconnect tickets and refreshes it on every 
     };
   });
   let ticket = 0;
-  const read = vi.spyOn(client, "viewApp").mockImplementation(async () => ({
+  const read = vi.spyOn(client, "viewPluginPage").mockImplementation(async () => ({
     title: metadata.title,
     url: `${origin}/?opensteer-ticket=${++ticket}`,
   }));
   let state: ReturnType<typeof useAppView>;
-  let id = appId;
+  let id = pluginId;
   function Probe() {
     state = useAppView(client, id, "dark");
     return <span>{state.view?.url}</span>;
@@ -566,7 +586,7 @@ it("retains a running origin across reconnect tickets and refreshes it on every 
       snapshot = { ...snapshot, sessionId: createId("authSession") };
     },
     () => {
-      snapshot = { ...snapshot, appVersions: { [appId]: 2 } };
+      snapshot = { ...snapshot, pluginViewVersions: { [pluginId]: 2 } };
     },
     () => {
       snapshot = { ...snapshot, user: { ...snapshot.user!, id: createId("user") } };
@@ -590,8 +610,8 @@ it("retains a running origin across reconnect tickets and refreshes it on every 
     expect(container.textContent).not.toBe(previous);
   }
   for (const nextOrigin of [
-    `http://${appOriginKey(appId)}.localhost:4311`,
-    "https://host.test/v1/apps/legacy/dark/token/",
+    `http://${appOriginKey(pluginId)}.localhost:4311`,
+    "https://host.test/v1/plugin-pages/legacy/dark/token/",
   ]) {
     const previous = container.textContent;
     origin = nextOrigin;
@@ -613,7 +633,7 @@ it("retains a running origin across reconnect tickets and refreshes it on every 
 it("keeps the legacy document opaque when desktop rewrites its capability URL", async () => {
   vi.stubGlobal("location", { protocol: "app:" });
   const client = new MockHostClient();
-  vi.spyOn(client, "viewApp").mockResolvedValue({ title: metadata.title, url: appUrl });
+  vi.spyOn(client, "viewPluginPage").mockResolvedValue({ title: metadata.title, url: appUrl });
   const container = await mount(client);
   const frame = container.querySelector("iframe")!;
   expect(frame.getAttribute("src")).toBe(`opensteer-app://view${new URL(appUrl).pathname}`);

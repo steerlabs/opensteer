@@ -133,8 +133,8 @@ export const databaseLockOrder = [
   "advisory:browser-site-grants",
   "advisory:integration-catalog-definition",
   // Plugin updates reconcile their MCP installation while holding the package row.
-  "plugins",
-  "plugin_versions",
+  "legacy:plugins",
+  "legacy:plugin_versions",
   "advisory:integration-installation",
   // Enrollment and Runner ownership precede integration and execution authority.
   "runner_enrollments",
@@ -198,8 +198,16 @@ export const databaseLockOrder = [
   "attachments",
   "apps",
   "app_versions",
+  // Historical and current catalogue tables share the same place in the order.
+  "plugin_registry_plugins",
+  "plugin_registry_versions",
+  "plugins",
+  "plugin_versions",
   "ui_builds",
   "app_servers",
+  "plugin_servers",
+  "plugin_server_secrets",
+  "plugin_schedule_authority",
   // Written under its app's row, which serializes grants and revokes.
   "app_access",
   "plugin_access",
@@ -236,6 +244,8 @@ export const databaseLockOrder = [
   "integration_request_details",
   // Tool/skill projections follow complete authority and Request settlement.
   "integration_tools",
+  "plugin_server_tools",
+  "plugin_server_tool_definitions",
   "integration_tool_definitions",
   "integration_skills",
   // Erasure acknowledgements follow profile archival, history cleanup and grant revocation.
@@ -293,18 +303,9 @@ export const databaseLockOrder = [
   "plugin_server_attempts",
   // The deferred integration trigger writes generations at COMMIT, after Personal projections.
   "integration_authority_generations",
-  // Stage 1 mirrors legacy mutations before commit. Canonical writers take identity,
-  // version and placement in that order before dependent data.
   "plugin_registry_ids",
-  "plugin_registry_plugins",
-  "plugin_registry_versions",
   "plugin_registry_version_ids",
-  // Engine publication projects the new version and its backend ID before claiming the journal.
   "plugin_server_components",
-  "plugin_servers",
-  "plugin_server_secrets",
-  "plugin_server_tools",
-  "plugin_server_tool_definitions",
   // Account-service tables are separate physical resources from identically named Host tables.
   "control-plane:auth_accounts",
   "control-plane:auth_jwks",

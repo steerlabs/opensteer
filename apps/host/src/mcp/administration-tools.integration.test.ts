@@ -13,8 +13,6 @@ import {
 import type { AgentToolHandlers } from "./handlers/types.js";
 import type { AgentCaller } from "./agent-caller.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
-import { localServerToolHandlers } from "./handlers/local-servers.js";
-import type { LocalServerRegistry } from "../local-servers/local-server-registry.js";
 
 const userId = createId("user");
 let owner: Awaited<
@@ -157,19 +155,21 @@ function fixture() {
   const service = new AdministrationService(deps as unknown as AdministrationDependencies, vi.fn());
   const handlers = {
     ...administrationToolHandlers(new AdministrationToolHandlers(service)),
-    ...localServerToolHandlers({
-      remove: vi.fn(async () => ({ ok: true as const })),
-      list: async () => [],
-    } as unknown as LocalServerRegistry),
+    // The removal is the person's own command, sent through the door: its result is the door's.
+    opensteer_plugin_remove: vi.fn(async () => ({
+      status: "done" as const,
+      result: { type: "plugins.remove" as const },
+    })),
+    opensteer_plugin_list: async () => ({ local: [], plugins: [], cursor: null }),
   };
   const mcp = new OpensteerMcpService({
     callers: { authenticate: async () => caller },
-    handlers: handlers as AgentToolHandlers,
+    handlers: handlers as unknown as AgentToolHandlers,
     publicUrl: new URL("http://127.0.0.1"),
     store: {} as never,
   });
   const inputs = {
-    local_server_remove: { name: "tv" },
+    opensteer_plugin_remove: { pluginId: "tv" },
   };
   const asNativeRun = () => {
     caller = {
@@ -198,8 +198,8 @@ function fixture() {
   };
 }
 // The administration tools A5 removed are Home commands now (opensteer_command); what stays.
-const mutations = ["local_server_remove"] as const;
-const reads = ["computer_list", "browser_profile_list", "local_server_list"] as const;
+const mutations = ["opensteer_plugin_remove"] as const;
+const reads = ["computer_list", "browser_profile_list", "opensteer_plugin_list"] as const;
 async function expectRemoved(
   f: ReturnType<typeof fixture>,
   name: string,
@@ -225,7 +225,7 @@ describe("administration through the MCP service", () => {
     f.asNativeRun();
     expect(
       await f.mcp.callTool("token", name, f.inputs[name], { operationKey: "write" }),
-    ).toMatchObject({ ok: true });
+    ).toMatchObject({ status: "done", result: { type: "plugins.remove" } });
     f.setCaller({ ...f.caller(), accessMode: "approval-required" });
     await expect(
       f.mcp.callTool("token", name, f.inputs[name], { operationKey: "write" }),

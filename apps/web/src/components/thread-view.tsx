@@ -9,7 +9,6 @@ import {
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
 import { useThreadVisits } from "@opensteer/client/react";
-import { ThreadServerApprovals } from "./computer-apps/thread-server-approvals.js";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
 import { readTail, type TailReading } from "@opensteer/shared/tailFollow";
 import {
@@ -448,8 +447,13 @@ const ThreadView = memo(function ThreadView({
   // composer: its draft, files and unsent message never follow the reader to
   // another one, and nothing that finishes late lands in the wrong one.
   const composerKey = `${deploymentId ?? ""}:${userId ?? ""}:${thread.id}`;
-  // A connected agent's own task: its activity in place of a transcript, no composer.
+  // A connected agent's own task shows its direct activity and published pages.
   const sessionView = useSessionTask(hostClient, thread.id);
+  const sessionTask = sessionView !== null;
+  const publishedPages = useMemo(
+    () => (sessionTask ? entries.filter((entry) => entry.kind === "plugin") : []),
+    [entries, sessionTask],
+  );
   useEffect(() => {
     setActivityView(null);
   }, [composerKey]);
@@ -1583,7 +1587,18 @@ const ThreadView = memo(function ThreadView({
                         <EmptyThread voice={voiceThread} />
                       ) : null}
                       {sessionView ? (
-                        <SessionActivity view={sessionView} />
+                        <>
+                          <SessionActivity view={sessionView} />
+                          {publishedPages.length > 0 ? (
+                            <AgentTranscript
+                              attachmentReader={hostClient}
+                              entries={publishedPages}
+                              rowItemsRef={drawnRows}
+                              scroller={transcriptScroller}
+                              threadId={thread.id}
+                            />
+                          ) : null}
+                        </>
                       ) : (
                         <AgentTranscript
                           rowItemsRef={drawnRows}
@@ -1679,7 +1694,6 @@ const ThreadView = memo(function ThreadView({
                     />
                   </div>
                 )}
-                <ThreadServerApprovals threadId={thread.id} />
                 {/* Requests stay enabled offline; an answer then says it wasn't sent. */}
                 <RequestStack
                   composer={!voiceThread}

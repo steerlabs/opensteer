@@ -1,6 +1,5 @@
 import { type HostClient } from "@opensteer/client/host";
-import { pluginChangeAffects } from "@opensteer/client/plugins";
-import type { PluginChange } from "@opensteer/protocol";
+import { pluginChangeAffects, type PluginChangeInterest } from "@opensteer/client/plugins";
 import { readLine, useScreenRead } from "../ui/client-feedback.js";
 
 export function usePluginRead<T>(
@@ -8,7 +7,7 @@ export function usePluginRead<T>(
   read: (() => Promise<T>) | null,
   key: string,
   label: string,
-  interest?: PluginChange,
+  interest?: PluginChangeInterest,
 ) {
   const state = useScreenRead(host, {
     key,

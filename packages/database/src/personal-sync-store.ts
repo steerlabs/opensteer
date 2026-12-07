@@ -296,7 +296,7 @@ export const itemColumns = [
   "requestId",
   "executionNodeId",
   "delegationId",
-  "appId",
+  "pluginId",
   "blockId",
   "bindingGeneration",
   "view",
@@ -538,8 +538,13 @@ export function itemView(row: Item): TranscriptItem {
         delegationId: row.delegationId,
         assignment,
       });
-    case "app":
-      return TranscriptItemSchema.parse({ ...base, appId: row.appId, version });
+    case "plugin":
+      return TranscriptItemSchema.parse({
+        ...base,
+        kind: "plugin",
+        pluginId: row.pluginId,
+        version,
+      });
     case "place":
       return TranscriptItemSchema.parse({
         ...base,

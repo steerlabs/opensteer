@@ -1697,54 +1697,6 @@
       }
     },
     {
-      "type": "plugin.remove",
-      "family": "device-apps",
-      "governs": "a local server ← `pluginId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "destroy",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "ask"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`dev-admin:39`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-      "effect": {
-        "where": "outside",
-        "why": "device-administration.ts:40: a local server's files and process",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.server.secrets.set",
-      "family": "device-apps",
-      "governs": "a local server's secrets ← `serverId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "secret",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
-        }
-      ],
-      "step": "—",
-      "note": "",
-      "effect": {
-        "where": "outside",
-        "why": "device-routes.ts:287: a local server's secrets",
-        "ongoing": false
-      }
-    },
-    {
       "type": "settings.plugin.enabled.set",
       "family": "device-apps",
       "governs": "a plugin target ← `target`; `false` narrow / `true` approve",
@@ -2254,6 +2206,102 @@
       }
     },
     {
+      "type": "plugins.rename",
+      "family": "plugins",
+      "governs": "a plugin ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "B",
+      "note": "Any plugin's name, whatever backs it; its package and tool names keep their slug",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:2446: renames the plugin's record, and an app's tab with it",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.share.grant",
+      "family": "plugins",
+      "governs": "a plugin ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "Anyone with the link may open the plugin's page, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1655: asks the publishing service to create a share link before the Home records it",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "plugins.share.revoke",
+      "family": "plugins",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "step": "A",
+      "note": "One entry, or every entry (make private); it only takes authority away",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:1655: revokes access in the publishing service before the Home reflects it",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.server.secrets.set",
+      "family": "plugins",
+      "governs": "a plugin's server secrets ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "secret",
+          "answers": {
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
+          }
+        }
+      ],
+      "step": "—",
+      "note": "Values only the person types",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:2422: a plugin server's secrets",
+        "ongoing": false
+      }
+    },
+    {
       "type": "plugins.server.start",
       "family": "plugins",
       "governs": "a server ← `pluginId` and its placement",
@@ -2424,7 +2472,7 @@
     {
       "type": "plugins.version.activate",
       "family": "plugins",
-      "governs": "a plugin version ← `pluginId`,`versionId`",
+      "governs": "a plugin version ← `pluginId`,`version`",
       "faces": [
         {
           "when": null,
@@ -2606,7 +2654,7 @@
       "governs": "a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow",
       "faces": [
         {
-          "when": "enabled: true with approvalMode browser",
+          "when": "enabled: true",
           "class": "widen-self",
           "answers": {
             "a": "now",
@@ -2624,27 +2672,13 @@
             "c": "now",
             "d": "now"
           }
-        },
-        {
-          "when": "approvalMode automatic, or enabled with approvalMode left out",
-          "class": "approve",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
         }
       ],
       "step": "A",
-      "note": "runs only; a connection lineage is refused today (`pauth:331`) → B for (c)(d); review G2: automatic approval lifts the browser approval (`apps/host/src/plugins/plugin-owner-api.ts:1150-1159`); review D5: left out, the store's default may be automatic; the lead's ruling on D0a: your own agent at Full access makes it now, with today's default, and below Full access and every connection ask",
-      "stepFor": {
-        "c": "B",
-        "d": "B"
-      },
+      "note": "Enabling follows the enabler’s lineage. Each firing uses the enabler’s current mode, limited by the mode at configure. Disabling narrows.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1150: the plugin engine's own work",
+        "why": "plugin-owner-api.ts:1818: persistent work under the enabler’s lineage",
         "ongoing": true
       }
     },
@@ -3748,222 +3782,6 @@
       }
     },
     {
-      "type": "app.rename",
-      "family": "tabs-apps",
-      "governs": "a published app ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "preference",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "B",
-      "note": "`rename(ownerId, …)` (`app-service.ts:401`)",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:59: not shown to be one transaction",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.start",
-      "family": "tabs-apps",
-      "governs": "an app server ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-self",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`AppActor` (`app-service.ts:51-53`); a connected start records the app generation in its Disconnect set",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:61: the app's process",
-        "ongoing": true
-      }
-    },
-    {
-      "type": "app.stop",
-      "family": "tabs-apps",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:63: the app's process",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.delete",
-      "family": "tabs-apps",
-      "governs": "an app ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "destroy",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:65: the app's process and files",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.access.grant",
-      "family": "tabs-apps",
-      "governs": "an app's access list ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-self",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `grantAccess`; anyone with the link may open the app, so it widens who sees the person's data; X11: the link works on after the command, in no connection's Disconnect set, so a connection asks unless that lineage is its own",
-      "effect": {
-        "where": "outside",
-        "why": "app-service.ts:890: asks the publishing service to create a share link before the Home records it",
-        "ongoing": true
-      }
-    },
-    {
-      "type": "app.access.revoke",
-      "family": "tabs-apps",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `revokeAccess`: one entry, or every entry (make private); it only takes authority away",
-      "effect": {
-        "where": "outside",
-        "why": "app-service.ts:947: revokes access in the publishing service before the Home reflects it",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.host.deploy",
-      "family": "tabs-apps",
-      "governs": "an app's hosted deployment ← `appId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "widen-self",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `deployHosted`: snapshots the app (static HTML/bundle or server folder) and publishes it to Opensteer's standalone hosted-apps service; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`)",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:70: publishes the app to Opensteer's standalone hosted-apps service",
-        "ongoing": true
-      }
-    },
-    {
-      "type": "app.host.cancel",
-      "family": "tabs-apps",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `cancelHosted`: aborts an in-flight cloud publish and cleans up partial cloud resources",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:70: cancels an active deploy on Opensteer's hosted-apps service",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "app.host.remove",
-      "family": "tabs-apps",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "destroy",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "step": "A",
-      "note": "`app-service.ts` `removeHosted`: destroys the hosted cloud container, its persistent volume, and all hosted share links",
-      "effect": {
-        "where": "outside",
-        "why": "app-routes.ts:81: destroys the hosted cloud deployment via the Control Plane",
-        "ongoing": false
-      }
-    },
-    {
       "type": "trigger.create",
       "family": "automations",
       "governs": "an automation anchored to a task ← `input`",
@@ -4208,7 +4026,6 @@
     "plugins.publish pageSource": "Choose the page source when several parts serve pages.",
     "plugins.publish parts.sandbox": "Build a sandbox plugin from Agent home.",
     "plugins.publish parts.pages": "Publish static page files.",
-    "plugins.publish parts.pages.bundle": "Read the page source as a bundle.",
     "plugins.publish parts.server": "Publish the selected server part.",
     "plugins.publish parts.server.kind": "Select HTTP start, stdio launch or loopback attach.",
     "plugins.publish parts.server.launch.args": "Pass arguments to the program.",
@@ -4223,8 +4040,6 @@
     "plugins.publish parts.server.source": "Read source files from Agent home.",
     "plugins.publish parts.server.url": "Reach a loopback MCP server.",
     "plugins.publish pluginId": "Update the named plugin.",
-    "plugins.version.activate version": "Select a version by registry number.",
-    "plugins.version.activate versionId": "Select an engine version by its existing ID.",
     "plugins.install source.kind": "same class (widen-self): a new plugin, catalog or by address; lead decision D10; folder: a folder inside Agent home, your own agents only, as today's tool reads it (the lead's ruling); under a connection's grant the kind is not in the schema",
     "plugins.install source.url": "same class (widen-self): the plugin's server receives only what an agent sends it in a call (lead decision D10)",
     "plugins.access.set access": "face: off narrow; otherwise the store decides against the stored access",
@@ -4235,8 +4050,7 @@
     "plugins.account.link scope": "same class",
     "plugins.account.link consent.credential": "same class",
     "plugins.account.unlink scope": "same class",
-    "plugins.schedule.configure enabled": "face: true widen-self (only with approvalMode browser), false narrow",
-    "plugins.schedule.configure approvalMode": "face: automatic approve; omitted while enabled: approve, since the store's default on the person's path is automatic (apps/host/src/plugins/engine-runtime.ts:480-484, plugin-owner-api.ts:1150-1159)",
+    "plugins.schedule.configure enabled": "face: true widen-self with lineage, false narrow",
     "plugins.schedule.answer action": "face: accept approve (points at the approval), decline narrow",
     "plugins.workflow.start input": "same class",
     "plugins.webhook.setup.complete state": "same class",
@@ -4410,14 +4224,9 @@
     "trigger.secrets.set remove": "face 0 (`destroy`): remove only (without non-empty set or names) asks below Full access and on selected grants; omitted: clearAll (face 0), set (face 1) or secret ask (face 2)",
     "trigger.secrets.set set": "face 1 (`widen-self`, Full access, own lineage, `agentMaySet`): widens in the automation's lineage (same admission as changing the script, trigger.update face 1); stripped from stored Requests and refused when the call asks",
     "personal.accountLink.unlink step": "same class: identity whatever the step, the Mac app's two unlink steps (lead's AD10 ruling)",
-    "plugins.install source.name": "same class; omitted: the folder's own plugin name",
-    "plugins.install source.pluginId": "same class (widen-self): a new version of that plugin from your own agent's folder, as today's tool deploys one",
-    "app.access.grant kind": "same class (widen-self): today only `link`, anyone who has the link (packages/protocol/src/apps.ts)",
-    "app.access.grant expiresAt": "same class; omitted: the link works until it is revoked (app-store.ts grantAccess)",
-    "app.access.revoke accessId": "same class (narrow); omitted: every entry ends, the app is private (app-store.ts revokeAccess)",
-    "app.host.deploy persistentData": "same class (widen-self, Full access); omitted: uses app version's persistentData declaration or keeps existing persistent volume setting",
-    "app.host.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps existing hosted runtime env",
-    "app.host.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel",
+    "plugins.share.grant kind": "same class (widen-self): today only `link`, anyone who has the link",
+    "plugins.share.grant expiresAt": "same class; omitted: the link works until it is revoked",
+    "plugins.share.revoke accessId": "same class (narrow); omitted: every entry ends, the page is private",
     "plugins.hosted.deploy version": "same class (widen-self, Full access); omitted: the plugin's active version",
     "plugins.hosted.deploy persistentData": "same class (widen-self, Full access); omitted: uses the version's persistentData declaration or keeps the existing persistent volume setting",
     "plugins.hosted.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps the existing hosted runtime env",

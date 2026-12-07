@@ -2,8 +2,8 @@ import { act, failureWords, readWords } from "../use-action.js";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
-  pluginEmptyToolsText,
   activatePluginVersion,
+  pluginEmptyToolsText,
   answerPluginScheduledRun,
   configurePluginSchedule,
   pluginAccessChoices,
@@ -25,7 +25,6 @@ import {
   pluginSkillsReader,
   pluginToolsReader,
   pluginVersionsReader,
-  readPlugin,
   readPluginWebhookSetup,
   removePlugin,
   removePluginWebhook,
@@ -40,6 +39,7 @@ import {
 } from "@opensteer/client/plugins";
 import {
   useAppView,
+  usePlugin,
   usePluginScheduleRuns,
   usePluginSection,
   usePluginWorkflowRuns,
@@ -61,6 +61,9 @@ import {
 } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { PluginConnectDialog } from "./plugin-connect.js";
+import { PluginSharing } from "./plugin-sharing.js";
+import { PluginServer } from "./plugin-server.js";
+import { RenamePlugin } from "./rename-plugin.js";
 import { PluginFormFields } from "./plugin-form-fields.js";
 import { EngineNotice, pluginAccountsPath, pluginsPath, usePluginEngine } from "./plugins-area.js";
 
@@ -82,18 +85,9 @@ function usePluginAction() {
 
 export function PluginPage({ pluginId }: { readonly pluginId: string }) {
   const { hostClient } = useShell();
-  const detail = useSettingsRead(
-    () => readPlugin(hostClient, pluginId),
-    `plugin:${pluginId}`,
-    false,
-    {
-      pluginId,
-      categories: ["schedules", "webhooks", "webhookSources"],
-    },
-  );
+  const { plugin: data, error, retry } = usePlugin(hostClient, pluginId);
   const scheduled = usePluginScheduleRuns(hostClient, pluginId);
   const runs = usePluginWorkflowRuns(hostClient, pluginId);
-  const data = detail.data;
   const schedules =
     data?.schedules.length ||
     scheduled.pending.length ||
@@ -101,7 +95,7 @@ export function PluginPage({ pluginId }: { readonly pluginId: string }) {
     scheduled.error ? (
       <SchedulesSection pluginId={pluginId} data={data} runs={scheduled} />
     ) : null;
-  const refused = data ? null : pluginEngineRefusal(detail.issue);
+  const refused = data ? null : pluginEngineRefusal(error);
   const engine = usePluginEngine(refused);
   return (
     <div className="plugins-area plugin-page">
@@ -110,16 +104,17 @@ export function PluginPage({ pluginId }: { readonly pluginId: string }) {
         Plugins
       </Link>
       <EngineNotice engine={data ? null : engine} />
-      <SettingsError message={!refused ? detail.error : null} />
+      <SettingsError message={!refused ? readWords(error) : null} />
       {data ? (
-        <PluginContent data={data} reload={detail.reload} runs={runs} schedules={schedules} />
-      ) : detail.error ? (
-        <button className="btn" onClick={detail.reload} type="button">
+        <PluginContent data={data} reload={retry} runs={runs} schedules={schedules} />
+      ) : !error ? (
+        <LoadingRows label="Loading plugin" rows={4} />
+      ) : null}
+      {error ? (
+        <button className="btn" onClick={retry} type="button">
           Try again
         </button>
-      ) : (
-        <LoadingRows label="Loading plugin" rows={4} />
-      )}
+      ) : null}
       {!data && schedules}
     </div>
   );
@@ -154,6 +149,7 @@ function PluginContent({
           ]
             .filter(Boolean)
             .join(" · ")}
+          action={<RenamePlugin key={plugin.name} plugin={plugin} reload={reload} />}
         />
       </div>
       {plugin.status === "not-built" ? (
@@ -212,7 +208,9 @@ function PluginContent({
         <WorkflowsSection data={data} runs={runs} />
       ) : null}
       {data.webhooks.length ? <WebhooksSection data={data} reload={reload} /> : null}
-      <VersionsSection data={data} />
+      {data.server ? <PluginServer plugin={plugin} server={data.server} reload={reload} /> : null}
+      {data.share || data.hosted ? <PluginSharing data={data} reload={reload} /> : null}
+      <VersionsSection data={data} reload={reload} />
       <RemoveSection data={data} />
     </>
   );
@@ -229,7 +227,7 @@ export function PluginPageView({
 }) {
   const { hostClient } = useShell();
   const theme = useAppTheme();
-  const { view, failed, retry, reopen } = useAppView(hostClient, pluginId, theme, true, "plugin");
+  const { view, failed, retry, reopen } = useAppView(hostClient, pluginId, theme);
   return (
     <Dialog title={title} wide onClose={onClose}>
       {view ? (
@@ -541,36 +539,12 @@ function SchedulesSection({
                             pluginId: pluginId,
                             schedule: schedule.name,
                             enabled: checked,
-                            ...(settings ? { approvalMode: settings.approvalMode } : {}),
                           }),
                         )
                       }
                     />
                   }
                 />
-                {enabled ? (
-                  <div className="plugin-schedule__mode">
-                    <SettingsSegmented
-                      disabled={action.pending !== null}
-                      label={`When ${schedule.name} runs`}
-                      onChange={(approvalMode) =>
-                        action.run(`mode:${schedule.name}`, () =>
-                          configurePluginSchedule(hostClient, {
-                            pluginId: pluginId,
-                            schedule: schedule.name,
-                            enabled: true,
-                            approvalMode,
-                          }),
-                        )
-                      }
-                      options={[
-                        { value: "automatic", label: "Run on its own" },
-                        { value: "browser", label: "Ask me each time" },
-                      ]}
-                      value={settings?.approvalMode ?? "automatic"}
-                    />
-                  </div>
-                ) : null}
               </div>
             );
           })}
@@ -1077,15 +1051,21 @@ function WebhookSetup({
   );
 }
 
-function VersionsSection({ data }: { readonly data: InstalledPluginView }) {
+function VersionsSection({
+  data,
+  reload,
+}: {
+  readonly data: InstalledPluginView;
+  readonly reload: () => void;
+}) {
   const { hostClient } = useShell();
   const action = usePluginAction();
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<number | null>(null);
   const versions = usePluginSection(
     data.versions,
     data.versionCount,
     pluginVersionsReader(hostClient, data.plugin.id),
-    `versions:${data.plugin.id}:${data.plugin.activeVersion}`,
+    `versions:${data.plugin.id}:${data.plugin.version}`,
     hostClient,
   );
   const titleId = useId();
@@ -1096,9 +1076,14 @@ function VersionsSection({ data }: { readonly data: InstalledPluginView }) {
       <div className="card">
         {versions.items.map((version) => (
           <SettingsRow
-            key={version.id}
-            title={version.createdAt ? formatWhen(version.createdAt) : version.id}
-            detail={pluginAuthorText(version.author)}
+            key={version.version}
+            title={`Version ${version.version}`}
+            detail={[
+              pluginAuthorText(version.author),
+              version.createdAt ? formatWhen(version.createdAt) : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
             action={
               version.active ? (
                 <span className="chip chip--ok">In use</span>
@@ -1106,7 +1091,7 @@ function VersionsSection({ data }: { readonly data: InstalledPluginView }) {
                 <button
                   className="btn btn--small"
                   disabled={action.pending !== null}
-                  onClick={() => setConfirming(version.id)}
+                  onClick={() => setConfirming(version.version)}
                   type="button"
                 >
                   Use this version
@@ -1121,9 +1106,7 @@ function VersionsSection({ data }: { readonly data: InstalledPluginView }) {
           section={versions}
         />
       </div>
-      <p className="settings-footnote">
-        Switching versions changes the plugin's code, not the data it has stored.
-      </p>
+      <p className="settings-footnote">Stored data stays available when you switch versions.</p>
       <SettingsError message={action.error} />
       {confirming ? (
         <Dialog
@@ -1141,9 +1124,10 @@ function VersionsSection({ data }: { readonly data: InstalledPluginView }) {
                 disabled={action.pending !== null}
                 onClick={() =>
                   action.run("activate", () =>
-                    activatePluginVersion(hostClient, data.plugin.id, confirming).then(() =>
-                      setConfirming(null),
-                    ),
+                    activatePluginVersion(hostClient, data.plugin.id, confirming).then(() => {
+                      setConfirming(null);
+                      reload();
+                    }),
                   )
                 }
                 type="button"
@@ -1154,8 +1138,7 @@ function VersionsSection({ data }: { readonly data: InstalledPluginView }) {
           }
         >
           <p>
-            {data.plugin.name} will run this version's code from now on. Anything it has stored
-            stays as it is: switching back changes code, not data.
+            {data.plugin.name} will run version {confirming} using its existing data.
           </p>
         </Dialog>
       ) : null}
@@ -1217,7 +1200,10 @@ function RemoveSection({ data }: { readonly data: InstalledPluginView }) {
             </>
           }
         >
-          <p>Its code, versions, schedules and stored data go with it.</p>
+          <p>
+            This removes the plugin and its version history.
+            {data.hosted ? " Its cloud copy and share links are also removed." : null}
+          </p>
           <SettingsError message={action.error} />
         </Dialog>
       ) : null}

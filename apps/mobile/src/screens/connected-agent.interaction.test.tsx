@@ -834,10 +834,9 @@ describe("a chat on the phone", () => {
     expect(labels).not.toContain(agentWords("consent.scope.everything.label"));
     expect(state.page?.sections.map(({ key }) => key)).toContain("accounts");
     expect(section("chrome")).toBeUndefined();
-    // A device holds only its data for it: no whole device, no profiles, no apps.
-    await press(row("devices", macMini));
-    expect(state.sheet?.sections.map(({ key }) => key)).toEqual(["data"]);
-    await act(async () => state.sheet!.sheet!.onClose());
+    // A device holds only its data for it: no whole device, no profiles, no apps. The Mac mini
+    // has no device data now that its local server is a plugin, so it isn't offered at all.
+    expect(section("devices")?.rows.some(({ key }) => key === macMini) ?? false).toBe(false);
     expect(row("tasks", "tasks")).toMatchObject({ value: true, disabled: true });
     // A chat for you alone that can do everything is limited with Tasks kept, never refused.
     const scene = mockConnectedAgents("chats");
@@ -1165,7 +1164,7 @@ describe("what a connected agent may use on the phone, device by device", () => 
       "Included in Everything on Mac mini. Turn it off to choose things one by one. The device’s switches and the apps approved there still apply.",
     );
     await turn(sheetRow("master", "Everything on this computer"), false);
-    expect(sheetKeys()).toEqual(["master", "profiles", "apps", "data"]);
+    expect(sheetKeys()).toEqual(["master", "profiles", "apps"]);
     expect(sheetRow("profiles", "Guest browser")).toMatchObject({ value: false });
     // Saved as the phone saves any list: when its sheet closes, against the revision it was on.
     expect(dispatch).not.toHaveBeenCalled();

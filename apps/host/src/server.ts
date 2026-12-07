@@ -30,7 +30,6 @@ import {
   registerAgentPageBindingRoute,
   runBrowserCapability,
 } from "./browser/trigger-cdp-bridge.js";
-import { handleAppCommand } from "./apps/app-routes.js";
 import { createAssetUrlHandlers } from "./assets/asset-service.js";
 import { createReferenceHandlers, createThreadRequestHandler } from "./references/resolve.js";
 import { resolvePersonalReferences } from "@opensteer/database";
@@ -83,8 +82,8 @@ import { afterResponse } from "./server/after-response.js";
 import type { AppService } from "./apps/app-service.js";
 import { registerAppCertificateRoute } from "./apps/app-certificate.js";
 import { AppBridgeService } from "./apps/app-bridge.js";
-import { AppGateway, hasAppAuthority } from "./apps/app-gateway.js";
-import { createAppHandlers, registerAppRoutes } from "./apps/app-routes.js";
+import { AppGateway, hasAppAuthority, registryPages } from "./apps/app-gateway.js";
+import { registerAppRoutes } from "./apps/app-routes.js";
 
 import { AgentPhoneUpdateHub } from "./agent-phone/update-hub.js";
 import type { AgentPhoneUpdateRelease } from "./agent-phone/update-release.js";
@@ -658,8 +657,7 @@ export async function createHostServer(
     bridge: appBridge,
     ...(dependencies.plugins?.pages ? { plugins: dependencies.plugins.pages } : {}),
     identity: dependencies.authenticator.identity,
-    pageActivation: (...input) =>
-      new PluginRegistryStore(dependencies.store.database).pageActivation(...input),
+    ...registryPages(new PluginRegistryStore(dependencies.store.database)),
     staticPages: {
       find: (owner, pluginId, version) =>
         new PluginRegistryStore(dependencies.store.database).staticPage(
@@ -901,15 +899,13 @@ export async function createHostServer(
     registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
   const deviceRpcOptions: DeviceRpcOptions = {
     pluginsChanged: (viewers) => {
-      if (!viewers.length) return;
-      dependencies.resourceRevisions.bump("plugin");
+      if (viewers.length)
+        dependencies.realtime.sendToUsers(viewers, { type: "host.plugins-changed" });
     },
     authenticator: dependencies.authenticator,
     definitions: dependencies.integrations.definitions,
     devices: dependencies.integrations.devices,
     listConnections: dependencies.integrations.listConnections,
-    localServers: dependencies.integrations.localServers,
-    localServerRegistry: dependencies.integrations.localServerRegistry,
   };
   registerTriggerRoutes(app, dependencies.authenticator, dependencies.triggers.service);
   registerTriggerCdpBridge(app, dependencies.browser, dependencies.triggers.controlTokens);
@@ -1640,7 +1636,6 @@ export async function createHostServer(
         hostApi["agentPhone.target.get"].success.parse(await agentPhoneHostTarget(dependencies)),
       );
     },
-    ...createAppHandlers(dependencies.apps, appGateway),
     "tabs.get": async (input, context) =>
       rpcSuccess(await dependencies.tabs.get(requireRpcSession(context).user.id, input.tabId)),
     "tabs.state": async (_input, context) =>
@@ -1933,12 +1928,8 @@ export async function createHostServer(
     | "browser.history.get"
     | "browser.history.icons.get"
     | "thread.browserUsage.get"
-    | "apps.list"
     | "tabs.get"
     | "tabs.state"
-    | "apps.get"
-    | "apps.view"
-    | "apps.versions"
     | "attachment.get"
     | "attachment.upload"
     | "attachment.content"
@@ -2958,21 +2949,6 @@ export async function createHostServer(
       case "tab.group.delete":
       case "tab.group.close":
         return dependencies.tabs.executeCommand(userId, command, readmit);
-      case "app.rename":
-      case "app.start":
-      case "app.stop":
-      case "app.delete":
-      case "app.access.grant":
-      case "app.access.revoke":
-      case "app.host.deploy":
-      case "app.host.cancel":
-      case "app.host.remove": {
-        const result = await handleAppCommand(dependencies.apps, command, userId);
-        if (command.type === "app.start") {
-          dependencies.personalTelemetry?.emitFeature("app_publish");
-        }
-        return result;
-      }
       case "browser.session.close":
         await dependencies.browser.stop(userId, BrowserSessionIdSchema.parse(command.sessionId));
         return { type: command.type };

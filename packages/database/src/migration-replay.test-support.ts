@@ -1,6 +1,141 @@
-import { sql, type Kysely } from "kysely";
-import { migrateToLatest, migrationProvider } from "./migrations.js";
-import type { DatabaseSchema } from "./schema.js";
+import {
+  IdentifierNode,
+  OperationNodeTransformer,
+  RawNode,
+  sql,
+  type Generated,
+  type Kysely,
+  type QueryId,
+} from "kysely";
+import type { ThreadId, UserId } from "@opensteer/core";
+import {
+  migrateToLatest,
+  migrationProvider,
+  pluginFinalCutoverMigrationName,
+} from "./migrations.js";
+import type {
+  AppKvTable,
+  AppTable,
+  AppVersionTable,
+  DatabaseSchema,
+  IntegrationServerSecretTable,
+  IntegrationServerTable,
+  JsonColumn,
+  PluginStaticPages,
+  Timestamp,
+} from "./schema.js";
+
+interface HistoricalPluginSchema extends Omit<DatabaseSchema, "plugins" | "pluginVersions"> {
+  pluginRegistryPlugins: DatabaseSchema["plugins"];
+  pluginRegistryVersions: DatabaseSchema["pluginVersions"];
+  apps: AppTable;
+  appKv: AppKvTable;
+  appVersions: AppVersionTable;
+  pluginRegistryIds: {
+    kind: "app" | "engine" | "package" | "local-server";
+    legacyId: string;
+    pluginId: string;
+    packageId: string | null;
+  };
+  pluginRegistryVersionIds: {
+    pluginId: string;
+    legacyVersionId: string;
+    version: number;
+  };
+  pluginRegistryActivePackages: {
+    id: string;
+    digest: string;
+    manifest: Readonly<Record<string, unknown>>;
+  };
+  plugins: {
+    id: string;
+    name: string;
+    scope: "deployment";
+
+    source: JsonColumn<Readonly<Record<string, unknown>>>;
+    installedBy: UserId | null;
+    originConnectionId: Generated<string | null>;
+    currentVersionId: string | null;
+    /** The task whose agent last installed it; null for a person's install. */
+    setupThreadId: Generated<ThreadId | null>;
+    createdAt: Timestamp;
+    updatedAt: Timestamp;
+  };
+
+  pluginVersions: {
+    id: string;
+    pluginId: string;
+    digest: string;
+    manifest: JsonColumn<Readonly<Record<string, unknown>>>;
+    pages: Generated<PluginStaticPages | null>;
+    /** The definition `digest` follows; null for a version stored before it was recorded. */
+    packageFormat: string | null;
+    createdAt: Timestamp;
+  };
+
+  integrationServerSecrets: IntegrationServerSecretTable;
+  integrationServers: IntegrationServerTable & {
+    /** For a server a computer runs, the launch its owner approved on it; null until then. */
+    approvedLaunchDigest: Generated<string | null>;
+    runtimeRequested: Generated<boolean>;
+    runtimeFailed: Generated<boolean>;
+    runtimeStartKey: Generated<string | null>;
+    runtimeOwnerAttemptId: Generated<string | null>;
+    runtimeVersion: Generated<number | null>;
+  };
+}
+
+/** Test fixtures perform these queries before the plugin cutover migration. */
+export function historicalPluginSchema(
+  database: Kysely<DatabaseSchema>,
+): Kysely<HistoricalPluginSchema> {
+  return database as unknown as Kysely<HistoricalPluginSchema>;
+}
+
+class HistoricalPluginNames extends OperationNodeTransformer {
+  protected override transformIdentifier(node: IdentifierNode): IdentifierNode {
+    if (node.name === "plugins") return IdentifierNode.create("plugin_registry_plugins");
+    if (node.name === "plugin_versions") return IdentifierNode.create("plugin_registry_versions");
+    return node;
+  }
+
+  protected override transformRaw(node: RawNode, queryId?: QueryId): RawNode {
+    const transformed = super.transformRaw(node, queryId);
+    return RawNode.create(
+      transformed.sqlFragments.map((fragment) =>
+        fragment.replace(/\b(plugins|plugin_versions)\b/gu, (name) =>
+          name === "plugins" ? "plugin_registry_plugins" : "plugin_registry_versions",
+        ),
+      ),
+      transformed.parameters,
+    );
+  }
+}
+
+/** Exercise current store reads on a Stage 1–4 fixture with the original physical names. */
+export function historicalPluginReaders(database: Kysely<DatabaseSchema>) {
+  const transformer = new HistoricalPluginNames();
+  return database.withPlugin({
+    transformQuery: ({ node, queryId }) => transformer.transformNode(node, queryId),
+    async transformResult({ result }) {
+      return result;
+    },
+  });
+}
+
+export async function initializePluginHistory(
+  database: Kysely<DatabaseSchema>,
+  before = pluginFinalCutoverMigrationName as string,
+) {
+  await sql`drop schema public cascade; create schema public`.execute(database);
+  await migrateToLatest(database, {
+    async getMigrations() {
+      return Object.fromEntries(
+        Object.entries(await migrationProvider().getMigrations()).filter(([name]) => name < before),
+      );
+    },
+  });
+}
 
 /**
  * Runs the migrations from `from` through `through` once more, and only those, through the
@@ -18,10 +153,18 @@ export async function replayMigrations(
 ): Promise<void> {
   const later = await sql<{ name: string; timestamp: string }>`
     select name, timestamp from kysely_migration where name > ${through}`.execute(database);
+  const replayed = await sql<{ name: string; timestamp: string }>`
+    select name, timestamp from kysely_migration where name between ${from} and ${through}`.execute(
+    database,
+  );
   await sql`delete from kysely_migration where name >= ${from}`.execute(database);
   const all = await migrationProvider().getMigrations();
   const throughLast = Object.fromEntries(Object.entries(all).filter(([name]) => name <= through));
   await migrateToLatest(database, { getMigrations: async () => throughLast });
+  for (const row of replayed.rows)
+    await sql`update kysely_migration set timestamp = ${row.timestamp} where name = ${row.name}`.execute(
+      database,
+    );
   for (const row of later.rows)
     await sql`insert into kysely_migration (name, timestamp) values (${row.name}, ${row.timestamp})`.execute(
       database,

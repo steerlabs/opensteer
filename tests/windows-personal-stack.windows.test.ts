@@ -518,25 +518,33 @@ describe("the personal stack from source", () => {
     const start = windows
       ? `set "GREETING=hello from cmd" && node server.cjs`
       : `export GREETING="hello from cmd" && node server.cjs`;
+    const { devices } = await rpc("devices.overview.get", {});
+    const targetDeviceId = devices.find(({ drivers }) =>
+      drivers?.some((driver) => driver.runnerId === runnerId),
+    )?.id;
+    if (!targetDeviceId) throw new Error(`No computer is driven by Runner ${runnerId}`);
     await turn(
-      `${toolCall("app_publish", { path: "server app", start, name: "Greeting" })} [[reply Published.]]`,
+      `${toolCall("opensteer_plugin_publish", {
+        name: "Greeting",
+        parts: {
+          server: { kind: "start", targetDeviceId, source: "server app", start, page: true },
+        },
+      })} [[reply Published.]]`,
       "Published.",
     );
     const page = await rpc("thread.items.page", { threadId });
-    const published = page.kind === "page" ? page.items.find((item) => item.kind === "app") : null;
-    if (published?.kind !== "app") throw new Error("The task never published its app");
-    const appId = published.appId;
-    const { apps } = await rpc("apps.list", {});
-    const app = apps.find((app) => app.appId === appId);
-    expect(app).toMatchObject({ name: "Greeting", kind: "server", state: "running" });
-    const localUrl = new URL(app!.localUrl!);
-    expect(localUrl.hostname).toBe("127.0.0.1");
-    expect(Number(localUrl.port)).toBeGreaterThanOrEqual(49_152);
-    expect(Number(localUrl.port)).toBeLessThanOrEqual(65_535);
+    const published =
+      page.kind === "page" ? page.items.find((item) => item.kind === "plugin") : null;
+    if (published?.kind !== "plugin") throw new Error("The task never published its plugin");
+    const pluginId = published.pluginId;
+    expect(await rpc("plugins.get", { pluginId })).toMatchObject({
+      plugin: { name: "Greeting" },
+      server: { kind: "http", state: "running" },
+    });
     expect((await rpc("tabs.state", {})).tabs).toEqual([]);
 
-    // The app is reached through the Host, which tunnels to the Runner's loopback server.
-    const view = await rpc("apps.view", { appId, theme: "light" });
+    // The page is reached through the Host, which tunnels to the Runner's loopback server.
+    const view = await rpc("plugins.page.view", { pluginId, theme: "light" });
     const served = (await (await fetch(new URL(view.path, origin))).json()) as {
       readonly child: number;
       readonly cwd: string;
@@ -586,7 +594,11 @@ describe("the personal stack from source", () => {
 
     // Publishing a page in its place stops the server and everything it started.
     await turn(
-      `${toolCall("app_publish", { appId, path: "server app/index.html", name: "Greeting" })} [[reply Replaced.]]`,
+      `${toolCall("opensteer_plugin_publish", {
+        pluginId,
+        name: "Greeting",
+        parts: { pages: { path: "server app/index.html" } },
+      })} [[reply Replaced.]]`,
       "Replaced.",
     );
     await vi.waitFor(

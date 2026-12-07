@@ -274,7 +274,7 @@ it("refuses invalid bundles, accepts mobile metadata, and prunes unreferenced bl
     await invalid("../build", /without traversal/u);
     await invalid("/build", /without traversal/u);
     await symlink(build, join(home, "build-link"));
-    await invalid("build-link", /must be a folder/u);
+    await invalid("build-link", /build-link is a link\. It must be a real folder\./u);
     const link = join(build, ".hidden-link");
     await symlink(index, link);
     await invalid("build", /regular files or directories/u);

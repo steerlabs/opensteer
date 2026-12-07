@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { noteAppPress, openAppLink } from "./app-links.js";
 
-const appUrl = `opensteer-app://view/v1/apps/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
+const appUrl = `opensteer-app://view/v1/plugin-pages/app_11111111-1111-4111-8111-111111111111/dark/${"a".repeat(43)}/`;
 let active: boolean | null = true;
 
 beforeEach(() => {
-  vi.resetModules();
   active = true;
   // Frames load only a blank page here, which the test DOM would otherwise report it refuses.
   Reflect.set(Reflect.get(window, "happyDOM").settings, "enableIframePageLoading", true);
@@ -31,18 +31,17 @@ function frame(src = appUrl): HTMLIFrameElement {
 }
 const focus = (element: Element | null) =>
   vi.spyOn(document, "activeElement", "get").mockReturnValue(element);
-async function links() {
-  const module = await import("./app-links.js");
+function links() {
   const open = vi.fn();
-  return { ...module, open, places: { open } };
+  return { open, places: { open } };
 }
 
-it("opens a page an app asks for at once for a press in it, and nothing asks", async () => {
-  const { openAppLink, noteAppPress, open, places } = await links();
+it("opens a page an app asks for at once for a press in it, and nothing asks", () => {
+  const { open, places } = links();
   const app = frame();
   // Another app on screen, a key rather than a pointer, a press on the page just before: none of
   // it stops a page opening, and nothing asks.
-  frame("opensteer-app://view/v1/apps/app_2/dark/b/");
+  frame("opensteer-app://view/v1/plugin-pages/app_2/dark/b/");
   focus(app);
   const proof = { kind: "frame", frame: app } as const;
   noteAppPress(app);
@@ -53,8 +52,8 @@ it("opens a page an app asks for at once for a press in it, and nothing asks", a
   expect(open).toHaveBeenCalledTimes(2);
 });
 
-it("opens one page per press, however the app asks for more", async () => {
-  const { openAppLink, noteAppPress, open, places } = await links();
+it("opens one page per press, however the app asks for more", () => {
+  const { open, places } = links();
   const app = frame(appUrl + "start");
   focus(app);
   const fromFrame = { kind: "frame", frame: app } as const;
@@ -70,7 +69,7 @@ it("opens one page per press, however the app asks for more", async () => {
   expect(openAppLink("https://example.com/d", places, fromWindow)).toBe("opened");
   expect(openAppLink("https://example.com/e", places, fromFrame)).toBe("ignored");
   // A press in another app is that app's own.
-  noteAppPress(frame("opensteer-app://view/v1/apps/app_2/dark/b/"));
+  noteAppPress(frame("opensteer-app://view/v1/plugin-pages/app_2/dark/b/"));
   expect(openAppLink("https://example.com/f", places, fromFrame)).toBe("ignored");
   expect(open.mock.calls.map(([url]) => url)).toEqual([
     "https://example.com/a",
@@ -78,8 +77,8 @@ it("opens one page per press, however the app asks for more", async () => {
   ]);
 });
 
-it("does nothing for an app asking with no press of its own, no press under way, or without focus", async () => {
-  const { openAppLink, noteAppPress, open, places } = await links();
+it("does nothing for an app asking with no press of its own, no press under way, or without focus", () => {
+  const { open, places } = links();
   const app = frame();
   const proof = { kind: "frame", frame: app } as const;
   focus(app);
@@ -92,20 +91,20 @@ it("does nothing for an app asking with no press of its own, no press under way,
   expect(openAppLink("https://alone.test/", places, proof)).toBe("ignored");
   // Another app's frame holding focus is not this app's.
   active = true;
-  focus(frame("opensteer-app://view/v1/apps/app_2/dark/b/"));
+  focus(frame("opensteer-app://view/v1/plugin-pages/app_2/dark/b/"));
   expect(openAppLink("https://alone.test/", places, proof)).toBe("ignored");
   expect(open).not.toHaveBeenCalled();
 });
 
-it("opens what desktop main caught only for the focused frame of the app named", async () => {
-  const { openAppLink, noteAppPress, open, places } = await links();
+it("opens what desktop main caught only for the focused frame of the app named", () => {
+  const { open, places } = links();
   const app = frame();
   focus(app);
   noteAppPress(app);
   expect(
     openAppLink("https://example.com/", places, {
       kind: "window",
-      source: "opensteer-app://view/v1/apps/app_2/dark/b/",
+      source: "opensteer-app://view/v1/plugin-pages/app_2/dark/b/",
     }),
   ).toBe("ignored");
   expect(
@@ -114,8 +113,7 @@ it("opens what desktop main caught only for the focused frame of the app named",
   expect(open).toHaveBeenCalledExactlyOnceWith("https://example.com/");
 });
 
-it("goes to the person's own browser without a workspace, or for a page the workspace cannot open", async () => {
-  const { openAppLink, noteAppPress } = await links();
+it("goes to the person's own browser without a workspace, or for a page the workspace cannot open", () => {
   const app = frame();
   focus(app);
   const open = vi.spyOn(window, "open").mockReturnValue(null);

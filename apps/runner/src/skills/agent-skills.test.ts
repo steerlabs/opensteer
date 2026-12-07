@@ -61,7 +61,8 @@ describe("Runner Agent Skills", () => {
         "browser_profile_list",
         "browser_profile_request",
         "tab_open",
-        "app_list",
+        "opensteer_plugin_list",
+        "opensteer_plugin_publish",
         "show_to_person",
       ]),
     );

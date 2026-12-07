@@ -95,8 +95,6 @@ export function deviceAppBlocked(
     readOnlyGrant: boolean;
     operation: string;
     canAsk: boolean;
-    /** A connected agent: it has no task to ask for access from. */
-    connection?: boolean;
   },
 ): Blocked | undefined {
   if (readiness?.code === "INTEGRATION_UNAVAILABLE" && readiness.detail)
@@ -106,7 +104,6 @@ export function deviceAppBlocked(
     input.name,
     { dataApp: input.dataApp, computerId: input.computerId },
     input.canAsk,
-    input.connection,
   );
   // The person approved this data app for reading only: that is the true reason, whoever asks,
   // before the task's own read-only mode.
@@ -129,18 +126,17 @@ export function localTargetBlocked(
   name: string,
   target: { dataApp: string; computerId?: string } | { server: string } = { server: name },
   canAsk = true,
-  /** A connected agent: it has no task to ask for access from. */
-  connection = false,
 ): Blocked | undefined {
   if (!readiness || readiness.code === "READY") return undefined;
   if (readiness.code === "ACCESS_GRANT_REQUIRED" && readiness.requiredAccess === null)
     throw new Error("Access-grant readiness must name its required access");
-  const ownerAction =
+  // Only a data app is asked for with app_access_request; a server's access is the person's to
+  // set in Plugins.
+  const ask = canAsk && "dataApp" in target;
+  const ownerAction = (access: string) =>
     "dataApp" in target
       ? "Ask the person to manage this data app in the device's settings in Opensteer."
-      : connection
-        ? "Ask the person to review this server in Plugins in Opensteer."
-        : "Ask the person to review this server in Plugins in Opensteer, or request access from a task.";
+      : `Ask the person to allow ${access} access to this server in Plugins in Opensteer.`;
   switch (readiness.code) {
     case "READ_ONLY_TASK":
       return {
@@ -152,18 +148,18 @@ export function localTargetBlocked(
       return {
         code: "access_required",
         message: `${name} requires an access grant.`,
-        next: canAsk
+        next: ask
           ? `Call app_access_request ${JSON.stringify({ ...target, access: readiness.requiredAccess, reason: "<why you need it>" })}.`
-          : ownerAction,
+          : ownerAction(readiness.requiredAccess ?? "read-write"),
       };
     case "USER_AUTHORIZATION_REQUIRED":
     case "REAUTHORIZATION_REQUIRED":
       return {
         code: "setup_required",
         message: `${name} needs the person's setup or approval.`,
-        next: canAsk
+        next: ask
           ? `Call app_access_request ${JSON.stringify({ ...target, access: "read-write", reason: "<why you need it>" })}; the person can finish setup in Opensteer.`
-          : ownerAction,
+          : ownerAction("read-write"),
       };
     case "INTEGRATION_UNAVAILABLE":
       return {

@@ -12,7 +12,8 @@ unknown means it may have happened: check the current state before acting again.
 Tasks run by the person's agents have their own taskIds; each ID works only with its own kind of tool.
 Page logins and cards come from saved_login_request and card_request; Opensteer fills them into the page without returning them.
 ask_person is for help or a decision, never for secrets.
-opensteer_commands lists what you can change in Opensteer itself.",
+opensteer_commands lists what you can change in Opensteer itself.
+To show the person a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.",
   "ordinary": "Complete the person's request within their authorization. Use available context, instructions and relevant skills. Make routine choices and repair failures you can. Preserve the objective through follow-ups.
 
 Opensteer is one person, their one agent, and their tasks. A task holds private history; a Run is one turn. A task runs on the computer it was started on; Agent home is on the Home computer. Use file tools for files and Opensteer tools for product state. Verify effects before claiming success, and promise future work only once a durable mechanism is confirmed. Apps the person connected, such as ChatGPT or Claude, are connected agents, separate from you even when they share your model's name; what each may use is in \`opensteer_state\`.
@@ -51,7 +52,7 @@ Complete the focused work. Try authorized repairs; if blocked, name the evidence
 - Replies render Markdown outside Voice. Link every file you cite or produce in Agent home on the Home computer by its absolute path, with a line when useful: \`[http.ts:42](/abs/path/http.ts:42)\`; embed images there as \`![chart](/abs/path/chart.png)\`. Files outside Agent home (including on another computer) must be copied there or returned as stored attachments; persisted tool-output images embed where they are. Internet images never display; link them. Fence commands, and put text the person will send as their own in a \`draft\` fence.
 
 Tabs:
-- The person has one tab list, shared with you across their computers: \`page\` (a website in a profile or Guest), \`window\` (a desktop app window), \`phone\` (an Agent Phone's or Mac-driven iPhone's screen) and \`app\` tabs. Tabs you open join it without moving their view.
+- The person has one tab list, shared with you across their computers: \`page\` (a website in a profile or Guest), \`window\` (a desktop app window), \`phone\` (an Agent Phone's or Mac-driven iPhone's screen) and \`app\` tabs (a plugin's page). Tabs you open join it without moving their view.
 - A \`tabId\` is stable while the tab exists, open or asleep. Bound handles, \`recentPlaces\` and messages naming a tab carry it too. Reuse a fitting tab; open your own when your work would disturb one someone is using (\`usedBy\`).
 - Closing a tab only removes it from the list; nothing it shows stops or quits.
 - A profile opens only on its home computer. Never use Guest or another profile in its place.
@@ -68,8 +69,8 @@ Computer use:
 - Prefer a plugin, API or browser when one fits; use \`computer_use\` for a service without one only when the person named that device.
 - An Android Agent Phone may be unlocked with a PIN the person supplied, kept privately only at their explicit request (opensteer:computer-use). Only the person unlocks an iPhone; never enter its passcode.
 
-Apps:
-To change the web interface, read the Home source revision with \`opensteer_state\` (area \`ui\`), customize a checkout at that revision, and publish the build with \`ui.publish\`. See references/customize.md in opensteer:tasks for build, update and rollback steps and for task naming and background models in \`settings.json\`. Read references/apps.md to publish apps with \`app_publish\`. Apps outlive this task; call a server app at its \`localUrl\` from \`app_list\`.
+Plugins and pages:
+Build and publish pages and tools with opensteer:plugins. An app is a plugin with a page; open pages from Apps or with \`tab_open\`. Plugins outlive this task; call a page server at its \`localUrl\` from \`opensteer_plugin_list\`. To change the web interface, read the Home source revision with \`opensteer_state\` (area \`ui\`), customize a checkout at that revision, and publish the build with \`ui.publish\`. See references/customize.md in opensteer:tasks for build, update and rollback steps and for task naming and background models in \`settings.json\`.
 
 Personal memory:
 Agent home's AGENTS.md holds standing instructions and ## Memory, beside memory/ notes and memory/open.md (what needs the person). A task on another computer receives AGENTS.md and reaches the rest over ssh. Read opensteer:memory to remember, correct or forget promptly; background passes otherwise keep memory current. Memory never grants access or approves Requests. Keep source and who could see it next to a remembered claim.
@@ -237,7 +238,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find the person's page, window, phone and app tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
+    "description": "Find the person's page, window, phone and plugin tabs, including asleep and unavailable tabs. Query matches title, URL, group, profile, app or computer name. Results follow workspace order, 50 per page; keep query and kind when using nextCursor. Groups organize tabs and grant no access. Use tab_open to open a target, Browser Harness openPage(tabId) for pages, or computer_use tab(tabId) for windows and phones.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -253,7 +254,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             "page",
             "window",
             "phone",
-            "app",
+            "plugin",
           ],
           "type": "string",
         },
@@ -295,7 +296,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Open a website, exact desktop window, Agent Phone or iPhone screen, or published app in the person's shared tab list. A profile stays on its home computer; Guest defaults to the Home computer. windowId comes from computer_use app.windows(); bundleId opens or launches that approved app and binds its chosen window. Phone and app targets reuse their one tab. Publishing an app alone does not open it. The returned tabId works with tab tools and show_to_person; opening does not move the person's selection.",
+    "description": "Open a website, desktop window, phone screen or plugin page in the shared tab list. A profile stays on its home computer. Use windowId from computer_use or an approved bundleId for Mac apps. Phone screens and plugin pages reuse their tab. Use the returned tabId with tab tools and show_to_person.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -518,19 +519,20 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             {
               "additionalProperties": false,
               "properties": {
-                "appId": {
-                  "description": "App ID from app_list or app_publish.",
-                  "pattern": "^app_[0-9a-f-]{36}$",
+                "kind": {
+                  "const": "plugin",
                   "type": "string",
                 },
-                "kind": {
-                  "const": "app",
+                "pluginId": {
+                  "description": "Plugin ID from opensteer_plugin_list or opensteer_plugin_publish; the plugin must have a page.",
+                  "maxLength": 200,
+                  "minLength": 1,
                   "type": "string",
                 },
               },
               "required": [
                 "kind",
-                "appId",
+                "pluginId",
               ],
               "type": "object",
             },
@@ -555,7 +557,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Remove these entries from the person's tab list. This does not quit a desktop app, stop a phone, stop agent work or stop an app server. Each ID is independent; closed lists successes and failed gives per-tab errors. Use app_stop to stop an app server.",
+    "description": "Remove entries from the shared tab list. The underlying program keeps running. The result includes successes and per-tab errors. Use opensteer_plugin_stop to stop a plugin server.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -733,146 +735,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "type": "object",
     },
     "name": "tab_group_update",
-  },
-  {
-    "access": "write",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Publish UTF-8 HTML, a static bundle with static: true and index.html, or a server folder from Agent home. Use appId from app_list to update an app. With Full access, start runs and verifies a server listening on 127.0.0.1 at PORT before publishing. Its port stays fixed. Set persistentData to keep the hosted server's ./data in the cloud. Publishing HTML or a static bundle stops the local server. Publishing adds a chat card. Open its tab with tab_open using kind app.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "appId": {
-          "pattern": "^app_[0-9a-f-]{36}$",
-          "type": "string",
-        },
-        "name": {
-          "maxLength": 160,
-          "minLength": 1,
-          "type": "string",
-        },
-        "path": {
-          "description": "HTML file, static bundle folder or server folder, relative to Agent home.",
-          "maxLength": 4096,
-          "minLength": 1,
-          "type": "string",
-        },
-        "persistentData": {
-          "description": "Set true to keep the hosted server's ./data on a persistent volume.",
-          "type": "boolean",
-        },
-        "start": {
-          "description": "Shell command on the hosting computer. The server reads PORT from its environment.",
-          "maxLength": 16384,
-          "minLength": 1,
-          "type": "string",
-        },
-        "static": {
-          "description": "A static folder with index.html; no server, not combinable with start.",
-          "type": "boolean",
-        },
-      },
-      "required": [
-        "path",
-        "name",
-      ],
-      "type": "object",
-    },
-    "name": "app_publish",
-  },
-  {
-    "access": "read",
-    "callers": [
-      "run",
-      "program",
-      "connection",
-    ],
-    "description": "List the person's published apps, including ones whose origin chat was deleted. Call a server app's localUrl from its computer. Its README documents the API. Use app_start and app_stop to control its server.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "query": {
-          "maxLength": 200,
-          "minLength": 1,
-          "type": "string",
-        },
-      },
-      "type": "object",
-    },
-    "name": "app_list",
-  },
-  {
-    "access": "write",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Start an app server in Full access on its saved computer and fixed port. It keeps running after the task and restarts on reconnect when its running intent is confirmed. Use this to start an app before opening its page.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "appId": {
-          "pattern": "^app_[0-9a-f-]{36}$",
-          "type": "string",
-        },
-      },
-      "required": [
-        "appId",
-      ],
-      "type": "object",
-    },
-    "name": "app_start",
-  },
-  {
-    "access": "write",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Stop a server app and keep it stopped across reconnects; its folder and tabs remain. On an offline computer the stop takes effect on reconnect.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "appId": {
-          "pattern": "^app_[0-9a-f-]{36}$",
-          "type": "string",
-        },
-      },
-      "required": [
-        "appId",
-      ],
-      "type": "object",
-    },
-    "name": "app_stop",
-  },
-  {
-    "access": "write",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Stop an app's server, close its tabs, revoke access and remove publications; its folder and data remain on disk.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "appId": {
-          "pattern": "^app_[0-9a-f-]{36}$",
-          "type": "string",
-        },
-      },
-      "required": [
-        "appId",
-      ],
-      "type": "object",
-    },
-    "name": "app_delete",
   },
   {
     "access": "read",
@@ -1075,7 +937,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person for access. For a device data app on a Mac or iPhone pass dataApp and its computerId, when known. For a local server pass server. A Trigger occurrence can ask for either and returns pending without a continuation. Only a running task can ask for computer_use access: pass app for one Mac app and its computerId unless the task runs there, or only computerId for a whole phone screen. A Mac-driven iPhone screen needs its own approval. read observes and read-write also acts. Pending grants no access. Never repeat a pending or declined ask.",
+    "description": "Ask the person for access. For a device data app on a Mac or iPhone pass dataApp and its computerId, when known. A Trigger occurrence can ask for one and returns pending without a continuation. Only a running task can ask for computer_use access: pass app for one Mac app and its computerId unless the task runs there, or only computerId for a whole phone screen. A Mac-driven iPhone screen needs its own approval. read observes and read-write also acts. Pending grants no access. Never repeat a pending or declined ask.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1104,7 +966,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "computerId from computer_apps or computer_list. Omit for a Mac app on this task’s computer; for dataApp, the person chooses its computer if it has no connection yet. Omit for server.",
+          "description": "computerId from computer_apps or computer_list. Omit for a Mac app on this task’s computer; for dataApp, the person chooses its computer if it has no connection yet.",
         },
         "dataApp": {
           "description": "A data app whose tools appear in plugin_search: calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
@@ -1120,12 +982,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         },
         "reason": {
           "maxLength": 4000,
-          "minLength": 1,
-          "type": "string",
-        },
-        "server": {
-          "description": "A local server's name from local_server_list.",
-          "maxLength": 64,
           "minLength": 1,
           "type": "string",
         },
@@ -1492,7 +1348,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find plugin tools by words in their paths, descriptions and labels. Returns exact paths, one-line descriptions and input types, with plugins and linked accounts listed once. Pass a path to plugin_call or plugin_describe, or use tools.<plugin>.<tool>() in plugin_execute. Omit query to list a namespace. Read the following page by passing next as the whole input; null ends paging. Approved device data apps (Calendar, Contacts, Reminders, Messages, iPhone Location and Photos) and local servers are plugins too, with stable namespaces returned by discovery; blocked namespaces and tool items carry code, message and next; follow the target's next step. Read tools remain usable when a write needs more access. A task's ceiling and the person's access are separate. Only the person can change Read-only or Off in Plugins.",
+    "description": "Find tools by path, description or label. Results show exact paths, inputs, linked accounts and any action needed before a call. Use the paths with plugin_call or plugin_describe. Filter by namespace or pass the next input to continue. Device data tools appear under their own namespaces.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1602,7 +1458,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a plugin's schedules and runs, workflow declarations and runs (newest first, even if current declarations fail), or webhook subscriptions. The first page carries schedule/workflow definitions with names and input schemas for configuration and starting; null means current definitions could not be evaluated, while durable runs remain readable. Pass the returned next cursor for older runs. Run outputs are shown only to your own tasks while the plugin is on; otherwise a run shows what ran, when and how it ended. These reads do not start work or reveal webhook setup secrets. Scheduled approval answers and manual webhook setup/cleanup confirmation belong to the person in Plugins.",
+    "description": "Read a sandbox plugin's schedules, workflows, runs or webhook subscriptions. Use its plugin ID and pass the cursor for older runs. The first page includes current declarations when available.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1634,12 +1490,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "name": "plugin_resources",
   },
   {
-    "access": "settings",
+    "access": "write",
     "callers": [
       "run",
       "program",
     ],
-    "description": "Configure a declared schedule, run it now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities; cursor paging keeps every live workflow reachable. Starting a workflow needs a unique key: reusing that key recovers the same start. Manual provider cleanup and its confirmation, scheduled approval settings and answers, webhook secret setup and account links remain person-only.",
+    "description": "Configure a declared schedule through your task's mode. At Full access, also run a schedule now, start or stop a workflow, or remove a webhook subscription. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -2066,7 +1922,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List installed plugins, versions, connected accounts, agent access and status. Includes device data apps and local servers with tool counts. Pass cursor to continue until it is null. Pass pluginId for a single plugin with every kept version. Use plugin_search for callable tools.",
+    "description": "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions and linked accounts. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. A server shows its computer and state, and a page server its localUrl to call from that computer.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2076,8 +1932,16 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
+        "hasPage": {
+          "type": "boolean",
+        },
         "pluginId": {
           "maxLength": 256,
+          "minLength": 1,
+          "type": "string",
+        },
+        "query": {
+          "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
@@ -2092,7 +1956,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Install without approval from a catalog id, a URL (MCP, OpenAPI or GraphQL), or a folder inside Agent home. A folder contains sandboxed TypeScript plugin source, not the old Agent Plugins folder format. Pass pluginId with a folder to deploy a new version. Build errors return as data. OpenAPI warnings explain which operations were left out. The deployed version is the truth. Installation never links an account; that always needs the person. Read opensteer:plugins before writing a plugin.",
+    "description": "Install from a catalog ID or an MCP, OpenAPI or GraphQL URL. Use opensteer_plugin_publish for your own code. Installation leaves accounts unlinked. Build errors and import warnings are returned with the result.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2102,17 +1966,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
-        "directory": {
-          "maxLength": 4096,
-          "minLength": 1,
-          "type": "string",
-        },
         "name": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string",
-        },
-        "pluginId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string",
@@ -2123,7 +1977,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             "mcp",
             "openapi",
             "graphql",
-            "folder",
           ],
           "type": "string",
         },
@@ -2140,12 +1993,656 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "name": "opensteer_plugin_install",
   },
   {
+    "access": "write",
+    "callers": [
+      "run",
+      "program",
+    ],
+    "description": "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A page publication adds a card. Use tab_open with kind plugin to open it.",
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "accessMode": {
+                  "enum": [
+                    "approval-required",
+                    "auto-accept-edits",
+                    "auto",
+                    "full-access",
+                  ],
+                  "type": "string",
+                },
+                "grant": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "scope": {
+                          "const": "everything",
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "scope",
+                      ],
+                      "type": "object",
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "resources": {
+                          "items": {
+                            "oneOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "browser-profile",
+                                    "type": "string",
+                                  },
+                                  "profileId": {
+                                    "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string",
+                                  },
+                                },
+                                "required": [
+                                  "kind",
+                                  "profileId",
+                                ],
+                                "type": "object",
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "chrome-tabs",
+                                    "type": "string",
+                                  },
+                                  "sourceId": {
+                                    "pattern": "^bsr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string",
+                                  },
+                                },
+                                "required": [
+                                  "kind",
+                                  "sourceId",
+                                ],
+                                "type": "object",
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "app": {
+                                    "oneOf": [
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "bundleId": {
+                                            "maxLength": 255,
+                                            "minLength": 1,
+                                            "type": "string",
+                                          },
+                                          "kind": {
+                                            "const": "mac-app",
+                                            "type": "string",
+                                          },
+                                          "teamId": {
+                                            "anyOf": [
+                                              {
+                                                "pattern": "^[A-Z0-9]{10}$",
+                                                "type": "string",
+                                              },
+                                              {
+                                                "type": "null",
+                                              },
+                                            ],
+                                          },
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "bundleId",
+                                          "teamId",
+                                        ],
+                                        "type": "object",
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "definitionId": {
+                                            "enum": [
+                                              "android-phone",
+                                              "iphone-screen",
+                                            ],
+                                            "type": "string",
+                                          },
+                                          "kind": {
+                                            "const": "phone-screen",
+                                            "type": "string",
+                                          },
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "definitionId",
+                                        ],
+                                        "type": "object",
+                                      },
+                                    ],
+                                  },
+                                  "approvalId": {
+                                    "pattern": "^con_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string",
+                                  },
+                                  "deviceId": {
+                                    "anyOf": [
+                                      {
+                                        "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string",
+                                      },
+                                      {
+                                        "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string",
+                                      },
+                                    ],
+                                  },
+                                  "kind": {
+                                    "const": "computer-app",
+                                    "type": "string",
+                                  },
+                                },
+                                "required": [
+                                  "kind",
+                                  "approvalId",
+                                  "deviceId",
+                                  "app",
+                                ],
+                                "type": "object",
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "access": {
+                                    "enum": [
+                                      "read",
+                                      "read-write",
+                                    ],
+                                    "type": "string",
+                                  },
+                                  "kind": {
+                                    "const": "plugin",
+                                    "type": "string",
+                                  },
+                                  "target": {
+                                    "oneOf": [
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "kind": {
+                                            "const": "installed",
+                                            "type": "string",
+                                          },
+                                          "pluginId": {
+                                            "maxLength": 200,
+                                            "minLength": 1,
+                                            "type": "string",
+                                          },
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "pluginId",
+                                        ],
+                                        "type": "object",
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "integrationConnectionId": {
+                                            "pattern": "^con_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string",
+                                          },
+                                          "kind": {
+                                            "const": "device-account",
+                                            "type": "string",
+                                          },
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "integrationConnectionId",
+                                        ],
+                                        "type": "object",
+                                      },
+                                    ],
+                                  },
+                                },
+                                "required": [
+                                  "kind",
+                                  "target",
+                                  "access",
+                                ],
+                                "type": "object",
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "deviceId": {
+                                    "anyOf": [
+                                      {
+                                        "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string",
+                                      },
+                                      {
+                                        "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string",
+                                      },
+                                    ],
+                                  },
+                                  "kind": {
+                                    "const": "device",
+                                    "type": "string",
+                                  },
+                                },
+                                "required": [
+                                  "kind",
+                                  "deviceId",
+                                ],
+                                "type": "object",
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "deviceId": {
+                                    "anyOf": [
+                                      {
+                                        "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string",
+                                      },
+                                      {
+                                        "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string",
+                                      },
+                                    ],
+                                  },
+                                  "kind": {
+                                    "const": "device-apps",
+                                    "type": "string",
+                                  },
+                                },
+                                "required": [
+                                  "kind",
+                                  "deviceId",
+                                ],
+                                "type": "object",
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "deviceId": {
+                                    "anyOf": [
+                                      {
+                                        "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string",
+                                      },
+                                      {
+                                        "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string",
+                                      },
+                                    ],
+                                  },
+                                  "kind": {
+                                    "const": "guest-browser",
+                                    "type": "string",
+                                  },
+                                },
+                                "required": [
+                                  "kind",
+                                  "deviceId",
+                                ],
+                                "type": "object",
+                              },
+                            ],
+                          },
+                          "maxItems": 64,
+                          "type": "array",
+                        },
+                        "scope": {
+                          "const": "selected",
+                          "type": "string",
+                        },
+                        "tasks": {
+                          "type": "boolean",
+                        },
+                      },
+                      "required": [
+                        "scope",
+                        "tasks",
+                        "resources",
+                      ],
+                      "type": "object",
+                    },
+                  ],
+                },
+              },
+              "required": [
+                "grant",
+                "accessMode",
+              ],
+              "type": "object",
+            },
+            {
+              "type": "null",
+            },
+          ],
+        },
+        "name": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string",
+        },
+        "pageSource": {
+          "enum": [
+            "sandbox",
+            "pages",
+            "server",
+          ],
+          "type": "string",
+        },
+        "parts": {
+          "additionalProperties": false,
+          "properties": {
+            "pages": {
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                },
+              },
+              "required": [
+                "path",
+              ],
+              "type": "object",
+            },
+            "sandbox": {
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                },
+              },
+              "required": [
+                "path",
+              ],
+              "type": "object",
+            },
+            "server": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "const": "start",
+                      "type": "string",
+                    },
+                    "mcpPath": {
+                      "maxLength": 4096,
+                      "pattern": "^\\/(?:[A-Za-z0-9._~-]+(?:\\/[A-Za-z0-9._~-]+)*\\/?)?$",
+                      "type": "string",
+                    },
+                    "page": {
+                      "type": "boolean",
+                    },
+                    "prepare": {
+                      "maxLength": 16384,
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    "source": {
+                      "maxLength": 4096,
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    "sourceOnTarget": {
+                      "const": true,
+                      "type": "boolean",
+                    },
+                    "start": {
+                      "maxLength": 16384,
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    "targetDeviceId": {
+                      "anyOf": [
+                        {
+                          "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string",
+                        },
+                        {
+                          "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string",
+                        },
+                      ],
+                    },
+                  },
+                  "required": [
+                    "targetDeviceId",
+                    "kind",
+                    "source",
+                    "start",
+                    "page",
+                  ],
+                  "type": "object",
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "const": "launch",
+                      "type": "string",
+                    },
+                    "launch": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "args": {
+                          "items": {
+                            "maxLength": 32768,
+                            "type": "string",
+                          },
+                          "maxItems": 256,
+                          "type": "array",
+                        },
+                        "command": {
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                        "cwd": {
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                        "env": {
+                          "additionalProperties": {
+                            "maxLength": 32768,
+                            "type": "string",
+                          },
+                          "propertyNames": {
+                            "maxLength": 256,
+                            "type": "string",
+                          },
+                          "type": "object",
+                        },
+                        "secrets": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "description": {
+                                "maxLength": 240,
+                                "minLength": 1,
+                                "type": "string",
+                              },
+                              "name": {
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                                "type": "string",
+                              },
+                              "title": {
+                                "maxLength": 80,
+                                "minLength": 1,
+                                "type": "string",
+                              },
+                            },
+                            "required": [
+                              "name",
+                              "title",
+                            ],
+                            "type": "object",
+                          },
+                          "maxItems": 16,
+                          "minItems": 1,
+                          "type": "array",
+                        },
+                      },
+                      "required": [
+                        "command",
+                      ],
+                      "type": "object",
+                    },
+                    "source": {
+                      "maxLength": 4096,
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    "targetDeviceId": {
+                      "anyOf": [
+                        {
+                          "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string",
+                        },
+                        {
+                          "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string",
+                        },
+                      ],
+                    },
+                  },
+                  "required": [
+                    "targetDeviceId",
+                    "kind",
+                    "launch",
+                  ],
+                  "type": "object",
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "const": "attach",
+                      "type": "string",
+                    },
+                    "targetDeviceId": {
+                      "anyOf": [
+                        {
+                          "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string",
+                        },
+                        {
+                          "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string",
+                        },
+                      ],
+                    },
+                    "url": {
+                      "format": "uri",
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "targetDeviceId",
+                    "kind",
+                    "url",
+                  ],
+                  "type": "object",
+                },
+              ],
+            },
+          },
+          "type": "object",
+        },
+        "pluginId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "name",
+        "parts",
+      ],
+      "type": "object",
+    },
+    "name": "opensteer_plugin_publish",
+  },
+  {
+    "access": "write",
+    "callers": [
+      "run",
+      "program",
+    ],
+    "description": "Start the plugin server on its assigned computer. It remains running until stopped or its authority ends. Opening its page does not start it.",
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "pluginId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "pluginId",
+      ],
+      "type": "object",
+    },
+    "name": "opensteer_plugin_start",
+  },
+  {
+    "access": "write",
+    "callers": [
+      "run",
+      "program",
+    ],
+    "description": "Stop this plugin server and keep it stopped on reconnect. Its version, data, and page tabs stay.",
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "pluginId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "pluginId",
+      ],
+      "type": "object",
+    },
+    "name": "opensteer_plugin_stop",
+  },
+  {
     "access": "settings",
     "callers": [
       "run",
       "program",
     ],
-    "description": "Write a deployed plugin version's source into a new folder inside Agent home. Edit that draft and install the folder with pluginId to deploy a new version. Existing folders are refused.",
+    "description": "Write a sandbox plugin version's retained source into a new Agent home folder. Edit it and publish with the same plugin ID. Source export excludes stored secrets and connections; a page or server part is not exported.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2160,10 +2657,10 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
-        "versionId": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string",
+        "version": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer",
         },
       },
       "required": [
@@ -2180,7 +2677,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Make an installed earlier version the running plugin version. Rollback changes code, not plugin data; widened credential destinations require the person to consent again.",
+    "description": "Activate a retained plugin version. This restores that version's code and page while keeping plugin storage. Provider credentials follow their linked account scopes.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2190,15 +2687,15 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
-        "versionId": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string",
+        "version": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer",
         },
       },
       "required": [
         "pluginId",
-        "versionId",
+        "version",
       ],
       "type": "object",
     },
@@ -2210,7 +2707,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Remove an installed plugin. This does not authorize account linking or change another plugin's access.",
+    "description": "Remove an installed plugin, close its page tabs and revoke its links. This stops its managed servers and disconnects its plugin connection.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2234,7 +2731,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person in Needs you to connect or link an account to a plugin requirement. Installation needs no approval; account linking always does, including reusing an existing saved account. Never enter, collect or link credentials yourself. Pending is waiting on the person, not permission; continue other work and do not repeat the request.",
+    "description": "Ask the person in Needs you to link an account to a plugin requirement. Account linking includes use of an existing saved account. Leave credentials to the person. When a request is pending, continue other work and wait for its answer.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2271,203 +2768,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "type": "object",
     },
     "name": "plugin_account_request",
-  },
-  {
-    "access": "settings",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Register or update an MCP server by name on a computer you can run code on. Supply a program to launch or a loopback URL it serves. Declare secret names for the person to fill in. Its tools appear under its name in plugin_search. The computer runs a snapshot of folder from Agent home (./path, \${PLUGIN_ROOT}, \${PLUGIN_DATA}). device identifies a TV, speaker or other device the server controls.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "computerId": {
-          "anyOf": [
-            {
-              "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string",
-            },
-            {
-              "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string",
-            },
-          ],
-          "description": "From computer_list. A new server defaults to the Home computer; an update keeps its computer.",
-        },
-        "description": {
-          "maxLength": 500,
-          "type": "string",
-        },
-        "device": {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "enum": [
-                "tv",
-                "speaker",
-                "light",
-                "camera",
-                "other",
-              ],
-              "type": "string",
-            },
-            "name": {
-              "maxLength": 80,
-              "minLength": 1,
-              "type": "string",
-            },
-          },
-          "required": [
-            "name",
-            "kind",
-          ],
-          "type": "object",
-        },
-        "folder": {
-          "maxLength": 4096,
-          "minLength": 1,
-          "type": "string",
-        },
-        "launch": {
-          "additionalProperties": false,
-          "properties": {
-            "args": {
-              "items": {
-                "maxLength": 32768,
-                "type": "string",
-              },
-              "maxItems": 256,
-              "type": "array",
-            },
-            "command": {
-              "description": "Executable on PATH or ./path in folder.",
-              "maxLength": 4096,
-              "minLength": 1,
-              "type": "string",
-            },
-            "cwd": {
-              "description": "./, \${PLUGIN_ROOT} or \${PLUGIN_DATA}.",
-              "maxLength": 4096,
-              "type": "string",
-            },
-            "env": {
-              "additionalProperties": {
-                "maxLength": 32768,
-                "type": "string",
-              },
-              "description": "Non-secret env only.",
-              "propertyNames": {
-                "maxLength": 256,
-                "minLength": 1,
-                "type": "string",
-              },
-              "type": "object",
-            },
-            "secrets": {
-              "items": {
-                "additionalProperties": false,
-                "properties": {
-                  "description": {
-                    "maxLength": 240,
-                    "minLength": 1,
-                    "type": "string",
-                  },
-                  "name": {
-                    "description": "Environment variable the program reads.",
-                    "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-                    "type": "string",
-                  },
-                  "title": {
-                    "maxLength": 80,
-                    "minLength": 1,
-                    "type": "string",
-                  },
-                },
-                "required": [
-                  "name",
-                  "title",
-                ],
-                "type": "object",
-              },
-              "maxItems": 16,
-              "minItems": 1,
-              "type": "array",
-            },
-          },
-          "required": [
-            "command",
-          ],
-          "type": "object",
-        },
-        "name": {
-          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
-          "type": "string",
-        },
-        "operationKey": {
-          "description": "Retry key; usually omit.",
-          "maxLength": 128,
-          "minLength": 1,
-          "type": "string",
-        },
-        "url": {
-          "description": "Loopback URL on that computer.",
-          "format": "uri",
-          "type": "string",
-        },
-      },
-      "required": [
-        "name",
-      ],
-      "type": "object",
-    },
-    "name": "local_server_add",
-  },
-  {
-    "access": "read",
-    "callers": [
-      "run",
-      "program",
-      "connection",
-    ],
-    "description": "List registered local servers with their computer, availability and tool path in plugin_search.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object",
-    },
-    "name": "local_server_list",
-  },
-  {
-    "access": "settings",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Remove a local server and its data, such as a device pairing, on the Host and every computer that ran it (an offline computer removes it on reconnect).",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
-          "type": "string",
-        },
-        "operationKey": {
-          "description": "Retry key; usually omit.",
-          "maxLength": 128,
-          "minLength": 1,
-          "type": "string",
-        },
-      },
-      "required": [
-        "name",
-      ],
-      "type": "object",
-    },
-    "name": "local_server_remove",
   },
   {
     "access": "read",

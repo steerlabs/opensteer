@@ -41,16 +41,7 @@ import {
   TabGetInputSchema,
   TabBootstrapSchema,
 } from "./tabs.js";
-import {
-  AppViewSchema,
-  AppCommandSchema,
-  AppCommandResultSchema,
-  AppHostedLogsResultSchema,
-  AppsListInputSchema,
-  AppsListResultSchema,
-  AppsVersionsInputSchema,
-  AppsVersionsResultSchema,
-} from "./apps.js";
+import {} from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
   TranscriptFileOpenInputSchema,
@@ -182,11 +173,8 @@ import {
   IntegrationDashboardViewSchema,
   IntegrationGrantIdSchema,
   IntegrationGrantViewSchema,
-  IntegrationInstallationIdSchema,
   IntegrationPlatformDashboardViewSchema,
-  IntegrationServerIdSchema,
   LocalMcpSecretNameSchema,
-  LocalMcpSecretViewSchema,
   LocalMcpSecretValuesSchema,
   localMcpMaxSecrets,
   RequestComputerAppSetupSchema,
@@ -217,7 +205,6 @@ import {
   UiStateSchema,
 } from "./ui-builds.js";
 import { ReferenceResolveInputSchema, ReferenceResolveResultSchema } from "./references.js";
-import { AppIdSchema } from "@opensteer/core";
 import { AgentPhoneHostTargetViewSchema } from "./android-phone.js";
 import { AssetUrlsInputSchema, AssetUrlsSchema } from "./assets.js";
 import { AttachmentContentSchema, AttachmentReferenceInputSchema } from "./attachments.js";
@@ -1101,18 +1088,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("integration.computer.setup.respond"),
   }),
   z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    /** New values for some of an approved server's secrets; the rest keep theirs. */
-    secrets: LocalMcpSecretValuesSchema,
-    serverId: IntegrationServerIdSchema,
-    type: z.literal("integration.server.secrets.set"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    type: z.literal("plugin.remove"),
-    pluginId: z.string(),
-  }),
-  z.strictObject({
     grantId: IntegrationGrantIdSchema,
     idempotencyKey: idempotencyKeySchema,
     type: z.literal("integration.grant.revoke"),
@@ -1368,7 +1343,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
 const commandInputSchema = z.union([
   DeviceMachineAccessUpdateCommandSchema,
   ...TabCommandSchema.options,
-  ...AppCommandSchema.options,
   SettingsPluginEnableCommandSchema,
   ...PluginCommandSchema.options,
   ...otherCommandInputSchema.options,
@@ -1378,7 +1352,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   IphoneScreenAttachResultSchema,
   IphoneScreenDetachResultSchema,
   ...TabCommandResultSchema.options,
-  ...AppCommandResultSchema.options,
   SettingsPluginEnableResultSchema,
   ...PluginCommandResultSchema.options,
   ComputerViewCloseResultSchema,
@@ -1596,12 +1569,10 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("integration.computer.setup.respond"),
   }),
-  z.object({ type: z.literal("integration.server.secrets.set") }),
   z.object({ type: z.literal("integration.computer.policy.set"), appApproval: z.literal("ask") }),
   z.object({ type: z.literal("integration.computer.app.block") }),
   // Plugin account sign-in.
   ...pluginOAuthOutputs,
-  z.object({ type: z.literal("plugin.remove") }),
   z.object({ type: z.literal("integration.grant.revoke") }),
   z.object({ grant: IntegrationGrantViewSchema, type: z.literal("integration.grant.create") }),
   /**
@@ -1757,15 +1728,6 @@ const hostApiGroup2 = defineRpc({
    * Deployment with remote access off refuses with reason
    * `personal-remote-access-off`.
    */
-  "apps.view": declaration(
-    "POST",
-    z.strictObject({ appId: AppIdSchema, theme: z.enum(["light", "dark"]) }),
-    z.object({
-      app: AppViewSchema,
-      path: z.string().regex(/^\/v1\/apps\/app_[0-9a-f-]{36}\/(light|dark)\/[A-Za-z0-9_-]{43}\/$/u),
-      entryUrl: z.url().max(512).optional(),
-    }),
-  ),
   "agentPhone.target.get": declaration("GET", emptyInputSchema, AgentPhoneHostTargetViewSchema),
   "attachment.get": declaration("GET", AttachmentReferenceInputSchema, AttachmentSchema),
   "attachment.upload": {
@@ -1920,11 +1882,6 @@ const hostApiGroup3 = defineRpc({
     pluginReads["plugins.installed.page"].input,
     pluginReads["plugins.installed.page"].output,
   ),
-  "plugins.local.get": declaration(
-    "GET",
-    pluginReads["plugins.local.get"].input,
-    pluginReads["plugins.local.get"].output,
-  ),
   "plugins.page.view": declaration(
     "GET",
     pluginReads["plugins.page.view"].input,
@@ -1939,6 +1896,21 @@ const hostApiGroup3 = defineRpc({
     "GET",
     pluginReads["plugins.get"].input,
     pluginReads["plugins.get"].output,
+  ),
+  "devices.data-tools.get": declaration(
+    "GET",
+    pluginReads["devices.data-tools.get"].input,
+    pluginReads["devices.data-tools.get"].output,
+  ),
+  "plugins.hosted.logs": declaration(
+    "GET",
+    pluginReads["plugins.hosted.logs"].input,
+    pluginReads["plugins.hosted.logs"].output,
+  ),
+  "plugins.server.secrets.list": declaration(
+    "GET",
+    pluginReads["plugins.server.secrets.list"].input,
+    pluginReads["plugins.server.secrets.list"].output,
   ),
   "plugins.tools.list": declaration(
     "GET",
@@ -2089,25 +2061,6 @@ const hostApiGroup3 = defineRpc({
     "GET",
     emptyInputSchema,
     ComputerAppSetupListResponseSchema,
-  ),
-  /** Plugin servers on the caller's computers whose secrets the caller may change; never values. */
-  "integration.server.secrets.list": declaration(
-    "GET",
-    emptyInputSchema,
-    z.object({
-      servers: z
-        .array(
-          z.object({
-            computer: z.string().nullable(),
-            installationId: IntegrationInstallationIdSchema,
-            id: IntegrationServerIdSchema,
-            name: z.string(),
-            plugin: z.string(),
-            secrets: z.array(LocalMcpSecretViewSchema).max(localMcpMaxSecrets),
-          }),
-        )
-        .max(1_000),
-    }),
   ),
   /**
    * The picker's list, asked of the Mac itself.
@@ -2480,15 +2433,7 @@ const workspaceHostApi = defineRpc({
   ),
   "tabs.get": declaration("GET", TabGetInputSchema, TabViewSchema),
   "tabs.state": declaration("GET", z.strictObject({}), TabBootstrapSchema),
-  "apps.list": declaration("GET", AppsListInputSchema, AppsListResultSchema),
-  "apps.get": declaration("GET", z.strictObject({ appId: AppIdSchema }), AppViewSchema),
-  "apps.versions": declaration("GET", AppsVersionsInputSchema, AppsVersionsResultSchema),
   "ui.get": declaration("GET", emptyInputSchema, UiStateSchema),
-  "apps.hosted.logs": declaration(
-    "GET",
-    z.strictObject({ appId: AppIdSchema }),
-    AppHostedLogsResultSchema,
-  ),
 });
 export const hostApi: typeof hostApiGroup1 &
   typeof hostApiGroup2 &

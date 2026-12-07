@@ -652,7 +652,7 @@ const TabCard = memo(function TabCard(
   // stopped in it, or the grid was come back to.
   const picture = useTabStill(
     hostClient,
-    props.shown && tab.kind !== "app" && tab.state !== "unavailable" ? tab.tabId : null,
+    props.shown && tab.kind !== "plugin" && tab.state !== "unavailable" ? tab.tabId : null,
     `${tab.updatedAt}|${acting ? "acting" : "idle"}|${props.visit}`,
   );
   const sharedUsers = tab.sharedByPerson

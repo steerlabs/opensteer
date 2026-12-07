@@ -62,6 +62,7 @@ import {
 } from "./integrations/plugin-sign-in-surface.js";
 import { hostsDeployment } from "@opensteer/client/computers";
 import { UnreachableHomeLine } from "./components/asleep-moment.js";
+import { DeviceDataToolsPage } from "./components/devices/device-data-tools.js";
 import { DevicePage } from "./components/devices/device-page.js";
 import { OtherDevicePage } from "./components/devices/other-device-page.js";
 
@@ -568,6 +569,10 @@ export function App({
               ))}
               <Route path="devices" element={<SettingsSectionRoute section="devices" />} />
               <Route path="devices/:deviceId" element={<DevicePage />} />
+              <Route
+                path="devices/:deviceId/tools/:connectionId"
+                element={<DeviceDataToolsPage />}
+              />
               <Route path="devices/other/:pluginId" element={<OtherDevicePage />} />
               <Route path="sign-ins/chrome/*" element={<SettingsSectionRoute section="chrome" />} />
               <Route

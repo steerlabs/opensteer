@@ -70,13 +70,13 @@ it("filters capability tools and invalidates a plan when driver reach changes", 
     capabilities: { tabs: false, pages: false, computerUse: false, apps: false },
   });
   expect(ordinary.tools).toContain("tab_list");
-  expect(ordinary.tools).toContain("app_list");
+  expect(ordinary.tools).toContain("opensteer_plugin_publish");
   for (const name of [
     "tab_list",
     "tab_open",
     "show_to_person",
-    "app_publish",
-    "app_list",
+    "opensteer_plugin_publish",
+    "opensteer_plugin_start",
     "computer_use",
   ])
     expect(none.tools).not.toContain(name);

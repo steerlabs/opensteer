@@ -1767,13 +1767,6 @@ export interface IntegrationServerTable {
   status: "active" | "disabled" | "needs-attention";
   statusDetail: string | null;
   toolGeneration: number;
-  /** For a server a computer runs, the launch its owner approved on it; null until then. */
-  approvedLaunchDigest: Generated<string | null>;
-  runtimeRequested: Generated<boolean>;
-  runtimeFailed: Generated<boolean>;
-  runtimeStartKey: Generated<string | null>;
-  runtimeOwnerAttemptId: Generated<string | null>;
-  runtimeVersion: Generated<number | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -1920,7 +1913,7 @@ interface ComputerAppSetupRequestTable {
   expiresAt: Timestamp;
 }
 
-export interface PluginRegistryPluginTable {
+export interface PluginTable {
   id: string;
   ownerId: UserId;
   name: string;
@@ -1946,7 +1939,7 @@ export interface PluginStaticPages {
   readonly sizeBytes: number;
 }
 
-export interface PluginRegistryVersionTable {
+export interface PluginVersionTable {
   pluginId: string;
   version: number;
   sandbox: JsonColumn<{
@@ -1975,13 +1968,11 @@ export interface PluginRegistryVersionTable {
         readonly backendServerId: IntegrationServerId;
         readonly installationId: IntegrationInstallationId;
         readonly snapshotDigest: string | null;
+        readonly connectionRequirement?: Readonly<Record<string, unknown>>;
       }
     | null
   >;
   pageSource: "sandbox" | "pages" | "server" | null;
-  serverComponentId: Generated<string | null>;
-  serverComponentVersion: Generated<number | null>;
-  serverComponentToolNames: Generated<string[] | null>;
   packageDigest: string | null;
   packageFormat: string | null;
   packageManifest: JsonColumn<Readonly<Record<string, unknown>> | null>;
@@ -2237,6 +2228,8 @@ export interface DatabaseSchema {
     threadId: ThreadId | null;
     ownerCallDigest: Generated<string | null>;
     ownerCallVersion: Generated<number | null>;
+    scheduledRunId: Generated<string | null>;
+    scheduledVersion: Generated<number | null>;
     runId: RunId | null;
     occurrenceId: TriggerOccurrenceId | null;
     watchActivationId: import("@opensteer/core").TriggerWatchActivationId | null;
@@ -2315,49 +2308,29 @@ export interface DatabaseSchema {
   agentConnections: AgentConnectionTable;
   agentConnectionTokens: AgentConnectionTokenTable;
   agentDirectoryCache: AgentDirectoryCacheTable;
-  apps: AppTable;
-  appAccess: AppAccessTable;
-  appKv: AppKvTable;
-  appServers: AppServerTable;
-  appVersions: AppVersionTable;
-  pluginRegistryPlugins: PluginRegistryPluginTable;
-  pluginRegistryVersions: PluginRegistryVersionTable;
-  pluginServerComponents: {
+  plugins: PluginTable;
+  pluginVersions: PluginVersionTable;
+  pluginServers: Omit<AppServerTable, "appId" | "port"> & {
     pluginId: string;
-    ownerId: UserId;
-    parentPluginId: string | null;
-    backendId: string;
-    kind: "app" | "local-server";
-    pendingKey: string | null;
-    restoreVersion: number | null;
-  };
-  pluginActiveServerLinks: {
-    pluginId: string;
-    version: number;
-    runtimePluginId: string;
-    runtimeVersion: number;
-  };
-  pluginRegistryIds: {
-    kind: "app" | "engine" | "package" | "local-server";
-    legacyId: string;
-    pluginId: string;
-    packageId: string | null;
-  };
-  pluginRegistryVersionIds: {
-    pluginId: string;
-    legacyVersionId: string;
-    version: number;
-  };
-  pluginRegistryActivePackages: {
-    id: string;
-    digest: string;
-    manifest: Readonly<Record<string, unknown>>;
-  };
-  pluginServers: Omit<AppServerTable, "appId" | "port" | "launchPending" | "launchDigest"> & {
-    pluginId: string;
-    version: number | null;
+    version: Generated<number | null>;
     port: number | null;
     retired: Generated<boolean>;
+    updatedAt: Generated<Date>;
+    runtimeVersion: Generated<number | null>;
+    runtimeRequested: Generated<boolean>;
+    runtimeFailed: Generated<boolean>;
+    runtimeStartKey: Generated<string | null>;
+    runtimeOwnerAttemptId: Generated<string | null>;
+    approvedLaunchDigest: Generated<string | null>;
+    status: Generated<"active" | "disabled" | "needs-attention">;
+  };
+  pluginScheduleAuthority: {
+    pluginId: string;
+    scheduleName: string;
+    enablerThreadId: ThreadId | null;
+    enablerConnectionId: string | null;
+    modeCeiling: ThreadAccessMode;
+    admittedGrantRevision: number | null;
     updatedAt: Timestamp;
   };
   /**
@@ -2373,6 +2346,7 @@ export interface DatabaseSchema {
     threadId: ThreadId | null;
     backend: "http" | "mcp" | "http-mcp" | "hosted";
     resourceId: string;
+    transportResourceId: Generated<string | null>;
     generation: number;
     runnerId: RunnerId | null;
     runnerBootId: string | null;
@@ -2662,7 +2636,6 @@ export interface DatabaseSchema {
   integrationConnections: IntegrationConnectionTable;
   integrationInstallations: IntegrationInstallationTable;
   integrationServers: IntegrationServerTable;
-  integrationServerSecrets: IntegrationServerSecretTable;
   integrationTools: IntegrationToolTable;
   integrationToolDefinitions: IntegrationToolDefinitionsTable;
   pluginOwnerSettings: {
@@ -2673,33 +2646,9 @@ export interface DatabaseSchema {
 
     revision: number;
   };
-  plugins: {
-    id: string;
-    name: string;
-    scope: "deployment";
-
-    source: JsonColumn<Readonly<Record<string, unknown>>>;
-    installedBy: UserId | null;
-    originConnectionId: Generated<string | null>;
-    currentVersionId: string | null;
-    /** The task whose agent last installed it; null for a person's install. */
-    setupThreadId: Generated<ThreadId | null>;
-    createdAt: Timestamp;
-    updatedAt: Timestamp;
-  };
   runnerPluginDataRemovals: {
     runnerId: RunnerId;
     pluginId: string;
-    createdAt: Timestamp;
-  };
-  pluginVersions: {
-    id: string;
-    pluginId: string;
-    digest: string;
-    manifest: JsonColumn<Readonly<Record<string, unknown>>>;
-    pages: Generated<PluginStaticPages | null>;
-    /** The definition `digest` follows; null for a version stored before it was recorded. */
-    packageFormat: string | null;
     createdAt: Timestamp;
   };
 
@@ -2753,7 +2702,7 @@ export interface PersonalTabTable {
   url: string | null;
   profileId: BrowserProfileId | null;
   profileName: string | null;
-  appId: import("@opensteer/core").AppId | null;
+  pluginId: string | null;
   windowId: import("@opensteer/core").WindowId | null;
   windowApp: JsonColumn<ComputerAppIdentity | null>;
   pageBinding: JsonColumn<import("@opensteer/core").PageBinding | null>;

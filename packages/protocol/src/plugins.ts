@@ -1,15 +1,28 @@
 import { z } from "zod";
 import {
   AgentGrantSchema,
+  PluginIdSchema,
+  AppAccessIdSchema,
+  AppAccessViewSchema,
+  AppHostedDeploymentIdSchema,
   AppHostedEnvPatchSchema,
+  AppHostedViewSchema,
   AppMcpPathSchema,
   AppNameSchema,
   AppServerPrepareSchema,
+  AppStateSchema,
   DeviceIdSchema,
   IsoDateTimeSchema,
+  RunnerIdSchema,
   ThreadAccessModeSchema,
+  ThreadIdSchema,
 } from "@opensteer/core";
-import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
+import {
+  LocalMcpLaunchSchema,
+  LocalMcpSecretViewSchema,
+  LocalMcpSecretValuesSchema,
+  localMcpMaxSecrets,
+} from "@opensteer/integration-core/local-mcp";
 
 /**
  * The person's side of plugins on a personal Host. Every read and command here
@@ -33,7 +46,13 @@ export const PluginResourceCategorySchema = z.enum([
 export type PluginResourceCategory = z.infer<typeof PluginResourceCategorySchema>;
 export const PluginChangeSchema = z.object({
   categories: z.array(PluginResourceCategorySchema).min(1).max(5).optional(),
-  pluginId: z.string().min(1).optional(),
+  /** Every plugin whose record (`plugins.get`, `plugins.installed.list`) changed. */
+  pluginIds: z.array(z.string().min(1).max(200)).max(500).optional(),
+  /**
+   * Plugins whose served page (content, version or server state) changed and should reload.
+   * Omitted when only records changed.
+   */
+  viewPluginIds: z.array(z.string().min(1).max(200)).max(500).optional(),
 });
 export type PluginChange = z.infer<typeof PluginChangeSchema>;
 /** One page of a plugin's tools, skills or versions after the detail's first few. */
@@ -48,7 +67,7 @@ export const pluginIconImageMaxBytes = 24 * 1_024;
 export const pluginIconsMaxRefs = 30;
 
 const text = (max: number) => z.string().max(max);
-export const PluginIdSchema = z.string().min(1).max(200);
+export { PluginIdSchema };
 const name = z.string().min(1).max(240);
 const idempotencyKey = z.string().trim().min(1).max(255);
 const json = z.json();
@@ -110,6 +129,16 @@ export const PluginAccountReadinessSchema = z.enum([
   "usable",
 ]);
 
+/**
+ * A plugin's server part as its lists show it: where it runs and whether it is running. `offline`:
+ * its computer is not connected.
+ */
+export const PluginServerSummaryViewSchema = z.object({
+  computerId: RunnerIdSchema.nullable(),
+  state: AppStateSchema,
+});
+export type PluginServerSummaryView = z.infer<typeof PluginServerSummaryViewSchema>;
+
 export const PluginSummaryViewSchema = z.object({
   id: PluginIdSchema,
   name,
@@ -126,6 +155,15 @@ export const PluginSummaryViewSchema = z.object({
     required: z.number().int().nonnegative(),
     linked: z.number().int().nonnegative(),
   }),
+  /** The active version, as `plugins.version.activate` names it; null while none is active. */
+  version: z.number().int().positive().nullable(),
+  /** Whether its active version serves a page, opened through `plugins.page.view`. */
+  hasPage: z.boolean(),
+  /** The task that published it; null when the person did or that task is gone. */
+  taskId: ThreadIdSchema.nullable(),
+  /** Its server part; null when it has none. */
+  server: PluginServerSummaryViewSchema.nullable(),
+  updatedAt: IsoDateTimeSchema,
 });
 export type PluginSummaryView = z.infer<typeof PluginSummaryViewSchema>;
 
@@ -138,6 +176,8 @@ export const pluginLocalToolsMax = 100;
 export const PluginLocalToolSummaryViewSchema = z.object({
   /** `app_device_…` or `app_server_…`; the key `plugins.access.set` takes. */
   id: PluginIdSchema,
+  /** The plugin a Runner provider belongs to. */
+  pluginId: PluginIdSchema.optional(),
   kind: z.enum(["device-app", "local-server"]),
   /** What agents type after `tools.`: the Host's collision-safe name, never derived here. */
   name,
@@ -159,6 +199,12 @@ export const PluginLocalToolViewSchema = PluginLocalToolSummaryViewSchema.extend
 export type PluginLocalToolView = z.infer<typeof PluginLocalToolViewSchema>;
 
 const pageCursor = z.string().min(1).max(2_048);
+/** Which installed plugins a list shows: those with a page (the Apps page), or by name. */
+export const PluginsInstalledFilterSchema = z.strictObject({
+  hasPage: z.boolean().optional(),
+  query: z.string().trim().min(1).max(200).optional(),
+});
+export type PluginsInstalledFilter = z.infer<typeof PluginsInstalledFilterSchema>;
 export const PluginsInstalledViewSchema = z.object({
   engine: PluginEngineStateViewSchema,
   /**
@@ -230,6 +276,8 @@ export type PluginToolView = z.infer<typeof PluginToolViewSchema>;
 export const PluginSkillViewSchema = z.object({ name, description: text(2_000) });
 export type PluginSkillView = z.infer<typeof PluginSkillViewSchema>;
 export const PluginVersionViewSchema = z.object({
+  /** The number `plugins.version.activate` takes. */
+  version: z.number().int().positive(),
   id: name,
   createdAt: IsoDateTimeSchema.nullable(),
   active: z.boolean(),
@@ -250,7 +298,6 @@ export const PluginScheduleViewSchema = z.object({
     .object({
       id: name,
       enabled: z.boolean(),
-      approvalMode: z.enum(["automatic", "browser"]),
       nextAt: IsoDateTimeSchema.nullable(),
       running: z.boolean(),
       /** The requirement it needs an account for; runs are skipped until one is linked. */
@@ -277,6 +324,23 @@ export const PluginWebhookViewSchema = z.object({
   createdAt: IsoDateTimeSchema.nullable(),
 });
 export type PluginWebhookView = z.infer<typeof PluginWebhookViewSchema>;
+
+/** A plugin's server part on its own screen. */
+export const PluginServerViewSchema = PluginServerSummaryViewSchema.extend({
+  /** `http` serves a page or MCP on a port; `stdio` and `attach` are MCP servers. */
+  kind: z.enum(["http", "stdio", "attach"]),
+  desiredState: z.enum(["running", "stopped"]),
+  lastError: text(2_000).nullable(),
+  /** Declared secrets, which `plugins.server.secrets.list` reads and the person sets. */
+  secretCount: z.number().int().nonnegative(),
+});
+export type PluginServerView = z.infer<typeof PluginServerViewSchema>;
+
+/** A declared server secret: its name and label and whether a value is stored, never the value. */
+export const PluginServerSecretViewSchema = LocalMcpSecretViewSchema.extend({
+  stored: z.boolean(),
+});
+export type PluginServerSecretView = z.infer<typeof PluginServerSecretViewSchema>;
 
 export const InstalledPluginViewSchema = z.object({
   plugin: PluginSummaryViewSchema,
@@ -309,6 +373,12 @@ export const InstalledPluginViewSchema = z.object({
       unavailable: text(500).nullable(),
     })
     .nullable(),
+  /** Its server part with what the person reads of it; null when it has none. */
+  server: PluginServerViewSchema.nullable(),
+  /** Who other than the person may open its page; null when it has no page. Links are the person's alone. */
+  share: AppAccessViewSchema.nullable(),
+  /** Its copy in Opensteer's cloud; null when it was never published there. */
+  hosted: AppHostedViewSchema.nullable(),
 });
 export type InstalledPluginView = z.infer<typeof InstalledPluginViewSchema>;
 
@@ -472,21 +542,43 @@ export const pluginReads = {
       title: name.optional(),
     }),
   },
-  "plugins.installed.list": { input: z.strictObject({}), output: PluginsInstalledViewSchema },
+  "plugins.installed.list": {
+    input: PluginsInstalledFilterSchema,
+    output: PluginsInstalledViewSchema,
+  },
+  /** The next page of the same filtered list; a cursor holds its filter. */
   "plugins.installed.page": {
-    input: z.strictObject({ cursor: pageCursor }),
+    input: PluginsInstalledFilterSchema.extend({ cursor: pageCursor }),
     output: z.object({
       plugins: z.array(PluginSummaryViewSchema).max(pluginsInstalledPageMax),
       cursor: pageCursor.nullable(),
     }),
   },
-  "plugins.local.get": {
-    input: z.strictObject({ id: PluginIdSchema }),
-    output: PluginLocalToolViewSchema,
-  },
   "plugins.get": {
     input: z.strictObject({ pluginId: PluginIdSchema }),
     output: InstalledPluginViewSchema,
+  },
+  /** A device data app's tools, as Devices shows it, by its device provider ID. */
+  "devices.data-tools.get": {
+    input: z.strictObject({ id: PluginIdSchema }),
+    output: PluginLocalToolViewSchema,
+  },
+  /** The cloud copy's recent logs. */
+  "plugins.hosted.logs": {
+    input: z.strictObject({ pluginId: PluginIdSchema }),
+    output: z.object({
+      pluginId: PluginIdSchema,
+      deploymentId: AppHostedDeploymentIdSchema,
+      logs: z.string().max(128 * 1_024),
+      truncated: z.boolean(),
+    }),
+  },
+  /** What the plugin's server part declares as secrets, and which have values; never a value. */
+  "plugins.server.secrets.list": {
+    input: z.strictObject({ pluginId: PluginIdSchema }),
+    output: z.object({
+      secrets: z.array(PluginServerSecretViewSchema).max(localMcpMaxSecrets),
+    }),
   },
   "plugins.tools.list": {
     input: z.strictObject({ pluginId: PluginIdSchema, cursor: pageCursor.optional() }),
@@ -573,17 +665,6 @@ const pluginInstallSourceSchema = z.discriminatedUnion("kind", [
     url: z.url({ protocol: /^https?$/u }).max(2_048),
     name: z.string().trim().min(1).max(120),
   }),
-  /**
-   * Plugin source in a folder inside Agent home, read as today's tool reads it; with `pluginId`,
-   * a new version of that plugin. Only your own agents have a folder: a connection's schema and
-   * listing leave this kind out, and sent anyway it reads like any kind the schema does not know.
-   */
-  z.strictObject({
-    kind: z.literal("folder"),
-    directory: z.string().min(1).max(4_096),
-    name: name.optional(),
-    pluginId: PluginIdSchema.optional(),
-  }),
 ]);
 const accountFieldValue = z.union([z.string().max(16_384), z.number(), z.boolean()]);
 const pluginSourcePath = z.string().min(1).max(4096);
@@ -591,7 +672,8 @@ const serverPlacement = { targetDeviceId: DeviceIdSchema };
 const pluginPublishParts = z
   .strictObject({
     sandbox: z.strictObject({ path: pluginSourcePath }).optional(),
-    pages: z.strictObject({ path: pluginSourcePath, bundle: z.boolean().optional() }).optional(),
+    /** An `.html` or `.htm` path is one page; any other path is a folder holding `index.html`. */
+    pages: z.strictObject({ path: pluginSourcePath }).optional(),
     server: z
       .discriminatedUnion("kind", [
         z.strictObject({
@@ -650,18 +732,45 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     idempotencyKey,
     source: pluginInstallSourceSchema,
   }),
-  z
-    .strictObject({
-      type: z.literal("plugins.version.activate"),
-      idempotencyKey,
-      pluginId: PluginIdSchema,
-      versionId: name.optional(),
-      version: z.number().int().positive().optional(),
-    })
-    .refine(({ versionId, version }) => (versionId === undefined) !== (version === undefined), {
-      message: "Choose one plugin version.",
-    }),
+  z.strictObject({
+    type: z.literal("plugins.version.activate"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    version: z.number().int().positive(),
+  }),
   z.strictObject({ type: z.literal("plugins.remove"), idempotencyKey, pluginId: PluginIdSchema }),
+  z.strictObject({
+    type: z.literal("plugins.rename"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    name: AppNameSchema,
+  }),
+  /** Anyone with the link may open the plugin's page. The result never carries the link. */
+  z.strictObject({
+    type: z.literal("plugins.share.grant"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    kind: z.literal("link").describe("Anyone who has the link may open the page."),
+    expiresAt: z.iso
+      .datetime({ offset: true })
+      .optional()
+      .describe("When the link stops working. Left out, it works until it is turned off."),
+  }),
+  z.strictObject({
+    type: z.literal("plugins.share.revoke"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    accessId: AppAccessIdSchema.optional().describe(
+      "The one entry to end. Left out, every entry ends and the page is private.",
+    ),
+  }),
+  /** New values for some of the server part's declared secrets; the rest keep theirs. */
+  z.strictObject({
+    type: z.literal("plugins.server.secrets.set"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    secrets: LocalMcpSecretValuesSchema,
+  }),
   z.strictObject({
     type: z.literal("plugins.server.start"),
     idempotencyKey,
@@ -754,7 +863,6 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     pluginId: PluginIdSchema,
     schedule: name,
     enabled: z.boolean(),
-    approvalMode: z.enum(["automatic", "browser"]).optional(),
   }),
   z.strictObject({
     type: z.literal("plugins.schedule.answer"),
@@ -812,7 +920,6 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
       z.object({
         status: z.literal("installed"),
         pluginId: PluginIdSchema,
-        versionId: name,
         warnings: z.array(text(1_000)).optional(),
       }),
       /** No version became active; the message says what to fix. */
@@ -822,6 +929,19 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("plugins.version.activate") }),
   z.object({ type: z.literal("plugins.connection.set") }),
   z.object({ type: z.literal("plugins.remove") }),
+  z.object({ type: z.literal("plugins.rename") }),
+  /** That the page is shared, which entry, when and until when; never the link. */
+  z.object({
+    type: z.literal("plugins.share.grant"),
+    pluginId: PluginIdSchema,
+    shared: z.literal(true),
+    accessId: AppAccessIdSchema,
+    createdAt: z.iso.datetime({ offset: true }),
+    expiresAt: z.iso.datetime({ offset: true }).nullable(),
+    next: z.string().max(200),
+  }),
+  z.object({ type: z.literal("plugins.share.revoke"), revoked: z.number().int().min(0) }),
+  z.object({ type: z.literal("plugins.server.secrets.set") }),
   z.object({ type: z.literal("plugins.server.start") }),
   z.object({ type: z.literal("plugins.server.stop") }),
   z.object({ type: z.literal("plugins.server.place"), version: z.number().int().positive() }),

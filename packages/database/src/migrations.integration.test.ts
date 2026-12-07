@@ -1,3 +1,4 @@
+import { historicalPluginSchema } from "./migration-replay.test-support.js";
 import { personTaskReader } from "./task-reader.js";
 import { requestFromRow } from "./request-persistence.js";
 import { DeviceIdSchema } from "@opensteer/core";
@@ -13,6 +14,7 @@ import {
   tabReferenceHref,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
+import { Migrator } from "kysely/migration";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase } from "./connection.js";
 import { jsonValue } from "./store-primitives.js";
@@ -22,6 +24,7 @@ import {
   dropSpecialistsMigrationName,
   onePluginPerOwnerNameMigrationName,
   pluginPackageFormatMigrationName,
+  pluginFinalCutoverMigrationName,
   MigrationLineageError,
   migrateToLatest,
   migrationProvider,
@@ -77,10 +80,10 @@ async function createOwner() {
 }
 
 /** Every migration that sorts before `name`, as a database last migrated by an older build has. */
-function migrationsBefore(name: string) {
+function migrationsBefore(name: string, options?: Parameters<typeof migrationProvider>[0]) {
   return {
     async getMigrations() {
-      const all = await migrationProvider().getMigrations();
+      const all = await migrationProvider(options).getMigrations();
       return Object.fromEntries(Object.entries(all).filter(([key]) => key < name));
     },
   };
@@ -394,7 +397,7 @@ describe("fresh personal/team lineage", () => {
       createdAt: new Date(createdAt),
       updatedAt: new Date(createdAt),
     });
-    await database
+    await historicalPluginSchema(database)
       .insertInto("plugins")
       .values([
         plugin("iin_00000000-0000-4000-8000-0000000000aa", "office-light", "2026-11-01T00:00:00Z"),
@@ -409,9 +412,13 @@ describe("fresh personal/team lineage", () => {
         plugin("iin_00000000-0000-4000-8000-1000000000bb", "office-light", "2026-11-01T00:00:03Z"),
       ])
       .execute();
-    await migrateToLatest(database);
+    await migrateToLatest(database, migrationsBefore(personalCurrentStateMigrationName));
     expect(
-      await database.selectFrom("plugins").select(["id", "name"]).orderBy("id").execute(),
+      await historicalPluginSchema(database)
+        .selectFrom("plugins")
+        .select(["id", "name"])
+        .orderBy("id")
+        .execute(),
     ).toEqual([
       { id: "iin_00000000-0000-4000-8000-0000000000aa", name: "office-light" },
       { id: "iin_00000000-0000-4000-8000-0000000000bb", name: "office-light-000000bb-2" },
@@ -419,7 +426,7 @@ describe("fresh personal/team lineage", () => {
       { id: "iin_00000000-0000-4000-8000-1000000000bb", name: "office-light-000000bb-3" },
     ]);
     await expect(
-      database
+      historicalPluginSchema(database)
         .insertInto("plugins")
         .values(
           plugin(
@@ -430,6 +437,15 @@ describe("fresh personal/team lineage", () => {
         )
         .execute(),
     ).rejects.toThrow(/plugins_owner_name/u);
+    await migrateToLatest(database);
+    expect(await database.selectFrom("plugins").select("name").orderBy("name").execute()).toEqual(
+      [
+        "office-light",
+        "office-light-000000bb",
+        "office-light-000000bb-2",
+        "office-light-000000bb-3",
+      ].map((name) => ({ name })),
+    );
     const upgraded = await catalog();
     await sql`drop schema public cascade; create schema public`.execute(database);
     await migrateToLatest(database);
@@ -446,8 +462,11 @@ describe("fresh personal/team lineage", () => {
         '{"name":"office-light"}')`.execute(database);
     await migrateToLatest(database);
     expect(
-      await database.selectFrom("pluginVersions").select(["id", "packageFormat"]).execute(),
-    ).toEqual([{ id: "version-before", packageFormat: null }]);
+      await database
+        .selectFrom("pluginVersions")
+        .select(["version", "packageDigest", "packageFormat"])
+        .execute(),
+    ).toEqual([{ version: 1, packageDigest: "a".repeat(64), packageFormat: null }]);
   });
   it("drops specialist storage and settings from databases made before specialists were removed", async () => {
     await migrateToLatest(database, migrationsBefore(dropSpecialistsMigrationName));
@@ -741,7 +760,10 @@ describe("fresh personal/team lineage", () => {
       '{"callId":"old-call","tool":{"name":"integration_call","namespace":"opensteer"},"arguments":{},"integration":{"integration":"Gmail"}}' from deployment_event_state`.execute(
       database,
     );
-    await migrateToLatest(database, migrationProvider({ personalCurrentState: false }));
+    await migrateToLatest(
+      database,
+      migrationsBefore(pluginFinalCutoverMigrationName, { personalCurrentState: false }),
+    );
 
     expect(
       (
@@ -1027,7 +1049,11 @@ describe("fresh personal/team lineage", () => {
           .where("id", "=", DeviceIdSchema.parse(fixture.runnerId))
           .executeTakeFirstOrThrow()
       ).accessPolicy;
-    await migrateToLatest(database, migrationsBefore("0143_tasks_on_every_computer"));
+    const intermediate = await new Migrator({
+      db: database,
+      provider: migrationsBefore("0143_tasks_on_every_computer"),
+    }).migrateToLatest();
+    expect(intermediate.error).toBeUndefined();
     expect(await policy()).toEqual({ ...original, browser: true, apps: true });
     // Only then, on purpose: the Home's own computer is reachable from the person's own Runs on
     // their other computers, with its Agent home shared (a selected grant still holds no shell).
@@ -1051,12 +1077,29 @@ describe("fresh personal/team lineage", () => {
   it("applies both kinds' tables once and survives restart", async () => {
     await migrateToLatest(database);
     const before = await catalog();
+    expect(
+      (
+        await sql`select relname from pg_class
+          where relnamespace = 'public'::regnamespace and starts_with(relname, 'plugin_registry_')
+          union all select conname from pg_constraint
+          where connamespace = 'public'::regnamespace and starts_with(conname, 'plugin_registry_')
+          union all select tgname from pg_trigger
+          where starts_with(tgname, 'plugin_registry_') or tgname = 'registry_recheck_runner_placement'
+          union all select proname from pg_proc where pronamespace = 'public'::regnamespace
+            and proname = 'registry_recheck_runner_placement'`.execute(database)
+      ).rows,
+    ).toEqual([]);
     expect(before.map((row) => row.name)).toEqual(
       expect.arrayContaining([
         "personal_settings",
         "threads",
         "client_sync_state",
         "transcript_items",
+        "plugins",
+        "plugin_versions",
+        "plugins_pkey",
+        "plugin_versions_pkey",
+        "plugin_versions_sandbox_deployment",
         "team_messages",
         "team_agent_requests",
         "personal_team_requests",
@@ -1086,7 +1129,7 @@ describe("fresh personal/team lineage", () => {
     ).toEqual(Object.keys(await migrationProvider().getMigrations()).map((name) => ({ name })));
   });
   it.each([
-    ["app_versions", "size_bytes", "integer", "NO"],
+    ["plugin_versions", "pages", "jsonb", "NO"],
     ["computer_app_setup_requests", "app", "jsonb", "NO"],
     ["computer_app_setup_requests", "server", "jsonb", "NO"],
     ["integration_connections", "computer_app", "jsonb", "NO"],
@@ -1379,7 +1422,10 @@ it("keeps pre-tabs/apps history and recent places readable without live tabs", a
     before.map(({ data: _data, ...row }) => row),
   );
   expect(after.slice(places.length)).toEqual(before.slice(places.length));
-  const events = after.map(parseLegacy);
+  // `app.published` is no event of today's: the personal-state upgrade reads it as legacy activity.
+  const events = after
+    .filter((row) => (row as { type?: string }).type !== "app.published")
+    .map(parseLegacy);
   for (const event of events) expect(AgentEventViewSchema.parse(event)).toEqual(event);
   const migrated = events.slice(0, places.length).map((event, index) => {
     const place = PlaceEnteredEventViewSchema.parse(event);
@@ -1450,7 +1496,11 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
       name: string;
       threadId: string | null;
       runId: string | null;
-    }>`select id,owner_id,computer_id,name,thread_id,run_id from apps order by id`.execute(database)
+    }>`select plugin.id, plugin.owner_id, coalesce(placement.computer_id, plugin.source->>'computerId') as computer_id,
+      plugin.name, plugin.thread_id, plugin.run_id from plugins plugin
+      left join plugin_servers placement on placement.plugin_id = plugin.id order by plugin.id`.execute(
+      database,
+    )
   ).rows;
   expect(rows).toHaveLength(3);
   for (const row of rows)
@@ -1466,7 +1516,9 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
       appId: string;
       port: number;
       desiredState: string;
-    }>`select app_id,port,desired_state from app_servers order by app_id`.execute(database)
+    }>`select plugin_id as app_id,port,desired_state from plugin_servers order by plugin_id`.execute(
+      database,
+    )
   ).rows;
   expect(ports).toHaveLength(2);
   expect(new Set(ports.map((row) => row.port)).size).toBe(2);
@@ -1476,21 +1528,24 @@ it("reaches the same tabs/apps schema fresh and after preserving existing public
     expect(row.desiredState).toBe("running");
   }
   await sql`delete from runs where id=${publisher.runId}`.execute(database);
-  expect((await sql`select run_id from apps`.execute(database)).rows).toEqual(
+  expect((await sql`select run_id from plugins`.execute(database)).rows).toEqual(
     Array.from({ length: 3 }, () => ({ runId: null })),
   );
   await sql`update causal_chains set root_message_id=null where id=${publisher.causalChainId}`.execute(
     database,
   );
   await sql`delete from threads where id=${publisher.threadId}`.execute(database);
-  expect((await sql`select thread_id from apps`.execute(database)).rows).toEqual(
+  expect((await sql`select thread_id from plugins`.execute(database)).rows).toEqual(
     Array.from({ length: 3 }, () => ({ threadId: null })),
   );
-  expect((await sql`select * from app_versions`.execute(database)).rows).toHaveLength(3);
+  expect((await sql`select * from plugin_versions`.execute(database)).rows).toHaveLength(3);
   await migrateToLatest(database);
   expect(
-    (await sql`select app_id,port,desired_state from app_servers order by app_id`.execute(database))
-      .rows,
+    (
+      await sql`select plugin_id as app_id,port,desired_state from plugin_servers order by plugin_id`.execute(
+        database,
+      )
+    ).rows,
   ).toEqual(ports);
   const upgraded = await catalog();
   await sql`drop schema public cascade;create schema public`.execute(database);
@@ -1556,12 +1611,12 @@ it("keeps a server's recorded home when the publishing computer can no longer be
     database,
   );
   await migrateToLatest(database);
-  expect((await sql`select id,computer_id from apps`.execute(database)).rows).toEqual([
-    { id: server, computerId: publisher.runnerId },
-  ]);
-  expect((await sql`select app_id from app_versions`.execute(database)).rows).toEqual([
-    { appId: server },
-  ]);
+  expect(
+    (await sql`select plugin_id as id,computer_id from plugin_servers`.execute(database)).rows,
+  ).toEqual([{ id: server, computerId: publisher.runnerId }]);
+  expect(
+    (await sql`select plugin_id as app_id from plugin_versions`.execute(database)).rows,
+  ).toEqual([{ appId: server }]);
 });
 
 it("applies 0113_automations_contract in one migration from pre-script state and matches a fresh catalog", async () => {

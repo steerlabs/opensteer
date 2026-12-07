@@ -305,7 +305,7 @@ describe("dispatchCommand", () => {
     expect(settled).toEqual(["unknown"]);
   });
 
-  it("reads a folder install under a connection's grant like a kind the schema does not know (rule 5)", async () => {
+  it("reads a folder install like a kind the schema does not know, for every agent (rule 5)", async () => {
     const { registry } = spyRegistry();
     const asked = async () => ({ answer: "ask" as const, face: 0, execution: standInExecution });
     const install = (source: Record<string, unknown>) =>
@@ -321,21 +321,17 @@ describe("dispatchCommand", () => {
         scope: signedIn,
         secretDigestKey,
       }).catch((error: unknown) => error);
-    for (const caller of [connection("full-access", everything), run("full-access", everything)]) {
+    // A folder is published with plugins.publish; install takes a catalog entry or a URL.
+    for (const caller of [
+      connection("full-access", everything),
+      run("full-access", everything),
+      run("full-access"),
+    ]) {
       const folder = await refusal(caller, { kind: "folder", directory: "draft" });
       const unknown = await refusal(caller, { kind: "unheard-of", directory: "draft" });
       expect(folder).toMatchObject({ code: "bad_request" });
       expect(folder).toEqual(unknown);
     }
-    // Your own agent's folder install is a command the door reads and puts to the person.
-    await expect(
-      dispatchCommand(run("full-access"), install({ kind: "folder", directory: "draft" }), {
-        registry,
-        admit: asked,
-        scope: signedIn,
-        secretDigestKey,
-      }),
-    ).resolves.toMatchObject({ status: "ask" });
   });
 
   it("refuses an agent's command that carries a value only the person types, nested included", async () => {
@@ -495,12 +491,12 @@ describe("dispatchCommand", () => {
 
   it("refuses secretFields on commands without agentMaySet even when runsNow is true (S1)", async () => {
     const { registry, calls } = spyRegistry();
-    const row = commandTable["integration.server.secrets.set"] as CommandRow & { step: string };
+    const row = commandTable["plugins.server.secrets.set"] as CommandRow & { step: string };
     const originalStep = row.step;
     row.step = "A";
     const anyRegistry = {
       ...registry,
-      "integration.server.secrets.set": {
+      "plugins.server.secrets.set": {
         accepts: "any" as const,
         run: async (_actor: unknown, command: HostApiCommand) => {
           calls.push(command.type);
@@ -513,9 +509,9 @@ describe("dispatchCommand", () => {
         dispatchCommand(
           run("full-access"),
           withPath(
-            sample("integration.server.secrets.set"),
+            sample("plugins.server.secrets.set"),
             "secrets",
-            validSecret("integration.server.secrets.set", "secrets"),
+            validSecret("plugins.server.secrets.set", "secrets"),
           ),
           {
             registry: anyRegistry as never,

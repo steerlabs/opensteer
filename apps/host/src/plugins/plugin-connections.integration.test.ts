@@ -226,6 +226,47 @@ describeStore("plugin connections", (test) => {
     expect(new Set([first!.id, second!.id, replacedFirst!.id, replacedSecond!.id]).size).toBe(4);
   });
 
+  test("an Off plugin refuses page admission for every page source", async ({ storeFixture }) => {
+    const { database, startRunFixture } = storeFixture;
+    const { userId } = await startRunFixture("off-plugin-page");
+    const registry = new PluginRegistryStore(database);
+    for (const pageSource of ["pages", "server", "sandbox"] as const) {
+      const app = await new AppStore(database).commit({
+        scope: { userId, threadId: null, runId: null },
+        name: `Page from ${pageSource}`,
+        publishKey: randomUUID(),
+        html: { sha256: "a".repeat(64), sizeBytes: 20 },
+      });
+      if (pageSource !== "pages") {
+        await database
+          .updateTable("pluginVersions")
+          .set({
+            pageSource,
+            ...(pageSource === "sandbox"
+              ? { sandbox: sql`'{"deploymentId":"fixture","hasPage":true}'::jsonb`, pages: null }
+              : { server: sql`'{"kind":"http","page":true}'::jsonb`, pages: null }),
+          })
+          .where("pluginId", "=", app.appId)
+          .where("version", "=", app.version)
+          .execute();
+      }
+      await expect(registry.pageActivation(userId, app.appId)).resolves.toMatchObject({
+        version: app.version,
+      });
+      await database
+        .insertInto("pluginAgentSettings")
+        .values({
+          ownerUserId: userId,
+          pluginId: app.appId,
+          access: "off",
+          author: "agent",
+          versionAuthors: sql`'{}'::jsonb`,
+        })
+        .execute();
+      await expect(registry.pageActivation(userId, app.appId)).resolves.toBeUndefined();
+    }
+  });
+
   for (const racing of ["activation", "Disconnect"] as const) {
     test(`includes the replacement binding when ${racing} races a handover`, async ({
       storeFixture,
@@ -272,7 +313,7 @@ describeStore("plugin connections", (test) => {
       const initial = (await connections.pluginBinding(userId, second.appId, second.version))!;
       const staged = Promise.withResolvers<{ childId: string; pid: number }>();
       const release = Promise.withResolvers<void>();
-      // Drive the real handover and registry mirror inside a backend transaction. Holding
+      // Drive the real handover and canonical activation inside a backend transaction. Holding
       // it here exercises the row locks independently of the global sync fence.
       const handover = database.transaction().execute(async (tx) => {
         const binding = new AgentConnectionStore(tx);
@@ -283,11 +324,10 @@ describeStore("plugin connections", (test) => {
           subject: person,
         });
         await tx
-          .updateTable("apps")
-          .set({ activeVersion: first.version, activeVersionBase: second.version })
+          .updateTable("plugins")
+          .set({ activeVersion: first.version })
           .where("id", "=", first.appId)
           .executeTakeFirstOrThrow();
-        await sql`set constraints mirror_registry_app_update immediate`.execute(tx);
         await commit!(first.appId, first.version);
         const child = (await binding.pluginBinding(userId, first.appId, first.version))!;
         const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(tx);

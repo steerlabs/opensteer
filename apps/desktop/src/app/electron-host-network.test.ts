@@ -32,11 +32,11 @@ it("forwards a capability app upload as a stream with its Accept header, omitted
     canonicalOrigin: "https://host",
     requestOrigin: "https://route",
     deploymentId: createId("deployment"),
-    url: "https://route/v1/apps/app/dark/token/",
+    url: "https://route/v1/plugin-pages/app/dark/token/",
     signal,
     request: {
       method: "POST",
-      path: "/v1/apps/app/dark/token/",
+      path: "/v1/plugin-pages/app/dark/token/",
       headers: { additional: { accept: "text/html", "content-type": "application/json" } },
       body,
       credentials: "omit",
@@ -44,7 +44,7 @@ it("forwards a capability app upload as a stream with its Accept header, omitted
     },
   });
   expect(fetch).toHaveBeenCalledWith(
-    "https://route/v1/apps/app/dark/token/",
+    "https://route/v1/plugin-pages/app/dark/token/",
     expect.objectContaining({
       body,
       method: "POST",

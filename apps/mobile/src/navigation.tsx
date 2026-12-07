@@ -69,14 +69,10 @@ import { SettingsSetupScreen } from "./screens/settings-setup.js";
 import { AgentAuthorizationScreen } from "./screens/agent-authorization.js";
 import { ConnectedAgentScreen } from "./screens/connected-agent.js";
 import { CloudComputerScreen } from "./screens/cloud-computer.js";
-import {
-  PluginCatalogScreen,
-  PluginLocalToolScreen,
-  PluginSkillsScreen,
-  PluginsScreen,
-} from "./screens/plugins.js";
+import { PluginCatalogScreen, PluginSkillsScreen, PluginsScreen } from "./screens/plugins.js";
 import { PluginAccountsScreen } from "./screens/plugin-accounts.js";
 import { OtherDeviceScreen } from "./screens/other-device.js";
+import { DeviceDataToolsScreen } from "./screens/device-data-tools.js";
 import { PluginDetailScreen } from "./screens/plugin-detail.js";
 import { PluginConnectScreen } from "./screens/plugin-connect.js";
 import { TabsScreen } from "./screens/tabs.js";
@@ -455,7 +451,6 @@ const RootStack = createNativeStackNavigator({
       options: { title: "Catalog", headerShown: Platform.OS !== "ios" },
     },
     PluginDetail: { screen: PluginDetailScreen, options: { title: "Plugin" } },
-    PluginLocalTool: { screen: PluginLocalToolScreen, options: { title: "On your device" } },
     // A sheet over the plugin or the Request that asked: a sign-in returns to it.
     PluginConnect: {
       screen: PluginConnectScreen,
@@ -466,6 +461,7 @@ const RootStack = createNativeStackNavigator({
     SettingsDeviceDetail: { screen: DevicePageScreen, options: { title: "Device" } },
     // A device reached through a local server on one of the computers.
     SettingsOtherDevice: { screen: OtherDeviceScreen, options: { title: "Device" } },
+    SettingsDeviceDataTools: { screen: DeviceDataToolsScreen, options: { title: "Device data" } },
     SettingsSignIns: { screen: SettingsSignInsScreen, options: { title: "Sign-ins" } },
     // What works before any Home is open, from the list of Homes. Everything else in Settings is
     // on a Home's own page.
@@ -583,7 +579,6 @@ type OpensteerRootParamList = {
   readonly PluginAccounts: { readonly deploymentId: string };
   readonly PluginCatalog: { readonly deploymentId: string };
   readonly PluginDetail: { readonly deploymentId: string; readonly pluginId: string };
-  readonly PluginLocalTool: { readonly deploymentId: string; readonly id: string };
   readonly PluginConnect: {
     readonly deploymentId: string;
     readonly pluginId: string;
@@ -592,6 +587,7 @@ type OpensteerRootParamList = {
   };
   readonly SettingsDeviceDetail: { readonly deploymentId: string; readonly machineId: string };
   readonly SettingsOtherDevice: { readonly deploymentId: string; readonly pluginId: string };
+  readonly SettingsDeviceDataTools: { readonly deploymentId: string; readonly id: string };
   readonly SettingsSignIns: { readonly deploymentId: string };
   readonly Settings: undefined;
   readonly Tabs: { readonly deploymentId: string };

@@ -383,7 +383,8 @@ function placeName(surface: SurfaceItem): string | null {
       return surface.device.name;
     case "window":
       return surface.tab.appName ?? surface.title;
-    case "app":
+    case "plugin":
+    default:
       return surface.title;
   }
 }

@@ -37,7 +37,6 @@ export function createHostApiHandlers(
     | "integration.computer.setup.review"
     | "integration.computer.setup.list"
     | "integration.computer.policy.get"
-    | "integration.server.secrets.list"
   >,
   devices: DeviceRpcOptions,
   channelHandlers: Pick<HostApiHandlers, "channel.connection.check" | "channels.get">,
@@ -59,10 +58,6 @@ export function createHostApiHandlers(
     | "transcript.item.get"
     | "resources.detail.get"
     | "agentPhone.target.get"
-    | "apps.list"
-    | "apps.get"
-    | "apps.versions"
-    | "apps.hosted.logs"
     | "tabs.get"
     | "tabs.state"
     | "machines.list"
@@ -76,7 +71,6 @@ export function createHostApiHandlers(
     | "browser.history.get"
     | "browser.history.icons.get"
     | "thread.browserUsage.get"
-    | "apps.view"
     | "attachment.get"
     | "attachment.upload"
     | "attachment.content"
@@ -219,9 +213,6 @@ export function createHostApiHandlers(
     | "problems.get"
     | "tabs.get"
     | "tabs.state"
-    | "apps.list"
-    | "apps.get"
-    | "apps.hosted.logs"
     | "personal.remoteAccess.get"
     | "personal.accountLink.get"
     | "connections.list"
@@ -244,8 +235,10 @@ function pluginsUnavailable(): ReturnType<PluginOwnerApi["reads"]> {
     "plugins.call": refuse,
     "plugins.installed.list": refuse,
     "plugins.installed.page": refuse,
-    "plugins.local.get": refuse,
     "plugins.get": refuse,
+    "devices.data-tools.get": refuse,
+    "plugins.hosted.logs": refuse,
+    "plugins.server.secrets.list": refuse,
     "plugins.tools.list": refuse,
     "plugins.skills.list": refuse,
     "plugins.versions.list": refuse,
