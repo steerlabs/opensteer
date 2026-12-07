@@ -77,8 +77,8 @@ function SignInInviteCard() {
         Use Opensteer from anywhere
       </h2>
       <p className="sign-in-invite__body">
-        Sign in with your Opensteer account to add {name} to it and turn on Remote access, so your
-        phone and connected agents can reach it. You can turn Remote access off in Settings.
+        Sign in with your Opensteer account so your phone and connected agents can reach {name} from
+        anywhere.
       </p>
       {failure ? (
         <p className="sign-in-invite__body sign-in-invite__body--error" role="alert">

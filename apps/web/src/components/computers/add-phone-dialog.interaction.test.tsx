@@ -360,7 +360,7 @@ describe("AddPhoneDialog setup lifecycle", () => {
     await act(async () => onStep({ phone: { ...phone, secureLock: true }, step: "inspect" }));
     expect(status(page.container)).toBe("Checking Pixel 8");
     await act(async () => onStep({ step: "install" }));
-    expect(status(page.container)).toBe("Installing Agent Phone");
+    expect(status(page.container)).toBe("Installing the Opensteer app");
     expect(buttonNames(page.container)).toEqual(["Close", "Stop setup"]);
     // The lock advice belongs to the finished phone, not to every step on the way.
     expect(page.container.textContent).not.toContain("PIN");
@@ -380,11 +380,11 @@ describe("AddPhoneDialog setup lifecycle", () => {
     await act(async () => {
       removal = options.confirmUninstall();
     });
-    expect(status(page.container)).toContain("Your turnRemove the other Agent Phone app?");
+    expect(status(page.container)).toContain("Your turnRemove the other Opensteer app?");
     expect(document.activeElement?.textContent).toBe("Keep it");
     await click(page.container, "Keep it");
     await expect(removal).resolves.toBe(false);
-    expect(status(page.container)).toBe("Installing Agent Phone");
+    expect(status(page.container)).toBe("Installing the Opensteer app");
 
     await act(async () => options.onStep({ step: "pair" }));
     let unpair!: Promise<boolean>;

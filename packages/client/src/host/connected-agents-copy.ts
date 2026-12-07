@@ -71,10 +71,12 @@ export const connectedAgentsCopy = {
   "agents.connect.url.lead": "Streamable HTTP · OAuth",
   "agents.connect.thisMac": "This Mac only",
   "agents.connect.thisMacDetail": "For apps on this Mac. It doesn’t work from anywhere else.",
-  "agents.connect.lockedCloud": "{product} needs Remote access through your Opensteer account.",
+  "agents.connect.lockedCloud": "{product} reaches Opensteer only through your Opensteer account.",
   "agents.connect.switch": "Switch",
-  "agents.connect.offLocal": "Remote access is off. Apps on this Mac can still connect.",
-  "agents.connect.lockedOff": "{product} connects from the cloud, so it needs Remote access.",
+  "agents.connect.offLocal":
+    "Opensteer can’t be reached from other devices. Apps on this Mac can still connect.",
+  "agents.connect.lockedOff":
+    "{product} connects over the internet, so Opensteer must be reachable from anywhere.",
   "agents.connect.unreachable": "Opensteer can’t be reached from outside right now.",
   "agents.token.name": "Name",
   "agents.token.namePlaceholder": "Which agent will use it",
@@ -99,13 +101,15 @@ export const connectedAgentsCopy = {
   "agents.waiting.asked": "asked {time} ago",
   "agents.waiting.askedNow": "asked just now",
   "remoteAccess.strip.off": "Remote access is off",
-  "remoteAccess.strip.offDetail": "Turn it on so agents can reach Opensteer.",
+  "remoteAccess.strip.offDetail": "Turn on access from anywhere so agents can reach Opensteer.",
+  /** The web's words for the same strip; the phone still says "Remote access is off". */
+  "reach.strip.off": "Opensteer can’t be reached from other devices",
   "remoteAccess.strip.on": "Turn on",
   "remoteAccess.strip.signIn": "Sign in to turn on",
   "remoteAccess.strip.turningOn": "Turning on…",
   "remoteAccess.strip.healing": "Reconnecting…",
   "remoteAccess.strip.stalled": "Can’t reach Opensteer right now.",
-  "remoteAccess.panel.title": "Turn on Remote access",
+  "remoteAccess.panel.title": "Turn on access from anywhere",
   "remoteAccess.panel.detail": "So Claude, ChatGPT and others can reach Opensteer.",
   "remoteAccess.unreadable": "Couldn’t check Remote access",
 

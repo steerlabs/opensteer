@@ -335,7 +335,7 @@ export function AddIphoneDialog({
             </form>
           ),
           detail: pairingAdditionalMac
-            ? `This Mac can see its screen. ${againName} automatically uses whichever paired Mac is nearby, keeping its name, approvals and tab.`
+            ? `This Mac can see its screen. ${againName} automatically uses whichever of your Macs is nearby, keeping its name, approvals and tab.`
             : again
               ? `This Mac can see its screen. ${againName} keeps its name, approvals and tab.`
               : "This Mac can see its screen. This is the name you and your agent will see.",
@@ -371,7 +371,7 @@ export function AddIphoneDialog({
               </div>
             ) : null,
           detail: pairingAdditionalMac
-            ? `${reach} ${shown} automatically switches between your paired Macs when nearby.`
+            ? `${reach} ${shown} automatically switches between your Macs when nearby.`
             : again
               ? `${reach} Agents can use it as you allowed before.`
               : reach,

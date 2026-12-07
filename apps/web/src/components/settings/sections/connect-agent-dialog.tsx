@@ -793,7 +793,7 @@ export function ReachStrip({
           <span className="card__row-body" role="status">
             <span className="card__row-title">
               {reach.kind === "off"
-                ? agentWords("remoteAccess.strip.off")
+                ? agentWords("reach.strip.off")
                 : stalled
                   ? agentWords("remoteAccess.strip.stalled")
                   : agentWords("remoteAccess.strip.healing")}

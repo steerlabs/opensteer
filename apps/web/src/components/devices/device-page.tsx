@@ -55,7 +55,6 @@ import { MacOsPermissionReviewDialog } from "../macos-permission-review-dialog.j
 import { MachineAccessSection } from "../machine-access/machine-access-section.js";
 import { PageHeader, PageTopbar } from "../page-header.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
-import { RemoteAccessCard } from "../settings/sections/remote-access-card.js";
 import { SettingsError } from "../settings/primitives.js";
 import {
   cancelDeviceSetup,
@@ -749,7 +748,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
             {showPairedMacs ? (
               <section aria-labelledby="device-paired-macs-title" className="settings-group">
                 <h2 className="settings-group__title" id="device-paired-macs-title">
-                  Paired Macs
+                  Macs it connects through
                 </h2>
                 <div className="card">
                   {attachedMacs.map((driver) => (
@@ -821,8 +820,8 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 </div>
                 {attachedMacs.length > 1 ? (
                   <p className="settings-footnote">
-                    Automatically connects through whichever paired Mac is plugged in or on the same
-                    Wi‑Fi.
+                    Automatically connects through whichever of these Macs is plugged in or on the
+                    same Wi‑Fi.
                   </p>
                 ) : null}
               </section>
@@ -857,11 +856,10 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         {home ? (
           <>
             <HomeFacts machine={machine} />
-            {/* A networked Home is reached at its own address; only a loopback one has Remote access. */}
+            {/* Where "Finish setup" (set-up-this-mac.tsx) lands; signed in, a loopback Home is
+                reachable from anywhere by itself, so there is no control to show here. */}
             {snapshot.identityConfig?.exposure === "loopback" ? (
-              <div id="use-from-anywhere">
-                <RemoteAccessCard />
-              </div>
+              <div id="use-from-anywhere" />
             ) : null}
             <HomeCloudComputerRow />
             {snapshot.personalSettings ? (

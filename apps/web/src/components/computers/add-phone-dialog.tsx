@@ -371,12 +371,12 @@ export function AddPhoneDialog({
         };
       case "no-artifact":
         return {
-          detail: "It doesn’t include the Agent Phone app.",
+          detail: "It doesn’t include the app phones need.",
           title: "This Opensteer build can’t set up phones",
           tone: "problem",
         };
       case "loading":
-        return { title: "Getting Agent Phone ready", tone: "working" };
+        return { title: "Getting setup ready", tone: "working" };
       case "ready":
         return readyStage({
           desktop,
@@ -511,9 +511,9 @@ function runningStage(
   }
   const titles: Readonly<Record<Exclude<WizardStep, "authorize">, string>> = {
     check: phone ? `Checking ${phone.model}` : "Checking the phone",
-    configure: "Setting up Agent Phone",
+    configure: "Setting up the phone",
     connect: "Connecting to the phone",
-    install: "Installing Agent Phone",
+    install: "Installing the Opensteer app",
     pair: `Joining ${deploymentName}`,
   };
   return { step: stageIndex(step), title: titles[step], tone: "working" };
@@ -549,15 +549,15 @@ function readyStage({
           </p>
         </details>
         <p>
-          Needs remote access on for {homeName}.{" "}
-          <Link to="/settings/account">Open Account settings</Link>
+          The phone reaches {homeName} through your Opensteer account.{" "}
+          <Link to="/settings/account">Account settings</Link>
         </p>
       </div>
     ),
     detail:
       noted?.detail ??
       (phoneName
-        ? "Setup brings Agent Phone up to date and finishes anything left undone. The phone keeps its access."
+        ? "Setup brings the Opensteer app on it up to date and finishes anything left undone. The phone keeps its access."
         : "Android 11 or newer, with USB debugging on. Agents use its whole screen, so not the phone you carry."),
     icon: noted ? "alert-circle" : "phone",
     title:
@@ -653,7 +653,7 @@ function confirmStage(
     actions: (
       <>
         <button className="btn btn--danger" onClick={() => onAnswer(true)} type="button">
-          {uninstall ? "Remove it" : "Unpair it"}
+          {uninstall ? "Remove it" : "Move it"}
         </button>
         <button autoFocus className="btn" onClick={() => onAnswer(false)} type="button">
           Keep it
@@ -663,12 +663,10 @@ function confirmStage(
     cue: "Your turn",
     detail: uninstall
       ? "This phone has a copy signed by someone else, which Android won’t replace. Removing it erases that app and everything it kept on the phone."
-      : `It’s paired with ${question.hostUrl}. Unpairing stops that Opensteer’s agents from using it.`,
+      : `It works for ${question.hostUrl}. Moving it stops that Opensteer’s agents from using it.`,
     icon: "alert-circle",
     step: stageIndex(step),
-    title: uninstall
-      ? "Remove the other Agent Phone app?"
-      : `Move this phone to ${deploymentName}?`,
+    title: uninstall ? "Remove the other Opensteer app?" : `Move this phone to ${deploymentName}?`,
     tone: "you",
   };
 }
@@ -681,13 +679,13 @@ function issueText(
   const detail = issue.detail ? ` ${issue.detail}` : "";
   switch (issue.code) {
     case "needs-update":
-      return issue.detail ?? "Update Agent Phone on this phone over USB.";
+      return issue.detail ?? "Update the Opensteer app on this phone over USB.";
     case "android-too-old":
-      return `Opensteer Agent Phone needs Android 11 or newer. This phone has ${issue.detail ?? "an older Android"}.`;
+      return `Opensteer needs Android 11 or newer. This phone has ${issue.detail ?? "an older Android"}.`;
     case "artifact-invalid":
-      return `This Opensteer’s copy of the Agent Phone app didn’t check out, so nothing was set up.${detail}`;
+      return `This Opensteer’s copy of the phone app didn’t check out, so nothing was set up.${detail}`;
     case "signature-mismatch":
-      return "The other build of Opensteer Agent Phone is still on the phone, and Android won’t replace it. Remove it to continue.";
+      return "Another build of the Opensteer app is still on the phone, and Android won’t replace it. Remove it to continue.";
     case "install-failed":
       return `Android didn’t install the app:${detail}`;
     case "accessibility-failed":
@@ -698,13 +696,13 @@ function issueText(
     case "usb-restricted":
       return `This phone refused a change setup makes over USB.${detail} Some phones need a developer option on first: in Settings → Developer options, turn on Disable permission monitoring (OnePlus, OPPO, realme), or Install via USB and USB debugging (Security settings) (Xiaomi, Redmi, POCO), then try again. A phone an employer or school manages may not allow it.`;
     case "phone-app-refused":
-      return `Opensteer Agent Phone on the phone turned down the pairing.${detail} Try again; if it keeps happening, remove the app from the phone and add it again.`;
+      return `The Opensteer app on the phone refused to join.${detail} Try again; if it keeps happening, remove the app from the phone and add it again.`;
     case "phone-app-unresponsive":
-      return `Opensteer Agent Phone isn’t answering on the phone.${detail}`;
+      return `The Opensteer app isn’t answering on the phone.${detail}`;
     case "paired-elsewhere":
-      return `This phone already works for another Opensteer${issue.detail ? ` (${issue.detail})` : ""}. It joins this one only once it’s unpaired there.`;
+      return `This phone already works for another Opensteer${issue.detail ? ` (${issue.detail})` : ""}. It joins this one only once it’s removed there.`;
     case "remote-access-off":
-      return `Turn on remote access for ${names.homeName}, so the phone can reach it from wherever it is.`;
+      return `The phone can’t reach ${names.homeName} from other networks yet. Check Account settings, then try again.`;
     case "host-unreachable":
       return `The phone can’t reach ${names.deploymentName}.${detail} Check that it’s on Wi-Fi or mobile data.`;
     case "host-mismatch":
@@ -718,7 +716,7 @@ function issueText(
     case "pairing-timed-out":
       return `The phone didn’t finish joining ${names.deploymentName}. Check that it’s online.`;
     case "protocol-error":
-      return `This phone and ${names.deploymentName} couldn’t understand each other.${detail} Try again: setup installs the Agent Phone app that comes with this Opensteer.`;
+      return `This phone and ${names.deploymentName} couldn’t understand each other.${detail} Try again: setup installs the phone app that comes with this Opensteer.`;
     case "failed":
       return `Setup didn’t finish on the phone.${detail}`;
   }

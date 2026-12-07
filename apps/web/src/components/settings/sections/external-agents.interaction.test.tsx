@@ -200,12 +200,14 @@ describe("Connected agents: the page", () => {
     } as unknown as SettingsView;
     const page = await mount(host, base, away);
     await vi.waitFor(() => expect(page.querySelector(".reach-strip")).not.toBeNull());
-    expect(page.querySelector(".reach-strip")?.textContent).toContain("Remote access is off");
+    expect(page.querySelector(".reach-strip")?.textContent).toContain(
+      "Opensteer can’t be reached from other devices",
+    );
     await act(async () =>
       buttonIn(page.querySelector(".connect-hero")!, "Connect an agent").click(),
     );
     const panel = dialog()!.querySelector(".connect-turn-on")!;
-    expect(panel.textContent).toContain("Turn on Remote access");
+    expect(panel.textContent).toContain("Turn on access from anywhere");
     // Nothing here could be given an address that works.
     expect(dialog()!.querySelector('[role="tablist"]')).toBeNull();
     expect(dialog()!.textContent).not.toContain("127.0.0.1");
@@ -238,7 +240,7 @@ describe("Connected agents: the page", () => {
     expect(dialog()!.querySelector('[role="tablist"]')).not.toBeNull();
     const banner = dialog()!.querySelector(".connect-reach")!;
     expect(banner.textContent).toContain(
-      "Remote access is off. Apps on this Mac can still connect.",
+      "Opensteer can’t be reached from other devices. Apps on this Mac can still connect.",
     );
     expect(buttonIn(banner, "Turn on").disabled).toBe(false);
     // Agents that connect from the cloud are locked, with Turn on Remote access in their card.
@@ -248,10 +250,10 @@ describe("Connected agents: the page", () => {
     expect(locked).toEqual(["Claude", "ChatGPT", "Grok"]);
     await pick("Claude");
     expect(dialog()!.textContent).toContain(
-      "Claude connects from the cloud, so it needs Remote access.",
+      "Claude connects over the internet, so Opensteer must be reachable from anywhere.",
     );
     expect(
-      buttonIn(dialog()!.querySelector(".connect-setup")!, "Turn on Remote access"),
+      buttonIn(dialog()!.querySelector(".connect-setup")!, "Turn on access from anywhere"),
     ).toBeTruthy();
     expect(dialog()!.querySelector("code")).toBeNull();
     await act(async () => buttonIn(dialog()!, "All agents").click());
@@ -364,7 +366,7 @@ describe("Connected agents: the page", () => {
     expect(locked).toEqual(["Claude", "ChatGPT", "Grok"]);
     await pick("ChatGPT");
     expect(dialog()!.textContent).toContain(
-      "ChatGPT needs Remote access through your Opensteer account.",
+      "ChatGPT reaches Opensteer only through your Opensteer account.",
     );
     expect(dialog()!.querySelector("code")).toBeNull();
   });
