@@ -104,6 +104,11 @@ export function presenceReason(
     case "session.revoke":
       return "sign out another device";
     case "mainComputer.change.start": {
+    case "machine.access.update": {
+      const id = subject.input.deviceId ?? subject.input.runnerId;
+      const name = id === undefined ? null : deviceName(String(id));
+      return name ? `let agents use more on ${name}` : "let agents use more on this device";
+    }
       const target = subject.input.target as
         | { readonly kind: "device"; readonly deviceId: string }
         | { readonly kind: "cloud-computer" }

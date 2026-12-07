@@ -295,58 +295,45 @@ describeStore("presence: the person proves they are at one of their own devices"
     ).rejects.toMatchObject({ reason: "presence-required" });
   });
 
-  it("asks for presence to sign out another device, as removing it does, and not for a plain sign-in", async ({
+  it("asks nothing of the device in your hand setting itself up with its own key, and presence for any other key", async ({
     storeFixture,
   }) => {
     const target = await bound(storeFixture);
-    // A device other than the main computer, so signing it out removes it.
-    await target.database
-      .updateTable("runners")
-      .set({ kind: "local" })
-      .where(
-        "id",
-        "=",
-        (
-          await target.database
-            .selectFrom("deviceDrivers")
-            .select("runnerId")
-            .where("deviceId", "=", target.deviceId)
-            .where("role", "=", "self")
-            .executeTakeFirstOrThrow()
-        ).runnerId,
-      )
-      .execute();
     const check = createPresenceCheck(target.database);
-    const userId = target.session.user.id as UserId;
-    const onThePhone = await newSession(target.database, userId, { deviceId: target.deviceId });
-    const signOut = (sessionId: string) =>
-      ({
-        type: "session.revoke",
-        idempotencyKey: randomUUID(),
-        sessionId,
-      }) as unknown as HostApiCommand;
-    const elsewhere = await newSession(target.database, userId);
-    const fromElsewhere = (command: HostApiCommand) => ({
-      session: elsewhere,
-      name: command.type,
-      input: command as unknown as Record<string, unknown>,
-      request: request(),
-      signsOut: (command as unknown as { sessionId: never }).sessionId,
-    });
-    // An old browser session cannot remove the phone without presence.
-    await expect(check.require(fromElsewhere(signOut(onThePhone.id)))).rejects.toMatchObject({
+    const ownKey = (
+      await target.database
+        .selectFrom("deviceDrivers")
+        .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+        .select("runners.publicKeyPem")
+        .where("deviceDrivers.deviceId", "=", target.deviceId)
+        .where("deviceDrivers.role", "=", "self")
+        .executeTakeFirstOrThrow()
+    ).publicKeyPem;
+    const otherKey = generateKeyPairSync("ed25519")
+      .publicKey.export({ format: "pem", type: "spki" })
+      .toString();
+    const command = enroll();
+    const setUp = (session: AuthenticatedSession, key: string) =>
+      check.require({
+        session,
+        name: command.type,
+        input: command as never,
+        request: request(),
+        unlessOwnKey: key,
+      });
+    await expect(setUp(target.session, ownKey)).resolves.toBe(undefined);
+    // Another device's key, offered by an old session, adds that device: the person confirms.
+    await expect(setUp(target.session, otherKey)).rejects.toMatchObject({
       reason: "presence-required",
     });
-    // A sign-in that removes no device needs none.
-    const plain = await newSession(target.database, userId);
-    await expect(check.require(fromElsewhere(signOut(plain.id)))).resolves.toBe(undefined);
-    // The device in your hand signing itself out needs none either.
-    const own = signOut(onThePhone.id);
+    const unbound = await newSession(target.database, target.session.user.id);
+    await expect(setUp(unbound, ownKey)).rejects.toMatchObject({ reason: "presence-required" });
+    // With a proof, any key.
     await expect(
       check.require({
-        ...action(target, own),
-        request: request(),
-        signsOut: onThePhone.id as never,
+        ...action(target, command),
+        request: request(sign(target, command)),
+        unlessOwnKey: otherKey,
       }),
     ).resolves.toBe(undefined);
   });

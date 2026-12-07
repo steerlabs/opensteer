@@ -331,6 +331,36 @@ export function deviceAccess(
   };
 }
 
+/**
+ * Whether `next` lets agents use anything on a device that `stored` does not: a switch turned on,
+ * wider reach, forwarding, or a folder shared that no stored share covers as fully. A change that
+ * only narrows or keeps what is allowed reads false.
+ */
+export function machineAccessWidens(
+  stored: MachineAccessPolicy,
+  next: MachineAccessPolicy,
+): boolean {
+  const before = deviceAllowed(stored);
+  const after = deviceAllowed(next);
+  if ((Object.keys(after) as (keyof typeof after)[]).some((key) => after[key] && !before[key]))
+    return true;
+  const reach = MachineAccessReachSchema.options;
+  if (reach.indexOf(next.reach) > reach.indexOf(stored.reach)) return true;
+  if (next.forwarding && !stored.forwarding) return true;
+  return next.shares.some((share) => {
+    const inner = machineAccessShareComponents(share.path);
+    return !stored.shares.some((held) => {
+      const outer = machineAccessShareComponents(held.path);
+      return (
+        inner !== null &&
+        outer !== null &&
+        shareIsInside(inner, outer) &&
+        (held.mode === "read-write" || share.mode === "read")
+      );
+    });
+  });
+}
+
 export const machineAccessPolicyDefault: MachineAccessPolicy = Object.freeze({
   reach: "nobody",
   commands: false,

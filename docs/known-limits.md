@@ -109,6 +109,9 @@
   there goes ahead without a prompt.
 - **A used proof is remembered in memory.** A Home that restarts inside the two minutes a proof
   lasts may accept that proof once more, for the same command and input.
+- **Approving an agent's ask always asks.** Signing out a session or changing what agents may use
+  on a device asks you only when it removes a device or turns something on; approving an agent's
+  ask for one of these asks you whatever it changes.
 
 ## One account, one Opensteer
 

@@ -1,4 +1,4 @@
-import { OpensteerError, type AuthSessionId } from "@opensteer/core";
+import { OpensteerError } from "@opensteer/core";
 import { z } from "zod";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { runCommandEffect, type CommandAttempts } from "./command-effect.js";
@@ -335,24 +335,22 @@ export async function dispatchCommand(
 /**
  * The person's command whose row says `presence` runs only with the person present for exactly
  * this command and input, checked by the door's one presence check. The device removing itself
- * needs none when the row says `unless-own-device`, and a device joining with the key it made for
- * itself needs none when the row says `unless-own-key`.
+ * needs none when the row says `unless-own-device`, and the device in your hand setting itself up
+ * with its own key needs none when the row says `unless-own-key`. A row that says
+ * `if-the-change-needs-it` is checked by its handler, in the transaction that makes the change;
+ * approving an agent's proposal of one (`approving`) needs the person present whatever it changes.
  */
 export async function requirePresence(
   door: CommandDoor,
   actor: PersonActor,
   command: HostApiCommand,
   context: HostApiServerContext,
+  approving = false,
 ): Promise<void> {
   if (!Object.hasOwn(commandTable, command.type)) return;
   const row = commandRow(command.type) as CommandRow;
   if (row.presence === undefined) return;
-  if (
-    row.presence === "unless-own-key" &&
-    "preparedIdentity" in command &&
-    command.preparedIdentity
-  )
-    return;
+  if (row.presence === "if-the-change-needs-it" && !approving) return;
   if (!door.presence) throw presenceRequired();
   await door.presence.require({
     session: actor.session,
@@ -365,11 +363,8 @@ export async function requirePresence(
             .id,
         }
       : {}),
-    ...(row.presence === "if-it-signs-out-a-device"
-      ? {
-          signsOut: (row.governs as (c: HostApiCommand) => { id: string | null })(command)
-            .id as AuthSessionId,
-        }
+    ...(row.presence === "unless-own-key" && "preparedIdentity" in command
+      ? { unlessOwnKey: command.preparedIdentity?.publicKeyPem ?? null }
       : {}),
   });
 }

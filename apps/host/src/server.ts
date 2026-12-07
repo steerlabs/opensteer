@@ -2889,6 +2889,14 @@ export async function createHostServer(
           }
           return result;
         };
+            // Turning on something agents may use needs the person present; narrowing never does.
+            widens: () =>
+              presence.require({
+                session,
+                name: command.type,
+                input: command as unknown as Readonly<Record<string, unknown>>,
+                request: context,
+              }),
         const enterRunner = () =>
           runnerId
             ? dependencies.shellControl.withMachineAdmission(runnerId, () =>

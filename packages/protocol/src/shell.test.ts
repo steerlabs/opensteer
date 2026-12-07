@@ -18,6 +18,8 @@ import {
   machineAccessMaxShares,
   machineAccessShareComponents,
   machineAccessShareIssues,
+  machineAccessWidens,
+  newDeviceAccessPolicy,
   machineAccessSharePathByteLength,
   machineAccessSharePathMaxBytes,
   machineAliasMaxLength,
@@ -677,5 +679,41 @@ describe("shell wire schemas", () => {
         audience: "opensteer-runner-auxiliary",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("machineAccessWidens", () => {
+  const stored = {
+    ...newDeviceAccessPolicy,
+    use: true,
+    reach: "owner" as const,
+    shares: [{ path: "/Users/me/Projects", mode: "read-write" as const }],
+  };
+  it("is true for anything agents may now use that they could not", () => {
+    expect(
+      machineAccessWidens(newDeviceAccessPolicy, { ...newDeviceAccessPolicy, use: true }),
+    ).toBe(true);
+    expect(machineAccessWidens(stored, { ...stored, browser: true })).toBe(true);
+    expect(machineAccessWidens(stored, { ...stored, commands: true })).toBe(true);
+    expect(machineAccessWidens(stored, { ...stored, reach: "deployment" })).toBe(true);
+    expect(machineAccessWidens(stored, { ...stored, forwarding: true })).toBe(true);
+    expect(
+      machineAccessWidens(stored, {
+        ...stored,
+        shares: [...stored.shares, { path: "/Users/me/Documents", mode: "read" }],
+      }),
+    ).toBe(true);
+  });
+  it("is false for a change that only narrows or keeps what is allowed", () => {
+    expect(machineAccessWidens(stored, stored)).toBe(false);
+    expect(machineAccessWidens(stored, { ...stored, use: false })).toBe(false);
+    expect(machineAccessWidens(stored, { ...stored, reach: "nobody", shares: [] })).toBe(false);
+    expect(
+      machineAccessWidens(stored, {
+        ...stored,
+        shares: [{ path: "/Users/me/Projects/site", mode: "read" }],
+      }),
+    ).toBe(false);
+    expect(machineAccessWidens(stored, { ...stored, keepAwakeWhilePluggedIn: true })).toBe(false);
   });
 });

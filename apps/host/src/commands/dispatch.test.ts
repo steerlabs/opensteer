@@ -20,7 +20,7 @@ import {
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { personActor, type PersonActor } from "./actor.js";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
-import { dispatchCommand, type AgentCommandOutcome } from "./dispatch.js";
+import { dispatchCommand, requirePresence, type AgentCommandOutcome } from "./dispatch.js";
 import type { CommandRegistry, PersonCommandHandler } from "./registry.js";
 import type { PresenceAction, PresenceCheck } from "./presence.js";
 import { sampleCommand } from "@opensteer/protocol/test-support/command-samples";
@@ -185,7 +185,8 @@ describe("dispatchCommand", () => {
         { registry, presence: refuse },
         context,
       );
-      if (row.presence === undefined) {
+      // A row whose handler decides, in its own transaction, asks nothing at the door.
+      if (row.presence === undefined || row.presence === "if-the-change-needs-it") {
         await outcome;
         expect(calls).toEqual([type]);
         continue;
@@ -210,11 +211,7 @@ describe("dispatchCommand", () => {
       "mainComputer.change.start",
       "runner.enrollment.createLocal",
       "runner.enrollment.createPhone",
-      "session.revoke",
     ]);
-    // Signing a session out needs presence only where it removes a device: the check is told which.
-    const signOut = presenceAsked.find((action) => action.name === "session.revoke")!;
-    expect(signOut.signsOut).toBe((signOut.input as { sessionId: string }).sessionId);
     const revoke = presenceAsked.find((action) => action.name === "machine.revoke")!;
     expect(revoke.unlessOwnDevice).toBe(
       (sample("machine.revoke") as { machineId: string }).machineId,
@@ -224,31 +221,30 @@ describe("dispatchCommand", () => {
     ).not.toHaveProperty("unlessOwnDevice");
   });
 
-  it("lets a device join with the key it made for itself without the person proving presence", async () => {
+  it("tells the presence check the key a device sets itself up with, and approving always asks", async () => {
     for (const type of [
       "runner.enrollment.createLocal",
       "runner.enrollment.createPhone",
     ] as const) {
-      const { registry, calls } = spyRegistry();
-      const refuse: PresenceCheck = {
-        require: async () => {
-          throw new OpensteerError({
-            code: "forbidden",
-            reason: "presence-required",
-            message: "x",
-          });
-        },
-      };
+      presenceAsked.length = 0;
+      const { registry } = spyRegistry();
+      const publicKeyPem = "-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----";
       const own = {
         ...sample(type),
-        preparedIdentity: {
-          runnerId: "run_11111111-1111-4111-8111-111111111111",
-          publicKeyPem: "-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----",
-        },
+        preparedIdentity: { runnerId: "run_11111111-1111-4111-8111-111111111111", publicKeyPem },
       } as HostApiCommand;
-      await dispatchCommand(personActor(context), own, { registry, presence: refuse }, context);
-      expect(calls).toEqual([type]);
+      // The check itself decides whether that key is the device this session is bound to.
+      await dispatchCommand(personActor(context), own, { registry, presence: present }, context);
+      expect(presenceAsked).toEqual([expect.objectContaining({ unlessOwnKey: publicKeyPem })]);
     }
+    // Approving an agent's proposal of a change whose handler decides needs the person present.
+    presenceAsked.length = 0;
+    const { registry } = spyRegistry();
+    const door = { registry, presence: present };
+    await requirePresence(door, personActor(context), sample("session.revoke"), context);
+    expect(presenceAsked).toEqual([]);
+    await requirePresence(door, personActor(context), sample("session.revoke"), context, true);
+    expect(presenceAsked.map((action) => action.name)).toEqual(["session.revoke"]);
   });
 
   it("never runs a command that needs the person present for an agent: it is the person's to approve", async () => {
