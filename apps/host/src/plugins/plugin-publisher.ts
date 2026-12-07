@@ -29,11 +29,13 @@ import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
-import type { SandboxCommit } from "./engine-protocol.js";
+import type { DefaultPlugin } from "./default-plugins.js";
+import type { SandboxCommit, SandboxFiles } from "./engine-protocol.js";
 import type { PagesPart } from "./parts/pages-part.js";
 import {
   buildErrorMessage,
   invalidPublication,
+  sandboxSourceFiles,
   type SandboxInstall,
   type SandboxPart,
   type SandboxSource,
@@ -58,6 +60,13 @@ export interface PublisherContext {
   readonly signal?: AbortSignal;
 }
 
+/** A sandbox the Home holds itself rather than reads out of Agent home: a default's source. */
+export interface HomeSandbox {
+  readonly files: SandboxFiles["files"];
+  /** The default plugin it installs or updates, which its commit records. */
+  readonly defaultPlugin?: NonNullable<SandboxCommit["defaultPlugin"]>;
+}
+
 export interface PluginPublisherOptions {
   readonly database: Kysely<DatabaseSchema>;
   readonly plugins: PluginStore;
@@ -69,6 +78,8 @@ export interface PluginPublisherOptions {
   >;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
+  /** The plugins this Home ships, which install by their catalog ID once removed. */
+  readonly defaultPlugins?: readonly DefaultPlugin[];
   /** The hosting computer's Agent home, which a part's source folder is read from. */
   readonly agentHome: () => Promise<ComputerFolder>;
   readonly deviceRunner: (deviceId: DeviceId) => Promise<RunnerId | undefined>;
@@ -132,6 +143,7 @@ export class PluginPublisher {
   async publish(
     context: PublisherContext,
     command: Publish,
+    home?: HomeSandbox,
   ): Promise<{ pluginId: string; version: number }> {
     const { sandbox, pages, server } = command.parts;
     if (server?.kind === "start" && !server.page && !server.mcpPath)
@@ -143,7 +155,8 @@ export class PluginPublisher {
     const { execution, binding, reservation } = await beforeEffect(
       (async () => {
         const execution = await admit(this.#options.database);
-        if (!sandbox && command.pluginId) await this.#keepsSandbox(owner, command.pluginId);
+        if (!sandbox && !home && command.pluginId)
+          await this.#keepsSandbox(owner, command.pluginId);
         const binding = await this.#options.connections?.preparePluginBinding({
           userId: owner,
           pluginId: command.pluginId,
@@ -173,7 +186,9 @@ export class PluginPublisher {
     let staged: StagedServer | undefined;
     let receipt: PluginCommitReceipt;
     try {
-      const source = sandbox && (await beforeEffect(this.#options.sandbox.source(sandbox.path)));
+      const source = home
+        ? sandboxSourceFiles(home.files)
+        : sandbox && (await beforeEffect(this.#options.sandbox.source(sandbox.path)));
       const pageSource = selectPageSource(command.pageSource, [
         ...(source?.page ? (["sandbox"] as const) : []),
         ...(pages ? (["pages"] as const) : []),
@@ -218,10 +233,12 @@ export class PluginPublisher {
             }
           : {}),
         pageSource,
+        ...(home?.defaultPlugin ? { defaultPlugin: home.defaultPlugin } : {}),
       };
       if (source) {
         const installed = await this.#install(context, command, {
           source: { kind: "files", files: source.files },
+          homeSource: !home,
           name: command.name,
           commit,
           ...(staged ? { serverTools: staged.tools.map((tool) => tool.name) } : {}),
@@ -268,31 +285,48 @@ export class PluginPublisher {
     const { owner } = context;
     const key = publishKey(context, command);
     const { source } = command;
+    // A default the Home ships installs again by its catalog ID, from the Home's own source.
+    const shipped =
+      source.kind === "catalog"
+        ? this.#options.defaultPlugins?.find((plugin) => plugin.catalogId === source.catalogId)
+        : undefined;
+    // The engine names a catalog plugin when it reads the entry; the commit writes that name.
+    const name = shipped?.name ?? (source.kind === "catalog" ? source.catalogId : source.name);
     const admit = this.#admission(context, command, false);
     const execution = await beforeEffect(admit(this.#options.database));
     const reservation = await beforeEffect(
-      this.#plugins.reserve({
-        ownerId: owner,
-        // The engine names a catalog plugin when it reads the entry; the commit writes that name.
-        name: source.kind === "catalog" ? source.catalogId : source.name,
-        ...key,
-        originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
-        source:
-          source.kind === "catalog"
-            ? { origin: "catalog", catalogId: source.catalogId }
-            : { origin: source.kind, url: source.url },
-        admit: async (tx) => void (await admit(tx)),
-      }),
+      (async () => {
+        if (shipped && (await this.#plugins.installedDefaults(owner)).has(shipped.key))
+          throw new OpensteerError({
+            code: "conflict",
+            message: `${shipped.name} is already installed.`,
+          });
+        return this.#plugins.reserve({
+          ownerId: owner,
+          name,
+          ...key,
+          originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
+          source: shipped
+            ? { origin: "default", key: shipped.key }
+            : source.kind === "catalog"
+              ? { origin: "catalog", catalogId: source.catalogId }
+              : { origin: source.kind, url: source.url },
+          admit: async (tx) => void (await admit(tx)),
+        });
+      })(),
     );
     if (reservation.kind === "replay")
       return { pluginId: reservation.receipt.pluginId, status: "installed" };
     const { pluginId, nextVersion } = reservation;
     try {
       const installed = await this.#install(context, command, {
-        source:
-          source.kind === "catalog"
+        source: shipped
+          ? { kind: "files", files: shipped.files }
+          : source.kind === "catalog"
             ? { kind: "catalog", id: source.catalogId }
             : { kind: source.kind, url: source.url, name: source.name },
+        homeSource: false,
+        ...(shipped ? { name } : {}),
         // Its author is recorded with the version: catalog code is reviewed upstream, and a
         // wrapper around an address is generated code nobody reviewed.
         commit: {
@@ -300,7 +334,8 @@ export class PluginPublisher {
           pluginId,
           nextVersion,
           ...key,
-          name: source.kind === "catalog" ? source.catalogId : source.name,
+          name,
+          ...(shipped ? { defaultPlugin: { key: shipped.key, digest: shipped.digest } } : {}),
         },
         readmit: async () => void (await admit(this.#options.database)),
       });
@@ -489,6 +524,8 @@ export class PluginPublisher {
     command: Publish | Install,
     input: {
       readonly source: SandboxSource;
+      /** Whether the source was read out of Agent home. */
+      readonly homeSource: boolean;
       readonly name?: string;
       readonly commit: SandboxCommit;
       readonly serverTools?: readonly string[];
@@ -496,10 +533,10 @@ export class PluginPublisher {
     },
   ) {
     const { callerKey, publishKey: key } = publishKey(context, command);
+    const { homeSource, ...install } = input;
     return this.#options.sandbox.install({
-      ...input,
-      // Only a folder's files are read out of Agent home.
-      publisher: standing(context, command, input.source.kind === "files"),
+      ...install,
+      publisher: standing(context, command, homeSource),
       key: JSON.stringify([callerKey, command.type, key]),
       ...(context.signal ? { signal: context.signal } : {}),
     });

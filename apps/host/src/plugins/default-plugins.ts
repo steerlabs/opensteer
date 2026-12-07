@@ -1,26 +1,32 @@
+import { createHash } from "node:crypto";
 import { OpensteerError, type UserId } from "@opensteer/core";
-import type { PluginStore } from "@opensteer/database";
+import type { DefaultPluginRecord, PluginStore } from "@opensteer/database";
 import { packageFile } from "@opensteer/plugin-engine-app-templates";
-import type { PluginChange } from "@opensteer/protocol";
+import type { PluginCatalogEntryView } from "@opensteer/protocol";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 import { defaultPluginSources } from "./default-plugin-source.js";
 import type { SandboxFiles } from "./engine-protocol.js";
-import type { SandboxInstall, SandboxPart } from "./parts/sandbox-part.js";
+import type { PluginPublisher } from "./plugin-publisher.js";
 
 export interface DefaultPlugin {
   readonly key: string;
   readonly name: string;
+  readonly description: string;
+  /** What the catalog lists it by while the person does not have it. */
+  readonly catalogId: string;
   readonly files: SandboxFiles["files"];
+  /** The SHA-256 of its files: a Home that installed another source has a newer one to install. */
+  readonly digest: string;
 }
 
-/** A plugin the Home installs once, from its source in `apps/host/default-plugins/<key>`. */
-export function defaultPlugin(key: string, name: string): DefaultPlugin {
-  const files = defaultPluginSources[key];
-  if (!files) throw new Error(`This Host carries no source for the default plugin "${key}".`);
-  return {
-    key,
-    name,
-    files: files.map((file) => {
+/** A plugin the Home installs and keeps current, from its source in `apps/host/default-plugins/<key>`. */
+export function defaultPlugin(key: string, name: string, description: string): DefaultPlugin {
+  const source = defaultPluginSources[key];
+  if (!source) throw new Error(`This Host carries no source for the default plugin "${key}".`);
+  return shippedPlugin(
+    { key, name, description },
+    source.map((file) => {
       if (file.path !== "package.json") return file;
       // Like every app the Host generates, it declares the exact `apps` release this Host links.
       const manifest = JSON.parse(file.content) as {
@@ -29,22 +35,63 @@ export function defaultPlugin(key: string, name: string): DefaultPlugin {
       };
       return packageFile(manifest.name, manifest.dependencies);
     }),
+  );
+}
+
+export function shippedPlugin(
+  plugin: Pick<DefaultPlugin, "key" | "name" | "description">,
+  files: SandboxFiles["files"],
+): DefaultPlugin {
+  return {
+    ...plugin,
+    catalogId: `default:${plugin.key}`,
+    files,
+    digest: createHash("sha256").update(canonicalJson(files)).digest("hex"),
+  };
+}
+
+/** The defaults the person does not have, which they or an agent install again from the catalog. */
+export async function defaultCatalog(
+  defaults: readonly DefaultPlugin[],
+  plugins: Pick<PluginStore, "installedDefaults">,
+  owner: UserId,
+  search?: string,
+): Promise<DefaultPlugin[]> {
+  if (defaults.length === 0) return [];
+  const installed = await plugins.installedDefaults(owner);
+  const term = search?.trim().toLocaleLowerCase();
+  return defaults.filter(
+    ({ key, name, description }) =>
+      !installed.has(key) &&
+      (!term || `${name}\n${description}`.toLocaleLowerCase().includes(term)),
+  );
+}
+
+export function defaultCatalogEntry(plugin: DefaultPlugin): PluginCatalogEntryView {
+  return {
+    id: plugin.catalogId,
+    name: plugin.name,
+    description: plugin.description,
+    icon: null,
+    iconRef: null,
+    auth: [],
   };
 }
 
 interface DefaultPluginSeederOptions {
   readonly defaultPlugins: readonly DefaultPlugin[];
-  readonly plugins: Pick<
-    PluginStore,
-    "defaultPluginSettings" | "adoptDefaultPlugin" | "reserve" | "published" | "remove"
-  >;
-  readonly sandbox: Pick<SandboxPart, "install">;
-  readonly changed: (owner: UserId, change: PluginChange) => void;
+  readonly plugins: Pick<PluginStore, "defaultPluginSettings" | "get">;
+  readonly publisher: Pick<PluginPublisher, "publish">;
   readonly onError: (error: unknown) => void;
 }
 
 type Outcome = "settled" | "waiting" | "retry";
 
+/**
+ * Installs each default the Home ships and updates one nobody changed, through the publisher.
+ * Personal settings record what the Home installed: a removed default stays removed, and a
+ * version the person or an agent published stays theirs.
+ */
 export class DefaultPluginSeeder {
   readonly #options: DefaultPluginSeederOptions;
   readonly #drain: DeadlineDrain;
@@ -86,12 +133,12 @@ export class DefaultPluginSeeder {
       const { ownerId, defaultPlugins: recorded } = settings;
       let outcome: Outcome = "settled";
       for (const plugin of defaultPlugins) {
-        if (
-          Object.hasOwn(recorded, plugin.key) ||
-          (await plugins.adoptDefaultPlugin(ownerId, plugin.key))
-        )
+        const entry = recorded[plugin.key];
+        if (entry?.digest === plugin.digest) continue;
+        // Removed, or the person or an agent published a version of their own since.
+        if (entry && (await plugins.get(ownerId, entry.pluginId))?.activeVersion !== entry.version)
           continue;
-        if (!(await this.#install(ownerId, plugin))) outcome = "waiting";
+        if (!(await this.#publish(ownerId, plugin, entry))) outcome = "waiting";
       }
       this.#settled = outcome === "settled";
       return outcome;
@@ -101,55 +148,31 @@ export class DefaultPluginSeeder {
     }
   }
 
-  async #install(ownerId: UserId, plugin: DefaultPlugin): Promise<boolean> {
-    const { plugins, sandbox, changed, onError } = this.#options;
-    const key = {
-      ownerId,
-      callerKey: "home:default-plugins",
-      publishKey: plugin.key,
-      command: "plugins.install",
-    };
-    const reservation = await plugins.reserve({
-      ...key,
-      name: plugin.name,
-      namespace: plugin.key,
-      source: { origin: "default" },
-    });
-    if (reservation.kind === "replay") return true;
-    const { pluginId, nextVersion } = reservation;
-    let installed: SandboxInstall | undefined;
+  /** False when the engine can't build it now, which waits for the next wake. */
+  async #publish(owner: UserId, plugin: DefaultPlugin, entry?: DefaultPluginRecord) {
     try {
-      installed = await sandbox.install({
-        source: { kind: "files", files: plugin.files },
-        name: plugin.name,
-        key: JSON.stringify([key.callerKey, key.command, key.publishKey]),
-        commit: {
-          ...key,
-          pluginId,
-          nextVersion,
+      await this.#options.publisher.publish(
+        { owner, signal: this.#closing.signal },
+        {
+          type: "plugins.publish",
+          ...(entry ? { pluginId: entry.pluginId } : {}),
           name: plugin.name,
-          defaultPlugin: plugin.key,
+          parts: {},
+          // One publish for each step from the version the Home installed to the source it ships.
+          idempotencyKey: `default:${plugin.key}:${entry?.version ?? 0}:${plugin.digest}`,
         },
-        publisher: { subject: { kind: "person" }, homeSource: false },
-        signal: this.#closing.signal,
-      });
+        { files: plugin.files, defaultPlugin: { key: plugin.key, digest: plugin.digest } },
+      );
+      return true;
     } catch (error) {
-      // The version and ledger may have committed even if the engine lost its reply.
-      if (!(await plugins.published(key))) {
-        await plugins.remove(ownerId, pluginId, { draft: true });
-        if (error instanceof OpensteerError && error.reason === "plugin-engine-unavailable")
-          return false;
-        throw error;
-      }
-    }
-    if (installed?.status === "build-error") {
-      await plugins.remove(ownerId, pluginId, { draft: true });
-      onError(
-        new Error(`Could not build default plugin "${plugin.key}"`, { cause: installed.error }),
+      if (!(error instanceof OpensteerError)) throw error;
+      if (error.reason === "plugin-engine-unavailable") return false;
+      // A source this Host ships that does not build.
+      if (error.code !== "bad_request") throw error;
+      this.#options.onError(
+        new Error(`Could not build default plugin "${plugin.key}"`, { cause: error }),
       );
       return false;
     }
-    changed(ownerId, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
-    return true;
   }
 }

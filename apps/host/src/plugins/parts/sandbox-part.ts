@@ -19,6 +19,16 @@ export type SandboxSource =
   | { readonly kind: "catalog"; readonly id: string }
   | { readonly kind: "mcp" | "openapi" | "graphql"; readonly url: string; readonly name: string };
 
+export interface SandboxSourceFiles {
+  readonly files: SandboxFiles["files"];
+  /** Whether they hold the sandbox's own page, `ui/index.html`. */
+  readonly page: boolean;
+}
+
+export function sandboxSourceFiles(files: SandboxFiles["files"]): SandboxSourceFiles {
+  return { files, page: files.some(({ path }) => path === "ui/index.html") };
+}
+
 export type SandboxInstall =
   | { readonly status: "installed"; readonly warnings?: readonly string[] }
   | { readonly status: "build-error"; readonly error: Readonly<Record<string, unknown>> };
@@ -140,11 +150,10 @@ export class SandboxPart {
   }
 
   /** The folder's files, and whether they hold the sandbox's own page (`ui/index.html`). */
-  async source(directory: string): Promise<{ files: SandboxFiles["files"]; page: boolean }> {
+  async source(directory: string): Promise<SandboxSourceFiles> {
     if (!this.#options.folder)
       throw new OpensteerError({ code: "not_found", message: "Folder not found" });
-    const { files } = await this.#options.folder(directory);
-    return { files, page: files.some(({ path }) => path === "ui/index.html") };
+    return sandboxSourceFiles((await this.#options.folder(directory)).files);
   }
 
   /**

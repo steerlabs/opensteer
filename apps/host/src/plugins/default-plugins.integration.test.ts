@@ -8,15 +8,16 @@ import {
   startPrivateMachineHost,
   type PrivateMachineHost,
 } from "../runtime/private-machine-host.test-support.js";
-import { testRpcData } from "../server/test-host-api-request.js";
-import { DefaultPluginSeeder, type DefaultPlugin } from "./default-plugins.js";
+import { testResourceData, testRpcData } from "../server/test-host-api-request.js";
+import { DefaultPluginSeeder, shippedPlugin, type DefaultPlugin } from "./default-plugins.js";
 import { suggestionsDefaultPlugin } from "./default-plugins/suggestions.js";
-import { SandboxPart } from "./parts/sandbox-part.js";
+import { invalidPublication } from "./parts/sandbox-part.js";
 import { pluginFixture } from "./parts/server-runner.test-support.js";
-import { EngineHome, PagePlugins, sandboxHome } from "./plugin-publish.test-support.js";
+import type { PluginPublisher } from "./plugin-publisher.js";
+import { PagePlugins, sandboxHome } from "./plugin-publish.test-support.js";
 
 async function startHome(test: TestContext, defaultPlugins: readonly DefaultPlugin[] = []) {
-  const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
+  const { pluginFixtureRegistry } = await pluginFixture();
   const registry = await pluginFixtureRegistry();
   test.onTestFinished(() => registry.close());
   const database = await cloneTestDatabase("host");
@@ -31,11 +32,63 @@ async function startHome(test: TestContext, defaultPlugins: readonly DefaultPlug
     },
   });
   test.onTestFinished(() => host.close());
+  const plugins = new PluginStore(host.store.database);
   return {
     host,
-    fixtureFiles: pluginFixtureFiles(1),
-    plugins: new PluginStore(host.store.database),
+    plugins,
+    ledger: async () => (await plugins.defaultPluginSettings())?.defaultPlugins,
+    /** The Home's own publisher over its engine, as the seeder uses it. */
+    publisher: () =>
+      sandboxHome({
+        database: host.store.database,
+        agentHome: async () => host.agentHome,
+        service: host.runtime.plugins,
+      }).publisher,
   };
+}
+
+/** Suggestions as a later Host might ship it: the same plugin from other source. */
+function shippedAgain(mark: string, source = `\n// ${mark}\n`) {
+  return shippedPlugin(
+    suggestionsDefaultPlugin,
+    suggestionsDefaultPlugin.files.map((file) =>
+      file.path === "index.ts" && "content" in file
+        ? { ...file, content: `${file.content}${source}` }
+        : file,
+    ),
+  );
+}
+
+function seeder(
+  test: TestContext,
+  plugin: DefaultPlugin,
+  options: {
+    readonly plugins: PluginStore;
+    readonly publisher: Pick<PluginPublisher, "publish">;
+    readonly onError?: (error: unknown) => void;
+  },
+) {
+  const seeding = new DefaultPluginSeeder({
+    defaultPlugins: [plugin],
+    plugins: options.plugins,
+    publisher: options.publisher,
+    onError: options.onError ?? vi.fn(),
+  });
+  test.onTestFinished(() => seeding.close());
+  return seeding;
+}
+
+async function waitForLedger(
+  ledger: () => Promise<Record<string, { pluginId: string }> | undefined>,
+) {
+  return vi.waitFor(
+    async () => {
+      const id = (await ledger())?.suggestions?.pluginId;
+      if (!id) throw new Error("Suggestions has no ledger entry");
+      return id;
+    },
+    { timeout: 90_000 },
+  );
 }
 
 function suggestionsCall(host: PrivateMachineHost, pluginId: string) {
@@ -46,7 +99,7 @@ function suggestionsCall(host: PrivateMachineHost, pluginId: string) {
     const { result } = await testRpcData(
       host.origin,
       "plugins.call",
-      { pluginId, version: 1, tool, input, idempotencyKey: randomUUID() },
+      { pluginId, tool, input, idempotencyKey: randomUUID() },
       { headers: host.ownerHeaders },
     );
     const envelope = result as {
@@ -59,20 +112,20 @@ function suggestionsCall(host: PrivateMachineHost, pluginId: string) {
   };
 }
 
-it("seeds Suggestions once and serves its tools, data notices and idle inventory", async (test) => {
-  const { host, plugins } = await startHome(test, [suggestionsDefaultPlugin]);
+it("seeds Suggestions once, keeps a removal through a newer source, and installs it again from the catalog", async (test) => {
+  const { host, plugins, ledger } = await startHome(test, [suggestionsDefaultPlugin]);
   const { ownerId, origin, ownerHeaders } = host;
   const auth = { headers: ownerHeaders };
-  const list = (id?: string) =>
-    testRpcData(origin, "plugins.installed.list", id === undefined ? {} : { pluginId: id }, auth);
-  const pluginId = await vi.waitFor(
-    async () => {
-      const id = (await plugins.defaultPluginSettings())?.defaultPlugins.suggestions?.pluginId;
-      if (!id) throw new Error("Suggestions has no ledger entry");
-      return id;
-    },
-    { timeout: 90_000 },
-  );
+  const list = (pluginId?: string) =>
+    testRpcData(origin, "plugins.installed.list", pluginId ? { pluginId } : {}, auth);
+  const pluginId = await waitForLedger(ledger);
+  expect(await ledger()).toEqual({
+    suggestions: { pluginId, version: 1, digest: suggestionsDefaultPlugin.digest },
+  });
+  // Clients find it by the ID the Home recorded, in the Personal settings they already read.
+  expect((await testResourceData(origin, "settings", auth)).settings?.defaultPlugins).toEqual({
+    suggestions: pluginId,
+  });
   expect((await list(pluginId)).plugins).toMatchObject([
     { id: pluginId, name: "Suggestions", version: 1 },
   ]);
@@ -150,68 +203,116 @@ it("seeds Suggestions once and serves its tools, data notices and idle inventory
     { type: "plugins.remove", pluginId, idempotencyKey: randomUUID() },
     auth,
   );
-  const install = vi.fn<SandboxPart["install"]>();
-  const seeder = new DefaultPluginSeeder({
-    defaultPlugins: [suggestionsDefaultPlugin],
-    plugins,
-    sandbox: { install },
-    changed: vi.fn(),
-    onError: vi.fn(),
-  });
-  test.onTestFinished(() => seeder.close());
-  expect(await seeder.reconcile()).toBe("settled");
-  expect(await seeder.reconcile()).toBe("settled");
-  expect(install).not.toHaveBeenCalled();
+  const recorded = await ledger();
+  // A removal stays, even when the Home ships a newer source.
+  const publish = vi.fn<PluginPublisher["publish"]>();
+  const seeding = seeder(test, shippedAgain("newer"), { plugins, publisher: { publish } });
+  expect(await seeding.reconcile()).toBe("settled");
+  expect(await seeding.reconcile()).toBe("settled");
+  expect(publish).not.toHaveBeenCalled();
   expect((await list(pluginId)).plugins).toEqual([]);
-  expect((await plugins.defaultPluginSettings())?.defaultPlugins).toEqual({
-    suggestions: { pluginId },
-  });
-}, 120_000);
+  expect(await ledger()).toEqual(recorded);
 
-it("adopts the owner's Suggestions slug without replacing its version or source", async (test) => {
-  const { host, plugins, fixtureFiles } = await startHome(test);
-  const { ownerId, store } = host;
-  const { commit, publisher } = await new EngineHome(store.database, ownerId).publication(
-    "Suggestions",
+  // The way back: the catalog lists the default the person does not have, first.
+  const entry = {
+    id: suggestionsDefaultPlugin.catalogId,
+    name: "Suggestions",
+    description: suggestionsDefaultPlugin.description,
+    icon: null,
+    iconRef: null,
+    auth: [],
+  };
+  expect((await testRpcData(origin, "plugins.catalog.list", {}, auth)).items[0]).toEqual(entry);
+  expect(await testRpcData(origin, "plugins.catalog.get", { catalogId: entry.id }, auth)).toEqual(
+    entry,
   );
-  const sandbox = new SandboxPart({ service: host.runtime.plugins });
+  const install = () =>
+    host.api["commands.dispatch"]({
+      type: "plugins.install",
+      source: { kind: "catalog", catalogId: entry.id },
+      idempotencyKey: randomUUID(),
+    });
+  const installed = await install();
+  if (!installed.ok) throw new Error(installed.error.message);
+  const reinstalled = await waitForLedger(async () => {
+    const entries = await ledger();
+    return entries?.suggestions?.pluginId === pluginId ? undefined : entries;
+  });
+  expect(installed.data).toMatchObject({
+    type: "plugins.install",
+    result: { status: "installed", pluginId: reinstalled },
+  });
+  expect(await ledger()).toEqual({
+    suggestions: { pluginId: reinstalled, version: 1, digest: suggestionsDefaultPlugin.digest },
+  });
+  expect((await testResourceData(origin, "settings", auth)).settings?.defaultPlugins).toEqual({
+    suggestions: reinstalled,
+  });
+  expect(await suggestionsCall(host, reinstalled)("get")).toEqual({
+    setup: "offered",
+    items: [],
+  });
   expect(
-    await sandbox.install({
-      source: { kind: "files", files: fixtureFiles },
-      name: "Suggestions",
-      key: randomUUID(),
-      commit,
-      publisher,
-    }),
-  ).toMatchObject({ status: "installed" });
-  const original = await plugins.get(ownerId, commit.pluginId);
-  expect(original).toMatchObject({ namespace: "suggestions", activeVersion: 1 });
-  expect((await plugins.defaultPluginSettings())?.defaultPlugins).toEqual({});
-  const install = vi.fn<SandboxPart["install"]>();
-  const seeder = new DefaultPluginSeeder({
-    defaultPlugins: [suggestionsDefaultPlugin],
-    plugins,
-    sandbox: { install },
-    changed: vi.fn(),
-    onError: vi.fn(),
-  });
-  test.onTestFinished(() => seeder.close());
-  seeder.wake();
-  await seeder.idle();
-  expect(seeder.settled).toBe(true);
-  expect(install).not.toHaveBeenCalled();
-  expect((await plugins.defaultPluginSettings())?.defaultPlugins).toEqual({
-    suggestions: { pluginId: commit.pluginId },
-  });
-  expect(await plugins.get(ownerId, commit.pluginId)).toEqual(original);
-}, 120_000);
+    (await testRpcData(origin, "plugins.catalog.list", {}, auth)).items.map(({ id }) => id),
+  ).not.toContain(entry.id);
+  const again = await install();
+  expect(again.ok).toBe(false);
+  if (!again.ok) expect(again.error).toMatchObject({ code: "conflict" });
+  expect((await list()).plugins?.map(({ id }) => id)).toEqual([other, reinstalled]);
+}, 180_000);
 
-it("cleans up drafts on engine refusal and only backs off for retryable failures", async (test) => {
-  const { host, plugins } = await startHome(test);
+it("updates a default nobody changed and keeps a version the person published", async (test) => {
+  const { host, plugins, ledger, publisher } = await startHome(test, [suggestionsDefaultPlugin]);
+  const pluginId = await waitForLedger(ledger);
+  const active = async () => (await plugins.get(host.ownerId, pluginId))?.activeVersion;
+
+  const newer = shippedAgain("newer");
+  expect(await seeder(test, newer, { plugins, publisher: publisher() }).reconcile()).toBe(
+    "settled",
+  );
+  expect(await active()).toBe(2);
+  expect(await ledger()).toEqual({ suggestions: { pluginId, version: 2, digest: newer.digest } });
+  expect(await suggestionsCall(host, pluginId)("get")).toEqual({ setup: "offered", items: [] });
+
+  // The person publishes their own version: the Home records nothing for it.
+  await publisher().publish(
+    { owner: host.ownerId },
+    { type: "plugins.publish", pluginId, name: "Suggestions", parts: {}, idempotencyKey: "mine" },
+    { files: shippedAgain("mine").files },
+  );
+  expect(await active()).toBe(3);
+  const theirs = await ledger();
+  expect(theirs).toEqual({ suggestions: { pluginId, version: 2, digest: newer.digest } });
+
+  const publish = vi.fn<PluginPublisher["publish"]>();
+  const later = shippedAgain("later");
+  expect(await seeder(test, later, { plugins, publisher: { publish } }).reconcile()).toBe(
+    "settled",
+  );
+  expect(publish).not.toHaveBeenCalled();
+  // The commit holds the same rule for a publish that read before the person's version landed.
+  await expect(
+    publisher().publish(
+      { owner: host.ownerId },
+      {
+        type: "plugins.publish",
+        pluginId,
+        name: "Suggestions",
+        parts: {},
+        idempotencyKey: "raced",
+      },
+      { files: later.files, defaultPlugin: { key: "suggestions", digest: later.digest } },
+    ),
+  ).rejects.toThrow();
+  expect(await active()).toBe(3);
+  expect(await ledger()).toEqual(theirs);
+}, 240_000);
+
+it("waits on an engine refusal or a build failure, leaving no draft, and backs off on other failures", async (test) => {
+  const { host, plugins, ledger, publisher } = await startHome(test);
   const failure = new Error("Engine connection was interrupted");
-  const install = vi
-    .fn<SandboxPart["install"]>()
-    .mockResolvedValueOnce({ status: "build-error", error: { message: "Invalid source" } })
+  const publish = vi
+    .fn<PluginPublisher["publish"]>()
     .mockRejectedValueOnce(
       new OpensteerError({
         code: "conflict",
@@ -219,21 +320,38 @@ it("cleans up drafts on engine refusal and only backs off for retryable failures
         message: "Plugin engine is unavailable",
       }),
     )
+    .mockRejectedValueOnce(invalidPublication("Invalid source"))
     .mockRejectedValueOnce(failure);
   const onError = vi.fn();
-  const seeder = new DefaultPluginSeeder({
-    defaultPlugins: [suggestionsDefaultPlugin],
+  const seeding = seeder(test, suggestionsDefaultPlugin, {
     plugins,
-    sandbox: { install },
-    changed: vi.fn(),
+    publisher: { publish },
     onError,
   });
-  test.onTestFinished(() => seeder.close());
   for (const outcome of ["waiting", "waiting", "retry"]) {
-    expect(await seeder.reconcile()).toBe(outcome);
-    expect(await plugins.drafts(host.ownerId)).toEqual([]);
-    expect((await plugins.defaultPluginSettings())?.defaultPlugins).toEqual({});
+    expect(await seeding.reconcile()).toBe(outcome);
+    expect(await ledger()).toEqual({});
   }
-  expect(seeder.settled).toBe(false);
+  expect(publish.mock.calls[0]?.[1]).toEqual({
+    type: "plugins.publish",
+    name: "Suggestions",
+    parts: {},
+    idempotencyKey: `default:suggestions:0:${suggestionsDefaultPlugin.digest}`,
+  });
+  expect(seeding.settled).toBe(false);
   expect(onError.mock.calls).toEqual([[expect.any(Error)], [failure]]);
-});
+
+  // A source that does not build leaves no draft behind.
+  const broken = vi.fn();
+  const brokenSource = shippedAgain("broken", "\nexport const broken = ;\n");
+  expect(
+    await seeder(test, brokenSource, {
+      plugins,
+      publisher: publisher(),
+      onError: broken,
+    }).reconcile(),
+  ).toBe("waiting");
+  expect(broken).toHaveBeenCalledWith(expect.any(Error));
+  expect(await plugins.drafts(host.ownerId)).toEqual([]);
+  expect(await ledger()).toEqual({});
+}, 180_000);

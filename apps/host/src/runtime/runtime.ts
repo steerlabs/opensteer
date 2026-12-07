@@ -47,7 +47,11 @@ import { PluginPages } from "../plugins/plugin-page-gateway.js";
 import { PluginCatalogue } from "../plugins/plugin-catalogue.js";
 import { PluginHosting } from "../plugins/plugin-hosting.js";
 import { PluginPublisher } from "../plugins/plugin-publisher.js";
-import { DefaultPluginSeeder, type DefaultPlugin } from "../plugins/default-plugins.js";
+import {
+  defaultCatalog,
+  DefaultPluginSeeder,
+  type DefaultPlugin,
+} from "../plugins/default-plugins.js";
 import { PagesPart } from "../plugins/parts/pages-part.js";
 import { SandboxPart } from "../plugins/parts/sandbox-part.js";
 import { ServerPart } from "../plugins/parts/server-part.js";
@@ -4282,6 +4286,7 @@ export async function createHostRuntime(
       server: servers,
       hosting,
       connections: connectionStore,
+      defaultPlugins: options.defaultPlugins ?? [],
       agentHome: agentHomeFolder,
       deviceRunner: async (deviceId) =>
         (await integrationPlatformStore.getDeviceSelfRunnerId(deviceId)) ?? undefined,
@@ -4298,11 +4303,12 @@ export async function createHostRuntime(
     await personalDeploymentOwner(database)
       .then((owner) => publisher.collectGarbage(owner))
       .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
+    const listDefaults = (owner: UserId, search?: string) =>
+      defaultCatalog(options.defaultPlugins ?? [], pluginStore, owner, search);
     defaultPluginsSeeder = new DefaultPluginSeeder({
       defaultPlugins: options.defaultPlugins ?? [],
       plugins: pluginStore,
-      sandbox: sandboxPart,
-      changed: pluginsChanged,
+      publisher,
       onError: (error) => app.log.error({ err: error }, "Default plugin provisioning failed"),
     });
     const pluginTools = new PluginToolHandlers({
@@ -4317,6 +4323,7 @@ export async function createHostRuntime(
       removed: pluginRevoked,
       changed: pluginsChanged,
       owner: () => pluginOwnerApi,
+      defaultCatalog: listDefaults,
       exportFiles: async (caller, directory, source, authorize, signal) => {
         requirePluginRun(caller);
         await exportPluginSource(files, directory, source.files, authorize, signal);
@@ -4327,6 +4334,7 @@ export async function createHostRuntime(
       publisher,
       catalogue,
       plugins: pluginStore,
+      defaultCatalog: listDefaults,
       hosting,
       server: servers,
       connections: connectionStore,

@@ -43,7 +43,10 @@ it("pages an agent's plugin list once over every entry while names change betwee
 
 const caller = { kind: "run", userId: "user_1" } as unknown as AgentCaller;
 
-function catalogTool(page: { items: unknown[]; cursor: string | null; feed: { status: string } }) {
+function catalogTool(
+  page: { items: unknown[]; cursor: string | null; feed: { status: string } },
+  defaultCatalog?: PluginToolHandlers["options"]["defaultCatalog"],
+) {
   const service = { catalogList: vi.fn(async () => page) };
   const handlers = new PluginToolHandlers({
     service,
@@ -51,9 +54,14 @@ function catalogTool(page: { items: unknown[]; cursor: string | null; feed: { st
       admit: () => ({ caller: "run", mode: "automatic" }),
       scoped: (_caller: unknown, work: () => unknown) => work(),
     },
+    ...(defaultCatalog ? { defaultCatalog } : {}),
   } as unknown as PluginToolHandlers["options"]).handlers();
-  return () =>
-    handlers.opensteer_plugin_catalog!({ caller, input: { search: "mail" }, operationKey: "k" });
+  return (cursor?: string) =>
+    handlers.opensteer_plugin_catalog!({
+      caller,
+      input: { search: "mail", ...(cursor ? { cursor } : {}) },
+      operationKey: "k",
+    });
 }
 
 describe("opensteer_plugin_catalog", () => {
@@ -74,6 +82,40 @@ describe("opensteer_plugin_catalog", () => {
       items: [{ id: "mail", name: "Mail", description: "Send mail", accounts: ["API key"] }],
       cursor: null,
     });
+  });
+
+  it("lists a default the person removed first, on the first page, even when the feed can't be read", async () => {
+    const shipped = {
+      key: "mail",
+      name: "Mail",
+      description: "Mail for your Home",
+      catalogId: "default:mail",
+      files: [],
+      digest: "0".repeat(64),
+    };
+    const defaultCatalog = vi.fn(async () => [shipped]);
+    const listed = {
+      id: "default:mail",
+      name: "Mail",
+      description: "Mail for your Home",
+      accounts: [],
+    };
+    const listedFeed = catalogTool(
+      { items: [], cursor: null, feed: { status: "listed" } },
+      defaultCatalog,
+    );
+    expect(await listedFeed()).toEqual({ items: [listed], cursor: null });
+    expect(await listedFeed("next")).toEqual({ items: [], cursor: null });
+    const unread = catalogTool(
+      { items: [], cursor: null, feed: { status: "unavailable" } },
+      defaultCatalog,
+    );
+    expect(await unread()).toEqual({ items: [listed], cursor: null });
+    await expect(unread("next")).rejects.toThrow();
+    expect(defaultCatalog.mock.calls).toEqual([
+      ["user_1", "mail"],
+      ["user_1", "mail"],
+    ]);
   });
 
   it("refuses with a typed reason to retry when the feed can't be read, never an empty list", async () => {

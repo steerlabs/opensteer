@@ -47,7 +47,7 @@ import {
   type RunnerId,
   type ThreadId,
 } from "@opensteer/core";
-import type { DatabaseSchema, PluginStaticPages } from "./schema.js";
+import type { DatabaseSchema, DefaultPluginRecord, PluginStaticPages } from "./schema.js";
 import { idempotencyConflict, jsonValue } from "./store-primitives.js";
 
 async function renamePluginRecord(
@@ -151,7 +151,6 @@ export interface PluginInventoryCursor {
 export interface PluginInventoryInput {
   readonly hasPage?: boolean;
   readonly query?: string;
-  readonly slug?: string;
   readonly cursor?: PluginInventoryCursor;
   readonly limit: number;
   readonly pluginIds?: readonly string[];
@@ -212,7 +211,8 @@ export interface PluginCommitInput extends PluginParts {
   readonly namespace?: string | null;
   readonly description?: string | null;
   readonly source?: Readonly<Record<string, unknown>>;
-  readonly defaultPlugin?: string;
+  /** The default plugin this version installs or updates, which the commit records. */
+  readonly defaultPlugin?: { readonly key: string; readonly digest: string };
   readonly threadId?: ThreadId | null;
   readonly runId?: RunId | null;
   readonly author?: "catalog" | "agent";
@@ -530,23 +530,47 @@ type PublishKey = Pick<
 const draftKey = (input: Pick<PublishKey, "callerKey" | "publishKey" | "command">) =>
   JSON.stringify([input.callerKey, input.publishKey, ...(input.command ? [input.command] : [])]);
 
-/** A default's ledger entry outlives its plugin and can only be written once. */
+/**
+ * Records the default plugin a version installs or updates. A default goes onto a new plugin
+ * when the Home never installed it or its plugin was removed, and onto its plugin only while the
+ * active version is still the one the Home installed: one anybody else published stays theirs.
+ */
 async function recordDefaultPlugin(
   tx: Transaction<DatabaseSchema>,
-  owner: UserId,
-  key: string,
-  pluginId: string,
+  plugin: { readonly id: string; readonly ownerId: UserId; readonly activeVersion: number | null },
+  version: number,
+  entry: NonNullable<PluginCommitInput["defaultPlugin"]>,
 ) {
-  const result = await tx
+  const settings = await tx
+    .selectFrom("personalSettings")
+    .select("defaultPlugins")
+    .where("singletonKey", "=", "personal")
+    .where("ownerId", "=", plugin.ownerId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!settings) throw versionChanged();
+  const recorded = settings.defaultPlugins[entry.key];
+  const untouched = recorded?.pluginId === plugin.id && plugin.activeVersion === recorded.version;
+  const fresh =
+    plugin.activeVersion === null &&
+    (!recorded ||
+      !(await tx
+        .selectFrom("plugins")
+        .select("id")
+        .where("id", "=", recorded.pluginId)
+        .where("deleting", "=", false)
+        .executeTakeFirst()));
+  if (!untouched && !fresh) throw versionChanged();
+  const record: DefaultPluginRecord = { pluginId: plugin.id, version, digest: entry.digest };
+  await tx
     .updateTable("personalSettings")
     .set({
-      defaultPlugins: sql`jsonb_set(default_plugins, array[${key}]::text[], jsonb_build_object('pluginId', ${pluginId}::text))`,
+      defaultPlugins: sql`jsonb_set(default_plugins, array[${entry.key}]::text[], ${JSON.stringify(record)}::jsonb)`,
     })
     .where("singletonKey", "=", "personal")
-    .where("ownerId", "=", owner)
-    .where(sql<boolean>`not (default_plugins ? ${key})`)
-    .executeTakeFirst();
-  return result.numUpdatedRows === 1n;
+    .execute();
+  // Clients find a default's plugin by the ID the Home recorded, in Personal settings.
+  activePersonalMutation(tx)?.bumpResource("settings");
 }
 
 export class PluginStore {
@@ -564,22 +588,16 @@ export class PluginStore {
       .executeTakeFirst();
   }
 
-  /** Adopts an installed plugin under the same fence that serializes publishes and removals. */
-  async adoptDefaultPlugin(owner: UserId, key: string): Promise<boolean> {
-    return commitPersonalMutation(this.database, async (tx) => {
-      const settings = await new PluginStore(tx).defaultPluginSettings();
-      if (settings?.ownerId !== owner) return false;
-      if (Object.hasOwn(settings.defaultPlugins, key)) return true;
-      const plugin = await tx
-        .selectFrom("plugins")
-        .select("id")
-        .where("ownerId", "=", owner)
-        .where("namespace", "=", key)
-        .where("deleting", "=", false)
-        .where("activeVersion", "is not", null)
-        .executeTakeFirst();
-      return plugin ? recordDefaultPlugin(tx, owner, key, plugin.id) : false;
-    });
+  /** The keys of the defaults the Home installed whose plugin the person still has. */
+  async installedDefaults(owner: UserId): Promise<ReadonlySet<string>> {
+    const { rows } = await sql<{ key: string }>`
+      select entry.key from personal_settings settings
+      cross join lateral jsonb_each(settings.default_plugins) entry
+      join plugins plugin on plugin.id = entry.value->>'pluginId'
+        and plugin.owner_id = settings.owner_id and not plugin.deleting
+      where settings.singleton_key = 'personal' and settings.owner_id = ${owner}
+    `.execute(this.database);
+    return new Set(rows.map(({ key }) => key));
   }
 
   /** The receipt of the publish a caller made under a key, once it committed. It only reads. */
@@ -696,11 +714,6 @@ export class PluginStore {
           code: "conflict",
           message: "The plugin's server generation is not staged.",
         });
-      if (
-        input.defaultPlugin !== undefined &&
-        !(await recordDefaultPlugin(tx, input.ownerId, input.defaultPlugin, input.pluginId))
-      )
-        throw versionChanged();
       const bind = await this.#prepareBinding(tx, input);
       const before = await tx
         .selectFrom("plugins")
@@ -713,6 +726,7 @@ export class PluginStore {
       if (plugin.latestVersion + 1 !== input.nextVersion) throw versionChanged();
       if (!plugin.activeVersion && plugin.creationKey !== draftKey(input)) throw versionChanged();
       const version = plugin.latestVersion + 1;
+      if (input.defaultPlugin) await recordDefaultPlugin(tx, plugin, version, input.defaultPlugin);
       const name = pluginName(input.name);
       const priorPlacement = await new PluginServerStore(tx).get(input.ownerId, input.pluginId);
       if (
@@ -1005,7 +1019,6 @@ export class PluginStore {
       const pattern = input.query.replace(/[\\%_]/gu, (char) => `\\${char}`);
       query = query.where("plugin.name", "ilike", `%${pattern}%`);
     }
-    if (input.slug !== undefined) query = query.where("plugin.namespace", "=", input.slug);
     if (input.cursor)
       query = query.where(
         sql<boolean>`(lower(plugin.name), plugin.id) > (${input.cursor.name}, ${input.cursor.id})`,
