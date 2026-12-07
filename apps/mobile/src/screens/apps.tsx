@@ -3,12 +3,9 @@ import {
   appFacts,
   appNoticeTitle,
   appOrigin,
-  appServerControls,
   appStatus,
   markColorPaint,
-  mutationIdempotencyKey,
   sameAppOrigin,
-  type AppAction,
   type AppStatus,
   type HostClient,
   type HostSnapshot,
@@ -141,7 +138,7 @@ function AppsForReader(props: {
                 ) : (
                   <ActionLine
                     key={notice.pluginId}
-                    line={failedLine(notice.name, notice.action, () => {
+                    line={failedLine(notice.name, () => {
                       void list.reload();
                       list.dismissFailure(notice.pluginId);
                     })}
@@ -170,14 +167,14 @@ function AppsForReader(props: {
         renderItem={({ item }) => (
           <AppCard
             app={item}
-            failed={state.failures.get(item.id)?.action ?? null}
+            failed={state.failures.has(item.id)}
             hostClient={hostClient}
             list={list}
             now={now}
             onOpenSettings={openSettings}
             onOpenTab={openTab}
             onOpenThread={openThread}
-            pending={state.pending.get(item.id) ?? null}
+            opening={state.pending.has(item.id)}
           />
         )}
       />
@@ -185,24 +182,15 @@ function AppsForReader(props: {
   );
 }
 
-const doneWords: Record<AppAction, string> = {
-  rename: "renamed",
-  start: "started",
-  stop: "stopped",
-  delete: "deleted",
-  open: "opened",
-};
-
 /**
- * An action that didn't come back as done. The list keeps no reason that is safe to show, so it
- * says only that it couldn't confirm; Check reads the list again, which shows the app as it is.
+ * When an open couldn't be confirmed, Check refreshes the list.
  */
-function failedLine(name: string, action: AppAction, check: () => void): ActionLineValue {
+function failedLine(name: string, check: () => void): ActionLineValue {
   return {
-    key: `${action}:${name}`,
+    key: `open:${name}`,
     text: presentClientIssue({
       code: "unconfirmed",
-      happened: `“${name}” was ${doneWords[action]}`,
+      happened: `“${name}” was opened`,
     }).title,
     tone: "muted",
     link: { label: "Check", onPress: check },
@@ -220,14 +208,14 @@ const dotTone: Record<AppStatus["tone"], "green" | "amber" | "red" | "muted" | "
 
 /**
  * One app: its face and name open its page; one line says what its server is doing and when it
- * last changed, and a stopped server offers Start beside it. Under it, the chat that published it
- * when there is one, and the plugin in Settings, where it is managed. A plugin published without
+ * last changed. Under it, the chat that published it when there is one, and the plugin in
+ * Settings, where its server can be started. A plugin published without
  * a chat, as a connected agent publishes, shows no chat line.
  */
 const AppCard = memo(function AppCard(props: {
   readonly app: PluginSummaryView;
-  /** The last action whose answer never came, kept until the next action or Check. */
-  readonly failed: AppAction | null;
+  /** An open that couldn't be confirmed, kept until the next open or Check. */
+  readonly failed: boolean;
   readonly hostClient: HostClient;
   readonly list: PluginsList;
   /** The minute clock, so "Updated 5m ago" stays true. */
@@ -235,10 +223,9 @@ const AppCard = memo(function AppCard(props: {
   readonly onOpenSettings: (pluginId: string) => void;
   readonly onOpenTab: (tabId: Parameters<typeof tabRoute>[1]) => void;
   readonly onOpenThread: (threadId: string) => void;
-  readonly pending: AppAction | null;
+  readonly opening: boolean;
 }): ReactNode {
-  const { app, hostClient, list } = props;
-  const busy = props.pending !== null;
+  const { app, hostClient, list, opening } = props;
   const computerId = app.server?.computerId ?? null;
   // Which computer runs it is worth saying only once there is more than one.
   const selectComputer = useCallback(
@@ -257,8 +244,7 @@ const AppCard = memo(function AppCard(props: {
   );
   // The chat that published it, by its title; it lends the app its mark.
   const origin = useHostSelector(hostClient, selectOrigin, sameAppOrigin);
-  const status = appStatus(app, props.pending);
-  const run = appServerControls(app);
+  const status = appStatus(app, opening ? "open" : null);
   const cover = appCover(app, origin?.mark ?? null);
   const paint = markColorPaint[cover.color];
   const line = appFacts(app, { computer, now: new Date(props.now) });
@@ -267,22 +253,14 @@ const AppCard = memo(function AppCard(props: {
       const tab = await hostClient.openTab({ kind: "plugin", pluginId: app.id });
       props.onOpenTab(tab.tabId);
     });
-  const start = () =>
-    void list.track(app.id, "start", () =>
-      hostClient.dispatch({
-        type: "plugins.server.start",
-        pluginId: app.id,
-        idempotencyKey: mutationIdempotencyKey("plugins.server.start"),
-      }),
-    );
   return (
     <View style={styles.row}>
       <View style={styles.head}>
         <Pressable
           accessibilityLabel={`Open ${app.name}`}
           accessibilityRole="button"
-          accessibilityState={{ busy, disabled: busy }}
-          disabled={busy}
+          accessibilityState={{ busy: opening, disabled: opening }}
+          disabled={opening}
           onPress={open}
           style={({ pressed }) => [styles.opener, pressed ? styles.pressed : null]}
         >
@@ -315,14 +293,6 @@ const AppCard = memo(function AppCard(props: {
             </View>
           </View>
         </Pressable>
-        {run.start && !busy ? (
-          <SecondaryButton
-            accessibilityLabel={`Start ${app.name}`}
-            compact
-            label="Start"
-            onPress={start}
-          />
-        ) : null}
       </View>
       <View style={[styles.links, styles.under]}>
         {taskId === null ? null : (
@@ -349,14 +319,14 @@ const AppCard = memo(function AppCard(props: {
           </AppText>
         </Pressable>
       </View>
-      {props.failed === null ? null : (
+      {props.failed ? (
         <ActionLine
-          line={failedLine(app.name, props.failed, () => {
+          line={failedLine(app.name, () => {
             void list.reload();
             list.dismissFailure(app.id);
           })}
         />
-      )}
+      ) : null}
     </View>
   );
 });

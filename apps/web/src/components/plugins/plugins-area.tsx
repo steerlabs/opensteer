@@ -142,13 +142,17 @@ function InstalledPlugins() {
           {pluginInstalledGroups(plugins).map((group) => (
             <section className="settings-group" key={group.id}>
               <h2 className="settings-group__title">{group.title}</h2>
-              <div
-                className={`card${group.id === "attention" ? " settings-plugin-attention" : ""}`}
+              <ul
+                aria-label={group.title}
+                className={`card plugins-installed-list${group.id === "attention" ? " settings-plugin-attention" : ""}`}
+                role="list"
               >
                 {group.plugins.map((plugin) => (
-                  <InstalledRow key={plugin.id} plugin={plugin} />
+                  <li key={plugin.id}>
+                    <InstalledRow plugin={plugin} />
+                  </li>
                 ))}
-              </div>
+              </ul>
             </section>
           ))}
           <SettingsError message={readWords(installed.moreError)} />

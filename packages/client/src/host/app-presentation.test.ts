@@ -90,10 +90,10 @@ const live = { sourceVersion: 1, deployedAt: at };
 describe("app presentation", () => {
   it("says a server's state, an action under way before it, and nothing for an idle page", () => {
     expect(appStatus(plugin(), null)).toBeNull();
-    expect(appStatus(plugin(), "rename")).toEqual({ label: "Renaming…", tone: "busy" });
+    expect(appStatus(plugin(), "open")).toEqual({ label: "Opening…", tone: "busy" });
     expect(appStatus(server("running", "running"), null)).toEqual({ label: "Running", tone: "ok" });
     expect(appStatus(server("offline", "running"), null)?.tone).toBe("warn");
-    expect(appStatus(server("running", "running"), "stop")?.label).toBe("Stopping…");
+    expect(appStatus(server("stopped", "stopped"), null)?.label).toBe("Stopped");
   });
 
   it("offers Stop while a server is wanted running, and Start when it is not or it failed", () => {

@@ -10,11 +10,10 @@ import { unwrapRpcResult } from "./host-session-client.js";
 import { clientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import { pagedListBound } from "../reads/paged-list.js";
 
-export type AppAction = "rename" | "start" | "stop" | "delete" | "open";
+export type AppAction = "open";
 /**
- * An action on a plugin the list no longer shows, such as a Delete the Host
- * withdrew from the list before it could say how it ended. `message` is null
- * while it is still pending.
+ * An open on a plugin the list no longer shows. `message` is null while the
+ * open is still pending.
  */
 export interface AppActionNotice {
   readonly pluginId: string;
@@ -77,25 +76,11 @@ const initial: PluginsListState = {
   notices: [],
 };
 
-const pendingWords: Record<AppAction, string> = {
-  rename: "Renaming",
-  start: "Starting",
-  stop: "Stopping",
-  delete: "Deleting",
-  open: "Opening",
-};
-const failedWords: Record<AppAction, string> = {
-  rename: "renamed",
-  start: "started",
-  stop: "stopped",
-  delete: "deleted",
-  open: "opened",
-};
-/** One line naming a notice's plugin and action, the same on every surface. */
+/** One line naming the plugin being opened, the same on every surface. */
 export function appNoticeTitle(notice: AppActionNotice): string {
   return notice.message === null
-    ? `${pendingWords[notice.action]} “${notice.name}”…`
-    : `“${notice.name}” could not be ${failedWords[notice.action]}`;
+    ? `Opening “${notice.name}”…`
+    : `“${notice.name}” could not be opened`;
 }
 
 function message(error: unknown): string {
@@ -188,7 +173,7 @@ export class PluginsList {
       if (this.#pageRequest === request) this.#pageRequest = null;
     }
   }
-  /** Runs one per-plugin action (such as opening its tab) with shared pending and failure display. */
+  /** Opens a plugin once at a time, with shared pending and failure display. */
   async track(pluginId: string, action: AppAction, run: () => Promise<unknown>): Promise<boolean> {
     if (this.#state.pending.has(pluginId)) return false;
     this.#names.set(
