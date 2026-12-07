@@ -68,7 +68,7 @@ describe("Settings on a phone", () => {
     ).toEqual([
       "ChromeYour Chrome and the sites agents can sign in to",
       "Browser profilesSeparate browsers with their own sign-ins",
-      "PasswordsKept on Mac mini",
+      "PasswordsKept on each Mac",
     ]);
     await act(async () => rowTitled("Passwords")?.click());
     expect(onPasswordsAction).toHaveBeenCalledOnce();
@@ -147,8 +147,8 @@ async function render(overrides: Partial<SettingsFormProps>): Promise<void> {
     onPasswordsAction: vi.fn(),
     onPreferenceChange: vi.fn(),
     passwords: {
-      body: "Passwords are kept in the Opensteer app on Mac mini. Set them up and manage them there.",
-      detail: "Kept on Mac mini",
+      body: "Each Mac keeps its own saved logins and cards in its Opensteer app.",
+      detail: "Kept on each Mac",
       facts: [],
       title: "Passwords",
     },

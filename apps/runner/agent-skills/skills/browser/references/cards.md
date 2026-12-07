@@ -1,6 +1,6 @@
 # Saved payment cards
 
-At checkout, call `card_request` (`site`, `reason`, `tabId`). Cards work only in the Home computer's browser — refuse native apps and other devices (`main-browser-required` is this restriction, not a needed update).
+At checkout, call `card_request` (`site`, `reason`, `tabId`). Each Mac keeps its own saved cards, and a card fills only in a browser on that Mac — refuse native apps. `no-passwords-in-this-browser` means this tab's browser is not on a Mac with Opensteer Passwords (a Cloud Computer or Linux browser); it is this restriction, not a needed update.
 
 - `pending` grants nothing (don't poll, resubmit, or work around). Declined ends this attempt; expired needs a fresh request. On `no-saved-card`, `passwords-off`, or `passwords-not-set-up`, tell the person to open Passwords on their Mac, add a card or enable agent use, and ask again. Never ask for card values in chat.
 - Approval covers filling only, not permission to buy (the person's request must cover the purchase).

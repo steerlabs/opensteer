@@ -444,7 +444,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
               ]
             : [],
         resolve: (placement) => ({
-          main: runtime.main,
           localProfileStorage: {
             storageInstanceId: "20000000-0000-4000-8000-000000000001",
             engine: runtime.engine,
@@ -469,7 +468,9 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
           computer: { name: "Test Mac", runnerId: placement.runnerId },
           placementKey: `runner:${placement.runnerId}:browser`,
           runtimeId: "browser",
+          // A Mac's browser with Passwords fills both logins and cards.
           signIn: runtime.signIn,
+          cardFill: runtime.signIn,
           stateImport: runtime.supportsImport,
         }),
       },
@@ -482,7 +483,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     });
     passwords = new PasswordSignInService({
       authority: passwordAuthority,
-      resolveAuthority: resolvePasswordAuthority,
+      resolveVault: resolvePasswordVault,
       onDeadlineChanged: () => passwordDeadlines.wake(),
       agentWaitMs: 40,
       declineAnswerMs: 400,
@@ -527,6 +528,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     logins = new SavedLoginService({
       passwords,
       browser,
+      appVault: async () => runtime.runnerId,
       requests: store.requests,
       canonicalOrigin: sourceOrigin,
       currentRoute: async () => {
@@ -546,7 +548,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
   let routeFault: Error | null = null;
   let ingressOrigin = sourceOrigin;
   const runtime = {
-    main: true,
     engine: "electron" as import("@opensteer/protocol").BrowserEngine,
     connections: [] as FakeRuntimeConnection[],
     runnerId: null as RunnerId | null,
@@ -620,9 +621,9 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         : { type: "unavailable" };
     },
   };
-  const resolvePasswordAuthority = async () =>
-    runtime.runnerId && passwordAuthority.passwordSignInSupported(runtime.runnerId)
-      ? { runnerId: runtime.runnerId, name: "Test Mac" }
+  const resolvePasswordVault = async (_ownerId: UserId, runnerId: RunnerId) =>
+    runtime.runnerId === runnerId && passwordAuthority.passwordSignInSupported(runnerId)
+      ? { runnerId, name: "Test Mac" }
       : null;
   let browser: BrowserService;
 
@@ -656,7 +657,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     routeFault = null;
     ingressOrigin = sourceOrigin;
     runtime.supportsImport = true;
-    runtime.main = true;
     runtime.engine = "electron";
     openFault = false;
     beforeOpen = null;
@@ -1096,21 +1096,20 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
   });
 
   it.each([true, false])(
-    "refuses off-main saved logins and cards without asking or suggesting an update (stateImport=%s)",
+    "refuses saved logins and cards in a browser on no Mac with Passwords, without asking or suggesting an update (stateImport=%s)",
     async (stateImport) => {
-      runtime.main = false;
       runtime.supportsImport = stateImport;
       const ready = await scene();
       const input = { ...ready.agent, callId: randomUUID(), site: "https://remote-checkout.test" };
       expect(await logins.useSavedLogin(input)).toEqual({
         status: "unavailable",
         site: input.site,
-        reason: "main-browser-required",
+        reason: "no-passwords-in-this-browser",
       });
       expect(await logins.useCard({ ...input, callId: randomUUID() })).toEqual({
         status: "unavailable",
         site: input.site,
-        reason: "main-browser-required",
+        reason: "no-passwords-in-this-browser",
       });
       expect(ready.connection.signInStarts()).toEqual([]);
       expect(await pendingSignIns(ready.ownerId)).toEqual([]);
@@ -1514,6 +1513,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     await expect(
       passwords.request({
         ...ready.agent,
+        vaultRunnerId: target.computer!.runnerId,
         callId: randomUUID(),
         site: "https://invalid-requester.test",
         reason: "",
@@ -2144,7 +2144,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     const orphan = await startedPasswordSignIn("https://restart.test");
     const restarted = new PasswordSignInService({
       authority: passwordAuthority,
-      resolveAuthority: resolvePasswordAuthority,
+      resolveVault: resolvePasswordVault,
       describe: async () => ({
         deploymentId: "dep_test",
         deploymentName: "Test",

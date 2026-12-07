@@ -93,7 +93,7 @@ export const UseCardResultSchema = z.discriminatedUnion("status", [
     reason: z.enum([
       "unsupported",
       "runtime-outdated",
-      "main-browser-required",
+      "no-passwords-in-this-browser",
       "session-closed",
       "not-allowed",
       "rate-limited",

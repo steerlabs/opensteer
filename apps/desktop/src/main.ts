@@ -806,18 +806,28 @@ async function runDesktop(
     stream: number,
     port: Electron.MessagePortMain,
   ) => boolean = () => false;
+  // Every browser on this Mac, main computer or device, fills from this Mac's own vault.
+  const startThisMacBrowser = (
+    input: Pick<
+      Parameters<typeof startLocalBrowserRuntime>[0],
+      "logPath" | "profileRoot" | "runtimeId" | "mediaPortSink"
+    >,
+  ) =>
+    startLocalBrowserRuntime({
+      ...input,
+      downloads,
+      pagePolicyPreloadPath: browserPagePolicyPreloadPath,
+      registerPresentationSource: (source) => browserPresentation.registerSource(source),
+      agentGate: agentBrowserGate,
+      tabCapture,
+      ...(passwordsLoginAuthority ? { loginAuthority: passwordsLoginAuthority } : {}),
+    });
   const personalLocalRuntimes: PersonalLocalRuntimePort = {
     startBrowser: (input) =>
-      startLocalBrowserRuntime({
-        downloads,
+      startThisMacBrowser({
         logPath: path.join(loaded.config.dataDirectory, "logs", "personal-browser.log"),
-        pagePolicyPreloadPath: browserPagePolicyPreloadPath,
-        registerPresentationSource: (source) => browserPresentation.registerSource(source),
         profileRoot: input.paths.browserProfileRoot,
         runtimeId: input.runtimeId,
-        agentGate: agentBrowserGate,
-        tabCapture,
-        ...(passwordsLoginAuthority ? { loginAuthority: passwordsLoginAuthority } : {}),
       }),
   };
   const processSupervisorExecutable = readPersonalProcessSupervisorRelease(resourcesDirectory);
@@ -1097,15 +1107,10 @@ async function runDesktop(
     profileErasure,
     log: reportEvent,
     browser: (input) =>
-      startLocalBrowserRuntime({
-        downloads,
+      startThisMacBrowser({
         logPath: input.logPath,
-        pagePolicyPreloadPath: browserPagePolicyPreloadPath,
-        registerPresentationSource: (source) => browserPresentation.registerSource(source),
         profileRoot: input.profileRoot,
         runtimeId: input.runtimeId,
-        agentGate: agentBrowserGate,
-        tabCapture,
         mediaPortSink: {
           attachMediaStreamPort: (stream, port) =>
             attachRunnerMediaPort(input.runtimeId, stream, port),

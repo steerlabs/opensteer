@@ -12,6 +12,7 @@ import {
 } from "@opensteer/client/host";
 import {
   useHostSignIn,
+  VaultMac,
   type PasswordSignInRequestClient,
 } from "./thread-password-sign-in-action.js";
 import { outcomeWords, runAction } from "./use-action.js";
@@ -118,6 +119,7 @@ export function CardUseRequestBody({
         <span className="eyebrow eyebrow--micro">Agent’s reason</span>
         <span>{payload.reason}</span>
       </div>
+      <VaultMac payload={payload} />
       {stage === "card-approval" ? (
         cards.length === 0 ? (
           <p>{cardUseEmpty(payload.computerName ?? "your Mac")}</p>

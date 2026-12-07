@@ -11,6 +11,7 @@ import {
   UserIdSchema,
   DeploymentIdSchema,
   type Request,
+  type RunnerId,
 } from "@opensteer/core";
 import {
   BrowserSessionIdSchema,
@@ -129,7 +130,9 @@ function otherRun() {
 }
 
 function harness() {
+  const vaultRunnerId = RunnerIdSchema.parse("rnr_00000000-0000-4000-8000-000000000001");
   const call = {
+    vaultRunnerId,
     callId: "first",
     ownerId: UserIdSchema.parse("usr_00000000-0000-4000-8000-000000000001"),
     reason: "Read the page",
@@ -140,17 +143,16 @@ function harness() {
   const target = {
     sessionId: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000001"),
     deploymentId: call.deploymentId,
-    computer: {
-      name: "Test Mac",
-      runnerId: RunnerIdSchema.parse("rnr_00000000-0000-4000-8000-000000000001"),
-    },
+    computer: { name: "Test Mac", runnerId: vaultRunnerId },
     signIn: true,
     stateImport: true,
     profileName: null,
     profileId: null,
     live: true,
-    main: true,
   } satisfies BrowserSignInTarget;
+  const vaults = new Map<RunnerId, { name: string; runnerId: RunnerId }>([
+    [vaultRunnerId, target.computer],
+  ]);
   const site = "https://example.test";
   let emit: (
     runnerId: typeof target.computer.runnerId,
@@ -285,7 +287,7 @@ function harness() {
   const service = new PasswordSignInService({
     onPendingBrowserPins: pins,
     authority: hub,
-    resolveAuthority: async () => target.computer,
+    resolveVault: async (_ownerId, runnerId) => vaults.get(runnerId) ?? null,
     requests,
     agentWaitMs: 1_000,
     declineAnswerMs: 50,
@@ -329,6 +331,13 @@ function harness() {
     end: () => emit(target.computer.runnerId, { type: "login.ended", operationId }),
     operationId: () => operationId,
     loginRef: () => loginRef,
+    /** Another Mac whose vault answers sign-ins. */
+    addVault: (name: string) => {
+      const runnerId = createId("runner");
+      vaults.set(runnerId, { name, runnerId });
+      return runnerId;
+    },
+    emit: (runnerId: RunnerId, event: PasswordSignInAuthorityEvent) => emit(runnerId, event),
     start: () => service.request({ ...call, site, admitStart: () => true }),
     event: (
       event:
@@ -345,6 +354,90 @@ function harness() {
       } as PasswordSignInAuthorityEvent),
   };
 }
+
+describe("a vault per Mac", () => {
+  it("signs two Macs in to one site at once, each through its own vault alone", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const studio = h.addVault("Studio Mac");
+    const here = h.start();
+    const there = h.service.request({
+      ...h.call,
+      ...otherRun(),
+      callId: "studio",
+      vaultRunnerId: studio,
+      site: h.site,
+      admitStart: () => true,
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    const starts = h.hub.sendPasswordSignIn.mock.calls.flatMap(([runnerId, command]) =>
+      command.type === "login.authorize" && "loginRef" in command
+        ? [{ runnerId, operationId: command.operationId, loginRef: command.loginRef }]
+        : [],
+    );
+    expect(starts.map(({ runnerId }) => runnerId)).toEqual([h.target.computer.runnerId, studio]);
+    const [mine, theirs] = starts;
+    const authorized = (start: NonNullable<typeof mine>) => ({
+      type: "login.result" as const,
+      operationId: start.operationId,
+      outcome: {
+        kind: "authorized" as const,
+        account: "a•••",
+        loginRef: start.loginRef,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    });
+    // One Mac never answers for another's operation.
+    h.emit(studio, authorized(mine!));
+    h.emit(studio, authorized(theirs!));
+    h.emit(h.target.computer.runnerId, authorized(mine!));
+    expect(await here).toMatchObject({ status: "ready", loginRef: mine!.loginRef });
+    expect(await there).toMatchObject({ status: "ready", loginRef: theirs!.loginRef });
+    const lease = (loginRef: string, vaultRunnerId: RunnerId) =>
+      h.service.validateLease({ loginRef, deploymentId: h.call.deploymentId, vaultRunnerId });
+    expect(lease(mine!.loginRef, h.target.computer.runnerId)).toBe(true);
+    expect(lease(theirs!.loginRef, studio)).toBe(true);
+    // A lease fills only the browser on its own vault's Mac.
+    expect(lease(mine!.loginRef, studio)).toBe(false);
+    expect(lease(theirs!.loginRef, h.target.computer.runnerId)).toBe(false);
+    // A later call reuses only the lease of the Mac it names.
+    expect(
+      await h.service.request({
+        ...h.call,
+        callId: "again",
+        vaultRunnerId: studio,
+        site: h.site,
+        admitStart: () => true,
+      }),
+    ).toMatchObject({ status: "ready", loginRef: theirs!.loginRef });
+  });
+
+  it("asks the named Mac's vault, and names that Mac in the Request", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const studio = h.addVault("Studio Mac");
+    await h.service.probe(h.call.ownerId, studio, h.site);
+    await h.service.probeCard(h.call.ownerId, studio);
+    expect(h.hub.sendPasswordSignIn.mock.calls.map(([runnerId]) => runnerId)).toEqual([
+      studio,
+      studio,
+    ]);
+    const pending = h.service.request({
+      ...h.call,
+      vaultRunnerId: studio,
+      site: h.site,
+      admitStart: () => true,
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    h.emit(studio, {
+      type: "login.needs",
+      operationId: h.operationId(),
+      need: "approval",
+    } as PasswordSignInAuthorityEvent);
+    expect(await pending).toMatchObject({ status: "pending" });
+    expect(h.request().payload).toMatchObject({ computerName: "Studio Mac", runnerId: studio });
+  });
+});
 
 describe("connected agent login leases", () => {
   it.each([false, true])(
@@ -430,6 +523,7 @@ describe("connected agent login leases", () => {
         bindingId,
         profileId,
         tabId,
+        vaultRunnerId: h.target.computer.runnerId,
       };
       expect(h.service.validateLease(fill)).toBe(false);
       await expect(h.service.validateSessionLease(fill)).resolves.toBe(true);
@@ -438,6 +532,9 @@ describe("connected agent login leases", () => {
         { sessionId: createBrowserSessionId() },
         { profileId: createId("browserProfile") },
         { tabId: createId("tab") },
+        // Another Mac's browser never fills this Mac's lease.
+        { vaultRunnerId: createId("runner") },
+        { vaultRunnerId: null },
       ])
         await expect(h.service.validateSessionLease({ ...fill, ...other })).resolves.toBe(false);
       authorized.mockResolvedValue(false);
@@ -1138,12 +1235,7 @@ describe("card personal lifecycle", () => {
   it("settles a fresh Request before committing and publishing the reusable card lease", async () => {
     vi.useFakeTimers();
     const h = harness();
-    const input = {
-      ...h.call,
-      site: h.site,
-      cardRunnerId: h.target.computer.runnerId,
-      admitStart: () => true,
-    };
+    const input = { ...h.call, site: h.site, admitStart: () => true };
     const first = h.service.requestCard(input);
     await vi.advanceTimersByTimeAsync(1);
     h.event({ kind: "needs", need: "approval" });
@@ -1234,25 +1326,20 @@ describe("card personal lifecycle", () => {
       h.service.validateLease({ deploymentId: h.call.deploymentId, loginRef: h.loginRef() }),
     ).toBe(false);
   });
-  it("refuses capability and different-computer mismatches before sending a card command", async () => {
+  it("refuses an unknown vault and an outdated card runtime before sending a card command", async () => {
     const h = harness();
     expect(
       await h.service.requestCard({
         ...h.call,
+        vaultRunnerId: createId("runner"),
         site: h.site,
-        cardRunnerId: createId("runner"),
         admitStart: () => true,
       }),
-    ).toMatchObject({ status: "unavailable", reason: "main-browser-required" });
+    ).toMatchObject({ status: "unavailable", reason: "unsupported" });
     h.hub.cardUseSupported.mockReturnValue(false);
     expect(
-      await h.service.requestCard({
-        ...h.call,
-        site: h.site,
-        cardRunnerId: h.target.computer.runnerId,
-        admitStart: () => true,
-      }),
-    ).toMatchObject({ status: "unavailable" });
+      await h.service.requestCard({ ...h.call, site: h.site, admitStart: () => true }),
+    ).toMatchObject({ status: "unavailable", reason: "runtime-outdated" });
     expect(h.hub.sendPasswordSignIn).not.toHaveBeenCalled();
     expect(h.requests.openPasswordSignIn).not.toHaveBeenCalled();
   });

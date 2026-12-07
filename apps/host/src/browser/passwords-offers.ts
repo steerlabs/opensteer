@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { OpensteerError, type RunId, type ThreadId, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type RunId,
+  type RunnerId,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
 import {
   savedLoginPasswordsNeed,
   type PasswordSignInAvailability,
@@ -19,6 +25,8 @@ export interface PasswordsOffer {
   readonly tabId: string | null;
   readonly site: string;
   readonly threadId: ThreadId;
+  /** The Mac whose vault lacked the login: only it can gain one for this sign-in. */
+  readonly vaultRunnerId: RunnerId;
 }
 
 type Offer = PasswordsOffer & { readonly expiresAt: number };
@@ -49,7 +57,7 @@ export class PasswordsOffers {
   readonly #offers = new Map<string, Offer>();
   readonly #now: () => number;
   readonly #onError: (error: unknown) => void;
-  readonly #probe: (ownerId: UserId, site: string) => Promise<PasswordSignInAvailability>;
+  readonly #probe: (offer: PasswordsOffer) => Promise<PasswordSignInAvailability>;
   readonly #wake: (offer: PasswordsOffer) => Promise<PasswordsOfferOutcome>;
   #sweeping = false;
   #timer: NodeJS.Timeout | undefined;
@@ -57,7 +65,7 @@ export class PasswordsOffers {
   constructor(options: {
     readonly now: () => number;
     readonly onError: (error: unknown) => void;
-    readonly probe: (ownerId: UserId, site: string) => Promise<PasswordSignInAvailability>;
+    readonly probe: (offer: PasswordsOffer) => Promise<PasswordSignInAvailability>;
     readonly wake: (offer: PasswordsOffer) => Promise<PasswordsOfferOutcome>;
   }) {
     this.#now = options.now;
@@ -67,10 +75,7 @@ export class PasswordsOffers {
   }
 
   /** Follows what one `saved_login_request` came to. */
-  note(
-    input: Pick<PasswordsOffer, "ownerId" | "runId" | "tabId" | "site" | "threadId">,
-    result: SavedLoginResult,
-  ): void {
+  note(input: Omit<PasswordsOffer, "id">, result: SavedLoginResult): void {
     const change = offerChange(result);
     if (change === "keep") return;
     const key = `${input.threadId}\0${input.site}`;
@@ -114,6 +119,13 @@ export class PasswordsOffers {
     }
   }
 
+  /** Ends every offer waiting on this Mac's vault. */
+  forgetVault(runnerId: RunnerId): void {
+    for (const [key, offer] of this.#offers)
+      if (offer.vaultRunnerId === runnerId) this.#offers.delete(key);
+    this.#schedule();
+  }
+
   close(): void {
     this.#offers.clear();
     this.#schedule();
@@ -130,7 +142,7 @@ export class PasswordsOffers {
         this.#offers.delete(key);
         continue;
       }
-      const availability = await this.#probe(offer.ownerId, offer.site).catch((error: unknown) => {
+      const availability = await this.#probe(offer).catch((error: unknown) => {
         this.#onError(error);
         return "unavailable" as const;
       });

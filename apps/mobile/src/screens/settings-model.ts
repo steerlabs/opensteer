@@ -1,4 +1,4 @@
-import { hostsDeployment, type ComputerGlyph } from "@opensteer/client/computers";
+import type { ComputerGlyph } from "@opensteer/client/computers";
 import {
   passwordsElsewhere,
   passwordsCardsFact,
@@ -8,7 +8,7 @@ import {
 } from "@opensteer/client/host";
 import { otherDeviceLine, type OtherDeviceLine } from "@opensteer/client/settings";
 import { maximumNotificationDevicesPerAccount } from "@opensteer/core";
-import type { HarnessInstallation, MachineSummary, OtherDevice } from "@opensteer/protocol";
+import type { HarnessInstallation, OtherDevice } from "@opensteer/protocol";
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { deploymentStatusLabel, type DeploymentRow } from "../client/deployment-rows.js";
 import type {
@@ -296,8 +296,8 @@ export const quietTasksFooter =
   "Finished tasks you’ve read, with nothing waiting on you, move to Done after this long.";
 
 /**
- * Passwords live in the Opensteer app on the Mac that runs a Personal
- * Opensteer. A phone is never that Mac, so the row only says where they are,
+ * Each Mac keeps its own Passwords in its Opensteer app. A phone is never one
+ * of them, so the row only says where they are,
  * while approval uses the phone’s own device-owner authentication.
  */
 export interface PasswordsSettingsModel {
@@ -307,30 +307,17 @@ export interface PasswordsSettingsModel {
   readonly title: string;
 }
 
-export function passwordsSettingsModel(input: {
-  /** A Personal Opensteer is named after its Mac until that Mac reports itself. */
-  readonly deploymentName: string;
-  readonly machines: readonly MachineSummary[];
-  /** What the Home says it is, and how it is reached: only a Home on a Mac has Passwords. */
-  readonly homeKind?: "mac" | "server" | "cloud-computer" | undefined;
-  readonly exposure?: "loopback" | "networked" | undefined;
-}): PasswordsSettingsModel {
-  const personal = true;
-  const onMac = input.homeKind ? input.homeKind === "mac" : input.exposure !== "networked";
-  const homeName = input.machines.find(hostsDeployment)?.name ?? input.deploymentName;
+export function passwordsSettingsModel(): PasswordsSettingsModel {
   return {
-    body: passwordsElsewhere({ homeName, personal, onMac }),
-    detail: passwordsSettingsSubtitle({ homeName, personal, onMac }),
-    facts:
-      personal && onMac
-        ? [
-            passwordsHowItWorks[0],
-            passwordsCardsFact,
-            "You can allow or decline a sign-in from this phone. Allowing first confirms it’s you on this device.",
-            `In Opensteer’s browser, tap a sign-in field to fill your own saved login. ${homeName} types it; it never comes to this phone.`,
-            `When you sign in by hand there, Opensteer offers to save that login on ${homeName}. The password stays there.`,
-          ]
-        : [],
+    body: passwordsElsewhere,
+    detail: passwordsSettingsSubtitle,
+    facts: [
+      passwordsHowItWorks[0],
+      passwordsCardsFact,
+      "You can allow or decline a sign-in from this phone. Allowing first confirms it’s you on this device.",
+      "In Opensteer’s browser on a Mac, tap a sign-in field to fill your own saved login. That Mac types it; it never comes to this phone.",
+      "When you sign in by hand there, Opensteer offers to save that login on that Mac. The password stays there.",
+    ],
     title: passwordsSettingsLabel,
   };
 }

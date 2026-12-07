@@ -249,35 +249,12 @@ describe("the offer of Passwords", () => {
   });
 });
 
-describe("Passwords from anywhere but its Mac", () => {
-  it("names the home Mac on a Personal Opensteer, and says it is Personal-only elsewhere", () => {
-    expect(passwordsElsewhere({ homeName: "Mac mini", personal: true })).toBe(
-      "Passwords are kept in the Opensteer app on Mac mini. Set them up and manage them there.",
-    );
-    expect(passwordsElsewhere({ homeName: "build.example.com", personal: false })).toBe(
-      "Saved-password sign-ins are available on a Personal Opensteer for now.",
-    );
-    expect(passwordsSettingsSubtitle({ homeName: "Mac mini", personal: true })).toBe(
-      "Kept on Mac mini",
-    );
-    expect(passwordsSettingsSubtitle({ homeName: "build.example.com", personal: false })).toBe(
-      "Not available on this Opensteer",
-    );
-  });
-
-  it("never sends a Home that isn't on the person's Mac to a Passwords it doesn't have", () => {
-    const words = passwordsElsewhere({
-      homeName: "My Cloud Computer",
-      personal: true,
-      onMac: false,
-    });
-    expect(words).toBe(
-      "Saved logins and cards work only when your Home is on your Mac. On this Home, sign in to a site in its own browser.",
-    );
-    expect(words).not.toContain("My Cloud Computer");
-    expect(
-      passwordsSettingsSubtitle({ homeName: "My Cloud Computer", personal: true, onMac: false }),
-    ).toBe("Only on a Home on your Mac");
+describe("Passwords from anywhere but a Mac's own app", () => {
+  it("says each Mac keeps its own, and that a Cloud Computer has none", () => {
+    expect(passwordsElsewhere).toContain("Each Mac keeps its own saved logins and cards");
+    expect(passwordsElsewhere).toContain("A Cloud Computer has none");
+    expect(passwordsElsewhere).not.toMatch(/\bHome\b|main computer|server/u);
+    expect(passwordsSettingsSubtitle).toBe("Kept on each Mac");
   });
 });
 

@@ -3005,7 +3005,6 @@ it("waits on the reconnecting pool gate instead of refusing openTab as unavailab
             : {
                 runtimeId: "pool-runtime",
                 placementKey: "pool-test",
-                main: true,
                 surfaceState: 1,
                 tabRestoreVersion: true,
                 sharedControl: true,
@@ -3706,7 +3705,6 @@ it("re-checks authority after #holdForAgent waits in the profile queue on a pers
         resolve: () => ({
           runtimeId: "personal-runtime",
           placementKey: "personal-test",
-          main: true,
           surfaceState: 1,
           tabRestoreVersion: true,
           sharedControl: true,

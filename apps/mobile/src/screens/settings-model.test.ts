@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PushRegistrationState } from "../notifications/push-registration.js";
-import type { MachineSummary, OtherDevice } from "@opensteer/protocol";
+import type { OtherDevice } from "@opensteer/protocol";
 import {
   accountSettingsModel,
   engineInstallationUpdateModel,
@@ -139,64 +139,17 @@ describe("other devices in settings", () => {
 });
 
 /*
- * How the phone's Passwords row could mislead:
- * - it offers to set up or manage passwords, which happens only on the Mac;
- * - it names "this Mac", or no Mac, on a Personal Opensteer whose Mac it knows;
- * - it names the Deployment's address as if a server kept passwords;
- * - before the Mac has reported itself, it says nothing useful.
+ * How the phone's Passwords row could mislead: offering to set up passwords, which happens
+ * only on a Mac, or naming one Mac as if it kept every password.
  */
 describe("Passwords in settings", () => {
-  const macMini = {
-    allowedModules: ["agents", "browser", "shell"],
-    id: "rnr_11111111-1111-4111-8111-111111111111",
-    kind: "home",
-    name: "Studio Mac",
-    ownership: "deployment",
-  } as MachineSummary;
-
-  it("names the Mac a Personal Opensteer keeps them on", () => {
-    expect(
-      passwordsSettingsModel({
-        deploymentName: "Mac mini",
-        machines: [macMini],
-      }),
-    ).toEqual({
-      body: "Passwords are kept in the Opensteer app on Studio Mac. Set them up and manage them there.",
-      detail: "Kept on Studio Mac",
-      facts: [
-        "You allow an account from any device signed in to this Opensteer. Your agents can then use it for your tasks.",
-        "Cards work on websites only. Every use needs a fresh approval, lasting up to 30 minutes; it does not approve a charge.",
-        "You can allow or decline a sign-in from this phone. Allowing first confirms it’s you on this device.",
-        "In Opensteer’s browser, tap a sign-in field to fill your own saved login. Studio Mac types it; it never comes to this phone.",
-        "When you sign in by hand there, Opensteer offers to save that login on Studio Mac. The password stays there.",
-      ],
-      title: "Passwords",
-    });
-    // Before the Mac reports itself, a Personal Opensteer is named after it.
-    expect(
-      passwordsSettingsModel({
-        deploymentName: "Mac mini",
-        machines: [],
-      }).detail,
-    ).toBe("Kept on Mac mini");
-  });
-
-  it("says on a Cloud Computer or a server that saved logins work only on a Home on a Mac", () => {
-    for (const home of [
-      { homeKind: "cloud-computer" as const },
-      { homeKind: "server" as const },
-      { exposure: "networked" as const },
-    ]) {
-      const model = passwordsSettingsModel({
-        deploymentName: "My Cloud Computer",
-        machines: [{ ...macMini, name: "My Cloud Computer" }],
-        ...home,
-      });
-      expect(model.body).toBe(
-        "Saved logins and cards work only when your Home is on your Mac. On this Home, sign in to a site in its own browser.",
-      );
-      expect(model.detail).toBe("Only on a Home on your Mac");
-      expect(model.facts).toEqual([]);
-    }
+  it("says each Mac keeps its own, naming no single Mac", () => {
+    const model = passwordsSettingsModel();
+    expect(model.detail).toBe("Kept on each Mac");
+    expect(model.body).toContain("Each Mac keeps its own saved logins and cards");
+    expect(model.body).toContain("A Cloud Computer has none");
+    expect(model.facts).toContain(
+      "In Opensteer’s browser on a Mac, tap a sign-in field to fill your own saved login. That Mac types it; it never comes to this phone.",
+    );
   });
 });

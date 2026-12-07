@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { createId } from "@opensteer/core";
+import { createId, type RunnerId } from "@opensteer/core";
+import { createBrowserSessionId } from "@opensteer/protocol/browser";
 import type { PasswordSignInAvailability } from "@opensteer/protocol";
 import { gate } from "@opensteer/shared/test-support/observation";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PasswordsOffers, type PasswordsOffer } from "./passwords-offers.js";
+import type { BrowserSignInTarget } from "./browser-service.js";
 import { SavedLoginService } from "./saved-logins.js";
 
 const site = "https://offer.test";
@@ -16,7 +18,8 @@ function deadline<T>(operation: Promise<T>, label: string): Promise<T> {
   });
 }
 
-function scene() {
+function scene(browser: Partial<ServiceOptions["browser"]> = {}) {
+  const appVault = createId("runner");
   const state = {
     availability: "no-login" as PasswordSignInAvailability,
     woken: [] as PasswordsOffer[],
@@ -28,6 +31,12 @@ function scene() {
   const passwords = {
     join: () => null,
     probe: vi.fn(async () => state.availability),
+    probeCard: vi.fn(async () => "has-card" as const),
+    requestCard: vi.fn(async () => ({
+      requestId: createId("request"),
+      site,
+      status: "pending" as const,
+    })),
     request: vi.fn(async () => ({
       replayed: false,
       requestId: createId("request"),
@@ -40,7 +49,8 @@ function scene() {
   });
   const onError = vi.fn();
   const service = new SavedLoginService({
-    browser: {} as ServiceOptions["browser"],
+    appVault: async () => appVault,
+    browser: browser as ServiceOptions["browser"],
     canonicalOrigin: "https://opensteer.test",
     currentRoute: async () => null,
     onError,
@@ -59,8 +69,93 @@ function scene() {
     deploymentId: createId("deployment"),
     loginFill: true,
   };
-  return { input, onError, onLoginSaved, passwords, requests, service, state };
+  return { appVault, input, onError, onLoginSaved, passwords, requests, service, state };
 }
+
+function browserOn(computer: { name: string; runnerId: RunnerId }, fills: boolean) {
+  const target = {
+    sessionId: createBrowserSessionId(),
+    deploymentId: createId("deployment"),
+    tabId: createId("tab"),
+    profileId: null,
+    profileName: null,
+    live: true,
+    stateImport: true,
+    signIn: fills,
+    cardFill: fills,
+    computer,
+  } satisfies BrowserSignInTarget;
+  return { target, browser: { signInTarget: vi.fn(async () => target) } };
+}
+
+describe("the vault of the Mac whose browser shows the page", () => {
+  it("fills a device Mac's browser from that Mac's own vault", async () => {
+    const studio = { name: "Studio Mac", runnerId: createId("runner") };
+    const { target, browser } = browserOn(studio, true);
+    const { input, passwords, service } = scene(browser);
+    service.close();
+    await service.useSavedLogin({ ...input, tabId: target.tabId });
+    expect(passwords.probe).toHaveBeenCalledWith(input.ownerId, studio.runnerId, site);
+    await service.useCard({ ...input, tabId: target.tabId });
+    expect(passwords.probeCard).toHaveBeenCalledWith(input.ownerId, studio.runnerId);
+    expect(passwords.requestCard).toHaveBeenCalledWith(
+      expect.objectContaining({ vaultRunnerId: studio.runnerId }),
+    );
+  });
+
+  it("tells the agent at once that a browser on no Mac with Passwords has none", async () => {
+    const cloud = { name: "Cloud Computer", runnerId: createId("runner") };
+    const { target, browser } = browserOn(cloud, false);
+    const { input, passwords, service } = scene(browser);
+    service.close();
+    const refusal = { status: "unavailable", site, reason: "no-passwords-in-this-browser" };
+    expect(await service.useSavedLogin({ ...input, tabId: target.tabId })).toEqual(refusal);
+    expect(await service.useCard({ ...input, tabId: target.tabId })).toEqual(refusal);
+    expect(passwords.probe).not.toHaveBeenCalled();
+    expect(passwords.probeCard).not.toHaveBeenCalled();
+  });
+
+  it("serves an app from the Home's own computer's vault, and says so when there is none", async () => {
+    const { appVault, input, passwords, service } = scene();
+    service.close();
+    await service.useSavedLogin(input);
+    expect(passwords.probe).toHaveBeenCalledWith(input.ownerId, appVault, site);
+    const none = new SavedLoginService({
+      appVault: async () => null,
+      browser: {} as ServiceOptions["browser"],
+      canonicalOrigin: "https://opensteer.test",
+      currentRoute: async () => null,
+      onLoginSaved: async () => undefined,
+      passwords: passwords as unknown as ServiceOptions["passwords"],
+      requests: {
+        findByCallIdentity: async () => null,
+        hasPendingDurableRequest: async () => false,
+      } as unknown as ServiceOptions["requests"],
+      stoppedByPerson: async () => false,
+    });
+    expect(await none.useSavedLogin({ ...input, callId: randomUUID() })).toEqual({
+      status: "unavailable",
+      site,
+      reason: "unsupported",
+    });
+  });
+});
+
+describe("a removed Mac", () => {
+  it("ends the sign-ins waiting on its vault", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { appVault, input, service, state } = scene();
+      await service.useSavedLogin(input);
+      service.forgetVault(appVault);
+      state.availability = "has-login";
+      await service.sweepOffers();
+      expect(state.woken).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("saved-login wakes racing saved_login_request", () => {
   let ready: ReturnType<typeof scene>;

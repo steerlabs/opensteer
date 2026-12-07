@@ -201,10 +201,7 @@ async function typeThroughRunner(options: { readonly profile: boolean }) {
     onSessionsChanged: () => {},
     targetResolver: {
       placements: (ids?: never) => router.placements(ids),
-      resolve: (placement: never) => {
-        const target = router.resolve(placement);
-        return target ? Object.assign(Object.create(target), { main: true }) : target;
-      },
+      resolve: (placement: never) => router.resolve(placement),
     } as never,
   });
   try {

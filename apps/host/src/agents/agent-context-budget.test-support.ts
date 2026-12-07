@@ -14,9 +14,6 @@ export async function measureMcpContext(
     toolExposure?: "deferred-proxy";
     /** The consent the connection gave: the current one unless said. */
     consentVersion?: number;
-    connectionPasswords?: ConstructorParameters<
-      typeof OpensteerMcpService
-    >[0]["connectionPasswords"];
   },
 ) {
   const unavailable = new Proxy(
@@ -29,9 +26,6 @@ export async function measureMcpContext(
   );
   const service = new OpensteerMcpService({
     handlers: unavailable as never,
-    ...(options?.connectionPasswords === undefined
-      ? {}
-      : { connectionPasswords: options.connectionPasswords }),
     callers: unavailable as never,
     store: unavailable as never,
   });

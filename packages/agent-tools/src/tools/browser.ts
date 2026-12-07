@@ -32,7 +32,7 @@ export const card_request = defineAgentTool({
   opensRequest: true,
   title: "Request a saved card",
   description:
-    "Ask the person to approve a saved card for this checkout site, in the Home computer's browser only. With cardRef, focus each field and call fillCard(cardRef, field). Opensteer fills the card into the page without returning it; scripts in the page can read it, so never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase.",
+    "Ask the person to approve a saved card for this checkout site. Each Mac keeps its own cards, filled only in that Mac's browser. With cardRef, focus each field and call fillCard(cardRef, field). Opensteer fills the card into the page without returning it; scripts in the page can read it, so never read back, print, log, copy or save card values. Approval covers filling, not permission to buy: the person's request must cover the purchase.",
   input: z.strictObject({
     site: z
       .string()
@@ -82,7 +82,7 @@ export const saved_login_request = defineAgentTool({
   opensRequest: true,
   title: "Request a saved login",
   description:
-    'Sign in with a login saved in Opensteer Passwords, with the person\'s approval (websites in the Home computer\'s browser; omit tabId for a genuine Mac or phone app). With loginRef, focus each field and call fillLogin(loginRef, "username" | "password" | "code"), or in an app type {loginRef, field}; then submit and check the account. Opensteer fills the value without returning it. The reference lasts about an hour; call again to sign back in. When Passwords lacks the login or is off, Opensteer shows the person how to fix it and tells you once a login is saved; that status holds only when returned, so call again when the person says it is fixed.',
+    'Sign in with a login saved in Opensteer Passwords, with the person\'s approval (websites in a Mac\'s browser, from that Mac\'s own saved logins; omit tabId for a genuine Mac or phone app). With loginRef, focus each field and call fillLogin(loginRef, "username" | "password" | "code"), or in an app type {loginRef, field}; then submit and check the account. Opensteer fills the value without returning it. The reference lasts about an hour; call again to sign back in. When Passwords lacks the login or is off, Opensteer shows the person how to fix it and tells you once a login is saved; that status holds only when returned, so call again when the person says it is fixed.',
   input: z
     .strictObject({
       reason: ReasonInputSchema,

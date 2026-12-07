@@ -15,6 +15,7 @@ import {
   passwordsSavedDetail,
   passwordsSavedLabel,
   passwordsSettingsState,
+  passwordsSettingsSubtitle,
   passwordsSetUpAction,
   passwordsDeclineAllAction,
   passwordsDecliningAllAction,
@@ -32,9 +33,7 @@ import { useShell } from "../../app-shell.js";
 import { Icon, type IconName } from "../../icon.js";
 import { LoadingRows } from "../../loading-rows.js";
 import { useDesktopPasswordsStatus } from "../../use-desktop-passwords-status.js";
-import { SettingsError, SettingsRow, type SettingsView } from "../primitives.js";
-import { useHomeComputer } from "../../devices/use-home-computer.js";
-import { useHomeKind } from "../../devices/home-facts.js";
+import { SettingsError, SettingsRow } from "../primitives.js";
 
 type PasswordsBridge = Pick<
   OpensteerDesktopBridge,
@@ -42,20 +41,16 @@ type PasswordsBridge = Pick<
 >;
 
 /**
- * Settings → Passwords. The passwords live in their own window on the Mac
- * that runs this Personal Opensteer, so only the desktop app on that Mac draws
- * controls; everywhere else names the Mac, as the rest of Settings does for a
- * setting that lives on another computer.
+ * Settings → Passwords. Each Mac keeps its own passwords in their own window, so the
+ * desktop app draws this Mac's controls, whether this Mac is the main computer or a
+ * device; anywhere else says where they are.
  */
-export function PasswordsSection({ view }: { readonly view: SettingsView }) {
+export function PasswordsSection() {
   const { desktopBridge, hostClient, snapshot } = useShell();
-  const home = useHomeComputer();
-  const kind = useHomeKind().kind;
-  const onThisMac = desktopBridge !== null && view.facts.onThisComputer;
   return (
     <>
       <h2 className="settings-group__title">Passwords</h2>
-      {onThisMac ? (
+      {desktopBridge !== null ? (
         <PasswordsOnThisMac
           bridge={desktopBridge}
           client={hostClient}
@@ -63,14 +58,7 @@ export function PasswordsSection({ view }: { readonly view: SettingsView }) {
         />
       ) : (
         <div className="card">
-          <SettingsRow
-            detail={passwordsElsewhere({
-              homeName: home.name ?? view.name,
-              personal: true,
-              onMac: kind === "this-mac" || kind === "mac",
-            })}
-            title={home.name ?? view.name}
-          />
+          <SettingsRow detail={passwordsElsewhere} title={passwordsSettingsSubtitle} />
         </div>
       )}
     </>

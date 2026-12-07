@@ -22,6 +22,7 @@ import {
   passwordSignInOutcome,
   passwordSignInConsent,
   passwordSignInPrivacy,
+  passwordsSavedOn,
   unwrapRpcResult,
   type HostClient,
   type RequestView,
@@ -33,7 +34,7 @@ import type { PasswordSignInCard } from "@opensteer/protocol";
 import { CardUseRequestBody } from "./thread-card-use-action.js";
 import { outcomeWords, runAction } from "./use-action.js";
 import { ActionNote } from "./action-rows.js";
-import { useShell } from "./app-shell.js";
+import { useOptionalShell, useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
 
 export type PasswordSignInRequestClient = Pick<HostClient, "connection" | "dispatch" | "rpc">;
@@ -77,6 +78,21 @@ function CredentialRequestBody(props: Parameters<typeof PasswordSignInRequestBod
 }
 
 type Busy = "allow" | "decline" | "once" | null;
+
+/**
+ * Each Mac keeps its own passwords: a sign-in names the Mac whose saved login or card it
+ * uses, unless the person is on that Mac.
+ */
+export function VaultMac({
+  payload,
+}: {
+  readonly payload: { readonly computerName: string; readonly runnerId: string };
+}) {
+  const here = useOptionalShell()?.thisMachineId ?? null;
+  return payload.runnerId === here ? null : (
+    <p className="sign-in-card__vault">{passwordsSavedOn(payload.computerName)}</p>
+  );
+}
 
 export function PasswordSignInRequestBody({
   client,
@@ -240,6 +256,7 @@ export function PasswordSignInRequestBody({
         <span className="eyebrow eyebrow--micro">{reasonLabel}</span>
         <span>{payload.reason}</span>
       </div>
+      <VaultMac payload={payload} />
       <div aria-live="polite" className="sign-in-card__state">
         {state === null ? null : state.stage === "approval" ? (
           accounts.length === 0 ? (
