@@ -1,4 +1,10 @@
-import type { AppHostedDeploymentId, AppHostedKind, AppHostedStage, AppHostedStatus, UserId } from "@opensteer/core";
+import type {
+  AppHostedDeploymentId,
+  AppHostedKind,
+  AppHostedStage,
+  AppHostedStatus,
+  UserId,
+} from "@opensteer/core";
 import type { Kysely, Selectable, Transaction } from "kysely";
 import type { CommandIdentity } from "./administration-command.js";
 import type { HostedAttemptOutcome } from "./plugin-hosted-attempts.js";
@@ -68,9 +74,17 @@ export interface PluginKvEntry {
 export type PluginHostedSource = Selectable<DatabaseSchema["pluginHostedSources"]>;
 
 export class PluginHostingStore {
-  constructor(readonly database: Kysely<DatabaseSchema>) {}
+  readonly database: Kysely<DatabaseSchema>;
 
-  async access(_ownerId: UserId, _pluginIds: readonly string[], _at?: Date): Promise<PluginAccessRecord[]> {
+  constructor(database: Kysely<DatabaseSchema>) {
+    this.database = database;
+  }
+
+  async access(
+    _ownerId: UserId,
+    _pluginIds: readonly string[],
+    _at?: Date,
+  ): Promise<PluginAccessRecord[]> {
     throw new Error("Plugin hosting store contract");
   }
 
@@ -103,15 +117,26 @@ export class PluginHostingStore {
     throw new Error("Plugin hosting store contract");
   }
 
-  async retainSource(_tx: Transaction<DatabaseSchema>, _source: Omit<PluginHostedSource, "createdAt">): Promise<void> {
+  async retainSource(
+    _tx: Transaction<DatabaseSchema>,
+    _source: Omit<PluginHostedSource, "createdAt">,
+  ): Promise<void> {
     throw new Error("Plugin hosting store contract");
   }
 
-  async upsertHostedDeployment(_ownerId: UserId, _pluginId: string, _hosted: PluginHostedRecord): Promise<boolean> {
+  async upsertHostedDeployment(
+    _ownerId: UserId,
+    _pluginId: string,
+    _hosted: PluginHostedRecord,
+  ): Promise<boolean> {
     throw new Error("Plugin hosting store contract");
   }
 
-  async updateHostedDeployment(_ownerId: UserId, _pluginId: string, _hosted: PluginHostedRecord): Promise<HostedDeploymentUpdateOutcome> {
+  async updateHostedDeployment(
+    _ownerId: UserId,
+    _pluginId: string,
+    _hosted: PluginHostedRecord,
+  ): Promise<HostedDeploymentUpdateOutcome> {
     throw new Error("Plugin hosting store contract");
   }
 
@@ -119,7 +144,11 @@ export class PluginHostingStore {
     throw new Error("Plugin hosting store contract");
   }
 
-  async markHostedCancelling(_ownerId: UserId, _pluginId: string, _attemptId: string): Promise<void> {
+  async markHostedCancelling(
+    _ownerId: UserId,
+    _pluginId: string,
+    _attemptId: string,
+  ): Promise<void> {
     throw new Error("Plugin hosting store contract");
   }
 
@@ -133,7 +162,9 @@ export class PluginHostingStore {
     throw new Error("Plugin hosting store contract");
   }
 
-  async listHostedOperations(): Promise<Array<{ readonly ownerId: UserId; readonly pluginId: string; readonly stage: AppHostedStage }>> {
+  async listHostedOperations(): Promise<
+    Array<{ readonly ownerId: UserId; readonly pluginId: string; readonly stage: AppHostedStage }>
+  > {
     throw new Error("Plugin hosting store contract");
   }
 
@@ -161,7 +192,12 @@ export class PluginHostingStore {
     throw new Error("Plugin hosting store contract");
   }
 
-  async kvSet(_ownerId: UserId, _pluginId: string, _key: string, _value: unknown): Promise<PluginKvEntry> {
+  async kvSet(
+    _ownerId: UserId,
+    _pluginId: string,
+    _key: string,
+    _value: unknown,
+  ): Promise<PluginKvEntry> {
     throw new Error("Plugin hosting store contract");
   }
 
