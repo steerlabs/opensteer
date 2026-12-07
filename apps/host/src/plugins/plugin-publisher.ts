@@ -75,7 +75,10 @@ export interface PluginPublisherOptions {
   readonly runnerActivity?: (runnerId: RunnerId) => { asleep: boolean; stopped: boolean };
   /** A plugin's version changed or it was removed: its page tickets and bridge streams end. */
   readonly revoked: (pluginId: string) => void;
-  /** Background work the Home holds for a removed plugin (its runs and executions) ends. */
+  /**
+   * Background work the Home holds for a removed plugin (its runs and executions) ends, and
+   * what the plugin left in Requests is scrubbed, before its row goes.
+   */
   readonly cancelPlugin?: (owner: UserId, pluginId: string) => Promise<void>;
   readonly changed: (owner: UserId, change: PluginChange) => void;
   /** Follow-up work that failed after the command's own effect settled. */
@@ -432,7 +435,9 @@ export class PluginPublisher {
           () => true,
           () => false,
         );
-        if (confirmed) await this.#plugins.remove(owner, pluginId).catch(() => false);
+        if (!confirmed) continue;
+        await this.#options.cancelPlugin?.(owner, pluginId).catch(this.#options.onError);
+        await this.#plugins.remove(owner, pluginId).catch(() => false);
       }
     }
     const referenced = () => this.#plugins.referencedDigests();

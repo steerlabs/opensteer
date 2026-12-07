@@ -385,6 +385,15 @@ export class PluginExecutions {
     const settings = await findPersonalSettings(this.options.records.database);
     if (settings) await this.#scrubWorkspacePayloads(settings.ownerId, undefined, plugin);
   }
+  /**
+   * A plugin on its way out: its work ends, then what its Workspace data left in Requests and
+   * results is scrubbed. Called before the registry forgets the plugin, which is the last moment
+   * its versions still say which engine deployments were its own.
+   */
+  async forgetPlugin(owner: UserId, plugin: string) {
+    await this.cancelPlugin(owner, plugin);
+    await this.scrubRemovedWorkspacePlugin(plugin);
+  }
   async #scrubWorkspacePayloads(owner: UserId, cutoff?: Date, plugin?: string) {
     const { records } = this.options;
     const database = records.database;
@@ -396,19 +405,25 @@ export class PluginExecutions {
     `.execute(database);
     if (!schema?.installed && !cutoff) return;
     // The version's recorded credential hosts survive redeploys. A multi-plugin result is
-    // treated as Workspace data when any of its recorded targets is a Workspace version.
+    // treated as Workspace data when any of its recorded targets is a Workspace version. Once
+    // the engine's app has gone, the registry names the plugin a deployment was a version of
+    // until its row goes too; a plugin removed before versions had numbers is named by the
+    // deployments its author map still lists.
     const rows = schema?.installed
       ? (
           await sql<{ version: string; id: string | null; slug: string | null }>`
-      select deployments.id as version, coalesce(apps.id, settings.plugin_id) as id, apps.slug
+      select deployments.id as version,
+        coalesce(apps.id, registry.plugin_id, settings.plugin_id) as id, apps.slug
       from plugin_engine.plugin_engine_deployments deployments
       left join plugin_engine.plugin_engine_apps apps
         on apps.code = deployments.code and apps.owner = deployments.owner
+      left join plugin_versions registry
+        on apps.id is null and registry.sandbox->>'deploymentId' = deployments.id
       left join plugin_agent_settings settings
-        on apps.id is null and settings.owner_user_id = ${owner}
+        on apps.id is null and registry.plugin_id is null and settings.owner_user_id = ${owner}
         and settings.version_authors ? deployments.id
       where deployments.owner = 'personal'
-        ${plugin === undefined ? sql`` : sql`and apps.id = ${plugin}`}
+        ${plugin === undefined ? sql`` : sql`and coalesce(apps.id, registry.plugin_id) = ${plugin}`}
         and exists (
         select 1
         from jsonb_each(deployments.requirements::jsonb -> 'accounts') as account

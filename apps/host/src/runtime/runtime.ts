@@ -4130,7 +4130,7 @@ export async function createHostRuntime(
       runnerActivity,
       revoked: pluginRevoked,
       cancelPlugin: (owner, plugin) =>
-        pluginExecutions?.cancelPlugin(owner, plugin) ?? Promise.resolve(),
+        pluginExecutions?.forgetPlugin(owner, plugin) ?? Promise.resolve(),
       changed: pluginsChanged,
       onError: (error) => app.log.warn({ err: error }, "Plugin follow-up failed"),
     });
