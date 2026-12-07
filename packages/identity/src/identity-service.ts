@@ -1385,19 +1385,25 @@ export class IdentityService {
     if (!this.#options.localPasswordEnabled) {
       throw new OpensteerError({ code: "not_found", message: "Password login is disabled" });
     }
-    return this.#signInPassword(credentials, headers, oauthQuery);
+    return this.#signInPassword(credentials, headers, { oauthQuery, present: true });
   }
 
+  /**
+   * `present`: the person typed this password just now, so the session records the sign-in as
+   * moments ago (presence where no device can prompt). The machine's own unattended owner claim
+   * is not presence.
+   */
   async #signInPassword(
     credentials: PasswordCredentials,
     headers: Headers,
-    oauthQuery?: string,
+    options: { readonly oauthQuery?: string | undefined; readonly present: boolean },
   ): Promise<
     TokenFreeAuthResponse<{
       readonly redirectUrl: string | null;
       readonly session: AuthenticatedSession;
     }>
   > {
+    const { oauthQuery } = options;
     const response = await this.#auth.handler(
       new Request(new URL(`${internalAuthPath}/sign-in/email`, this.#options.publicOrigin), {
         body: JSON.stringify({
@@ -1424,6 +1430,12 @@ export class IdentityService {
       });
     }
     const session = await authenticateFromResponseCookie(this, headers, response.headers);
+    if (options.present)
+      await this.#database
+        .updateTable("authSessions")
+        .set({ signedInAt: new Date() })
+        .where("id", "=", session.id)
+        .execute();
     const redirectUrl = oauthQuery
       ? await oauthRedirectUrl(response.clone(), this.#options.publicOrigin)
       : null;
@@ -1557,7 +1569,7 @@ export class IdentityService {
     if (!this.#options.localPasswordEnabled) {
       throw new OpensteerError({ code: "not_found", message: "Password setup is disabled" });
     }
-    return this.#claimInitialOwner(credentials, headers);
+    return this.#claimInitialOwner(credentials, headers, true);
   }
 
   #serializeOwnerSetup<Value>(step: () => Promise<Value>): Promise<Value> {
@@ -1569,8 +1581,11 @@ export class IdentityService {
   #claimInitialOwner(
     credentials: PasswordSignup,
     headers: Headers,
+    present: boolean,
   ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
-    return this.#serializeOwnerSetup(() => this.#claimInitialOwnerNow(credentials, headers));
+    return this.#serializeOwnerSetup(() =>
+      this.#claimInitialOwnerNow(credentials, headers, present),
+    );
   }
 
   /**
@@ -1582,6 +1597,7 @@ export class IdentityService {
   async #claimInitialOwnerNow(
     credentials: PasswordSignup,
     headers: Headers,
+    present: boolean,
   ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
     const admission = await this.#admissionFromHeaders(headers);
     if (!admission || admission.purpose !== "setup") {
@@ -1685,6 +1701,7 @@ export class IdentityService {
     const authenticated = await this.#signInPassword(
       { email, password: credentials.password },
       headers,
+      { present },
     );
     const merged = new Headers();
     for (const cookie of authenticated.headers.getSetCookie()) merged.append("set-cookie", cookie);
@@ -1773,7 +1790,9 @@ export class IdentityService {
       ) {
         return { data: { session: held }, headers: new Headers(), status: 200 };
       }
-      const signedIn = await this.#signInPassword({ email, password }, headers);
+      const signedIn = await this.#signInPassword({ email, password }, headers, {
+        present: false,
+      });
       return {
         data: { session: signedIn.data.session },
         headers: signedIn.headers,
@@ -1786,6 +1805,7 @@ export class IdentityService {
     const claimed = await this.#claimInitialOwner(
       { displayName: owner.displayName, email, password },
       admittedHeaders,
+      false,
     );
     return claimed;
   }
