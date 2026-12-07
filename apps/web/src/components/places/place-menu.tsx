@@ -16,33 +16,16 @@ import { usePlaceCloudComputers } from "../settings/sections/cloud-computer.js";
  */
 export const switcherTitle = "Computers you can open";
 
-/**
- * Places in the switch dialog, checked while open. Choosing or adding one closes it. With
- * `severalOnly` (the sidebar's menu) it is a switcher, shown only when there is more than one
- * Opensteer to switch between; Settings shows it always.
- */
+/** Places in Settings' switch dialog, checked while open. Choosing or adding one closes it. */
 export function PlaceMenuPlaces({
   onClose,
   places,
-  severalOnly = false,
 }: {
   readonly onClose: () => void;
   readonly places: DesktopPlaces;
-  readonly severalOnly?: boolean;
 }) {
-  const computers = switchablePlaces(places);
-  // Nothing to switch between: nothing is mounted, read or listened for.
-  if (severalOnly && computers.length <= 1) return null;
+  const computers = places.snapshot.deployments.filter((row) => row.kind === "personal");
   return <PlaceMenuBody computers={computers} onClose={onClose} places={places} />;
-}
-
-function switchablePlaces(places: DesktopPlaces) {
-  return places.snapshot.deployments.filter((row) => row.kind === "personal");
-}
-
-/** Whether there is more than one Opensteer to switch between: when the switcher shows at all. */
-export function hasSeveralPlaces(places: DesktopPlaces): boolean {
-  return switchablePlaces(places).length > 1;
 }
 
 function PlaceMenuBody({
@@ -118,9 +101,6 @@ function PlaceMenuBody({
           }
           run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(row.id) }), onClose);
         }}
-        onRemove={(row) =>
-          run(() => bridge.removeFromAccount({ deploymentId: DeploymentIdSchema.parse(row.id) }))
-        }
         rows={rows}
       />
       {/* With an account, Opensteer is opened through it: no door by address or pairing code. */}

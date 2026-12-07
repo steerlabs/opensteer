@@ -765,8 +765,6 @@ it("keeps a verified local owner client connecting while the browser reports off
 
   const localId = createId("deployment");
   const remoteId = createId("deployment");
-  const otherId = createId("deployment");
-  const otherPlace = { ...accessDeployment("idle"), id: otherId, name: "Studio" };
   const placeListReads = ["/v1/rpc/attention.get"];
   const hostRequests: string[] = [];
   const makeBridge = (access: DeploymentAccessSnapshot) =>
@@ -802,7 +800,7 @@ it("keeps a verified local owner client connecting while the browser reports off
   const root = createRoot(container);
   try {
     // Verified local owner route ignores navigator.onLine === false and external offline events,
-    // stays honestly connecting past the 5 s hold, and keeps Other computers reachable.
+    // and stays honestly connecting past the 5 s hold. Signed out, there is no other way to offer.
     const localAccess = snapshot({
       deployments: [
         {
@@ -811,7 +809,6 @@ it("keeps a verified local owner client connecting while the browser reports off
           access: "owner",
           attachmentKey: "owner",
         },
-        otherPlace,
       ],
       personalSetup: personalStatus({ deploymentId: localId, state: "ready", step: null }),
       revision: 1,
@@ -833,12 +830,10 @@ it("keeps a verified local owner client connecting while the browser reports off
       "Opensteer on this computer is taking longer than usual to respond.",
     );
     expect(container.textContent).not.toContain("You're offline");
-    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
-      "Other computers",
-    ]);
+    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([]);
 
     // Remote Connect place respects navigator.onLine === false: sends nothing, shows offline
-    // after the 5 s hold, omits Try again, and still keeps Other computers reachable.
+    // after the 5 s hold, and omits Try again.
     await act(async () => root.unmount());
     hostRequests.length = 0;
     const remoteRoot = createRoot(container);
@@ -852,7 +847,6 @@ it("keeps a verified local owner client connecting while the browser reports off
             attachmentKey: "connect",
             onThisComputer: false,
           },
-          otherPlace,
         ],
         revision: 1,
         selectedDeploymentId: remoteId,
@@ -869,15 +863,12 @@ it("keeps a verified local owner client connecting while the browser reports off
       });
       expect(hostRequests.filter((path) => path.startsWith(`/host/${remoteId}/`))).toEqual([]);
       expect(container.textContent).toContain("You're offline");
-      expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
-        "Other computers",
-      ]);
+      expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([]);
     } finally {
       await act(async () => remoteRoot.unmount());
     }
 
-    // The account's one computer, unreachable: no other to go to, so signing out is offered
-    // here. The Account page is behind this screen.
+    // Signed in, the computer unreachable: signing out is offered here. The Account page is behind this screen.
     const onlyRoot = createRoot(container);
     try {
       const onlyAccess = snapshot({
@@ -926,7 +917,6 @@ it.each([
       deployments: [],
       unavailable: [
         {
-          accountAccess: "owner" as const,
           deploymentId: createId("deployment"),
           name: "Studio",
           reason: "host-too-old" as const,
@@ -1238,7 +1228,6 @@ function accessDeployment(
         : null;
   return {
     ...summary,
-    accountAccess: null,
     availableActions:
       status === "connecting"
         ? ["cancel"]
@@ -1342,7 +1331,6 @@ describe("the main computer's entry screens", () => {
 
   const cloudRow = (status: "idle" | "offline" = "idle"): DeploymentAccessDeployment => ({
     ...accessDeployment(status),
-    accountAccess: "owner",
     name: "Cloud Computer",
     source: "account",
     statusInfo:

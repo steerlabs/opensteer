@@ -27,7 +27,6 @@ async function mount(
   overrides: Partial<DeploymentAccessDeployment> = {},
   expired = false,
   options: {
-    readonly severalOnly?: boolean;
     readonly second?: boolean;
     /** The screen that asks which Opensteer to open, instead of the sidebar's menu. */
     readonly chooser?: boolean;
@@ -53,7 +52,6 @@ async function mount(
         routes: [{ kind: "canonical", origin: "https://lab.example.test", selected: true }],
         lastUsedAt: null,
         onThisComputer: false,
-        accountAccess: null,
         availableActions: ["select"],
         failure: null,
         source: "manual",
@@ -75,7 +73,6 @@ async function mount(
               ],
               lastUsedAt: null,
               onThisComputer: false,
-              accountAccess: null,
               availableActions: ["select"],
               failure: null,
               source: "manual",
@@ -111,11 +108,7 @@ async function mount(
       options.chooser ? (
         <DesktopChooser error={null} places={places} />
       ) : (
-        <PlaceMenuPlaces
-          onClose={onClose}
-          places={places}
-          severalOnly={options.severalOnly ?? false}
-        />
+        <PlaceMenuPlaces onClose={onClose} places={places} />
       ),
     ),
   );
@@ -212,20 +205,6 @@ it("adding a computer closes the chooser before opening the add screen, in a bui
   );
 });
 
-it("is a switcher in the sidebar only when there is more than one Opensteer to switch between", async () => {
-  await mount({}, false, { severalOnly: true });
-  expect(document.querySelector(".place-menu__places")).toBeNull();
-  act(() => root?.unmount());
-  root = null;
-  document.body.replaceChildren();
-
-  await mount({}, false, { severalOnly: true, second: true });
-  expect(document.querySelector(".place-menu__heading")?.textContent).toContain(
-    "Computers you can open",
-  );
-  expect(document.querySelectorAll(".place-row")).toHaveLength(2);
-});
-
 it("asks which Opensteer to open over the same list the sidebar calls Computers you can open", async () => {
   // Signing in on a Mac whose account holds two Homes: the screen asks a question, and what it
   // asks about is the one list of a person's Opensteers, named as the sidebar names it.
@@ -240,7 +219,7 @@ it("asks which Opensteer to open over the same list the sidebar calls Computers 
   root = null;
   document.body.replaceChildren();
 
-  await mount({}, false, { severalOnly: true, second: true });
+  await mount({}, false, { second: true });
   expect(document.querySelector(".place-menu__heading")?.textContent).toContain(
     "Computers you can open",
   );

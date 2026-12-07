@@ -86,7 +86,6 @@ function desktop(
           routes: [{ kind: "canonical", origin: "https://lab.example.test", selected: true }],
           lastUsedAt: null,
           onThisComputer,
-          accountAccess: null,
           availableActions: ["select"],
           failure: null,
           source: "manual",
@@ -103,7 +102,6 @@ function desktop(
           routes: [{ kind: "canonical", origin, selected: true }],
           lastUsedAt: null,
           onThisComputer: false,
-          accountAccess: null,
           availableActions: ["select"],
           failure: null,
           source: "manual",
@@ -187,45 +185,20 @@ it("Devices and Account open beside the sidebar; Settings covers the window", as
   expect(history.at(-1)!.path).toBe("/settings/general");
   expect(element(".settings-navigation")).toBeTruthy();
 });
-it("desktop keeps the five places; the switcher and Sign out live on the Account page", async () => {
-  const fixture = desktop();
+it("desktop keeps the five places; Sign out lives on the Account page, with no list of computers", async () => {
+  desktop();
   await mount("/");
   expect(readFacts).not.toHaveBeenCalled();
   await openMenu();
   expect(menuLabels()).toEqual(fiveItems);
-  expect(document.querySelector('.popover [aria-label="Computers you can open"]')).toBeNull();
   expect(document.querySelector(".popover")!.textContent).not.toContain("alex@example.test");
   await click(menuItem("Account…"));
   expect(history.at(-1)!.path).toBe("/account");
   // The Desktop's Account email, under the Home's owner name.
   expect(element(".account-person__email").textContent).toBe("alex@example.test");
-  const computers = element('[aria-label="Computers you can open"]');
-  expect([...computers.querySelectorAll(".place-row__name")].map((row) => row.textContent)).toEqual(
-    ["Home Mac", "Lab Mac"],
-  );
-  const lab = [...computers.querySelectorAll<HTMLButtonElement>(".place-row")].find((row) =>
-    row.textContent?.includes("Lab Mac"),
-  )!;
-  await vi.waitFor(() => expect(lab.querySelector('[aria-label="3 need you"]')).not.toBeNull());
-  await click(lab);
-  expect(fixture.select).toHaveBeenCalledWith({ deploymentId: fixture.id });
-  // Signed in, one account has one Opensteer: the switcher opens them, and adds no address door.
-  const add = [...document.querySelectorAll<HTMLButtonElement>(".account-switcher button")].find(
-    (button) => button.textContent === "Add a computer or server",
-  );
-  expect(add).toBeUndefined();
-  expect(fixture.onAddPlace).not.toHaveBeenCalled();
-});
-it("the Account page shows no switcher while there is only one Opensteer", async () => {
-  desktop();
-  places = {
-    ...places!,
-    snapshot: { ...places!.snapshot, deployments: places!.snapshot.deployments.slice(0, 1) },
-  };
-  await mount("/account");
-  expect(element(".account-person__name").textContent).toBe("Alex");
-  expect(document.querySelector(".account-switcher")).toBeNull();
-  expect(document.querySelector('[aria-label="Computers you can open"]')).toBeNull();
+  // One Account has one Opensteer: there is nothing to switch between.
+  expect(document.querySelector(".place-list")).toBeNull();
+  expect(document.body.textContent).not.toContain("Lab Mac");
 });
 it("signs out from the Account page exactly as the footer did", async () => {
   const fixture = desktop();

@@ -310,7 +310,6 @@ function accessSnapshot(
     deployments: [
       {
         ...deployment,
-        accountAccess: "member",
         availableActions: [],
         failure: null,
         source: "account",

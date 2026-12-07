@@ -50,7 +50,7 @@ async function mount(
   options: {
     readonly portalOrigin?: string | null;
     readonly deploymentId?: string;
-    readonly accountDeployments?: readonly { id: string; accountAccess: "owner" | "member" }[];
+    readonly accountDeployments?: readonly { id: string; source: "account" | "manual" }[];
   } = {},
 ) {
   const container = document.createElement("div");
@@ -130,7 +130,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
 
   it("says why instead of selling one when the Account lists Opensteer on another computer", async () => {
     const page = await mount(bridgeFor(scene("checkout")), {
-      accountDeployments: [{ id: "dep_mac", accountAccess: "owner" }],
+      accountDeployments: [{ id: "dep_mac", source: "account" }],
     });
     expect(page.textContent).toContain(
       "Opensteer already runs on another computer. Moving it to a Cloud Computer isn’t available yet.",
