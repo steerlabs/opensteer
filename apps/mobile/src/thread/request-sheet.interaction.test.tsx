@@ -585,7 +585,21 @@ describe("RequestSheetContent saved-password sign-ins", () => {
     // A sign-in still running: one the Home says is gone has no time left to show.
     const passwordRead = vi.fn(async () => ({
       ok: true,
-      data: { stage: "approval", permissionVersion: 6, accounts: [] },
+      data: {
+        stage: "approval",
+        permissionVersion: 6,
+        accounts: [
+          {
+            id: "00000000-0000-4000-8000-000000000001",
+            revision: 1,
+            username: "person@example.com",
+            host: "github.com",
+            onPage: false,
+            updatedAt: new Date().toISOString(),
+            label: null,
+          },
+        ],
+      },
     }));
     await render(surface(passwordSignInRequest()), dispatch, { passwordRead });
     expect(text()).toContain("Sign in to github.com");
@@ -616,6 +630,54 @@ describe("RequestSheetContent saved-password sign-ins", () => {
       answer?.({ status: "declined", type: "browser.password-sign-in.respond" }),
     );
   });
+
+  it.each([
+    [
+      "login",
+      { stage: "approval", permissionVersion: 6, accounts: [] },
+      "Nothing saved for github.com on Studio.",
+      "Add a login for github.com in Passwords on Studio, then ask the agent again.",
+    ],
+    [
+      "card",
+      { stage: "card-approval", permissionVersion: 7, cards: [] },
+      "No saved card on Studio.",
+      "Add a card in Passwords on Studio, then ask the agent again.",
+    ],
+  ] as const)(
+    "says plainly when the Mac has no saved %s, and offers only Not now",
+    async (kind, data, nothing, add) => {
+      const dispatch = vi.fn(async () => ({
+        type: "browser.password-sign-in.respond",
+        status: "declined",
+      }));
+      const passwordRead = vi.fn(async () => ({ ok: true, data }));
+      const request = passwordSignInRequest();
+      await render(
+        surface(
+          kind === "card"
+            ? ({ ...request, payload: { ...request.payload, credential: "card" } } as Request)
+            : request,
+        ),
+        dispatch,
+        { passwordRead },
+      );
+      await vi.waitFor(() => expect(text()).toContain(nothing));
+      expect(text()).toContain(add);
+      // Nothing here is saved, so nothing promises to fill or names where it is saved.
+      expect(text()).not.toContain("Saved on Studio");
+      expect(text()).not.toContain("Opensteer fills your saved");
+      expect(text()).not.toContain("Allow");
+      expect(text()).not.toContain("Only this time");
+      await click("Not now");
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "browser.password-sign-in.respond",
+          decision: { kind: "decline" },
+        }),
+      );
+    },
+  );
 
   it("requires successful device-owner authentication before allowing the pinned account", async () => {
     const account = {

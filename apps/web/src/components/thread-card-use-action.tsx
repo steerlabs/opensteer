@@ -4,6 +4,7 @@ import type { Request } from "@opensteer/core";
 import {
   cardUseConsent,
   cardUseEmpty,
+  cardUseNoCard,
   cardUseOutcome,
   cardUseTitle,
   cardChoiceLabel,
@@ -13,6 +14,7 @@ import {
 import {
   useHostSignIn,
   VaultMac,
+  useVaultMacName,
   type PasswordSignInRequestClient,
 } from "./thread-password-sign-in-action.js";
 import { outcomeWords, runAction } from "./use-action.js";
@@ -36,6 +38,11 @@ export function CardUseRequestBody({
   const root = useRef<HTMLDivElement>(null);
   const name = useId();
   const stage = chooser.state?.stage;
+  const mac = useVaultMacName(
+    request.payload.kind === "browser.password-sign-in"
+      ? request.payload
+      : { computerName: "", runnerId: "" },
+  );
   useEffect(() => {
     if (!pending) return;
     const timer = window.setInterval(() => setNow(new Date()), 5000);
@@ -57,6 +64,8 @@ export function CardUseRequestBody({
   if (outcome) return <p role="status">{outcome.text}</p>;
   const cards = chooser.state?.stage === "card-approval" ? chooser.state.cards : [];
   const chosen = cards.length === 1 ? cards[0] : cards.find(({ id }) => id === chosenId);
+  // Asked with no card saved on the Mac: the card says so and offers only Not now.
+  const nothingSaved = stage === "card-approval" && cards.length === 0;
   const expired = Date.parse(payload.expiresAt) <= now.getTime();
   const locked = disabled || busy || stage === "authorized";
   async function respond(allow: boolean) {
@@ -113,15 +122,17 @@ export function CardUseRequestBody({
   }
   return (
     <div className="sign-in-card" ref={root} onKeyDown={keyDown}>
-      <p className="sign-in-card__lead">{cardUseTitle(payload.site)}</p>
+      <p className="sign-in-card__lead">
+        {nothingSaved ? cardUseNoCard(mac) : cardUseTitle(payload.site)}
+      </p>
       <div className="action-field">
         <span className="eyebrow eyebrow--micro">Agent’s reason</span>
         <span>{payload.reason}</span>
       </div>
-      <VaultMac payload={payload} />
+      {nothingSaved ? null : <VaultMac payload={payload} />}
       {stage === "card-approval" ? (
         cards.length === 0 ? (
-          <p>{cardUseEmpty(payload.computerName ?? "your Mac")}</p>
+          <p>{cardUseEmpty(mac)}</p>
         ) : (
           <fieldset className="account-choice__list">
             <legend>Choose a card</legend>
@@ -149,7 +160,9 @@ export function CardUseRequestBody({
         </p>
       )}
       {/* An ended card use says only what is true now: no deadline it no longer has. */}
-      {stage === "gone" ? null : <p>{cardUseConsent(payload.site, payload.expiresAt)}</p>}
+      {stage === "gone" || nothingSaved ? null : (
+        <p>{cardUseConsent(payload.site, payload.expiresAt)}</p>
+      )}
       {/* Gone has no time left on it: never "no longer running" beside "Expires in". */}
       {stage === "gone" ? null : (
         <span className="sign-in-card__expiry">{passwordSignInExpiry(payload.expiresAt, now)}</span>

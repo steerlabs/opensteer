@@ -14,6 +14,7 @@ import {
   cardChoiceLabel,
   cardUseConsent,
   cardUseEmpty,
+  cardUseNoCard,
   chromeCandidateDetail,
   deriveSurface,
   fullAccessDeclineLabel,
@@ -25,6 +26,7 @@ import {
   passwordSignInAllowRemembers,
   passwordSignInConsent,
   passwordSignInExpiry,
+  passwordSignInAddLogin,
   passwordSignInNoAccount,
   passwordSignInOtherAccounts,
   passwordSignInPrivacy,
@@ -1434,6 +1436,8 @@ function PasswordSignInBody(props: {
   const accounts = card?.stage === "approval" ? card.accounts : [];
   const chosen = accounts.length === 1 ? accounts[0] : accounts.find(({ id }) => id === chosenId);
   const groups = passwordSignInAccountList(accounts, query);
+  // Asked with nothing saved on the Mac: the sheet says so and offers only Not now.
+  const nothingSaved = card?.stage === "approval" && accounts.length === 0;
   const disabled =
     session.pendingId !== null || Date.parse(props.payload.expiresAt) <= now.getTime();
   const renderGroups = (list: readonly PasswordSignInAccountGroup[]): ReactNode =>
@@ -1465,11 +1469,17 @@ function PasswordSignInBody(props: {
     void responder.respondPassword({ account, remember });
   return (
     <View style={styles.section}>
-      <AppText role="secondary" tone="soft">
-        {chosen
-          ? passwordSignInConsent(props.payload.site, chosen.username)
-          : passwordSignInPrivacy(props.payload.site)}
-      </AppText>
+      {nothingSaved ? (
+        <AppText role="secondary">
+          {passwordSignInNoAccount(props.payload.site, props.payload.computerName)}
+        </AppText>
+      ) : (
+        <AppText role="secondary" tone="soft">
+          {chosen
+            ? passwordSignInConsent(props.payload.site, chosen.username)
+            : passwordSignInPrivacy(props.payload.site)}
+        </AppText>
+      )}
       <View>
         <AppText role="caption" tone="muted">
           Agent’s reason
@@ -1479,9 +1489,11 @@ function PasswordSignInBody(props: {
         </AppText>
       </View>
       {/* A phone keeps no passwords: name the Mac whose saved login this is. */}
-      <AppText role="secondary" tone="soft">
-        {passwordsSavedOn(props.payload.computerName)}
-      </AppText>
+      {nothingSaved ? null : (
+        <AppText role="secondary" tone="soft">
+          {passwordsSavedOn(props.payload.computerName)}
+        </AppText>
+      )}
       {accounts.length > 8 ? (
         <TextInput
           accessibilityLabel="Filter accounts"
@@ -1514,8 +1526,10 @@ function PasswordSignInBody(props: {
           {otherAccountsExpanded || query.trim() !== "" ? renderGroups(groups.others) : null}
         </>
       ) : null}
-      {card?.stage === "approval" && accounts.length === 0 ? (
-        <AppText role="secondary">{passwordSignInNoAccount(props.payload.site)}</AppText>
+      {nothingSaved ? (
+        <AppText role="secondary" tone="soft">
+          {passwordSignInAddLogin(props.payload.site, props.payload.computerName)}
+        </AppText>
       ) : null}
       {/* Gone has no time left on it: it says so, never beside a time it expires in. */}
       {card?.stage === "gone" ? (
@@ -1587,9 +1601,13 @@ function CardUseBody(props: {
   const expired = Date.parse(props.payload.expiresAt) <= props.now.getTime();
   // An ended card use says only what is true now: no deadline it no longer has.
   const gone = card?.stage === "gone";
+  // Asked with no card saved on the Mac: the sheet says so and offers only Not now.
+  const nothingSaved = card?.stage === "card-approval" && cards.length === 0;
   return (
     <View style={styles.section}>
-      {gone ? null : (
+      {gone ? null : nothingSaved ? (
+        <AppText role="secondary">{cardUseNoCard(props.payload.computerName)}</AppText>
+      ) : (
         <AppText role="secondary" tone="soft">
           {cardUseConsent(props.payload.site, props.payload.expiresAt)}
         </AppText>
@@ -1600,9 +1618,11 @@ function CardUseBody(props: {
         </AppText>
         <AppText role="secondary">{props.payload.reason}</AppText>
       </View>
-      <AppText role="secondary" tone="soft">
-        {passwordsSavedOn(props.payload.computerName)}
-      </AppText>
+      {nothingSaved ? null : (
+        <AppText role="secondary" tone="soft">
+          {passwordsSavedOn(props.payload.computerName)}
+        </AppText>
+      )}
       {cards.length > 0 ? (
         <View style={styles.group}>
           {cards.map((choice, index) => (
@@ -1620,8 +1640,10 @@ function CardUseBody(props: {
           ))}
         </View>
       ) : null}
-      {card?.stage === "card-approval" && cards.length === 0 ? (
-        <AppText role="secondary">{cardUseEmpty(props.payload.computerName ?? "your Mac")}</AppText>
+      {nothingSaved ? (
+        <AppText role="secondary" tone="soft">
+          {cardUseEmpty(props.payload.computerName)}
+        </AppText>
       ) : null}
       {card?.stage === "gone" ? (
         <AppText role="secondary">This card use is no longer running.</AppText>

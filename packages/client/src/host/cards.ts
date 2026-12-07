@@ -25,8 +25,12 @@ export function cardUseConsent(site: string, expiresAt: string): string {
 export function cardChoiceLabel(card: CardChoice): string {
   return `${card.brand} ending ${card.lastFour}${card.label ? ` · ${card.label}` : ""} · ${String(card.expiryMonth).padStart(2, "0")}/${card.expiryYear}`;
 }
+/** Every card use asks the person, even with no card saved, so the agent cannot tell which. */
+export function cardUseNoCard(mac: string): string {
+  return `No saved card on ${mac}.`;
+}
 export function cardUseEmpty(mac: string): string {
-  return `Add a card in Passwords on ${mac}, then ask the agent again`;
+  return `Add a card in Passwords on ${mac}, then ask the agent again.`;
 }
 export function cardUseOutcome(request: Request): { signedIn: boolean; text: string } | null {
   if (request.status === "pending") return null;

@@ -157,7 +157,21 @@ const reads = {
       },
     ],
   },
-  login: { stage: "approval", permissionVersion: 6, accounts: [] },
+  login: {
+    stage: "approval",
+    permissionVersion: 6,
+    accounts: [
+      {
+        id: "00000000-0000-4000-8000-000000000043",
+        revision: 1,
+        username: "octocat",
+        host: "github.com",
+        onPage: false,
+        updatedAt: "2026-10-11T09:00:00.000Z",
+        label: null,
+      },
+    ],
+  },
 } as const;
 
 async function draw(phone: LayoutPhone, fontScale: number, request: Request, read: object) {
