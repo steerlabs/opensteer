@@ -1196,6 +1196,16 @@ test("webhook setup preserves signatures and bytes, hides unknown targets, and w
     { timeout: 10_000 },
   );
   expect(service.state().status).toBe("idle");
+  // The person's list and an agent's inventory are the Home's own rows: reading them leaves the
+  // engine idle.
+  const idleList = await api.reads()["plugins.installed.list"]({}, context);
+  if (!idleList.ok) throw new Error(idleList.error.message);
+  expect(idleList.data.engine).toMatchObject({ status: "idle" });
+  expect(idleList.data.plugins?.map(({ id }) => id)).toContain(fixture.plugin);
+  expect((await api.agentInventory(personal.userId, () => true)).map(({ id }) => id)).toContain(
+    fixture.plugin,
+  );
+  expect(service.state().status).toBe("idle");
   const { createHmac } = await import("node:crypto");
   const body = '{ "event": "created",\n "value": 7 }\n';
   const signature = createHmac("sha256", setup.data.signingSecret).update(body).digest("hex");
