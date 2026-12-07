@@ -34,7 +34,7 @@ import {
   type ActiveMobileUiBuild,
   type MobileUiBuildSource,
 } from "./expo-updates.js";
-import { staticBundleFiles } from "../apps/static-bundle-files.js";
+import { staticBundleFiles } from "../threads/static-bundle-files.js";
 import type { Actor } from "../commands/actor.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { staticContentType } from "../server/static-distribution.js";

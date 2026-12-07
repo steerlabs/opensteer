@@ -1,4 +1,4 @@
-import { staticBundleFiles } from "./static-bundle-files.js";
+import { staticBundleFiles } from "../threads/static-bundle-files.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, utimes } from "node:fs/promises";
 import { basename, join, posix, win32 } from "node:path";

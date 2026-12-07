@@ -1,6 +1,6 @@
 import { appFolderSegments, OpensteerError } from "@opensteer/core";
 import type { FolderDirectoryPage } from "@opensteer/protocol";
-import type { AgentHomeFiles } from "../threads/agent-home-files.js";
+import type { AgentHomeFiles } from "./agent-home-files.js";
 
 type BundleEntry = FolderDirectoryPage["entries"][number];
 
