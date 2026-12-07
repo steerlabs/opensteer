@@ -310,6 +310,27 @@ export interface DeploymentBackupTable {
   completedAt: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
+export interface DeploymentTransferTable {
+  id: string;
+  deploymentId: DeploymentId;
+  kind: "change" | "restore";
+  fromEpoch: number;
+  state: "preparing" | "ready" | "completed" | "cancelled";
+  target: JsonValue | null;
+  backupId: string | null;
+  claimantHash: string | null;
+  claimerKind: "mac" | "cloud-computer" | null;
+  claimerComputerId: string | null;
+  claimExpiresAt: NullableTimestamp;
+  completionTokenHash: string | null;
+  completedHostInstanceId: string | null;
+  sealedResult: string | null;
+  createdAt: ColumnType<Date, Date | string, Date | string>;
+  readyAt: NullableTimestamp;
+  completedAt: NullableTimestamp;
+  cancelledAt: NullableTimestamp;
+}
+
 export interface DeploymentBackupPurgeTable {
   objectKey: string;
   uploadId: string | null;
@@ -435,6 +456,8 @@ export interface DeploymentConnectResourceTable {
   operationExpiresAt: NullableTimestamp;
   lastCompletedOperationId: ConnectOperationId | null;
   lastCompletedOperationKind: ConnectResourceOperationKind | null;
+  /** A revoke the Account owes after the Deployment moved to another computer. */
+  handoffOperationId: Generated<ConnectOperationId | null>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -601,6 +624,7 @@ export interface ControlPlaneDatabaseSchema {
   deploymentFormerInstances: DeploymentFormerInstanceTable;
   deploymentBackups: DeploymentBackupTable;
   deploymentBackupPurges: DeploymentBackupPurgeTable;
+  deploymentTransfers: DeploymentTransferTable;
   hostedOAuthBrokerAttempts: HostedOAuthBrokerAttemptTable;
   hostedOAuthBrokerRefreshes: HostedOAuthBrokerRefreshTable;
   deploymentConnect: DeploymentConnectTable;

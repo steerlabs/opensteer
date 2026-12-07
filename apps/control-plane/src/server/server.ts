@@ -248,7 +248,8 @@ export async function createControlPlaneServer(
     ...(dependencies.hostedAppsBridge ? { bridge: dependencies.hostedAppsBridge } : {}),
   });
   registerNotificationRoutes(app, dependencies);
-  if (dependencies.mainComputer) registerMainComputerRoutes(app, dependencies.mainComputer);
+  if (dependencies.mainComputer)
+    registerMainComputerRoutes(app, dependencies.mainComputer, dependencies.authenticator);
   if (dependencies.telemetry) {
     registerTelemetryRoutes(app, {
       store: dependencies.telemetry.store,

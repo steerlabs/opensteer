@@ -47,6 +47,11 @@ import { ControlPlaneTelemetryStore } from "../telemetry/telemetry-store.js";
 import { HostedAppsPublishingBridge } from "../hosted-apps/publish-token.js";
 import { MainComputerLeaseStore } from "../main-computer/lease.js";
 import { DeploymentBackupService } from "../main-computer/backups.js";
+import {
+  DeploymentTransferService,
+  leaseTransfer,
+  transferProtectedBackups,
+} from "../main-computer/transfers.js";
 import { S3BackupStorage } from "../main-computer/backup-storage.js";
 import { GoogleKmsBackupKeyring, LocalBackupKeyring } from "../main-computer/keyring.js";
 
@@ -200,6 +205,15 @@ export async function startControlPlane(
               : new LocalBackupKeyring(backupConfig.keyring.key),
           storage: new S3BackupStorage(backupConfig.storage),
           prefix: backupConfig.storage.prefix,
+          protectedBackups: transferProtectedBackups,
+        })
+      : undefined;
+    const deploymentTransfers = deploymentBackups
+      ? new DeploymentTransferService(database, {
+          backups: deploymentBackups,
+          operationKey: config.adoptionOperationKey,
+          issuer: config.publicOrigin,
+          settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
         })
       : undefined;
     const server = await createControlPlaneServer(
@@ -212,8 +226,9 @@ export async function startControlPlane(
         ...(hostedOAuthBroker ? { hostedOAuthBroker } : {}),
         agentDirectory: new AgentDirectoryStore(database),
         mainComputer: {
-          lease: new MainComputerLeaseStore(database),
+          lease: new MainComputerLeaseStore(database, { openTransfer: leaseTransfer }),
           ...(deploymentBackups ? { backups: deploymentBackups } : {}),
+          ...(deploymentTransfers ? { transfers: deploymentTransfers } : {}),
         },
         ...(cloud && cloudComputers
           ? {
@@ -374,8 +389,16 @@ export async function startControlPlane(
     let deploymentBackupPass: Promise<void> | undefined;
     const runDeploymentBackupSweep = () => {
       if (deploymentBackupPass || !deploymentBackups) return;
-      deploymentBackupPass = deploymentBackups
-        .sweep((error) => server.log.error({ err: error }, "Deployment backup erasure is pending"))
+      deploymentBackupPass = Promise.all([
+        deploymentBackups.sweep((error) =>
+          server.log.error({ err: error }, "Deployment backup erasure is pending"),
+        ),
+        deploymentTransfers?.sweep(),
+        connectLifecycle.sweepHandoffs((deploymentId, error) =>
+          server.log.error({ err: error, deploymentId }, "Connect handoff after a move is pending"),
+        ),
+      ])
+        .then(() => undefined)
         .catch((error) => server.log.error({ err: error }, "Deployment backup sweep failed"))
         .finally(() => {
           deploymentBackupPass = undefined;

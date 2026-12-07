@@ -1,25 +1,41 @@
 import {
+  AccountDeploymentRestoreResponseSchema,
+  AccountTransferClaimRequestSchema,
   HostBackupBeginResponseSchema,
   HostBackupCompleteResponseSchema,
   HostBackupPartResponseSchema,
   HostLeaseRequestSchema,
   HostLeaseResponseSchema,
+  HostTransferArchiveResponseSchema,
+  HostTransferBeginResponseSchema,
+  HostTransferCompleteResponseSchema,
+  TransferCancelResponseSchema,
+  TransferClaimSchema,
   hostBackupsPath,
   hostLeasePath,
+  hostTransfersPath,
 } from "@opensteer/control-plane-protocol/main-computer";
-import type { FastifyInstance } from "fastify";
+import { DeploymentIdSchema } from "@opensteer/core";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import type { ControlPlaneAuthenticator } from "../auth/auth.js";
+import { toWebHeaders } from "../portal/routes.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type { DeploymentBackupService } from "./backups.js";
 import type { MainComputerLeaseStore } from "./lease.js";
+import type { DeploymentTransferService } from "./transfers.js";
 
 export interface MainComputerRouteDependencies {
   readonly lease: MainComputerLeaseStore;
   /** Absent when this Account keeps no backups; their routes then answer `unavailable`. */
   readonly backups?: DeploymentBackupService;
+  /** Present whenever backups are; moving an Opensteer needs its archive. */
+  readonly transfers?: DeploymentTransferService;
 }
 
 const BackupParamsSchema = z.object({ backupId: z.string().min(1).max(128) });
+const TransferParamsSchema = z.object({ transferId: z.string().min(1).max(128) });
+const DeploymentParamsSchema = z.object({ deploymentId: DeploymentIdSchema });
 
 /**
  * The main computer's own routes (`/v1/host/*`, by its Host credential) and the owner's routes
@@ -28,6 +44,7 @@ const BackupParamsSchema = z.object({ backupId: z.string().min(1).max(128) });
 export function registerMainComputerRoutes(
   app: FastifyInstance,
   dependencies: MainComputerRouteDependencies,
+  authenticator: ControlPlaneAuthenticator,
 ): void {
   app.post(hostLeasePath, async (request, reply) => {
     const response = await dependencies.lease.renew(
@@ -75,6 +92,81 @@ export function registerMainComputerRoutes(
     const { backupId } = BackupParamsSchema.parse(request.params);
     await backups().abort(firstHeader(request.headers.authorization), backupId);
     return reply.code(204).send();
+  });
+
+  const transfers = () => {
+    if (!dependencies.transfers)
+      throw new ControlPlaneError(
+        "unavailable",
+        "Moving Opensteer is not available on this Account",
+      );
+    return dependencies.transfers;
+  };
+  const owner = (request: FastifyRequest, fresh: boolean) =>
+    authenticator.authenticate(toWebHeaders(request.headers), {
+      fresh,
+      mutation: true,
+      scope: "deployments:write",
+    });
+
+  // The main computer starts, prepares and abandons a change of computer.
+  app.post(hostTransfersPath, async (request, reply) => {
+    const response = await transfers().begin(
+      firstHeader(request.headers.authorization),
+      request.body as never,
+    );
+    void reply.header("cache-control", "no-store");
+    return HostTransferBeginResponseSchema.parse(response);
+  });
+  app.post(`${hostTransfersPath}/:transferId/archive`, async (request) => {
+    const { transferId } = TransferParamsSchema.parse(request.params);
+    return HostTransferArchiveResponseSchema.parse(
+      await transfers().attachArchive(
+        firstHeader(request.headers.authorization),
+        transferId,
+        request.body,
+      ),
+    );
+  });
+  app.delete(`${hostTransfersPath}/:transferId`, async (request) => {
+    const { transferId } = TransferParamsSchema.parse(request.params);
+    return TransferCancelResponseSchema.parse(
+      await transfers().cancelBySource(firstHeader(request.headers.authorization), transferId),
+    );
+  });
+  // The adopted Host on the target, before it holds any credential: the token and its key prove it.
+  app.post(`${hostTransfersPath}/:transferId/complete`, async (request, reply) => {
+    const { transferId } = TransferParamsSchema.parse(request.params);
+    const response = await transfers().complete(transferId, request.body as never);
+    void reply.header("cache-control", "no-store");
+    return HostTransferCompleteResponseSchema.parse(response);
+  });
+
+  // The owner, from an app.
+  app.post("/v1/account/deployments/:deploymentId/restore", async (request, reply) => {
+    const principal = await owner(request, true);
+    const { deploymentId } = DeploymentParamsSchema.parse(request.params);
+    const response = await transfers().restore(principal.accountId, deploymentId);
+    void reply.header("cache-control", "no-store");
+    return AccountDeploymentRestoreResponseSchema.parse(response);
+  });
+  app.delete("/v1/account/transfers/:transferId", async (request) => {
+    const principal = await owner(request, false);
+    const { transferId } = TransferParamsSchema.parse(request.params);
+    return TransferCancelResponseSchema.parse(
+      await transfers().cancelByOwner(principal.accountId, transferId),
+    );
+  });
+  app.post("/v1/account/transfers/:transferId/claim", async (request, reply) => {
+    const principal = await owner(request, true);
+    const { transferId } = TransferParamsSchema.parse(request.params);
+    const claim = await transfers().claimForMac(
+      principal.accountId,
+      transferId,
+      AccountTransferClaimRequestSchema.parse(request.body),
+    );
+    void reply.header("cache-control", "no-store");
+    return TransferClaimSchema.parse(claim);
   });
 }
 

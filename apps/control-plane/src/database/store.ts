@@ -82,7 +82,9 @@ import {
   personalReachability,
   verifyPersonalHostAccessRoute,
 } from "../account/personal-host-proof.js";
+import type { TransferView } from "@opensteer/control-plane-protocol/main-computer";
 import { leaseRunOut } from "../main-computer/lease.js";
+import { openTransferViews } from "../main-computer/transfers.js";
 
 const hostOidcScopes = ["openid", "profile", "email"] as const;
 const adoptionResultLifetimeMilliseconds = 24 * 60 * 60 * 1_000;
@@ -893,9 +895,14 @@ export class ControlPlaneStore {
           .execute()
       : [];
     const lastBackup = new Map(backups.map((row) => [row.deploymentId, row.completedAt]));
+    const transfers = await openTransferViews(
+      this.#database,
+      rows.map((row) => row.id),
+    );
     return rows.map((row) =>
       accountDeploymentDirectoryEntry(row, now, {
         lastBackupAt: lastBackup.get(row.id) ?? null,
+        transfer: transfers.get(row.id) ?? null,
       }),
     );
   }
@@ -1590,6 +1597,7 @@ function accountDeployment(row: DeploymentSelection): AccountDeployment {
 /** What the directory says of a Deployment beyond its own row. */
 interface DirectoryMainComputerFacts {
   readonly lastBackupAt: Date | null;
+  readonly transfer: TransferView | null;
 }
 
 function accountDeploymentDirectoryEntry(
@@ -1612,7 +1620,7 @@ function accountDeploymentDirectoryEntry(
         : null,
     leaseExpired: leaseRunOut(row.leaseExpiresAt, now),
     lastBackupAt: facts.lastBackupAt?.toISOString() ?? null,
-    transfer: null,
+    transfer: facts.transfer,
     authority: {
       canonicalOrigin: row.canonicalOrigin,
       deploymentId: row.id,
