@@ -3404,17 +3404,51 @@ export default defineApp({}, {
         .where("runId", "=", workflowId)
         .executeTakeFirstOrThrow(),
     ).toEqual({ starterConnectionId: connection.connectionId });
-    await expect(
+    const runSchedule = (scheduleId: string) =>
       call(caller, "opensteer_plugin_resource_update", {
         pluginId,
-        change: { action: "schedule.run", schedule: "periodic", scheduleId: randomUUID() },
-      }),
-    ).rejects.toMatchObject({
+        change: { action: "schedule.run", schedule: "periodic", scheduleId },
+      });
+    await expect.soft(runSchedule(`sch_${randomUUID()}`)).rejects.toMatchObject({
       code: "conflict",
-      reason: "asks-person",
-      message: "This waits for the person in Opensteer.",
+      message: "That schedule copy is unavailable. Check the plugin's schedules.",
     });
-    expect(send).not.toHaveBeenCalled();
+    const disabled = await service.manage(
+      {
+        operation: "schedules.configure",
+        input: { app: pluginId, name: "periodic", enabled: false, enabler: { kind: "person" } },
+      },
+      ownerContext,
+    );
+    const { id } = z.object({ id: z.string(), enabled: z.literal(false) }).parse(disabled);
+    await expect.soft(runSchedule(id)).rejects.toMatchObject({
+      code: "conflict",
+      message: "The schedule is off, already running, or changed. Check its settings.",
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(
+      await database
+        .selectFrom("requests")
+        .select("id")
+        .where("originatingRunId", "=", caller.claims.runId)
+        .execute(),
+    ).toEqual([]);
+    expect
+      .soft(
+        await database
+          .selectFrom("commandAttempts")
+          .select("state")
+          .where("connectionId", "=", connection.connectionId)
+          .where("type", "=", "plugins.schedule.run")
+          .execute(),
+      )
+      .toEqual([{ state: "failed" }, { state: "failed" }]);
+    expect(
+      await service.manage({ operation: "schedules.list", input: { app: pluginId } }, ownerContext),
+    ).toEqual([disabled]);
+    expect(
+      await service.manage({ operation: "schedules.runs", input: { app: pluginId } }, ownerContext),
+    ).toEqual([]);
     await new AgentConnectionStore(database).revoke(caller.userId, connection.connectionId);
     const pendingStop = await store.driveConnectionCleanups();
     expect(pendingStop.failures).toEqual([]);
