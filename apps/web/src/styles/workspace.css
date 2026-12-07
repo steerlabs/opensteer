@@ -1550,6 +1550,28 @@
   opacity: 1;
 }
 
+/* While the start page is open, New tab is its tab: lit like the active tab,
+   still on the sidebar's ground, with its close shown as a tab's is. */
+.side-new.is-active {
+  --ring-bg: var(--cutout-selected);
+  border-color: var(--rim-selected);
+  background:
+    var(--sheen), linear-gradient(var(--fill-plate-hover), var(--fill-plate-hover)), var(--ground);
+  box-shadow: var(--edge-plate);
+}
+
+.side-new.is-active .side-new__main,
+.side-new.is-active .side-new__main:hover {
+  color: var(--text);
+  background-color: transparent;
+}
+
+.side-new:is(:hover, :focus-within) .side-row-action {
+  width: var(--row-action-size);
+  margin-right: var(--space-4);
+  opacity: 1;
+}
+
 @media (any-pointer: coarse) {
   .side-new__keys {
     display: none;
@@ -3628,13 +3650,6 @@ html[data-tab-sorting] * {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-6);
-}
-
-/* ---- Tabs: the start page's row ---- */
-
-.side-tab--start .place-mark--glyph svg {
-  width: 14px;
-  height: 14px;
 }
 
 /* A focused row's whole destination, beside the list, as its pointer's tooltip says it. */

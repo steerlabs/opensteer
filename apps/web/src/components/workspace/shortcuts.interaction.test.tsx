@@ -69,7 +69,7 @@ it("new and close commands across composer, address and sidebar preserve the dra
     expect(document.activeElement).toBe(element(".start-page__input")),
   );
   await command({ type: "close-tab" }, () => {
-    expect(document.querySelector(".side-tab--start")).toBeNull();
+    expect(document.querySelector(".side-new.is-active")).toBeNull();
     expect(selected()).toBe(quiet[0]!.key);
   });
   expect(close).not.toHaveBeenCalled();
@@ -98,9 +98,9 @@ it("number and cycle commands select exactly their tab while editing chords leav
   field.focus();
   const places = visible();
   expect(places).toEqual(
-    [...document.querySelectorAll(".side-tab[data-place-key]")]
-      .filter((row) => !row.classList.contains("side-tab--start"))
-      .map((row) => row.getAttribute("data-place-key")),
+    [...document.querySelectorAll(".side-tab[data-place-key]")].map((row) =>
+      row.getAttribute("data-place-key"),
+    ),
   );
   const threads = client.getSnapshot().threads.map((thread) => thread.id);
   for (let index = 1; index <= 9; index++) {
