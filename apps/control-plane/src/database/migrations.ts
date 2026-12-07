@@ -43,6 +43,10 @@ import {
   deploymentTransfersMigration,
   deploymentTransfersMigrationName,
 } from "../main-computer/transfer-migration.js";
+import {
+  cloudComputerAdoptionMigration,
+  cloudComputerAdoptionMigrationName,
+} from "../main-computer/adoption-migration.js";
 
 const baselineMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
@@ -574,6 +578,7 @@ const migrationProvider = {
       [mainComputerLeaseMigrationName]: mainComputerLeaseMigration,
       [deploymentBackupsMigrationName]: deploymentBackupsMigration,
       [deploymentTransfersMigrationName]: deploymentTransfersMigration,
+      [cloudComputerAdoptionMigrationName]: cloudComputerAdoptionMigration,
     };
   },
 };

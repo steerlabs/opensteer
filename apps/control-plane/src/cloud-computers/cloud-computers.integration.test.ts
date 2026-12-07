@@ -3898,12 +3898,10 @@ integration("Cloud Computer Account service", () => {
       expect(await slots(account.id)).toBe(2);
     });
 
-    it("refuses a checkout before Stripe while a Mac holds or is linking the Account's Opensteer", async () => {
+    it("refuses a checkout before Stripe while a Mac is linking the Account's Opensteer", async () => {
       const linking = await createAccount();
       await linkMac(linking.id);
-      const linked = await createAccount();
-      await ownedMac(linked.id);
-      for (const account of [linking, linked]) {
+      for (const account of [linking]) {
         const refused = await startCheckout(account, randomUUID());
         expect(refused.statusCode).toBe(409);
         expect(refused.json()).toMatchObject({ error: cloudRefusal });
@@ -3916,6 +3914,28 @@ integration("Cloud Computer Account service", () => {
         ).resolves.toEqual([]);
       }
       expect(checkout).not.toHaveBeenCalled();
+    });
+
+    it("takes a checkout while a Mac holds the Account's Opensteer as moving it there, in the same slot", async () => {
+      const account = await createAccount();
+      const mac = await ownedMac(account.id);
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const bought = await database
+        .selectFrom("cloudComputers")
+        .select(["id", "adoptDeploymentId"])
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+      expect(bought.adoptDeploymentId).toBe(mac);
+      expect(await slots(account.id)).toBe(1);
+      await expect(linkMac(account.id)).rejects.toMatchObject(macRefusal);
+      // It waits for the Opensteer to move onto it: no Home of its own is claimed for it.
+      const computer = (await getDesired(bought.id))!;
+      const booted = await bootable(computer);
+      expect(booted.adoptsDeploymentId).toBe(mac);
+      expect((await complete(computer)).statusCode).toBe(409);
+      await expect(cloud.claimDue()).resolves.toBeUndefined();
     });
 
     it("lets exactly one of a checkout and a Mac link win when they race", async () => {
