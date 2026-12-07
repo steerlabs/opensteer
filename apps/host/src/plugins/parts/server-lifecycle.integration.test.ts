@@ -358,6 +358,52 @@ it("queues the data of every launch version a removed plugin had, whatever its l
   expect(await queuedData(f)).toEqual([{ runnerId: f.home.runnerId, pluginId: "launch-data" }]);
 });
 
+it("stops a removed plugin's server on its computer while its cloud copy cannot be removed", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  const cloud = new Error("The cloud did not answer");
+  const publisher = publisherOver(f, f.part, {
+    removed: async () => {
+      throw cloud;
+    },
+  });
+  await expect(
+    publisher.remove({ owner: f.home.userId }, removal(server.pluginId, "remove-offline-cloud")),
+  ).rejects.toBe(cloud);
+  // The process is stopped and its data removed on the computer: neither waits for the cloud.
+  expect(f.dispatches).toEqual([
+    { type: "host.app.start", generation: 1 },
+    { type: "host.app.stop", generation: 1 },
+  ]);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "stopped",
+  });
+  // The plugin stays hidden until the cloud confirms.
+  expect(await pluginRows(f, server.pluginId)).toEqual([{ deleting: true }]);
+});
+
+it("finishes at the next start a removal the Home died in: the server stops, its data is queued, and the row goes", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  // The Home died after hiding each plugin: one whose server runs, one whose launch left data.
+  const running = await f.first();
+  const launched = await versioned(f, [launchWithData]);
+  await f.plugins.markDeleting(owner, running.pluginId);
+  await f.plugins.markDeleting(owner, launched);
+
+  const server = f.boot();
+  await server.recover();
+  expect(await server.reconcile(f.home.runnerId)).toBe(true);
+  await publisherOver(f, server).collectGarbage(owner);
+
+  expect(f.dispatches.filter(({ type }) => type === "host.app.stop")).toEqual([
+    { type: "host.app.stop", generation: 1 },
+  ]);
+  expect(await queuedData(f)).toEqual([{ runnerId: f.home.runnerId, pluginId: "launch-data" }]);
+  expect(await pluginRows(f, running.pluginId)).toEqual([]);
+  expect(await pluginRows(f, launched)).toEqual([]);
+});
+
 it("halts its failed staging generation and resumes the active version at a new generation", async (test) => {
   const f = await fixture(test);
   const original = await f.first();

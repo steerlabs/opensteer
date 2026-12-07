@@ -390,12 +390,24 @@ export class PluginPublisher {
     this.#options.hosting.endVisits(pluginId);
     this.#options.revoked(pluginId);
     this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
+    await this.#removeHidden({ ...serverContext(context, command), pluginId });
+  }
+
+  /**
+   * What a removal does once the plugin is hidden, and the start's sweep again for one left
+   * hidden. The server stops and its data is queued first: neither waits for the cloud.
+   */
+  async #removeHidden(input: Parameters<PluginPublisherOptions["server"]["remove"]>[0]) {
+    const { owner, pluginId } = input;
     await this.#options.cancelPlugin?.(owner, pluginId);
-    await this.#options.hosting.removed(pluginId);
-    await this.#options.server.remove({ ...serverContext(context, command), pluginId });
-    await this.#plugins.remove(owner, pluginId);
-    // Its data on the computer goes now that the row has; the computer's next connect retries.
-    void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
+    await this.#options.server.remove(input);
+    try {
+      await this.#options.hosting.removed(pluginId);
+      await this.#plugins.remove(owner, pluginId);
+    } finally {
+      // Data no placement names goes from the computer now; its next connect retries.
+      void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
+    }
   }
 
   /** Moves the server part to another computer; the store answers the version it now runs. */
@@ -418,25 +430,23 @@ export class PluginPublisher {
   }
 
   /**
-   * Finishes what a stopped Host left: a new plugin whose publish never committed, and a removal
-   * whose row was still waiting. Each is skipped while an attempt of its server is open. Then
-   * deletes page files no version references.
+   * Finishes what a stopped Host left: a new plugin whose publish never committed (skipped while
+   * an attempt of its server is open), and a removal whose row was still waiting, by the steps a
+   * removal takes. Then deletes page files no version references.
    */
   async collectGarbage(owner: UserId | null, graceMs?: number): Promise<void> {
     // A Home nobody owns yet has no plugins, only page files to look over.
     if (owner) {
       for (const pluginId of await this.#plugins.drafts(owner))
         await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
-      for (const pluginId of await this.#plugins.deleting(owner)) {
-        // A cloud copy not confirmed gone keeps its plugin hidden for the next sweep.
-        const confirmed = await this.#options.hosting.removed(pluginId).then(
-          () => true,
-          () => false,
-        );
-        if (!confirmed) continue;
-        await this.#options.cancelPlugin?.(owner, pluginId).catch(this.#options.onError);
-        await this.#plugins.remove(owner, pluginId).catch(() => false);
-      }
+      // A server not confirmed stopped, or a cloud copy not confirmed gone, keeps its plugin
+      // hidden for the next sweep.
+      for (const pluginId of await this.#plugins.deleting(owner))
+        await this.#removeHidden({
+          owner,
+          pluginId,
+          command: { type: "plugins.remove", pluginId, idempotencyKey: `sweep:${pluginId}` },
+        }).catch(() => {});
     }
     const referenced = () => this.#plugins.referencedDigests();
     await this.#options.pages.collectGarbage(
