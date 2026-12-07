@@ -33,6 +33,7 @@ import {
   cloudComputerLeasePath,
   cloudComputerLeaseHeader,
   cloudComputerDeleteConfirmation,
+  cloudComputerReadinessDeadline,
   cloudComputerStatusPath,
   cloudComputerStripeWebhookPath,
   cloudComputerTransferClaimPath,
@@ -4711,6 +4712,415 @@ integration("Cloud Computer Account service", () => {
       expect(again.id).toBe(id);
       // While it was canceled, a Mac could not take the slot its Deployment still held.
       await expect(linkMac(account.id)).rejects.toMatchObject(macRefusal);
+    });
+
+    it("keeps a waiting-to-adopt computer healthy past the readiness deadline, heals pre-existing deadline failures, and becomes ready once adopted", async () => {
+      const account = await createAccount();
+      const { host: macHost, credential: macCredential } = await insertMacDeployment(
+        database,
+        account.id,
+      );
+      const order = purchase(account.id);
+      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const bought = await database
+        .selectFrom("cloudComputers")
+        .select(["id", "hostname"])
+        .where("accountId", "=", account.id)
+        .executeTakeFirstOrThrow();
+
+      // Before /boot: desired() does NOT mark waitingToAdopt, and view is preparing.
+      const beforeBoot = (await getDesired(bought.id, "google"))!;
+      expect(beforeBoot.waitingToAdopt).toBeUndefined();
+      expect(beforeBoot.bootCompleted).toBe(false);
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "preparing",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
+
+      // Set up a live provisioner Reconciler talking to this Account.
+      let vm:
+        | {
+            id: number;
+            generation: number;
+            status: "running" | "off" | "transitioning";
+            ipv4: string | null;
+            ipv6: string | null;
+          }
+        | undefined;
+      let discovered: { deploymentId: string; hostKeyFingerprint: string } | undefined;
+      let describeOnce: "transitioning" | undefined;
+      let dnsFailure: Error | undefined;
+      const { accountClient } = await vi.importActual<{
+        accountClient: (
+          origin: URL,
+          token: () => Promise<string>,
+          http: { timeoutMs: number },
+          holder: string,
+          provider?: "google",
+          poolNetwork?: string,
+        ) => {
+          acquire: (signal: AbortSignal) => Promise<void>;
+          check: (
+            id: CloudComputerId,
+            check: CloudComputerCheck,
+            signal: AbortSignal,
+          ) => Promise<boolean>;
+          desired: (signal: AbortSignal) => Promise<readonly CloudComputerDesired[]>;
+          report: (report: CloudComputerReport, signal: AbortSignal) => Promise<boolean>;
+        };
+      }>("../../../home-provisioner/src/account.js");
+      const { Reconciler } = await vi.importActual<{
+        Reconciler: new (input: unknown) => { pass: (signal: AbortSignal) => Promise<void> };
+      }>("../../../home-provisioner/src/reconcile.js");
+      const { RemoteRequestError, ProviderWriteRejected } = await vi.importActual<{
+        RemoteRequestError: new (service: string, status: number) => Error;
+        ProviderWriteRejected: new (original: Error) => Error;
+      }>("../../../home-provisioner/src/http.js");
+      const client = accountClient(
+        listener,
+        async () => provisionerToken,
+        { timeoutMs: 5000 },
+        lease,
+        undefined,
+        "10.40.0.0/20",
+      );
+      const makeReconciler = () =>
+        new Reconciler({
+          account: client,
+          provider: {
+            ensureFirewall: async () => 1,
+            ensureFirewallAttached: async () => true,
+            listManaged: async () => (vm ? [{ id: bought.id, server: vm }] : []),
+            find: async (targetId: CloudComputerId) => (vm && targetId === bought.id ? [vm] : []),
+            create: async ({ generation }: { generation: number }) => {
+              vm = { id: 42, generation, status: "off", ipv4: "192.0.2.42", ipv6: null };
+              return vm;
+            },
+            describe: async () => {
+              if (describeOnce && vm) {
+                const status = describeOnce;
+                describeOnce = undefined;
+                return { ...vm, status };
+              }
+              return vm;
+            },
+            powerOn: async () => {
+              if (vm) vm = { ...vm, status: "running" };
+            },
+            powerOff: async () => {
+              if (vm) vm = { ...vm, status: "off" };
+            },
+            delete: async () => {
+              vm = undefined;
+            },
+          },
+          dns: {
+            listManaged: async () => [],
+            ensureRecords: async () => {
+              if (dnsFailure) {
+                const err = dnsFailure;
+                dnsFailure = undefined;
+                throw err;
+              }
+            },
+            removeRecords: async () => {},
+          },
+          discover: async () => discovered,
+          accountOrigin: publicOrigin,
+          image: "image",
+          defaultRegion: "us-central1-a",
+          defaultServerType: "e2-standard-4",
+          concurrency: 1,
+          readinessTimeoutMs: 10 * 60_000,
+          now: () => now.getTime(),
+        });
+      const reconciler = makeReconciler();
+      const pass = () => reconciler.pass(new AbortController().signal);
+
+      // First reconcile creates and starts the VM; VM hasn't called /boot yet.
+      await pass();
+      expect(vm?.status).toBe("running");
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "preparing",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
+
+      // VM calls /boot and receives its OIDC client; now desired() sets waitingToAdopt: true.
+      const bootResponse = await boot(beforeBoot);
+      expect(bootResponse.statusCode, bootResponse.body).toBe(200);
+      const booted = CloudComputerBootResponseSchema.parse(bootResponse.json());
+      expect(booted.adoptsDeploymentId).toBe(macHost.deploymentId);
+      const waitingDesired = (await getDesired(bought.id, "google"))!;
+      expect(waitingDesired.waitingToAdopt).toBe(true);
+      expect(waitingDesired.bootCompleted).toBe(false);
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
+
+      // Hours later (way past the 10-minute readiness deadline and 20-minute bootstrap expiry):
+      // reconciler keeps the computer healthy and view stays waiting-for-opensteer.
+      now = new Date(now.getTime() + 6 * 60 * 60_000);
+      await pass();
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
+
+      // Survives a VM reboot past the deadline (off -> transitioning -> running).
+      vm = { ...vm!, status: "off" };
+      describeOnce = "transitioning";
+      now = new Date(now.getTime() + 60_000);
+      await pass();
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
+      await pass();
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
+
+      // A stale deadline report while waiting (e.g. racing with /boot or from an older provisioner)
+      // does not mark the computer failed.
+      const staleDesired = (await getDesired(bought.id))!;
+      const staleDeadlineResp = await report(staleDesired, {
+        phase: "failed",
+        observedIdentity: null,
+        lastError: cloudComputerReadinessDeadline,
+        judgedReadinessStartedAt: staleDesired.readinessStartedAt,
+      });
+      expect(staleDeadlineResp.statusCode).toBe(200);
+      expect(staleDeadlineResp.json()).toEqual({ recorded: true });
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
+
+      // Pre-release DB healing: a waiting-to-adopt computer that was previously flipped to failed
+      // with cloudComputerReadinessDeadline heals back to waiting-for-opensteer on the next reconcile.
+      await database
+        .updateTable("cloudComputers")
+        .set({ phase: "failed", lastError: cloudComputerReadinessDeadline })
+        .where("id", "=", bought.id)
+        .execute();
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "needs_attention",
+        reasonCode: "cloud-computer-provisioning-failed",
+      });
+      await makeReconciler().pass(new AbortController().signal);
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
+
+      // Real failures (e.g. DNS 400 refusal) still turn it into needs_attention, and recover once fixed.
+      dnsFailure = new ProviderWriteRejected(new RemoteRequestError("Cloudflare", 400));
+      await pass();
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "needs_attention",
+        reasonCode: "cloud-computer-provisioning-failed",
+      });
+      await pass();
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "waiting-for-opensteer",
+        adoptsDeploymentId: macHost.deploymentId,
+      });
+
+      // Now complete adoption (transfer from Mac onto this Cloud Computer).
+      const oidcAuth = `Basic ${Buffer.from(
+        `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
+      ).toString("base64")}`;
+      const begun = await http({
+        method: "POST",
+        url: hostTransfersPath,
+        headers: { authorization: bearer(macCredential) },
+        payload: {
+          deploymentId: macHost.deploymentId,
+          hostInstanceId: macHost.hostInstanceId,
+          epoch: 1,
+          target: { kind: "cloud-computer", computerId: bought.id },
+        },
+      });
+      expect(begun.statusCode).toBe(200);
+      const { transferId } = begun.json() as { transferId: string };
+      const archiveId = randomUUID();
+      const backupBegun = await http({
+        method: "POST",
+        url: hostBackupsPath,
+        headers: { authorization: bearer(macCredential) },
+        payload: {
+          deploymentId: macHost.deploymentId,
+          hostInstanceId: macHost.hostInstanceId,
+          epoch: 1,
+          archiveId,
+          quiesced: true,
+        },
+      });
+      const { backupId } = backupBegun.json() as { backupId: string };
+      const partResp = await http({
+        method: "POST",
+        url: hostBackupPartsPath(backupId),
+        headers: { authorization: bearer(macCredential) },
+        payload: { partNumber: 1 },
+      });
+      const bytes = randomBytes(32);
+      const etag = backupStorage.put((partResp.json() as { url: string }).url, bytes);
+      expect(
+        (
+          await http({
+            method: "POST",
+            url: hostBackupCompletePath(backupId),
+            headers: { authorization: bearer(macCredential) },
+            payload: {
+              parts: [{ partNumber: 1, etag }],
+              sizeBytes: bytes.byteLength,
+              manifest: {
+                archiveId,
+                createdAt: now.toISOString(),
+                quiesced: true,
+                sourceEpoch: 1,
+                hostVersion: "1.0.0",
+                postgresMajor: 17,
+                latestMigration: "0001_baseline",
+              },
+            },
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await http({
+            method: "POST",
+            url: hostTransferArchivePath(transferId),
+            headers: { authorization: bearer(macCredential) },
+            payload: { backupId },
+          })
+        ).statusCode,
+      ).toBe(200);
+      const claimedResp = await http({
+        method: "POST",
+        url: cloudComputerTransferClaimPath(bought.id),
+        headers: { authorization: oidcAuth },
+      });
+      const { claim: claimed } = claimedResp.json() as {
+        claim: Parameters<typeof completionRequest>[0];
+      };
+      const cloudHost = testHost(macHost.deploymentId, `https://${bought.hostname}`);
+      expect(
+        (
+          await http({
+            method: "POST",
+            url: hostTransferCompletePath(transferId),
+            payload: {
+              ...completionRequest(claimed, cloudHost, { issuedAt: now }),
+              mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
+            },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      // After adoption: desired() clears waitingToAdopt, sets bootCompleted and observedIdentity.
+      const adoptedDesired = (await getDesired(bought.id, "google"))!;
+      expect(adoptedDesired.waitingToAdopt).toBeUndefined();
+      expect(adoptedDesired.bootCompleted).toBe(true);
+      expect(adoptedDesired.bootstrapReceiptRecorded).toBe(true);
+      expect(adoptedDesired.observedIdentity).toEqual({
+        deploymentId: macHost.deploymentId,
+        hostKeyFingerprint: cloudHost.fingerprint,
+      });
+      expect(adoptedDesired.readinessStartedAt).toBe(now.toISOString());
+
+      // Reconciler discovers the adopted Host and keeps it ready.
+      discovered = {
+        deploymentId: macHost.deploymentId,
+        hostKeyFingerprint: cloudHost.fingerprint,
+      };
+      await pass();
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "ready",
+        address: `https://${bought.hostname}`,
+        deploymentId: macHost.deploymentId,
+      });
+
+      // After adoption, normal readiness rules apply again if the Host stops answering discovery.
+      discovered = undefined;
+      now = new Date(now.getTime() + 10 * 60_000);
+      await pass(); // First deadline while ready begins an outage (phase -> booting, clock reset).
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({ status: "preparing" });
+      now = new Date(now.getTime() + 10 * 60_000);
+      await pass(); // Second deadline while down marks it failed.
+      expect(await cloud.show(bought.id, account.id)).toMatchObject({
+        status: "needs_attention",
+        reasonCode: "cloud-computer-provisioning-failed",
+      });
+    });
+
+    it("still fails an adopting computer that never booted by its readiness deadline, while normal fresh computers are unchanged", async () => {
+      // Case 1: Adopting computer that never called /boot.
+      const adoptingAccount = await createAccount();
+      const mac = await ownedMac(adoptingAccount.id);
+      const adoptingOrder = purchase(adoptingAccount.id);
+      expect((await startCheckout(adoptingAccount, adoptingOrder.requestId)).statusCode).toBe(200);
+      expect((await webhook("checkout.session.completed", adoptingOrder.session)).statusCode).toBe(
+        200,
+      );
+      const adopting = await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", adoptingAccount.id)
+        .executeTakeFirstOrThrow();
+      const adoptingDesired = (await getDesired(adopting.id))!;
+      expect(adoptingDesired.waitingToAdopt).toBeUndefined();
+      expect(adoptingDesired.bootCompleted).toBe(false);
+      // Provisioner reports provisioning (sets server ID & starts clock), never boots, then hits deadline.
+      expect(
+        (await report(adoptingDesired, { phase: "provisioning", observedIdentity: null })).json(),
+      ).toEqual({ recorded: true });
+      const afterStart = (await getDesired(adopting.id))!;
+      expect(afterStart.waitingToAdopt).toBeUndefined();
+      expect(
+        (
+          await report(afterStart, {
+            phase: "failed",
+            observedIdentity: null,
+            lastError: cloudComputerReadinessDeadline,
+            judgedReadinessStartedAt: afterStart.readinessStartedAt,
+          })
+        ).json(),
+      ).toEqual({ recorded: true });
+      expect(await cloud.show(adopting.id, adoptingAccount.id)).toMatchObject({
+        status: "needs_attention",
+        adoptsDeploymentId: mac,
+        reasonCode: "cloud-computer-provisioning-failed",
+      });
+
+      // Case 2: Normal fresh computer (no Mac Opensteer): desired() never sets waitingToAdopt,
+      // and deadline failure still produces needs_attention.
+      const fresh = await buy();
+      const freshDesired = (await getDesired(fresh.id))!;
+      expect(freshDesired.waitingToAdopt).toBeUndefined();
+      expect(freshDesired.bootCompleted).toBe(false);
+      await bootable(freshDesired);
+      // Even after /boot (oidcClientId assigned), a normal fresh computer is NOT waitingToAdopt.
+      expect((await getDesired(fresh.id))!.waitingToAdopt).toBeUndefined();
+      const afterFreshBoot = (await getDesired(fresh.id))!;
+      expect(
+        (
+          await report(afterFreshBoot, {
+            phase: "failed",
+            observedIdentity: null,
+            lastError: cloudComputerReadinessDeadline,
+            judgedReadinessStartedAt: afterFreshBoot.readinessStartedAt,
+          })
+        ).json(),
+      ).toEqual({ recorded: true });
+      expect(await cloud.show(fresh.id, fresh.account.id)).toMatchObject({
+        status: "needs_attention",
+        reasonCode: "cloud-computer-provisioning-failed",
+      });
     });
   });
 

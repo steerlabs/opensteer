@@ -1656,6 +1656,7 @@ export class CloudComputerStore {
           ipv6Enabled: row.ipv6Enabled,
           restoreSnapshot: row.restoreSnapshot ?? undefined,
           bootCompleted: row.bootCompletedAt !== null,
+          ...(waitingToAdopt(row) ? { waitingToAdopt: true } : {}),
           ...(row.dnsQuarantined ? { dnsQuarantined: true } : {}),
           replacementVerified:
             !row.restoreSnapshot ||
@@ -1735,15 +1736,17 @@ export class CloudComputerStore {
       // (a retried copy, one judged before a Resume, a replacement or the outage after it). One
       // that names the current attempt of a row still ready is the first news of an outage: the
       // provisioner read the clock while the row was ready, so it is recorded as booting, and the
-      // outage and a new attempt begin; any later copy of it names a past attempt. One that names
-      // the current attempt of a row already down is accepted: failed. The account owns the
-      // clock, so this is decided here, under the row lock.
+      // outage and a new attempt begin; any later copy of it names a past attempt. One for a row
+      // already waiting to adopt is likewise stale (it raced with `/boot`, or came from an older
+      // provisioner): waiting to adopt has no readiness deadline, so it stays booting without an
+      // error. One that names the current attempt of any other row already down is accepted:
+      // failed. The account owns the clock, so this is decided here, under the row lock.
       const deadline = report.lastError === cloudComputerReadinessDeadline;
       const judged = report.judgedReadinessStartedAt;
       const current =
         judged !== undefined && Date.parse(judged) === row.readinessStartedAt.getTime();
       if (deadline && !current) return { recorded: true, kick: false, newlyFailed: false };
-      const stale = deadline && row.phase === "ready";
+      const stale = deadline && (row.phase === "ready" || waitingToAdopt(row));
       const phase = stale ? "booting" : report.phase;
       const lastError = stale ? null : report.lastError;
       const ready = phase === "ready";
@@ -3740,6 +3743,18 @@ function needsVm(row: Computer) {
   );
 }
 
+/** Booted on this generation and waiting for the account's Opensteer to move onto it. */
+function waitingToAdopt(
+  row: Pick<
+    Computer,
+    "adoptDeploymentId" | "oidcClientId" | "sealedOidcClientSecret" | "bootCompletedAt"
+  >,
+) {
+  return Boolean(
+    row.adoptDeploymentId && row.oidcClientId && row.sealedOidcClientSecret && !row.bootCompletedAt,
+  );
+}
+
 /**
  * Refuses a checkout when the Account's one Opensteer is something other than this Account's own
  * Cloud Computer or this very checkout. Holding the capacity lock, the open checkout it leaves
@@ -3987,7 +4002,7 @@ function view(
         reason: cloudComputerSetupIssue(row.lastError),
         reasonCode: "cloud-computer-provisioning-failed",
       };
-    if (row.oidcClientId)
+    if (waitingToAdopt(row))
       return {
         ...base,
         status: "waiting-for-opensteer",
