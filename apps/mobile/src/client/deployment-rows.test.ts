@@ -140,20 +140,18 @@ describe("the door a row that needs a credential opens", () => {
 
     expect(row.signIn).toBe("account-grant");
     expect(deploymentSignInLabel("account-grant")).toBe("Sign in");
-    expect(deploymentStatusDetail(row)).toBe("Sign in to this Opensteer to see your work.");
+    expect(deploymentStatusDetail(row)).toBe("Sign in to Opensteer to see your work.");
   });
 
-  it("asks for a pairing code where only the operator can supply one", () => {
+  it("uses Opensteer sign-in for legacy private rows that need credentials", () => {
     const row = describeDeploymentRow(
       testDeploymentConnection({ kind: "personal", route: { kind: "private" } }),
       signedOut,
     );
 
     expect(row.signIn).toBe("pairing-code");
-    expect(deploymentSignInLabel("pairing-code")).toBe("Enter a pairing code");
-    expect(deploymentStatusDetail(row)).toBe(
-      "Enter a new pairing code from the computer that hosts it.",
-    );
+    expect(deploymentSignInLabel("pairing-code")).toBe("Sign in with Opensteer");
+    expect(deploymentStatusDetail(row)).toBe("Sign in with your Opensteer account to reconnect.");
   });
 
   it("offers no door where there is nothing to sign in to, or nothing to fix", () => {

@@ -1,37 +1,46 @@
 // @vitest-environment happy-dom
+import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
+import { DeploymentIdSchema } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { Welcome } from "./welcome.js";
+import type { WelcomeScreenMode } from "./welcome-model.js";
 import { addressWords } from "../ui/address-words.js";
 
 const share = vi.hoisted(() => vi.fn().mockResolvedValue({ action: "sharedAction" }));
+const refreshCallbacks = vi.hoisted(() => ({ onRefresh: null as (() => void) | null }));
+
 vi.mock("react-native", () => ({
   Platform: { select: (input: { default?: unknown }) => input.default },
   Share: { share },
   StyleSheet: { create: <T,>(value: T) => value },
-  ActivityIndicator: () => <span>Loading</span>,
-  Pressable: ({
+  ActivityIndicator: () => <span data-spinner>Loading</span>,
+  RefreshControl: (props: { onRefresh?: () => void }) => {
+    refreshCallbacks.onRefresh = props.onRefresh ?? null;
+    return <span data-refresh-control />;
+  },
+  ScrollView: ({
     children,
-    onPress,
-    disabled,
+    refreshControl,
   }: {
     children?: ReactNode;
-    onPress?: () => void;
-    disabled?: boolean;
+    refreshControl?: ReactNode;
   }) => (
-    <button disabled={disabled} onClick={onPress}>
+    <div>
+      {refreshControl}
       {children}
-    </button>
+    </div>
   ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => 0 }));
+vi.mock("../ui/agent-orb.js", () => ({
+  AgentOrb: () => <span data-opensteer-mark />,
+}));
 vi.mock("../ui/primitives.js", () => ({
-  DisplayTitle: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  DisplayTitle: ({ children }: { children?: ReactNode }) => <h1>{children}</h1>,
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-  Notice: ({ detail }: { detail: string }) => <span>{detail}</span>,
   PrimaryButton: ({
     busy,
     disabled,
@@ -47,17 +56,24 @@ vi.mock("../ui/primitives.js", () => ({
       {label}
     </button>
   ),
-  RowGroup: ({ children }: { children: readonly ReactNode[] }) => <div>{children}</div>,
-  SecondaryButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button onClick={onPress}>{label}</button>
+  SecondaryButton: ({
+    disabled,
+    label,
+    onPress,
+  }: {
+    disabled?: boolean;
+    label: string;
+    onPress: () => void;
+  }) => (
+    <button disabled={disabled === true} onClick={onPress}>
+      {label}
+    </button>
   ),
-  SectionLabel: ({ children }: { children: string }) => <span>{children}</span>,
 }));
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
   useReadingColumn: () => ({}),
 }));
-vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 
 const signedOut = {
   available: true,
@@ -67,12 +83,13 @@ const signedOut = {
   status: "signed-out" as const,
 };
 
-describe("first-run welcome", () => {
+describe("Welcome and root states", () => {
   const container = document.createElement("div");
   const signIn = vi.fn();
-  const scan = vi.fn();
-  const address = vi.fn();
-  const copy = vi.fn();
+  const cloudComputer = vi.fn();
+  const signOut = vi.fn();
+  const refresh = vi.fn();
+
   const render = (props: {
     readonly account?:
       | typeof signedOut
@@ -80,117 +97,157 @@ describe("first-run welcome", () => {
           readonly available: false;
           readonly detail: string;
         });
+    readonly failure?: string | null;
+    readonly mode: WelcomeScreenMode;
     readonly portalOrigin: string | null;
-    readonly signedInAs?: string;
+    readonly signedInAs?: string | null;
     readonly signingIn?: boolean;
+    readonly unavailable?: readonly AccountDeploymentDirectoryUnavailable[];
   }) => (
     <Welcome
       account={props.account ?? signedOut}
-      cloudAddress={props.portalOrigin ? `${props.portalOrigin}/cloud-computer/checkout` : null}
-      cloudPrice="$20.00 a month"
-      failure={null}
+      failure={props.failure ?? null}
+      mode={props.mode}
       onAccount={signIn}
-      onAddress={address}
-      onCopyCloudAddress={copy}
-      onScan={scan}
+      onCloudComputer={cloudComputer}
+      onRefresh={refresh}
+      onSignOut={signOut}
       portalOrigin={props.portalOrigin}
       signedInAs={props.signedInAs ?? null}
       signingIn={props.signingIn ?? false}
+      {...(props.unavailable ? { unavailable: props.unavailable } : {})}
     />
   );
-  const button = (text: string) =>
-    [...container.querySelectorAll("button")].find((item) => item.textContent?.startsWith(text));
+
+  const buttons = () => [...container.querySelectorAll("button")];
+  const button = (text: string) => buttons().find((item) => item.textContent?.startsWith(text));
   const click = async (text: string) => {
     expect(button(text), `Missing ${text}`).toBeDefined();
     await act(async () => button(text)!.click());
   };
 
-  it("leads with the Opensteer account, with a code and an address behind Other ways in", async () => {
+  it("shows Opensteer mark, Welcome to Opensteer, and only one Sign in button when signed out", async () => {
     const root = createRoot(container);
+    signIn.mockClear();
     try {
-      await act(async () => root.render(render({ portalOrigin: "https://portal.example.com" })));
-      expect(container.textContent).toMatch(
-        /Sign in with your Opensteer account, and this \w+ will find your Opensteer, on your Mac or on a Cloud Computer\./u,
+      await act(async () =>
+        root.render(render({ mode: "signed-out", portalOrigin: "https://portal.example.com" })),
       );
-      expect(container.querySelector("button")?.textContent).toBe("Sign in");
-      // The other ways in are one small link, not doors beside the account.
-      expect(button("Scan")).toBeUndefined();
-      expect(button("Enter")).toBeUndefined();
-      expect(button("Send me the Mac link")).toBeUndefined();
-      expect(container.textContent).not.toMatch(/buy|checkout|price|subscribe|\$/iu);
-      await click("Other ways in");
-      expect(container.textContent).toContain("From Opensteer on your Mac, for a private network.");
-      await click("Scan a code");
-      expect(scan).toHaveBeenCalledOnce();
-      await click("Enter an address");
-      expect(address).toHaveBeenCalledOnce();
+      expect(container.querySelector("[data-opensteer-mark]")).not.toBeNull();
+      expect(container.textContent).toContain("Welcome to Opensteer");
+      expect(buttons().map((item) => item.textContent)).toEqual(["Sign in"]);
+      expect(container.textContent).not.toMatch(/scan|pair|address|other ways|home|server/iu);
       await click("Sign in");
       expect(signIn).toHaveBeenCalledOnce();
 
-      // While the browser is open, the Account row says so and cannot start a second sign-in.
-      await act(async () => root.render(render({ portalOrigin: null, signingIn: true })));
+      // Sign-in cancelled returns here with one line saying why.
+      await act(async () =>
+        root.render(
+          render({
+            failure: "Sign-in was cancelled.",
+            mode: "signed-out",
+            portalOrigin: "https://portal.example.com",
+          }),
+        ),
+      );
+      expect(container.textContent).toContain("Sign-in was cancelled.");
+
+      // While authorizing, the button is disabled so a second sign-in cannot start.
+      await act(async () =>
+        root.render(render({ mode: "signed-out", portalOrigin: null, signingIn: true })),
+      );
       expect(button("Finish signing in in your browser")?.disabled).toBe(true);
     } finally {
       await act(async () => root.unmount());
     }
   });
 
-  it("keeps a build with no Opensteer account as it always was", async () => {
+  it("shows a short Opening… state while loading or opening the sole Opensteer", async () => {
     const root = createRoot(container);
     try {
       await act(async () =>
-        root.render(
-          render({
-            account: { ...signedOut, available: false, detail: "No Account service." },
-            portalOrigin: "https://portal.example.com",
-          }),
-        ),
+        root.render(render({ mode: "opening", portalOrigin: "https://portal.example.com" })),
       );
-      expect(button("Sign in")).toBeUndefined();
-      expect(container.textContent).toContain("Install it on your Mac");
-      expect(button("Scan QR Code")).toBeDefined();
-      expect(button("Enter address")).toBeDefined();
-      expect(container.textContent).toContain("Use an address for Tailscale or your own server.");
-      await click("Send me the Mac link");
-      expect(share).toHaveBeenCalledWith({
-        message: "https://portal.example.com/mac",
-        url: "https://portal.example.com/mac",
-      });
+      expect(container.querySelector("[data-opensteer-mark]")).not.toBeNull();
+      expect(container.querySelector("[data-spinner]")).not.toBeNull();
+      expect(container.textContent).toContain("Opening…");
+      expect(buttons()).toEqual([]);
     } finally {
       await act(async () => root.unmount());
     }
   });
 
-  it("asks where a signed-in account with no Opensteer should have it, with no price and nothing to buy", async () => {
+  it("shows the empty state with Mac share, Get a Cloud Computer, pull-to-refresh, and Sign out", async () => {
     const root = createRoot(container);
+    share.mockClear();
+    cloudComputer.mockClear();
+    signOut.mockClear();
+    refresh.mockClear();
     try {
       await act(async () =>
         root.render(
-          render({ portalOrigin: "https://portal.example.com", signedInAs: "alex@example.com" }),
+          render({
+            mode: "empty",
+            portalOrigin: "https://portal.example.com",
+            signedInAs: "alex@example.com",
+          }),
         ),
       );
-      expect(container.textContent).toContain("Where should your Opensteer live?");
+      expect(container.textContent).toContain("Opensteer isn't set up yet.");
+      expect(container.textContent).toContain("It needs a Mac or a Cloud Computer.");
       expect(container.textContent).toContain(addressWords("alex@example.com"));
-      expect(button("Sign in")).toBeUndefined();
-      expect(container.textContent).toContain("On your Mac");
-      expect(container.textContent).toContain("Free. Works while your Mac is awake.");
-      expect(container.textContent).toContain("On an Opensteer Cloud Computer");
-      expect(container.textContent).toContain(
-        "Always on. Set it up on the Opensteer website, then come back here.",
+      expect(container.textContent).not.toMatch(/home|pair|address|server|buy|price|\$/iu);
+      expect(buttons().map((item) => item.textContent)).toEqual([
+        "Get Opensteer for Mac",
+        "Get a Cloud Computer",
+        "Sign out",
+      ]);
+
+      await click("Get Opensteer for Mac");
+      expect(share).toHaveBeenCalledWith({
+        message: "https://portal.example.com/mac",
+        url: "https://portal.example.com/mac",
+      });
+      await click("Get a Cloud Computer");
+      expect(cloudComputer).toHaveBeenCalledOnce();
+      await click("Sign out");
+      expect(signOut).toHaveBeenCalledOnce();
+
+      expect(refreshCallbacks.onRefresh).not.toBeNull();
+      await act(async () => refreshCallbacks.onRefresh!());
+      expect(refresh).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("names an unreachable main computer without offering to add or create anything", async () => {
+    const root = createRoot(container);
+    refresh.mockClear();
+    try {
+      await act(async () =>
+        root.render(
+          render({
+            mode: "unreachable",
+            portalOrigin: "https://portal.example.com",
+            signedInAs: "alex@example.com",
+            unavailable: [
+              {
+                accountAccess: "owner",
+                deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
+                name: "Tim's MacBook Pro",
+                reason: "host-unavailable",
+              },
+            ],
+          }),
+        ),
       );
-      // The website's address is text to copy, never a link or a purchase, and no price shows.
-      expect(container.textContent).toContain(
-        addressWords("https://portal.example.com/cloud-computer/checkout"),
-      );
-      expect(container.querySelector("a")).toBeNull();
-      expect(container.textContent).not.toContain("$20.00");
-      expect(container.textContent).not.toMatch(/buy|price|subscribe|continue to checkout/iu);
-      await click("Copy");
-      expect(copy).toHaveBeenCalledWith("https://portal.example.com/cloud-computer/checkout");
-      share.mockClear();
-      await click("Send me the Mac link");
-      expect(share).toHaveBeenCalledOnce();
-      expect(container.textContent).toContain("Your Opensteer appears here as soon as it’s ready.");
+      expect(container.textContent).toContain("Can't reach Tim's MacBook Pro");
+      expect(container.textContent).toContain("It connects by itself when it returns.");
+      expect(buttons().map((item) => item.textContent)).toEqual(["Try again", "Sign out"]);
+      expect(container.textContent).not.toMatch(/Get Opensteer|Cloud Computer|Add|Create/iu);
+      await click("Try again");
+      expect(refresh).toHaveBeenCalledOnce();
     } finally {
       await act(async () => root.unmount());
     }

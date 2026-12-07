@@ -32,9 +32,9 @@ it("shows each computer's own signals, and nothing for a computer that didn't an
   ).toBeNull();
 });
 
-it("names Home when it adds to the row, republishes a rename, and does without it on an older Host", () => {
+it("names the main computer when it adds to the row, republishes a rename, and does without it on an older Host", () => {
   const studio = { homeName: "Mac mini", needsYou: 0, unread: false };
-  expect(homeLine(studio, "Studio")).toBe("Home: Mac mini");
+  expect(homeLine(studio, "Studio")).toBe("Mac mini");
   expect(homeLine(studio, "Mac mini")).toBeNull();
   expect(sameAttention(studio, { ...studio, homeName: "Mac Studio" })).toBe(false);
   const older = { needsYou: 0, unread: false };

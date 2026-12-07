@@ -2,10 +2,7 @@ import {
   opensteerMobileClient,
   parseMobileOpenDeepLink,
   parseMobileNeedsYouDeepLink,
-  parseMobilePairingDeepLink,
-  parseMobileSetupCode,
   parseMobileThreadDeepLink,
-  type MobilePairingDeepLink,
 } from "@opensteer/core";
 import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
 
@@ -27,7 +24,6 @@ import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
  * answer it, and the person still chooses Allow or Deny.
  */
 export type ApplicationLinkOutcome =
-  | { readonly kind: "pairing"; readonly offer: MobilePairingDeepLink }
   | { readonly kind: "needs-you"; readonly deploymentId: string }
   | { readonly kind: "ignore" }
   | {
@@ -48,15 +44,13 @@ export function resolveApplicationLink(
   url: string,
   knownDeploymentIds: readonly string[],
 ): ApplicationLinkOutcome {
-  const pairing = parseMobilePairingDeepLink(url);
-  if (pairing !== null) return { kind: "pairing", offer: pairing };
   const agent = parseAgentConnectionDeepLink(url, opensteerMobileClient.applicationId);
   if (agent !== null)
     return knownDeploymentIds.includes(agent.deploymentId)
       ? { deploymentId: agent.deploymentId, kind: "authorize-agent", requestId: agent.requestId }
       : {
           detail:
-            "That agent wants to connect to a Home this phone has not been added to. Add it, then start again from the agent.",
+            "That agent wants to connect to a computer this phone isn’t signed in to. Sign in, then start again from the agent.",
           kind: "unknown-deployment",
         };
   const needsYou = parseMobileNeedsYouDeepLink(url);
@@ -66,14 +60,13 @@ export function resolveApplicationLink(
       : {
           kind: "unknown-deployment",
           detail:
-            "Those requests are on a Home this phone has not been added to. Add it, then open the link again.",
+            "Those requests are on a computer this phone isn’t signed in to. Sign in, then try again.",
         };
   const link = parseMobileThreadDeepLink(url);
   if (link === null) return { kind: "ignore" };
   if (!knownDeploymentIds.includes(link.deploymentId)) {
     return {
-      detail:
-        "That thread is on a Home this phone has not been added to. Add it, then open the link again.",
+      detail: "That task is on a computer this phone isn’t signed in to. Sign in, then try again.",
       kind: "unknown-deployment",
     };
   }
@@ -91,22 +84,6 @@ export function routeComputerLink(url: string, open: (deploymentId: string) => v
   const destination = parseMobileOpenDeepLink(url);
   if (destination === null) return false;
   open(destination.deploymentId);
-  return true;
-}
-
-/** A code read by the camera: a Connect code opens a computer, a pairing code is offered. */
-export function routeSetupCode(
-  text: string,
-  portalOrigin: string | null,
-  to: {
-    readonly offer: (link: MobilePairingDeepLink) => void;
-    readonly open: (deploymentId: string) => void;
-  },
-): boolean {
-  const code = parseMobileSetupCode(text, portalOrigin);
-  if (code === null) return false;
-  if (code.kind === "open") to.open(code.deploymentId);
-  else to.offer({ code: code.code, origin: code.origin });
   return true;
 }
 

@@ -1,4 +1,4 @@
-import { resolveRefreshedApplicationLink, routeComputerLink, routeSetupCode } from "./links.js";
+import { resolveRefreshedApplicationLink, routeComputerLink } from "./links.js";
 import {
   buildMobilePairingDeepLink,
   buildMobileThreadDeepLink,
@@ -58,11 +58,11 @@ describe("resolveApplicationLink", () => {
     });
   });
 
-  it("says what to do about a deployment this phone has never been added to", () => {
+  it("says what to do about a computer this phone isn't signed in to", () => {
     const outcome = resolveApplicationLink(link(), [otherDeploymentId]);
 
     expect(outcome.kind).toBe("unknown-deployment");
-    expect(outcome.kind === "unknown-deployment" ? outcome.detail : "").toContain("Add it");
+    expect(outcome.kind === "unknown-deployment" ? outcome.detail : "").toContain("Sign in");
   });
 
   it.each([
@@ -124,58 +124,12 @@ describe("computer URL boundary", () => {
   });
 });
 
-describe("codes a computer shows", () => {
-  const portal = "https://app.opensteer.example";
+describe("removed pairing links", () => {
   const pairing = { code: `osp_${"A1_-".repeat(10)}abc`, origin: "https://mac.tailnet.ts.net" };
 
-  function route(text: string, portalOrigin: string | null = portal) {
-    const opened: string[] = [];
-    const offered: unknown[] = [];
-    const routed = routeSetupCode(text, portalOrigin, {
-      offer: (link) => offered.push(link),
-      open: (id) => opened.push(id),
-    });
-    return { offered, opened, routed };
-  }
-
-  it("opens the computer a Connect code names, from the portal or the app's own link", () => {
-    expect(route(`${portal}/open#d=${deploymentId}`)).toEqual({
-      offered: [],
-      opened: [deploymentId],
-      routed: true,
-    });
-    expect(route(`com.opensteer.mobile:/open?d=${deploymentId}`, null).opened).toEqual([
-      deploymentId,
-    ]);
-  });
-
-  it("offers a pairing code for confirmation instead of pairing", () => {
-    expect(route(buildMobilePairingDeepLink(pairing))).toEqual({
-      offered: [pairing],
-      opened: [],
-      routed: true,
-    });
-  });
-
-  it.each([
-    ["another site's page", "https://example.com/menu"],
-    [
-      "a Connect code from a portal this build does not trust",
-      `https://evil.example/open#d=${deploymentId}`,
-    ],
-    [
-      "a pairing link over plain HTTP",
-      `com.opensteer.mobile:/pair?o=http%3A%2F%2Fmac.local&c=${pairing.code}`,
-    ],
-    ["plain text", "hello"],
-  ])("routes nothing for %s", (_label, text) => {
-    expect(route(text)).toEqual({ offered: [], opened: [], routed: false });
-  });
-
-  it("takes an operating-system pairing link to the form and nothing else", () => {
+  it("ignores pairing links now that manual pairing doors are removed", () => {
     expect(resolveApplicationLink(buildMobilePairingDeepLink(pairing), [])).toEqual({
-      kind: "pairing",
-      offer: pairing,
+      kind: "ignore",
     });
   });
 });
@@ -205,7 +159,7 @@ describe("directory discovery for an external destination", () => {
       });
       expect(refreshDirectory).toHaveBeenCalledTimes(1);
       expect(outcome.kind).toBe(found ? "open" : "unknown-deployment");
-      if (outcome.kind === "unknown-deployment") expect(outcome.detail).toContain("Add it");
+      if (outcome.kind === "unknown-deployment") expect(outcome.detail).toContain("Sign in");
     },
   );
 });

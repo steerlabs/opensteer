@@ -4,7 +4,6 @@ import type {
   RpcCallOptions,
 } from "@opensteer/protocol";
 import { NotificationPreviews } from "../notifications/notification-preview.js";
-import { addPersonalDeployment } from "./add-deployment.js";
 import { savedViewFixture } from "../../test-support/saved-views.js";
 import {
   HostSessionExchangeError,
@@ -1278,7 +1277,7 @@ describe("MobileClient startup selection", () => {
     client.dispose();
   });
 
-  it("honours an explicit choice to stay on the list even with one deployment", async () => {
+  it("auto-selects a single entry even when selection.json recorded null, while leaving multiple entries for the chooser", async () => {
     const files = new MemoryPrivateFilesystem();
     files.put(
       "/private/selection.json",
@@ -1292,7 +1291,51 @@ describe("MobileClient startup selection", () => {
     await client.initialize();
 
     expect(client.getSnapshot().selection).toMatchObject({
+      deploymentId: serverId,
+      status: "ready",
+    });
+    client.dispose();
+
+    const multiFiles = new MemoryPrivateFilesystem();
+    multiFiles.put(
+      "/private/selection.json",
+      JSON.stringify({ schemaVersion: 1, selectedDeploymentId: null }),
+    );
+    const multi = open(testPort({ held: false }).factory, multiFiles);
+    await multi.client.catalog.upsert(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+    await multi.client.catalog.upsert(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: otherId })),
+    );
+
+    await multi.client.initialize();
+
+    expect(multi.client.getSnapshot().selection).toMatchObject({
       deploymentId: null,
+      status: "ready",
+    });
+    multi.client.dispose();
+  });
+
+  it("opens a single legacy non-account entry directly when there is no account Opensteer", async () => {
+    const files = new MemoryPrivateFilesystem();
+    const { client } = open(testPort({ held: false }).factory, files);
+    await client.catalog.upsert(
+      asInput(
+        testDeploymentConnection({
+          kind: "personal",
+          deploymentId: serverId,
+          name: "Legacy Mac",
+        }),
+      ),
+    );
+
+    await client.initialize();
+
+    expect(client.getSnapshot().account.account.status).toBe("signed-out");
+    expect(client.getSnapshot().selection).toMatchObject({
+      deploymentId: serverId,
       status: "ready",
     });
     client.dispose();
@@ -2016,7 +2059,6 @@ describe("MobileClient cold saved launch", () => {
       });
       if (connection.reachability !== "routed" || !connection.personalAccessRoute)
         throw new Error("Expected a verified Personal access route");
-      const accessRoute = connection.personalAccessRoute;
       await client.initialize();
       const establish = vi.fn(async () => sessionExchangeResponse());
       vi.spyOn(client.sessionExchange, "establish").mockImplementation(establish);
@@ -2025,20 +2067,16 @@ describe("MobileClient cold saved launch", () => {
           await client.signIn(serverId);
           return;
         }
-        await addPersonalDeployment({
-          catalog: client.catalog,
-          sessions: client.sessions,
-          exchange: { establish },
-          name: connection.name,
-          pairingCode: "123456",
-          verified: {
-            bootstrapMethods: connection.bootstrapMethods,
-            capabilities: [],
-            discovery: connection.authority.document,
-            discoveryEnvelope: connection.authority,
-            endpoint: connection.endpoints[0]!,
-            accessRoute,
-          },
+        const exchanged = await establish();
+        if (exchanged.credentialDelivery !== "header")
+          throw new Error("Expected header credential delivery");
+        await client.catalog.upsertAndSelect(asInput(connection));
+        await client.sessions.save({
+          absoluteExpiresAt: exchanged.credential.absoluteExpiresAt,
+          deploymentId: DeploymentIdSchema.parse(serverId),
+          expiresAt: exchanged.credential.expiresAt,
+          token: exchanged.credential.token,
+          viewLoginId: clientLoginId(crypto.randomUUID()),
         });
         await client.reconcile();
       };
@@ -3469,6 +3507,35 @@ describe("MobileClient and this iPhone's apps", () => {
     expect(manual.controller.owner.enrolledDeploymentId()).toBe(otherId);
     manual.controller.dispose();
     second.client.dispose();
+  });
+
+  it("signs out locally when the main computer is unreachable and records unconfirmed removal instead of claiming done", async () => {
+    const iphone = iphoneOn(serverId);
+    const files = new MemoryPrivateFilesystem();
+    const { client } = open(testPort({ held: false }).factory, files, {
+      iphoneApps: iphone.controller.owner,
+    });
+    await client.catalog.upsertAndSelect(
+      asInput(
+        testDeploymentConnection({
+          kind: "personal",
+          deploymentId: serverId,
+          source: { issuer: accountOrigin, kind: "account", subject: accountSubject },
+        }),
+      ),
+    );
+    await client.initialize();
+
+    await client.signOutAccount();
+    await settle();
+
+    expect(client.getSnapshot().selection.deploymentId).toBeNull();
+    expect(client.getSnapshot().rows).toEqual([]);
+    expect(iphone.fake.device.calls).toEqual(["leave", "disconnect"]);
+    expect(iphone.controller.owner.enrolledDeploymentId()).toBeNull();
+    expect(iphone.controller.getState().notice).toMatchObject({ kind: "not-told" });
+    iphone.controller.dispose();
+    client.dispose();
   });
 
   it("leaves the iPhone sharing when another Deployment is signed out", async () => {

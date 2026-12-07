@@ -42,6 +42,17 @@ const harness = vi.hoisted(() => {
     status: "signed-in",
     verification: null,
   } as const;
+  const secondRow = {
+    accountManaged: false,
+    deploymentId: "dep_00000000-0000-4000-8000-000000000002",
+    kindLabel: "Mac",
+    name: "Studio Mac",
+    origin: "http://127.0.0.2",
+    signIn: null,
+    status: "signed-in",
+    verification: null,
+  } as const;
+  let rows: readonly (typeof row | typeof secondRow)[] = [row, secondRow];
   let selectionId: string | null = null;
   let subject: string | null = null;
   let attention = 12;
@@ -69,7 +80,7 @@ const harness = vi.hoisted(() => {
       },
       directory: { detail: null, status: "idle", unavailable: [] },
       pendingComputer: null,
-      rows: [row],
+      rows,
       selection: {
         deploymentId: selectionId,
         hostClient: null,
@@ -109,6 +120,7 @@ const harness = vi.hoisted(() => {
     openSidebar: vi.fn(),
     resetState: () => {
       listeners.clear();
+      rows = [row, secondRow];
       selectionId = null;
       subject = null;
       attention = 12;
@@ -118,11 +130,15 @@ const harness = vi.hoisted(() => {
       client.openDeployment.mockClear();
       client.readAttention.mockClear();
     },
+    row,
     setCloudScreen: (next: unknown) => {
       cloudScreen = next;
     },
     setPreventRemove: (next: boolean) => {
       preventRemove = next;
+    },
+    setRows: (next: readonly (typeof row | typeof secondRow)[]) => {
+      rows = next;
     },
     setSelectionId: (next: string | null) => {
       selectionId = next;
@@ -207,10 +223,10 @@ vi.mock("./ui/screen.js", () => ({
 vi.mock("./ui/symbol.js", () => ({
   Symbol: ({ name }: { name: string }) => <span data-symbol={name} />,
 }));
-vi.mock("./screens/add-deployment.js", () => ({ AccountIdentityRow: () => null }));
 vi.mock("./screens/deployment-menu.js", () => ({ DeploymentMenu: () => null }));
-vi.mock("./screens/setup-scanner.js", () => ({ useSetupScanner: () => vi.fn() }));
-vi.mock("./screens/welcome.js", () => ({ Welcome: () => <div>Welcome</div> }));
+vi.mock("./screens/welcome.js", () => ({
+  Welcome: ({ mode }: { readonly mode: string }) => <div>Welcome:{mode}</div>,
+}));
 vi.mock("./screens/cloud-computer-ids.js", () => ({ useCloudComputerIds: () => new Set() }));
 vi.mock("./screens/native-settings-page.js", () => ({
   NativeSettingsPage: ({
@@ -455,13 +471,8 @@ async function mountApp(options?: {
                     label: "Settings",
                     onPress: () => navigation.navigate("Settings"),
                   },
-                  right: {
-                    icon: "plus",
-                    label: "Add",
-                    onPress: () => undefined,
-                  },
                 }),
-                title: "Your Opensteers",
+                title: "Choose where to open Opensteer",
               })}
             />
             <Stack.Screen component={TasksStub} name="Home" options={{ title: "Tasks" }} />
@@ -738,5 +749,14 @@ describe("opening a Home from Your Opensteers", () => {
     expect(
       container.querySelector('section[data-route="Home"] header button[aria-label^="Menu"]'),
     ).not.toBeNull();
+  });
+
+  it("opens a single Opensteer automatically on launch without showing a list", async () => {
+    harness.setRows([harness.row]);
+    const { resetRootSpy } = await mountApp();
+
+    expect(harness.client.openDeployment).toHaveBeenCalledWith(mockDeploymentId);
+    expect(resetRootSpy).toHaveBeenCalledTimes(1);
+    expect(navigationRef.getRootState()?.routes[0]?.name).toBe("Home");
   });
 });

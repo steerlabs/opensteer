@@ -25,7 +25,6 @@ import { parseNativeIntegrationAuthorizationCallback } from "@opensteer/client/i
 import { pluginSignInEnd } from "@opensteer/client/plugins";
 import { AccountNotificationDevicesClient } from "@opensteer/client/connections";
 import {
-  buildMobilePairingDeepLink,
   opensteerMobileAccountOAuthCallback,
   opensteerMobileHostOAuthCallback,
   opensteerMobileOAuthClientId,
@@ -505,8 +504,6 @@ export function App(): ReactNode {
             setLinkFailure(outcome.detail);
             return null;
           }
-          if (outcome.kind === "pairing" && client.getSnapshot().pendingComputer !== null)
-            client.cancelOpenComputer();
           return applicationLinkState(outcome, {
             selectedDeploymentId: client.getSnapshot().selection.deploymentId,
             select: (id) =>
@@ -561,9 +558,6 @@ export function App(): ReactNode {
         void destinations
           .submit(`com.opensteer.mobile:/open?d=${encodeURIComponent(id)}`)
           .catch(() => undefined);
-      },
-      offerPairing: (offer) => {
-        void destinations.submit(buildMobilePairingDeepLink(offer)).catch(() => undefined);
       },
       captureNavigationIntent: destinations.capture,
     }),
@@ -632,6 +626,8 @@ export function App(): ReactNode {
     const appState = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
       void registration.sync();
+      // Retry any persisted signed device-leave proof even while signed out on Welcome.
+      void iphone.retryLeave();
     });
     const detachForeground = client.lifecycle?.onForeground(() => {
       // Let the connection observe the lifecycle transition before waking it.
@@ -651,7 +647,7 @@ export function App(): ReactNode {
       detachForeground?.();
       detachClient();
     };
-  }, [client, notifications]);
+  }, [client, iphone, notifications]);
 
   useEffect(() => {
     let previousSubject: string | null | undefined;
@@ -834,7 +830,7 @@ function IphoneAppsNotice(props: { readonly controller: IphoneAppsController }):
   if (notice === null) return null;
   const words = iphoneNotTold(
     notice.name,
-    opensteerOn(name ?? notice.deploymentName ?? "this Home"),
+    opensteerOn(name ?? notice.deploymentName ?? "Opensteer"),
   );
   return (
     <IntegrationNotice

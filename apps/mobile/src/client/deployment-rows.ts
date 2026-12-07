@@ -151,7 +151,7 @@ function deploymentStatusOf(reachable: boolean, facts: DeploymentFacts): Deploym
 
 /** What the action on a row that needs a credential is called. */
 export function deploymentSignInLabel(signIn: DeploymentSignIn): string {
-  return signIn === "pairing-code" ? "Enter a pairing code" : "Sign in";
+  return signIn === "pairing-code" ? "Sign in with Opensteer" : "Sign in";
 }
 
 /**
@@ -228,22 +228,22 @@ export function deploymentStatusDetail(row: DeploymentRow): string | null {
       return "This phone cannot reach it right now.";
     case "needs-sign-in":
       if (row.sessionFailure === "account-required") {
-        return "Sign in to your Opensteer account again to reconnect this Home.";
+        return "Sign in to your Opensteer account again to reconnect.";
       }
       if (row.sessionFailure === "blocked") {
-        return "This Home no longer accepts sign-in with your Opensteer account.";
+        return "Opensteer on this computer no longer accepts sign-in with your Opensteer account.";
       }
       return row.signIn === "pairing-code"
-        ? "Enter a new pairing code from the computer that hosts it."
-        : "Sign in to this Opensteer to see your work.";
+        ? "Sign in with your Opensteer account to reconnect."
+        : "Sign in to Opensteer to see your work.";
     case "unavailable":
       return isMacHomeRow(row)
         ? row.remoteAccessOff === true
           ? "Remote access is off. Turn it on in Opensteer on that Mac."
           : "That computer is asleep or off its network."
-        : "This Opensteer has no address this app can reach.";
+        : "Opensteer on this computer can’t be reached right now.";
     case "unverified":
-      return "The address this phone uses answers as a different Opensteer.";
+      return "This computer answers as a different Opensteer.";
     case "update-required":
       // The Home by name needs the update, in the Mac's words.
       return row.verification === "host-too-old"

@@ -1,22 +1,19 @@
 import {
   Button,
   Form,
-  HStack,
   Host,
-  Image,
   ProgressView,
+  RNHostView,
   Section,
-  Spacer,
   Text,
   VStack,
 } from "@expo/ui/swift-ui";
 import {
-  accessibilityHidden,
   buttonBorderShape,
   buttonStyle,
-  contentShape,
   controlSize,
   disabled,
+  dynamicTypeSize,
   font,
   foregroundStyle,
   frame,
@@ -25,22 +22,20 @@ import {
   listRowSeparator,
   listStyle,
   multilineTextAlignment,
-  shapes,
+  refreshable,
   tint,
-  dynamicTypeSize,
 } from "@expo/ui/swift-ui/modifiers";
-import { useState, type ReactNode } from "react";
-import { thisPhoneNoun } from "../computers/phone-noun.js";
+import type { ReactNode } from "react";
 import { color, displayDynamicTypeLimit } from "../theme.js";
-import { Chevron, ErrorText, Footer, Lines } from "./settings-form-primitives.ios.js";
+import { isAddress } from "../ui/address-words.js";
+import { AgentOrb } from "../ui/agent-orb.js";
+import { ErrorText, Footer, Lines } from "./settings-form-primitives.ios.js";
 import {
-  keylessWelcomeCopy,
   shareMacLink,
   welcomeCopy,
   welcomePresentation,
   type WelcomeProps,
 } from "./welcome-model.js";
-import { isAddress } from "../ui/address-words.js";
 
 const secondary = foregroundStyle({ type: "hierarchical", style: "secondary" });
 const centred = multilineTextAlignment("center");
@@ -54,36 +49,50 @@ const bare = (top: number, bottom: number) => [
 export function Welcome(props: WelcomeProps): ReactNode {
   const view = welcomePresentation(props);
   const link = view.macLink;
-  const keyless = view.mode === "keyless";
-  // On the door and on "where", the other ways in wait behind one small link.
-  const [otherWays, setOtherWays] = useState(false);
-  const cloud = view.cloud;
+  const canRefresh =
+    (view.mode === "empty" || view.mode === "unreachable") && props.onRefresh !== undefined;
+
   return (
     <Host style={{ flex: 1 }} useViewportSizeMeasurement>
-      <Form modifiers={[listStyle("insetGrouped")]}>
+      <Form
+        modifiers={[
+          listStyle("insetGrouped"),
+          ...(canRefresh ? [refreshable(async () => void (await props.onRefresh?.()))] : []),
+        ]}
+      >
         <Section>
-          <VStack modifiers={[...bare(0, 12), frame({ maxWidth: Infinity })]} spacing={10}>
-            <Image
-              color={color.ember}
-              modifiers={[accessibilityHidden(true)]}
-              size={40}
-              systemName="laptopcomputer.and.iphone"
-            />
-            <Text
-              modifiers={[
-                font({ textStyle: "title", weight: "bold" }),
-                dynamicTypeSize({ max: displayDynamicTypeLimit }),
-                foregroundStyle(color.text),
-                centred,
-              ]}
-            >
-              {view.title}
-            </Text>
-            <Text modifiers={[font({ textStyle: "body" }), secondary, centred]}>
-              {view.sentence(thisPhoneNoun)}
-            </Text>
+          <VStack modifiers={[...bare(0, 12), frame({ maxWidth: Infinity })]} spacing={12}>
+            <RNHostView matchContents>
+              <AgentOrb size={56} />
+            </RNHostView>
+            {view.mode === "opening" ? (
+              <>
+                <ProgressView />
+                <Text modifiers={[font({ textStyle: "body" }), secondary, centred]}>
+                  {view.title}
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text
+                  modifiers={[
+                    font({ textStyle: "title", weight: "bold" }),
+                    dynamicTypeSize({ max: displayDynamicTypeLimit }),
+                    foregroundStyle(color.text),
+                    centred,
+                  ]}
+                >
+                  {view.title}
+                </Text>
+                {view.detail === null ? null : (
+                  <Text modifiers={[font({ textStyle: "body" }), secondary, centred]}>
+                    {view.detail}
+                  </Text>
+                )}
+              </>
+            )}
           </VStack>
-          {/* The Opensteer account finds a Home on a Mac or a Cloud Computer, so it leads. */}
+          <ErrorText detail={view.failure} />
           {view.account === null ? null : (
             <Wide
               disabled={view.account.disabled || props.signingIn}
@@ -92,95 +101,45 @@ export function Welcome(props: WelcomeProps): ReactNode {
               prominent
             />
           )}
-          {keyless && link !== null ? (
-            <Wide onPress={() => shareMacLink(link)} prominent label={welcomeCopy.mac} />
+          {view.mode === "empty" && link !== null ? (
+            <Wide label={welcomeCopy.mac} onPress={() => shareMacLink(link)} prominent />
           ) : null}
-          {keyless ? (
+          {view.mode === "empty" && props.onCloudComputer !== undefined ? (
             <Wide
-              onPress={props.onScan}
+              label={welcomeCopy.cloudComputer}
+              onPress={props.onCloudComputer}
               prominent={link === null}
-              label={keylessWelcomeCopy.scan}
+            />
+          ) : null}
+          {view.mode === "unreachable" && props.onRefresh !== undefined ? (
+            <Wide
+              disabled={props.refreshing === true}
+              label={welcomeCopy.tryAgain}
+              onPress={() => void props.onRefresh?.()}
+              prominent
             />
           ) : null}
         </Section>
-        {view.mode === "where" ? (
-          <>
-            <Section title={welcomeCopy.onMac}>
-              {view.signedInAs === null ? null : (
-                <Lines
-                  detail="Opensteer account"
-                  title={view.signedInAs}
-                  {...(isAddress(view.signedInAs) ? { addressIn: "title" as const } : {})}
-                />
-              )}
-              <Text modifiers={[font({ textStyle: "body" }), secondary]}>
-                {welcomeCopy.onMacDetail}
-              </Text>
-              {link === null ? null : (
-                <Button onPress={() => shareMacLink(link)}>
-                  <Row busy={false} label={welcomeCopy.mac} />
-                </Button>
-              )}
-            </Section>
-            {cloud === null ? null : (
-              <Section title={welcomeCopy.onCloud}>
-                <Text modifiers={[font({ textStyle: "body" }), secondary]}>
-                  {cloud.price === null ? cloud.detail : `${cloud.price}. ${cloud.detail}`}
-                </Text>
-                {cloud.address === null ? null : (
-                  <Lines
-                    detail={cloud.address}
-                    title={welcomeCopy.cloudAddress}
-                    {...(isAddress(cloud.address) ? { addressIn: "detail" as const } : {})}
-                  />
-                )}
-                {cloud.address === null ? null : (
-                  <Button onPress={() => props.onCopyCloudAddress?.(cloud.address!)}>
-                    <Row
-                      busy={false}
-                      label={props.cloudCopied ? welcomeCopy.copied : welcomeCopy.copy}
-                    />
-                  </Button>
-                )}
-              </Section>
-            )}
-          </>
-        ) : null}
-        {keyless || otherWays ? (
-          <Section
-            footer={view.footer === null ? undefined : <Footer text={view.footer} />}
-            title={welcomeCopy.otherWays}
-          >
-            <ErrorText detail={view.mode === "door" ? null : view.failure} />
-            {keyless ? null : (
-              <Button onPress={props.onScan}>
-                <Row busy={false} detail={welcomeCopy.scanDetail} label={welcomeCopy.scan} />
-              </Button>
-            )}
-            <Button onPress={props.onAddress}>
-              <Row
-                busy={false}
-                detail={keyless ? undefined : welcomeCopy.addressDetail}
-                label={keyless ? keylessWelcomeCopy.address : welcomeCopy.address}
-              />
-            </Button>
-          </Section>
-        ) : (
+
+        {view.mode === "empty" || view.mode === "unreachable" ? (
           <Section footer={view.footer === null ? undefined : <Footer text={view.footer} />}>
-            <ErrorText detail={view.failure} />
-            <Button modifiers={[...bare(0, 0)]} onPress={() => setOtherWays(true)}>
-              <Text
-                modifiers={[
-                  font({ textStyle: "subheadline" }),
-                  foregroundStyle(color.ember),
-                  frame({ maxWidth: Infinity }),
-                ]}
-              >
-                {welcomeCopy.otherWays}
-              </Text>
-            </Button>
+            {view.signedInAs === null ? null : (
+              <Lines
+                detail="Opensteer account"
+                title={view.signedInAs}
+                {...(isAddress(view.signedInAs) ? { addressIn: "title" as const } : {})}
+              />
+            )}
+            {props.onSignOut === undefined ? null : (
+              <Button
+                label={props.signingOut ? welcomeCopy.signingOut : welcomeCopy.signOut}
+                modifiers={[disabled(props.signingOut === true)]}
+                onPress={props.onSignOut}
+                role="destructive"
+              />
+            )}
           </Section>
-        )}
+        ) : null}
       </Form>
     </Host>
   );
@@ -214,25 +173,5 @@ function Wide(props: {
         {props.label}
       </Text>
     </Button>
-  );
-}
-
-function Row(props: {
-  readonly busy: boolean;
-  readonly detail?: string | undefined;
-  readonly label: string;
-}): ReactNode {
-  return (
-    <HStack alignment="center" modifiers={[contentShape(shapes.rectangle())]} spacing={12}>
-      {props.detail === undefined ? (
-        <Text modifiers={[font({ textStyle: "body" }), foregroundStyle(color.text)]}>
-          {props.label}
-        </Text>
-      ) : (
-        <Lines detail={props.detail} title={props.label} />
-      )}
-      <Spacer />
-      {props.busy ? <ProgressView /> : <Chevron />}
-    </HStack>
   );
 }

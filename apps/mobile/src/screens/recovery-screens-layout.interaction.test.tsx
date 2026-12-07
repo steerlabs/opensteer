@@ -167,7 +167,7 @@ describe("the screens a person meets when something is wrong, at the largest tex
       <DeploymentGate deploymentId={state.deploymentId as never} paddingTop={narrowest.header} />,
     );
     expect(frames.broken(textElement(container, "Studio Mac mini"))).toEqual([]);
-    for (const label of ["Try again", "Other computers"])
+    for (const label of ["Try again", "Switch computer"])
       expect(reachable(frames, control(container, label), narrowest.window), label).toBe(true);
   });
 

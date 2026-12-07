@@ -28,6 +28,7 @@ vi.mock("react-native", () => ({
   Share: { share: vi.fn() },
   StyleSheet: { create: <T,>(value: T) => value },
   ActivityIndicator: () => <span>Loading</span>,
+  Image: () => null,
   Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => (
     <button onClick={onPress}>{children}</button>
   ),
@@ -159,9 +160,8 @@ describe("signing in on a phone that can't save the sign-in", () => {
         <Welcome
           account={account}
           failure={accountSignInFailureText(refused)}
+          mode="signed-out"
           onAccount={() => undefined}
-          onAddress={() => undefined}
-          onScan={() => undefined}
           portalOrigin={null}
           signingIn={false}
         />,
