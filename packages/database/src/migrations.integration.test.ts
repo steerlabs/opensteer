@@ -1504,6 +1504,32 @@ describe("fresh personal/team lineage", () => {
     const upgrade = await migrateToLatest(database);
     expect(upgrade.results?.map(({ migrationName }) => migrationName)).toEqual(main);
   });
+  it("accepts a newly registered earlier migration after the merged tip and converges", async () => {
+    await migrateToLatest(database);
+    const name = "0157_z_merged_upgrade_fixture";
+    const all = await migrationProvider().getMigrations();
+    const provider = {
+      getMigrations: async () => ({
+        ...all,
+        [name]: {
+          up: async (db: Kysely<unknown>) => {
+            await sql`create table merge_upgrade_fixture (id integer primary key)`.execute(db);
+          },
+        },
+      }),
+    };
+    const upgraded = await migrateToLatest(database, provider);
+    expect(upgraded.results?.map(({ migrationName }) => migrationName)).toEqual([name]);
+    const schema = await publicSchema();
+    expect((await migrateToLatest(database, provider)).results).toEqual([]);
+
+    await sql`drop schema public cascade; create schema public`.execute(database);
+    const fresh = await migrateToLatest(database, provider);
+    expect(fresh.results?.map(({ migrationName }) => migrationName)).toEqual(
+      [...Object.keys(all), name].sort(),
+    );
+    expect(await publicSchema()).toEqual(schema);
+  });
   it.each([
     ["plugin_versions", "pages", "jsonb", "NO"],
     ["computer_app_setup_requests", "app", "jsonb", "NO"],
