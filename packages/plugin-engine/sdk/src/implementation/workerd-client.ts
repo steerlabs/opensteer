@@ -4,6 +4,9 @@ import { Cause, Effect, Redacted, Schema, Stream } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   DeclaredRequirements,
+  OpensteerCallFailed,
+  OpensteerCommand,
+  OpensteerReply,
   WorkflowFailure,
   WorkflowRpcResult,
   WorkflowRunId,
@@ -42,6 +45,62 @@ import type { EvaluatedCommand } from "@opensteer/plugin-engine-app-data/evaluat
 import { evaluatedDeclarations } from "./evaluated-declarations.ts";
 
 const engineFailure = () => new WorkflowFailure({ reason: "engine", retryable: true });
+
+/**
+ * Where a `step.do` body's `ctx.opensteer` call reaches the Home: one call, named by the run, step
+ * and its place in the attempt. Absent where the engine reaches no Home.
+ */
+export type WorkflowStepHome = (input: {
+  readonly app: string;
+  readonly build: string;
+  readonly run: string;
+  readonly step: string;
+  readonly seq: number;
+  readonly command: OpensteerCommand;
+}) => Effect.Effect<Schema.Json, OpensteerCallFailed>;
+
+/** One step call's reply, encoded for the run's Worker; a refusal is the step's to read. */
+const stepHomeReply = (
+  stepHome: WorkflowStepHome | undefined,
+  input: Omit<Parameters<WorkflowStepHome>[0], "command"> & { readonly command: unknown },
+) =>
+  Schema.decodeUnknownEffect(OpensteerCommand)(input.command).pipe(
+    Effect.mapError(
+      () =>
+        new OpensteerCallFailed({
+          code: "bad_request",
+          message: "The ctx.opensteer call was refused before it reached the Home.",
+        }),
+    ),
+    Effect.flatMap((command) =>
+      stepHome === undefined
+        ? Effect.fail(
+            new OpensteerCallFailed({
+              code: "unavailable",
+              message: "This invocation cannot reach the Home; nothing was sent.",
+            }),
+          )
+        : stepHome({ ...input, command }),
+    ),
+    Effect.matchCause({
+      onSuccess: (value): OpensteerReply => ({ ok: true, value }),
+      onFailure: (cause): OpensteerReply => {
+        const error = Cause.squash(cause);
+        return {
+          ok: false,
+          // A defect after the request may have left the Home; it is never reported as refused.
+          error: Schema.is(OpensteerCallFailed)(error)
+            ? error
+            : new OpensteerCallFailed({
+                code: "outcome_unknown",
+                message: "The Home call failed after it may have been sent. It was not repeated.",
+              }),
+        };
+      },
+    }),
+    Effect.flatMap(Schema.encodeEffect(OpensteerReply)),
+    Effect.orDie,
+  );
 const protocolFailure = () => new RuntimeProtocolFailed();
 /**
  * The reason a transport aborts a session's signal with when the session broke because its socket
@@ -90,6 +149,7 @@ class HostCallbacks extends RpcTarget implements AppHostCallbacks {
 export const workerdHostHandler = (options: {
   readonly pluginEngine: Effect.Effect<PluginEngine>;
   readonly blobs: BlobStorage;
+  readonly stepHome?: WorkflowStepHome;
 }) =>
   Effect.gen(function* () {
     const services = yield* Effect.context<never>();
@@ -155,6 +215,14 @@ export const workerdHostHandler = (options: {
                 ...(command.result.detail === undefined ? {} : { detail: command.result.detail }),
               });
             return null;
+          }
+          case "opensteer": {
+            const seed = yield* host.seed(command.run);
+            return yield* stepHomeReply(options.stepHome, {
+              ...command,
+              app: seed.app,
+              build: seed.build,
+            });
           }
           case "control": {
             const context = yield* host.context(command.run);

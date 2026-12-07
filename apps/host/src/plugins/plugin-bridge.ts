@@ -26,7 +26,9 @@ import type { PluginOwnerApi } from "./plugin-owner-api.js";
 import { callOwnPluginTool } from "./plugin-own-tools.js";
 import { tabReadAuthority } from "../tabs/tab-authority.js";
 
-export type AppBridgeEventKind = "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv";
+/** `plugin`: the page's own plugin said its data changed (`ctx.opensteer.changed()`). */
+export type AppBridgeEventKind =
+  "tasks" | "tabs" | "requests" | "apps" | "automations" | "kv" | "plugin";
 
 export interface AppBridgeInfo {
   readonly available: true;
@@ -49,6 +51,8 @@ export interface AppBridgeServiceOptions {
     RealtimeHub,
     "observe" | "observeScopes" | "observeResources" | "onSessionClosed"
   >;
+  /** A plugin's own data notices, already coalesced by the Home. */
+  readonly pluginData?: { observe(pluginId: string, listener: () => void): () => void };
   readonly now?: () => number;
 }
 
@@ -103,6 +107,7 @@ export class AppBridgeService {
   readonly #homeTools: PluginHomeTools;
   readonly #ownerTools: AppBridgeServiceOptions["ownerTools"];
   readonly #realtime: AppBridgeServiceOptions["realtime"];
+  readonly #pluginData: AppBridgeServiceOptions["pluginData"];
   readonly #now: () => number;
 
   readonly #streams = new Map<string, Set<AbortController>>();
@@ -115,6 +120,7 @@ export class AppBridgeService {
     this.#homeTools = new PluginHomeTools(options.store.database, options.agentTools);
     this.#ownerTools = options.ownerTools;
     this.#realtime = options.realtime;
+    this.#pluginData = options.pluginData;
     this.#now = options.now ?? (() => Date.now());
   }
 
@@ -456,6 +462,10 @@ export class AppBridgeService {
         this.#kvListeners.delete(input.appId);
       }
     });
+
+    // The page's own plugin's data, like its KV, needs no connection.
+    const unobserveData = this.#pluginData?.observe(input.appId, () => emit("plugin"));
+    if (unobserveData) unsubs.push(unobserveData);
 
     if (caller) {
       const tasks = agentGrantAllowsTasks(caller.grant);

@@ -8,6 +8,7 @@ import type { AppContext, AppRequirements, QueryContext, MutationContext } from 
 import type { AccountScope } from "./app.ts";
 import type { Operation } from "../implementation/operations.ts";
 import type { HostContext } from "./host.ts";
+import { OpensteerCommand, type OpensteerHostControls } from "./opensteer.ts";
 
 /** Run identity is opaque and shared by author and SDK interfaces. */
 export const WorkflowRunId = Schema.NonEmptyString.pipe(Schema.brand("wfr"));
@@ -183,7 +184,7 @@ export interface WorkflowControls extends WorkflowReads {
 export type WorkflowStepContext<
   Requirements extends AppRequirements = AppRequirements,
   Scope extends AccountScope = "user",
-> = Omit<AppContext<Requirements, Scope>, "elicit" | "workflows" | "opensteer"> & {
+> = Omit<AppContext<Requirements, Scope>, "elicit" | "workflows"> & {
   readonly runId: WorkflowRunId;
   readonly stepId: string;
   readonly idempotencyKey: string;
@@ -257,6 +258,11 @@ export interface WorkflowExecution {
     readonly stepId: string;
     readonly timeout: number;
   }) => Effect.Effect<JsonValue, WorkflowFailure>;
+  /**
+   * `ctx.opensteer` inside `step.do`: Home calls named by the step, so each attempt and every
+   * replay of the step makes the same calls. Absent where the engine reaches no Home.
+   */
+  readonly opensteer?: (stepId: string) => OpensteerHostControls;
 }
 /** Private replay metadata is attached by the host, never accepted in author input. */
 export const WorkflowReplay = Schema.Struct({
@@ -298,6 +304,12 @@ export const WorkflowRpcCommand = Schema.Union([
     timestamp: Schema.Finite,
   }),
   Schema.Struct({ operation: Schema.Literal("context") }),
+  /** A `ctx.opensteer` call from inside `step.do`; the engine answers with an `OpensteerReply`. */
+  Schema.Struct({
+    operation: Schema.Literal("opensteer"),
+    step: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+    command: OpensteerCommand,
+  }),
   Schema.Struct({
     operation: Schema.Literal("invoke"),
     kind: Schema.Literals(["query", "mutation"]),

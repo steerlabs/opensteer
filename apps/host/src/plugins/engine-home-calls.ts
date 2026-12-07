@@ -4,7 +4,7 @@
  * method, tool, input and key. Nothing here retries.
  */
 import { randomUUID } from "node:crypto";
-import { Effect } from "effect";
+import { Effect, type Schema } from "effect";
 import {
   OpensteerCallFailed,
   type OpensteerCommand,
@@ -70,6 +70,56 @@ const unanswered = (command: OpensteerCommand) =>
       });
 
 /**
+ * One `ctx.opensteer` call, stamped with who is calling and its place (`seq`) among the
+ * invocation's calls that may act. `changed` and `home.tools.list` take no place.
+ */
+export const engineHomeCall = (
+  options: EngineHomeOptions,
+  target: { readonly app: string; readonly build: string },
+  identity: HomeInvocation,
+  seq: number,
+  command: OpensteerCommand,
+): Effect.Effect<Schema.Json, OpensteerCallFailed> =>
+  Effect.gen(function* () {
+    if (command.method === "changed") {
+      yield* options.changed(target.app).pipe(Effect.mapError(() => unanswered(command)));
+      return null;
+    }
+    const stamped = yield* options
+      .deployment(target.app, target.build)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (stamped === undefined)
+      return yield* new OpensteerCallFailed({
+        code: "unavailable",
+        message: "This version of the plugin is no longer running; nothing was sent.",
+      });
+    const result = yield* options
+      .homeCall({
+        plugin: target.app,
+        deployment: stamped,
+        ...(identity.execution === undefined ? {} : { execution: identity.execution }),
+        invocation: identity.invocation,
+        seq: command.method === "home.tools.list" ? 0 : seq,
+        method: command.method,
+        ...("name" in command ? { name: command.name } : {}),
+        ...("input" in command && command.input !== undefined
+          ? // The same JSON, typed readonly by the isolate's schema and mutable by the wire's.
+            { input: command.input as HomeCallInput["input"] }
+          : {}),
+        ...("idempotencyKey" in command && command.idempotencyKey !== undefined
+          ? { key: command.idempotencyKey }
+          : {}),
+      })
+      .pipe(Effect.mapError(() => unanswered(command)));
+    if (result.ok) return result.value;
+    return yield* new OpensteerCallFailed({
+      code: result.code,
+      message: result.message,
+      ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
+    });
+  });
+
+/**
  * One runtime call's `ctx.opensteer`. `seq` counts the calls that may act, in the order the app
  * makes them, so a replayed workflow step makes the same calls with the same identities.
  */
@@ -81,44 +131,12 @@ export const engineHomeControls = (
   let seq = 0;
   return {
     request: (command) =>
-      Effect.gen(function* () {
-        if (command.method === "changed") {
-          yield* options.changed(target.app).pipe(Effect.mapError(() => unanswered(command)));
-          return null;
-        }
-        const index = command.method === "home.tools.list" ? 0 : seq++;
-        const stamped = yield* options
-          .deployment(target.app, target.build)
-          .pipe(Effect.orElseSucceed(() => undefined));
-        if (stamped === undefined)
-          return yield* new OpensteerCallFailed({
-            code: "unavailable",
-            message: "This version of the plugin is no longer running; nothing was sent.",
-          });
-        const result = yield* options
-          .homeCall({
-            plugin: target.app,
-            deployment: stamped,
-            ...(identity.execution === undefined ? {} : { execution: identity.execution }),
-            invocation: identity.invocation,
-            seq: index,
-            method: command.method,
-            ...("name" in command ? { name: command.name } : {}),
-            ...("input" in command && command.input !== undefined
-              ? // The same JSON, typed readonly by the isolate's schema and mutable by the wire's.
-                { input: command.input as HomeCallInput["input"] }
-              : {}),
-            ...("idempotencyKey" in command && command.idempotencyKey !== undefined
-              ? { key: command.idempotencyKey }
-              : {}),
-          })
-          .pipe(Effect.mapError(() => unanswered(command)));
-        if (result.ok) return result.value;
-        return yield* new OpensteerCallFailed({
-          code: result.code,
-          message: result.message,
-          ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
-        });
-      }),
+      engineHomeCall(
+        options,
+        target,
+        identity,
+        command.method === "home.tools.list" || command.method === "changed" ? 0 : seq++,
+        command,
+      ),
   };
 };
