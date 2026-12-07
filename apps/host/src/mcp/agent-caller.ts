@@ -207,7 +207,11 @@ export class AgentCallerResolver {
       if (lineage.agentConnectionId === null) return { accessMode: thread.accessMode };
     }
     const authority = await this.options.store
-      .admitExecution({ ownerUserId: owner, subject: { kind: "binding", bindingId } })
+      .admitExecution({
+        ownerUserId: owner,
+        subject: { kind: "binding", bindingId },
+        allowWhileHomeHeld: true,
+      })
       .catch(() => {
         throw unavailable();
       });

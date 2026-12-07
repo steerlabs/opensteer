@@ -1,8 +1,10 @@
-import { createReadStream, createWriteStream } from "node:fs";
+import { constants as fsConstants, createReadStream, createWriteStream } from "node:fs";
+import { open } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { parseHostConfig } from "@opensteer/config";
-import { RunnerIdSchema } from "@opensteer/core";
+import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
+import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import {
   DeploymentArchiveNeedsUpdateError,
   adoptDeployment,
@@ -13,10 +15,37 @@ const usage = `Usage, with the Host's own configuration in the environment:
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|-> --kind change|restore
       [--promote-runner <runnerId>] [--agent-home <dir>] [--credential-key-out <file>]
+      [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)]
 
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
 computer, into its empty database and folders. A summary goes to stderr as one JSON line.
 Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").`;
+
+async function readCompletionTokenFile(path: string): Promise<string> {
+  const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag());
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile())
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "The completion token path must be a regular file",
+      });
+    if (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "The completion token file must be readable only by its owner (mode 0600)",
+      });
+    const token = (await handle.readFile("utf8")).trim();
+    if (!token)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "The completion token file is empty",
+      });
+    return token;
+  } finally {
+    await handle.close();
+  }
+}
 
 /** Exit status: 0 done, 1 failed, 2 usage, 3 update this computer's Opensteer first. */
 export async function deploymentTransferMain(
@@ -34,6 +63,9 @@ export async function deploymentTransferMain(
       "promote-runner": { type: "string" },
       "agent-home": { type: "string" },
       "credential-key-out": { type: "string" },
+      "transfer-id": { type: "string" },
+      "completion-token": { type: "string" },
+      "completion-token-file": { type: "string" },
       help: { type: "boolean", default: false },
     },
     strict: true,
@@ -65,6 +97,25 @@ export async function deploymentTransferMain(
     process.stderr.write(`${usage}\n`);
     return 2;
   }
+  const hasTransferId = values["transfer-id"] !== undefined;
+  const hasTokenFlag = values["completion-token"] !== undefined;
+  const hasTokenFile = values["completion-token-file"] !== undefined;
+  if ((hasTokenFlag && hasTokenFile) || hasTransferId !== (hasTokenFlag || hasTokenFile)) {
+    process.stderr.write(`${usage}\n`);
+    return 2;
+  }
+  const completion = hasTransferId
+    ? {
+        transferId: values["transfer-id"]!.trim(),
+        completionToken: hasTokenFile
+          ? await readCompletionTokenFile(values["completion-token-file"]!)
+          : values["completion-token"]!.trim(),
+      }
+    : undefined;
+  if (completion && (!completion.transferId || !completion.completionToken)) {
+    process.stderr.write(`${usage}\n`);
+    return 2;
+  }
   try {
     const result = await adoptDeployment(
       config,
@@ -76,6 +127,7 @@ export async function deploymentTransferMain(
           : {}),
         ...(values["agent-home"] ? { agentHome: values["agent-home"] } : {}),
         ...(values["credential-key-out"] ? { credentialKeyOut: values["credential-key-out"] } : {}),
+        ...(completion ? { completion } : {}),
       },
     );
     process.stderr.write(

@@ -726,6 +726,7 @@ export class PluginExecutions {
       .admitExecution({
         ownerUserId: caller.userId,
         subject: { kind: "binding", bindingId: `session:${operation.sessionId}` },
+        allowWhileHomeHeld: true,
       })
       .catch(() => null);
     const grant = live?.agentConnection?.grant;

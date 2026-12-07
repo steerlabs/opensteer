@@ -3,6 +3,7 @@ import {
   PersonalDetailSnapshotSchema,
   PersonalRequestSummarySchema,
   PersonalNetworkShellSnapshotSchema,
+  MainComputerStatusSchema,
 } from "./personal-sync.js";
 import {
   PersonalResourceDetailSchema,
@@ -933,6 +934,28 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     step: z.enum(["revoke-sessions", "remove-link"]).optional(),
     type: z.literal("personal.accountLink.unlink"),
   }),
+  /** Backs this Opensteer up to the Opensteer account now. The person's own: agents never run it. */
+  z.strictObject({ idempotencyKey: idempotencyKeySchema, type: z.literal("backup.run") }),
+  /**
+   * Starts moving Opensteer to another main computer: one of this Opensteer's Macs, or a Cloud
+   * Computer the account bought. The person's own: agents never run it.
+   */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    target: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("device"), deviceId: DeviceIdSchema }),
+      z.strictObject({
+        kind: z.literal("cloud-computer"),
+        computerId: z.string().min(1).max(255),
+      }),
+    ]),
+    type: z.literal("mainComputer.change.start"),
+  }),
+  /** Stops moving Opensteer; this computer stays the main computer. Agents never run it. */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    type: z.literal("mainComputer.change.cancel"),
+  }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     connectionId: AgentConnectionIdSchema,
@@ -1537,6 +1560,15 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     access: PersonalRemoteAccessStatusSchema,
   }),
   z.object({ type: z.literal("personal.accountLink.unlink") }),
+  z.object({ type: z.literal("backup.run") }),
+  z.object({
+    type: z.literal("mainComputer.change.start"),
+    mainComputer: MainComputerStatusSchema,
+  }),
+  z.object({
+    type: z.literal("mainComputer.change.cancel"),
+    mainComputer: MainComputerStatusSchema,
+  }),
   z.object({ type: z.literal("connection.revoke") }),
   z.object({ type: z.literal("connection.update"), connection: AgentConnectionSchema }),
   z.object({ type: z.literal("connection.remove") }),

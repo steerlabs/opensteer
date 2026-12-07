@@ -1,0 +1,286 @@
+import {
+  DeploymentIdSchema,
+  HostInstanceIdSchema,
+  OpensteerError,
+  type DeviceId,
+} from "@opensteer/core";
+import { withTimeout } from "@opensteer/shared/withTimeout";
+import type { TransferTarget } from "@opensteer/control-plane-protocol/main-computer";
+import { describe, expect, it } from "vitest";
+import { AccountRequestError } from "../access/account-directory-client.js";
+import { MainComputerChange, type MainComputerChangePorts } from "./main-computer-change.js";
+import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
+
+const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
+const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
+const mac = { kind: "device", deviceId: "dev_other" as DeviceId } as const;
+
+async function harness(
+  input: {
+    readonly managed?: boolean;
+    readonly seal?: (transferId: string, signal?: AbortSignal) => Promise<void>;
+    readonly backup?: (signal?: AbortSignal) => Promise<void>;
+    readonly state?: MemoryMainComputerState;
+    readonly account?: FakeMainComputerAccount;
+  } = {},
+) {
+  let now = Date.parse("2026-12-07T12:00:00.000Z");
+  const state = input.state ?? new MemoryMainComputerState();
+  if (!input.state && input.managed !== false) {
+    await state.ensure();
+    state.row!.leaseUntil = new Date(now + 3_600_000);
+  }
+  const account = input.account ?? new FakeMainComputerAccount();
+  const steps: string[] = [];
+  let renewals = 0;
+  const ports: MainComputerChangePorts = {
+    state,
+    account,
+    deploymentId,
+    hostInstanceId,
+    seal: {
+      seal: async (transferId, signal) => {
+        steps.push(`seal:${transferId}`);
+        await state.seal({ transferId, at: new Date(now) });
+        await input.seal?.(transferId, signal);
+      },
+      unseal: async (transferId) => {
+        steps.push(`unseal:${transferId}`);
+        await state.unseal(transferId);
+      },
+    },
+    backups: {
+      writeQuiesced: async (onProgress, signal) => {
+        steps.push("backup");
+        onProgress?.(50);
+        await input.backup?.(signal);
+        onProgress?.(100);
+        return { backupId: "bkp_moving", completedAt: new Date(now), sizeBytes: 100 };
+      },
+    },
+    resolveTarget: async (target): Promise<TransferTarget> => {
+      if (target.kind === "device" && target.deviceId === "dev_self")
+        throw new OpensteerError({
+          code: "conflict",
+          message: "This is already the main computer.",
+        });
+      return target.kind === "device"
+        ? { kind: "device", deviceId: target.deviceId, name: "Studio Mac" }
+        : target;
+    },
+    estimateBytes: async () => 100,
+    renewLease: async () => {
+      renewals += 1;
+    },
+    retryBaseMs: 1,
+    sleep: () => new Promise((resolve) => setImmediate(resolve)),
+    now: () => now,
+  };
+  const change = new MainComputerChange(ports);
+  return {
+    change,
+    state,
+    account,
+    steps,
+    renewals: () => renewals,
+    advance: (ms: number) => {
+      now += ms;
+    },
+    ports,
+  };
+}
+
+describe("MainComputerChange", () => {
+  it("begins the transfer, seals, writes the quiesced backup, attaches it and waits", async () => {
+    const { change, state, account, steps } = await harness();
+    const status = await change.start(mac);
+    expect(status.change).toEqual({ step: "preparing" });
+    await change.idle();
+    expect(account.transfers).toEqual([
+      {
+        request: {
+          deploymentId,
+          hostInstanceId,
+          epoch: 1,
+          target: { kind: "device", deviceId: "dev_other", name: "Studio Mac" },
+        },
+        backupId: "bkp_moving",
+      },
+    ]);
+    expect(account.transfer?.state).toBe("ready");
+    expect(steps).toEqual(["seal:trf_1", "backup"]);
+    expect(state.row!.sealedTransferId).toBe("trf_1");
+    expect(change.status(await state.read())?.change).toEqual({
+      step: "waiting-for-other-computer",
+    });
+    expect(state.writes.filter((write) => write.startsWith("change:"))).toEqual([
+      "change:beginning",
+      "change:sealing",
+      "change:backing-up",
+      "change:backing-up",
+      "change:attaching",
+      "change:waiting",
+    ]);
+  });
+
+  it("refuses without an Opensteer account, while moving, and to this same computer", async () => {
+    const unmanaged = await harness({ managed: false });
+    await expect(unmanaged.change.start(mac)).rejects.toMatchObject({ code: "conflict" });
+
+    const { change, state, account } = await harness();
+    await expect(
+      change.start({ kind: "device", deviceId: "dev_self" as DeviceId }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(account.calls).toEqual([]);
+    expect(state.row!.change).toBeNull();
+
+    await change.start(mac);
+    await expect(
+      change.start({ kind: "cloud-computer", computerId: "cc_1" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await change.idle();
+    await expect(
+      change.start({ kind: "cloud-computer", computerId: "cc_1" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("cancels at the Account before it unseals, and clears the move", async () => {
+    const { change, state, account, steps } = await harness();
+    await change.start(mac);
+    await change.idle();
+    const status = await change.cancel();
+    expect(status.change).toEqual({ step: "preparing" });
+    await change.idle();
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(account.calls.indexOf("transfer.cancel")).toBeGreaterThan(-1);
+    expect(steps.at(-1)).toBe("unseal:trf_1");
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+  });
+
+  it("stays sealed while the Account cannot be reached, and unseals once the cancel lands", async () => {
+    const { change, state, account, ports } = await harness();
+    let sleeps = 0;
+    const offline = new MainComputerChange({
+      ...ports,
+      sleep: async () => {
+        sleeps += 1;
+        if (sleeps === 3) account.reachable = true;
+        await new Promise((resolve) => setImmediate(resolve));
+      },
+    });
+    await offline.start(mac);
+    await offline.idle();
+    account.reachable = false;
+    await offline.cancel();
+    await offline.idle();
+    expect(account.calls.filter((call) => call === "transfer.cancel")).toHaveLength(4);
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+    void change;
+  });
+
+  it("never unseals on a refused cancel: it asks the Account through the lease instead", async () => {
+    const { change, state, account, renewals } = await harness();
+    await change.start(mac);
+    await change.idle();
+    let refusals = 0;
+    account.cancelTransfer = async () => {
+      refusals += 1;
+      throw new AccountRequestError({ request: "Transfer cancel returned HTTP 409", status: 409 });
+    };
+    await change.cancel();
+    await change.idle({ attempts: 3 });
+    expect(refusals).toBeGreaterThan(0);
+    expect(renewals()).toBeGreaterThan(0);
+    expect(state.row!.sealedTransferId).toBe("trf_1");
+    expect(state.row!.change).toMatchObject({ step: "cancelling" });
+    // The lease then says the transfer was cancelled: only now does it unseal.
+    change.onTransfer({ ...account.transfer!, state: "cancelled" }, new Date());
+    await change.idle();
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+  });
+
+  it("unseals when the lease reports the transfer gone, but never from an answer older than it", async () => {
+    const { change, state, advance } = await harness();
+    const before = new Date(Date.parse("2026-12-07T11:00:00.000Z"));
+    await change.start(mac);
+    await change.idle();
+    change.onTransfer(null, before);
+    await change.idle();
+    expect(state.row!.sealedTransferId).toBe("trf_1");
+    advance(60_000);
+    change.onTransfer(null, new Date(Date.parse("2026-12-07T12:01:00.000Z")));
+    await change.idle();
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+  });
+
+  it("resumes a move a restart interrupted from its recorded step", async () => {
+    const first = await harness({
+      backup: async () => {
+        throw new Error("the computer went to sleep");
+      },
+    });
+    await first.change.start(mac);
+    await first.change.idle({ attempts: 1 });
+    first.change.close();
+    expect(first.state.row!.change).toMatchObject({ step: "backing-up", transferId: "trf_1" });
+
+    const second = await harness({ state: first.state, account: first.account });
+    await second.change.resume();
+    await second.change.idle();
+    expect(first.account.transfer?.state).toBe("ready");
+    expect(second.steps).toEqual(["backup"]);
+    expect(first.state.row!.change).toMatchObject({ step: "waiting" });
+  });
+
+  it("stops the move's backup when the person cancels during it", async () => {
+    let started!: () => void;
+    const backupStarted = new Promise<void>((resolve) => (started = resolve));
+    const { change, state, account } = await harness({
+      backup: (signal) =>
+        new Promise((_, reject) => {
+          started();
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    });
+    await change.start(mac);
+    await withTimeout(backupStarted, 5_000, {
+      timeoutError: () => new Error("Timed out waiting for backup to start"),
+    });
+    await change.cancel();
+    await change.idle();
+    expect(account.transfers[0]!.backupId).toBeUndefined();
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+  });
+
+  it("aborts sealing immediately when the person cancels, cancels at the Account, and unseals", async () => {
+    let sealStarted!: () => void;
+    const sealing = new Promise<void>((resolve) => {
+      sealStarted = resolve;
+    });
+    const { change, state, account, steps } = await harness({
+      seal: (_transferId, signal) =>
+        new Promise((_, reject) => {
+          sealStarted();
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    });
+    await change.start(mac);
+    await withTimeout(sealing, 5_000, {
+      timeoutError: () => new Error("Timed out waiting for sealing to start"),
+    });
+    await change.cancel();
+    await change.idle();
+    expect(steps).toEqual(["seal:trf_1", "unseal:trf_1"]);
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
+  });
+});

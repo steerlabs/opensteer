@@ -78,6 +78,8 @@ import {
   dropAccountDirectoryMigrationName,
 } from "./drop-account-directory-migration.js";
 export { dropAccountDirectoryMigrationName } from "./drop-account-directory-migration.js";
+import { applyMainComputer, mainComputerMigrationName } from "./main-computer-migration.js";
+export { mainComputerMigrationName } from "./main-computer-migration.js";
 import {
   applySessionSignedInAt,
   sessionSignedInAtMigrationName,
@@ -1422,6 +1424,7 @@ export function migrationProvider(options?: {
               [deviceUseSwitchMigrationName]: { up: applyDeviceUseSwitch },
               [removePersonalPairingCodesMigrationName]: { up: applyRemovePersonalPairingCodes },
               [dropAccountDirectoryMigrationName]: { up: applyDropAccountDirectory },
+              [mainComputerMigrationName]: { up: applyMainComputer },
               [sessionSignedInAtMigrationName]: { up: applySessionSignedInAt },
               [deviceConnectedNoticesMigrationName]: { up: applyDeviceConnectedNotices },
             }

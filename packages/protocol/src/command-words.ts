@@ -89,6 +89,9 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "personal.accountLink.complete": "Finish linking an Opensteer account",
   "personal.accountLink.resume": "Resume linking an Opensteer account",
   "personal.accountLink.unlink": "Unlink the Opensteer account",
+  "backup.run": "Back up Opensteer now",
+  "mainComputer.change.start": "Move Opensteer to another main computer",
+  "mainComputer.change.cancel": "Stop moving Opensteer",
   "session.revoke": "Sign out another device",
   "connection.authorize": "Answer a connected agent's request to connect",
   "connection.update": "Change a connected agent's access",
@@ -204,6 +207,9 @@ const screenFor: Partial<Record<CommandType, CommandEditor>> = {
   "personal.accountLink.complete": { screen: "account-link" },
   "personal.accountLink.resume": { screen: "account-link" },
   "personal.accountLink.unlink": { screen: "account-link" },
+  "backup.run": { screen: "account-link" },
+  "mainComputer.change.start": { screen: "account-link" },
+  "mainComputer.change.cancel": { screen: "account-link" },
 };
 
 /** Where the person reviews this command, filled in; null where only a plain card can. */
@@ -236,6 +242,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Archive: "archived",
   Arrange: "arranged",
   Ask: "asked",
+  Back: "backed",
   Block: "blocked",
   Cancel: "cancelled",
   Change: "changed",
@@ -260,6 +267,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Let: "let",
   Link: "linked",
   Make: "made",
+  Move: "moved",
   Publish: "published",
   Mark: "marked",
   Open: "opened",

@@ -32,6 +32,7 @@ import {
 import {
   admitAgentOperation,
   admitExecution,
+  assertHomeMayStartWork,
   askForAgentOperation,
   beginAgentSession,
   connectionEndReason,
@@ -480,6 +481,10 @@ export class AgentSessionService {
     this.#sweeping = true;
     this.#sweeper.start();
   }
+  /** The operations this process handed off and is still running. */
+  runningOperationIds(): ReadonlySet<string> {
+    return new Set(this.#running.keys());
+  }
   /** Settles once every operation handed off in this process has recorded its outcome. */
   async drain(): Promise<void> {
     await Promise.allSettled([...this.#running.values()].map(({ result }) => result));
@@ -559,6 +564,7 @@ export class AgentSessionService {
         },
       );
     }
+    if (operation.effect !== "read") await assertHomeMayStartWork(this.#store.database);
     const { session, created } = await beginAgentSession(this.#store.database, {
       userId: operation.ownerUserId,
       agentConnectionId: operation.agentConnectionId,
@@ -872,6 +878,7 @@ export class AgentSessionService {
         ownerUserId: operation.ownerUserId,
         subject: { kind: "connection", agentConnectionId: operation.agentConnectionId },
         ...(storedTarget.kind === "browser-profile" ? { grantTarget: storedTarget } : {}),
+        allowWhileHomeHeld: true,
       });
     } catch (error) {
       if (error instanceof OpensteerError && error.code === "not_found")
@@ -894,6 +901,7 @@ export class AgentSessionService {
       subject: { kind: "binding", bindingId },
       grantTarget: operation.target?.grant,
       writeTargetName: operation.effect === "write" ? operation.target?.name : undefined,
+      allowWhileHomeHeld: operation.effect === "read",
     });
   }
 

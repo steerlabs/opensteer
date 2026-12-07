@@ -3584,6 +3584,11 @@ async function executeMockCommand(
       for (const listener of client.remoteAdministrationListeners) listener();
       return rpcSuccess({ type: command.type, operation: client.remoteAdministration.operation! });
     }
+    case "backup.run":
+      return rpcSuccess({ type: command.type });
+    case "mainComputer.change.start":
+    case "mainComputer.change.cancel":
+      return rpcNotFound("This Opensteer has no main computer to move.");
     case "personal.accountLink.unlink":
       client.remoteAdministration = {
         ...client.remoteAdministration,

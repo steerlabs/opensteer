@@ -7,6 +7,7 @@ import {
   assignmentCancellationMigrationName,
   deviceConnectedNoticesMigrationName,
   dropAccountDirectoryMigrationName,
+  mainComputerMigrationName,
   sessionSignedInAtMigrationName,
 } from "./migrations.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
@@ -193,6 +194,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         deviceUseSwitchMigrationName,
         removePersonalPairingCodesMigrationName,
         dropAccountDirectoryMigrationName,
+        mainComputerMigrationName,
         sessionSignedInAtMigrationName,
         deviceConnectedNoticesMigrationName,
       ]);

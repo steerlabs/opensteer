@@ -1406,6 +1406,7 @@ export class ProductToolHandlers {
     const execution = await admitExecution(this.#store.database, {
       ownerUserId: caller.userId,
       subject: commandSubject(caller.key),
+      allowWhileHomeHeld: true,
     }).catch((error: unknown) => {
       if (caller.kind === "connection" && caller.chat && connectionIsWaiting(error))
         throw chatWaitingError();

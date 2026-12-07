@@ -12,8 +12,13 @@ import {
   deploymentPredecessorVerificationKeys,
   DeploymentAdoptionUnfinishedError,
   ensureDeployment,
+  ensureMainComputerRow,
+  mainComputerStanding,
   OpensteerStore,
   personalComputerGrant,
+  readMainComputer,
+  recordLeaseRenewed,
+  sealMainComputer,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { createDatabase } from "@opensteer/database/connection";
@@ -31,6 +36,7 @@ import {
   adoptDeployment,
   exportDeployment,
 } from "./deployment-transfer.js";
+import { deploymentTransferMain } from "./deployment-transfer-main.js";
 
 /** pg_dump, pg_restore and the migrations of a whole Home take longer than one ordinary test. */
 const wholeLoopMs = 180_000;
@@ -432,3 +438,135 @@ it("starts no Host on a database whose adoption did not finish", async () => {
     }),
   ).rejects.toBeInstanceOf(DeploymentAdoptionUnfinishedError);
 });
+
+it(
+  "adopts an account-managed sealed archive with a 0600 completion token file, clearing source state and credential",
+  async () => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-transfer-complete-")));
+    try {
+      const bin = await postgresTools(scratch);
+      const { fixture, source } = await seedSource(bin, "change");
+      const now = new Date();
+      await ensureMainComputerRow(fixture.database);
+      await recordLeaseRenewed(fixture.database, {
+        leaseUntil: new Date(now.getTime() + 60 * 60_000),
+        renewedAt: now,
+      });
+      await sealMainComputer(fixture.database, { transferId: "trf_source", at: now });
+      await fixture.database
+        .insertInto("personalRemoteAccountLink")
+        .values({
+          singletonKey: "opensteer-account",
+          challengeId: "chl_src",
+          grantId: "grt_src",
+          issuer: "https://account.example",
+          hostCredential: "cred_old_source",
+          linkGeneration: "1",
+          state: "active",
+          subject: "acc_owner",
+          linkedAt: now,
+          updatedAt: now,
+        })
+        .execute();
+
+      const archivePath = join(scratch, "sealed.osarchive");
+      await exportDeployment(source.config, createWriteStream(archivePath, { flags: "wx" }), {
+        quiesced: true,
+        agentHome: source.config.personal!.agentHome,
+      });
+
+      const tokenSecret = "tok_never_log_me_12345";
+      const looseTokenFile = join(scratch, "loose.token");
+      await writeFile(looseTokenFile, `${tokenSecret}\n`, { mode: 0o644 });
+      const privateTokenFile = join(scratch, "private.token");
+      await writeFile(privateTokenFile, `${tokenSecret}\n`, { mode: 0o600 });
+
+      const target = await emptyDatabase();
+      const destination = await computer("target-complete", target.url, bin);
+      const env: NodeJS.ProcessEnv = {
+        OPENSTEER_AUTH_SECRET: "identity-secret-that-is-at-least-thirty-two-bytes",
+        OPENSTEER_DEPLOYMENT_KIND: "personal",
+        OPENSTEER_BIND_ADDRESS: "127.0.0.1",
+        OPENSTEER_PORT: "4310",
+        OPENSTEER_CANONICAL_ORIGIN: "http://127.0.0.1:4310",
+        OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: "a".repeat(32),
+        OPENSTEER_HOST_DATA_DIR: destination.config.dataDirectory,
+        OPENSTEER_DATABASE_URL: target.url,
+        OPENSTEER_POSTGRES_BIN_DIR: bin,
+        OPENSTEER_AGENT_HOME: destination.config.personal!.agentHome,
+        OPENSTEER_HOSTING_ENVIRONMENT_ID: destination.config.personal!.environmentId,
+      };
+      // Rejects a world-readable token file before touching the database.
+      await expect(
+        deploymentTransferMain(
+          [
+            "adopt",
+            "--input",
+            archivePath,
+            "--kind",
+            "change",
+            "--transfer-id",
+            "trf_source",
+            "--completion-token-file",
+            looseTokenFile,
+          ],
+          env,
+        ),
+      ).rejects.toMatchObject({ code: "bad_request" });
+      expect(await databaseIsEmpty(target.database)).toBe(true);
+
+      let stderr = "";
+      const originalWrite = process.stderr.write.bind(process.stderr);
+      process.stderr.write = ((chunk: string | Uint8Array) => {
+        stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        return true;
+      }) as typeof process.stderr.write;
+      try {
+        const exitCode = await deploymentTransferMain(
+          [
+            "adopt",
+            "--input",
+            archivePath,
+            "--kind",
+            "change",
+            "--transfer-id",
+            "trf_source",
+            "--completion-token-file",
+            privateTokenFile,
+          ],
+          env,
+        );
+        expect(exitCode).toBe(0);
+      } finally {
+        process.stderr.write = originalWrite;
+      }
+      expect(stderr).not.toContain(tokenSecret);
+
+      const mc = await readMainComputer(target.database);
+      expect(mc?.sealedAt).toBeNull();
+      expect(mc?.sealedTransferId).toBeNull();
+      expect(mc?.leaseUntil).toBeNull();
+      expect(mc?.pendingCompletionTransferId).toBe("trf_source");
+      expect(mc?.pendingCompletionToken).toBe(tokenSecret);
+      expect(mainComputerStanding(mc, new Date())).toBe("waiting-to-confirm");
+
+      const link = await target.database
+        .selectFrom("personalRemoteAccountLink")
+        .select(["hostCredential", "state", "issuer", "subject"])
+        .where("singletonKey", "=", "opensteer-account")
+        .executeTakeFirstOrThrow();
+      expect(link).toEqual({
+        hostCredential: "",
+        state: "activating",
+        issuer: "https://account.example",
+        subject: "acc_owner",
+      });
+
+      await source.close();
+      await destination.close();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);

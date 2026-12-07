@@ -29,6 +29,7 @@ import {
   isExtensionUrl,
   minThreadAccessMode,
   OpensteerError,
+  raisedBeforeEffect,
   type AgentGrant,
   type AgentGrantResource,
   type RequestId,
@@ -60,6 +61,7 @@ import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
 import { connectionState } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
+import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 
@@ -955,6 +957,31 @@ async function bindingFacts(
 }
 
 /**
+ * Whether this Home may start work now: the one fact every starter reads (the dispatch of queued
+ * Runs, automation programs and messages steered into a Run, the schedule claim, channel ingress,
+ * a connected agent's direct effects). A Home the Account manages holds a `main_computer` row and
+ * may start work only while it is not superseded, not sealed and its lease has not run out; a Home
+ * without the row (one on its own server) always may. Held work waits, never fails: it stays
+ * queued and goes on when the lease is renewed or the Home is unsealed. Reads never ask this.
+ */
+export function homeWorkHeld(): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from main_computer held_home
+    where held_home.superseded_epoch is not null
+      or held_home.pending_completion_transfer_id is not null
+      or held_home.sealed_at is not null
+      or held_home.lease_until is null
+      or held_home.lease_until <= statement_timestamp())`;
+}
+
+/** Refuses, before any effect, work this Home may not start now (`homeWorkHeld`). */
+export async function assertHomeMayStartWork(database: Kysely<DatabaseSchema>): Promise<void> {
+  const row = await readMainComputer(database);
+  const standing = mainComputerStanding(row, new Date());
+  if (standing !== "ok") throw raisedBeforeEffect(new HomeWorkWaiting(standing));
+}
+
+/**
  * Is this execution still allowed at all? Resolves the subject server-side and intersects every
  * live mode in its lineage; when nothing resolves the answer is a refusal, never `full-access`.
  * A supplied thread must be the binding's own. A supplied target must be in the live grant.
@@ -965,8 +992,11 @@ export async function admitExecution(
     readonly ownerUserId: UserId;
     readonly subject: AuthoritySubject;
     readonly threadId?: ThreadId | undefined;
+    /** Pure reads and receipt lookups pass true so reading keeps working while the Home waits. */
+    readonly allowWhileHomeHeld?: boolean | undefined;
   },
 ): Promise<ExecutionAuthority> {
+  if (!input.allowWhileHomeHeld) await assertHomeMayStartWork(database);
   return admitExecutionWith(database, input, undefined);
 }
 
@@ -1518,6 +1548,7 @@ export async function resolveResourceAccess(
     ...(input.threadId && (input.agentBindingId || input.agentConnectionId)
       ? { threadId: input.threadId }
       : {}),
+    ...(input.explicitAccess === "read" ? { allowWhileHomeHeld: true } : {}),
   });
   const runAccess = executionAccessCeiling(execution);
   const grantAccess = input.grantTarget
@@ -1647,8 +1678,9 @@ function classRule(
   caller: CommandRuleCaller,
 ): CommandRuleAnswer {
   const notFound = { answer: "not_found" } as const;
-  // The person's own screen and device state: never an agent's, not even to ask about.
-  if (effect === "person-view") return notFound;
+  // The person's own screen and device state, and what only the person runs: never an agent's,
+  // not even to ask about.
+  if (effect === "person-view" || face.personOnly) return notFound;
   // Outside reach, or not there at all, reads the same: a Home-wide thing has no reach to miss.
   if (!caller.reach && scope !== "home") return notFound;
   const connection = caller.connection;
@@ -2038,7 +2070,11 @@ export async function commandCallerHolder(
   subject: AuthoritySubject,
 ): Promise<CommandHolder | "gone"> {
   try {
-    const execution = await admitExecution(database, { ownerUserId, subject });
+    const execution = await admitExecution(database, {
+      ownerUserId,
+      subject,
+      allowWhileHomeHeld: true,
+    });
     const connection = execution.agentConnection;
     return {
       scope: connection?.grant.scope ?? null,

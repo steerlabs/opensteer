@@ -17,7 +17,7 @@ import { markSteerUnknown } from "./command-store.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions } from "./machine-store.js";
-import { repairPersonalStateInMigration } from "./personal-mutation.js";
+import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
@@ -113,6 +113,14 @@ export interface DeploymentAdoptionInput {
   };
   /** This computer is already a device of this Opensteer: its Runner becomes the main one. */
   readonly promoteRunnerId?: RunnerId;
+  /**
+   * Present when moving or restoring an account-managed Opensteer: the adopted Home starts with
+   * no active Account credential and holds all work until it completes this transfer at the Account.
+   */
+  readonly completion?: {
+    readonly transferId: string;
+    readonly completionToken: string;
+  };
   readonly links: ChannelLinks;
 }
 
@@ -147,11 +155,18 @@ export async function completeDeploymentAdoption(
   now = new Date(),
 ): Promise<DeploymentAdoptionReport> {
   await withDatabaseTransaction(database, (transaction) => adoptedDeployment(transaction, input));
-  const settled = await settleInFlightWork(database, input, now);
+  const settled = await settleInFlightWork(
+    database,
+    settlementStep(database),
+    { ...input, message: movedMessage, liveOperationIds: new Set() },
+    now,
+  );
   return withDatabaseTransaction(database, async (transaction) => {
     let rebound: Omit<DeploymentAdoptionReport, keyof typeof settled> | undefined;
-    // The Personal mutation fence first, as in every Personal write, then the identity lock.
+    // The Personal mutation fence first, as in every Personal write, then main_computer, then
+    // rebind/identity, then personal_remote_account_link (strictly following databaseLockOrder).
     await repairPersonalStateInMigration(transaction, async () => {
+      await resetAdoptedMainComputer(transaction, input.completion, now);
       await sql`select pg_advisory_xact_lock(hashtextextended('opensteer-deployment-identity', 0))`.execute(
         transaction,
       );
@@ -179,11 +194,65 @@ export async function completeDeploymentAdoption(
           supersededAt: now,
         })
         .execute();
+      if (input.completion) {
+        // The target starts with no Account credential from the source; completion installs the new one.
+        await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
+          transaction,
+        );
+        await transaction
+          .updateTable("personalRemoteAccountLink")
+          .set({
+            hostCredential: "",
+            state: "activating",
+            accountOperation: null,
+            updatedAt: now,
+          })
+          .where("singletonKey", "=", "opensteer-account")
+          .execute();
+      }
       rebound = { epoch, ...computers };
     });
     await sql`drop table ${sql.table(adoptionMarker)}`.execute(transaction);
     return { ...settled, ...rebound! };
   });
+}
+
+/**
+ * Clears the source computer's lease, seal, supersession and in-progress move state from an
+ * adopted database, preserving `last_backup_at`. When `completion` is given, records the durable
+ * pending completion so the target Host holds all work until the Account confirms it.
+ */
+async function resetAdoptedMainComputer(
+  transaction: Transaction<DatabaseSchema>,
+  completion: DeploymentAdoptionInput["completion"],
+  now: Date,
+): Promise<void> {
+  const cleared = {
+    leaseUntil: null,
+    leaseRenewedAt: null,
+    sealedTransferId: null,
+    sealedAt: null,
+    supersededEpoch: null,
+    supersededAt: null,
+    backupStartedAt: null,
+    change: null,
+    pendingCompletionTransferId: completion?.transferId ?? null,
+    pendingCompletionToken: completion?.completionToken ?? null,
+    updatedAt: now,
+  };
+  if (completion) {
+    await transaction
+      .insertInto("mainComputer")
+      .values({ singletonKey: "primary", ...cleared })
+      .onConflict((conflict) => conflict.column("singletonKey").doUpdateSet(cleared))
+      .execute();
+    return;
+  }
+  await transaction
+    .updateTable("mainComputer")
+    .set(cleared)
+    .where("singletonKey", "=", "primary")
+    .execute();
 }
 
 /** The restored Deployment, still the archive's and still mid-adoption. */
@@ -228,12 +297,50 @@ function settlementStep(database: Kysely<DatabaseSchema>) {
     });
 }
 
+/** What a seal settles through `settleInFlightWork`: one live Personal mutation per step. */
+function liveSettlementStep(database: Kysely<DatabaseSchema>): ReturnType<typeof settlementStep> {
+  return (work) => commitPersonalMutation(database, (transaction) => work(transaction));
+}
+
+const sealedMessage =
+  "Opensteer was moving to another computer while this was in progress, and stopping it could not be confirmed. Whether it finished is unknown; something it started may still be running.";
+
+/**
+ * A sealed Home's last step before its quiesced backup: whatever is still in flight after the
+ * seal's grace and Stop settles as unknown, by the same settlement an adoption (and a Host restart)
+ * uses. Agent operations this process is still running are left to settle themselves.
+ */
+export async function settleSealedHomeWork(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly links: ChannelLinks; readonly liveOperationIds: ReadonlySet<string> },
+  now = new Date(),
+) {
+  return settleInFlightWork(
+    database,
+    liveSettlementStep(database),
+    {
+      kind: "change",
+      links: input.links,
+      message: sealedMessage,
+      liveOperationIds: input.liveOperationIds,
+    },
+    now,
+  );
+}
+
 async function settleInFlightWork(
   database: Kysely<DatabaseSchema>,
-  input: DeploymentAdoptionInput,
+  step: ReturnType<typeof settlementStep>,
+  input: {
+    readonly kind: "change" | "restore";
+    readonly links: ChannelLinks;
+    readonly archiveCreatedAt?: Date;
+    readonly message: string;
+    readonly liveOperationIds: ReadonlySet<string>;
+  },
   now: Date,
 ) {
-  const step = settlementStep(database);
+  const movedMessage = input.message;
   const unknown = { code: "outcome_unknown", message: movedMessage };
   // A Run the old computer was running, or (from a backup) may have started since: it ends
   // with an unproven stop, which holds its task until its computer proves the stop.
@@ -325,7 +432,7 @@ async function settleInFlightWork(
     });
 
   const operationsSettledUnknown = await step((transaction) =>
-    settleOrphanedAgentOperations(transaction, new Set()),
+    settleOrphanedAgentOperations(transaction, input.liveOperationIds),
   );
 
   let occurrencesCanceled = 0;
@@ -354,7 +461,9 @@ async function settleInFlightWork(
           .execute();
       });
     occurrencesCanceled = pending.length;
-    automationsSkipped.push(...(await skipMissedSchedules(step, input.archiveCreatedAt, now)));
+    automationsSkipped.push(
+      ...(await skipMissedSchedules(step, input.archiveCreatedAt ?? now, now)),
+    );
   }
   const commandAttemptsSettledUnknown = (await step(recoverCommandAttempts)).recovered;
   const shellSessionsEnded = await step((transaction) =>

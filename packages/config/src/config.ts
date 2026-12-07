@@ -184,6 +184,11 @@ const HostEnvironmentSchema = z.object({
   OPENSTEER_CREDENTIAL_KEY_PATH: optionalPath,
   /** Where `pg_dump` and `pg_restore` are, matching the Home's PostgreSQL: export and adopt use them. */
   OPENSTEER_POSTGRES_BIN_DIR: optionalPath,
+  /** `mac`: this Host is the main computer of an Opensteer account, inside the desktop app. */
+  OPENSTEER_MAIN_COMPUTER: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.enum(["mac"]).optional(),
+  ),
   OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN: optionalEnrollmentToken,
   OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN_DIGEST: optionalEnrollmentTokenDigest,
   OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN: optionalEnrollmentToken,
@@ -327,6 +332,12 @@ export interface HostConfig {
   readonly credentialKeyPath: string | undefined;
   /** The directory with `pg_dump` and `pg_restore` for exporting and adopting this Home. */
   readonly postgresBinDirectory?: string;
+  /**
+   * This Host is the main computer of an Opensteer account (`OPENSTEER_MAIN_COMPUTER=mac` from
+   * the desktop app, or a Cloud Computer's managed Home): once signed in it starts work only
+   * under the Account's lease. Absent on a Home on its own server.
+   */
+  readonly mainComputer?: "mac" | "cloud-computer";
   readonly dataDirectory: string;
   readonly deploymentIdentity?:
     | {
@@ -501,6 +512,8 @@ export function assertHostConfigInvariants(config: HostConfig): void {
     if (config.identity.oidcConfigPath !== undefined)
       throw new Error("A networked Personal Host does not support OIDC sign-in");
   }
+  if (config.mainComputer === "mac" && config.exposure !== "loopback")
+    throw new Error("A Mac main computer's Host listens on loopback, inside the desktop app");
   if (config.managedHome) {
     if (!networkedPersonal) throw new Error("A managed Home is a networked Personal Host");
     if (config.identity.localPasswordEnabled || config.identity.oidcConfigPath !== undefined)
@@ -706,6 +719,11 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     passkeys: parsed.OPENSTEER_PASSKEYS,
     databaseUrl: parsed.OPENSTEER_DATABASE_URL,
     credentialKeyPath: parsed.OPENSTEER_CREDENTIAL_KEY_PATH,
+    ...(managedHome
+      ? { mainComputer: "cloud-computer" as const }
+      : parsed.OPENSTEER_MAIN_COMPUTER
+        ? { mainComputer: parsed.OPENSTEER_MAIN_COMPUTER }
+        : {}),
     ...(parsed.OPENSTEER_POSTGRES_BIN_DIR
       ? { postgresBinDirectory: parsed.OPENSTEER_POSTGRES_BIN_DIR }
       : {}),

@@ -128,6 +128,9 @@ function noticeText(notice: PendingAutomationFailure): string {
   if (notice.reason === "skipped-after-restore") {
     return `${automation} did not catch up the runs it missed while Opensteer was being restored from a backup. It is still active.\n\nDetail: ${JSON.stringify(notice.detail)}`;
   }
+  if (notice.reason === "skipped-overdue") {
+    return `${automation} skipped the runs that came due more than a day ago, while Opensteer could not start anything. It is still active.\n\nDetail: ${JSON.stringify(notice.detail)}`;
+  }
   if (notice.reason === "overran-schedule") {
     return `${automation} was still running when its next scheduled run came due, so one waiting run was queued and further overlapping ticks collapse into it. It is still active.\n\nDetail: ${JSON.stringify(notice.detail)}`;
   }

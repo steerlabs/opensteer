@@ -101,7 +101,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `integration.server.secrets.set` | a local server's secrets ← `serverId` | secret | ask | ask | ask | ask | — |  |
 | `settings.plugin.enabled.set` | a plugin target ← `target`; `false` narrow / `true` approve | narrow / approve | now/ask | ask | now/ask | now/ask | B | store takes an identity; handler does not pass it (`server.ts:1746`) |
 
-## Remote access, account link, sign-ins (6)
+## Remote access, account link, sign-ins (9)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Step | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -110,6 +110,9 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `personal.accountLink.complete` | same | identity | ask | ask | ask | nf | — |  |
 | `personal.accountLink.resume` | same | identity | ask | ask | ask | nf | — |  |
 | `personal.accountLink.unlink` | same | identity | ask | ask | ask | nf | — |  |
+| `backup.run` | same | identity | nf | nf | nf | nf | — | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
+| `mainComputer.change.start` | same | identity | nf | nf | nf | nf | — | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
+| `mainComputer.change.cancel` | same | identity | nf | nf | nf | nf | — | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `session.revoke` | another signed-in client ← `sessionId` | narrow | now | ask | now | nf | B | `server.ts:2452` |
 
 ## Connected agents (7)

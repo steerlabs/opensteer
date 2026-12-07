@@ -172,6 +172,32 @@ export interface DeploymentPredecessorTable {
   supersededAt: Timestamp;
 }
 
+/**
+ * One row on a Home the Account manages (a Mac or a Cloud Computer); absent on a Home of its own.
+ * Written only by the main computer's services (lease, seal, backups, moving Opensteer).
+ */
+export interface MainComputerTable {
+  singletonKey: "primary";
+  /** When this Home's lease runs out, as this Home counts it; null before the first renewal. */
+  leaseUntil: NullableTimestamp;
+  leaseRenewedAt: NullableTimestamp;
+  /** Sealed for this transfer: it starts nothing more here until unsealed. */
+  sealedTransferId: string | null;
+  sealedAt: NullableTimestamp;
+  /** The Account moved Opensteer to another computer at this epoch. Final. */
+  supersededEpoch: number | null;
+  supersededAt: NullableTimestamp;
+  lastBackupAt: NullableTimestamp;
+  /** A backup is being written now; cleared when it ends and at every Host start. */
+  backupStartedAt: NullableTimestamp;
+  /** The move this Home started, step by step (`MainComputerChangeRecord`). */
+  change: JsonColumn<Record<string, unknown>> | null;
+  /** Durable pending completion written by `deployment-transfer adopt` until the Account confirms. */
+  pendingCompletionTransferId: Generated<string | null>;
+  pendingCompletionToken: Generated<string | null>;
+  updatedAt: Generated<Date>;
+}
+
 export interface UserTable {
   id: UserId;
   displayName: string;
@@ -1274,6 +1300,8 @@ export interface TriggerOccurrenceTable {
   runnerReportedAt: Generated<Date | null>;
   provenNotStartedAt: Generated<Date | null>;
   outputPrunedAt: Generated<Date | null>;
+  /** A scheduled run that started more than a few minutes after it was due. */
+  ranLate: Generated<boolean>;
   webhookBody: Generated<Buffer | null>;
   executionGeneration: Generated<number>;
   runnerId: RunnerId | null;
@@ -1439,7 +1467,8 @@ export interface AutomationFailureNoticeTable {
     | "watch-crash-loop"
     | "watch-halted"
     | "outcome-unknown"
-    | "skipped-after-restore";
+    | "skipped-after-restore"
+    | "skipped-overdue";
   detail: string;
   attempts: Generated<number>;
   nextAttemptAt: Generated<Date>;
@@ -2230,6 +2259,7 @@ export interface DatabaseSchema {
   computerAppSetupRequests: ComputerAppSetupRequestTable;
   deployments: DeploymentTable;
   deploymentPredecessors: DeploymentPredecessorTable;
+  mainComputer: MainComputerTable;
   users: UserTable;
   authAccounts: AuthAccountTable;
   authSessions: AuthSessionTable;
