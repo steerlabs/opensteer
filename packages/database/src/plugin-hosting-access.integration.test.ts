@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
-import { AppStore } from "./app-store.js";
+import { PluginStore } from "./plugin-store.js";
+import { PluginHostingStore } from "./plugin-hosting-store.js";
+import { publishTestPlugin } from "./plugin-publication.test-support.js";
 import { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
 import { createDatabase } from "./connection.js";
 import { migrateToLatest, migrationProvider } from "./migrations.js";
@@ -33,7 +35,7 @@ async function sharing(test: (fixture: Awaited<ReturnType<typeof setUp>>) => Pro
 
 async function setUp(seed: Kysely<DatabaseSchema>, database: Kysely<DatabaseSchema>) {
   const p = await seedPrivatePublisher(seed);
-  const store = new AppStore(database);
+  const store = new PluginHostingStore(database);
   const scope = {
     threadId: p.threadId,
     runId: p.runId,
@@ -42,16 +44,18 @@ async function setUp(seed: Kysely<DatabaseSchema>, database: Kysely<DatabaseSche
   };
   const page = async (publishKey: string, appId?: string) =>
     (
-      await store.commit({
-        scope,
-        ...(appId ? { appId: appId as never } : {}),
+      await publishTestPlugin(database, {
+        ...scope,
+        ownerId: p.userId,
+        ...(appId ? { pluginId: appId } : {}),
         name: "Notes",
         publishKey,
-        html: { sha256: "a".repeat(64), sizeBytes: 10 },
+        pageSource: "pages",
+        pages: { sha256: "a".repeat(64), sizeBytes: 10 },
       })
-    ).appId;
+    ).pluginId;
   const markHosted = async (appId: string, kind: "static" | "server" = "static") => {
-    await store.upsertHostedDeployment(p.userId, appId as never, {
+    await store.upsertHostedDeployment(p.userId, appId, {
       deploymentId: `had_${randomUUID()}` as never,
       url: `https://app${appId.slice(-8)}.opensteerapp.test`,
       kind,
@@ -75,7 +79,7 @@ async function setUp(seed: Kysely<DatabaseSchema>, database: Kysely<DatabaseSche
   ) =>
     store.grantAccess({
       ownerId: p.userId,
-      appId,
+      pluginId: appId,
       kind: "link",
       expiresAt,
       externalLink,
@@ -182,7 +186,7 @@ it("keeps hosted releases and cloud links when retiring local Home links at upgr
 });
 
 it("requires cloud publication before granting share links, respects expiry, and reports shared in list", () =>
-  sharing(async ({ p, store, page, markHosted, grant }) => {
+  sharing(async ({ p, store, page, markHosted, grant, database }) => {
     const appId = await page("first");
     const other = await page("other");
 
@@ -210,7 +214,11 @@ it("requires cloud publication before granting share links, respects expiry, and
 
     // The list says which apps are shared, in the statement that reads them.
     const listed = async () =>
-      Object.fromEntries((await store.list(p.userId)).map((app) => [app.id, app.shared]));
+      Object.fromEntries(
+        (await new PluginStore(database).inventoryPage(p.userId, { limit: 500 })).items.map(
+          (app) => [app.id, app.shared],
+        ),
+      );
     expect(await listed()).toEqual({ [appId]: true, [other]: false });
   }));
 
@@ -229,7 +237,7 @@ it("ends entries one by one or all at once, preserves cloud links across local r
     const revoke = (key: string, entry?: string) =>
       store.revokeAccess({
         ownerId: p.userId,
-        appId,
+        pluginId: appId,
         ...(entry ? { accessId: entry } : {}),
         identity: {
           requestedBy: p.userId,
@@ -247,36 +255,37 @@ it("ends entries one by one or all at once, preserves cloud links across local r
     });
     expect(await store.access(p.userId, [appId])).toEqual([]);
     expect(
-      Object.fromEntries((await store.list(p.userId)).map((app) => [app.id, app.shared])),
+      Object.fromEntries(
+        (await new PluginStore(database).inventoryPage(p.userId, { limit: 500 })).items.map(
+          (app) => [app.id, app.shared],
+        ),
+      ),
     ).toEqual({ [appId]: false, [other]: false });
 
     // Local edits (even switching between static and server locally) never silently break the
     // existing cloud-shared links; removing the app deletes them together.
     const later = await grant(appId, "grant-later");
     const kept = await grant(other, "grant-other");
-    const server = await store.prepareServer({
-      scope,
-      appId: appId as never,
-      computerId: p.agentHome.computerId,
-    });
-    const published = await store.commit({
-      scope,
-      appId: appId as never,
+    const published = await publishTestPlugin(database, {
+      ...scope,
+      ownerId: p.userId,
+      pluginId: appId,
       name: "Notes",
       publishKey: "server",
-      server: { folder: { ...p.agentHome, path: `${p.agentHome.path}/app` }, command: "node s" },
-      serverGeneration: server.generation,
+      computerId: p.agentHome.computerId,
+      pageSource: "server",
+      server: {
+        kind: "start",
+        spec: { folder: { ...p.agentHome, path: `${p.agentHome.path}/app` }, command: "node s" },
+      },
     });
     expect(published.revokedAccess).toEqual([]);
     expect((await store.access(p.userId, [appId])).map((row) => row.id)).toEqual([later.accessId]);
     expect((await store.access(p.userId, [other])).map((row) => row.id)).toEqual([kept.accessId]);
 
-    await database
-      .updateTable("plugins")
-      .set({ deleting: true })
-      .where("id", "=", appId as never)
-      .execute();
-    await store.remove(appId as never, async () => []);
+    const plugins = new PluginStore(database);
+    await plugins.markDeleting(p.userId, appId);
+    expect(await plugins.remove(p.userId, appId)).toBe(true);
     expect(
       await database
         .selectFrom("pluginAccess")
@@ -292,17 +301,15 @@ it("records who granted an entry as the command ledger records a sender, and sho
   const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
   try {
     const p = await seedPrivatePublisher(seed);
-    const store = new AppStore(database);
-    const { appId } = await store.commit({
-      scope: {
-        threadId: p.threadId,
-        runId: p.runId,
-        userId: p.userId,
-        environmentId: p.environmentId,
-      },
+    const store = new PluginHostingStore(database);
+    const { pluginId: appId } = await publishTestPlugin(database, {
+      threadId: p.threadId,
+      runId: p.runId,
+      ownerId: p.userId,
       name: "Notes",
       publishKey: "first",
-      html: { sha256: "a".repeat(64), sizeBytes: 10 },
+      pageSource: "pages",
+      pages: { sha256: "a".repeat(64), sizeBytes: 10 },
     });
     await store.upsertHostedDeployment(p.userId, appId, {
       deploymentId: `had_${randomUUID()}` as never,
@@ -323,7 +330,7 @@ it("records who granted an entry as the command ledger records a sender, and sho
     const externalLink = "https://appnotes.opensteerapp.test/?opensteer-share=secret_token";
     const granted = await store.grantAccess({
       ownerId: p.userId,
-      appId,
+      pluginId: appId,
       kind: "link",
       expiresAt: null,
       externalLink,
@@ -339,7 +346,7 @@ it("records who granted an entry as the command ledger records a sender, and sho
     expect(
       await store.grantAccess({
         ownerId: p.userId,
-        appId,
+        pluginId: appId,
         kind: "link",
         expiresAt: null,
         externalLink,
@@ -356,7 +363,7 @@ it("records who granted an entry as the command ledger records a sender, and sho
     expect(rest).toEqual([]);
     expect(entry).toMatchObject({
       id: granted.accessId,
-      appId,
+      pluginId: appId,
       kind: "link",
       grantedBy: agent,
       externalLink,
@@ -375,7 +382,7 @@ it("records who granted an entry as the command ledger records a sender, and sho
     await expect(
       store.grantAccess({
         ownerId: `user_${randomUUID()}` as never,
-        appId,
+        pluginId: appId,
         kind: "link",
         expiresAt: null,
         externalLink,

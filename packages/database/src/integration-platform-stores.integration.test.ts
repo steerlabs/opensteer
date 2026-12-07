@@ -12,7 +12,6 @@ import {
 } from "./test-database.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { pauseAfterLock } from "./lock-race.test-support.js";
-import { LegacyMcpLaunchReviews } from "./legacy-mcp-launch-reviews.test-support.js";
 
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import {
@@ -40,8 +39,6 @@ import {
   OpensteerStore,
 } from "./index.js";
 import { DROP_STORED_DEFINITION_API_KEY_SQL } from "./migrations.js";
-import { pluginRegistryMigrationName } from "./migrations.js";
-import { initializePluginHistory } from "./migration-replay.test-support.js";
 import { jsonValue } from "./store-primitives.js";
 import {
   installIntegrationInTransaction,
@@ -380,7 +377,7 @@ integration.sequential("PostgreSQL integration uninstall", () => {
 });
 
 integration.sequential("PostgreSQL computer app connections", () => {
-  async function createTestFixture(legacySchema: boolean) {
+  async function createTestFixture() {
     type TaskAsk = Omit<
       Parameters<typeof platform.requestComputerAppAccess>[0],
       "auditRequestId" | "tools"
@@ -398,7 +395,6 @@ integration.sequential("PostgreSQL computer app connections", () => {
     });
     const store = new OpensteerStore(database);
     const platform = new IntegrationPlatformStore(database);
-    if (legacySchema) await initializePluginHistory(database, pluginRegistryMigrationName);
     const definition = IntegrationDefinitionSchema.parse({
       adapter: "computer",
       authMethods: [{ id: "computer", kind: "computer", label: "This Mac" }],
@@ -774,16 +770,14 @@ integration.sequential("PostgreSQL computer app connections", () => {
     });
   }
   type StoreFixture = Awaited<ReturnType<typeof createTestFixture>>;
-  const it = baseIt.extend<{ storeFixture: StoreFixture; legacySchema: boolean }>({
-    legacySchema: false,
-    storeFixture: async ({ task, legacySchema }, use) => {
+  const it = baseIt.extend<{ storeFixture: StoreFixture }>({
+    storeFixture: async ({ task }, use) => {
       const started = performance.now();
-      const fixture = await createTestFixture(legacySchema);
+      const fixture = await createTestFixture();
       recordTestDatabaseSetup(task, started);
       await use(fixture);
     },
   });
-  const historical = it.extend({ legacySchema: true });
 
   /**
    * Each Mac's desktop approval key, registered by its owner — what signs the
@@ -2602,400 +2596,101 @@ integration.sequential("PostgreSQL computer app connections", () => {
     },
   );
 
-  for (const decision of ["automatic-policy", "policy-off", "mcp-allow", "mcp-deny"] as const) {
-    (decision.startsWith("mcp-") ? historical : it)(
-      `rejects a ${decision} decision revoked while its transaction is held, without committing authority`,
-      async ({ storeFixture }) => {
-        const { database, guiFixture, guiDigest, platform } = storeFixture;
-        const setup = await guiFixture(`revoked-${decision}`);
-        const legacy = new LegacyMcpLaunchReviews(database);
-        const sessionId = createId("authSession");
-        const now = new Date();
-        const session = {
-          id: sessionId,
-          userId: setup.ownerUserId,
-          token: randomUUID(),
-          expiresAt: new Date(Date.now() + 60_000),
-          absoluteExpiresAt: new Date(Date.now() + 60_000),
-          ipAddress: null,
-          userAgent: null,
-          deviceLabel: "iPhone",
-          lastSeenAt: now,
-          createdAt: now,
-          updatedAt: now,
-        };
-        await database.insertInto("authSessions").values(session).execute();
-        let setupRequestId: string;
-        if (decision.startsWith("mcp-")) {
-          await database
-            .updateTable("integrationServers")
-            .set({
-              transport: jsonValue({
-                type: "runner",
-                runnerId: setup.runnerId,
-                launch: {
-                  type: "stdio",
-                  command: "sh",
-                  args: ["-c", "true"],
-                  cwd: "/tmp",
-                  env: {},
-                },
-              }),
-            })
-            .where("id", "=", setup.gui.serverId)
-            .execute();
-          await legacy.requestApprovals();
-          setupRequestId = (await legacy.approvals(setup.ownerUserId))[0]!.id;
-        } else {
-          const pending = await platform.requestComputerAppSetup({
-            kind: "policy",
-            appApproval: "automatic",
-            actorUserId: setup.ownerUserId,
-            runnerId: setup.runnerId,
-            definitionDigest: guiDigest,
-          });
-          setupRequestId = pending.request.id;
-        }
-        const before = await database
-          .selectFrom("integrationServers")
-          .selectAll()
-          .where("id", "=", setup.gui.serverId)
-          .executeTakeFirstOrThrow();
-        const barrier = pauseAfterLock(
-          database,
-          (node) =>
-            (decision.startsWith("mcp-") ? /"name":"runners"/u : /"name":"devices"/u).test(node) &&
-            node.includes("NoKeyUpdate"),
-        );
-        const held = new IntegrationPlatformStore(barrier.database);
-        const input = {
-          actorUserId: setup.ownerUserId,
+  for (const decision of ["automatic-policy", "policy-off"] as const) {
+    it(`rejects a ${decision} decision revoked while its transaction is held, without committing authority`, async ({
+      storeFixture,
+    }) => {
+      const { database, guiFixture, guiDigest, platform } = storeFixture;
+      const setup = await guiFixture(`revoked-${decision}`);
+      const sessionId = createId("authSession");
+      const now = new Date();
+      const session = {
+        id: sessionId,
+        userId: setup.ownerUserId,
+        token: randomUUID(),
+        expiresAt: new Date(Date.now() + 60_000),
+        absoluteExpiresAt: new Date(Date.now() + 60_000),
+        ipAddress: null,
+        userAgent: null,
+        deviceLabel: "iPhone",
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await database.insertInto("authSessions").values(session).execute();
+      const pending = await platform.requestComputerAppSetup({
+        kind: "policy",
+        appApproval: "automatic",
+        actorUserId: setup.ownerUserId,
+        runnerId: setup.runnerId,
+        definitionDigest: guiDigest,
+      });
+      const setupRequestId = pending.request.id;
+      const before = await database
+        .selectFrom("integrationServers")
+        .selectAll()
+        .where("id", "=", setup.gui.serverId)
+        .executeTakeFirstOrThrow();
+      const barrier = pauseAfterLock(
+        database,
+        (node) => /"name":"devices"/u.test(node) && node.includes("NoKeyUpdate"),
+      );
+      const held = new IntegrationPlatformStore(barrier.database);
+      const decide = () =>
+        held.setComputerUsePolicy({
+          ownerUserId: setup.ownerUserId,
           runnerId: setup.runnerId,
-          setupRequestId,
+          requestId: `revoked-${decision}`,
           settlementSessionId: sessionId,
-        };
-        const decide = () =>
-          decision === "mcp-allow"
-            ? new LegacyMcpLaunchReviews(barrier.database).approve({
-                ...input,
-                secrets: async () => null,
-              })
-            : decision === "mcp-deny"
-              ? new LegacyMcpLaunchReviews(barrier.database).decline(input)
-              : held.setComputerUsePolicy({
-                  ownerUserId: setup.ownerUserId,
-                  runnerId: setup.runnerId,
-                  requestId: `revoked-${decision}`,
-                  settlementSessionId: sessionId,
-                  ...(decision === "policy-off"
-                    ? { appApproval: "ask" as const }
-                    : {
-                        appApproval: "automatic" as const,
-                        setupRequestId,
-                        definitionDigest: guiDigest,
-                      }),
-                });
-        const outcome = decide().then(
-          () => ({ ok: true as const }),
-          (error: unknown) => ({ ok: false as const, error }),
-        );
-        try {
-          await withTimeout(barrier.reached, 5_000, {
-            timeoutError: () => new Error("Approval never acquired the computer lock"),
-          });
-          await database.deleteFrom("authSessions").where("id", "=", sessionId).execute();
-          barrier.release();
-          expect(await outcome).toMatchObject({ ok: false, error: { code: "unauthorized" } });
-          expect(
-            decision.startsWith("mcp-")
-              ? ((await legacy.approvals(setup.ownerUserId)).find(
-                  ({ id }) => id === setupRequestId,
-                ) ?? null)
-              : await platform.getComputerAppSetupRequest({ setupRequestId }),
-          ).not.toBeNull();
-          expect(
-            await platform.getComputerUsePolicy({
-              runnerId: setup.runnerId,
-              ownerUserId: setup.ownerUserId,
-            }),
-          ).toEqual({ appApproval: "ask", revision: 0 });
-          expect(
-            await database
-              .selectFrom("integrationServers")
-              .selectAll()
-              .where("id", "=", setup.gui.serverId)
-              .executeTakeFirstOrThrow(),
-          ).toEqual(before);
-          expect(
-            await database
-              .selectFrom("integrationConnections")
-              .select("id")
-              .where("deviceId", "=", DeviceIdSchema.parse(setup.runnerId))
-              .execute(),
-          ).toEqual([]);
-          await database.insertInto("authSessions").values(session).execute();
-          await decide();
-          expect(
-            decision.startsWith("mcp-")
-              ? ((await legacy.approvals(setup.ownerUserId)).find(
-                  ({ id }) => id === setupRequestId,
-                ) ?? null)
-              : await platform.getComputerAppSetupRequest({ setupRequestId }),
-          ).toBeNull();
-        } finally {
-          barrier.release();
-          await outcome;
-        }
-      },
-    );
+          ...(decision === "policy-off"
+            ? { appApproval: "ask" as const }
+            : {
+                appApproval: "automatic" as const,
+                setupRequestId,
+                definitionDigest: guiDigest,
+              }),
+        });
+      const outcome = decide().then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      try {
+        await withTimeout(barrier.reached, 5_000, {
+          timeoutError: () => new Error("Approval never acquired the computer lock"),
+        });
+        await database.deleteFrom("authSessions").where("id", "=", sessionId).execute();
+        barrier.release();
+        expect(await outcome).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+        expect(await platform.getComputerAppSetupRequest({ setupRequestId })).not.toBeNull();
+        expect(
+          await platform.getComputerUsePolicy({
+            runnerId: setup.runnerId,
+            ownerUserId: setup.ownerUserId,
+          }),
+        ).toEqual({ appApproval: "ask", revision: 0 });
+        expect(
+          await database
+            .selectFrom("integrationServers")
+            .selectAll()
+            .where("id", "=", setup.gui.serverId)
+            .executeTakeFirstOrThrow(),
+        ).toEqual(before);
+        expect(
+          await database
+            .selectFrom("integrationConnections")
+            .select("id")
+            .where("deviceId", "=", DeviceIdSchema.parse(setup.runnerId))
+            .execute(),
+        ).toEqual([]);
+        await database.insertInto("authSessions").values(session).execute();
+        await decide();
+        expect(await platform.getComputerAppSetupRequest({ setupRequestId })).toBeNull();
+      } finally {
+        barrier.release();
+        await outcome;
+      }
+    });
   }
-
-  historical(
-    "changes a server's secrets only for its computer's owner, for the exact launch",
-    async ({ storeFixture }) => {
-      const { database, guiFixture, store } = storeFixture;
-      const legacy = new LegacyMcpLaunchReviews(database);
-      const setup = await guiFixture("server-secrets");
-      const stranger = await store.createUser("Stranger");
-      const setLaunch = (env: Record<string, string>) =>
-        database
-          .updateTable("integrationServers")
-          .set({
-            transport: jsonValue({
-              launch: {
-                args: [],
-                command: "node",
-                cwd: "/tmp",
-                env,
-                secrets: [{ name: "CAMERA_PASSWORD", title: "Camera password" }],
-                type: "stdio",
-              },
-              runnerId: setup.runnerId,
-              type: "runner",
-            }),
-          })
-          .where("id", "=", setup.gui.serverId)
-          .execute();
-      await setLaunch({});
-      await legacy.requestApprovals();
-      const asked = (await legacy.approvals(setup.ownerUserId)).find(
-        ({ kind }) => kind === "server",
-      );
-      if (!asked) throw new Error("The server's computer was not asked");
-      await setLaunch({ EDITION: "unreviewed" });
-      let sealedUnreviewedSecrets = false;
-      await expect(
-        new LegacyMcpLaunchReviews(database).approve({
-          actorUserId: setup.ownerUserId,
-          runnerId: setup.runnerId,
-          setupRequestId: asked.id,
-          secrets: async () => {
-            sealedUnreviewedSecrets = true;
-            return Buffer.from("unreviewed");
-          },
-        }),
-      ).rejects.toMatchObject({
-        code: "conflict",
-        message:
-          "This server changed since the computer was asked about it; it will be asked again.",
-      });
-      expect(sealedUnreviewedSecrets).toBe(false);
-      expect((await legacy.get(setup.gui.serverId))?.approvedLaunchDigest).toBeNull();
-      await setLaunch({});
-      await new LegacyMcpLaunchReviews(database).approve({
-        actorUserId: setup.ownerUserId,
-        runnerId: setup.runnerId,
-        secrets: async (current) => {
-          expect(current).toBeNull();
-          return Buffer.from("sealed");
-        },
-        setupRequestId: asked.id,
-      });
-      const server = await legacy.get(setup.gui.serverId);
-      if (!server) throw new Error("The server is installed");
-      const change = (
-        actorUserId: typeof setup.ownerUserId,
-        launchDigest: string = server.launchDigest,
-      ) =>
-        legacy.setSecrets({
-          actorUserId,
-          launchDigest,
-          secrets: async (current) => Buffer.concat([current ?? Buffer.alloc(0), Buffer.from("+")]),
-          serverId: server.id,
-        });
-      await expect(change(stranger)).rejects.toMatchObject({ code: "forbidden" });
-      await expect(change(setup.ownerUserId, "another-launch")).rejects.toMatchObject({
-        code: "conflict",
-      });
-      await change(setup.ownerUserId);
-      expect(await legacy.secrets(server.id, setup.runnerId)).toEqual(Buffer.from("sealed+"));
-
-      // A stale launch witness is refused, but the owner can enter secrets for the new version.
-      await setLaunch({ EDITION: "2" });
-      const relaunched = await legacy.get(server.id);
-      expect(relaunched?.launchDigest).not.toBe(server.launchDigest);
-      await expect(change(setup.ownerUserId)).rejects.toMatchObject({ code: "conflict" });
-      await change(setup.ownerUserId, relaunched?.launchDigest);
-      expect(await legacy.secrets(server.id, setup.runnerId)).toEqual(Buffer.from("sealed++"));
-    },
-  );
-
-  historical(
-    "asks again about a declined server installed again as a launch it once approved",
-    async ({ storeFixture }) => {
-      const { database, guiFixture } = storeFixture;
-      const legacy = new LegacyMcpLaunchReviews(database);
-      const setup = await guiFixture("server-declined-revert");
-      const installationId = createIntegrationId("installation");
-      const serverId = createIntegrationId("server");
-      const installAs = (edition: string) =>
-        legacy.install({
-          actorUserId: setup.ownerUserId,
-          installation: {
-            description: "",
-            id: installationId,
-            manifest: {},
-            name: "plugin-camera",
-            provenance: {},
-            sourceKind: "plugin",
-            status: "active",
-            title: "camera",
-            trust: "administrator-approved",
-            version: null,
-          },
-          requestId: `server-declined-revert-${edition}`,
-          servers: [
-            {
-              catalog: { definitions: {}, tools: [] },
-              connectionRequirement: { kind: "none" },
-              id: serverId,
-              name: "camera",
-              status: "needs-attention",
-              statusDetail: null,
-              transport: {
-                launch: {
-                  args: [],
-                  command: "node",
-                  cwd: "/tmp",
-                  env: { EDITION: edition },
-                  type: "stdio" as const,
-                },
-                runnerId: setup.runnerId,
-                type: "runner",
-              },
-            },
-          ],
-        });
-      const ask = async () => {
-        await legacy.requestApprovals();
-        const asked = (await legacy.approvals(setup.ownerUserId)).find(
-          ({ kind }) => kind === "server",
-        );
-        if (!asked) throw new Error("Its computer was not asked");
-        return asked;
-      };
-      await installAs("approved");
-      await legacy.approve({
-        actorUserId: setup.ownerUserId,
-        runnerId: setup.runnerId,
-        secrets: async () => null,
-        setupRequestId: (await ask()).id,
-      });
-      await installAs("declined");
-      await legacy.decline({
-        actorUserId: setup.ownerUserId,
-        runnerId: setup.runnerId,
-        setupRequestId: (await ask()).id,
-      });
-
-      await installAs("approved");
-      expect(await legacy.get(serverId)).toMatchObject({ approvedLaunchDigest: null });
-      await ask();
-    },
-  );
-
-  historical(
-    "asks the computer a server moves to, and keeps none of what was entered for the last",
-    async ({ storeFixture }) => {
-      const { database, guiFixture } = storeFixture;
-      const legacy = new LegacyMcpLaunchReviews(database);
-      const setup = await guiFixture("server-moves");
-      const other = await guiFixture("server-moves-other");
-      const launch = {
-        args: [],
-        command: "node",
-        cwd: "/tmp",
-        env: {},
-        secrets: [{ name: "CAMERA_PASSWORD", title: "Camera password" }],
-        type: "stdio" as const,
-      };
-      const installationId = createIntegrationId("installation");
-      const serverId = createIntegrationId("server");
-      // A plugin installed again, its programs run on another computer this time.
-      const installOn = (runnerId: typeof setup.runnerId, key: string) =>
-        legacy.install({
-          actorUserId: setup.ownerUserId,
-          installation: {
-            description: "",
-            id: installationId,
-            manifest: {},
-            name: "plugin-camera",
-            provenance: {},
-            sourceKind: "plugin",
-            status: "active",
-            title: "camera",
-            trust: "administrator-approved",
-            version: null,
-          },
-          requestId: key,
-          servers: [
-            {
-              catalog: { definitions: {}, tools: [] },
-              connectionRequirement: { kind: "none" },
-              id: serverId,
-              name: "camera",
-              status: "needs-attention",
-              statusDetail: null,
-              transport: { launch, runnerId, type: "runner" },
-            },
-          ],
-        });
-      await installOn(setup.runnerId, "server-moves-first");
-      await legacy.requestApprovals();
-      const asked = (await legacy.approvals(setup.ownerUserId)).find(
-        ({ kind }) => kind === "server",
-      );
-      if (!asked) throw new Error("The first computer was not asked");
-      await legacy.approve({
-        actorUserId: setup.ownerUserId,
-        runnerId: setup.runnerId,
-        secrets: async () => Buffer.from("entered-on-the-first"),
-        setupRequestId: asked.id,
-      });
-
-      await installOn(other.runnerId, "server-moves-second");
-      const moved = await legacy.get(serverId);
-      expect(moved).toMatchObject({ approvedLaunchDigest: null, runnerId: other.runnerId });
-      expect(await legacy.secrets(serverId, other.runnerId)).toBeNull();
-      await legacy.requestApprovals();
-      const askedOther = (await legacy.approvals(other.ownerUserId)).find(
-        ({ kind }) => kind === "server",
-      );
-      if (!askedOther) throw new Error("The computer it moved to was not asked");
-      await legacy.approve({
-        actorUserId: other.ownerUserId,
-        runnerId: other.runnerId,
-        secrets: async (current) => {
-          expect(current).toBeNull();
-          return Buffer.from("entered-on-the-second");
-        },
-        setupRequestId: askedOther.id,
-      });
-      expect(await legacy.secrets(serverId, other.runnerId)).toEqual(
-        Buffer.from("entered-on-the-second"),
-      );
-    },
-  );
 
   it("requires the pending policy request, consumes it once, and keeps connections when switched off", async ({
     storeFixture,

@@ -3,7 +3,13 @@ import { expect, it } from "vitest";
 import { appKvMaxKeysPerApp, appKvMaxValueBytes } from "@opensteer/core";
 import {} from "./agent-home-settings-store.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import { AppStore, appVersionRetentionLimit } from "./app-store.js";
+import { PluginStore } from "./plugin-store.js";
+import { PluginHostingStore } from "./plugin-hosting-store.js";
+import { PluginServerStore } from "./plugin-server-store.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { publishTestPlugin } from "./plugin-publication.test-support.js";
+
+const retentionLimit = 20;
 import { createDatabase } from "./connection.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
 import { readPersonalTaskPage } from "./personal-task-store.js";
@@ -14,7 +20,7 @@ import { createThread, listThreadsForOwner } from "./thread-store.js";
 
 async function withStore(
   test: (fixture: {
-    store: AppStore;
+    store: PluginStore;
     database: ReturnType<typeof createDatabase<DatabaseSchema>>;
     publisher: Awaited<ReturnType<typeof seedPrivatePublisher>>;
     scope: {
@@ -37,7 +43,7 @@ async function withStore(
   });
   try {
     const publisher = await seedPrivatePublisher(seed);
-    const store = new AppStore(database);
+    const store = new PluginStore(database);
     const scope = {
       threadId: publisher.threadId,
       runId: publisher.runId,
@@ -52,6 +58,28 @@ async function withStore(
   }
 }
 
+function activate(
+  store: PluginStore,
+  ownerId: Parameters<PluginStore["get"]>[0],
+  pluginId: string,
+  version: number,
+  expectedVersion: number,
+) {
+  return commitPersonalMutation(store.database, (tx) =>
+    store.activateVersion(tx, { ownerId, pluginId, version, expectedVersion }),
+  );
+}
+
+function startServer(publisher: Awaited<ReturnType<typeof seedPrivatePublisher>>) {
+  return {
+    kind: "start",
+    spec: {
+      folder: { computerId: publisher.runnerId, path: `${publisher.agentHome.path}/srv` },
+      command: "node server.js",
+    },
+  } as const;
+}
+
 it("commits static bundles and tracks bundle digests", async () => {
   await withStore(async ({ store, publisher, scope }) => {
     const indexSha = "1".repeat(64);
@@ -64,21 +92,23 @@ it("commits static bundles and tracks bundle digests", async () => {
         contentType: "application/javascript; charset=utf-8",
       },
     };
-    const committed = await store.commit({
-      scope,
+    const committed = await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
       name: "LinkedIn Room",
       publishKey: "bundle-v1",
-      bundle: { manifest: bundle, totalBytes: 460 },
+      pageSource: "pages",
+      pages: { bundle, sizeBytes: 460 },
     });
     expect(committed.version).toBe(1);
 
-    const app = await store.get(publisher.userId, committed.appId);
-    expect(app.version.sha256).toBeNull();
-    expect(app.version.bundle).toEqual(bundle);
-    expect(app.version.sizeBytes).toBe(460);
+    const app = await store.get(publisher.userId, committed.pluginId);
+    expect(app?.version?.pages?.sha256).toBeUndefined();
+    expect(app?.version?.pages?.bundle).toEqual(bundle);
+    expect(app?.version?.pages?.sizeBytes).toBe(460);
 
-    expect(await store.referencedDigests()).not.toContain(indexSha);
-    expect(await store.referencedBundleDigests()).toEqual(
+    expect((await store.referencedDigests()).html).not.toContain(indexSha);
+    expect((await store.referencedDigests()).blobs).toEqual(
       expect.arrayContaining([indexSha, jsSha]),
     );
   });
@@ -86,163 +116,197 @@ it("commits static bundles and tracks bundle digests", async () => {
 
 it("keeps the active plugin version distinct through rollback and retention pruning", async () => {
   await withStore(async ({ store, publisher, scope }) => {
-    const v1 = await store.commit({
-      scope,
+    const v1 = await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
       name: "Board",
       publishKey: "v1",
-      html: { sha256: "a".repeat(64), sizeBytes: 50 },
+      pageSource: "pages",
+      pages: { sha256: "a".repeat(64), sizeBytes: 50 },
     });
     const connections = new AgentConnectionStore(store.database);
-    expect(await connections.pluginBinding(publisher.userId, v1.appId, 1)).toBeUndefined();
+    expect(await connections.pluginBinding(publisher.userId, v1.pluginId, 1)).toBeUndefined();
     await connections.bindPlugin({
       userId: publisher.userId,
-      pluginId: v1.appId,
+      pluginId: v1.pluginId,
       version: 1,
       subject: { kind: "person" },
       connection: { grant: { scope: "everything" }, accessMode: "approval-required" },
     });
-    const firstBinding = await connections.pluginBinding(publisher.userId, v1.appId, 1);
+    const firstBinding = await connections.pluginBinding(publisher.userId, v1.pluginId, 1);
     expect(firstBinding?.id).toEqual(expect.any(String));
-    await store.commit({
-      scope,
-      appId: v1.appId,
+    await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
+      pluginId: v1.pluginId,
       name: "Board",
       publishKey: "v2",
-      html: { sha256: "b".repeat(64), sizeBytes: 60 },
+      pageSource: "pages",
+      pages: { sha256: "b".repeat(64), sizeBytes: 60 },
     });
-    const afterV2 = await store.get(publisher.userId, v1.appId);
-    expect(afterV2.version.version).toBe(2);
-    expect(afterV2.latestVersion).toBe(2);
-    const secondBinding = await connections.pluginBinding(publisher.userId, v1.appId, 2);
+    const afterV2 = await store.get(publisher.userId, v1.pluginId);
+    expect(afterV2?.version?.version).toBe(2);
+    expect(afterV2?.latestVersion).toBe(2);
+    const secondBinding = await connections.pluginBinding(publisher.userId, v1.pluginId, 2);
     expect(secondBinding?.id).toEqual(expect.any(String));
     expect(secondBinding?.id).not.toBe(firstBinding?.id);
-    expect(await connections.pluginBinding(publisher.userId, v1.appId, 1)).toBeUndefined();
+    expect(await connections.pluginBinding(publisher.userId, v1.pluginId, 1)).toBeUndefined();
 
-    const rolled = await store.rollback(publisher.userId, v1.appId, 1);
-    expect(rolled.app.version.version).toBe(1);
-    expect(rolled.app.latestVersion).toBe(2);
-    expect((await store.get(publisher.userId, v1.appId)).version.version).toBe(1);
-    const restoredBinding = await connections.pluginBinding(publisher.userId, v1.appId, 1);
+    const rolled = await activate(store, publisher.userId, v1.pluginId, 1, 2);
+    expect(rolled.version).toBe(1);
+    expect((await store.get(publisher.userId, v1.pluginId))?.latestVersion).toBe(2);
+    expect((await store.get(publisher.userId, v1.pluginId))?.version?.version).toBe(1);
+    const restoredBinding = await connections.pluginBinding(publisher.userId, v1.pluginId, 1);
     expect(restoredBinding?.id).toEqual(expect.any(String));
     expect(new Set([firstBinding?.id, secondBinding?.id, restoredBinding?.id]).size).toBe(3);
-    expect(await connections.pluginBinding(publisher.userId, v1.appId, 2)).toBeUndefined();
+    expect(await connections.pluginBinding(publisher.userId, v1.pluginId, 2)).toBeUndefined();
 
-    for (let i = 3; i <= appVersionRetentionLimit + 4; i++) {
-      await store.commit({
-        scope,
-        appId: v1.appId,
+    for (let i = 3; i <= retentionLimit + 4; i++) {
+      await publishTestPlugin(store.database, {
+        ...scope,
+        ownerId: publisher.userId,
+        pluginId: v1.pluginId,
         name: "Board",
         publishKey: `v${i}`,
-        html: { sha256: "c".repeat(64), sizeBytes: 60 + i },
+        pageSource: "pages",
+        pages: { sha256: "c".repeat(64), sizeBytes: 60 + i },
       });
     }
-    const versions = await store.listVersions(publisher.userId, v1.appId);
+    const rows = await store.versions(publisher.userId, v1.pluginId);
+    const versions = rows.filter(({ prunedAt }) => prunedAt === null);
     expect(versions.some((v) => v.version === 1)).toBe(false);
     expect(versions.some((v) => v.version === 2)).toBe(false);
-    expect(versions).toHaveLength(appVersionRetentionLimit);
-    expect(await connections.pluginBinding(publisher.userId, v1.appId, 1)).toBeUndefined();
-    expect(await connections.pluginBinding(publisher.userId, v1.appId, 2)).toBeUndefined();
+    expect(versions).toHaveLength(retentionLimit);
+    expect(rows.find(({ version }) => version === 1)).toMatchObject({
+      pages: null,
+      prunedAt: expect.any(Date),
+    });
+    expect(await connections.pluginBinding(publisher.userId, v1.pluginId, 1)).toBeUndefined();
+    expect(await connections.pluginBinding(publisher.userId, v1.pluginId, 2)).toBeUndefined();
     expect(
-      await connections.pluginBinding(publisher.userId, v1.appId, appVersionRetentionLimit + 4),
+      await connections.pluginBinding(publisher.userId, v1.pluginId, retentionLimit + 4),
     ).toBeDefined();
   });
 });
 
-it("refuses rollback for mutable server versions", async () => {
-  await withStore(async ({ store, publisher, scope }) => {
-    const reservation = await store.reserve({
-      scope,
-      creationKey: "srv-1",
-      name: "Local Server",
-      computerId: publisher.runnerId,
-    });
-    await store.commit({
-      scope,
-      appId: reservation.appId,
+it("reactivates a retained server version at a new stopped generation", async () => {
+  await withStore(async ({ store, publisher }) => {
+    const first = await publishTestPlugin(store.database, {
+      ownerId: publisher.userId,
       name: "Local Server",
       publishKey: "srv-v1",
-      expectedVersion: 1,
-      server: {
-        folder: { computerId: publisher.runnerId, path: `${publisher.agentHome.path}/srv` },
-        command: "node server.js",
-      },
-      serverGeneration: reservation.generation,
+      computerId: publisher.runnerId,
+      pageSource: "server",
+      server: startServer(publisher),
     });
-    await expect(store.rollback(publisher.userId, reservation.appId, 1)).rejects.toThrow(
-      /Only static HTML and bundle versions can be rolled back/i,
+    const servers = new PluginServerStore(store.database);
+    const before = await servers.get(publisher.userId, first.pluginId);
+    await publishTestPlugin(store.database, {
+      ownerId: publisher.userId,
+      pluginId: first.pluginId,
+      name: "Local Server",
+      publishKey: "srv-v2",
+      pageSource: "pages",
+      pages: { sha256: "a".repeat(64), sizeBytes: 5 },
+    });
+    await activate(store, publisher.userId, first.pluginId, 1, 2);
+    expect(await servers.get(publisher.userId, first.pluginId)).toMatchObject({
+      desiredState: "stopped",
+      version: 1,
+      retired: false,
+      descriptor: startServer(publisher),
+    });
+    expect((await servers.get(publisher.userId, first.pluginId))!.generation).toBeGreaterThan(
+      before!.generation,
     );
   });
 });
 
 it("stores plugin KV with limits and refuses writes after deletion", async () => {
   await withStore(async ({ store, publisher, scope }) => {
-    const committed = await store.commit({
-      scope,
+    const committed = await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
       name: "Home App",
       publishKey: "home-v1",
-      html: { sha256: "d".repeat(64), sizeBytes: 50 },
+      pageSource: "pages",
+      pages: { sha256: "d".repeat(64), sizeBytes: 50 },
     });
 
-    const saved = await store.kvSet(publisher.userId, committed.appId, "rooms/linkedin", {
+    const hosting = new PluginHostingStore(store.database);
+    const saved = await hosting.kvSet(publisher.userId, committed.pluginId, "rooms/linkedin", {
       pinned: ["thr_1"],
     });
     expect(saved.value).toEqual({ pinned: ["thr_1"] });
-    expect((await store.kvGet(publisher.userId, committed.appId, "rooms/linkedin"))?.value).toEqual(
-      { pinned: ["thr_1"] },
+    expect(
+      (await hosting.kvGet(publisher.userId, committed.pluginId, "rooms/linkedin"))?.value,
+    ).toEqual({ pinned: ["thr_1"] });
+    expect((await hosting.kvList(publisher.userId, committed.pluginId, "rooms/")).length).toBe(1);
+    expect(await hosting.kvDelete(publisher.userId, committed.pluginId, "rooms/linkedin")).toBe(
+      true,
     );
-    expect((await store.kvList(publisher.userId, committed.appId, "rooms/")).length).toBe(1);
-    expect(await store.kvDelete(publisher.userId, committed.appId, "rooms/linkedin")).toBe(true);
-    expect(await store.kvGet(publisher.userId, committed.appId, "rooms/linkedin")).toBeNull();
+    expect(await hosting.kvGet(publisher.userId, committed.pluginId, "rooms/linkedin")).toBeNull();
 
     // Oversized KV value is rejected.
     await expect(
-      store.kvSet(publisher.userId, committed.appId, "big", "x".repeat(appKvMaxValueBytes + 10)),
+      hosting.kvSet(
+        publisher.userId,
+        committed.pluginId,
+        "big",
+        "x".repeat(appKvMaxValueBytes + 10),
+      ),
     ).rejects.toThrow(/byte limit/i);
 
     // NUL bytes are rejected cleanly before Postgres jsonb insert (400 instead of 500).
     await expect(
-      store.kvSet(publisher.userId, committed.appId, "nul", { text: "bad\u0000byte" }),
+      hosting.kvSet(publisher.userId, committed.pluginId, "nul", { text: "bad\u0000byte" }),
     ).rejects.toMatchObject({ code: "bad_request" });
 
     // Key count limit enforced cleanly (verify boundary check without creating 200 rows if slow? 200 rows takes <100ms in PG).
     expect(appKvMaxKeysPerApp).toBe(200);
 
-    await store.markDeleting(publisher.userId, committed.appId, async () => []);
+    await store.markDeleting(publisher.userId, committed.pluginId);
     await expect(
-      store.kvSet(publisher.userId, committed.appId, "deleted", 1),
+      hosting.kvSet(publisher.userId, committed.pluginId, "deleted", 1),
     ).rejects.toMatchObject({ code: "not_found" });
   });
 });
 
 it("activates a new publication after the current version was rolled back", async () => {
   await withStore(async ({ store, publisher, scope }) => {
-    const v1 = await store.commit({
-      scope,
+    const v1 = await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
       name: "Downgrade Safe",
       publishKey: "ds-v1",
-      html: { sha256: "1".repeat(64), sizeBytes: 42 },
+      pageSource: "pages",
+      pages: { sha256: "1".repeat(64), sizeBytes: 42 },
     });
-    await store.commit({
-      scope,
-      appId: v1.appId,
+    await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
+      pluginId: v1.pluginId,
       name: "Downgrade Safe",
       publishKey: "ds-v2",
-      html: { sha256: "2".repeat(64), sizeBytes: 43 },
+      pageSource: "pages",
+      pages: { sha256: "2".repeat(64), sizeBytes: 43 },
     });
     // Roll back to v1 (pins active_version=1 against active_version_base=2).
-    await store.rollback(publisher.userId, v1.appId, 1);
-    expect((await store.get(publisher.userId, v1.appId)).version.version).toBe(1);
+    await activate(store, publisher.userId, v1.pluginId, 1, 2);
+    expect((await store.get(publisher.userId, v1.pluginId))?.version?.version).toBe(1);
 
-    await store.commit({
-      scope,
-      appId: v1.appId,
+    await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
+      pluginId: v1.pluginId,
       name: "Downgrade Safe",
       publishKey: "ds-v3",
-      html: { sha256: "3".repeat(64), sizeBytes: 44 },
+      pageSource: "pages",
+      pages: { sha256: "3".repeat(64), sizeBytes: 44 },
     });
-    const fetched = await store.get(publisher.userId, v1.appId);
-    expect(fetched.version.version).toBe(3);
-    expect(fetched.latestVersion).toBe(3);
+    const fetched = await store.get(publisher.userId, v1.pluginId);
+    expect(fetched?.version?.version).toBe(3);
+    expect(fetched?.latestVersion).toBe(3);
   });
 });
 
@@ -314,69 +378,77 @@ it("persists optional thread folder across createThread, idempotency, list, and 
 it("keeps pruned publication keys idempotent after exceeding retention limit", async () => {
   await withStore(async ({ store, publisher, scope }) => {
     const firstSha = "a".repeat(64);
-    const v1 = await store.commit({
-      scope,
+    const v1 = await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
       name: "Many Versions",
       publishKey: "keep-idempotent-v1",
-      html: { sha256: firstSha, sizeBytes: 12 },
+      pageSource: "pages",
+      pages: { sha256: firstSha, sizeBytes: 12 },
     });
-    const total = appVersionRetentionLimit + 4;
+    const total = retentionLimit + 4;
     for (let version = 2; version <= total; version += 1) {
-      await store.commit({
-        scope,
-        appId: v1.appId,
+      await publishTestPlugin(store.database, {
+        ...scope,
+        ownerId: publisher.userId,
+        pluginId: v1.pluginId,
         name: "Many Versions",
         publishKey: `keep-idempotent-v${version}`,
-        html: { sha256: String(version).padStart(64, "0"), sizeBytes: 12 + version },
+        pageSource: "pages",
+        pages: { sha256: String(version).padStart(64, "0"), sizeBytes: 12 + version },
       });
     }
 
     // Version 1's payload was pruned (hidden from listVersions, unreferenced for GC, non-rollbackable)
-    const versions = await store.listVersions(publisher.userId, v1.appId);
+    const rows = await store.versions(publisher.userId, v1.pluginId);
+    const versions = rows.filter(({ prunedAt }) => prunedAt === null);
     expect(versions.map((row) => row.version)).not.toContain(1);
-    expect(await store.referencedDigests()).not.toContain(firstSha);
-    await expect(store.rollback(publisher.userId, v1.appId, 1)).rejects.toMatchObject({
+    expect(rows.find(({ version }) => version === 1)).toMatchObject({
+      pages: null,
+      prunedAt: expect.any(Date),
+    });
+    expect((await store.referencedDigests()).html).not.toContain(firstSha);
+    await expect(activate(store, publisher.userId, v1.pluginId, 1, total)).rejects.toMatchObject({
       code: "not_found",
     });
 
     // Retrying v1's original publishKey replays v1 instead of creating a new version
-    const replay = await store.commit({
-      scope,
-      appId: v1.appId,
+    const replay = await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
+      pluginId: v1.pluginId,
       name: "Many Versions",
       publishKey: "keep-idempotent-v1",
-      html: { sha256: firstSha, sizeBytes: 12 },
+      pageSource: "pages",
+      pages: { sha256: firstSha, sizeBytes: 12 },
     });
-    expect(replay).toMatchObject({ appId: v1.appId, version: 1 });
-    expect((await store.get(publisher.userId, v1.appId)).latestVersion).toBe(total);
+    expect(replay).toMatchObject({ pluginId: v1.pluginId, version: 1 });
+    expect((await store.get(publisher.userId, v1.pluginId))?.latestVersion).toBe(total);
   });
 });
 
-it("retires hosted deployments, revokes hosted links, and queues cloud cleanup on rollback", async () => {
+it("preserves a hosted deployment and its links while rolling back the local version", async () => {
   await withStore(async ({ store, database, publisher, scope }) => {
-    const v1 = await store.commit({
-      scope,
+    const v1 = await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
       name: "Hosted Rollback",
       publishKey: "hr-v1",
-      html: { sha256: "b".repeat(64), sizeBytes: 42 },
+      pageSource: "pages",
+      pages: { sha256: "b".repeat(64), sizeBytes: 42 },
     });
-    const reserved = await store.prepareServer({
-      scope,
-      appId: v1.appId,
-      computerId: publisher.runnerId,
-    });
-    await store.commit({
-      scope,
-      appId: v1.appId,
+    await publishTestPlugin(store.database, {
+      ...scope,
+      ownerId: publisher.userId,
+      pluginId: v1.pluginId,
       name: "Hosted Rollback",
       publishKey: "hr-v2-server",
-      server: {
-        folder: { computerId: publisher.runnerId, path: `${publisher.agentHome.path}/srv` },
-        command: "node server.js",
-      },
-      serverGeneration: reserved.generation,
+      computerId: publisher.runnerId,
+      pageSource: "server",
+      server: startServer(publisher),
     });
-    await store.upsertHostedDeployment(publisher.userId, v1.appId, {
+    const hosting = new PluginHostingStore(database);
+    await hosting.upsertHostedDeployment(publisher.userId, v1.pluginId, {
       deploymentId: "had_00000000-0000-4000-8000-000000000001",
       url: "https://hosted.example.test",
       kind: "server",
@@ -391,9 +463,9 @@ it("retires hosted deployments, revokes hosted links, and queues cloud cleanup o
       archivedAt: null,
       updatedAt: new Date(),
     });
-    const granted = await store.grantAccess({
+    const granted = await hosting.grantAccess({
       ownerId: publisher.userId,
-      appId: v1.appId,
+      pluginId: v1.pluginId,
       kind: "link",
       externalLink: "https://hosted.example.test/share",
       expiresAt: null,
@@ -401,25 +473,24 @@ it("retires hosted deployments, revokes hosted links, and queues cloud cleanup o
         requestedBy: publisher.userId,
         idempotencyKey: randomUUID(),
         type: "app.access.grant",
-        request: { appId: v1.appId },
+        request: { pluginId: v1.pluginId },
         authoritySource: { kind: "user-session", userId: publisher.userId },
       },
     });
 
-    const rolled = await store.rollback(publisher.userId, v1.appId, 1);
-    expect(rolled.app.version.version).toBe(1);
+    const rolled = await activate(store, publisher.userId, v1.pluginId, 1, 2);
+    expect(rolled.version).toBe(1);
     // Local rollback never silently breaks or deletes the cloud-shared copy.
-    expect(rolled.retiredHosted).toBe(false);
     expect(rolled.revokedAccess).toEqual([]);
 
     const hosted = await database
       .selectFrom("pluginHostedDeployments")
       .selectAll()
-      .where("pluginId", "=", v1.appId)
+      .where("pluginId", "=", v1.pluginId)
       .execute();
     expect(hosted).toHaveLength(1);
 
-    const activeAccess = await store.access(publisher.userId, [v1.appId]);
+    const activeAccess = await hosting.access(publisher.userId, [v1.pluginId]);
     expect(activeAccess.map((entry) => entry.id)).toEqual([granted.accessId]);
   });
 });

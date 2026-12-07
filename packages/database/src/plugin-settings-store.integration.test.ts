@@ -1,3 +1,4 @@
+import { seedRetainedPackage } from "./plugin-publication.test-support.js";
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import {
@@ -5,7 +6,7 @@ import {
   projectLooseSkillRows,
   type AgentHomeSkillInventory,
 } from "./plugin-settings-store.js";
-import { PluginPackageStore } from "./plugin-store.js";
+import { PluginStore } from "./plugin-store.js";
 import { describeStore } from "./store.integration.test-support.js";
 
 describeStore("personal plugin settings", (test) => {
@@ -14,15 +15,13 @@ describeStore("personal plugin settings", (test) => {
   }) => {
     const owner = await f.createRunFixture("settings-revision");
     const pluginId = randomUUID();
-    const plugins = new PluginPackageStore(f.database),
+    const plugins = new PluginStore(f.database),
       settings = new PluginSettingsStore(f.database);
-    await plugins.install({
+    await seedRetainedPackage(f.database, {
       id: pluginId,
       name: "private",
-      actorUserId: owner.userId,
-      source: { directory: "/private/plugin" },
+      ownerId: owner.userId,
       digest: "first",
-      packageFormat: "test",
       manifest: { name: "private" },
     });
     const command = {
@@ -40,14 +39,14 @@ describeStore("personal plugin settings", (test) => {
     await expect(
       settings.setEnabled(owner.userId, { ...command, enabled: true, idempotencyKey: "stale" }),
     ).rejects.toMatchObject({ code: "conflict" });
-    expect(await plugins.current(owner.userId)).toEqual([]);
+    expect(await plugins.packages(owner.userId)).toEqual([]);
     await settings.setEnabled(owner.userId, {
       ...command,
       enabled: true,
       expectedRevision: 1,
       idempotencyKey: "enable",
     });
-    expect(await plugins.current(owner.userId)).toMatchObject([{ id: pluginId }]);
+    expect(await plugins.packages(owner.userId)).toMatchObject([{ id: pluginId }]);
     const outsider = await f.store.createUser("Other person");
     await expect(settings.overview(outsider)).rejects.toMatchObject({ code: "forbidden" });
     await expect(settings.row(outsider, command.target)).rejects.toMatchObject({

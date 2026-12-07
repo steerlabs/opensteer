@@ -11,9 +11,6 @@ import { integrationDefinitionDigest } from "@opensteer/integration-core/digest"
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { IntegrationPlatformStore } from "./integration-platform-store.js";
 import type { PreparedIntegrationInstallFulfillment } from "./integration-request-store.js";
-import { LegacyMcpLaunchReviews } from "./legacy-mcp-launch-reviews.test-support.js";
-import { pluginRegistryMigrationName } from "./migrations.js";
-import { initializePluginHistory } from "./migration-replay.test-support.js";
 import { describeStore } from "./store.integration.test-support.js";
 
 async function calendarDevice(database: Kysely<DatabaseSchema>, runnerId: RunnerId, owner: UserId) {
@@ -90,48 +87,23 @@ function preparedDevice(): PreparedIntegrationInstallFulfillment {
   };
 }
 
-function accessSettlementRace(
-  it: Parameters<Parameters<typeof describeStore>[1]>[0],
-  local: boolean,
-) {
-  it(`settles concurrent ${local ? "local-server" : "device app"} fulfilments exactly once`, async ({
-    storeFixture,
-  }) => {
-    const fixture = await storeFixture.startRunFixture(`access-race-${local}`);
+function accessSettlementRace(it: Parameters<Parameters<typeof describeStore>[1]>[0]) {
+  it("settles concurrent device app fulfilments exactly once", async ({ storeFixture }) => {
+    const fixture = await storeFixture.startRunFixture("access-race");
     const { database } = storeFixture;
     const platform = new IntegrationPlatformStore(database);
-    const deviceMaterial = preparedDevice().material;
-    const server = local
-      ? {
-          ...deviceMaterial.servers[0]!,
-          connectionRequirement: { kind: "none" as const },
-          transport: {
-            type: "runner" as const,
-            runnerId: null,
-            launch: { type: "stdio" as const, command: "node", args: [], env: {}, cwd: "/tmp" },
-          },
-        }
-      : deviceMaterial.servers[0]!;
-    const otherServer = { ...server, id: createIntegrationId("server"), name: "other" };
-    const material = {
-      ...deviceMaterial,
-      installation: local
-        ? { ...deviceMaterial.installation, manifest: {}, provenance: {} }
-        : deviceMaterial.installation,
-      servers: local ? [server, otherServer] : [server],
-    };
-    const install = { ...material, actorUserId: fixture.userId, requestId: "race-install" };
-    if (local) await new LegacyMcpLaunchReviews(database).install(install);
-    else await platform.install(install);
-    const connectionId = local ? null : createIntegrationId("connection");
-    const otherConnectionId = local ? null : createIntegrationId("connection");
+    const material = preparedDevice().material;
+    const [server] = material.servers;
+    if (!server) throw new Error("Expected a device app");
+    await platform.install({ ...material, actorUserId: fixture.userId, requestId: "race-install" });
+    const connectionId = createIntegrationId("connection");
+    const otherConnectionId = createIntegrationId("connection");
     for (const candidate of [connectionId, otherConnectionId])
-      if (candidate)
-        await sql`insert into integration_connections
+      await sql`insert into integration_connections
         (id,owner_user_id,connection_kind,provider,connection_method,status,display_name,capabilities,integration_definition_id,integration_server_id,device_id,computer_access)
         values(${candidate},${fixture.userId},'computer','apple-calendar','computer','connected','Calendar','[]','apple-calendar',${server.id},${await calendarDevice(database, fixture.runnerId, fixture.userId)},'read-write')`.execute(
-          database,
-        );
+        database,
+      );
     const opened = await platform.integrationRequests.createIntegrationAccessRequest({
       originatingRunId: fixture.runId,
       originatingThreadId: fixture.threadId,
@@ -152,29 +124,28 @@ function accessSettlementRace(
       installationId: material.installation.id,
       reason: "Read another source",
       requestedConnectionId: otherConnectionId,
-      requestedServerId: local ? otherServer.id : server.id,
+      requestedServerId: server.id,
     });
-    if (!local)
-      await expect(
-        platform.integrationRequests.resolveIntegrationAccessRequest({
-          requestId: opened.request.id,
-          expectedRevision: (await platform.requests.revision(opened.request.id))!,
-          resolvedBy: fixture.userId,
-          response: {
-            kind: "external",
-            value: {
-              decision: "fulfilled",
-              connectionId: otherConnectionId,
-              access: "read-write",
-              alias: "Wrong computer",
-              isDefault: false,
-            },
+    await expect(
+      platform.integrationRequests.resolveIntegrationAccessRequest({
+        requestId: opened.request.id,
+        expectedRevision: (await platform.requests.revision(opened.request.id))!,
+        resolvedBy: fixture.userId,
+        response: {
+          kind: "external",
+          value: {
+            decision: "fulfilled",
+            connectionId: otherConnectionId,
+            access: "read-write",
+            alias: "Wrong computer",
+            isDefault: false,
           },
-        }),
-      ).rejects.toMatchObject({
-        code: "forbidden",
-        message: "Integration access requires the requested account",
-      });
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Integration access requires the requested account",
+    });
     const resolve = async () =>
       platform.integrationRequests.resolveIntegrationAccessRequest({
         requestId: opened.request.id,
@@ -197,18 +168,11 @@ function accessSettlementRace(
     expect(rejected).toMatchObject({ reason: { code: "conflict" } });
     expect(await platform.requests.get(opened.request.id)).toMatchObject({ status: "fulfilled" });
     expect(await platform.requests.get(other.request.id)).toMatchObject({ status: "pending" });
-    if (local)
-      await storeFixture.database
-        .updateTable("integrationServers")
-        .set({ status: "disabled" })
-        .where("id", "=", otherServer.id)
-        .execute();
-    else
-      await storeFixture.database
-        .updateTable("integrationConnections")
-        .set({ status: "paused" })
-        .where("id", "=", otherConnectionId!)
-        .execute();
+    await storeFixture.database
+      .updateTable("integrationConnections")
+      .set({ status: "paused" })
+      .where("id", "=", otherConnectionId!)
+      .execute();
     await platform.integrationRequests.resolveIntegrationAccessRequest({
       requestId: other.request.id,
       expectedRevision: (await platform.requests.revision(other.request.id))!,
@@ -228,7 +192,7 @@ function accessSettlementRace(
   });
 }
 
-describeStore("Device and local-server access settlement", (it) => {
+describeStore("Device app access settlement", (it) => {
   it("refuses prepared device material whose digest differs from the reviewed manifest", async ({
     storeFixture,
   }) => {
@@ -343,7 +307,7 @@ describeStore("Device and local-server access settlement", (it) => {
     expect(await platform.listGrants({ ownerUserId: fixture.userId })).toEqual([]);
   });
 
-  accessSettlementRace(it, false);
+  accessSettlementRace(it);
 
   it("switches a device app's default grant without leaving two defaults", async ({
     storeFixture,
@@ -392,11 +356,3 @@ describeStore("Device and local-server access settlement", (it) => {
     }
   });
 });
-
-describeStore(
-  "Historical Runner access settlement",
-  (it) => {
-    accessSettlementRace(it, true);
-  },
-  (database) => initializePluginHistory(database, pluginRegistryMigrationName),
-);

@@ -6,7 +6,6 @@ import {
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { lockPersonalSyncState } from "./personal-transaction.js";
 import { PluginSettingsStore } from "./plugin-settings-store.js";
-import { PluginPackageStore } from "./plugin-store.js";
 import { ComputerOperationStore } from "./computer-operation-store.js";
 import type { Kysely, Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
@@ -15,12 +14,10 @@ import {
   IntegrationGrantStore,
   IntegrationInstallStore,
 } from "./integration-platform-stores.js";
-import { LocalMcpServerStore } from "./local-mcp-server-store.js";
 import { RequestStore } from "./request-store.js";
 import { IntegrationRequestStore } from "./integration-request-store.js";
 
 export * from "./integration-platform-stores.js";
-export * from "./local-mcp-server-store.js";
 export * from "./computer-connection-store.js";
 export {
   ComputerAppNotOfferedError,
@@ -59,10 +56,8 @@ export class IntegrationPlatformStore {
   readonly computerConnections: ComputerConnectionStore;
   readonly grants: IntegrationGrantStore;
   readonly installations: IntegrationInstallStore;
-  /** The MCP servers computers run, and the approvals they wait on. */
-  readonly localMcp: LocalMcpServerStore;
   readonly requests: RequestStore;
-  /** Access Requests for device data apps and local servers, which `requests` creates and settles. */
+  /** Access Requests for device data apps, which `requests` creates and settles. */
   readonly integrationRequests: IntegrationRequestStore;
   readonly install: IntegrationInstallStore["install"];
   readonly uninstall: IntegrationInstallStore["uninstall"];
@@ -103,7 +98,6 @@ export class IntegrationPlatformStore {
   readonly requesterShown: IntegrationGrantStore["requesterShown"];
   readonly grantedDeviceApprovals: IntegrationGrantStore["grantedDeviceApprovals"];
   readonly settings: PluginSettingsStore;
-  readonly plugins: PluginPackageStore;
 
   readonly #database: Kysely<DatabaseSchema>;
 
@@ -152,7 +146,6 @@ export class IntegrationPlatformStore {
   constructor(database: Kysely<DatabaseSchema>) {
     this.#database = database;
     this.settings = new PluginSettingsStore(database);
-    this.plugins = new PluginPackageStore(database);
     this.computerOperations = new ComputerOperationStore(database);
     this.connections = new IntegrationConnectionAuthStore(database);
     this.computerConnections = new ComputerConnectionStore(database);
@@ -191,7 +184,6 @@ export class IntegrationPlatformStore {
 
     this.grants = new IntegrationGrantStore(database);
     this.installations = new IntegrationInstallStore(database);
-    this.localMcp = new LocalMcpServerStore(database);
     this.requests = new RequestStore(database);
     this.integrationRequests = new IntegrationRequestStore(database, this.requests);
     this.requestDeviceComputerAppAccess = this.requests.requestDeviceComputerAppAccess.bind(

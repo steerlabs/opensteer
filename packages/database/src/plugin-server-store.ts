@@ -155,7 +155,7 @@ function placedServers(database: Kysely<DatabaseSchema>) {
     )
     .select(placementColumns.map((column) => `placement.${column}` as const))
     .select(["plugin.ownerId", "placement.staged"])
-    .select(sql<PluginServerDescriptor | null>`version.server`.as("descriptor"));
+    .select("version.server as descriptor");
 }
 
 function exactAttempt(db: Kysely<DatabaseSchema>, handoff: PluginServerHandoff) {
@@ -930,7 +930,7 @@ export class PluginServerStore {
 
 export type PluginServerTool = Selectable<DatabaseSchema["pluginServerTools"]>;
 
-export async function replaceRunnerPluginTools(
+async function replaceRunnerPluginTools(
   transaction: Transaction<DatabaseSchema>,
   input: {
     pluginId: string;

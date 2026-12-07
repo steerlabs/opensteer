@@ -1,7 +1,6 @@
-import { randomUUID } from "node:crypto";
 import type { RunnerId } from "@opensteer/core";
 import type { Command } from "@opensteer/protocol/command-table";
-import { sql, type Kysely, type Selectable } from "kysely";
+import { type Kysely, type Selectable } from "kysely";
 import { OpensteerError } from "@opensteer/core";
 import { admitCommand, commandNotFoundMessage, type AuthoritySubject } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -17,47 +16,6 @@ export interface PluginServerHandoff extends PluginServerFence {
   readonly resourceId: string;
   readonly transportResourceId?: string | null;
   readonly generation: number;
-}
-
-/** Call in the transaction that already holds the command's connection before the placement. */
-export async function recordPluginServerHandoff(
-  tx: Kysely<DatabaseSchema>,
-  execution: Awaited<ReturnType<typeof admitPluginServerCommand>>,
-  handoff: PluginServerHandoff,
-  id: string = randomUUID(),
-) {
-  const connection = execution.agentConnection;
-  if (!connection) return;
-  const resourceId =
-    handoff.backend === "mcp"
-      ? (
-          await tx
-            .selectFrom("pluginServers as placement")
-            .innerJoin("pluginVersions as version", (join) =>
-              join
-                .onRef("version.pluginId", "=", "placement.pluginId")
-                .onRef("version.version", "=", "placement.version"),
-            )
-            .select("placement.pluginId")
-            .where(sql<boolean>`version.server->>'backendServerId' = ${handoff.resourceId}`)
-            .where("placement.computerId", "=", handoff.runnerId)
-            .where("placement.generation", "=", handoff.generation)
-            .executeTakeFirstOrThrow()
-        ).pluginId
-      : handoff.resourceId;
-  await tx
-    .insertInto("pluginServerAttempts")
-    .values({
-      ...handoff,
-      resourceId,
-      transportResourceId: handoff.resourceId === resourceId ? null : handoff.resourceId,
-      id,
-      connectionId: connection.agentConnectionId,
-      admittedGrantRevision: connection.grantRevision,
-      admittedAccessMode: execution.mode,
-      threadId: execution.threadId,
-    })
-    .execute();
 }
 
 export async function admitPluginServerCommand(

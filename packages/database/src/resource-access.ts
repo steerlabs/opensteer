@@ -59,7 +59,6 @@ import {
   type EffectClass,
 } from "@opensteer/protocol/command-table";
 import { sql, type Kysely, type RawBuilder } from "kysely";
-import type { PluginServerDescriptor } from "./plugin-server-store.js";
 import type { BridgeSenders, DatabaseSchema } from "./schema.js";
 import { connectionState, liveMcpParent } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
@@ -2577,7 +2576,7 @@ async function commandReach(
         ? (
             await database
               .selectFrom("pluginVersions")
-              .select(sql<PluginServerDescriptor | null>`server`.as("server"))
+              .select("server")
               .where("pluginId", "=", plugin.id)
               .where("version", "=", version)
               .where("pageSource", "=", "server")
@@ -2640,7 +2639,7 @@ async function commandReach(
           .onRef("version.version", "=", "placement.version"),
       )
       .select(["placement.computerId", "plugin.originConnectionId"])
-      .select(sql<PluginServerDescriptor | null>`version.server`.as("server"))
+      .select("version.server")
       .where("plugin.activeVersion", "is not", null)
       .where("plugin.id", "=", pluginId)
       .where("plugin.ownerId", "=", owner)

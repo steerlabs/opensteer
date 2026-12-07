@@ -1771,7 +1771,7 @@ export interface IntegrationServerTable {
   updatedAt: Timestamp;
 }
 
-/** One server's secrets, as its computer's owner entered them; see `LocalMcpServerStore`. */
+/** One server's secrets, sealed for the computer that holds the server. */
 export interface IntegrationServerSecretTable {
   serverId: IntegrationServerId;
   /** The computer they were entered for. */
@@ -1950,28 +1950,7 @@ export interface PluginVersionTable {
     readonly hasPage: boolean | null;
   } | null>;
   pages: JsonColumn<PluginStaticPages | null>;
-  server: JsonColumn<
-    | {
-        readonly kind: "http";
-        readonly source: "in-place" | "package";
-        readonly page: boolean;
-        readonly spec: import("@opensteer/core").AppServerSpec;
-      }
-    | {
-        readonly kind: "stdio" | "attach";
-        readonly source: "package";
-        readonly page: false;
-        readonly launch: import("@opensteer/integration-core/local-mcp").LocalMcpLaunch;
-        readonly dataKey: string | null;
-        readonly computerId: RunnerId | null;
-        readonly serverName: string;
-        readonly backendServerId: IntegrationServerId;
-        readonly installationId: IntegrationInstallationId;
-        readonly snapshotDigest: string | null;
-        readonly connectionRequirement?: Readonly<Record<string, unknown>>;
-      }
-    | null
-  >;
+  server: JsonColumn<import("./plugin-server-store.js").PluginServerDescriptor | null>;
   pageSource: "sandbox" | "pages" | "server" | null;
   packageDigest: string | null;
   packageFormat: string | null;
@@ -2323,13 +2302,6 @@ export interface DatabaseSchema {
       import("./plugin-server-store.js").PluginServerStage | null
     >;
     updatedAt: Generated<Date>;
-    runtimeVersion: Generated<number | null>;
-    runtimeRequested: Generated<boolean>;
-    runtimeFailed: Generated<boolean>;
-    runtimeStartKey: Generated<string | null>;
-    runtimeOwnerAttemptId: Generated<string | null>;
-    approvedLaunchDigest: Generated<string | null>;
-    status: Generated<"active" | "disabled" | "needs-attention">;
   };
   pluginScheduleAuthority: {
     pluginId: string;

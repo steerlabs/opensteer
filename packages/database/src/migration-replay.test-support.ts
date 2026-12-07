@@ -7,7 +7,8 @@ import {
   type Kysely,
   type QueryId,
 } from "kysely";
-import type { ThreadId, UserId } from "@opensteer/core";
+import type { RunnerId, ThreadId, UserId } from "@opensteer/core";
+import type { IntegrationInstallationId, IntegrationServerId } from "@opensteer/integration-core";
 import type { MigrationProvider } from "kysely/migration";
 import {
   applyPluginPartsContract,
@@ -30,9 +31,53 @@ import type {
   Timestamp,
 } from "./schema.js";
 
+interface HistoricalPluginVersion extends Omit<DatabaseSchema["pluginVersions"], "server"> {
+  server: JsonColumn<
+    | {
+        readonly kind: "http";
+        readonly source: "in-place" | "package";
+        readonly page: boolean;
+        readonly spec: import("@opensteer/core").AppServerSpec;
+      }
+    | {
+        readonly kind: "stdio" | "attach";
+        readonly source: "package";
+        readonly page: false;
+        readonly launch: import("@opensteer/integration-core/local-mcp").LocalMcpLaunch;
+        readonly dataKey: string | null;
+        readonly computerId: RunnerId | null;
+        readonly serverName: string;
+        readonly backendServerId: IntegrationServerId;
+        readonly installationId: IntegrationInstallationId;
+        readonly snapshotDigest: string | null;
+        readonly connectionRequirement?: Readonly<Record<string, unknown>>;
+      }
+    | null
+  >;
+}
+
+type HistoricalPluginPlacement = DatabaseSchema["pluginServers"] & {
+  runtimeVersion: Generated<number | null>;
+  runtimeRequested: Generated<boolean>;
+  runtimeFailed: Generated<boolean>;
+  runtimeStartKey: Generated<string | null>;
+  runtimeOwnerAttemptId: Generated<string | null>;
+  approvedLaunchDigest: Generated<string | null>;
+  status: Generated<"active" | "disabled" | "needs-attention">;
+};
+
+export function historicalPluginParts(database: Kysely<DatabaseSchema>) {
+  return database as unknown as Kysely<
+    Omit<DatabaseSchema, "pluginServers" | "pluginVersions"> & {
+      pluginServers: HistoricalPluginPlacement;
+      pluginVersions: HistoricalPluginVersion;
+    }
+  >;
+}
+
 interface HistoricalPluginSchema extends Omit<DatabaseSchema, "plugins" | "pluginVersions"> {
   pluginRegistryPlugins: DatabaseSchema["plugins"];
-  pluginRegistryVersions: DatabaseSchema["pluginVersions"];
+  pluginRegistryVersions: HistoricalPluginVersion;
   apps: AppTable;
   appKv: AppKvTable;
   appVersions: AppVersionTable;

@@ -16,7 +16,6 @@ import {
   type PluginTarget,
   type PluginRow,
 } from "@opensteer/protocol";
-import { packagePlugins } from "./plugin-store.js";
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSchema } from "./schema.js";
@@ -95,16 +94,19 @@ export class PluginSettingsStore {
         .selectAll()
         .where("ownerUserId", "=", owner)
         .execute(),
-      packagePlugins(this.database)
+      this.database
+        .selectFrom("plugins as plugin")
         .innerJoin("pluginVersions as version", (join) =>
           join
             .onRef("version.pluginId", "=", "plugin.id")
             .onRef("version.version", "=", "plugin.activeVersion"),
         )
         .select(["plugin.name", "plugin.source"])
-        .select(sql<string>`plugin.source->>'packageId'`.as("id"))
+        .select(sql<string>`coalesce(plugin.source->>'packageId', plugin.id)`.as("id"))
         .select(sql<Readonly<Record<string, unknown>>>`version.package_manifest`.as("manifest"))
         .where("plugin.ownerId", "=", owner)
+        .where("plugin.deleting", "=", false)
+        .where("version.prunedAt", "is", null)
         .where("version.packageManifest", "is not", null)
         .where("version.server", "is", null)
         .execute(),
@@ -254,7 +256,8 @@ export class PluginSettingsStore {
     }[],
   ) {
     await requirePersonalOwner(this.database, owner);
-    const packages = await packagePlugins(this.database)
+    const packages = await this.database
+      .selectFrom("plugins as plugin")
       .innerJoin("pluginVersions as version", (join) =>
         join
           .onRef("version.pluginId", "=", "plugin.id")
@@ -263,6 +266,8 @@ export class PluginSettingsStore {
       .select(["plugin.id", "plugin.threadId as setupThreadId"])
       .select([sql<Readonly<Record<string, unknown>>>`version.package_manifest`.as("manifest")])
       .where("plugin.ownerId", "=", owner)
+      .where("plugin.deleting", "=", false)
+      .where("version.prunedAt", "is", null)
       .where("version.packageManifest", "is not", null)
       .execute();
     const devices = packages.flatMap(({ id, manifest, setupThreadId }) => {

@@ -1,3 +1,4 @@
+import { historicalPluginParts } from "./migration-replay.test-support.js";
 import { AppHostedDeploymentIdSchema, createId } from "@opensteer/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
@@ -154,7 +155,7 @@ async function oldEstate() {
               installationId: source.installation.id,
               snapshotDigest: digest,
             };
-    await database
+    await historicalPluginParts(database)
       .insertInto("pluginVersions")
       .values({
         pluginId: id,
@@ -184,7 +185,7 @@ async function oldEstate() {
       .where("id", "=", id)
       .execute();
     if (server) {
-      await database
+      await historicalPluginParts(database)
         .insertInto("pluginServers")
         .values({
           pluginId: id,
@@ -367,7 +368,7 @@ it.each([
     }
       where plugin_id = ${stdio}`.execute(database);
   } else if (defect === "owner") {
-    await database
+    await historicalPluginParts(database)
       .updateTable("pluginServers")
       .set({ runtimeOwnerAttemptId: "missing-attempt" })
       .where("pluginId", "=", stdio)
