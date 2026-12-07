@@ -1,3 +1,4 @@
+import type { OwnerCommandRun } from "../commands/owner-commands.js";
 import { sameRunnerAuxiliaryFence } from "@opensteer/protocol";
 import { stopPluginServerAttempt } from "./plugin-server-stopper.js";
 import { SessionPersonTools } from "../mcp/handlers/session-person.js";
@@ -597,6 +598,8 @@ export async function createHostRuntime(
   let commandRequestsForTools: CommandRequestService | undefined;
   // The person's read handlers, handed over when the server builds them; read by the state tool.
   let personReadHandlers: Readonly<Record<string, unknown>> | undefined;
+  // The owner's own commands the agents' door runs for an admitted agent, once the server is up.
+  let ownerCommandRun: OwnerCommandRun | undefined;
   let executionLeaseLoop: DeadlineDrain | undefined;
   let finishLoop: DeadlineDrain | undefined;
   let connectionMaintenance: DeadlineDrain | undefined;
@@ -4252,13 +4255,16 @@ export async function createHostRuntime(
     const commandTools = new CommandTools({
       database,
       reads: () => personReadHandlers,
-      registry: agentCommandRegistry(
-        administration.service,
-        triggerTools,
+      registry: agentCommandRegistry({
+        administration: administration.service,
+        automations: triggerTools,
         ui,
-        pluginOwnerApi,
-        tabTools,
-      ),
+        plugins: pluginOwnerApi,
+        tabs: tabTools,
+        threads: threadService,
+        requests: productHandlers,
+        owner: () => ownerCommandRun,
+      }),
       requests: () => commandRequestsForTools,
       sessions: agentSessions,
       administration,
@@ -4509,6 +4515,9 @@ export async function createHostRuntime(
         commandRequests,
         personReads: (handlers) => {
           personReadHandlers = handlers;
+        },
+        ownerCommands: (run) => {
+          ownerCommandRun = run;
         },
         connections,
         connectionEffects: { stopLineage: driveConnectionCleanups },

@@ -1,5 +1,6 @@
-import { OpensteerError, type Tab, type TabTarget, type ThreadId } from "@opensteer/core";
+import { OpensteerError, type Tab, type ThreadId } from "@opensteer/core";
 import type { AuthoritySubject } from "@opensteer/database";
+import type { TabCommand } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type {
   AgentSessionService,
@@ -11,6 +12,9 @@ import { callerLineage, type AgentCaller } from "../agent-caller.js";
 import { operationId } from "../operations.js";
 import { directResult as direct, requireDirectWork } from "./direct.js";
 import type { ToolCall } from "./types.js";
+
+/** The tab commands an agent sends through the door: all but bringing one to the person's view. */
+export type AgentTabCommand = Exclude<TabCommand, { readonly type: "tab.activate" }>;
 
 function actor(caller: AgentCaller): TabActor {
   if (caller.kind === "run") return { kind: "run", claims: caller.claims };
@@ -94,23 +98,11 @@ export class TabToolHandlers {
       }),
     );
   }
-  async tab_open({ caller, input, operationKey }: ToolCall<"tab_open">) {
-    const { tab } = await this.#tabs.open(
-      actor(caller),
-      input.target,
-      operationId(caller, operationKey, "tab_open"),
-    );
-    return { tab: tabForCaller(await this.#visible(caller), tab) };
-  }
   /**
-   * `tab.open` from the agents' command door, after its admission: as the subject the door
-   * admitted (a connected agent's live session opens it in its task), read as `tab_open` reads it.
+   * A tab command from the agents' command door, after its admission: as the subject the door
+   * admitted (a connected agent's live session acts in its task), as `tab_list` reads it.
    */
-  async commandOpen(
-    caller: AgentCaller,
-    subject: AuthoritySubject,
-    command: { readonly target: TabTarget; readonly idempotencyKey: string },
-  ) {
+  async command(caller: AgentCaller, subject: AuthoritySubject, command: AgentTabCommand) {
     let tabActor = actor(caller);
     if (subject.kind === "binding" && subject.bindingId.startsWith("session:")) {
       const taskId = await this.#sessionTask?.(subject.bindingId.slice("session:".length));
@@ -122,8 +114,10 @@ export class TabToolHandlers {
         threadId: taskId,
       };
     }
-    const { tab } = await this.#tabs.open(tabActor, command.target, command.idempotencyKey);
-    return { type: "tab.open" as const, tab: tabForCaller(await this.#visible(caller), tab) };
+    const result = await this.#tabs.executeCommand(tabActor, command);
+    return result.type === "tab.open"
+      ? { ...result, tab: tabForCaller(await this.#visible(caller), result.tab) }
+      : result;
   }
   async tab_close({ caller, input, operationKey }: ToolCall<"tab_close">) {
     return this.#tabs.close(

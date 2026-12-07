@@ -145,6 +145,7 @@ type Service = Pick<
   | "linkAccount"
   | "unlinkAccount"
   | "manage"
+  | "resourcesUpdate"
 >;
 
 export interface PluginOwnerApiOptions {
@@ -1576,19 +1577,12 @@ export class PluginOwnerApi {
     return result;
   }
 
-  async serverCommand(
-    command:
-      | ServerCommand
-      | PublishCommand
-      | PlaceCommand
-      | HostedCommand
-      | ShareCommand
-      | ConnectionCommand
-      | RemoveCommand
-      | ActivateCommand
-      | Command<"plugins.schedule.configure">,
-    authority: CommandAuthority,
-  ) {
+  /**
+   * An agent's plugin command, after the door admitted it: as the subject the door admitted. A
+   * command with its own authority on the effect (a publish, a placement, a connection) hands it
+   * on; any other acts as the owner, its attempt recorded by the door under that admission.
+   */
+  async agentCommand(command: PluginCommand, authority: CommandAuthority) {
     const userId = authority.caller.userId;
     const run = async (): Promise<PluginCommandResult> => {
       if (command.type === "plugins.publish") return this.#publish(command, userId, authority);
@@ -1621,10 +1615,12 @@ export class PluginOwnerApi {
         command.type === "plugins.hosted.remove"
       )
         return this.#hosted(command, userId, authority);
-      return this.#serverState(userId, command, authority);
+      if (command.type === "plugins.server.start" || command.type === "plugins.server.stop")
+        return this.#serverState(userId, command, authority);
+      return this.#run(command, userId, null);
     };
     const queueKey =
-      command.pluginId ??
+      ("pluginId" in command && command.pluginId) ||
       (command.type === "plugins.publish" && publicationKey(command, userId, authority));
     return queueKey ? this.#versions.run(queueKey, run) : run();
   }
@@ -2386,7 +2382,8 @@ export class PluginOwnerApi {
   async #run(
     command: PluginCommand,
     userId: UserId,
-    sessionId: string,
+    /** The person's session; null for an agent the door admitted, which links no account. */
+    sessionId: string | null,
     proposal?: CommandProposal,
   ): Promise<PluginCommandResult> {
     const { service, settings } = this.#options;
@@ -2530,7 +2527,11 @@ export class PluginOwnerApi {
           ),
         );
         if (command.link)
-          await this.#link({ ...command.link, accountId: account.id }, userId, sessionId);
+          await this.#link(
+            { ...command.link, accountId: account.id },
+            userId,
+            personSession(sessionId),
+          );
         changed();
         return {
           type: command.type,
@@ -2552,7 +2553,7 @@ export class PluginOwnerApi {
         return { type: command.type };
       }
       case "plugins.account.link":
-        await this.#link(command, userId, sessionId);
+        await this.#link(command, userId, personSession(sessionId));
         changed();
         return { type: command.type };
       case "plugins.account.unlink":
@@ -2577,9 +2578,23 @@ export class PluginOwnerApi {
           creationKey,
           userId,
         );
-      case "plugins.schedule.answer":
-        await manage("schedules.answer", { run: command.runId, action: command.action });
-        resourceChanged(command.pluginId, "scheduledRuns");
+      case "plugins.schedule.run":
+        // The engine's own record of this key: the same run again is the same run, never another.
+        await this.#call(
+          service.resourcesUpdate(
+            {
+              pluginId: command.pluginId,
+              change: {
+                action: "schedule.run",
+                schedule: command.schedule,
+                scheduleId: command.scheduleId,
+              },
+              key: createHash("sha256").update(creationKey).digest("hex"),
+            },
+            owner,
+          ),
+        );
+        resourceChanged(command.pluginId, "schedules", "scheduledRuns");
         return { type: command.type };
       case "plugins.workflow.start": {
         const run = EngineWorkflowRunSchema.parse(
@@ -2650,6 +2665,34 @@ export class PluginOwnerApi {
       settlementSessionId: sessionId,
     });
   }
+}
+
+/**
+ * The plugin commands whose effect admits an agent again where it is written (a publish, a
+ * placement, a connection, a share): every other agent's plugin command acts as the owner, its
+ * attempt recorded by the door under the last admission.
+ */
+export const pluginCommandsAdmittedAtEffect: ReadonlySet<string> = new Set([
+  "plugins.publish",
+  "plugins.remove",
+  "plugins.version.activate",
+  "plugins.share.grant",
+  "plugins.share.revoke",
+  "plugins.schedule.configure",
+  "plugins.connection.set",
+  "plugins.server.place",
+  "plugins.hosted.deploy",
+  "plugins.hosted.cancel",
+  "plugins.hosted.remove",
+  "plugins.server.start",
+  "plugins.server.stop",
+]);
+
+/** Linking an account is the person's own consent: only their session gives it. */
+function personSession(sessionId: string | null): string {
+  if (sessionId === null)
+    throw new OpensteerError({ code: "internal", message: "Linking an account needs the person" });
+  return sessionId;
 }
 
 export function isPluginCommand(command: { type: string }): command is PluginCommand {

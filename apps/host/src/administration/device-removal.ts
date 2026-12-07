@@ -3,7 +3,6 @@ import {
   DeviceIdSchema,
   RunnerIdSchema,
   type DeviceId,
-  type AuthenticatedSession,
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
@@ -147,7 +146,7 @@ export async function removeSignedDevice(
 }
 export async function signOutDeviceSession(
   dependencies: Dependencies,
-  session: AuthenticatedSession,
+  owner: UserId,
   sessionId: import("@opensteer/core").AuthSessionId,
   afterResponse?: (effect: () => void) => void,
 ) {
@@ -156,10 +155,9 @@ export async function signOutDeviceSession(
       .selectFrom("authSessions")
       .select("deviceId")
       .where("id", "=", sessionId)
-      .where("userId", "=", session.user.id)
+      .where("userId", "=", owner)
       .executeTakeFirst();
-    const remove = () =>
-      dependencies.store.revokeDeviceSession({ sessionId, userId: session.user.id });
+    const remove = () => dependencies.store.revokeDeviceSession({ sessionId, userId: owner });
     const runnerId = binding?.deviceId
       ? await dependencies.store.getDeviceSelfRunnerId(binding.deviceId)
       : null;

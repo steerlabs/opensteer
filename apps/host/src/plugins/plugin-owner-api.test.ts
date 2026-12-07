@@ -248,31 +248,15 @@ function setup(
     reviewAccountLink: vi.fn(async () => consent),
     linkAccount: vi.fn(async () => consent),
     unlinkAccount: vi.fn(async () => null),
-    manage: vi.fn(async (input: unknown, _context: unknown): Promise<unknown> => {
-      const { operation } = z.object({ operation: z.string() }).parse(input);
-      return operation === "schedules.answer"
-        ? {
-            id: "r1",
-            scheduleId: "schedule1",
-            app: "p0",
-            owner: "personal",
-            name: "w",
-            status: "denied",
-            scheduledAt: "2026-11-01T00:00:00.000Z",
-            startedAt: "2026-11-01T00:00:00.000Z",
-            finishedAt: "2026-11-01T00:00:00.000Z",
-            expiresAt: null,
-            requestId: null,
-            failure: null,
-          }
-        : {
-            id: "run1",
-            app: "p0",
-            version: "p0-v2",
-            workflow: "w",
-            status: "queued",
-            createdAt: "2026-11-01T00:00:00.000Z",
-          };
+    manage: vi.fn(async (_input: unknown, _context: unknown): Promise<unknown> => {
+      return {
+        id: "run1",
+        app: "p0",
+        version: "p0-v2",
+        workflow: "w",
+        status: "queued",
+        createdAt: "2026-11-01T00:00:00.000Z",
+      };
     }),
   };
   const store = {
@@ -470,7 +454,7 @@ it("publishes and manages a server through its registry identity", async () => {
     identity: {},
   } as unknown as CommandAuthority;
   const remove = { type: "plugins.remove", idempotencyKey: "agent-remove", pluginId } as const;
-  await expect(api.serverCommand(remove, authority)).resolves.toEqual({ type: "plugins.remove" });
+  await expect(api.agentCommand(remove, authority)).resolves.toEqual({ type: "plugins.remove" });
   expect(apps.delete).toHaveBeenLastCalledWith(
     { kind: "command", authority, command: remove },
     pluginId,
@@ -1167,16 +1151,10 @@ describe("the person's plugin API", () => {
     const result = await run(api, {
       type: "plugins.access.set",
       pluginId: "p0",
-      access: "read-only",
+      access: "off",
     });
-    expect(result).toEqual({ type: "plugins.access.set", access: "read-only" });
-    expect(store.setAccess).toHaveBeenCalledWith(ownerId, "p0", "read-only");
-    await run(api, {
-      type: "plugins.schedule.answer",
-      pluginId: "p0",
-      runId: "r1",
-      action: "decline",
-    });
+    expect(result).toEqual({ type: "plugins.access.set", access: "off" });
+    expect(store.setAccess).toHaveBeenCalledWith(ownerId, "p0", "off");
     await run(
       api,
       { type: "plugins.workflow.start", pluginId: "p0", workflow: "w", input: { a: 1 } },
@@ -1190,7 +1168,6 @@ describe("the person's plugin API", () => {
       accountId: "acc1",
     });
     expect(service.manage.mock.calls.map(([input, context]) => [input, context])).toEqual([
-      [{ operation: "schedules.answer", input: { run: "r1", action: "decline" } }, owner],
       [
         {
           operation: "workflowRuns.start",

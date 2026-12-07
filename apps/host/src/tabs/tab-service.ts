@@ -1541,12 +1541,13 @@ export class TabService implements TabServicePort {
     if (item?.kind !== "group") notFound();
     return { group: item.group, layout: visibleLayout };
   }
-  async deleteGroup(ownerId: UserId, groupId: TabGroupId, key: string, readmit?: TabReadmit) {
+  async deleteGroup(actor: TabActor, groupId: TabGroupId, key: string, readmit?: TabReadmit) {
+    const ownerId = owner(actor);
     const result = await this.options.store.deleteGroup(
       ownerId,
       groupId,
-      operationKey({ kind: "person", ownerId }, key),
-      this.#readmitting(this.#authorize({ kind: "person", ownerId }, [], [groupId]), readmit),
+      operationKey(actor, key),
+      this.#readmitting(this.#authorize(actor, [], [groupId]), readmit),
     );
     const meta = tabMutationMeta(result);
     if (!meta.replayed) {
@@ -1558,11 +1559,13 @@ export class TabService implements TabServicePort {
   }
   /** `readmit`: an approved proposal's last admission, run where a group's change is made. */
   async executeCommand(
-    ownerId: UserId,
+    /** The person by their id, or an agent the command door admitted, as its tab actor. */
+    by: UserId | TabActor,
     command: TabCommand,
     readmit?: TabReadmit,
   ): Promise<TabCommandResult> {
-    const actor = { kind: "person", ownerId } as const;
+    const actor: TabActor = typeof by === "string" ? { kind: "person", ownerId: by } : by;
+    const ownerId = owner(actor);
     switch (command.type) {
       case "tab.open":
         return {
@@ -1586,6 +1589,8 @@ export class TabService implements TabServicePort {
           ...(await this.#close(actor, command.tabIds, command.idempotencyKey)),
         };
       case "tab.activate":
+        // Bringing a tab to the person's own screen is theirs alone.
+        if (actor.kind !== "person") notFound();
         return {
           type: command.type,
           ...(await this.activate(ownerId, command.tabId, command.idempotencyKey)),
@@ -1605,7 +1610,7 @@ export class TabService implements TabServicePort {
       case "tab.group.delete":
         return {
           type: command.type,
-          ...(await this.deleteGroup(ownerId, command.groupId, command.idempotencyKey, readmit)),
+          ...(await this.deleteGroup(actor, command.groupId, command.idempotencyKey, readmit)),
         };
       case "tab.group.close":
         return {

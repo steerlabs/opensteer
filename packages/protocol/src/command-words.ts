@@ -117,7 +117,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.account.link": "Link an account to a plugin",
   "plugins.account.unlink": "Unlink an account from a plugin",
   "plugins.schedule.configure": "Change a plugin's schedule",
-  "plugins.schedule.answer": "Answer a plugin's scheduled run",
+  "plugins.schedule.run": "Run a plugin schedule now",
   "plugins.workflow.start": "Run a plugin workflow",
   "plugins.workflow.stop": "Stop a plugin workflow",
   "plugins.webhook.remove": "Remove a plugin webhook",

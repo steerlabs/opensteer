@@ -28,7 +28,6 @@ import {
 } from "@opensteer/protocol";
 import type { HostServerDependencies } from "../server.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
-import { settings } from "../mcp/tool-access.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { harnessView, requireMachineAccessManagement } from "./authority.js";
 import {
@@ -133,23 +132,9 @@ export class AdministrationService {
     await requirePersonalOwner(this.dependencies.store.database, caller.userId);
     return { userId: caller.userId };
   }
-  async authorize(caller: AdministrationCaller, command: AdministrationCommand) {
+  /** The owner only; what an agent may change is the command rule's, admitted at the door. */
+  async authorize(caller: AdministrationCaller, _command: AdministrationCommand) {
     await requirePersonalOwner(this.dependencies.store.database, caller.userId);
-    if (caller.kind === "person") return;
-    if (command.type === "iphone.screen.attach" || command.type === "iphone.screen.detach")
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "Screen driver setup requires the owner's signed-in session.",
-      });
-    if (command.type === "settings.idleCompaction.set")
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "Claude compaction preferences require the person",
-      });
-    // A name is what others see; it changes only when the person saves it.
-    if (command.type === "viewer.name.update")
-      throw new OpensteerError({ code: "forbidden", message: "Changing your name requires you" });
-    settings(caller, []);
   }
   async admitHarnessManagement(actor: AdministrationActor, environmentIdInput: string) {
     const environmentId = EnvironmentIdSchema.parse(environmentIdInput);
@@ -578,11 +563,6 @@ export class AdministrationService {
       }
       case "iphone.screen.attach":
       case "iphone.screen.detach": {
-        if (caller.kind !== "person" || !caller.sessionId)
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Screen driver setup requires the owner's signed-in session.",
-          });
         if (!dependencies.deviceDrivers)
           throw new OpensteerError({
             code: "conflict",
@@ -591,7 +571,10 @@ export class AdministrationService {
         const result = await new DeviceDriverService(
           dependencies.store,
           dependencies.deviceDrivers,
-        ).execute({ userId, sessionId: caller.sessionId }, command);
+        ).execute(
+          { userId, sessionId: caller.kind === "person" ? (caller.sessionId ?? null) : null },
+          command,
+        );
         await commitPersonalMutation(dependencies.store.database, async (_tx, mutation) =>
           mutation.bumpResource("machine"),
         );

@@ -3,7 +3,7 @@ import type { CommandActivityOf, CommandActivitySpan } from "../../commands/acti
 import { agentOperationCursor, listAgentOperations } from "@opensteer/database";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { ConnectionCaller } from "../agent-caller.js";
-import type { UserId } from "@opensteer/core";
+import type { AuthSessionId, UserId } from "@opensteer/core";
 import { OpensteerError } from "@opensteer/core";
 import {
   AgentConnectionConsentSchema,
@@ -601,6 +601,25 @@ export async function handleConnectionCommand(
   effects: ConnectionCommandEffects = {},
 ) {
   const session = requireOwner(context);
+  return connectionCommand(
+    oauth,
+    command,
+    { userId: session.user.id, sessionId: session.id },
+    effects,
+  );
+}
+
+/**
+ * A connection command as the owner: the person on their session, or an agent the command door
+ * admitted (`sessionId` null), which never reaches a consent, the person's own answer.
+ */
+export async function connectionCommand(
+  oauth: ConnectionOAuth,
+  command: ConnectionCommand,
+  owner: { readonly userId: UserId; readonly sessionId: AuthSessionId | null },
+  effects: ConnectionCommandEffects = {},
+) {
+  const session = { user: { id: owner.userId } };
   switch (command.type) {
     case "connection.revoke":
       // Authority ends when this commits; a retry still finishes stopping the lineage.
@@ -631,7 +650,9 @@ export async function handleConnectionCommand(
       await oauth.store.acknowledgeUncertain(session.user.id, command.connectionId);
       return { type: "connection.uncertain.acknowledge" as const };
     case "connection.authorize":
-      return oauth.decide(command, session.user.id, session.id);
+      if (owner.sessionId === null)
+        throw new OpensteerError({ code: "internal", message: "A consent is the person's answer" });
+      return oauth.decide(command, session.user.id, owner.sessionId);
     case "connection.intent.create":
       return {
         type: "connection.intent.create" as const,

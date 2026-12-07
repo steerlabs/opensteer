@@ -45,7 +45,6 @@ import { z } from "zod";
 import { agentCommandDoor } from "../../commands/agent-door.js";
 import {
   agentCommandScope,
-  agentRunsNow,
   dispatchCommand,
   type AgentCommandOutcome,
   type CommandAuthority,
@@ -106,7 +105,7 @@ export class CommandTools {
     return (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
       const row = commandRow(type) as CommandRow;
       if (!commandHolds(type, holder)) return [];
-      const { answer } = commandMark(type, { scope, mode }, this.#registry);
+      const { answer } = commandMark(type, { scope, mode });
       return [{ type, family: row.family, title: commandTitles[type], answer, mode, scope }];
     });
   }
@@ -130,8 +129,7 @@ export class CommandTools {
             reach: true,
             ownWork: true,
             ownLineage: true,
-          }).answer === "now" &&
-          agentRunsNow(row, setFaceIndex, this.#registry[found.type], found.scope);
+          }).answer === "now";
         if (canRunInOwnLineage) allowedSecretPaths = row.agentMaySet;
       }
       const schemas = commandInputSchemas(found.type, allowedSecretPaths);
@@ -782,24 +780,18 @@ function dropPath(node: unknown, path: readonly string[]): void {
   dropPath(properties[path[0]!], path.slice(1));
 }
 
-/** Why a listed command asks the person: by the rule, or because no agent handler exists yet. */
-export type CommandAskReason = "by rule" | "no agent handler yet";
-
 /**
  * How the listing marks one command for a caller: what dispatch will do, over its faces and over
- * a thing in and outside its own lineage. A `now` of the rule whose handler is still the
- * person's asks too, for its own reason, so a later step that adds the handler flips only that.
+ * a thing in and outside its own lineage. The rule alone decides; every `now` has its handler.
  */
 export function commandMark(
   type: CommandType,
   caller: { readonly scope: "everything" | "selected" | null; readonly mode: ThreadAccessMode },
-  registry: CommandRegistry,
   face?: number,
-): { readonly answer: Answer; readonly asks: readonly CommandAskReason[] } {
+): { readonly answer: Answer } {
   const row = commandRow(type) as CommandRow;
   const connection = caller.scope ? { grant: caller.scope } : null;
   const answers = new Set<"now" | "ask">();
-  const asks = new Set<CommandAskReason>();
   row.faces.forEach((_, index) => {
     if (face !== undefined && index !== face) return;
     for (const own of [true, false]) {
@@ -812,24 +804,10 @@ export function commandMark(
         // the rule takes the caller's own (your own agents' yes, a connection's no).
         ...(row.scope === "home" ? {} : { ownLineage: own }),
       });
-      if (rule.answer === "not_found") continue;
-      if (rule.answer === "ask") {
-        answers.add("ask");
-        asks.add("by rule");
-        continue;
-      }
-      // The one predicate dispatch uses: a rule's `now` runs at once only where agents can.
-      if (agentRunsNow(row, index, registry[type], caller.scope)) answers.add("now");
-      else {
-        answers.add("ask");
-        asks.add("no agent handler yet");
-      }
+      if (rule.answer !== "not_found") answers.add(rule.answer);
     }
   });
-  return {
-    answer: answers.size === 2 ? "now or ask" : answers.has("now") ? "now" : "ask",
-    asks: [...asks],
-  };
+  return { answer: answers.size === 2 ? "now or ask" : answers.has("now") ? "now" : "ask" };
 }
 
 /** What the door's answer reads as to the tool's caller. */

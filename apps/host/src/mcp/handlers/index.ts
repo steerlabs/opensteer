@@ -87,7 +87,35 @@ export function agentToolHandlers(options: {
         }
       : {}),
     tab_list: (c) => options.tabs.tab_list(c),
-    tab_open: (c) => options.tabs.tab_open(c),
+    // Opening a tab is the Home's `tab.open`, through the one door like every other caller's.
+    tab_open: async (c) => {
+      const outcome = await door().opensteer_command({
+        ...c,
+        input: { command: { type: "tab.open", target: c.input.target } },
+      });
+      const result =
+        outcome.status === "done"
+          ? outcome.result
+          : outcome.status === "answered" && outcome.outcome.status === "done"
+            ? outcome.outcome.result
+            : undefined;
+      const tab = (result as { readonly tab?: unknown } | undefined)?.tab;
+      if (tab) return { tab } as Awaited<ReturnType<AgentToolHandlers["tab_open"]>>;
+      if (outcome.status === "pending")
+        return {
+          status: "pending",
+          requestId: outcome.requestId,
+          ...("next" in outcome ? { next: outcome.next } : {}),
+        };
+      // The person's answer to the same call again: what it came to, never a tab it did not open.
+      return {
+        status:
+          outcome.status === "answered" && outcome.outcome.status === "unknown"
+            ? "unknown"
+            : "failed",
+        ...("requestId" in outcome ? { requestId: outcome.requestId } : {}),
+      };
+    },
     tab_close: (c) => options.tabs.tab_close(c),
     tab_organize: (c) => options.tabs.tab_organize(c),
     tab_group_update: (c) => options.tabs.tab_group_update(c),

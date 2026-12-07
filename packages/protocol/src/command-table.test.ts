@@ -10,7 +10,6 @@ import {
   effectClasses,
   redactToolArgumentsForStorage,
   type CommandResource,
-  type CommandStep,
   type CommandType,
 } from "./command-table.js";
 import {
@@ -28,13 +27,10 @@ import expected from "./command-table.rows.json" with { type: "json" };
 interface ExpectedFace {
   readonly when: string | null;
   readonly class: string;
-  readonly step?: string;
 }
 interface ExpectedRow {
   readonly type: string;
   readonly family: string;
-  readonly step: string;
-  readonly stepFor?: Readonly<Record<string, string>>;
   readonly faces: readonly ExpectedFace[];
   /** Where its handler's effect can be, read from the handler, with that line. */
   readonly effect?: {
@@ -47,7 +43,6 @@ interface ExpectedRow {
   };
 }
 const rows = expected.rows as readonly ExpectedRow[];
-const step = (value: string): CommandStep => (value === "—" ? "none" : (value as CommandStep));
 
 /** Every member of the command union, by its `type` literal; a type may have several variants. */
 function unionMembers(): Map<string, z.ZodObject[]> {
@@ -97,23 +92,10 @@ describe("the command table", () => {
         type: row.type,
         family: row.family,
       });
-      expect({ type: row.type, step: table.step }).toEqual({
-        type: row.type,
-        step: step(row.step),
-      });
-      const stepFor: Record<string, string> = {};
-      if (table.stepFor?.connections) Object.assign(stepFor, { c: "B", d: "B" });
-      if (table.stepFor?.selected) Object.assign(stepFor, { d: "B" });
-      expect({ type: row.type, stepFor }).toEqual({ type: row.type, stepFor: row.stepFor ?? {} });
       expect(
-        table.faces.map((face) => ({
-          class: face.also ? `${face.class} + ${face.also}` : face.class,
-          step: face.step ?? table.step,
-        })),
+        table.faces.map((face) => (face.also ? `${face.class} + ${face.also}` : face.class)),
         row.type,
-      ).toEqual(
-        row.faces.map((face) => ({ class: face.class, step: step(face.step ?? row.step) })),
-      );
+      ).toEqual(row.faces.map((face) => face.class));
       // Two faces are told apart by the input or, failing that, by the store.
       expect(table.faces.length > 1, row.type).toBe(table.face !== undefined);
     }
@@ -166,8 +148,6 @@ describe("the command table", () => {
     expect(classOf(schedule, { enabled: false })).toBe("narrow");
     expect(classOf("connection.authorize", { decision: { kind: "deny" } })).toBe("narrow");
     expect(classOf("connection.authorize", { decision: { kind: "approve" } })).toBe("widen-other");
-    expect(classOf("plugins.schedule.answer", { action: "decline" })).toBe("narrow");
-    expect(classOf("plugins.schedule.answer", { action: "accept" })).toBe("approve");
   });
 
   it("asks before an engine account sends what tasks say to another server", () => {
@@ -202,8 +182,8 @@ describe("the command table", () => {
     };
     expect(faceOf("trigger.create", { input: {} }).fullAccess).toBe(true);
     expect(faceOf("trigger.update", { input: { script: {} } }).fullAccess).toBe(true);
-    // Today's tool refuses a Supervised agent even a rename (D0a).
-    expect(faceOf("trigger.update", { input: { name: "New" } }).fullAccess).toBe(true);
+    // A rename registers no code: the mode decides it, as any other change of the agent's own.
+    expect(faceOf("trigger.update", { input: { name: "New" } }).fullAccess).toBeUndefined();
   });
 
   it("returns an agent nothing a secret or identity command hands out, and names changes in the Home's words", () => {

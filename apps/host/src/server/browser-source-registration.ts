@@ -90,6 +90,21 @@ export function isBrowserSourceCommand(command: HostApiCommand): command is Brow
   );
 }
 
+/** A paired Chrome's name or its removal, as the owner: the person, or an agent the door admitted. */
+export async function ownerBrowserSourceCommand(
+  options: Pick<BrowserSourceRpcOptions, "service">,
+  ownerId: UserId,
+  command: Extract<
+    BrowserSourceCommand,
+    { type: "browser.source.rename" | "browser.source.revoke" }
+  >,
+): Promise<HostApiCommandOutput> {
+  if (command.type === "browser.source.rename")
+    await options.service.renameSource({ ownerId, sourceId: command.sourceId, name: command.name });
+  else await options.service.revokeSource({ ownerId, sourceId: command.sourceId });
+  return { type: command.type };
+}
+
 export async function handleBrowserSourceCommand(
   options: BrowserSourceRpcOptions,
   command: BrowserSourceCommand,
@@ -103,15 +118,8 @@ export async function handleBrowserSourceCommand(
         pairing: await createPairing(options, ownerId, command.replaceSourceId ?? null),
       };
     case "browser.source.rename":
-      await options.service.renameSource({
-        ownerId,
-        sourceId: command.sourceId,
-        name: command.name,
-      });
-      return { type: command.type };
     case "browser.source.revoke":
-      await options.service.revokeSource({ ownerId, sourceId: command.sourceId });
-      return { type: command.type };
+      return ownerBrowserSourceCommand(options, ownerId, command);
     case "browser.site.remove":
       await options.service.removeSite({
         ownerId,

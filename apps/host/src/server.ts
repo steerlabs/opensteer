@@ -1,3 +1,4 @@
+import { isOwnerCoreCommand, type OwnerCoreCommand } from "./commands/owner-commands.js";
 import { commandActivity } from "./commands/activity.js";
 import type { CommandProposal } from "./commands/actor.js";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
@@ -5,10 +6,13 @@ import { registerStandardCdpRoute } from "./browser/standard-cdp-route.js";
 import { standardCdpConnectPrefix } from "./browser/standard-cdp-tickets.js";
 import { standardCdpMessageMaxBytes } from "@opensteer/protocol/standard-cdp";
 import { registerPluginWebhookRoutes } from "./plugins/plugin-webhook-routes.js";
-import { registerPluginOAuthRoutes } from "./plugins/plugin-oauth-routes.js";
+import {
+  ownerPluginOAuthCommand,
+  registerPluginOAuthRoutes,
+} from "./plugins/plugin-oauth-routes.js";
 import { recordPluginApprovalDevice } from "./plugins/plugin-approval-device.js";
 import { withClientSendKeys } from "./threads/client-send-keys.js";
-import type { MessageId } from "@opensteer/core";
+import type { AuthSessionId, MessageId, UserId } from "@opensteer/core";
 import { createPersonalReads } from "./server/personal-reads.js";
 import { PersonalResources } from "./server/personal-resources.js";
 import {
@@ -71,6 +75,7 @@ import {
   mcpResourcePath,
   registerConnectionRoutes,
   createConnectionRpcHandlers,
+  connectionCommand,
   handleConnectionCommand,
   isConnectionCommand,
   connectionRouteLimits,
@@ -315,7 +320,11 @@ import type { IntegrationAuthAttemptLifecycle } from "./access/integration-auth-
 import { registerIntegrationAuthorizationRoutes } from "./access/integration-authorization-routes.js";
 import type { DeviceService } from "./devices/device-service.js";
 import type { AccessRequests } from "./devices/access-requests.js";
-import { createDeviceRpcHandlers, type DeviceRpcOptions } from "./devices/device-routes.js";
+import {
+  createDeviceRpcHandlers,
+  deviceCommand,
+  type DeviceRpcOptions,
+} from "./devices/device-routes.js";
 import type { LocalServerService } from "./local-servers/local-server-service.js";
 import type { LocalServerRegistry } from "./local-servers/local-server-registry.js";
 import type { LocalBootstrapService } from "./runtime/local-bootstrap.js";
@@ -326,6 +335,7 @@ import {
 } from "./runtime/machines.js";
 import {
   createBrowserSourceRpcHandlers,
+  ownerBrowserSourceCommand,
   registerBrowserSourceWire,
   setBrowserSourceExtensionCors,
   type BrowserSourceRpcOptions,
@@ -406,6 +416,8 @@ export interface HostServerDependencies {
   readonly commandRequests?: import("./commands/requests.js").CommandRequestService;
   /** Hands the agents' state tool the person's read handlers once they are built. */
   readonly personReads?: (handlers: Readonly<Record<string, unknown>>) => void;
+  /** Hands the agents' command door the owner's commands it runs for an admitted agent. */
+  readonly ownerCommands?: (run: import("./commands/owner-commands.js").OwnerCommandRun) => void;
   /** The owner's plugin API; personal Hosts only. */
   readonly plugins?: import("./plugins/plugin-owner-api.js").PluginOwnerApi;
   /** Coarse telemetry relay to an attached Desktop supervisor; personal Hosts only. */
@@ -1176,13 +1188,13 @@ export async function createHostServer(
    * Deployment-owned Runner has no such person to defer to.
    */
   const admitAmbientDestructiveAction = async (
-    session: Awaited<ReturnType<HostAuthenticator["authenticateSession"]>>,
+    userId: UserId,
     environmentId: EnvironmentId,
     stateKind: HarnessInstanceStateKind,
   ): Promise<void> => {
     if (stateKind !== "ambient") return;
     const runnerOwner = await dependencies.store.environmentRunnerOwner(environmentId);
-    if (runnerOwner === null || runnerOwner === session.user.id) return;
+    if (runnerOwner === null || runnerOwner === userId) return;
     throw new OpensteerError({
       code: "forbidden",
       message:
@@ -1191,20 +1203,17 @@ export async function createHostServer(
   };
 
   /** Resolves one work location and applies its profile-management authority. */
-  const admitHarnessManagement = async (
-    session: Awaited<ReturnType<HostAuthenticator["authenticateSession"]>>,
-    environmentIdInput: string,
-  ) => {
-    return administration.admitHarnessManagement({ userId: session.user.id }, environmentIdInput);
+  const admitHarnessManagement = async (userId: UserId, environmentIdInput: string) => {
+    return administration.admitHarnessManagement({ userId }, environmentIdInput);
   };
 
   /** Resolves the work location and settles, in one place for all three
    * methods, whether this person is entitled to sign an AI engine in on it. */
   const admitHarnessAuthentication = async (
-    session: Awaited<ReturnType<HostAuthenticator["authenticateSession"]>>,
+    userId: UserId,
     params: { readonly environmentId: string; readonly harnessInstanceId: string },
   ): Promise<Awaited<ReturnType<typeof managedHarnessAuthenticationTarget>>> => {
-    const environment = await admitHarnessManagement(session, params.environmentId);
+    const environment = await admitHarnessManagement(userId, params.environmentId);
     return await managedHarnessAuthenticationTarget(dependencies.store, params, environment);
   };
 
@@ -1668,7 +1677,7 @@ export async function createHostServer(
     "automaticModels.get": async (_input, context) =>
       rpcSuccess(await readAutomaticModelPreview(dependencies, requireRpcSession(context).user.id)),
     "harness.authentication.get": async (input, context) => {
-      const target = await admitHarnessAuthentication(requireRpcSession(context), input);
+      const target = await admitHarnessAuthentication(requireRpcSession(context).user.id, input);
       const envelope = await harnessAuthenticationCoordinator.read(
         target,
         AbortSignal.timeout(30_000),
@@ -1677,7 +1686,7 @@ export async function createHostServer(
       return rpcSuccess(envelope);
     },
     "harness.catalog.refresh": async (input, context) => {
-      const target = await admitHarnessAuthentication(requireRpcSession(context), input);
+      const target = await admitHarnessAuthentication(requireRpcSession(context).user.id, input);
       if (!dependencies.runners.identityForEnvironment(target.environment.id)) {
         throw new OpensteerError({
           code: "conflict",
@@ -1710,7 +1719,7 @@ export async function createHostServer(
     },
     "harness.modelServers.discover": async (input, context) => {
       const environment = await admitHarnessManagement(
-        requireRpcSession(context),
+        requireRpcSession(context).user.id,
         input.environmentId,
       );
       if (input.address !== undefined && !parseHttpEndpointBaseUrl(input.address)) {
@@ -1959,6 +1968,437 @@ export async function createHostServer(
     | "references.resolve"
   >;
 
+  /**
+   * The core commands an agent the command door admitted may run, as the owner: the person's own
+   * code for them, with the person's session where they have one (`sessionId` null for an agent).
+   * The door records an agent's attempt under its last admission before this runs.
+   */
+  const ownerCoreCommand = async (
+    owner: {
+      readonly userId: UserId;
+      readonly sessionId: AuthSessionId | null;
+      readonly afterResponse?: ((effect: () => void) => void) | undefined;
+    },
+    command: OwnerCoreCommand,
+  ): Promise<HostApiCommandOutput> => {
+    const userId = owner.userId;
+    switch (command.type) {
+      case "settings.plugin.enabled.set": {
+        const result = await dependencies.integrations.devices.store.settings.setEnabled(
+          userId,
+          command,
+        );
+        if (command.enabled) dependencies.personalTelemetry?.emitFeature("plugin");
+        return result;
+      }
+      case "assignment.cancel": {
+        const result = await dependencies.commands.cancelAssignment({
+          assignmentId: command.assignmentId,
+          requestedBy: userId,
+          idempotencyKey: command.idempotencyKey,
+        });
+        return {
+          assignment: result.assignment,
+          type: command.type,
+          wasDuplicate: result.wasDuplicate,
+        };
+      }
+      case "thread.icon.set": {
+        const thread = await dependencies.store.getThreadForOwner(command.threadId, userId);
+        if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
+        return {
+          ...(await dependencies.commands.setThreadIcon({
+            idempotencyKey: command.idempotencyKey,
+            requestedBy: userId,
+            threadId: command.threadId,
+            icon: command.icon,
+          })),
+          type: command.type,
+        };
+      }
+      case "thread.access.update": {
+        const thread = await dependencies.store.getThreadForOwner(command.threadId, userId);
+        if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
+        const harness = await dependencies.store.getHarnessInstance(thread.harnessInstanceId);
+        if (harness) {
+          assertAccessModeEnforceable(
+            dependencies.runners,
+            thread.environmentId,
+            harness.driverKind,
+            command.accessMode,
+          );
+        }
+        const result = await dependencies.commands.updateThreadAccessMode({
+          accessMode: command.accessMode,
+          requestedBy: userId,
+          threadId: command.threadId,
+        });
+        if (!threadAccessModeAtMost(thread.accessMode, result.thread.accessMode)) {
+          dependencies.browser.lowerStandardCdpTaskMode(command.threadId, result.thread.accessMode);
+          await dependencies.agentOperations?.lowerTaskMode?.(
+            command.threadId,
+            result.thread.accessMode,
+          );
+        }
+        return { ...result, type: command.type };
+      }
+      case "node.stop": {
+        const result = await dependencies.commands.stopNode({ ...command, requestedBy: userId });
+        return { type: command.type, wasDuplicate: result.wasDuplicate };
+      }
+      case "agent.session.stop": {
+        if (!dependencies.agentOperations)
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Connected agents' direct work is unavailable on this Home.",
+          });
+        const result = await dependencies.agentOperations.stopSession({
+          ownerUserId: userId,
+          threadId: command.threadId,
+          sessionId: command.agentSessionId,
+        });
+        return { ended: result.ended, type: command.type };
+      }
+
+      case "harness.create": {
+        const environment = await admitHarnessManagement(userId, command.environmentId);
+        const runner = dependencies.runners.identityForEnvironment(environment.id);
+        if (!runner) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Reconnect this work location before adding an AI engine",
+            retryable: true,
+          });
+        }
+        const agents = runner.modules.agents;
+        if (!agents) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This work location does not run AI engines",
+          });
+        }
+        const driver = agents.harnessDrivers.find(
+          ({ driverKind }) => driverKind === command.driverKind,
+        );
+        if (!driver) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This AI engine is not installed on the selected work location",
+          });
+        }
+        if (driver.readiness === "unavailable") {
+          throw new OpensteerError({
+            code: "conflict",
+            message: `This AI engine cannot run on the selected work location: ${driver.reason}`,
+          });
+        }
+        // The engine's declaration is the only authority on what an account of
+        // it may be. The Host never carries a list of its own: it finds the
+        // source the person chose in what the Runner advertised, and refuses
+        // anything the declaration does not cover.
+        const source = driver.sources.find(({ sourceId }) => sourceId === command.sourceId);
+        if (!source) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This AI engine does not offer that source here",
+          });
+        }
+        if (!source.stateKinds.includes(command.stateKind)) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: `${source.label} accounts only support ${source.stateKinds.join(" or ")} AI engine state`,
+          });
+        }
+        const harness = await dependencies.store.createHarnessInstance({
+          config: validatedHarnessSourceConfig(source, command.config),
+          driverKind: command.driverKind,
+          environmentId: environment.id,
+          idempotency: { key: command.idempotencyKey, requestedBy: userId },
+          name: command.name,
+          sourceId: source.sourceId,
+          stateKind: command.stateKind,
+        });
+        harnessCatalogReconciliations.schedule(environment.id, [harness.id]);
+        const hasConfig =
+          typeof harness.config === "object" &&
+          harness.config !== null &&
+          Object.keys(harness.config).length > 0;
+        if (
+          (harness.stateKind === "ambient" || hasConfig) &&
+          dependencies.personalTelemetry?.markHarnessLinked(harness.id)
+        ) {
+          dependencies.personalTelemetry.emit({
+            name: "ai_account_linked",
+            properties: {
+              driverKind: normalizeTelemetryDriverKind(harness.driverKind),
+              provider: normalizeTelemetryProvider(harness.sourceId, harness.driverKind),
+              stateKind: harness.stateKind,
+            },
+          });
+        }
+        return { harness: harnessView(harness), type: command.type };
+      }
+      case "harness.update": {
+        const environment = await admitHarnessManagement(userId, command.environmentId);
+        const runner = dependencies.runners.identityForEnvironment(environment.id);
+        if (!runner) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Reconnect this work location before updating its AI engine",
+            retryable: true,
+          });
+        }
+        const advertised = runner.modules.agents?.harnessDrivers.find(
+          (driver) => driver.driverKind === command.driverKind,
+        );
+        const installation = advertised?.installation;
+        if (!installation) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This Runner does not support installed AI engine updates",
+          });
+        }
+        if (installation.update === "manual") {
+          throw new OpensteerError({
+            code: "conflict",
+            message:
+              installation.detail ?? "Update this AI engine with the tool that installed it.",
+          });
+        }
+        const harnesses = await dependencies.store.listHarnessInstances({
+          environmentIds: [environment.id],
+        });
+        for (const harness of harnesses) {
+          if (
+            harness.driverKind !== command.driverKind ||
+            (installation.scope === "ambient" && harness.stateKind !== "ambient")
+          )
+            continue;
+          await assertHarnessIsIdle(environment.id, harness.id, "updating it");
+        }
+        if (
+          harnessAuthenticationCoordinator.hasPendingAttemptForDriver(
+            environment.id,
+            command.driverKind,
+          )
+        ) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This AI engine is signing in. Finish or cancel sign-in before updating.",
+            retryable: true,
+          });
+        }
+        const commandId = harnessUpdateCommandId(
+          userId,
+          environment.id,
+          command.driverKind,
+          command.idempotencyKey,
+        );
+        await dependencies.runners.dispatch(
+          {
+            commandId: CommandIdSchema.parse(commandId),
+            correlationId: CorrelationIdSchema.parse(commandId),
+            driverKind: command.driverKind,
+            environmentId: environment.id,
+            type: "harness.update",
+          },
+          AbortSignal.timeout(30_000),
+        );
+        const current = dependencies.runners
+          .identityForEnvironment(environment.id)
+          ?.modules.agents?.harnessDrivers.find(
+            (driver) => driver.driverKind === command.driverKind,
+          )?.installation;
+        return {
+          installation:
+            current?.update === "updating"
+              ? current
+              : { ...installation, update: "updating" as const },
+          type: command.type,
+        };
+      }
+      case "harness.delete": {
+        const environment = await admitHarnessManagement(userId, command.environmentId);
+        const current = await dependencies.store.getHarnessInstance(command.harnessInstanceId);
+        if (!current || current.environmentId !== environment.id) {
+          throw new OpensteerError({ code: "not_found", message: "AI engine not found" });
+        }
+        await admitAmbientDestructiveAction(userId, environment.id, current.stateKind);
+        if (!dependencies.runners.identityForEnvironment(environment.id)) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Reconnect this work location before removing an AI engine",
+            retryable: true,
+          });
+        }
+        await dependencies.store.removeHarnessInstance(environment.id, command.harnessInstanceId);
+        await harnessAuthenticationCoordinator.remove(
+          {
+            environment: { id: environment.id, kind: environment.kind },
+            harness: harnessInspectionDefinition(current),
+          },
+          AbortSignal.timeout(30_000),
+        );
+        harnessCatalogReconciliations.schedule(environment.id, []);
+        return { type: command.type };
+      }
+      case "harness.authentication.cancel": {
+        const target = await admitHarnessAuthentication(userId, {
+          environmentId: command.environmentId,
+          harnessInstanceId: command.harnessInstanceId,
+        });
+        return {
+          ...(await harnessAuthenticationCoordinator.cancel(target, AbortSignal.timeout(30_000))),
+          type: command.type,
+        };
+      }
+      case "harness.authentication.logout": {
+        const target = await admitHarnessAuthentication(userId, {
+          environmentId: command.environmentId,
+          harnessInstanceId: command.harnessInstanceId,
+        });
+        await admitAmbientDestructiveAction(
+          userId,
+          target.environment.id,
+          target.harness.stateKind,
+        );
+        await assertLogoutAvailable(dependencies.store, target, command.connectionSlot);
+        await assertHarnessIsIdle(target.environment.id, target.harness.id, "signing it out");
+        const envelope = await harnessAuthenticationCoordinator.logout(
+          target,
+          AbortSignal.timeout(30_000),
+          command.connectionSlot,
+        );
+        await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
+        harnessCatalogReconciliations.schedule(target.environment.id, [target.harness.id]);
+        return { ...envelope, type: command.type };
+      }
+      case "machine.access.update": {
+        const deviceId =
+          "deviceId" in command
+            ? command.deviceId
+            : await dependencies.store.requireSelfDeviceId(command.runnerId);
+        const ownership = (await dependencies.store.effectiveDeviceOwners([deviceId])).get(
+          deviceId,
+        );
+        if (!ownership || !machineIsManagedBy(ownership, userId))
+          throw new OpensteerError({
+            code: "forbidden",
+            message: "Only this Device's owner can change access.",
+          });
+        const runnerId = await dependencies.store.getDeviceSelfRunnerId(deviceId);
+        const change = async () => {
+          const result = await dependencies.store.updateDeviceAccessPolicy({
+            deviceId,
+            ownerId: userId,
+            allowDeployment: true,
+            expectedRevision: command.expectedRevision,
+            policy: command.policy,
+            idempotency: { key: command.idempotencyKey, requestedBy: userId },
+            ...("runnerId" in command ? { legacyRunnerId: command.runnerId } : {}),
+            ...("requestReview" in command && command.requestReview
+              ? { requestReview: command.requestReview }
+              : {}),
+          });
+          if (result.outcome === "updated" && !result.replayed) {
+            if (runnerId && result.changed.shell)
+              await dependencies.shellControl.endMachineSessions(runnerId, "policy-changed");
+            if (runnerId && result.changed.browser && !deviceAccess(command.policy).browser)
+              await dependencies.browser.disableAgentAccess(runnerId);
+            if (result.changed.apps && !deviceAccess(command.policy).apps) {
+              await dependencies.computerApps.disableAgentAccess(deviceId);
+            }
+            // Runs held while the computer's Agents switch was off are offered again.
+            if (result.changed.agents) dependencies.wakeDispatch?.();
+            await dependencies.deviceAsks?.reconcileDevice(deviceId);
+          }
+          return result;
+        };
+        const enterRunner = () =>
+          runnerId
+            ? dependencies.shellControl.withMachineAdmission(runnerId, () =>
+                dependencies.computerApps.withRunnerAdmission(runnerId, () =>
+                  dependencies.browser.withRunnerAdmission(runnerId, change),
+                ),
+              )
+            : change();
+        const result = await dependencies.computerApps.withDeviceAdmissions(
+          [deviceId],
+          enterRunner,
+        );
+        if (result.outcome === "conflict")
+          return { outcome: "conflict" as const, type: command.type };
+        return { outcome: "updated" as const, revision: result.revision, type: command.type };
+      }
+      case "personal.remoteAccess.request": {
+        const administration = dependencies.personalRemoteAccess?.service.administration;
+        if (!administration)
+          throw new OpensteerError({
+            code: "not_found",
+            message: "Personal remote access is unavailable",
+          });
+        const operation = await administration.request(
+          { user: { id: userId }, ...(owner.sessionId ? { id: owner.sessionId } : {}) },
+          command.intent,
+          command.idempotencyKey,
+        );
+        owner.afterResponse?.(() => administration.release(operation.id));
+        return { type: command.type, operation };
+      }
+      case "session.revoke":
+        await signOutDeviceSession(dependencies, userId, command.sessionId, owner.afterResponse);
+        return { type: command.type };
+      case "runner.enrollment.retire": {
+        // Only the enrollment's own owner reaches it; anyone else is told it
+        // does not exist.
+        const state = await dependencies.store.retireRunnerEnrollment({
+          enrollmentId: command.enrollmentId,
+          ownerId: userId,
+        });
+        return { state, type: command.type };
+      }
+      case "browser.session.start": {
+        if (command.input.threadId) {
+          const thread = await dependencies.store.getThreadForOwner(command.input.threadId, userId);
+          if (!thread) {
+            throw new OpensteerError({
+              code: "not_found",
+              message: "Browser conversation not found.",
+            });
+          }
+        }
+        const start = {
+          ...(command.input.threadId ? { threadId: command.input.threadId } : {}),
+          ...(command.input.initialUrl === undefined
+            ? {}
+            : { initialUrl: command.input.initialUrl }),
+          ownerId: userId,
+          ...(command.input.placement === undefined ? {} : { placement: command.input.placement }),
+          reuseExisting: command.input.reuseExisting,
+          ...(command.input.viewport === undefined ? {} : { viewport: command.input.viewport }),
+        };
+        const result = await dependencies.browser.start(
+          "profileId" in command.input
+            ? { ...start, profileId: command.input.profileId }
+            : { ...start, fresh: true },
+          { typed: false },
+        );
+        dependencies.personalTelemetry?.emitFeature("browser");
+        return { ...result, type: command.type };
+      }
+      case "browser.session.close":
+        await dependencies.browser.stop(userId, BrowserSessionIdSchema.parse(command.sessionId));
+        return { type: command.type };
+      case "browser.pool.restart":
+        await dependencies.browser.restartPooledBrowser(
+          userId,
+          command.runnerId as RunnerId,
+          command.idempotencyKey,
+        );
+        return { type: command.type };
+    }
+  };
+
   const executeCoreCommand = async (
     command: CoreCommand,
     context: HostApiServerContext,
@@ -1999,15 +2439,12 @@ export async function createHostServer(
         command,
         context.afterResponse,
       );
+    if (isOwnerCoreCommand(command))
+      return ownerCoreCommand(
+        { userId, sessionId: session.id, afterResponse: context.afterResponse },
+        command,
+      );
     switch (command.type) {
-      case "settings.plugin.enabled.set": {
-        const result = await dependencies.integrations.devices.store.settings.setEnabled(
-          userId,
-          command,
-        );
-        if (command.enabled) dependencies.personalTelemetry?.emitFeature("plugin");
-        return result;
-      }
       case "thread.visit": {
         const visit = await dependencies.store.notificationState.visit({
           threadId: command.threadId,
@@ -2063,18 +2500,6 @@ export async function createHostServer(
       case "thread.create":
         return threadService.create({ kind: "person", userId }, command);
 
-      case "assignment.cancel": {
-        const result = await dependencies.commands.cancelAssignment({
-          assignmentId: command.assignmentId,
-          requestedBy: userId,
-          idempotencyKey: command.idempotencyKey,
-        });
-        return {
-          assignment: result.assignment,
-          type: command.type,
-          wasDuplicate: result.wasDuplicate,
-        };
-      }
       case "thread.sendMessage": {
         const sent = await threadService.sendMessage(
           { kind: "person", userId },
@@ -2158,68 +2583,11 @@ export async function createHostServer(
           type: command.type,
         };
       }
-      case "thread.icon.set": {
-        const thread = await dependencies.store.getThreadForOwner(command.threadId, userId);
-        if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
-        return {
-          ...(await dependencies.commands.setThreadIcon({
-            idempotencyKey: command.idempotencyKey,
-            requestedBy: userId,
-            threadId: command.threadId,
-            icon: command.icon,
-          })),
-          type: command.type,
-        };
-      }
-      case "thread.access.update": {
-        const thread = await dependencies.store.getThreadForOwner(command.threadId, userId);
-        if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
-        const harness = await dependencies.store.getHarnessInstance(thread.harnessInstanceId);
-        if (harness) {
-          assertAccessModeEnforceable(
-            dependencies.runners,
-            thread.environmentId,
-            harness.driverKind,
-            command.accessMode,
-          );
-        }
-        const result = await dependencies.commands.updateThreadAccessMode({
-          accessMode: command.accessMode,
-          requestedBy: userId,
-          threadId: command.threadId,
-        });
-        if (!threadAccessModeAtMost(thread.accessMode, result.thread.accessMode)) {
-          dependencies.browser.lowerStandardCdpTaskMode(command.threadId, result.thread.accessMode);
-          await dependencies.agentOperations?.lowerTaskMode?.(
-            command.threadId,
-            result.thread.accessMode,
-          );
-        }
-        return { ...result, type: command.type };
-      }
-      case "node.stop": {
-        const result = await dependencies.commands.stopNode({ ...command, requestedBy: userId });
-        return { type: command.type, wasDuplicate: result.wasDuplicate };
-      }
       case "run.interrupt":
         return {
           ...(await threadService.interrupt({ kind: "person", userId }, command)),
           type: command.type,
         };
-      case "agent.session.stop": {
-        if (!dependencies.agentOperations)
-          throw new OpensteerError({
-            code: "conflict",
-            message: "Connected agents' direct work is unavailable on this Home.",
-          });
-        const result = await dependencies.agentOperations.stopSession({
-          ownerUserId: userId,
-          threadId: command.threadId,
-          sessionId: command.agentSessionId,
-        });
-        return { ended: result.ended, type: command.type };
-      }
-
       case "request.respond": {
         const expectedRevision = command.expectedRevision;
         if (expectedRevision === undefined)
@@ -2379,165 +2747,8 @@ export async function createHostServer(
         }
         return { type: command.type };
       }
-      case "harness.create": {
-        const environment = await admitHarnessManagement(session, command.environmentId);
-        const runner = dependencies.runners.identityForEnvironment(environment.id);
-        if (!runner) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "Reconnect this work location before adding an AI engine",
-            retryable: true,
-          });
-        }
-        const agents = runner.modules.agents;
-        if (!agents) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "This work location does not run AI engines",
-          });
-        }
-        const driver = agents.harnessDrivers.find(
-          ({ driverKind }) => driverKind === command.driverKind,
-        );
-        if (!driver) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "This AI engine is not installed on the selected work location",
-          });
-        }
-        if (driver.readiness === "unavailable") {
-          throw new OpensteerError({
-            code: "conflict",
-            message: `This AI engine cannot run on the selected work location: ${driver.reason}`,
-          });
-        }
-        // The engine's declaration is the only authority on what an account of
-        // it may be. The Host never carries a list of its own: it finds the
-        // source the person chose in what the Runner advertised, and refuses
-        // anything the declaration does not cover.
-        const source = driver.sources.find(({ sourceId }) => sourceId === command.sourceId);
-        if (!source) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "This AI engine does not offer that source here",
-          });
-        }
-        if (!source.stateKinds.includes(command.stateKind)) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: `${source.label} accounts only support ${source.stateKinds.join(" or ")} AI engine state`,
-          });
-        }
-        const harness = await dependencies.store.createHarnessInstance({
-          config: validatedHarnessSourceConfig(source, command.config),
-          driverKind: command.driverKind,
-          environmentId: environment.id,
-          idempotency: { key: command.idempotencyKey, requestedBy: userId },
-          name: command.name,
-          sourceId: source.sourceId,
-          stateKind: command.stateKind,
-        });
-        harnessCatalogReconciliations.schedule(environment.id, [harness.id]);
-        const hasConfig =
-          typeof harness.config === "object" &&
-          harness.config !== null &&
-          Object.keys(harness.config).length > 0;
-        if (
-          (harness.stateKind === "ambient" || hasConfig) &&
-          dependencies.personalTelemetry?.markHarnessLinked(harness.id)
-        ) {
-          dependencies.personalTelemetry.emit({
-            name: "ai_account_linked",
-            properties: {
-              driverKind: normalizeTelemetryDriverKind(harness.driverKind),
-              provider: normalizeTelemetryProvider(harness.sourceId, harness.driverKind),
-              stateKind: harness.stateKind,
-            },
-          });
-        }
-        return { harness: harnessView(harness), type: command.type };
-      }
-      case "harness.update": {
-        const environment = await admitHarnessManagement(session, command.environmentId);
-        const runner = dependencies.runners.identityForEnvironment(environment.id);
-        if (!runner) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "Reconnect this work location before updating its AI engine",
-            retryable: true,
-          });
-        }
-        const advertised = runner.modules.agents?.harnessDrivers.find(
-          (driver) => driver.driverKind === command.driverKind,
-        );
-        const installation = advertised?.installation;
-        if (!installation) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "This Runner does not support installed AI engine updates",
-          });
-        }
-        if (installation.update === "manual") {
-          throw new OpensteerError({
-            code: "conflict",
-            message:
-              installation.detail ?? "Update this AI engine with the tool that installed it.",
-          });
-        }
-        const harnesses = await dependencies.store.listHarnessInstances({
-          environmentIds: [environment.id],
-        });
-        for (const harness of harnesses) {
-          if (
-            harness.driverKind !== command.driverKind ||
-            (installation.scope === "ambient" && harness.stateKind !== "ambient")
-          )
-            continue;
-          await assertHarnessIsIdle(environment.id, harness.id, "updating it");
-        }
-        if (
-          harnessAuthenticationCoordinator.hasPendingAttemptForDriver(
-            environment.id,
-            command.driverKind,
-          )
-        ) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "This AI engine is signing in. Finish or cancel sign-in before updating.",
-            retryable: true,
-          });
-        }
-        const commandId = harnessUpdateCommandId(
-          userId,
-          environment.id,
-          command.driverKind,
-          command.idempotencyKey,
-        );
-        await dependencies.runners.dispatch(
-          {
-            commandId: CommandIdSchema.parse(commandId),
-            correlationId: CorrelationIdSchema.parse(commandId),
-            driverKind: command.driverKind,
-            environmentId: environment.id,
-            type: "harness.update",
-          },
-          AbortSignal.timeout(30_000),
-        );
-        const current = dependencies.runners
-          .identityForEnvironment(environment.id)
-          ?.modules.agents?.harnessDrivers.find(
-            (driver) => driver.driverKind === command.driverKind,
-          )?.installation;
-        return {
-          installation:
-            current?.update === "updating"
-              ? current
-              : { ...installation, update: "updating" as const },
-          type: command.type,
-        };
-      }
       case "harness.install": {
-        const environment = await admitHarnessManagement(session, command.environmentId);
+        const environment = await admitHarnessManagement(userId, command.environmentId);
         const runner = dependencies.runners.identityForEnvironment(environment.id);
         if (!runner) {
           throw new OpensteerError({
@@ -2591,33 +2802,8 @@ export async function createHostServer(
           type: command.type,
         };
       }
-      case "harness.delete": {
-        const environment = await admitHarnessManagement(session, command.environmentId);
-        const current = await dependencies.store.getHarnessInstance(command.harnessInstanceId);
-        if (!current || current.environmentId !== environment.id) {
-          throw new OpensteerError({ code: "not_found", message: "AI engine not found" });
-        }
-        await admitAmbientDestructiveAction(session, environment.id, current.stateKind);
-        if (!dependencies.runners.identityForEnvironment(environment.id)) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "Reconnect this work location before removing an AI engine",
-            retryable: true,
-          });
-        }
-        await dependencies.store.removeHarnessInstance(environment.id, command.harnessInstanceId);
-        await harnessAuthenticationCoordinator.remove(
-          {
-            environment: { id: environment.id, kind: environment.kind },
-            harness: harnessInspectionDefinition(current),
-          },
-          AbortSignal.timeout(30_000),
-        );
-        harnessCatalogReconciliations.schedule(environment.id, []);
-        return { type: command.type };
-      }
       case "harness.authentication.begin": {
-        const target = await admitHarnessAuthentication(session, {
+        const target = await admitHarnessAuthentication(userId, {
           environmentId: command.environmentId,
           harnessInstanceId: command.harnessInstanceId,
         });
@@ -2651,7 +2837,7 @@ export async function createHostServer(
         return { ...envelope, type: command.type };
       }
       case "harness.authentication.submit": {
-        const target = await admitHarnessAuthentication(session, {
+        const target = await admitHarnessAuthentication(userId, {
           environmentId: command.environmentId,
           harnessInstanceId: command.harnessInstanceId,
         });
@@ -2680,18 +2866,8 @@ export async function createHostServer(
         }
         return { ...envelope, type: command.type };
       }
-      case "harness.authentication.cancel": {
-        const target = await admitHarnessAuthentication(session, {
-          environmentId: command.environmentId,
-          harnessInstanceId: command.harnessInstanceId,
-        });
-        return {
-          ...(await harnessAuthenticationCoordinator.cancel(target, AbortSignal.timeout(30_000))),
-          type: command.type,
-        };
-      }
       case "harness.authentication.browse": {
-        const target = await admitHarnessAuthentication(session, {
+        const target = await admitHarnessAuthentication(userId, {
           environmentId: command.environmentId,
           harnessInstanceId: command.harnessInstanceId,
         });
@@ -2706,27 +2882,6 @@ export async function createHostServer(
           type: command.type,
         };
       }
-      case "harness.authentication.logout": {
-        const target = await admitHarnessAuthentication(session, {
-          environmentId: command.environmentId,
-          harnessInstanceId: command.harnessInstanceId,
-        });
-        await admitAmbientDestructiveAction(
-          session,
-          target.environment.id,
-          target.harness.stateKind,
-        );
-        await assertLogoutAvailable(dependencies.store, target, command.connectionSlot);
-        await assertHarnessIsIdle(target.environment.id, target.harness.id, "signing it out");
-        const envelope = await harnessAuthenticationCoordinator.logout(
-          target,
-          AbortSignal.timeout(30_000),
-          command.connectionSlot,
-        );
-        await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
-        harnessCatalogReconciliations.schedule(target.environment.id, [target.harness.id]);
-        return { ...envelope, type: command.type };
-      }
       case "machine.session.bind":
         await deviceMembershipTurn(dependencies.store, () =>
           dependencies.store.bindDeviceSession({
@@ -2737,78 +2892,6 @@ export async function createHostServer(
           }),
         );
         return { type: command.type };
-      case "machine.access.update": {
-        const deviceId =
-          "deviceId" in command
-            ? command.deviceId
-            : await dependencies.store.requireSelfDeviceId(command.runnerId);
-        const ownership = (await dependencies.store.effectiveDeviceOwners([deviceId])).get(
-          deviceId,
-        );
-        if (!ownership || !machineIsManagedBy(ownership, userId))
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Only this Device's owner can change access.",
-          });
-        const runnerId = await dependencies.store.getDeviceSelfRunnerId(deviceId);
-        const change = async () => {
-          const result = await dependencies.store.updateDeviceAccessPolicy({
-            deviceId,
-            ownerId: userId,
-            allowDeployment: true,
-            expectedRevision: command.expectedRevision,
-            policy: command.policy,
-            idempotency: { key: command.idempotencyKey, requestedBy: userId },
-            ...("runnerId" in command ? { legacyRunnerId: command.runnerId } : {}),
-            ...("requestReview" in command && command.requestReview
-              ? { requestReview: command.requestReview }
-              : {}),
-          });
-          if (result.outcome === "updated" && !result.replayed) {
-            if (runnerId && result.changed.shell)
-              await dependencies.shellControl.endMachineSessions(runnerId, "policy-changed");
-            if (runnerId && result.changed.browser && !deviceAccess(command.policy).browser)
-              await dependencies.browser.disableAgentAccess(runnerId);
-            if (result.changed.apps && !deviceAccess(command.policy).apps) {
-              await dependencies.computerApps.disableAgentAccess(deviceId);
-            }
-            // Runs held while the computer's Agents switch was off are offered again.
-            if (result.changed.agents) dependencies.wakeDispatch?.();
-            await dependencies.deviceAsks?.reconcileDevice(deviceId);
-          }
-          return result;
-        };
-        const enterRunner = () =>
-          runnerId
-            ? dependencies.shellControl.withMachineAdmission(runnerId, () =>
-                dependencies.computerApps.withRunnerAdmission(runnerId, () =>
-                  dependencies.browser.withRunnerAdmission(runnerId, change),
-                ),
-              )
-            : change();
-        const result = await dependencies.computerApps.withDeviceAdmissions(
-          [deviceId],
-          enterRunner,
-        );
-        if (result.outcome === "conflict")
-          return { outcome: "conflict" as const, type: command.type };
-        return { outcome: "updated" as const, revision: result.revision, type: command.type };
-      }
-      case "personal.remoteAccess.request": {
-        const administration = dependencies.personalRemoteAccess?.service.administration;
-        if (!administration)
-          throw new OpensteerError({
-            code: "not_found",
-            message: "Personal remote access is unavailable",
-          });
-        const operation = await administration.request(
-          session,
-          command.intent,
-          command.idempotencyKey,
-        );
-        context.afterResponse?.(() => administration.release(operation.id));
-        return { type: command.type, operation };
-      }
       case "personal.remoteAccess.pairing.create": {
         const service = dependencies.personalRemoteAccess?.service;
         if (!service)
@@ -2858,9 +2941,6 @@ export async function createHostServer(
         service.administration.changed();
         return { type: command.type, access };
       }
-      case "session.revoke":
-        await signOutDeviceSession(dependencies, session, command.sessionId, context.afterResponse);
-        return { type: command.type };
       case "runner.enrollment.createLocal": {
         const enrollment = await dependencies.runnerAuthenticator.createEnrollment({
           ...(command.access ? { access: command.access } : {}),
@@ -2902,44 +2982,6 @@ export async function createHostServer(
           type: command.type,
         };
       }
-      case "runner.enrollment.retire": {
-        // Only the enrollment's own owner reaches it; anyone else is told it
-        // does not exist.
-        const state = await dependencies.store.retireRunnerEnrollment({
-          enrollmentId: command.enrollmentId,
-          ownerId: userId,
-        });
-        return { state, type: command.type };
-      }
-      case "browser.session.start": {
-        if (command.input.threadId) {
-          const thread = await dependencies.store.getThreadForOwner(command.input.threadId, userId);
-          if (!thread) {
-            throw new OpensteerError({
-              code: "not_found",
-              message: "Browser conversation not found.",
-            });
-          }
-        }
-        const start = {
-          ...(command.input.threadId ? { threadId: command.input.threadId } : {}),
-          ...(command.input.initialUrl === undefined
-            ? {}
-            : { initialUrl: command.input.initialUrl }),
-          ownerId: userId,
-          ...(command.input.placement === undefined ? {} : { placement: command.input.placement }),
-          reuseExisting: command.input.reuseExisting,
-          ...(command.input.viewport === undefined ? {} : { viewport: command.input.viewport }),
-        };
-        const result = await dependencies.browser.start(
-          "profileId" in command.input
-            ? { ...start, profileId: command.input.profileId }
-            : { ...start, fresh: true },
-          { typed: false },
-        );
-        dependencies.personalTelemetry?.emitFeature("browser");
-        return { ...result, type: command.type };
-      }
       case "tab.open":
       case "tab.reopen":
       case "tab.close":
@@ -2949,9 +2991,6 @@ export async function createHostServer(
       case "tab.group.delete":
       case "tab.group.close":
         return dependencies.tabs.executeCommand(userId, command, readmit);
-      case "browser.session.close":
-        await dependencies.browser.stop(userId, BrowserSessionIdSchema.parse(command.sessionId));
-        return { type: command.type };
       case "browser.session.dismiss":
         await dependencies.browser.dismissUnconfirmedSession(
           userId,
@@ -2963,13 +3002,6 @@ export async function createHostServer(
           userId,
           BrowserSurfaceIdSchema.parse(command.surfaceId),
           command.noticeId,
-        );
-        return { type: command.type };
-      case "browser.pool.restart":
-        await dependencies.browser.restartPooledBrowser(
-          userId,
-          command.runnerId as RunnerId,
-          command.idempotencyKey,
         );
         return { type: command.type };
     }
@@ -2989,7 +3021,7 @@ export async function createHostServer(
   const identityRpcHandlers = createIdentityRpcHandlers(
     dependencies.authenticator,
     (session, sessionId, afterResponse) =>
-      signOutDeviceSession(dependencies, session, sessionId, afterResponse),
+      signOutDeviceSession(dependencies, session.user.id, sessionId, afterResponse),
   );
 
   const hostApiHandlers: Parameters<typeof registerHostApi>[2] = {
@@ -3080,6 +3112,41 @@ export async function createHostServer(
   };
   // The agents' state tool reads what the person's apps read: these same handlers (AC1).
   dependencies.personReads?.(hostApiHandlers as never);
+  // The agents' command door runs the person's own code for these, as the owner (no session).
+  dependencies.ownerCommands?.(async (userId, command, idempotencyKey) => {
+    const owner = { userId, sessionId: null };
+    const output = await (async (): Promise<HostApiCommandOutput> => {
+      switch (command.kind) {
+        case "core":
+          return ownerCoreCommand(owner, command.command);
+        case "device":
+          return deviceCommand(deviceRpcOptions, command.command, {
+            ...owner,
+            requestId: idempotencyKey,
+          });
+        case "connection": {
+          if (!dependencies.connections)
+            throw new OpensteerError({
+              code: "not_found",
+              message: "Agent connections are unavailable.",
+            });
+          const result = await connectionCommand(
+            dependencies.connections,
+            command.command,
+            owner,
+            dependencies.connectionEffects,
+          );
+          dependencies.realtime.publishConnectionsChanged(userId);
+          return result as HostApiCommandOutput;
+        }
+        case "browser-source":
+          return ownerBrowserSourceCommand(browserSourceRpcOptions, userId, command.command);
+        case "plugin-oauth":
+          return ownerPluginOAuthCommand(dependencies.pluginOAuth, userId, command.command);
+      }
+    })();
+    return hostApi["commands.dispatch"].success.parse(output);
+  });
   registerHostApi(app, dependencies.authenticator, hostApiHandlers, {
     guardResponse: (input, context) => {
       return dependencies.realtime.guardRead(personalResponseScopes(input, context.session?.id));

@@ -299,12 +299,6 @@ export const configurePluginSchedule = (
     readonly enabled: boolean;
   },
 ) => command(client, "plugins.schedule.configure", input);
-export const answerPluginScheduledRun = (
-  client: PluginsHost,
-  pluginId: string,
-  runId: string,
-  action: "accept" | "decline",
-) => command(client, "plugins.schedule.answer", { pluginId, runId, action });
 export const startPluginWorkflow = (
   client: PluginsHost,
   pluginId: string,

@@ -469,7 +469,7 @@ describeStore("command Requests at the Home", (it) => {
         .propose({
           ownerUserId: f.userId,
           command: { idempotencyKey: randomUUID(), ...command } as unknown as HostApiCommand,
-          ask: { status: "ask", reason: "step" },
+          ask: { status: "ask", reason: "mode" },
           face: 0,
           proposer: {
             kind: "run",
@@ -599,7 +599,7 @@ describeStore("command Requests at the Home", (it) => {
     const proposed = await service.propose({
       ownerUserId: f.userId,
       command,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -668,7 +668,7 @@ describeStore("command Requests at the Home", (it) => {
           harnessInstanceId,
           name,
         } as unknown as HostApiCommand,
-        ask: { status: "ask", reason: "step" },
+        ask: { status: "ask", reason: "mode" },
         face: 0,
         proposer: {
           kind: "run",
@@ -763,7 +763,7 @@ describeStore("command Requests at the Home", (it) => {
       await service.propose({
         ownerUserId: f.userId,
         command: rename("Tree", "hin_00000000-0000-4000-8000-000000001101"),
-        ask: { status: "ask", reason: "step" },
+        ask: { status: "ask", reason: "mode" },
         face: 0,
         proposer: { kind: "run", name: "Claude Code", taskTitle: "Child", key: childKey },
         origin: { runId: f.run.id },
@@ -848,7 +848,7 @@ describeStore("command Requests at the Home", (it) => {
         harnessInstanceId: "hin_00000000-0000-4000-8000-000000001501",
         name: "Raced",
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -915,7 +915,7 @@ describeStore("command Requests at the Home", (it) => {
         harnessInstanceId: "hin_00000000-0000-4000-8000-000000001601",
         name: "Late",
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -982,7 +982,7 @@ describeStore("command Requests at the Home", (it) => {
         harnessInstanceId: "hin_00000000-0000-4000-8000-000000001401",
         name: "From a connection",
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -1966,7 +1966,7 @@ describeStore("command Requests at the Home", (it) => {
         idempotencyKey: randomUUID(),
         target: { kind: "page", url: "about:blank", guest: true },
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",
@@ -2833,7 +2833,7 @@ describeStore("command Requests at the Home", (it) => {
         idempotencyKey: randomUUID(),
         target: { kind: "page", url: "about:blank", guest: true },
       } as unknown as HostApiCommand,
-      ask: { status: "ask", reason: "step" },
+      ask: { status: "ask", reason: "mode" },
       face: 0,
       proposer: {
         kind: "connection",

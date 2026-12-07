@@ -228,6 +228,8 @@ export function laterBy(ms: number): LaterWork {
 
 export async function runCommandEffect<T>(input: {
   readonly row: CommandRow;
+  /** Record the attempt under the last admission even for a database-only effect. */
+  readonly record?: boolean;
   readonly attempts: CommandAttempts | undefined;
   readonly attempt: CommandAttemptInput;
   readonly readmit?: ((transaction: Kysely<DatabaseSchema>) => Promise<void>) | undefined;
@@ -237,7 +239,9 @@ export async function runCommandEffect<T>(input: {
 }): Promise<CommandEffectOutcome<T>> {
   const outside = commandEffect(input.row) === "outside";
   const begun =
-    outside && input.attempts ? await input.attempts.begin(input.attempt, input.readmit) : null;
+    (outside || input.record) && input.attempts
+      ? await input.attempts.begin(input.attempt, input.readmit)
+      : null;
   // One key, one attempt (K1): one that is running or may have happened is not sent again.
   if (begun?.kind === "prior" && begun.state !== "done")
     return { status: "unknown", error: new Error(`An attempt with this key is ${begun.state}`) };

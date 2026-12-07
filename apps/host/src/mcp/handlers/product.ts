@@ -61,6 +61,7 @@ import { assertThreadCaller } from "@opensteer/database";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import type { HostApiCommand, PersonShowMessage } from "@opensteer/protocol";
 import type { CommandAuthority } from "../../commands/dispatch.js";
+import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
 import {
   answeredQuestionPreviewBytes,
@@ -1194,6 +1195,56 @@ export class ProductToolHandlers {
     return taskItem(read.assignment, read.result);
   }
 
+  /**
+   * An agent's answer to a Request it may answer (an engine's question its own Run asked), as
+   * the door admitted it: admitted again where the answer is recorded (A3). A Request only the
+   * person answers is refused here; the door already asked the person about those.
+   */
+  async answerRequest(
+    caller: AgentCaller,
+    command: Command<"request.respond">,
+    door: CommandAuthority,
+  ): Promise<{ readonly type: "request.respond" }> {
+    if (caller.kind === "connection") requireRun(caller);
+    const { request } = await readAgentRequest(
+      this.#store.database,
+      threadCallerAuthority(caller),
+      command.requestId,
+    );
+    if (!requestIsAgentAnswerable(request))
+      throw forbidden("This Request needs the person to answer");
+    if (!this.#requestResponseVault) throw conflict("Request answers are unavailable on this Host");
+    if (!request.originatingRunId) throw conflict("This Request has no waiting Run");
+    const parsedResponder = AgentRequestResponderSchema.parse({
+      authority: threadCallerAuthority(caller),
+      expectedRevision: command.expectedRevision,
+    });
+    const agentResponder = {
+      ...parsedResponder,
+      authority: {
+        ...parsedResponder.authority,
+        ...(door.identity.admit && callerLineage(caller) ? { admit: door.identity.admit } : {}),
+      },
+    };
+    const sealedResponse = await sealRequestResponse(this.#requestResponseVault, command.response, {
+      requestId: request.id,
+      runId: request.originatingRunId,
+      threadId: request.originatingThreadId,
+    });
+    await this.#commands.sendControl({
+      type: "request.respond",
+      requestId: request.id,
+      expectedRevision: agentResponder.expectedRevision,
+      response: command.response,
+      sealedResponse,
+      requestedBy: caller.userId,
+      runId: request.originatingRunId,
+      threadId: request.originatingThreadId,
+      idempotencyKey: command.idempotencyKey,
+      agentResponder,
+    });
+    return { type: "request.respond" };
+  }
   async opensteer_request_answer({
     caller,
     input,
@@ -1212,68 +1263,20 @@ export class ProductToolHandlers {
   }) {
     if (input.action === "respond") {
       if (caller.kind === "connection") requireRun(caller);
-      const { request } = await readAgentRequest(
-        this.#store.database,
-        threadCallerAuthority(caller),
-        input.requestId!,
-      );
-      if (!requestIsAgentAnswerable(request))
-        throw forbidden("This Request needs the person to answer");
-      if (!this.#requestResponseVault)
-        throw conflict("Request answers are unavailable on this Host");
-      if (!request.originatingRunId) throw conflict("This Request has no waiting Run");
-      const parsedResponder = AgentRequestResponderSchema.parse({
-        authority: threadCallerAuthority(caller),
-        expectedRevision: input.expectedRevision,
-      });
-      const response = input.response!;
-      const vault = this.#requestResponseVault;
-      const originatingRunId = request.originatingRunId;
-      const respondKey = idempotencyKey(
-        caller,
-        operationId(caller, operationKey, "opensteer_request_answer"),
-        "respond",
-      );
-      await this.#through(
-        caller,
-        {
-          type: "request.respond",
-          requestId: request.id,
-          response,
-          ...(input.expectedRevision ? { expectedRevision: input.expectedRevision } : {}),
-          idempotencyKey: respondKey,
-        },
-        async (door) => {
-          // The answer is admitted again where it is recorded (A3).
-          const agentResponder = {
-            ...parsedResponder,
-            authority: {
-              ...parsedResponder.authority,
-              ...(door.identity.admit && callerLineage(caller)
-                ? { admit: door.identity.admit }
-                : {}),
-            },
-          };
-          const sealedResponse = await sealRequestResponse(vault, response, {
-            requestId: request.id,
-            runId: originatingRunId,
-            threadId: request.originatingThreadId,
-          });
-          return this.#commands.sendControl({
-            type: "request.respond",
-            requestId: request.id,
-            expectedRevision: agentResponder.expectedRevision,
-            response,
-            sealedResponse,
-            requestedBy: caller.userId,
-            runId: originatingRunId,
-            threadId: request.originatingThreadId,
-            idempotencyKey: respondKey,
-            agentResponder,
-          });
-        },
-      );
-      return { request: agentRequest((await this.#store.requests.get(request.id))!, "full") };
+      const respond = {
+        type: "request.respond" as const,
+        requestId: input.requestId!,
+        response: input.response!,
+        ...(input.expectedRevision ? { expectedRevision: input.expectedRevision } : {}),
+        idempotencyKey: idempotencyKey(
+          caller,
+          operationId(caller, operationKey, "opensteer_request_answer"),
+          "respond",
+        ),
+      };
+      await this.#through(caller, respond, (door) => this.answerRequest(caller, respond, door));
+      const request = await this.#store.requests.get(respond.requestId);
+      return { request: agentRequest(request!, "full") };
     }
     if (input.action === "read") {
       const { request, revision } = await readAgentRequest(

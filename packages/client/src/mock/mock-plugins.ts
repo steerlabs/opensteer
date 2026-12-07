@@ -2229,22 +2229,12 @@ export class MockPlugins {
         this.#changed({ pluginIds: [command.pluginId], categories: ["schedules"] });
         return { type: command.type };
       }
-      case "plugins.schedule.answer": {
-        const run = this.#runs.find((entry) => entry.id === command.runId);
-        if (!run || run.status !== "awaiting-approval")
-          throw refusal("conflict", "That run isn't waiting anymore.");
-        this.#runs = this.#runs.map((entry) =>
-          entry.id === run.id
-            ? {
-                ...entry,
-                status: command.action === "accept" ? "succeeded" : "denied",
-                approval: null,
-              }
-            : entry,
-        );
-        this.#changed({ pluginIds: [command.pluginId], categories: ["scheduledRuns"] });
+      case "plugins.schedule.run":
+        this.#changed({
+          pluginIds: [command.pluginId],
+          categories: ["schedules", "scheduledRuns"],
+        });
         return { type: command.type };
-      }
       case "plugins.workflow.start": {
         const runId = this.#id("wfr");
         this.#workflowRuns[command.pluginId] = [
