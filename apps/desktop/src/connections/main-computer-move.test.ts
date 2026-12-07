@@ -492,6 +492,25 @@ describe("a Change aimed at this Mac", () => {
     expect(state.opened).toEqual([deploymentId]);
   });
 
+  it("stops a move cancelled while it waits for a sign-in or an update", async () => {
+    for (const waitingOn of ["sign-in", "update"] as const) {
+      const { move, state, settle, changeHere, listed } = world();
+      changeHere();
+      if (waitingOn === "sign-in") state.notFresh = true;
+      else state.updateRequired = true;
+      move.observe(listed());
+      await settle();
+      expect(move.view()).toMatchObject({ problem: waitingOn });
+      state.transfer!.state = "cancelled";
+      move.observe(listed());
+      await settle();
+      expect(state.record).toBeNull();
+      expect(move.view()).toBeNull();
+      expect(move.notice()).toEqual({ kind: "move-stopped" });
+      expect(state.secrets.size).toBe(0);
+    }
+  });
+
   it("waits for an update when the archive needs a newer Opensteer, keeping the attempt", async () => {
     const { move, state, settle, changeHere, listed } = world();
     changeHere();

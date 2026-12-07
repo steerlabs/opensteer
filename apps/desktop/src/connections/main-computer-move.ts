@@ -487,10 +487,11 @@ export class MainComputerMove {
     const record = this.#ours();
     if (!record) return;
     if (this.#cancelTimer) return; // A retry is scheduled; nudges meanwhile are not retries.
-    if (this.#problem === "sign-in" || this.#problem === "update") return;
     try {
-      // The Account's word first: a move it finished or one it no longer holds for this Mac.
+      // The Account's word first, even while waiting on the person: a move it finished, or one
+      // that ended without this Mac, is settled before any step here pauses or goes on.
       if (await this.#settledByAccount(record)) return;
+      if (this.#problem === "sign-in" || this.#problem === "update") return;
       switch (record.step) {
         case "fetching":
           await this.#fetch(record);
