@@ -25,6 +25,7 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "long-thread", seconds: 52 },
   { name: "model-picker", seconds: 9 },
   { name: "omnibox", seconds: 34 },
+  { name: "pane-seams", seconds: 16 },
   { name: "sidebar-search", seconds: 20 },
   { name: "sidebar-split", seconds: 63 },
   { name: "start-page-computers", seconds: 5 },
