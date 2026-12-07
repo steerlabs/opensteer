@@ -50,7 +50,20 @@ import {
   type HostToRunnerMessage,
   HostToRunnerMessageSchema,
 } from "@opensteer/protocol";
-import { opensteerChromeExtensionId } from "@opensteer/protocol/browser-sources";
+import {
+  ChromeNativeRequestSchema,
+  ChromeNativeResponseSchema,
+  chromeNativeMaxRequestBytes,
+  chromeNativeMaxResponseBytes,
+  opensteerChromeExtensionId,
+  opensteerChromeExtensionOrigin,
+  opensteerChromeNativeHostName,
+  type ChromeNativeResponse,
+} from "@opensteer/protocol/browser-sources";
+import {
+  encodeLengthPrefixedJson,
+  LengthPrefixedJsonReader,
+} from "@opensteer/shared/lengthPrefixedJson";
 import { sql } from "kysely";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -62,6 +75,11 @@ import {
   type Server as HttpsServer,
   type ServerOptions,
 } from "node:https";
+import {
+  createServer as createNetServer,
+  type Server as NetServer,
+  type Socket as NetSocket,
+} from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type BrowserContext, type Page, type Worker } from "playwright-core";
@@ -131,6 +149,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
   const agentResults: unknown[] = [];
   const cleanups: (() => Promise<void>)[] = [];
   let scratch = "";
+  let nativeHostBinary = "";
   /** This run's own directory under `scratch`, and its artifacts under `artifactDirectory`. */
   let run = "";
   let artifacts = artifactDirectory;
@@ -153,6 +172,12 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
     await rm(artifactDirectory, { force: true, recursive: true });
     await mkdir(artifactDirectory, { recursive: true });
     scratch = await mkdtemp(join(tmpdir(), "opensteer-chrome-sign-ins-e2e-"));
+    nativeHostBinary = join(scratch, "opensteer-chrome-native-host");
+    execFileSync("go", ["build", "-o", nativeHostBinary, "."], {
+      cwd: join(repositoryRoot, "apps/desktop/chrome-native-host"),
+      stdio: "pipe",
+      timeout: 120_000,
+    });
     execFileSync("pnpm", ["--filter", "@opensteer/browser-extension", "build"], {
       cwd: repositoryRoot,
       stdio: "pipe",
@@ -363,6 +388,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
     });
 
     // ---- 1. The everyday Chrome signs in to the synthetic sites ----
+    const usesNativeMessaging = zip === null;
     const profileDirectory = join(run, "everyday-chrome");
     const extensionDirectory = join(run, "extension");
     if (zip) {
@@ -373,7 +399,44 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
         recursive: true,
       });
     }
-    let everyday = await launchEverydayChrome(profileDirectory, extensionDirectory);
+    let nativeConnectAllowed = true;
+    let nativeConnectCalls = 0;
+    const nativeBridgeErrors: string[] = [];
+    let nativeSocketPath: string | undefined;
+    if (usesNativeMessaging) {
+      const nativeBridge = await startNativeMessagingBridge({
+        helperPath: nativeHostBinary,
+        onError: (message) => {
+          nativeBridgeErrors.push(message);
+          hostLogs.push(`native-bridge: ${message}`);
+        },
+        onConnect: async () => {
+          if (!nativeConnectAllowed) return { ok: false, reason: "not-connected" };
+          nativeConnectCalls += 1;
+          const pair = await rpc.command({
+            deviceId: personal.agentHome.computerId,
+            type: "browser.source.pair",
+          });
+          const pairing = pair.pairing as {
+            invitation: string;
+            destinations: { origin: string }[];
+          };
+          expect(pairing.destinations.map((destination) => destination.origin)).toEqual([
+            hostOrigin,
+          ]);
+          return {
+            defaultName: "Everyday Chrome",
+            invitation: pairing.invitation,
+            ok: true,
+          };
+        },
+      });
+      cleanups.push(() => nativeBridge.close());
+      nativeSocketPath = nativeBridge.socketPath;
+      await registerProfileNativeHost(profileDirectory, nativeHostBinary);
+    }
+    const chromeOptions = nativeSocketPath ? { nativeSocketPath } : undefined;
+    let everyday = await launchEverydayChrome(profileDirectory, extensionDirectory, chromeOptions);
     cleanups.push(() => everyday.context.close());
     const extensionUrl = (file: string) =>
       `chrome-extension://${opensteerChromeExtensionId}/${file}`;
@@ -437,17 +500,42 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
     };
 
     const connected = await step(
-      "Connect Chrome from /connect/chrome through the extension",
+      usesNativeMessaging
+        ? "Chrome connects by itself through the native messaging host"
+        : "Connect Chrome from /connect/chrome through the extension",
       async () => {
-        await connectThroughWeb({
-          page: "02-web-connect-chrome",
-          tab: "03-extension-connect-tab",
-        });
-        const source = await waitForValue("the Host to list the connected Chrome", async () => {
-          const state = await rpc.sources();
-          return state.sources.find((candidate) => candidate.connected);
+        if (!usesNativeMessaging) {
+          await connectThroughWeb({
+            page: "02-web-connect-chrome",
+            tab: "03-extension-connect-tab",
+          });
+        }
+        const source = await waitForValue(
+          "the Host to list the connected Chrome",
+          async () => {
+            const state = await rpc.sources();
+            return state.sources.find((candidate) => candidate.connected);
+          },
+          usesNativeMessaging ? 70_000 : 20_000,
+        ).catch(async (error: unknown) => {
+          const sources = await rpc.sources().catch((reason: unknown) => String(reason));
+          const stored = await extensionConnections(everyday.worker).catch((reason: unknown) =>
+            String(reason),
+          );
+          throw new Error(
+            `${String(error)} nativeConnectCalls=${nativeConnectCalls} nativeBridgeErrors=${JSON.stringify(nativeBridgeErrors)} sources=${JSON.stringify(sources)} extension=${JSON.stringify(stored)}`,
+          );
         });
         expect(source.name).toBe("Everyday Chrome");
+        if (usesNativeMessaging) {
+          expect(nativeConnectCalls).toBeGreaterThanOrEqual(1);
+          const row = await runtime.store.database
+            .selectFrom("browserSources")
+            .select("deviceId")
+            .where("id", "=", source.id)
+            .executeTakeFirstOrThrow();
+          expect(row.deviceId).not.toBeNull();
+        }
         return source;
       },
     );
@@ -716,7 +804,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
     );
 
     await step("reopening the same Chrome completes the Request by itself", async () => {
-      everyday = await launchEverydayChrome(profileDirectory, extensionDirectory);
+      everyday = await launchEverydayChrome(profileDirectory, extensionDirectory, chromeOptions);
       await waitFor(
         "the Request to be fulfilled after Chrome reconnects",
         async () => (await runtime.store.requests.get(drainedRequestId))?.status === "fulfilled",
@@ -818,6 +906,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
 
     // ---- 7. Revocation and Disconnect ----
     await step("owner revoke: the extension shows Disconnected by Opensteer", async () => {
+      nativeConnectAllowed = false;
       await rpc.command({ sourceId, type: "browser.source.revoke" });
       await waitFor(
         "the extension to record the ended connection",
@@ -841,10 +930,16 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
     });
 
     await step("extension Disconnect: the Host drops the reconnected Chrome", async () => {
-      await connectThroughWeb({
-        page: "09-web-reconnect-chrome",
-        tab: "10-extension-reconnect-tab",
-      });
+      if (usesNativeMessaging) {
+        nativeConnectAllowed = true;
+        await openPopup();
+        await popup.getByRole("button", { name: "Try again" }).click();
+      } else {
+        await connectThroughWeb({
+          page: "09-web-reconnect-chrome",
+          tab: "10-extension-reconnect-tab",
+        });
+      }
       const reconnected = await waitForValue("the reconnected Chrome", async () =>
         (await rpc.sources()).sources.find((source) => source.connected),
       );
@@ -852,7 +947,13 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
       await openPopup();
       await popup.getByRole("button", { name: "Disconnect", exact: true }).click();
       await popup.getByRole("group").getByRole("button", { name: "Disconnect" }).click();
-      await popup.getByText("In Opensteer, open Settings → Chrome").waitFor();
+      await popup
+        .getByText(
+          usesNativeMessaging
+            ? "Open Opensteer on this Mac and sign in."
+            : "In Opensteer, open Settings → Chrome",
+        )
+        .waitFor();
       await waitFor(
         "the Host to drop the disconnected Chrome",
         async () => (await rpc.sources()).sources.length === 0,
@@ -1048,6 +1149,7 @@ function parseCookies(request: IncomingMessage): Map<string, string> {
 async function launchEverydayChrome(
   profileDirectory: string,
   extensionDirectory: string,
+  options?: { readonly nativeSocketPath?: string },
 ): Promise<{ readonly context: BrowserContext; readonly worker: Worker }> {
   const context = await chromium.launchPersistentContext(profileDirectory, {
     args: [
@@ -1059,6 +1161,9 @@ async function launchEverydayChrome(
       `--disable-extensions-except=${extensionDirectory}`,
       `--load-extension=${extensionDirectory}`,
     ],
+    ...(options?.nativeSocketPath
+      ? { env: { ...process.env, OPENSTEER_CHROME_NATIVE_SOCKET: options.nativeSocketPath } }
+      : {}),
     // This fixture exercises extension background networking, including Chrome startup.
     ignoreDefaultArgs: ["--disable-background-networking"],
     channel: "chromium",
@@ -1075,6 +1180,130 @@ async function launchEverydayChrome(
     await context.close();
     throw error;
   }
+}
+
+async function registerProfileNativeHost(
+  profileDirectory: string,
+  helperPath: string,
+): Promise<void> {
+  const directory = join(profileDirectory, "NativeMessagingHosts");
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    join(directory, `${opensteerChromeNativeHostName}.json`),
+    `${JSON.stringify(
+      {
+        name: opensteerChromeNativeHostName,
+        description: "Opensteer Chrome sign-ins bridge",
+        path: helperPath,
+        type: "stdio",
+        allowed_origins: [opensteerChromeExtensionOrigin],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
+async function verifyMacNativePeer(helperPath: string, socket: NetSocket): Promise<void> {
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    const child = spawn(helperPath, ["--verify-peer", helperPath], {
+      stdio: ["ignore", "ignore", "pipe", socket],
+    });
+    let stderr = "";
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", rejectPromise);
+    child.once("close", (code) => {
+      if (code === 0) resolvePromise();
+      else rejectPromise(new Error(stderr.trim() || `peer verify exited ${String(code)}`));
+    });
+  });
+}
+
+async function startNativeMessagingBridge(input: {
+  readonly helperPath: string;
+  readonly onConnect: () => Promise<ChromeNativeResponse>;
+  readonly onError?: (message: string) => void;
+}): Promise<{ readonly socketPath: string; readonly close: () => Promise<void> }> {
+  // Keep Unix socket path short for macOS sun_path (104 bytes).
+  const directory = await mkdtemp(join("/tmp", "os-cn-"));
+  const socketPath = join(directory, "chrome-native.sock");
+  const sockets = new Set<NetSocket>();
+  const server: NetServer = createNetServer((socket) => {
+    sockets.add(socket);
+    socket.pause();
+    socket.once("close", () => sockets.delete(socket));
+    socket.once("error", () => socket.destroy());
+    void (async () => {
+      if (process.platform === "darwin") {
+        await verifyMacNativePeer(input.helperPath, socket);
+      }
+      if (socket.destroyed) return;
+      const reader = new LengthPrefixedJsonReader(chromeNativeMaxRequestBytes);
+      let handled = false;
+      const onData = (chunk: Buffer): void => {
+        if (handled || socket.destroyed) return;
+        let messages: unknown[];
+        try {
+          messages = reader.push(chunk);
+        } catch (error) {
+          input.onError?.(`frame read failed: ${String(error)}`);
+          socket.destroy();
+          return;
+        }
+        if (messages.length === 0) return;
+        handled = true;
+        socket.off("data", onData);
+        const parsed = ChromeNativeRequestSchema.safeParse(messages[0]);
+        if (!parsed.success) {
+          input.onError?.(`invalid request: ${parsed.error.message}`);
+          socket.destroy();
+          return;
+        }
+        void input
+          .onConnect()
+          .then(
+            (response) => ChromeNativeResponseSchema.parse(response),
+            (error: unknown): ChromeNativeResponse => {
+              input.onError?.(`onConnect failed: ${String(error)}`);
+              return { ok: false, reason: "unavailable" };
+            },
+          )
+          .then((response) => {
+            if (socket.destroyed) return;
+            socket.end(encodeLengthPrefixedJson(response, chromeNativeMaxResponseBytes));
+          })
+          .catch((error: unknown) => {
+            input.onError?.(`response write failed: ${String(error)}`);
+            if (!socket.destroyed) socket.destroy();
+          });
+      };
+      socket.on("data", onData);
+      socket.resume();
+    })().catch((error: unknown) => {
+      input.onError?.(`connection error: ${String(error)}`);
+      socket.destroy();
+    });
+  });
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    server.once("error", rejectPromise);
+    server.listen(socketPath, () => {
+      server.off("error", rejectPromise);
+      resolvePromise();
+    });
+  });
+  await chmod(socketPath, 0o600);
+  return {
+    socketPath,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      sockets.clear();
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+      await rm(directory, { force: true, recursive: true });
+    },
+  };
 }
 
 type ExtensionConnection = {
