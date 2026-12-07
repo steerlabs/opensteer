@@ -69,6 +69,7 @@ export class TabToolHandlers {
     caller,
     input,
     operationKey,
+    hold,
     discoveryInput,
     discoveryTab,
   }: ToolCall<"tab_list">) {
@@ -86,6 +87,7 @@ export class TabToolHandlers {
         taskId: taskId as ThreadId | undefined,
         reason,
         operationKey,
+        ...(hold === false ? { hold } : {}),
         tool: "tab_list",
         input: discoveryInput ? { discovery: discoveryInput, read: input } : input,
         ...(discoveryInput ? { reportReplay: true } : {}),

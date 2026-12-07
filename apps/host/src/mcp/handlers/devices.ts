@@ -336,6 +336,7 @@ export class DeviceToolHandlers {
         taskId,
         reason,
         operationKey: call.operationKey,
+        ...(call.hold === false ? { hold: call.hold } : {}),
         tool: "computer_use",
         input: call.input,
         target: named.target,
@@ -692,6 +693,7 @@ export class DeviceToolHandlers {
           "taskId" in call.input ? call.input.taskId : undefined,
         ),
         operationKey: call.operationKey,
+        ...(call.hold === false ? { hold: call.hold } : {}),
         tool: "computer_apps",
         input: call.discoveryInput
           ? { discovery: call.discoveryInput, read: call.input }

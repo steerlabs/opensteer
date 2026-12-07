@@ -45,7 +45,12 @@ export class PluginHomeTools {
     binding: PluginHomeBinding,
     name: string,
     input: Record<string, unknown>,
-    identity: { readonly operationKey: string; readonly signal?: AbortSignal },
+    identity: {
+      readonly operationKey: string;
+      readonly signal?: AbortSignal;
+      /** `false` (sandbox code): a call that asks returns `pending` at once. Pages wait. */
+      readonly hold?: false;
+    },
   ) {
     return withPluginToolSlot(binding.pluginId, async () => {
       const caller = await this.caller(binding);

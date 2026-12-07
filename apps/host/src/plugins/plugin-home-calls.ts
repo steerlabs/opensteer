@@ -123,7 +123,8 @@ export class PluginHomeCalls {
               binding,
               input.name ?? "",
               toolInput(input.input),
-              identity,
+              // Sandbox code never waits for the person: it reads the outcome by key later.
+              { ...identity, hold: false },
             ),
           );
         case "tools.call": {

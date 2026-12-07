@@ -564,7 +564,8 @@ export class PluginToolHandlers {
     if (continuation) {
       const { taskId } = continuation;
       let { row } = continuation;
-      const deadline = Date.now() + agentOperationHoldMs;
+      // Sandbox code that asked not to be held reads its pending receipt at once.
+      const deadline = Date.now() + (call.hold === false ? 0 : agentOperationHoldMs);
       while ((row.state === "waiting" || row.state === "answered") && row.requestId) {
         signal?.throwIfAborted();
         const request = await o.store.requests.get(row.requestId);
@@ -598,6 +599,7 @@ export class PluginToolHandlers {
       taskId,
       reason,
       operationKey: call.operationKey,
+      ...(call.hold === false ? { hold: call.hold } : {}),
       tool,
       input: call.input,
       target: {
