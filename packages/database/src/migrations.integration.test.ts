@@ -2511,6 +2511,15 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
   await seed(
     sql`update requests set command = ${JSON.stringify(proposalPart)}::jsonb where id = ${proposal.request.id}`,
   );
+  // The same proposal from outside any connected agent's lineage: its asker waits to hear how
+  // the question ended.
+  const ownProposalId = createId("request");
+  await seed(sql`insert into requests
+    select (jsonb_populate_record(null::requests, to_jsonb(r) || jsonb_build_object(
+      'id', ${ownProposalId}::text, 'call_id', 'own-proposal',
+      'originating_agent_session_id', null, 'originating_home_key', 'legacy-own-proposal',
+      'command', r.command || jsonb_build_object('askKey', repeat('c', 64))))).*
+    from requests r where r.id = ${proposal.request.id}`);
   const commandId = createId("command");
   const recorded = {
     request: { decision: { kind: "approve", grant: selected } },
@@ -2569,6 +2578,17 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     status: "cancelled",
     command: { command: { grant: { ...chromeOnly, resources: [] } } },
   });
+  expect(RequestSchema.parse(await requests.get(ownProposalId))).toMatchObject({
+    status: "cancelled",
+    cancellationReason: "resource-deleted",
+  });
+  // Only an asker outside a connected agent's lineage is told; that lineage gets no continuation.
+  const continuations = await database
+    .selectFrom("requestContinuations")
+    .select(["requestId", "status"])
+    .where("requestId", "in", [proposal.request.id, ownProposalId])
+    .execute();
+  expect(continuations).toEqual([{ requestId: ownProposalId, status: "waiting" }]);
   const activity = await listAgentOperations(database, { userId, limit: 20 });
   expect(activity.operations.map((item) => AgentOperationViewSchema.parse(item).id)).toEqual([
     remaining.id,

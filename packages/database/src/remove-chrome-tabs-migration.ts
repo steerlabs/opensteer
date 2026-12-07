@@ -7,6 +7,9 @@ import type { DatabaseSchema } from "./schema.js";
 
 export const removeChromeTabsMigrationName = "0151_remove_chrome_tabs_contract";
 
+/** Well under PostgreSQL's 65,535 bind parameters per statement. */
+const cancellationBatch = 1000;
+
 export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
   const transaction = database as Transaction<DatabaseSchema>;
   await repairPersonalStateInMigration(transaction, async (projectionsReady) => {
@@ -117,15 +120,19 @@ export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
     if (requests.rows.length) {
       // The migrator runs in a transaction. Cancel through the Request store so transcript and
       // Needs you projections, and any pending response command, settle with the underlying row.
+      // A person's own Run that was waiting on one of these is told its question ended, as for
+      // any deleted resource; a connected agent's lineage is told nothing, as the store decides.
       const ids = requests.rows.map(({ id }) => id).sort();
-      const cancelled = new Set(
-        await cancelPending(transaction, {
-          requestIds: ids,
+      const resolvedAt = new Date();
+      const cancelled = new Set<RequestId>();
+      // Bounded batches: every id is a bind parameter of the pending-Request lookup.
+      for (let start = 0; start < ids.length; start += cancellationBatch)
+        for (const id of await cancelPending(transaction, {
+          requestIds: ids.slice(start, start + cancellationBatch),
           reason: "resource-deleted",
-          resolvedAt: new Date(),
-          withoutContinuation: true,
-        }),
-      );
+          resolvedAt,
+        }))
+          cancelled.add(id);
       if (projectionsReady)
         for (const id of ids) if (!cancelled.has(id)) await refreshRequestState(transaction, id);
     }
