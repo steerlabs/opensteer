@@ -17,6 +17,7 @@ import { ResourceRevisions } from "./personal-resource-revisions.js";
 import { PersonalLiveText } from "./personal-live-text.js";
 import {
   commitPersonalMutation,
+  deliverPersonalCommits,
   installPersonalMutationHooks,
   type PersonalCommitReaction,
 } from "@opensteer/database/personal-mutation";
@@ -1872,6 +1873,8 @@ export async function createHostRuntime(
         return localProviders.providerCall(input, signal, elicit);
       },
       onResourcesChanged: (categories) => pluginsChanged(undefined, { categories }),
+      // What the engine's transactions changed in the Home, published once they commit.
+      onHomeCommitted: (commits) => deliverPersonalCommits(database, commits),
       onExecution: (execution) => pluginExecutions?.report(execution),
       purgeAccountData: async (plugins) => {
         const { ownerId } = await personalSettings(database);

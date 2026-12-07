@@ -1,3 +1,4 @@
+import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import { pluginEngineEntry, pluginEngineUnavailableReason } from "./engine-resources.js";
 import { firstToGoUnderMemoryPressure, memoryKills } from "./memory-pressure.js";
 import { PluginSkillCache } from "./plugin-skill-cache.js";
@@ -106,6 +107,8 @@ export interface PluginServiceOptions {
   readonly onResourcesChanged?: (
     categories: import("@opensteer/protocol").PluginResourceCategory[],
   ) => void;
+  /** The Home's commit notices from an engine transaction that committed. */
+  readonly onHomeCommitted?: (commits: readonly PersonalCommit[]) => void;
   readonly onExecution?: (execution: PluginExecution) => void;
   readonly purgeAccountData?: (
     plugins: readonly { id: string; namespace: string }[],
@@ -461,6 +464,9 @@ export class PluginService {
       const message = parsed.data;
       if (message.type === "resourcesChanged") {
         this.#options.onResourcesChanged?.(message.categories);
+      } else if (message.type === "homeCommitted") {
+        // Reactions are the Home's own, written by its stores in the engine's transaction.
+        this.#options.onHomeCommitted?.(message.commits as readonly PersonalCommit[]);
       } else if (message.type === "diagnostic") {
         this.#options.onDiagnostic?.(message.phase, message.detail);
       } else if (message.type === "ready") {

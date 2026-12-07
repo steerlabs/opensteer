@@ -7,7 +7,8 @@ import {
   type AuthoritySubject,
   type ScheduledPluginInvocation,
 } from "@opensteer/database";
-import { engineHomeTransaction } from "./engine-home-transaction.js";
+import { engineHomeTransaction, HomeCommits } from "./engine-home-transaction.js";
+import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import {
   pluginDetailPreview,
   pluginScheduleApprovalsPageMax,
@@ -256,6 +257,7 @@ export async function startEngine(
   report: (execution: PluginExecution) => void,
   phase: (name: string, detail?: string) => void = () => {},
   changed: (categories: PluginResourceCategory[]) => void = () => {},
+  homeCommitted: (commits: readonly PersonalCommit[]) => void = () => {},
 ) {
   const started = performance.now();
   // Before workerd opens anything in it: the directory is this process's until it exits.
@@ -282,6 +284,7 @@ export async function startEngine(
         Effect.provideService(Scope.Scope, scope),
         Effect.provideService(ToolApprovalTtlMs, config.limits.interactionTtlMs),
         Effect.provideService(CurrentActor, config.owner),
+        Effect.provideService(HomeCommits, homeCommitted),
       ),
       signal === undefined ? undefined : { signal },
     );

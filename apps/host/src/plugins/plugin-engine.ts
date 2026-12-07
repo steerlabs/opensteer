@@ -142,6 +142,7 @@ process.on("message", (raw: unknown) => {
         (execution) => send({ type: "execution", execution }),
         (phase, detail) => send({ type: "diagnostic", phase, ...(detail ? { detail } : {}) }),
         (categories) => send({ type: "resourcesChanged", categories }),
+        (commits) => send({ type: "homeCommitted", commits }),
       )
         .then((started) => {
           engine = started;
