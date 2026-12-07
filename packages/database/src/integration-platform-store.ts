@@ -6,7 +6,7 @@ import {
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { lockPersonalSyncState } from "./personal-transaction.js";
 import { PluginSettingsStore } from "./plugin-settings-store.js";
-import { PluginStore } from "./plugin-store.js";
+import { PluginPackageStore } from "./plugin-store.js";
 import { ComputerOperationStore } from "./computer-operation-store.js";
 import type { Kysely, Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
@@ -103,7 +103,7 @@ export class IntegrationPlatformStore {
   readonly requesterShown: IntegrationGrantStore["requesterShown"];
   readonly grantedDeviceApprovals: IntegrationGrantStore["grantedDeviceApprovals"];
   readonly settings: PluginSettingsStore;
-  readonly plugins: PluginStore;
+  readonly plugins: PluginPackageStore;
 
   readonly #database: Kysely<DatabaseSchema>;
 
@@ -152,7 +152,7 @@ export class IntegrationPlatformStore {
   constructor(database: Kysely<DatabaseSchema>) {
     this.#database = database;
     this.settings = new PluginSettingsStore(database);
-    this.plugins = new PluginStore(database);
+    this.plugins = new PluginPackageStore(database);
     this.computerOperations = new ComputerOperationStore(database);
     this.connections = new IntegrationConnectionAuthStore(database);
     this.computerConnections = new ComputerConnectionStore(database);

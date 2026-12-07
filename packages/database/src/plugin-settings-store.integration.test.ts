@@ -5,7 +5,7 @@ import {
   projectLooseSkillRows,
   type AgentHomeSkillInventory,
 } from "./plugin-settings-store.js";
-import { PluginStore } from "./plugin-store.js";
+import { PluginPackageStore } from "./plugin-store.js";
 import { describeStore } from "./store.integration.test-support.js";
 
 describeStore("personal plugin settings", (test) => {
@@ -14,7 +14,7 @@ describeStore("personal plugin settings", (test) => {
   }) => {
     const owner = await f.createRunFixture("settings-revision");
     const pluginId = randomUUID();
-    const plugins = new PluginStore(f.database),
+    const plugins = new PluginPackageStore(f.database),
       settings = new PluginSettingsStore(f.database);
     await plugins.install({
       id: pluginId,

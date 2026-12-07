@@ -24,7 +24,7 @@ import {
 } from "./migrations.js";
 import { PluginRegistryStore } from "./plugin-registry-store.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
-import { PluginStore } from "./plugin-store.js";
+import { PluginPackageStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { emptyPublicSchema } from "./released-home.test-support.js";
 import { admitExecution, agentOperationGrantTarget, authorizeTarget } from "./resource-access.js";
@@ -1095,7 +1095,7 @@ it("moves a retained server and retires several placements in registry key order
   });
   const firstId = (await registry.localServerId(first.id))!;
   const pages = { sha256: otherSha, sizeBytes: 12 };
-  await new PluginStore(database).update({
+  await new PluginPackageStore(database).update({
     pluginId: source.id,
     digest: sha,
     packageFormat: "opensteer.plugin-package/2",
