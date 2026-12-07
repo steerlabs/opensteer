@@ -2507,3 +2507,107 @@ describe("a connected agent's guarded operations", () => {
     hub.close();
   });
 });
+
+describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
+  it("serves the phone's data apps from its app and its screen from the Mac", async () => {
+    const { DeviceIdSchema } = await import("@opensteer/core");
+    const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");
+    const mac = createId("runner");
+    const app = createId("runner");
+    const phone = DeviceIdSchema.parse(app);
+    let hub: ComputerAppHub;
+    const drivers = new DeviceDriverResolver({
+      invalidated: (binding) => hub.invalidateDevice(binding),
+      store: {
+        getDevice: async (id) => ({ id, removedAt: null, platform: "ios", kind: "phone" }),
+        listDeviceDrivers: async () => [
+          {
+            deviceId: phone,
+            role: "self" as const,
+            runnerId: app,
+            generation: 1,
+            detachedAt: null,
+          },
+          {
+            deviceId: phone,
+            role: "screen" as const,
+            runnerId: mac,
+            generation: 1,
+            detachedAt: null,
+          },
+        ],
+      },
+    });
+    hub = new ComputerAppHub({
+      drivers,
+      knownDefinitionIds: () => new Set(["iphone-screen", "example-data-app"]),
+      onChanged: () => undefined,
+    });
+    const macPeer = controlPeer();
+    const macBase = integrationsStream({ runnerId: mac });
+    const macStream = {
+      ...macBase,
+      identity: {
+        ...macBase.identity,
+        modules: {
+          integrations: {
+            platform: "darwin",
+            protocolVersion: runnerIntegrationsProtocolVersion,
+            screenDrivers: 1,
+          },
+        },
+      },
+    } as RunnerAuxiliaryStream;
+    const appPeer = controlPeer();
+    const appBase = integrationsStream({ runnerId: app });
+    const appStream = {
+      ...appBase,
+      identity: {
+        ...appBase.identity,
+        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+      },
+    } as RunnerAuxiliaryStream;
+    hub.attach(macPeer, macStream);
+    hub.attach(appPeer, appStream);
+    await hub.refreshDeviceDrivers();
+    const calendar = {
+      definitionId: "example-data-app",
+      operations: [{ operation: "read", state: "ready" as const, detail: null, remedy: null }],
+    };
+    await hub.handleMessage(appPeer, appStream, statusFrame(appStream, [calendar]));
+    await hub.handleMessage(macPeer, macStream, {
+      ...macStream.fence,
+      type: "runner.integrations.device-status",
+      module: "integrations",
+      deviceId: phone,
+      driverGeneration: 1,
+      definitionId: "iphone-screen",
+      operations: [],
+      availability: { state: "ready", reason: null },
+      navigationButtons: [],
+      actions: [],
+      wake: false,
+      lock: null,
+      displayVersion: 1,
+      ownerViewVersion: 1,
+      inputVersion: 1,
+      powerVersion: null,
+    });
+    expect(hub.status(phone)?.map(({ definitionId }) => definitionId)).toEqual([
+      "example-data-app",
+      "iphone-screen",
+    ]);
+    expect(hub.appStatus(phone, "example-data-app")).toEqual(calendar);
+    expect(hub.reportsApp(phone, "example-data-app")).toBe("reported");
+    expect(hub.appStatus(phone, "iphone-screen")?.definitionId).toBe("iphone-screen");
+    expect(await hub.captureRoute(phone, "iphone-screen")).toMatchObject({
+      role: "screen",
+      runnerId: mac,
+    });
+    expect(await hub.captureRoute(phone, "example-data-app")).toMatchObject({
+      role: "self",
+      runnerId: app,
+    });
+    hub.close();
+  });
+});
