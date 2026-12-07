@@ -849,6 +849,27 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(await ender.phoneBuild()).toBeNull();
   });
 
+  it("tells open clients to reread the Home's settings once a new version ends the plugin's connection in the engine's transaction", async () => {
+    const teller = await choosingPlugin("Teller");
+    // What an open client is told: the revision of the Home's settings, which it rereads on a move.
+    const settingsRevision = async () =>
+      (await testRpcData(host.origin, "resources.detail.get", { kind: "settings" }, owner()))
+        .revision;
+    const stock = await settingsRevision();
+    await teller.activate(1);
+    // An activation tells open clients.
+    const activated = await settingsRevision();
+    expect(activated).not.toBe(stock);
+    await writeFile(
+      join(host.agentHome.path, "teller-plugin", "index.ts"),
+      `${pluginSource}\n// A second version.\n`,
+    );
+    expect(await teller.republish({ connection: null })).toMatchObject({ version: 2 });
+    // The stock interface is back, so open clients are told as after an activation.
+    expect(await teller.active()).toEqual([]);
+    expect(await settingsRevision()).not.toBe(activated);
+  });
+
   it("ends the invocation when the agent that called it is disconnected", async () => {
     await connect({
       grant: { scope: "selected", tasks: true, resources: [] },
