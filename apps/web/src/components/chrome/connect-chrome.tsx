@@ -33,6 +33,7 @@ export function ConnectChrome({
   compact = false,
   environment,
   intro = null,
+  invitation = null,
   onConnected,
   replaceSourceId = null,
   requireUpdate = false,
@@ -60,6 +61,8 @@ export function ConnectChrome({
   const [stage, setStage] = useState<Stage>(() =>
     environment.place === "chromium" ? { kind: "detecting" } : { kind: "install" },
   );
+  const [handedOff, setHandedOff] = useState(false);
+  const [popupBlocked, setPopupBlocked] = useState(false);
   const [hostState, setHostState] = useState<BrowserSourcesState | null>(sourcesState ?? null);
   const known = useRef<ReadonlySet<string> | null>(null);
   const minimumVersion = bundledExtensionVersion ?? hostState?.bundledExtensionVersion ?? null;
@@ -213,7 +216,34 @@ export function ConnectChrome({
       </p>
     );
   } else if (stage.kind === "waiting-extension") {
-    body = (
+    body = invitation ? (
+      <div className="connect-chrome__ready">
+        {intro ? <p className="connect-chrome__lead">{intro}</p> : null}
+        <p className="connect-chrome__lead">
+          {handedOff
+            ? "Finish connecting in the new tab, then return to Opensteer."
+            : "Open the extension tab to finish connecting this Chrome profile."}
+        </p>
+        <div className="connect-chrome__actions">
+          <button
+            className="btn btn--primary"
+            onClick={() => {
+              const opened = environment.openExtensionConnect(invitation);
+              setHandedOff(opened);
+              setPopupBlocked(!opened);
+            }}
+            type="button"
+          >
+            {handedOff ? "Open connect tab again" : "Connect Chrome"}
+          </button>
+        </div>
+        {popupBlocked ? (
+          <p className="connect-chrome__hint connect-chrome__hint--error" role="alert">
+            Chrome blocked the new tab. Allow pop-ups for this page and try again.
+          </p>
+        ) : null}
+      </div>
+    ) : (
       <div className="connect-chrome__ready">
         {intro ? <p className="connect-chrome__lead">{intro}</p> : null}
         <p className="connect-chrome__lead">
