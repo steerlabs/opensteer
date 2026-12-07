@@ -132,6 +132,7 @@ export function browserPoolRefusalWords(reason: string | undefined): string | un
 
 const rejectionReasons: Readonly<Record<string, string>> = {
   ...browserPoolRefusals,
+  "presence-required": "Sign in again to continue.",
   "request-changed": "This request changed. Review it before answering.",
   "request-review-required": "Review the latest request before answering.",
   forbidden: "You don't have access.",

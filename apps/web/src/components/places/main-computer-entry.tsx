@@ -488,10 +488,16 @@ function EraseDialog({
               setWorking(true);
               setError(null);
               // A finished erase restarts the app, so this window never hears back.
-              reset.startFresh().catch(() => {
-                setWorking(false);
-                setError("Opensteer couldn’t erase it. Nothing changed. Try again.");
-              });
+              reset.startFresh().then(
+                (result) => {
+                  // The person cancelled Touch ID: nothing was moved and nothing is said.
+                  if (result === "cancelled") setWorking(false);
+                },
+                () => {
+                  setWorking(false);
+                  setError("Opensteer couldn’t erase it. Nothing changed. Try again.");
+                },
+              );
             }}
             type="button"
           >

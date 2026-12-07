@@ -33,6 +33,7 @@ export type PresenceProver = (ask: PresenceAsk) => Promise<PresenceAnswer>;
 
 /** The person cancelled the prompt: nothing happened, and nothing is shown as an error. */
 export class PresenceCancelledError extends Error {
+  readonly reason = "presence-cancelled";
   constructor() {
     super("Cancelled.");
     this.name = "PresenceCancelledError";
