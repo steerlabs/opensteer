@@ -135,6 +135,13 @@ describeStore("the door with the Home's own admission", (it) => {
               code: "not_found",
               message: "That item is unavailable.",
             });
+          else if (answer === "now")
+            // Run at once, by a handler written for agents: here there is none, and the door never
+            // falls back to the person's.
+            await expect(outcome, `${agent.key} ${type}`).rejects.toMatchObject({
+              code: "internal",
+              message: `No agent handler for ${type}`,
+            });
           else
             await expect(outcome, `${agent.key} ${type}`).resolves.toMatchObject({ status: "ask" });
         }),
