@@ -1,7 +1,16 @@
 import { noteScrollActivity, whenQuiet } from "./platform/scroll-activity.js";
 import { signInStorage } from "./platform/sign-in-storage.js";
 import { thisPhoneNoun } from "./computers/phone-noun.js";
-import { createPersonalStreamCache, personalCacheFormat } from "@opensteer/client/host";
+import {
+  createPersonalStreamCache,
+  dismissDeviceConnectedNotice,
+  personalCacheFormat,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
+import { visibleDeviceConnectedNotices } from "@opensteer/client/computers";
+import { useHostSelector } from "@opensteer/client/react";
+import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./screens/device-page.js";
 import {
   dropEarlierCheckpointFormats,
   fileCheckpointStorage,
@@ -749,6 +758,7 @@ export function App(): ReactNode {
                       <NativeLayoutProvider>
                         <StatusBar style="light" />
                         <IphoneAppsNotice controller={iphone} />
+                        <DeviceConnectedNotice controller={iphone} />
                         {linkFailure === null ? null : (
                           <LinkFailure
                             detail={linkFailure}
@@ -838,6 +848,103 @@ function IphoneAppsNotice(props: { readonly controller: IphoneAppsController }):
       onDismiss={() => props.controller.dismissNotice()}
       title={words.title}
     />
+  );
+}
+
+const selectConnectedNotices = (snapshot: HostSnapshot) => snapshot.deviceConnectedNotices;
+const selectConnectedMachines = (snapshot: HostSnapshot) => snapshot.machines;
+const selectConnectedProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
+
+/** Unobtrusive passing notice shown on your other devices when a new device signs in. */
+function DeviceConnectedNotice(props: { readonly controller: IphoneAppsController }): ReactNode {
+  const client = useMobileClient();
+  const selection = useSyncExternalStore(
+    client.subscribe,
+    () => client.getSnapshot().selection,
+    () => client.getSnapshot().selection,
+  );
+  if (selection.deploymentId === null || selection.hostClient === null) return null;
+  return (
+    <DeploymentDeviceConnectedNotice
+      controller={props.controller}
+      deploymentId={selection.deploymentId}
+      hostClient={selection.hostClient}
+    />
+  );
+}
+
+function DeploymentDeviceConnectedNotice(props: {
+  readonly controller: IphoneAppsController;
+  readonly deploymentId: string;
+  readonly hostClient: HostClient;
+}): ReactNode {
+  const insets = useSafeAreaInsets();
+  const enrollment = useIphoneAppsState(props.controller).snapshot.enrollment;
+  const notices = useHostSelector(props.hostClient, selectConnectedNotices);
+  const machines = useHostSelector(props.hostClient, selectConnectedMachines);
+  const profiles = useHostSelector(props.hostClient, selectConnectedProfiles);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const visible = visibleDeviceConnectedNotices(notices, null).filter(
+    (entry) => !isThisPhoneDevice(enrollment, props.deploymentId, entry.deviceId),
+  );
+  const notice = visible[0] ?? null;
+  if (notice === null) return null;
+
+  const dismiss = () => {
+    if (busyId === notice.deviceId) return;
+    setBusyId(notice.deviceId);
+    void dismissDeviceConnectedNotice(props.hostClient, notice.deviceId)
+      .then(() => props.hostClient.refresh().catch(() => undefined))
+      .catch(() => undefined)
+      .finally(() => setBusyId((current) => (current === notice.deviceId ? null : current)));
+  };
+
+  const remove = () => {
+    if (busyId === notice.deviceId) return;
+    const live = machines.find((candidate) => candidate.id === notice.deviceId);
+    const target = live ?? {
+      id: notice.deviceId,
+      kind: "computer" as const,
+      name: notice.name,
+      ownership: "mine" as const,
+      revocable: true,
+      selfRunnerId: null,
+      status: "online" as const,
+    };
+    confirmRemoveOtherDevice({
+      hostClient: props.hostClient,
+      machine: target,
+      profiles,
+      run: (work) => {
+        setBusyId(notice.deviceId);
+        void work()
+          .then(() => props.hostClient.refresh().catch(() => undefined))
+          .catch(() => undefined)
+          .finally(() => setBusyId((current) => (current === notice.deviceId ? null : current)));
+      },
+    });
+  };
+
+  return (
+    <View
+      style={[
+        styles.linkFailure,
+        {
+          paddingLeft: space[16] + insets.left,
+          paddingRight: space[16] + insets.right,
+          paddingTop: insets.top + space[8],
+        },
+      ]}
+    >
+      <Notice
+        action={{ label: "Remove", onPress: remove }}
+        detail="Signed in to your Opensteer."
+        secondaryAction={{ label: "Dismiss", onPress: dismiss }}
+        title={`${notice.name} connected`}
+        tone="neutral"
+      />
+    </View>
   );
 }
 

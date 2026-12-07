@@ -27,6 +27,8 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       previous.loadedResources === next.loadedResources &&
       previous.identityConfig === next.identityConfig &&
       previous.machines === next.machines &&
+      previous.deviceConnectedNotices === next.deviceConnectedNotices &&
+      previous.removedDevices === next.removedDevices &&
       previous.machineRevision === next.machineRevision &&
       previous.ownerProfile === next.ownerProfile &&
       previous.runQueue === next.runQueue &&

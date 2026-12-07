@@ -3535,6 +3535,9 @@ async function executeMockCommand(
     case "machine.session.bind":
       await client.bindDeviceSession(command.machineId);
       return rpcSuccess({ type: command.type });
+    case "machine.notice.dismiss":
+      await client.dismissDeviceConnectedNotice(command.machineId);
+      return rpcSuccess({ type: command.type });
     case "machine.access.update": {
       const revision = await client.updateMachineAccess(
         "deviceId" in command
@@ -6153,6 +6156,15 @@ export class MockHostClient implements HostClient {
   /** Preview-only: the Runner a local enrollment token names connects. */
   connectLocalRunner(token: string): string {
     return this.#state.connectLocalRunner(token);
+  }
+
+  /** Preview-only: records a new device-connected notice. */
+  recordDeviceConnectedNotice(input: {
+    readonly deviceId: string;
+    readonly name: string;
+    readonly connectedAt?: string;
+  }): void {
+    this.#state.recordDeviceConnectedNotice(input);
   }
 
   async bindDeviceSession(input: {
@@ -11488,12 +11500,24 @@ class MockHostState {
 
   async revokeMachine(machineId: string): Promise<void> {
     if (this.snapshot.machines.find((machine) => machine.id === machineId)?.kind === "home")
-      throw new Error("Home cannot be removed");
+      throw new Error("Change the main computer first, or sign out.");
     const machine = this.snapshot.machines.find((machine) => machine.id === machineId);
     const selfRunnerId = machine ? mockDeviceMachine(machine).selfRunnerId : null;
     this.#screenConnections.delete(machineId);
     this.sessions = this.sessions.filter((session) => session.deviceId !== machineId);
     let snapshot = this.snapshot;
+    const removedEnvironmentIds = snapshot.environments
+      .filter((env) => selfRunnerId !== null && env.runnerId === selfRunnerId)
+      .map((env) => env.id);
+    const removedSummary = machine
+      ? {
+          id: DeviceIdSchema.parse(machine.id),
+          name: machine.name,
+          runnerId: selfRunnerId ? RunnerIdSchema.parse(selfRunnerId) : null,
+          environmentIds: removedEnvironmentIds.map((id) => EnvironmentIdSchema.parse(id)),
+          removedAt: this.now().toISOString(),
+        }
+      : null;
     for (const request of Object.values(snapshot.requests).flat()) {
       if (
         request.status !== "pending" ||
@@ -11513,6 +11537,16 @@ class MockHostState {
         snapshot,
       );
     }
+    const nextRemovedDevices = removedSummary
+      ? [
+          removedSummary,
+          ...(snapshot.removedDevices ?? []).filter((entry) => entry.id !== removedSummary.id),
+        ]
+      : (snapshot.removedDevices ?? []);
+    const relabel = (thread: ThreadSummary): ThreadSummary =>
+      removedSummary && removedEnvironmentIds.includes(thread.environmentId)
+        ? { ...thread, runnerLabel: `${removedSummary.name} (removed)` }
+        : thread;
     // The profiles that live on it go with it, as the Host deletes them.
     this.update({
       ...snapshot,
@@ -11520,6 +11554,12 @@ class MockHostState {
       browserProfiles: snapshot.browserProfiles.filter(
         (profile) => selfRunnerId === null || profile.homeRunnerId !== selfRunnerId,
       ),
+      deviceConnectedNotices: (snapshot.deviceConnectedNotices ?? []).filter(
+        (notice) => notice.deviceId !== machineId,
+      ),
+      removedDevices: nextRemovedDevices,
+      environments: snapshot.environments.filter((env) => !removedEnvironmentIds.includes(env.id)),
+      threads: snapshot.threads.map(relabel),
       machines: snapshot.machines
         .filter((machine) => machine.id !== machineId)
         .map((machine) => {
@@ -11540,6 +11580,33 @@ class MockHostState {
           );
           return this.detachedScreen(machine, maxGen + 1, selfRunnerId);
         }),
+    });
+  }
+
+  async dismissDeviceConnectedNotice(machineId: string): Promise<void> {
+    this.update({
+      ...this.snapshot,
+      deviceConnectedNotices: (this.snapshot.deviceConnectedNotices ?? []).filter(
+        (notice) => notice.deviceId !== machineId,
+      ),
+    });
+  }
+
+  recordDeviceConnectedNotice(input: {
+    readonly deviceId: string;
+    readonly name: string;
+    readonly connectedAt?: string;
+  }): void {
+    const deviceId = DeviceIdSchema.parse(input.deviceId);
+    const connectedAt = input.connectedAt ?? this.now().toISOString();
+    this.update({
+      ...this.snapshot,
+      deviceConnectedNotices: [
+        { deviceId, name: input.name, connectedAt },
+        ...(this.snapshot.deviceConnectedNotices ?? []).filter(
+          (notice) => notice.deviceId !== deviceId,
+        ),
+      ],
     });
   }
 
@@ -16797,6 +16864,8 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
       signupPolicy: "closed",
     },
     machines: mockMachines.map((machine) => ({ ...machine })),
+    deviceConnectedNotices: [],
+    removedDevices: [],
     ownerProfile: { name: "Alex", accountBacked: false, version: null },
     role: "owner",
     session: "authenticated",

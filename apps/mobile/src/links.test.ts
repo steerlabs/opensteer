@@ -1,5 +1,6 @@
 import { resolveRefreshedApplicationLink, routeComputerLink } from "./links.js";
 import {
+  buildMobileDevicesDeepLink,
   buildMobileThreadDeepLink,
   buildMobileNeedsYouDeepLink,
   DeploymentIdSchema,
@@ -75,6 +76,17 @@ describe("resolveApplicationLink", () => {
     ["nonsense", "not a url at all"],
   ])("ignores %s", (_label, url) => {
     expect(resolveApplicationLink(url, [deploymentId])).toEqual({ kind: "ignore" });
+  });
+});
+
+describe("devices links", () => {
+  it("opens Devices for a known deployment and rejects unknown deployments", () => {
+    const devicesUrl = buildMobileDevicesDeepLink(deploymentId);
+    expect(resolveApplicationLink(devicesUrl, [deploymentId])).toEqual({
+      deploymentId,
+      kind: "devices",
+    });
+    expect(resolveApplicationLink(devicesUrl, [otherDeploymentId]).kind).toBe("unknown-deployment");
   });
 });
 

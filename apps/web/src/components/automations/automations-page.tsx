@@ -10,6 +10,7 @@ import {
   formatMoment,
   formatNextRun,
   latestRun,
+  resolveDeviceDisplayName,
   sectionAutomations,
   taskMark,
   threadInDirectory,
@@ -341,11 +342,15 @@ function State({ text, tone }: { readonly text: string; readonly tone: Tone }) {
 
 /** The computer an automation runs on: its conversation's work location. */
 export function machineOf(
-  snapshot: Pick<HostSnapshot, "environments" | "threads">,
+  snapshot: Pick<HostSnapshot, "environments" | "removedDevices" | "threads">,
   anchorThreadId: string,
 ): string | null {
   const environmentId = snapshot.threads.find(({ id }) => id === anchorThreadId)?.environmentId;
-  return snapshot.environments.find(({ id }) => id === environmentId)?.name ?? null;
+  return resolveDeviceDisplayName({
+    environmentId,
+    environments: snapshot.environments,
+    removedDevices: snapshot.removedDevices,
+  });
 }
 
 function firstLine(text: string): string {

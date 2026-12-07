@@ -68,14 +68,17 @@ export function deviceReachChoices(access: {
 }
 
 export function deviceRemoval(
-  machine: MachineSummary,
+  machine: Pick<
+    MachineSummary,
+    "id" | "name" | "status" | "selfRunnerId" | "capabilities" | "kind" | "ownership" | "revocable"
+  >,
   options: {
     readonly thisDevice: boolean;
     readonly noun: string;
     readonly profiles: Parameters<typeof deviceRemovalProfiles>[1];
   },
 ): { readonly label: string; readonly title: string; readonly message: string } | null {
-  if (isHomeDevice(machine) || !machine.revocable) return null;
+  if (machine.kind === "home" || !machine.revocable) return null;
   if (options.thisDevice)
     return {
       label: `Sign out and remove this ${options.noun}`,

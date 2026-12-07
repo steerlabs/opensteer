@@ -84,6 +84,16 @@ export function needsYouRoot(deploymentId: string): InitialState {
   };
 }
 
+export function devicesRoot(deploymentId: string): InitialState {
+  return {
+    index: 1,
+    routes: [
+      { name: "Home", params: { deploymentId } },
+      { name: "SettingsDevices", params: { deploymentId } },
+    ],
+  };
+}
+
 /** An agent's connection request, reviewed over Home so closing it lands somewhere useful. */
 export function agentAuthorizationRoot(deploymentId: string, requestId: string): InitialState {
   return {
@@ -130,14 +140,16 @@ export function applicationLinkState(
   const state =
     outcome.kind === "authorize-agent"
       ? agentAuthorizationRoot(deploymentId, outcome.requestId)
-      : outcome.kind === "needs-you"
-        ? needsYouRoot(deploymentId)
-        : threadRoot({
-            deploymentId,
-            threadId: outcome.threadId,
-            ...(outcome.messageId === undefined ? {} : { messageId: outcome.messageId }),
-            ...(outcome.requestId === null ? {} : { requestId: outcome.requestId }),
-          });
+      : outcome.kind === "devices"
+        ? devicesRoot(deploymentId)
+        : outcome.kind === "needs-you"
+          ? needsYouRoot(deploymentId)
+          : threadRoot({
+              deploymentId,
+              threadId: outcome.threadId,
+              ...(outcome.messageId === undefined ? {} : { messageId: outcome.messageId }),
+              ...(outcome.requestId === null ? {} : { requestId: outcome.requestId }),
+            });
   // The destination's gate shows connection failures; a dead Host cannot delay navigation.
   void ports.select(deploymentId).catch(() => undefined);
   return state;

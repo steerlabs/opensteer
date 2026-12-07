@@ -31,6 +31,8 @@ import {
   passwordsSetupOffer,
   incomingTranscriptMessages,
   observedSequence,
+  removedDeviceForEnvironment,
+  removedDeviceLabel,
   showTaskComputerLabel,
   taskComputerRemoved,
   taskWorkView,
@@ -342,6 +344,7 @@ function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
     environments: snapshot.environments,
     harnesses: snapshot.harnesses,
     machines: snapshot.machines,
+    removedDevices: snapshot.removedDevices,
     waitingRequests: snapshot.waitingRequests,
     thread: snapshot.threads.find(({ id }) => id === threadId) ?? null,
     lookup: snapshot.threadLookups[threadId],
@@ -637,9 +640,17 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     : computerRemoved
       ? taskComputerRemovedSentence
       : null;
+  const removedDevice =
+    computerRemoved && thread
+      ? removedDeviceForEnvironment(thread.environmentId, snapshot.removedDevices)
+      : null;
   const connectionLabel =
     canRespond && computerRemoved && thread
-      ? `${thread.runnerLabel} was removed`
+      ? removedDevice
+        ? removedDeviceLabel(removedDevice.name)
+        : thread.runnerLabel.endsWith(" (removed)")
+          ? thread.runnerLabel
+          : `${thread.runnerLabel} was removed`
       : canRespond && environment?.status === "disconnected"
         ? `${environment.name} offline`
         : null;
@@ -1607,9 +1618,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             environments: snapshot.environments,
             fallbackName: thread.runnerLabel,
             machines: snapshot.machines,
+            removedDevices: snapshot.removedDevices,
           })
         : null,
-    [snapshot.environments, snapshot.machines, thread],
+    [snapshot.environments, snapshot.machines, snapshot.removedDevices, thread],
   );
   const usageNotice = useMemo(
     () =>

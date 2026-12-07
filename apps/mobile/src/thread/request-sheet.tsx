@@ -935,6 +935,9 @@ function RequestBody(props: {
           <UnifiedRequestBody
             canRespond={canRespond}
             machines={props.machines}
+            {...(props.hostClient.getSnapshot().removedDevices
+              ? { removedDevices: props.hostClient.getSnapshot().removedDevices }
+              : {})}
             onDecline={() => decline("unified-decline")}
             {...(props.onOpenAiAccounts ? { onOpenAiAccounts: props.onOpenAiAccounts } : {})}
             onSwitchEngine={(harnessInstanceId) => {

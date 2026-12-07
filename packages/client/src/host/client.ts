@@ -60,6 +60,7 @@ import type {
   BrowserTabStillResult,
   ComputerView,
   ComputerViewTarget,
+  DeviceConnectedNotice,
   DurableWindow,
   HarnessAuthenticationState,
   HarnessInstanceCatalogView,
@@ -70,6 +71,7 @@ import type {
   HostEnvironmentStatus,
   MachineSummary,
   OwnerWindowInfo,
+  RemovedDeviceSummary,
   ShellSessionHistoryEntry,
   ThreadMessagePage,
   ThreadMessageWindow,
@@ -979,6 +981,10 @@ export interface HostSnapshot {
   quietTaskDays: QuietTaskDays | null;
   identityConfig: IdentityConfig | null;
   machines: MachineSummary[];
+  /** Active "new device connected" notices, ordered newest first. */
+  deviceConnectedNotices?: readonly DeviceConnectedNotice[];
+  /** Removed devices' names for historical tasks/runs, never listed under Devices. */
+  removedDevices?: readonly RemovedDeviceSummary[];
   /** Bumped when a machine's access sessions change, so readers refetch. */
   machineRevision: number;
   /** The personal owner's name; null before bootstrap or from a Host that has none. */
@@ -1650,6 +1656,8 @@ export const resourceBackedFields = {
   ownerProfile: ["owner-profile"],
   environments: ["environment", "harness-catalog"],
   machines: ["machine"],
+  deviceConnectedNotices: ["machine"],
+  removedDevices: ["machine"],
   machineRevision: ["machine"],
   harnesses: ["harness"],
   tabs: ["tab", "tab-layout"],
