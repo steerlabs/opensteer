@@ -42,14 +42,12 @@ export const appSdkMethods = `
     }while(true);
     return items;
   };
-  const command=async(command,options)=>{
-    if(!options?.idempotencyKey)return homeToolValue('opensteer_command',{command},options);
-    // A typed write can send more than one command. Retrying uses the same key for each step.
-    const bytes=new TextEncoder().encode(JSON.stringify([options.idempotencyKey,command.type]));
-    const digest=await crypto.subtle.digest('SHA-256',bytes);
-    const idempotencyKey=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
-    return homeToolValue('opensteer_command',{command},{idempotencyKey});
-  };
+  // A typed write can send more than one command under the same retry key.
+  const command=(command,options)=>homeToolValue(
+    'opensteer_command',
+    {command},
+    options?.idempotencyKey?{idempotencyKey:options.idempotencyKey,idempotencyStep:command.type}:undefined,
+  );
   const typedMethods=Object.freeze({
     'tasks.list':async({limit=50,includeDone,query,folder})=>{
       if(!Number.isInteger(limit)||limit<1||limit>200)throw sdkError('bad_request','Use a task limit from 1 to 200.');

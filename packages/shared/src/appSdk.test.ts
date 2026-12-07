@@ -1,4 +1,3 @@
-import { webcrypto } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import { appSdkBootstrapSnippet } from "./appSdk.js";
@@ -7,6 +6,7 @@ interface PageRpc {
   readonly method: string;
   readonly params: { readonly name: string; readonly input: Record<string, unknown> };
   readonly idempotencyKey?: string;
+  readonly idempotencyStep?: string;
 }
 
 function page(
@@ -66,8 +66,6 @@ function page(
     {
       window,
       addEventListener() {},
-      crypto: webcrypto,
-      TextEncoder,
       document: { documentElement: { dataset: { theme: "dark" } } },
       EventSource: options.EventSource,
     },
@@ -277,7 +275,8 @@ it("routes typed writes through the Home and reuses each command's retry identit
         },
       },
     },
-    idempotencyKey: expect.any(String),
+    idempotencyKey: "retry",
+    idempotencyStep: "thread.sendMessage",
   });
   body.mockClear();
   for (let attempt = 0; attempt < 2; attempt++)
@@ -292,7 +291,8 @@ it("routes typed writes through the Home and reuses each command's retry identit
     command: { type: "thread.done.set", threadId: "task", done: false },
   });
   expect(read?.params.name).toBe("opensteer_task_read");
-  expect(rename?.idempotencyKey).not.toBe(done?.idempotencyKey);
+  expect(rename).toMatchObject({ idempotencyKey: "retry", idempotencyStep: "thread.rename" });
+  expect(done).toMatchObject({ idempotencyKey: "retry", idempotencyStep: "thread.done.set" });
   expect(renameRetry).toEqual(rename);
   expect(doneRetry).toEqual(done);
   await expect(sdk.tasks.interrupt("task")).resolves.toEqual({ interrupted: true });
