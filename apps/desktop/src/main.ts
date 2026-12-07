@@ -26,6 +26,7 @@ import {
 import type { AccountDeploymentMainComputerFacts } from "@opensteer/client/connections";
 import {
   MainComputerMove,
+  MoveArchiveRefusedError,
   MoveUpdateRequiredError,
   classifyAccountFailure,
   type ListedOpensteer,
@@ -181,6 +182,7 @@ import {
   defaultPersonalDeploymentName,
 } from "./secrets/personal-deployment-store.js";
 import {
+  PersonalAdoptionArchiveRefusedError,
   PersonalAdoptionNeedsUpdateError,
   PersonalDeploymentSupervisor,
 } from "./supervisor/personal-deployment-supervisor.js";
@@ -1576,6 +1578,11 @@ async function runDesktop(
         ),
       claim: async (transferId, body) =>
         TransferClaimSchema.parse(await accountPost(accountTransferClaimPath(transferId), body)),
+      cancel: async (transferId) => {
+        await accountDirectory.accountRequest(accountTransferPath(transferId), {
+          method: "DELETE",
+        });
+      },
       restore: async (deploymentId) =>
         AccountDeploymentRestoreResponseSchema.parse(
           await accountPost(accountDeploymentRestorePath(deploymentId)),
@@ -1616,6 +1623,8 @@ async function runDesktop(
         } catch (error) {
           if (error instanceof PersonalAdoptionNeedsUpdateError)
             throw new MoveUpdateRequiredError();
+          if (error instanceof PersonalAdoptionArchiveRefusedError)
+            throw new MoveArchiveRefusedError();
           throw error;
         }
       },
@@ -1720,6 +1729,7 @@ async function runDesktop(
               step: view.step,
               until: view.step === "waiting" ? view.until : null,
               problem: view.problem,
+              neededBytes: view.neededBytes,
             }
           : null;
       },
@@ -2141,6 +2151,8 @@ async function runDesktop(
         return { outcome: "started" };
       },
       cancelRestoreWait: () => mainComputerMove.cancelWaiting(),
+      retryMoveHere: () => mainComputerMove.retryDownload(),
+      cancelMoveHere: () => mainComputerMove.cancel(),
       dismissNotice: () => mainComputerMove.dismissNotice(),
     },
     integrationAuthorizations,

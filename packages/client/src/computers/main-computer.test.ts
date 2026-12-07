@@ -12,6 +12,7 @@ import {
   mainComputerCopy,
   mainComputerHold,
   mainComputerMovedLine,
+  moveHereProblemLine,
 } from "./main-computer.js";
 
 const now = new Date("2026-12-07T12:00:00.000Z");
@@ -182,5 +183,26 @@ describe("the words people see", () => {
       expect(words, id).not.toMatch(banned);
       expect(words, id).not.toContain("!");
     }
+  });
+});
+
+describe("Opensteer held while moving onto this Mac", () => {
+  it("says each reason apart, with what to do next", () => {
+    expect(moveHereProblemLine("download")).toBe(
+      "Opensteer didn’t arrive intact, even after downloading it again. Try again, or cancel and it stays where it is.",
+    );
+    expect(moveHereProblemLine("space", 2_400_000_000)).toBe(
+      "This Mac needs at least 2.4 GB free to finish. Free up space and this continues by itself.",
+    );
+    expect(moveHereProblemLine("space", 350_200_000)).toContain("at least 351 MB free");
+    expect(moveHereProblemLine("space", null)).toBe(
+      "This Mac is out of space. Free up space and this continues by itself.",
+    );
+    expect(moveHereProblemLine("start")).toBe(
+      "Opensteer couldn’t start on this Mac. It keeps trying. If this doesn’t clear up, restart this Mac.",
+    );
+    expect(moveHereProblemLine("account")).toBe(
+      "Can’t reach your account right now. Opensteer keeps trying.",
+    );
   });
 });

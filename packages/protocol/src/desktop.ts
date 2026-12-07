@@ -1223,7 +1223,14 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
       step: z.enum(["waiting", "fetching", "adopting", "starting"]),
       /** While `waiting`: when the old main computer's lease ends and the restore goes on. */
       until: z.iso.datetime({ offset: true }).nullable(),
-      problem: z.enum(["sign-in", "update", "retrying"]).nullable(),
+      /**
+       * What it waits on: a sign-in, an update, the person after downloads that never
+       * authenticated (`download`: Try again or Cancel), space on this Mac, Opensteer starting
+       * here, or reaching the account. The last three go on by themselves.
+       */
+      problem: z.enum(["sign-in", "update", "download", "space", "start", "account"]).nullable(),
+      /** For `space`: the least this Mac needs free, when known. */
+      neededBytes: z.number().int().min(1).nullable().optional(),
     })
     .nullable()
     .optional(),
@@ -2386,6 +2393,10 @@ export interface OpensteerDesktopBridge {
   startNewHere?(input: DesktopMainComputerChoiceInput): Promise<DesktopStartNewHereResult>;
   /** Stop waiting for a restore the person left the screen of. */
   cancelRestoreWait?(): Promise<void>;
+  /** After downloads that never authenticated: download Opensteer again. */
+  retryMoveHere?(): Promise<void>;
+  /** Stop moving Opensteer to this Mac: the move is cancelled at the account. */
+  cancelMoveHere?(): Promise<void>;
   /** The person read the one sentence about the main computer. */
   dismissMainComputerNotice?(): Promise<void>;
   /** Binds this Mac's own current session to its device; main reads, signs and submits it. */

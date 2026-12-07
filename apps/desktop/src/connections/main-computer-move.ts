@@ -58,6 +58,10 @@ export const MoveRecordSchema = z.strictObject({
   hostInstanceId: z.string().min(1).max(200),
   /** This Mac as a device of that Opensteer: its Runner becomes the main one (change only). */
   promoteRunnerId: z.string().min(1).max(255).nullable(),
+  /** The archive's size, once a claim said it: what this Mac needs free at the least. */
+  archiveBytes: z.number().int().min(1).nullable(),
+  /** Downloads in a row that arrived whole but didn't authenticate; at the limit it waits. */
+  refusedDownloads: z.number().int().min(0).max(100),
 });
 export type MoveRecord = z.infer<typeof MoveRecordSchema>;
 
@@ -85,6 +89,8 @@ export interface MoveAccountPort {
     transferId: string,
     body: { readonly claimantKey: string; readonly deviceId?: string },
   ): Promise<TransferClaim>;
+  /** Cancels the transfer at the Account, as its owner. */
+  cancel(transferId: string): Promise<void>;
   restore(deploymentId: string): Promise<AccountDeploymentRestoreResponse>;
   abandon(deploymentId: string): Promise<AccountDeploymentAbandonResponse>;
 }
@@ -153,8 +159,14 @@ export type MoveProblem =
   | "sign-in"
   /** The archive needs a newer Opensteer than this app has. */
   | "update"
-  /** A step didn't finish; it is tried again by itself. */
-  | "retrying";
+  /** Downloaded again and again, it never authenticated: the person tries again or cancels. */
+  | "download"
+  /** This Mac ran out of space; tried again by itself. */
+  | "space"
+  /** Opensteer couldn't be set up or started here; tried again by itself. */
+  | "start"
+  /** The Account or the download couldn't be reached; tried again by itself. */
+  | "account";
 
 /** What the screens show. */
 export type MoveView =
@@ -162,6 +174,8 @@ export type MoveView =
       readonly kind: "change" | "restore";
       readonly step: "fetching" | "adopting" | "starting";
       readonly problem: MoveProblem | null;
+      /** For `space`: the archive's size, the least this Mac needs free; null when unknown. */
+      readonly neededBytes: number | null;
     }
   /** Restore asked for while the old main computer's lease still runs: it continues at `until`. */
   | {
@@ -169,6 +183,7 @@ export type MoveView =
       readonly step: "waiting";
       readonly until: string;
       readonly problem: null;
+      readonly neededBytes: null;
     };
 
 /** Said once, after the fact. */
@@ -210,6 +225,39 @@ export class MoveUpdateRequiredError extends Error {
     super("Update Opensteer on this Mac to finish moving Opensteer here.");
     this.name = "MoveUpdateRequiredError";
   }
+}
+
+/** The adopt step was refused because the archive didn't authenticate: download it again. */
+export class MoveArchiveRefusedError extends Error {
+  constructor() {
+    super("The copy of Opensteer that arrived didn't authenticate.");
+    this.name = "MoveArchiveRefusedError";
+  }
+}
+
+/** How many downloads in a row may fail to authenticate before the person is asked. */
+export const maxRefusedDownloads = 3;
+
+/** A step of the Home on this Mac (adopt or start) failed, rather than a step at the Account. */
+class HomeStepError extends Error {
+  constructor(cause: unknown) {
+    super("Opensteer couldn't be set up on this Mac.", { cause });
+    this.name = "HomeStepError";
+  }
+}
+
+/** This Mac ran out of disk space somewhere under `error`. */
+export function isOutOfSpace(error: unknown): boolean {
+  for (let cause: unknown = error, depth = 0; cause && depth < 6; depth += 1) {
+    if (typeof cause === "object" && cause !== null) {
+      if ((cause as { code?: unknown }).code === "ENOSPC") return true;
+      const message = (cause as { message?: unknown }).message;
+      if (typeof message === "string" && /ENOSPC|No space left on device/u.test(message))
+        return true;
+    }
+    cause = cause instanceof Error ? cause.cause : undefined;
+  }
+  return false;
 }
 
 export interface MainComputerMoveOptions {
@@ -287,10 +335,16 @@ export class MainComputerMove {
 
   view(): MoveView | null {
     const record = this.#ours();
-    if (record) return { kind: record.kind, step: record.step, problem: this.#problem };
+    if (record)
+      return {
+        kind: record.kind,
+        step: record.step,
+        problem: this.#problem,
+        neededBytes: this.#problem === "space" ? record.archiveBytes : null,
+      };
     const waiting = this.#waiting;
     return waiting
-      ? { kind: "restore", step: "waiting", until: waiting.until, problem: null }
+      ? { kind: "restore", step: "waiting", until: waiting.until, problem: null, neededBytes: null }
       : null;
   }
 
@@ -396,6 +450,30 @@ export class MainComputerMove {
       transferId: answer.transfer.transferId,
       promoteRunnerId: null,
     });
+    await this.nudge();
+  }
+
+  /** After downloads that never authenticated: download it again, as many times as before. */
+  async retryDownload(): Promise<void> {
+    const record = this.#ours();
+    if (!record || this.#problem !== "download") return;
+    await this.#write({ ...record, refusedDownloads: 0 });
+    this.#problem = null;
+    this.#emit();
+    await this.nudge();
+  }
+
+  /**
+   * The person doesn't want Opensteer moved here after all: the transfer is cancelled at the
+   * Account, and the move stops on its word, as any cancellation does.
+   */
+  async cancel(): Promise<void> {
+    const record = this.#ours();
+    if (!record) return;
+    await this.#ports.account.cancel(record.transferId);
+    this.#problem = null;
+    this.#cancelTimer?.();
+    this.#cancelTimer = null;
     await this.nudge();
   }
 
@@ -510,6 +588,8 @@ export class MainComputerMove {
       claimantKey: randomBytes(32).toString("base64url"),
       step: "fetching",
       hostInstanceId: createId("hostInstance"),
+      archiveBytes: null,
+      refusedDownloads: 0,
     };
     // Recorded before the first claim: a claim's answer that is lost is asked for again with
     // the same claimant key, never with a new one that another claim would block.
@@ -540,7 +620,8 @@ export class MainComputerMove {
       // The Account's word first, even while waiting on the person: a move it finished, or one
       // that ended without this Mac, is settled before any step here pauses or goes on.
       if (await this.#settledByAccount(record)) return;
-      if (this.#problem === "sign-in" || this.#problem === "update") return;
+      if (this.#problem === "sign-in" || this.#problem === "update" || this.#problem === "download")
+        return;
       switch (record.step) {
         case "fetching":
           await this.#fetch(record);
@@ -554,7 +635,10 @@ export class MainComputerMove {
       }
     } catch (error) {
       if (this.#abort.signal.aborted) return;
-      this.#fail(error);
+      this.#fail(
+        error,
+        isOutOfSpace(error) ? "space" : error instanceof HomeStepError ? "start" : "account",
+      );
     }
   }
 
@@ -633,7 +717,8 @@ export class MainComputerMove {
     return true;
   }
 
-  async #fetch(record: MoveRecord): Promise<void> {
+  async #fetch(fetching: MoveRecord): Promise<void> {
+    let record = fetching;
     let claim: TransferClaim;
     try {
       claim = await this.#ports.account.claim(record.transferId, {
@@ -649,6 +734,8 @@ export class MainComputerMove {
     }
     if (claim.deploymentId !== record.deploymentId || claim.kind !== record.kind)
       return this.#stop(record);
+    if (record.archiveBytes !== claim.archive.sizeBytes)
+      record = await this.#write({ ...record, archiveBytes: claim.archive.sizeBytes });
     const files = this.#ports.files;
     await files.writeSecret(
       record.transferId,
@@ -682,14 +769,42 @@ export class MainComputerMove {
       });
     } catch (error) {
       if (error instanceof MoveUpdateRequiredError) return this.#setProblem("update");
-      throw error;
+      if (error instanceof MoveArchiveRefusedError) return this.#refused(record);
+      throw new HomeStepError(error);
     }
     await this.#advance(record, "starting");
   }
 
+  /**
+   * The archive arrived whole but didn't authenticate, so adopting it placed nothing. Whatever
+   * this attempt set aside is put back, and the archive is downloaded again with a fresh claim,
+   * into a fresh Home; after `maxRefusedDownloads` in a row the person is asked.
+   */
+  async #refused(record: MoveRecord): Promise<void> {
+    await this.#ports.home.park(record.hostInstanceId);
+    await this.#ports.files.removeAttempt(record.transferId);
+    const refusedDownloads = record.refusedDownloads + 1;
+    await this.#write({
+      ...record,
+      step: "fetching",
+      hostInstanceId: createId("hostInstance"),
+      refusedDownloads,
+    });
+    this.#retry = 0;
+    if (refusedDownloads >= maxRefusedDownloads) return this.#setProblem("download");
+    this.#problem = null;
+    this.#emit();
+    this.#again = true;
+  }
+
   async #finish(record: MoveRecord): Promise<void> {
-    await this.#ports.home.start(record.hostInstanceId);
-    const state = await this.#ports.home.hostState(record.hostInstanceId);
+    let state: Awaited<ReturnType<MoveHomePort["hostState"]>>;
+    try {
+      await this.#ports.home.start(record.hostInstanceId);
+      state = await this.#ports.home.hostState(record.hostInstanceId);
+    } catch (error) {
+      throw new HomeStepError(error);
+    }
     // The Host's own word that the Account turned it down: final.
     if (state === "superseded") return this.#stop(record);
     // Completion is the Account naming this Host; the next pass reads it.
@@ -697,10 +812,14 @@ export class MainComputerMove {
     this.#schedule(this.#pollMilliseconds, () => void this.nudge());
   }
 
+  async #write(record: MoveRecord): Promise<MoveRecord> {
+    await this.#ports.files.writeRecord(record);
+    this.#record = record;
+    return record;
+  }
+
   async #advance(record: MoveRecord, step: MoveRecord["step"]): Promise<void> {
-    const next = { ...record, step };
-    await this.#ports.files.writeRecord(next);
-    this.#record = next;
+    await this.#write({ ...record, step });
     this.#problem = null;
     this.#retry = 0;
     this.#emit();
@@ -739,9 +858,9 @@ export class MainComputerMove {
     this.#emit();
   }
 
-  #fail(error: unknown): void {
+  #fail(error: unknown, problem: "space" | "start" | "account"): void {
     this.#ports.log?.("desktop.main-computer-move.step-failed", error);
-    this.#problem = "retrying";
+    this.#problem = problem;
     this.#retry =
       this.#retry === 0 ? firstRetryMilliseconds : Math.min(this.#retry * 2, maxRetryMilliseconds);
     this.#emit();

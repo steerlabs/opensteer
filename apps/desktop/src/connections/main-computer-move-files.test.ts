@@ -52,6 +52,8 @@ describe("the move's files on this Mac", () => {
       step: "fetching",
       hostInstanceId: "hin_new",
       promoteRunnerId: "run_mac",
+      archiveBytes: null,
+      refusedDownloads: 0,
     });
     await files.writeSecret("dtr_1", "completion-token", "otc_token");
     await files.writeSecret("dtr_1", "data-key", "key");

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { TransferClaim } from "@opensteer/control-plane-protocol/main-computer-completion";
 import {
   MainComputerMove,
+  MoveArchiveRefusedError,
   MoveUpdateRequiredError,
   classifyAccountFailure,
   type ListedOpensteer,
@@ -71,6 +72,10 @@ function world() {
     asked: [] as string[],
     crashAfter: null as null | "claim" | "download" | "adopt" | "start",
     updateRequired: false,
+    /** How many adoptions in a row find the archive doesn't authenticate. */
+    refuseArchive: 0,
+    noSpace: false,
+    startFails: false,
     steps: [] as string[],
   };
   const crash = (step: NonNullable<typeof state.crashAfter>) => {
@@ -174,6 +179,9 @@ function world() {
         crash("claim");
         return claim;
       },
+      async cancel(transferId) {
+        if (state.transfer?.transferId === transferId) state.transfer.state = "cancelled";
+      },
       async restore() {
         if (state.unreachable) throw new TypeError("fetch failed");
         if (state.notFresh) throw new AccountError(403, "recent_sign_in_required");
@@ -216,6 +224,10 @@ function world() {
       },
       async download(transferId, _url, sizeBytes) {
         if (state.unreachable) throw new TypeError("fetch failed");
+        if (state.noSpace)
+          throw Object.assign(new Error("ENOSPC: no space left on device, write"), {
+            code: "ENOSPC",
+          });
         state.archives.set(transferId, sizeBytes);
         state.steps.push("download");
         crash("download");
@@ -230,12 +242,18 @@ function world() {
     home: {
       async adopt(input) {
         if (state.updateRequired) throw new MoveUpdateRequiredError();
+        if (state.refuseArchive > 0) {
+          state.refuseArchive -= 1;
+          state.adopted.push(input);
+          throw new MoveArchiveRefusedError();
+        }
         for (const home of state.homes) home.setAside = true;
         state.adopted.push(input);
         state.steps.push("adopt");
         crash("adopt");
       },
       async start(hostInstanceId) {
+        if (state.startFails) throw new Error("PostgreSQL didn't start");
         state.started.add(hostInstanceId);
         state.steps.push("start");
         crash("start");
@@ -297,6 +315,8 @@ describe("a Change aimed at this Mac", () => {
     expect(state.steps).toEqual([
       "record:fetching",
       "claim",
+      // The archive's size, kept so a full disk can say how much it needs.
+      "record:fetching",
       "download",
       "record:adopting",
       "adopt",
@@ -479,7 +499,7 @@ describe("a Change aimed at this Mac", () => {
     state.unreachable = true;
     await settle(5);
     expect(state.record?.step).toBe("fetching");
-    expect(move.view()).toMatchObject({ problem: "retrying" });
+    expect(move.view()).toMatchObject({ problem: "account" });
     expect(move.notice()).toBeNull();
     state.unreachable = false;
     await settle();
@@ -543,6 +563,71 @@ describe("a Change aimed at this Mac", () => {
   });
 });
 
+describe("a move that can't finish by itself", () => {
+  it("downloads again by itself when the archive didn't authenticate, then finishes", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.refuseArchive = 2;
+    move.observe(listed());
+    await settle();
+    expect(state.opened).toEqual([deploymentId]);
+    expect(state.claims).toBe(3);
+    expect(state.steps.filter((step) => step === "download")).toHaveLength(3);
+    // Each refused attempt set aside what it made and was never started.
+    expect(state.parked).toEqual(state.adopted.slice(0, 2).map((input) => input.hostInstanceId));
+    expect(new Set(state.adopted.map((input) => input.hostInstanceId)).size).toBe(3);
+    expect(state.homes).toEqual([{ hostInstanceId: "hin_older", setAside: true }]);
+  });
+
+  it("asks the person after downloads that never authenticated: Try again, or Cancel", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.refuseArchive = 100;
+    move.observe(listed());
+    await settle();
+    expect(move.view()).toMatchObject({ step: "fetching", problem: "download" });
+    expect(state.claims).toBe(3);
+    // It waits for the person: nothing more is downloaded by itself.
+    move.observe(listed());
+    await settle();
+    expect(state.claims).toBe(3);
+    await move.retryDownload();
+    await settle();
+    expect(state.claims).toBe(6);
+    expect(move.view()).toMatchObject({ problem: "download" });
+    await move.cancel();
+    await settle();
+    expect(state.transfer?.state).toBe("cancelled");
+    expect(state.record).toBeNull();
+    expect(move.notice()).toEqual({ kind: "move-stopped" });
+    expect(state.homes).toEqual([{ hostInstanceId: "hin_older", setAside: false }]);
+  });
+
+  it("says how much space it needs when this Mac is full, and goes on once there is room", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.noSpace = true;
+    move.observe(listed());
+    await settle(3);
+    expect(move.view()).toMatchObject({ problem: "space", neededBytes: 1_000 });
+    state.noSpace = false;
+    await settle();
+    expect(state.opened).toEqual([deploymentId]);
+  });
+
+  it("says Opensteer couldn't start here, apart from not reaching the account", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.startFails = true;
+    move.observe(listed());
+    await settle(5);
+    expect(move.view()).toMatchObject({ step: "starting", problem: "start" });
+    state.startFails = false;
+    await settle();
+    expect(state.opened).toEqual([deploymentId]);
+  });
+});
+
 describe("Restore here", () => {
   it("says when the lease ends, then continues by itself to a restore", async () => {
     const { move, state, settle } = world();
@@ -553,6 +638,7 @@ describe("Restore here", () => {
       step: "waiting",
       until: "2026-12-07T15:42:00.000Z",
       problem: null,
+      neededBytes: null,
     });
     state.leaseEndsAt = null;
     await settle();

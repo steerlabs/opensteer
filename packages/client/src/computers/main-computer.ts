@@ -67,6 +67,16 @@ export const mainComputerCopy = {
   "paused.held": "Sends when Opensteer continues",
   "paused.detail":
     "It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
+  "moveHere.download":
+    "Opensteer didn’t arrive intact, even after downloading it again. Try again, or cancel and it stays where it is.",
+  "moveHere.space":
+    "This Mac needs at least {size} free to finish. Free up space and this continues by itself.",
+  "moveHere.spaceUnknown": "This Mac is out of space. Free up space and this continues by itself.",
+  "moveHere.start":
+    "Opensteer couldn’t start on this Mac. It keeps trying. If this doesn’t clear up, restart this Mac.",
+  "moveHere.account": "Can’t reach your account right now. Opensteer keeps trying.",
+  "moveHere.tryAgain": "Try again",
+  "moveHere.cancel": "Cancel",
   "target.cloud": "your Cloud Computer",
   "target.unknown": "another computer",
 } as const;
@@ -80,6 +90,28 @@ export function mainComputerWords(
   return mainComputerCopy[id].replace(/\{(\w+)\}/gu, (whole, key: string) =>
     Object.hasOwn(values, key) ? String(values[key]) : whole,
   );
+}
+
+/** "2.4 GB", "350 MB": a size the way this Mac's own windows say it. */
+export function byteSize(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1).replace(/\.0$/u, "")} GB`;
+  return `${Math.max(1, Math.ceil(bytes / 1e6))} MB`;
+}
+
+/**
+ * Why Opensteer moving onto this Mac is held, in one sentence with what to do next: downloads
+ * that never arrived intact, a full disk (with how much it needs, when known), Opensteer not
+ * starting here, or the account out of reach.
+ */
+export function moveHereProblemLine(
+  problem: "download" | "space" | "start" | "account",
+  neededBytes: number | null = null,
+): string {
+  if (problem === "space")
+    return neededBytes
+      ? mainComputerWords("moveHere.space", { size: byteSize(neededBytes) })
+      : mainComputerWords("moveHere.spaceUnknown");
+  return mainComputerWords(problem === "download" ? "moveHere.download" : `moveHere.${problem}`);
 }
 
 /** "just now", "5 minutes ago", "2 hours ago", "3 days ago", else the day: "on Sep 16". */

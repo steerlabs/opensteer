@@ -1274,6 +1274,8 @@ describe("the main computer's entry screens", () => {
       addThisMac: vi.fn(async () => ({ opened: false })),
       cancel: vi.fn(async () => undefined),
       cancelRestoreWait: vi.fn(async () => undefined),
+      retryMoveHere: vi.fn(async () => undefined),
+      cancelMoveHere: vi.fn(async () => undefined),
       dismissMainComputerNotice: vi.fn(async () => undefined),
       reauthorize: vi.fn(async () => undefined),
       restoreHere: vi.fn(async () => ({ outcome: "started" as const })),
@@ -1541,8 +1543,28 @@ describe("the main computer's entry screens", () => {
     await act(async () => mac.button("Sign in again").click());
     expect(mac.bridge.reauthorize).toHaveBeenCalledTimes(1);
 
-    await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "retrying" }));
+    await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "account" }));
     expect(mac.text()).toContain("Can’t reach your account right now. Opensteer keeps trying.");
+    await mac.emit(
+      moving({
+        kind: "change",
+        step: "adopting",
+        until: null,
+        problem: "space",
+        neededBytes: 2_400_000_000,
+      }),
+    );
+    expect(mac.text()).toContain("This Mac needs at least 2.4 GB free to finish.");
+    await mac.emit(moving({ kind: "change", step: "starting", until: null, problem: "start" }));
+    expect(mac.text()).toContain("Opensteer couldn’t start on this Mac. It keeps trying.");
+    await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "download" }));
+    expect(mac.text()).toContain(
+      "Opensteer didn’t arrive intact, even after downloading it again.",
+    );
+    await act(async () => mac.button("Try again").click());
+    expect(mac.bridge.retryMoveHere).toHaveBeenCalledTimes(1);
+    await act(async () => mac.button("Cancel").click());
+    expect(mac.bridge.cancelMoveHere).toHaveBeenCalledTimes(1);
     await mac.emit(moving({ kind: "change", step: "adopting", until: null, problem: "update" }));
     expect(mac.text()).toContain("Update Opensteer on this Mac to finish.");
     await mac.close();

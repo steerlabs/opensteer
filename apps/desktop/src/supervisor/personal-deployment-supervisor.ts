@@ -819,6 +819,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           );
           if (result.code === adoptNeedsUpdateExitCode)
             throw new PersonalAdoptionNeedsUpdateError(safeErrorDetail(result.stderr));
+          if (result.code === adoptArchiveRefusedExitCode)
+            throw new PersonalAdoptionArchiveRefusedError(safeErrorDetail(result.stderr));
           if (result.code !== 0)
             throw new Error(
               `Opensteer couldn't be adopted on this Mac: ${safeErrorDetail(
@@ -3500,8 +3502,18 @@ export class PersonalAdoptionNeedsUpdateError extends Error {
   }
 }
 
+/** The archive didn't authenticate under its key: nothing was placed, and a new download may. */
+export class PersonalAdoptionArchiveRefusedError extends Error {
+  constructor(detail: string) {
+    super(detail || "The copy of Opensteer that arrived didn't authenticate.");
+    this.name = "PersonalAdoptionArchiveRefusedError";
+  }
+}
+
 /** `deployment-transfer adopt` exits 3 when the archive needs a newer Opensteer. */
 const adoptNeedsUpdateExitCode = 3;
+/** ...and 4 when the archive didn't authenticate. */
+const adoptArchiveRefusedExitCode = 4;
 /** The longest one adoption may take: the process port's own ceiling for a one-shot. */
 const adoptTimeoutMs = 10 * 60_000;
 
