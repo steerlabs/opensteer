@@ -427,8 +427,12 @@ export class PluginPublisher {
       for (const pluginId of await this.#plugins.drafts(owner))
         await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
       for (const pluginId of await this.#plugins.deleting(owner)) {
-        await this.#options.hosting.removed(pluginId);
-        await this.#plugins.remove(owner, pluginId).catch(() => false);
+        // A cloud copy not confirmed gone keeps its plugin hidden for the next sweep.
+        const confirmed = await this.#options.hosting.removed(pluginId).then(
+          () => true,
+          () => false,
+        );
+        if (confirmed) await this.#plugins.remove(owner, pluginId).catch(() => false);
       }
     }
     const referenced = () => this.#plugins.referencedDigests();

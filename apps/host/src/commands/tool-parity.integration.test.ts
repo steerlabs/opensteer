@@ -51,7 +51,13 @@ import {
   waitForExecute,
   type CallerRun,
 } from "../runtime/private-machine-host.test-support.js";
+import { RunFileRelay } from "../agents/run-file-relay.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
+import {
+  createInProcessHomeFilesTransport,
+  testNativeFsHelperBinary,
+} from "../threads/home-files.test-support.js";
+import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import { testRpcData, testRpcRequest } from "../server/test-host-api-request.js";
 
 /**
@@ -318,8 +324,15 @@ async function setUpParity() {
     const { pluginFixtureFiles, pluginFixtureRegistry } = await pluginFixture();
     const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
     close.unshift(() => registry.close());
+    // A sandbox's source is read from a folder in Agent home, over the hosting computer's files.
+    const relay = new RunFileRelay();
+    let homeFiles: HomeFilesTransport;
     const host = await startPrivateMachineHost(database.url, {
       logger: false,
+      homeFilesTransport: {
+        relay,
+        requestHomeFile: (...args) => homeFiles.requestHomeFile(...args),
+      },
       pluginEngine: {
         npmRegistry: registry.origin,
         catalogUrl: `${registry.origin}/catalog`,
@@ -327,6 +340,12 @@ async function setUpParity() {
       },
     });
     close.unshift(() => host.close());
+    homeFiles = createInProcessHomeFilesTransport({
+      relay,
+      runnerId: host.agentHome.computerId,
+      agentHomePath: host.agentHome.path,
+      helperBinary: testNativeFsHelperBinary,
+    }).transport;
     const machine = await connectCallerMachine(host, {
       name: "Parity computer",
       token: host.hostingRunnerEnrollmentToken,

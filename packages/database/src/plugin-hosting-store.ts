@@ -245,6 +245,16 @@ export class PluginHostingStore {
     return row ? pluginHostedRecord(row) : null;
   }
 
+  /** Whether the plugin has a cloud copy on record, whoever asks and even while it is removed. */
+  async hasHostedDeployment(pluginId: string): Promise<boolean> {
+    const row = await this.database
+      .selectFrom("pluginHostedDeployments")
+      .select("pluginId")
+      .where("pluginId", "=", pluginId)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
   async source(pluginId: string, version: number): Promise<PluginHostedSource | null> {
     const row = await this.database
       .selectFrom("pluginHostedSources")

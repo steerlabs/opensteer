@@ -1304,11 +1304,28 @@ export class PluginHosting {
     for (const listener of this.#revocations) listener(parseAppId(pluginId), accessIds);
   }
 
-  /** A removed plugin's cloud copy is owed a removal, which is retried until the cloud confirms. */
+  /**
+   * A removed plugin's cloud copy is owed a removal, which is retried until the cloud confirms.
+   * A copy the cloud did not confirm gone may still serve its links: the removal reads unknown,
+   * the plugin stays hidden, and the sweep finishes it once the cloud answers.
+   */
   async removed(pluginId: string): Promise<void> {
-    this.#abortHostedJob(parseAppId(pluginId));
+    const appId = parseAppId(pluginId);
+    const copied =
+      (await this.#hosting.hasHostedDeployment(appId)) ||
+      Boolean(await openHostedAttempt(this.#database, appId));
+    this.#abortHostedJob(appId);
     await this.#hosting.queueHostedCleanup(pluginId);
-    await this.drainCleanups().catch(() => undefined);
+    await this.drainCleanups();
+    // A publish that held the plugin may have registered it again meanwhile: once it lets go,
+    // what it left is removed too.
+    await this.#locks.run(appId, () => this.drainCleanups());
+    if (!copied || !this.#options.hostedApps) return;
+    if ((await this.#hosting.pendingHostedCleanup(appId)) === null) return;
+    this.#scheduleHostedCleanupRetry();
+    throw outcomeUnknown(
+      "Opensteer could not confirm this plugin's cloud copy was removed. The plugin is hidden, and its removal finishes once the cloud answers.",
+    );
   }
 
   async drainCleanups(): Promise<void> {

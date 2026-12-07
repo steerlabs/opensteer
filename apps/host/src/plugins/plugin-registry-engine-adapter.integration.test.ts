@@ -11,6 +11,8 @@ import {
   pluginServerCutoverMigrationName,
   pluginHostedVersionsMigrationName,
   pluginFinalCutoverMigrationName,
+  pluginAccessOffOrAllMigrationName,
+  pluginPartsContractMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -278,6 +280,8 @@ it("migrates engine tables that predate the product tables, then installs the re
   expect(await registry.get(ownerId, id)).toMatchObject({ source: { kind: "files" } });
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginFinalCutoverMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginAccessOffOrAllMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await versions(id, "current")).toMatchObject([{ version: 1, publishKey: "install-key" }]);
 });
