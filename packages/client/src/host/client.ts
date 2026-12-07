@@ -871,6 +871,11 @@ export interface HostSnapshot {
    */
   readonly pluginViewVersions?: Readonly<Record<string, number>>;
   /**
+   * Per-plugin data revision bumped only for `dataPluginIds` in `host.plugins-changed`: the plugin
+   * said its data changed. Moves no list, record or page; see `pluginDataVersion`.
+   */
+  readonly pluginDataVersions?: Readonly<Record<string, number>>;
+  /**
    * What each task's connected agent is doing now and where, by task id: what the Home that owns
    * it said on this socket (`host.agent-working-in`), dropped as each socket attaches (the Home
    * then sends every session's state again).

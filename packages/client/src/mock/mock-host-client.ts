@@ -6337,6 +6337,20 @@ class MockHostState {
   }
   /** As the real client does on `host.plugins-changed`: refreshes records, and reloads views only for `viewPluginIds`. */
   pluginsChanged(change?: PluginChange): void {
+    if (change?.dataPluginIds?.length) {
+      const pluginDataVersions = { ...this.snapshot.pluginDataVersions };
+      for (const pluginId of change.dataPluginIds)
+        pluginDataVersions[pluginId] = (pluginDataVersions[pluginId] ?? 0) + 1;
+      this.snapshot = { ...this.snapshot, pluginDataVersions };
+      if (
+        change.pluginIds === undefined &&
+        change.viewPluginIds === undefined &&
+        change.categories === undefined
+      ) {
+        this.emit();
+        return;
+      }
+    }
     const pluginIds = change?.pluginIds;
     const viewIds = change?.viewPluginIds ?? [];
     const pluginRecordVersions = { ...this.snapshot.pluginRecordVersions };
@@ -15645,6 +15659,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     pluginsResyncRevision: 0,
     pluginRecordVersions: {},
     pluginViewVersions: {},
+    pluginDataVersions: {},
     assignments: {},
     threadAutomations: {},
     inputQueues: {},

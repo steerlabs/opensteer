@@ -5274,6 +5274,20 @@ export class HttpHostClient {
         this.browserHistory.changed(message.profileId);
         break;
       case "host.plugins-changed": {
+        // A data notice says only "read again": no list, record or page frame moves for it.
+        if (message.dataPluginIds?.length) {
+          const pluginDataVersions = { ...this.#snapshot.pluginDataVersions };
+          for (const pluginId of message.dataPluginIds)
+            pluginDataVersions[pluginId] = (pluginDataVersions[pluginId] ?? 0) + 1;
+          this.#update({ ...this.#snapshot, pluginDataVersions });
+        }
+        if (
+          message.dataPluginIds !== undefined &&
+          message.pluginIds === undefined &&
+          message.viewPluginIds === undefined &&
+          message.categories === undefined
+        )
+          break;
         // Every ID in `pluginIds` refreshes its record (`usePlugin`, `PluginsList`); omitting
         // `pluginIds` resyncs every mounted record. Only `viewPluginIds` reloads open plugin views
         // (`useAppView`), so hosted deploy progress, share links, and renames never flicker a frame.
@@ -5674,6 +5688,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     pluginsResyncRevision: 0,
     pluginRecordVersions: {},
     pluginViewVersions: {},
+    pluginDataVersions: {},
     personalSettings: null,
     can: null,
     needsYou: null,

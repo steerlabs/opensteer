@@ -43,6 +43,8 @@ import {
   type PluginExecution,
   type PluginHostProvider,
   type HostToolResult,
+  type HomeCallInput,
+  type HomeCallResult,
   type PluginJson,
 } from "./engine-protocol.js";
 export { PluginServiceError } from "./engine-protocol.js";
@@ -91,6 +93,10 @@ export interface PluginServiceOptions {
     signal: AbortSignal,
     elicit: PluginElicit,
   ) => Promise<HostToolResult>;
+  /** `ctx.opensteer` from a plugin invocation, stamped by the engine (`PluginHomeCalls`). */
+  readonly homeCall?: (input: HomeCallInput, signal: AbortSignal) => Promise<HomeCallResult>;
+  /** `ctx.opensteer.changed()`: the plugin's data changed. */
+  readonly dataChanged?: (plugin: string) => Promise<void>;
   readonly oauthConfiguration?: (linked: boolean) => Promise<PluginOAuthConfiguration>;
   readonly oauthBroker?: <K extends PluginBrokerOperation>(
     operation: K,
@@ -656,6 +662,10 @@ export class PluginService {
   async #drainCallbacks(id: string): Promise<void> {
     await Promise.allSettled(this.#executionCallbacks.get(id) ?? []);
   }
+  /** The engine process serving plugins now, if one runs. */
+  currentEngine(): EngineProcess | null {
+    return this.#engine;
+  }
   async executionContactLost(id: string, engine: EngineProcess): Promise<boolean> {
     if (engine.launchId === this.#engine?.launchId) return false;
     const [namespace, machineId] = await Promise.all([
@@ -829,6 +839,15 @@ export class PluginService {
         await this.#options.schedules?.settled(
           callbackOperations.scheduleSettled.input.parse(message.input),
         );
+        result = null;
+      } else if (message.operation === "homeCall") {
+        const input = callbackOperations.homeCall.input.parse(message.input);
+        result = this.#options.homeCall
+          ? await this.#options.homeCall(input, controller.signal)
+          : { ok: false, code: "not_found", message: "That item is unavailable." };
+      } else if (message.operation === "changed") {
+        const { plugin } = callbackOperations.changed.input.parse(message.input);
+        await this.#options.dataChanged?.(plugin);
         result = null;
       } else if (message.operation === "providers")
         result =

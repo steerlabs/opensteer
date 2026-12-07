@@ -4,6 +4,7 @@ import { MockPersonalHost } from "../mock/mock-personal-host.js";
 import { pluginsList } from "../react/use-tabs.js";
 import { connectedAgentsClient } from "./connected-agents.js";
 import { HttpHostClient } from "./host-session-client.js";
+import { onPluginData, pluginDataVersion } from "./plugin-data.js";
 import { schedulesClient } from "./schedules.js";
 
 /*
@@ -123,4 +124,32 @@ it("rereads mounted filtered plugin lists on host.plugins-changed notices and fo
 
   await reattach();
   await vi.waitFor(() => expect(counts()["plugins.installed.list"]).toBe(3));
+});
+
+it("moves only the plugin's data version on a data notice, and again on reattach", async () => {
+  const { client, host, counts, reattach } = await harness();
+  const pages = pluginsList(client, {});
+  disposals.push(pages.subscribe(() => undefined));
+  await vi.waitFor(() => expect(counts()["plugins.installed.list"]).toBe(1));
+  const before = client.getSnapshot();
+  const told: string[] = [];
+  disposals.push(onPluginData(client, "app_data", () => told.push("app_data")));
+  disposals.push(onPluginData(client, "app_other", () => told.push("app_other")));
+
+  const [socket] = host.sockets;
+  for (let index = 0; index < 3; index++)
+    socket!.deliver({ type: "host.plugins-changed", dataPluginIds: ["app_data"] } as never);
+  await vi.waitFor(() => expect(client.getSnapshot().pluginDataVersions?.app_data).toBe(3));
+  const after = client.getSnapshot();
+  expect(after.pluginsRevision).toBe(before.pluginsRevision);
+  expect(after.pluginsResyncRevision).toBe(before.pluginsResyncRevision);
+  expect(after.pluginRecordVersions).toEqual(before.pluginRecordVersions);
+  expect(after.pluginViewVersions).toEqual(before.pluginViewVersions);
+  expect(told).toEqual(["app_data", "app_data", "app_data"]);
+  expect(pluginDataVersion(after, "app_data")).toBe(pluginDataVersion(before, "app_data") + 3);
+  expect(counts()["plugins.installed.list"]).toBe(1);
+
+  await reattach();
+  await vi.waitFor(() => expect(told.filter((id) => id === "app_other")).toEqual(["app_other"]));
+  expect(told.filter((id) => id === "app_data")).toHaveLength(4);
 });

@@ -130,6 +130,8 @@ import {
   type HostConfig,
 } from "@opensteer/config";
 import { createPluginChangeNotices, type PluginChangeNotices } from "./plugin-change-notices.js";
+import { PluginHomeCalls } from "../plugins/plugin-home-calls.js";
+import { PluginHomeTools } from "../plugins/plugin-home-tools.js";
 import { TaskQuestionNotices } from "../threads/task-question-notices.js";
 
 import {
@@ -1801,6 +1803,7 @@ export async function createHostRuntime(
       computerStopped: hostingComputerStopped,
     });
     let lastEngineStatus: string | undefined;
+    let pluginHomeCalls: PluginHomeCalls | undefined;
     pluginService = new PluginService({
       databaseUrl: config.databaseUrl,
       ...(config.pluginEngineOldSpaceMb ? { engineOldSpaceMb: config.pluginEngineOldSpaceMb } : {}),
@@ -1833,6 +1836,14 @@ export async function createHostRuntime(
         return pluginOAuth.broker(operation, input);
       },
       providers: async (caller) => (await localProviders?.providers(caller)) ?? [],
+      homeCall: async (input, signal) => {
+        if (!pluginHomeCalls)
+          return { ok: false, code: "unavailable", message: "The Home is starting." };
+        return pluginHomeCalls.call((await personalSettings(database)).ownerId, input, signal);
+      },
+      dataChanged: async (plugin) => {
+        notices.dataChanged((await personalSettings(database)).ownerId, plugin);
+      },
       providerCall: async (input, signal, elicit) => {
         if (!localProviders)
           throw new PluginServiceError("unavailable", "Local tools are starting");
@@ -4307,6 +4318,23 @@ export async function createHostRuntime(
         triggers: triggerTools,
       }),
     }));
+    pluginHomeCalls = new PluginHomeCalls({
+      database,
+      homeTools: new PluginHomeTools(database, agentTools),
+      callOwner: (owner, input, signal, generation) =>
+        pluginExecutions!.callOwner(owner, input, signal, generation),
+      mayWrite: async (caller, plugin, execution) =>
+        (
+          await pluginAuthority.authorize({
+            ...caller,
+            operation: "call",
+            plugin,
+            write: true,
+            execution,
+          })
+        ).allowed,
+      engineProcess: () => pluginService?.currentEngine() ?? null,
+    });
     const transcriptFileServices = createTranscriptFileServices({
       authSecret: config.authSecret,
       dataDirectory,
