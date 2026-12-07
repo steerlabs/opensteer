@@ -443,7 +443,11 @@ integration("live streaming across the deployment", () => {
     expect(healthyMessages).toHaveLength(messages);
   }, 180_000);
   it("transitions client transcript cards from Starting to Working on runner.run-working before run.started and reuses cached ready catalogs across turns", async () => {
-    const turnGates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+    const scriptedTurns = [
+      { prompt: "Cold turn", reply: "Reply 1", gate: Promise.withResolvers<void>() },
+      { prompt: "Warm turn", reply: "Reply 2", gate: Promise.withResolvers<void>() },
+    ] as const;
+    const [cold, warm] = scriptedTurns;
     const sdk: ClaudeAgentSdk = {
       inspectModels: async () => ({
         account: { email: "person@example.test", subscriptionType: "max" },
@@ -465,12 +469,41 @@ integration("live streaming across the deployment", () => {
           uuid: randomUUID(),
           ...value,
         });
+        const { prompt } = parameters;
+        const closed = Promise.withResolvers<void>();
+        const result = (text: string) =>
+          message({
+            duration_api_ms: 5,
+            duration_ms: 10,
+            is_error: false,
+            modelUsage: {},
+            num_turns: 1,
+            permission_denials: [],
+            result: text,
+            stop_reason: "end_turn",
+            subtype: "success",
+            total_cost_usd: 0,
+            type: "result",
+            usage: {},
+          });
         async function* turns() {
-          let turnIndex = 0;
-          for await (const _prompt of parameters.prompt as AsyncIterable<unknown>) {
-            const current = turnIndex;
-            turnIndex += 1;
-            if (current === 0) {
+          // Background title generation uses a one-shot prompt through the same SDK.
+          if (typeof prompt === "string") {
+            yield result("Working transition");
+            return;
+          }
+          let initialized = false;
+          for await (const input of prompt) {
+            if (input.shouldQuery === false) continue;
+            const content = input.message.content;
+            const turn = scriptedTurns.find(({ prompt }) =>
+              typeof content === "string"
+                ? content.endsWith(prompt)
+                : content.some((block) => block.type === "text" && block.text.endsWith(prompt)),
+            );
+            if (!turn) throw new Error("Unexpected Claude turn in the streaming test");
+            if (!initialized) {
+              initialized = true;
               yield message({
                 apiKeySource: "user",
                 capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1"],
@@ -489,8 +522,10 @@ integration("live streaming across the deployment", () => {
                 type: "system",
               });
             }
-            await turnGates[current]?.promise;
-            const text = `Reply ${current + 1}`;
+            // A replacement SDK query must wait on the same Run's gate.
+            await Promise.race([turn.gate.promise, closed.promise]);
+            if (abort.signal.aborted) return;
+            const text = turn.reply;
             yield message({
               message: {
                 content: [{ text, type: "text" }],
@@ -505,20 +540,7 @@ integration("live streaming across the deployment", () => {
               parent_tool_use_id: null,
               type: "assistant",
             });
-            yield message({
-              duration_api_ms: 5,
-              duration_ms: 10,
-              is_error: false,
-              modelUsage: {},
-              num_turns: 1,
-              permission_denials: [],
-              result: text,
-              stop_reason: "end_turn",
-              subtype: "success",
-              total_cost_usd: 0,
-              type: "result",
-              usage: {},
-            });
+            yield result(text);
           }
         }
         const generator = turns();
@@ -526,7 +548,7 @@ integration("live streaming across the deployment", () => {
           [Symbol.asyncIterator]: () => generator as never,
           close: () => {
             abort.abort();
-            for (const gate of turnGates) gate.resolve();
+            closed.resolve();
           },
           interrupt: () => Promise.resolve(undefined),
           stopTask: async () => undefined,
@@ -566,7 +588,7 @@ integration("live streaming across the deployment", () => {
     const assertWorkingBeforeStart = async (
       runId: RunId,
       messageId: MessageId,
-      gateIndex: 0 | 1,
+      turn: (typeof scriptedTurns)[number],
     ) => {
       await waitFor(
         () => {
@@ -580,7 +602,7 @@ integration("live streaming across the deployment", () => {
           );
         },
         15_000,
-        `client sees Working for turn ${gateIndex + 1} before run.started`,
+        `client sees Working for ${turn.prompt} before run.started`,
       );
 
       // Durable backend state remains starting & claimed until post-dispatch model activity arrives.
@@ -601,11 +623,11 @@ integration("live streaming across the deployment", () => {
       // Cached ready catalog satisfied dispatch with zero Runner re-inspections.
       expect(inspectSpy.mock.calls.length).toBe(inspectCallsAfterBoot);
 
-      turnGates[gateIndex].resolve();
+      turn.gate.resolve();
       await waitFor(
         async () => (await runStatus(runId)).status === "completed",
         15_000,
-        `turn ${gateIndex + 1} completed`,
+        `${turn.prompt} completed`,
       );
       await expect(
         active.host.store.database
@@ -617,15 +639,15 @@ integration("live streaming across the deployment", () => {
     };
 
     try {
-      const first = await active.queueMessage({ text: "Cold turn", threadId });
+      const first = await active.queueMessage({ text: cold.prompt, threadId });
       expect(first.runId).toBeTruthy();
-      await assertWorkingBeforeStart(first.runId!, first.messageId, 0);
+      await assertWorkingBeforeStart(first.runId!, first.messageId, cold);
 
-      const second = await active.queueMessage({ text: "Warm turn", threadId });
+      const second = await active.queueMessage({ text: warm.prompt, threadId });
       expect(second.runId).toBeTruthy();
-      await assertWorkingBeforeStart(second.runId!, second.messageId, 1);
+      await assertWorkingBeforeStart(second.runId!, second.messageId, warm);
     } finally {
-      for (const gate of turnGates) gate.resolve();
+      for (const turn of scriptedTurns) turn.gate.resolve();
     }
   }, 60_000);
 });
