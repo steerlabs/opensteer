@@ -20,8 +20,10 @@ invariant in [AGENTS.md](../AGENTS.md) still holds.
 4. **The UI is the person's hands.** It holds the person's session, so publishing one needs
    authority equal to the person's on the Home. It never gets powers the Home does not have
    (the Opensteer account, the desktop's device setup, passwords, data reset).
-5. **The UI talks only to its Home.** It is served with the Home's CSP (`connect-src 'self'`):
-   outside data reaches it through plugins, which hold their own grant and their own network.
+5. **The UI gets outside data through plugins.** It is served with the Home's CSP
+   (`connect-src 'self' ws: wss:`, `frame-src 'self' https: http://*.localhost:*`), which does not
+   keep it from reaching other hosts over WebSockets, frames or navigation. Plugins are the way
+   outside data is meant to reach it: they hold their own grant and their own network.
 
 ## Your own UI
 
@@ -52,10 +54,23 @@ and the kept builds. Agents read the same through `opensteer_state` with `area: 
 Signed-in owner clients fetch the manifest at `/v1/ui/builds/:buildId/manifest` and individual
 files at `/v1/ui/builds/:buildId/files/*`.
 
+**What an interface can do:** it runs with the person's session, so publishing or activating one
+acts as the person. It can do anything the person can do in Opensteer: approve asks, create
+connections and their tokens, and reach the network. That is why only a Run, or a connection with
+the whole Home at Full access, may publish or activate one without asking.
+
 **Who may publish:** the person; a Run in Full access; a connected agent holding `everything` in
-Full access. Ask modes ask, as for any command. Anything else reads as not found. This is the
-authority rule's own definition of "acts as the person on the Home", written once in
-`resource-access.ts`.
+Full access (a plugin's own connection included). Ask modes ask, as for any command. Anything
+else reads as not found. This is the authority rule's own definition of "acts as the person on the
+Home", written once in `resource-access.ts`.
+
+**Disconnect reverts it.** Each build records the connection that published it, and the active
+one the connection that activated it (a Run's connection where it has one; none for the person or
+their own Runs). The transaction that ends a connection also returns any web or mobile build it
+published or activated to the stock interface, then tells open clients and the phone as an
+activation does. This happens on Disconnect, expiry, a chat ending, and the end of a plugin's own
+connection (disconnecting the plugin, or changing its connection). The builds stay listed, so the
+person, or an agent at that trust level, can activate one again knowingly.
 
 **Storage:** builds are content-addressed blobs in the Home's data directory with one row per
 build (platform, files with sha256/size/content type, the `hostApiVersion` the Home had at
@@ -73,7 +88,9 @@ The Host serves the active compatible web build in place of the stock one, with 
 cache headers. A build is served before sign-in, so it never holds personal data or secrets.
 Downloads of the Host release (browser extensions, the Agent Phone app) always come from the
 stock release. Each response comes from one build; hashed `assets/` files of the other kept builds
-stay servable so a page loaded before an activation keeps loading its chunks. Safe mode
+stay servable so a page loaded before an activation keeps loading its chunks. A stock hashed
+asset is always served from the stock release, whatever a build holds at that path: it is cached
+for a year, and safe mode and the way back to the standard interface load it again. Safe mode
 (`/?safe-mode=1`) sets a session cookie that serves the stock UI; the stock UI shows, on every
 page, that it stands in for a published build (in safe mode, or because the build is for an older
 Home) and the way out. Where a gateway serves web files outside the Host (the
