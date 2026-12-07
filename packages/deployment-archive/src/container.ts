@@ -5,7 +5,12 @@ import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import { Header, Pax } from "tar";
-import { noFollowFlag, setPrivateHandleMode, syncDirectory } from "@opensteer/shared/privateFiles";
+import {
+  noFollowFlag,
+  setPrivateDirectoryMode,
+  setPrivateHandleMode,
+  syncDirectory,
+} from "@opensteer/shared/privateFiles";
 import {
   ArchiveManifestSchema,
   archiveCredentialKeyEntry,
@@ -608,17 +613,21 @@ export async function unpackArchive(
       : pipeline(input.unauthenticatedPlain, gunzip, { signal: stop.signal });
   flowing.catch(() => undefined);
   try {
-    const unpacked = await unpackEntries(new BlockReader(gunzip), async (manifest) => {
-      if (
-        "sealed" in input &&
-        (sealedHeader?.archiveId !== manifest.archiveId ||
-          sealedHeader.deploymentId !== manifest.deploymentId)
-      )
-        throw new ArchiveFormatError("The sealed archive's header does not match its manifest");
-      return onManifest(manifest);
-    });
+    const { manifest, credentialKey, applyDirectoryModes } = await unpackEntries(
+      new BlockReader(gunzip),
+      async (manifest) => {
+        if (
+          "sealed" in input &&
+          (sealedHeader?.archiveId !== manifest.archiveId ||
+            sealedHeader.deploymentId !== manifest.deploymentId)
+        )
+          throw new ArchiveFormatError("The sealed archive's header does not match its manifest");
+        return onManifest(manifest);
+      },
+    );
     await flowing;
-    return unpacked;
+    await applyDirectoryModes();
+    return { manifest, credentialKey };
   } catch (error) {
     stop.abort();
     throw error;
@@ -628,13 +637,14 @@ export async function unpackArchive(
 async function unpackEntries(
   reader: BlockReader,
   onManifest: (manifest: ArchiveManifest) => Promise<ArchiveStaging>,
-): Promise<UnpackedArchive> {
+): Promise<UnpackedArchive & { readonly applyDirectoryModes: () => Promise<void> }> {
   let stage: "manifest" | "database" | "trees" | "end" = "manifest";
   let manifest: ArchiveManifest | undefined;
   let staging: ArchiveStaging | undefined;
   let credentialKey: Buffer | undefined;
   const seenTrees = new Set<ArchiveTreeRoot>();
   const created = new Set<string>();
+  const directoryModes = new Map<string, { readonly depth: number; readonly mode: number }>();
   for (;;) {
     const next = await readEntry(reader);
     if (next === null) break;
@@ -687,7 +697,7 @@ async function unpackEntries(
       throw new ArchiveFormatError(`${path} comes before its tree's root`);
     if (type === "Directory") {
       if (size !== 0) throw new ArchiveFormatError(`${path} is not a valid directory`);
-      await createDirectory(placed, mode, created);
+      await createDirectory(placed, mode, created, directoryModes);
       continue;
     }
     if (type !== "File") throw new ArchiveFormatError(`${path} is not a directory or a file`);
@@ -705,7 +715,14 @@ async function unpackEntries(
   // Nothing may follow the end marker, not even a further gzip member.
   if ((await reader.readOrEnd(1)) !== null)
     throw new ArchiveFormatError("The archive continues past its end marker");
-  return { manifest, credentialKey };
+  const applyDirectoryModes = async () => {
+    // Deepest-first so a read-only parent never blocks setting permissions on its children.
+    const ordered = [...directoryModes.entries()].sort(([, a], [, b]) => b.depth - a.depth);
+    for (const [directory, { mode }] of ordered) {
+      await setPrivateDirectoryMode(directory, mode);
+    }
+  };
+  return { manifest, credentialKey, applyDirectoryModes };
 }
 
 function placeTreeEntry(
@@ -731,15 +748,18 @@ async function createDirectory(
   placed: { readonly root: string; readonly segments: readonly string[] },
   mode: number,
   created: Set<string>,
+  directoryModes: Map<string, { readonly depth: number; readonly mode: number }>,
 ): Promise<void> {
   if (placed.segments.length > 0) await ensureParents(placed.root, placed.segments, created);
   const path = join(placed.root, ...placed.segments);
   try {
-    await mkdir(path, { mode: mode & 0o777 });
+    // Created owner-writable while unpacking; the archived mode is applied deepest-first at the end.
+    await mkdir(path, { mode: 0o700 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !created.has(path)) throw error;
   }
   created.add(path);
+  directoryModes.set(path, { depth: placed.segments.length, mode: mode & 0o777 });
 }
 
 /** Every parent is one this unpack created, so nothing can redirect a write elsewhere. */

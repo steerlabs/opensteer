@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import {
+  chmod,
   link,
   mkdir,
   mkdtemp,
@@ -251,6 +252,52 @@ describe("the plaintext container", () => {
     );
     expect((await stat(join(out, "agent-home", "original.txt"))).mode & 0o777).toBe(0o640);
     expect((await stat(join(out, "agent-home", "nested", "alias.txt"))).mode & 0o777).toBe(0o640);
+  });
+
+  it("restores read-only directories and their contents, applying directory modes deepest-first", async () => {
+    const home = join(root, "ro-source");
+    const readonlyDir = join(home, "readonly");
+    const nestedDir = join(readonlyDir, "nested");
+    await mkdir(nestedDir, { recursive: true });
+    await writeFile(join(readonlyDir, "top.txt"), "top", { mode: 0o444 });
+    await writeFile(join(nestedDir, "deep.txt"), "deep", { mode: 0o444 });
+    await chmod(nestedDir, 0o555);
+    await chmod(readonlyDir, 0o555);
+    const out = join(root, "ro-out");
+    try {
+      await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
+      await mkdir(join(root, "spool"));
+      const output = new PassThrough();
+      const archived = buffer(output);
+      await packArchive(
+        {
+          manifest: { ...manifest, trees: ["agent-home"] },
+          databaseDumpPath: join(root, "dump"),
+          trees: [{ root: "agent-home", directory: home }],
+          credentialKey: Buffer.alloc(32, 9),
+          spoolDirectory: join(root, "spool"),
+        },
+        output,
+      );
+      const archive = await archived;
+      await unpackPlain(Readable.from([archive]), out);
+      const restoredRo = join(out, "agent-home", "readonly");
+      const restoredNested = join(restoredRo, "nested");
+      expect(await readFile(join(restoredRo, "top.txt"), "utf8")).toBe("top");
+      expect(await readFile(join(restoredNested, "deep.txt"), "utf8")).toBe("deep");
+      expect((await stat(restoredRo)).mode & 0o777).toBe(0o555);
+      expect((await stat(restoredNested)).mode & 0o777).toBe(0o555);
+      expect((await stat(join(restoredNested, "deep.txt"))).mode & 0o777).toBe(0o444);
+    } finally {
+      for (const dir of [
+        readonlyDir,
+        nestedDir,
+        join(out, "agent-home", "readonly"),
+        join(out, "agent-home", "readonly", "nested"),
+      ]) {
+        await chmod(dir, 0o700).catch(() => undefined);
+      }
+    }
   });
 
   it("fails naming the path and never leaks bytes when a regular file is hard-linked outside the tree", async () => {
