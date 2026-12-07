@@ -2599,6 +2599,8 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
     ]);
     expect(hub.appStatus(phone, "example-data-app")).toEqual(calendar);
     expect(hub.reportsApp(phone, "example-data-app")).toBe("reported");
+    expect(hub.reportsApp(phone, "iphone-screen")).toBe("reported");
+    expect(hub.reportsApp(phone, "android-phone")).toBe("absent");
     expect(hub.appStatus(phone, "iphone-screen")?.definitionId).toBe("iphone-screen");
     expect(await hub.captureRoute(phone, "iphone-screen")).toMatchObject({
       role: "screen",
@@ -2608,6 +2610,192 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
       role: "self",
       runnerId: app,
     });
+    expect(hub.attached(phone, "example-data-app")).toBe(true);
+    expect(hub.attached(phone, "iphone-screen")).toBe(true);
+    // When the Mac detaches, the iPhone's own data apps stay attached while its screen goes offline.
+    hub.detachRunner(mac, "test");
+    expect(hub.attached(phone, "example-data-app")).toBe(true);
+    expect(hub.attached(phone, "iphone-screen")).toBe(false);
+    expect(hub.reportsApp(phone, "example-data-app")).toBe("reported");
+    expect(hub.reportsApp(phone, "iphone-screen")).toBe("offline");
+    // Re-attach the Mac and detach the iPhone app: the screen stays attached while data apps go offline.
+    hub.attach(macPeer, macStream);
+    await hub.refreshDeviceDrivers();
+    hub.detachRunner(app, "test");
+    expect(hub.attached(phone, "example-data-app")).toBe(false);
+    expect(hub.attached(phone, "iphone-screen")).toBe(true);
+    hub.close();
+  });
+
+  it("stops both an in-flight data app invoke and an in-flight screen call when agent access turns off, and passes definitionId to requireDeviceAgentAccess", async () => {
+    const { DeviceIdSchema } = await import("@opensteer/core");
+    const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");
+    const mac = createId("runner");
+    const app = createId("runner");
+    const phone = DeviceIdSchema.parse(app);
+    const macDevice = DeviceIdSchema.parse(mac);
+    const accessChecks: Array<{ deviceId: string; definitionId: string | undefined }> = [];
+    let hub: ComputerAppHub;
+    const drivers = new DeviceDriverResolver({
+      invalidated: (binding) => hub.invalidateDevice(binding),
+      store: {
+        getDevice: async (id) =>
+          id === phone
+            ? { id, removedAt: null, platform: "ios", kind: "phone" }
+            : { id, removedAt: null, platform: "macos", kind: "computer" },
+        listDeviceDrivers: async () => [
+          { deviceId: macDevice, role: "self" as const, runnerId: mac, generation: 1, detachedAt: null },
+          { deviceId: phone, role: "self" as const, runnerId: app, generation: 1, detachedAt: null },
+          { deviceId: phone, role: "screen" as const, runnerId: mac, generation: 1, detachedAt: null },
+        ],
+      },
+    });
+    hub = new ComputerAppHub({
+      drivers,
+      knownDefinitionIds: () => new Set(["iphone-screen", "example-data-app", "macos-app"]),
+      onChanged: () => undefined,
+      requireDeviceAgentAccess: async (deviceId, _known, definitionId) => {
+        accessChecks.push({ deviceId, definitionId });
+      },
+    });
+    const macPeer = controlPeer();
+    const macBase = integrationsStream({ runnerId: mac });
+    const macStream = {
+      ...macBase,
+      identity: {
+        ...macBase.identity,
+        modules: {
+          integrations: {
+            platform: "darwin",
+            protocolVersion: runnerIntegrationsProtocolVersion,
+            screenDrivers: 1,
+          },
+        },
+      },
+    } as RunnerAuxiliaryStream;
+    const appPeer = controlPeer();
+    const appBase = integrationsStream({ runnerId: app });
+    const appStream = {
+      ...appBase,
+      identity: {
+        ...appBase.identity,
+        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+      },
+    } as RunnerAuxiliaryStream;
+    hub.attach(macPeer, macStream);
+    hub.attach(appPeer, appStream);
+    await hub.refreshDeviceDrivers();
+    const appCall = await hub.send({
+      access: "read",
+      arguments: {},
+      contract: { resultSchema: null },
+      definitionId: "example-data-app",
+      effect: "read",
+      operation: "read",
+      runnerId: app,
+    });
+    const screenCall = await hub.sendComputerUse({
+      access: "read",
+      app: null,
+      definitionId: "iphone-screen",
+      operation: "observe",
+      params: {},
+      runId: createId("run"),
+      runnerId: phone,
+      sessionId: createId("computerUseSession"),
+      threadTitle: "Test",
+    });
+    const macOwnCall = await hub.sendComputerUse({
+      access: "read",
+      app: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null },
+      definitionId: "macos-app",
+      operation: "observe",
+      params: {},
+      runId: createId("run"),
+      runnerId: macDevice,
+      sessionId: createId("computerUseSession"),
+      threadTitle: "Test",
+    });
+    expect(accessChecks).toContainEqual({ deviceId: phone, definitionId: "iphone-screen" });
+    await hub.disableAgentAccess(phone);
+    expect(await appCall.outcome).toMatchObject({ kind: "error", message: /turned off/ });
+    expect(await screenCall.outcome).toMatchObject({ kind: "error", message: /turned off/ });
+    // Unrelated Mac call on the same Mac runner is untouched.
+    const settledMac = await Promise.race([
+      macOwnCall.outcome.then(() => "settled"),
+      new Promise((resolve) => setTimeout(() => resolve("pending"), 20)),
+    ]);
+    expect(settledMac).toBe("pending");
+    hub.close();
+  });
+
+  it("serializes withDeviceAdmission against both self and screen runners", async () => {
+    const { DeviceIdSchema } = await import("@opensteer/core");
+    const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");
+    const mac = createId("runner");
+    const app = createId("runner");
+    const phone = DeviceIdSchema.parse(app);
+    let hub: ComputerAppHub;
+    const drivers = new DeviceDriverResolver({
+      invalidated: (binding) => hub.invalidateDevice(binding),
+      store: {
+        getDevice: async (id) => ({ id, removedAt: null, platform: "ios", kind: "phone" }),
+        listDeviceDrivers: async () => [
+          { deviceId: phone, role: "self" as const, runnerId: app, generation: 1, detachedAt: null },
+          { deviceId: phone, role: "screen" as const, runnerId: mac, generation: 1, detachedAt: null },
+        ],
+      },
+    });
+    hub = new ComputerAppHub({
+      drivers,
+      knownDefinitionIds: () => new Set(["iphone-screen", "example-data-app"]),
+      onChanged: () => undefined,
+    });
+    const macPeer = controlPeer();
+    const macBase = integrationsStream({ runnerId: mac });
+    const macStream = {
+      ...macBase,
+      identity: {
+        ...macBase.identity,
+        modules: {
+          integrations: {
+            platform: "darwin",
+            protocolVersion: runnerIntegrationsProtocolVersion,
+            screenDrivers: 1,
+          },
+        },
+      },
+    } as RunnerAuxiliaryStream;
+    const appPeer = controlPeer();
+    const appBase = integrationsStream({ runnerId: app });
+    const appStream = {
+      ...appBase,
+      identity: {
+        ...appBase.identity,
+        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+      },
+    } as RunnerAuxiliaryStream;
+    hub.attach(macPeer, macStream);
+    hub.attach(appPeer, appStream);
+    await hub.refreshDeviceDrivers();
+    const order: string[] = [];
+    let releaseApp!: () => void;
+    const appHold = hub.withRunnerAdmission(app, async () => {
+      order.push("app-start");
+      await new Promise<void>((resolve) => {
+        releaseApp = resolve;
+      });
+      order.push("app-end");
+    });
+    await Promise.resolve();
+    const deviceTurn = hub.withDeviceAdmission(phone, async () => {
+      order.push("device");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(order).toEqual(["app-start"]);
+    releaseApp();
+    await Promise.all([appHold, deviceTurn]);
+    expect(order).toEqual(["app-start", "app-end", "device"]);
     hub.close();
   });
 });

@@ -1708,7 +1708,7 @@ export class ComputerUseService {
             runnerId: deviceId,
             ...(isPhoneDisplayDefinitionId(definitionId) ? { definitionId } : {}),
             ready,
-            state: !this.#hub.attached(deviceId)
+            state: !this.#hub.attached(deviceId, definitionId)
               ? "offline"
               : ready
                 ? "ready"

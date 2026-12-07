@@ -15,7 +15,7 @@ import {
   DeviceIdSchema,
   type ExecutionPreferencesViewSchema,
 } from "@opensteer/core";
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import { iphoneScreenDefinitionId, isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { runnerMaxAsleepDurationMs } from "@opensteer/orchestration";
 import { deviceAccess, RunnerModuleNameSchema } from "@opensteer/protocol";
 import { AdministrationService } from "../../administration/administration-service.js";
@@ -250,7 +250,7 @@ export class AdministrationToolHandlers {
             !screenRunner.revokedAt &&
             runners.identityForRunner(screenRunner.id)?.connectionGeneration ===
               screenRunner.connectionGeneration &&
-            hub.attached(device.id),
+            hub.attached(device.id, iphoneScreenDefinitionId),
           screenStatus: hub.deviceStatus(device.id),
           phoneAccess:
             connections.find(

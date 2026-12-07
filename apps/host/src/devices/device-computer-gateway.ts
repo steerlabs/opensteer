@@ -134,13 +134,17 @@ export interface DeviceComputerAppsPort {
     deviceId: DeviceId,
     definitionId: string,
   ): Promise<ReturnType<ComputerAppHub["appStatus"]>>;
-  attached(deviceId: DeviceId): Promise<boolean>;
+  attached(deviceId: DeviceId, definitionId?: string): Promise<boolean>;
   reportsApp(
     deviceId: DeviceId,
     definitionId: string,
   ): Promise<ReturnType<ComputerAppHub["reportsApp"]>>;
-  compatibilityReason(deviceId: DeviceId): Promise<string | null>;
-  requireAgentAccess(deviceId: DeviceId, known?: KnownDevice): Promise<void>;
+  compatibilityReason(deviceId: DeviceId, definitionId?: string): Promise<string | null>;
+  requireAgentAccess(
+    deviceId: DeviceId,
+    known?: KnownDevice,
+    definitionId?: string,
+  ): Promise<void>;
   agentSessionGuardsSupported(deviceId: DeviceId): Promise<boolean>;
   refuseOutdatedForAgentSession(deviceId: DeviceId, doing: string): Promise<string>;
 }
@@ -182,10 +186,11 @@ export function deviceComputerApps(
     withAdmission: (id, action) => hub.withDeviceAdmission(id, action),
     withAdmissions: (ids, action) => hub.withDeviceAdmissions(ids, action),
     appStatus: async (id, definition) => hub.appStatus(id, definition),
-    attached: async (id) => hub.attached(id),
+    attached: async (id, definition) => hub.attached(id, definition),
     reportsApp: async (id, definition) => hub.reportsApp(id, definition),
-    compatibilityReason: async (id) => hub.compatibilityReason(id),
-    requireAgentAccess: async (id, known) => hub.requireDeviceAgentAccess(id, known),
+    compatibilityReason: async (id, definition) => hub.compatibilityReason(id, definition),
+    requireAgentAccess: async (id, known, definition) =>
+      hub.requireDeviceAgentAccess(id, known, definition),
     agentSessionGuardsSupported: async (id) => hub.agentSessionGuardsSupported(id),
     refuseOutdatedForAgentSession: (id, doing) => hub.refuseOutdatedForAgentSession(id, doing),
   };

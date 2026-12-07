@@ -61,7 +61,7 @@ import { PluginOwnerApi, pluginEngineStateView } from "../plugins/plugin-owner-a
 import { changeDeviceDrivers, removeDevice } from "../administration/device-removal.js";
 import { TemporaryComputers } from "./temporary-computers.js";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
-import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
+import { DeviceIdSchema, iphoneScreenDefinitionId, type DeviceId } from "@opensteer/core";
 import { TabStore, AgentToolActivityStore } from "@opensteer/database";
 import { TabService } from "../tabs/tab-service.js";
 import { TabPreviewService } from "../tabs/tab-preview-service.js";
@@ -1138,13 +1138,13 @@ export async function createHostRuntime(
       recordRunnerOutdated: async (runner) => {
         await store.recordRunnerUpdateRequired({ ...runner, reason: "runner-outdated" });
       },
-      requireDeviceAgentAccess: async (deviceId, known) => {
+      requireDeviceAgentAccess: async (deviceId, known, definitionId) => {
         // No driver loaded yet (an iPhone whose apps stream has not attached): the device's own
         // switch still holds; whether it can serve now is what its apps' state says, in the
         // listing and at the send, never a raw error here.
         let binding: ReturnType<typeof deviceDrivers.binding> | undefined;
         try {
-          binding = deviceDrivers.binding(deviceId);
+          binding = deviceDrivers.binding(deviceId, definitionId);
         } catch {
           binding = undefined;
         }
@@ -1155,7 +1155,7 @@ export async function createHostRuntime(
           !binding ||
             (binding.role === "self"
               ? runners.isRunnerConnected(binding.runnerId)
-              : computerApps.attached(deviceId)),
+              : computerApps.attached(deviceId, iphoneScreenDefinitionId)),
           binding
             ? {
                 asleep: runners.isRunnerAsleep(binding.runnerId),
@@ -2015,9 +2015,9 @@ export async function createHostRuntime(
         const computer = await tabComputer(owner, id, db);
         return {
           ...computer,
-          connected: computer.selfRunnerId
-            ? runners.isRunnerConnected(computer.selfRunnerId)
-            : computerApps.attached(id),
+          connected:
+            (computer.selfRunnerId ? runners.isRunnerConnected(computer.selfRunnerId) : false) ||
+            computerApps.attached(id),
         };
       },
       canRead: canReadTab,
@@ -2042,9 +2042,10 @@ export async function createHostRuntime(
               id,
               {
                 ...computer,
-                connected: computer.selfRunnerId
-                  ? runners.isRunnerConnected(computer.selfRunnerId)
-                  : computerApps.attached(id),
+                connected:
+                  (computer.selfRunnerId
+                    ? runners.isRunnerConnected(computer.selfRunnerId)
+                    : false) || computerApps.attached(id),
               },
             ] as const;
           }),
@@ -3873,6 +3874,8 @@ export async function createHostRuntime(
       runners,
 
       deviceOnline: (id, capability) => {
+        if (capability === "apps" && computerApps.attached(id, iphoneScreenDefinitionId))
+          return true;
         let binding;
         try {
           binding = deviceDrivers.binding(id);
