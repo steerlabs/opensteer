@@ -196,6 +196,7 @@ await run("tar", ["-xzf", path.join(out, "cloudflared.tgz"), "-C", out]);
 const releaseMode = env.OPENSTEER_DESKTOP_RELEASE;
 env.OPENSTEER_DESKTOP_RELEASE = "0";
 await desktop("build:process-supervisor");
+await desktop("build:chrome-native-host");
 await desktop("build:iphone-bridge");
 env.OPENSTEER_DESKTOP_RELEASE = releaseMode;
 const supervisor = path.join(
