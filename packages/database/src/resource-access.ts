@@ -2088,16 +2088,17 @@ export async function admitCommand(
     )
       return { execution, reach: outOfReach, unavailable: true };
     const governed = (row.governs as (command: Command) => CommandResource)(input.command);
+    const reach = await commandReach(transaction, execution, row, governed, input.command);
     // A plugin the person turned Off refuses every agent command about it, as its tools do; only
     // the switch itself is the rule's to decide.
     if (
+      reach.reach &&
       governed.kind === "plugin" &&
       governed.id !== null &&
       input.command.type !== "plugins.access.set" &&
       !(await pluginOn(transaction, input.ownerUserId, governed.id))
     )
       return { execution, reach: outOfReach, pluginOff: true };
-    const reach = await commandReach(transaction, execution, row, governed, input.command);
     // A connected agent's lineage starts work on a computer other than the Home's own only where
     // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
     // that starts or steers work in a task or automation there. A command that only takes

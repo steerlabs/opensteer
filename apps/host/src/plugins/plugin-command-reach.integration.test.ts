@@ -5,6 +5,7 @@ import { sampleCommand } from "@opensteer/protocol/test-support/command-samples"
 import { expect, it } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import { startPrivateMachineHost } from "../runtime/private-machine-host.test-support.js";
+import { testRpcData } from "../server/test-host-api-request.js";
 import { PagePlugins } from "./plugin-publish.test-support.js";
 
 /**
@@ -35,6 +36,13 @@ it("answers every plugin command the one not found for a plugin that is not ther
     };
     const held = await page("Held");
     const ungranted = await page("Ungranted");
+    const off = await page("Off");
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      { type: "plugins.access.set", idempotencyKey: randomUUID(), pluginId: off, access: "off" },
+      { headers: host.ownerHeaders },
+    );
     const missing = `app_${randomUUID()}`;
 
     const everything = await connectAgent(host, { scope: "everything" });
@@ -73,15 +81,21 @@ it("answers every plugin command the one not found for a plugin that is not ther
     };
 
     const wrong: string[] = [];
+    const missingAnswers = new Map<CommandType, string>();
     for (const [label, agent, pluginId] of [
       ["everything, missing", everything, missing],
       ["selected, missing", selected, missing],
       ["selected, ungranted", selected, ungranted],
+      ["selected, ungranted and off", selected, off],
     ] as const)
       for (const command of named(pluginId)) {
         const answered = JSON.stringify(await answer(agent, command));
-        if (answered !== JSON.stringify(notFound))
-          wrong.push(`${label} / ${command.type}: ${answered}`);
+        if (label === "selected, missing") missingAnswers.set(command.type, answered);
+        const expected =
+          label === "selected, ungranted and off"
+            ? missingAnswers.get(command.type)
+            : JSON.stringify(notFound);
+        if (answered !== expected) wrong.push(`${label} / ${command.type}: ${answered}`);
       }
     // The access switch also takes the names tools list under. One that names no server and no
     // device's data app is as absent as a plugin that is not there; a page plugin has no server.
@@ -108,6 +122,15 @@ it("answers every plugin command the one not found for a plugin that is not ther
         }
     expect(wrong).toEqual([]);
     expect(await requests()).toBe(before);
+
+    expect(
+      await answer(
+        everything,
+        named(off).find(({ type }) => type === "plugins.rename")!,
+      ),
+    ).toMatchObject({
+      error: { code: "access_denied", message: "This plugin is Off for agents." },
+    });
 
     // The same commands do reach a plugin that is there and in the grant.
     const rename = named(held).find(({ type }) => type === "plugins.rename")!;
