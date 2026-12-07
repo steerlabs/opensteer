@@ -729,7 +729,6 @@ describe("consent option sources", () => {
       cursor: "next",
       plugins: [
         { id: "calendar", name: "Calendar", access: "all" },
-        { id: "docs", name: "Docs", access: "read-only" },
         { id: "off", name: "Off plugin", access: "off" },
       ],
       local: [
@@ -758,7 +757,6 @@ describe("consent option sources", () => {
     expect(more).toBe(true);
     expect(options.map((option) => [option.name, option.writable, option.target.kind])).toEqual([
       ["Calendar", true, "installed"],
-      ["Docs", false, "installed"],
       ["Contacts", false, "device-account"],
       ["DNS server", true, "installed"],
     ]);

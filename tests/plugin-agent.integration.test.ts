@@ -62,11 +62,9 @@ import { PluginToolHandlers } from "../apps/host/src/mcp/handlers/plugins.js";
 import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
 import type { AdministrationToolHandlers } from "../apps/host/src/mcp/handlers/administration.js";
 import type { ToolCall } from "../apps/host/src/mcp/handlers/index.js";
-import {
-  pluginServerCommandHandler,
-  type CommandRegistry,
-} from "../apps/host/src/commands/registry.js";
+import { pluginCommandHandler, type CommandRegistry } from "../apps/host/src/commands/registry.js";
 import { OpensteerMcpService } from "../apps/host/src/mcp/opensteer-mcp-service.js";
+import { commandTable, type CommandType } from "../packages/protocol/src/command-table.js";
 import { pluginSourceFiles, exportPluginSource } from "../apps/host/src/plugins/plugin-source.js";
 import type { AgentCaller, RunCaller } from "../apps/host/src/mcp/agent-caller.js";
 import { fixtureConnectionCaller } from "./connection-caller.test-support.js";
@@ -147,6 +145,11 @@ async function run(mode: ThreadAccessMode = "approval-required"): Promise<RunCal
   return caller;
 }
 const record = z.record(z.string(), z.unknown());
+/** A workflow an agent started through the command door: its run's id is the result's. */
+const doorWorkflowRun = z
+  .object({ status: z.literal("done"), result: z.object({ runId: z.string() }) })
+  .transform(({ result }) => ({ id: result.runId }));
+
 async function call(
   caller: AgentCaller,
   name: string,
@@ -287,11 +290,13 @@ function pluginCommands() {
   const api = pluginOwnerApi();
   return new CommandTools({
     database,
-    registry: {
-      "plugins.version.activate": pluginServerCommandHandler("plugins.version.activate", api),
-      "plugins.remove": pluginServerCommandHandler("plugins.remove", api),
-      "plugins.schedule.configure": pluginServerCommandHandler("plugins.schedule.configure", api),
-    } as unknown as CommandRegistry,
+    // Every plugin command reaches the owner's plugin code after the door, as the Host wires it.
+    registry: Object.fromEntries(
+      (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
+        const handler = pluginCommandHandler(type, api);
+        return handler ? [[type, handler]] : [];
+      }),
+    ) as unknown as CommandRegistry,
     requests: () => undefined,
     administration: {} as AdministrationToolHandlers,
     secretDigestKey: Buffer.alloc(32, 0x33),
@@ -619,7 +624,7 @@ test.each(["trigger", "watch"] as const)(
     );
     expect(await call(caller, "opensteer_plugin_list", {})).toHaveProperty("plugins");
     for (const [name, input] of [
-      ["opensteer_plugin_install", { source: "catalog", catalogId: "fixture" }],
+      ["opensteer_plugin_install", { source: { kind: "catalog", catalogId: "fixture" } }],
       [
         "plugin_account_request",
         { pluginId: plugin, requirement: "service", scope: "user", reason: "Read" },
@@ -835,7 +840,7 @@ test("connected plugin discovery and calls enforce the selected installation and
     status: "completed",
   });
   await expect(
-    call(writer, "opensteer_plugin_install", { source: "catalog", catalogId: "fixture" }),
+    call(writer, "opensteer_plugin_install", { source: { kind: "catalog", catalogId: "fixture" } }),
   ).rejects.toThrow();
   await expect(
     call(writer, "plugin_account_request", {
@@ -1490,7 +1495,7 @@ export default defineApp({}, {
     service.manage({ operation: "workflowRuns.get", input: { app: id, run } }, ownerContext);
   try {
     const caller = await run("full-access");
-    const started = z.object({ id: z.string() }).parse(
+    const started = doorWorkflowRun.parse(
       await call(caller, "opensteer_plugin_resource_update", {
         pluginId: id,
         change: { action: "workflow.start", workflow: "hold", input: {}, key: randomUUID() },
@@ -1705,29 +1710,31 @@ test.each(["background", "voice"] as const)(
   },
 );
 
-test("plugin access settings keep known tools visible with typed refusals", async () => {
+test("an Off plugin keeps its tools visible and refuses every call, read or write", async () => {
   const caller = await run();
-  for (const [access, path, input, label] of [
-    ["read-only", "tools.fixture.reviewed", { amount: 2 }, "Read-only"],
-    ["off", "tools.fixture.read", { amount: 1 }, "Off"],
+  // A plugin's agent access is Off or All; Read-only is no longer a choice the person makes.
+  await expect(
+    records.setAccess(personal.userId, plugin, "read-only" as never),
+  ).rejects.toMatchObject({ code: "bad_request" });
+  await records.setAccess(personal.userId, plugin, "off");
+  const blocked = {
+    code: "access_denied",
+    message: expect.stringContaining("Off"),
+    next: expect.stringMatching(/person.*Plugins/u),
+  };
+  for (const [path, input] of [
+    ["tools.fixture.read", { amount: 1 }],
+    ["tools.fixture.reviewed", { amount: 2 }],
   ] as const) {
-    await records.setAccess(personal.userId, plugin, access);
-    const blocked = {
-      code: "access_denied",
-      message: expect.stringContaining(label),
-      next: expect.stringMatching(/person.*Plugins/u),
-    };
-    // Off keeps the whole plugin, so its namespace says so once; Read-only keeps each write.
+    // Off keeps the whole plugin, so its namespace says so once.
     for (const found of [
       await call(caller, "plugin_search", { namespace: "fixture" }),
       await call(caller, "plugin_describe", { paths: [path] }),
     ]) {
       const items = found.items as { path: string; blocked?: unknown }[];
       expect(items.map((item) => item.path)).toContain(path);
-      if (access === "off") {
-        expect(found.namespaces).toEqual([expect.objectContaining({ blocked })]);
-        expect(items.filter((item) => "blocked" in item)).toEqual([]);
-      } else expect(items.find((item) => item.path === path)).toMatchObject({ blocked });
+      expect(found.namespaces).toEqual([expect.objectContaining({ blocked })]);
+      expect(items.filter((item) => "blocked" in item)).toEqual([]);
     }
     expect(await call(caller, "plugin_call", { calls: { path, input } }, true)).toMatchObject({
       error: blocked,
@@ -3024,8 +3031,8 @@ test("discovers a catalog entry, reads live skills and installs without asking t
     await call(caller, "plugin_resources", { pluginId: plugin, resource: "workflows" }),
   ).toMatchObject({ items: [], definitions: [{ name: "quick" }] });
   expect(
-    await call(caller, "opensteer_plugin_install", { source: "catalog", catalogId: id }),
-  ).toMatchObject({ status: "installed" });
+    await call(caller, "opensteer_plugin_install", { source: { kind: "catalog", catalogId: id } }),
+  ).toMatchObject({ status: "done", result: { type: "plugins.install" } });
   expect(
     await database
       .selectFrom("requests")
@@ -3090,7 +3097,7 @@ test("native plugin completion is reserved before IPC and replays only data stil
   await expect(call(await run("full-access"), "plugin_resume", input)).rejects.toThrow(
     "unavailable",
   );
-  await records.setAccess(personal.userId, plugin, "read-only");
+  await records.setAccess(personal.userId, plugin, "off");
   const receipt = await call(caller, "plugin_resume", input);
   expect(receipt).toMatchObject({ ...input, status: "completed" });
   expect(receipt).not.toHaveProperty("result");
@@ -3153,8 +3160,10 @@ test("a full-access Run in a connection's lineage cannot start background plugin
       await expect(
         call(caller, "opensteer_plugin_resource_update", { pluginId: plugin, change }),
       ).rejects.toMatchObject({
-        code: "forbidden",
-        message: "Ask the person to start the workflow or schedule themselves.",
+        // The rule's lineage face: work that outlives the connection waits for the person.
+        code: "conflict",
+        reason: "asks-person",
+        message: "This waits for the person in Opensteer.",
       });
     }
     expect(send).not.toHaveBeenCalled();
@@ -3242,23 +3251,22 @@ test("resource updates respect plugin settings and schedule run operations repla
       ownerContext,
     ),
   ).rejects.toThrow("Schedule enabler is required.");
-  await records.setAccess(personal.userId, plugin, "read-only");
-  const disabled = await call(caller, "opensteer_plugin_resource_update", {
-    pluginId: plugin,
-    change: { action: "schedule.configure", schedule: "periodic", enabled: false },
-  });
-  expect(disabled).toMatchObject({
-    status: "done",
-    result: { type: "plugins.schedule.configure" },
-  });
+  await records.setAccess(personal.userId, plugin, "off");
+  // An Off plugin refuses every agent command about it at the door, a narrowing included.
+  const off = { code: "forbidden", message: "This plugin is Off for agents." };
+  await expect(
+    call(caller, "opensteer_plugin_resource_update", {
+      pluginId: plugin,
+      change: { action: "schedule.configure", schedule: "periodic", enabled: false },
+    }),
+  ).rejects.toMatchObject(off);
   await expect(
     call(caller, "opensteer_plugin_resource_update", {
       pluginId: plugin,
       change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
     }),
-  ).rejects.toThrow();
-  await expect(call(caller, "opensteer_plugin_resource_update", input)).rejects.toThrow();
-  await records.setAccess(personal.userId, plugin, "off");
+  ).rejects.toMatchObject(off);
+  await expect(call(caller, "opensteer_plugin_resource_update", input)).rejects.toMatchObject(off);
   await expect(
     call(caller, "opensteer_plugin_resource_update", {
       pluginId: plugin,
@@ -3324,6 +3332,24 @@ test.each(["cloud", "resource"] as const)(
       { operation: "workflowRuns.list", input: { app: plugin } },
       ownerContext,
     );
+    if (path === "resource") {
+      // A workflow starts through the command door: admitted, recorded, then handed off. Its
+      // window is the door's, so a Run Supervised when it starts the workflow waits for the
+      // person, and no run is made.
+      await expect(
+        call(await run("approval-required"), "opensteer_plugin_resource_update", {
+          pluginId: plugin,
+          change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
+        }),
+      ).rejects.toMatchObject({ code: "conflict", reason: "asks-person" });
+      expect(
+        await service.manage(
+          { operation: "workflowRuns.list", input: { app: plugin } },
+          ownerContext,
+        ),
+      ).toEqual(history);
+      return;
+    }
     authorizationWait = async (input) => {
       if (input.operation === (path === "cloud" ? "resumeInvocation" : "resourcesUpdate"))
         armed = true;
@@ -3435,7 +3461,7 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
     await program("watch", "full-access"),
     fixtureConnectionCaller(connection),
   ];
-  const started = z.object({ id: z.string() }).parse(
+  const started = doorWorkflowRun.parse(
     await call(callers[0]!, "opensteer_plugin_resource_update", {
       pluginId: plugin,
       change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
@@ -3451,7 +3477,7 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
       ).toMatchObject({ status: "complete" }),
     { timeout: 10000 },
   );
-  for (const access of ["all", "read-only", "off"] as const) {
+  for (const access of ["all", "off"] as const) {
     await records.setAccess(personal.userId, plugin, access);
     for (const caller of callers) {
       if (caller.kind === "connection") {
@@ -3520,8 +3546,17 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
         pluginId: plugin,
         change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
       });
-      if (caller.kind === "run" && caller.accessMode === "full-access" && access === "all")
-        await expect(update).resolves.toHaveProperty("id");
+      // The command rule alone decides: the person's own work at Full access, a Run's or an
+      // automation program's, starts it now; a Supervised Run is asked.
+      if (
+        (caller.kind === "run" || caller.kind === "program") &&
+        caller.accessMode === "full-access" &&
+        access === "all"
+      )
+        await expect(update).resolves.toMatchObject({
+          status: "done",
+          result: { type: "plugins.workflow.start", runId: expect.any(String) },
+        });
       else await expect(update).rejects.toThrow();
     }
   }
