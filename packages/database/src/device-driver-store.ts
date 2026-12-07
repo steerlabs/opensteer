@@ -297,6 +297,22 @@ async function moveScreenTabsInTransaction(
       .execute();
 }
 
+export async function iphoneDeviceIds(
+  database: Kysely<DatabaseSchema>,
+  userId: UserId,
+): Promise<readonly DeviceId[]> {
+  const rows = await database
+    .selectFrom("devices")
+    .select("id")
+    .where("ownerUserId", "=", userId)
+    .where("removedAt", "is", null)
+    .where("kind", "=", "phone")
+    .where("platform", "=", "ios")
+    .orderBy("id")
+    .execute();
+  return rows.map(({ id }) => id);
+}
+
 export async function attachIphoneScreen(
   database: Kysely<DatabaseSchema>,
   input: AttachIphoneScreenInput,

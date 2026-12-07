@@ -45,15 +45,19 @@ export class DeviceDriverService {
             });
       return { type: command.type, ...result };
     };
-    const deviceId =
+    // An attach may join the iPhone's own row and fold another row of it: it changes any of them.
+    const deviceIds =
       command.type === "iphone.screen.detach"
-        ? command.deviceId
-        : command.target.kind === "existing"
-          ? command.target.deviceId
-          : null;
+        ? [command.deviceId]
+        : [
+            ...new Set([
+              ...(command.target.kind === "new" ? [] : [command.target.deviceId]),
+              ...(await this.store.iphoneDeviceIds(actor.userId)),
+            ]),
+          ].sort();
     return this.port.change(
       {
-        deviceIds: deviceId ? [deviceId] : [],
+        deviceIds,
         runnerIds: command.type === "iphone.screen.attach" ? [command.driverRunnerId] : [],
       },
       change,

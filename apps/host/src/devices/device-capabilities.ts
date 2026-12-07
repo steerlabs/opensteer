@@ -67,6 +67,21 @@ export interface DeviceCapabilitiesInput {
   /** The apps the device reported, in its order. */
   readonly apps: readonly MachineAppStatus[];
   readonly approvals: readonly DeviceAppApproval[];
+  /**
+   * An iPhone's screen, which a Mac drives over a cable: the Mac it goes through now, or, when
+   * none does, the Mac to plug it into (null when the main computer is not a Mac).
+   */
+  readonly iphoneScreen?:
+    | { readonly through: string; readonly transport: "usb" | "wifi" | null }
+    | { readonly into: string | null }
+    | null;
+}
+
+/** What an iPhone's Screen entry says about the Mac it goes through. */
+export function iphoneScreenDetail(route: NonNullable<DeviceCapabilitiesInput["iphoneScreen"]>) {
+  return "through" in route
+    ? `Through ${route.through}, ${route.transport === "wifi" ? "on Wi‑Fi" : "with a cable"}`
+    : `Not yet: plug this iPhone into ${route.into ?? "a Mac with Opensteer"}`;
 }
 
 /**
@@ -116,6 +131,7 @@ export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapabi
       allowed: isAllowed,
       revocable: isAllowed,
       ...(input.phoneDisplay.access ? { level: input.phoneDisplay.access } : {}),
+      ...(input.iphoneScreen ? { detail: iphoneScreenDetail(input.iphoneScreen) } : {}),
       ...(useOn ? input.phoneDisplay.control : off),
     });
   } else if (integrations) {
@@ -128,6 +144,17 @@ export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapabi
       ),
     );
   }
+  // An iPhone no Mac drives yet still has a Screen: where to plug it in.
+  if (!input.phoneDisplay && input.iphoneScreen)
+    entries.push({
+      id: "iphone-screen",
+      name: "Screen",
+      allowed: false,
+      revocable: false,
+      detail: iphoneScreenDetail(input.iphoneScreen),
+      state: "unavailable",
+      reason: { kind: "setup-required" },
+    });
   if (shell) {
     const fixed = input.main;
     entries.push(policyEntry("files", shell.ready, { fixed, protected: fixed }));

@@ -501,6 +501,8 @@ export interface MachineDeviceInput {
 function projectDeviceMachines(input: MachineProjectionInput): readonly MachineListSummary[] {
   const legacy = projectMachines({ ...input, devices: undefined });
   const result: MachineListSummary[] = [];
+  const main = input.devices?.find(({ device }) => device.kind === "home" && !device.removedAt);
+  const mainMacName = main?.device.platform === "macos" ? main.device.name : null;
   for (const {
     device,
     drivers,
@@ -696,6 +698,17 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
               : null,
         apps: self?.apps ?? [],
         approvals: approvals ?? [],
+        iphoneScreen:
+          device.kind !== "phone" || device.platform !== "ios"
+            ? null
+            : screen?.attached
+              ? {
+                  through: screen.runnerName,
+                  transport:
+                    orderedScreenDrivers?.find((driver) => driver.runnerId === screen.runnerId)
+                      ?.transport ?? null,
+                }
+              : { into: mainMacName },
       }),
       ...(phone
         ? {
