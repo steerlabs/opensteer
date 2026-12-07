@@ -83,9 +83,9 @@
   account's Opensteer as a device. Nothing imports its tasks or files.
 - **A Mac is not backed up, and nothing restores Opensteer onto a new computer.** "Last backup"
   exists only for a Cloud Computer.
-- **A phone or a Mac reaches Opensteer through the Account.** Adding by pairing code or by
-  address, and setting up a private network from the Mac app, are no longer offered; a Home
-  already reachable that way keeps working.
+- **A phone or a Mac reaches Opensteer through the Account.** Pairing codes are gone; adding by
+  address and setting up a private network from the Mac app are no longer offered. Sessions
+  created earlier on a private network keep working.
 
 ## Not built, on purpose
 
