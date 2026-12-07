@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { accountDeletedBody, accountFrontDoorBody, consentBody, signInBody } from "./pages.js";
+import {
+  accountDeletedBody,
+  accountFrontDoorBody,
+  appReviewSignInBody,
+  consentBody,
+  signInBody,
+} from "./pages.js";
 
 it("calls it an Opensteer account on sign-in and deletion pages", () => {
   const linked = signInBody({ hiddenFields: "", reauthorization: false, hostedOAuth: true });
@@ -47,6 +53,23 @@ describe("sign-in provider hint", () => {
     });
     expect(noApple).not.toContain("like on your Mac");
     expect(noApple).toContain('action="/sign-in/google"');
+  });
+});
+
+describe("App Review sign-in", () => {
+  it("never appears on the ordinary sign-in page, and its own page offers nothing else", () => {
+    const ordinary = signInBody({ appleSignIn: true, hiddenFields: "", reauthorization: false });
+    expect(ordinary).not.toContain("/sign-in/app-review");
+    expect(ordinary).not.toContain('type="password"');
+    const review = appReviewSignInBody({
+      failure: "Email or password is incorrect.",
+      hiddenFields: '<input type="hidden" name="oauth_query" value="q">',
+    });
+    expect(review).toContain('action="/sign-in/app-review"');
+    expect(review).toContain('name="oauth_query" value="q"');
+    expect(review).toContain("Email or password is incorrect.");
+    expect(review).not.toContain("/sign-in/google");
+    expect(review).not.toContain("/sign-in/apple");
   });
 });
 

@@ -38,6 +38,7 @@ import {
   consentBody,
   errorPageBody,
   sendBrowserPage,
+  appReviewSignInBody,
   signInBody,
 } from "../portal/pages.js";
 import { registerControlPlaneRoutes, toWebHeaders } from "../portal/routes.js";
@@ -449,12 +450,45 @@ function registerAccountPages(
       ...(providerHint ? { providerHint } : {}),
     });
   });
+  // The App Review account signs in at its own address, with the request the
+  // ordinary sign-in page would carry; that page never offers it.
+  if (appReviewSignIn)
+    app.get("/sign-in/app-review", async (request, reply) => {
+      requireAccountHost(request);
+      const signInUrl = new URL(request.url, publicOrigin);
+      if (signInUrl.searchParams.getAll("return_to").length > 1) {
+        throw new ControlPlaneError("bad_request", "Hosted OAuth sign-in return is invalid");
+      }
+      const returnTo = hostedOAuthLaunchReturnTo(
+        signInUrl.searchParams.get("return_to"),
+        publicOrigin,
+      );
+      return sendAppReviewSignInPage(reply, {
+        returnTo,
+        oauthQuery: returnTo ? "" : rawQuery(request.url),
+      });
+    });
+  const signInHiddenFields = (returnTo: URL | null, oauthQuery: string) =>
+    returnTo
+      ? `<input type="hidden" name="return_to" value="${escapeHtml(returnTo.toString())}">`
+      : `<input type="hidden" name="oauth_query" value="${escapeHtml(oauthQuery)}">`;
+  const sendAppReviewSignInPage = (
+    reply: FastifyReply,
+    input: { returnTo: URL | null; oauthQuery: string; failure?: string },
+  ) =>
+    sendAccountPage(
+      reply,
+      "Sign in · Opensteer",
+      appReviewSignInBody({
+        hiddenFields: signInHiddenFields(input.returnTo, input.oauthQuery),
+        ...(input.failure ? { failure: input.failure } : {}),
+      }),
+    );
   const sendSignInPage = (
     reply: FastifyReply,
     input: {
       returnTo: URL | null;
       oauthQuery: string;
-      appReviewFailure?: string;
       providerHint?: "apple" | "google";
     },
   ) => {
@@ -467,12 +501,8 @@ function registerAccountPages(
       reply,
       reauthorization ? "Confirm it’s you · Opensteer" : "Sign in · Opensteer",
       signInBody({
-        hiddenFields: input.returnTo
-          ? `<input type="hidden" name="return_to" value="${escapeHtml(input.returnTo.toString())}">`
-          : `<input type="hidden" name="oauth_query" value="${escapeHtml(input.oauthQuery)}">`,
+        hiddenFields: signInHiddenFields(input.returnTo, input.oauthQuery),
         reauthorization,
-        appReviewSignIn,
-        ...(input.appReviewFailure ? { appReviewFailure: input.appReviewFailure } : {}),
         ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
         ...(input.returnTo ? { hostedOAuth: true } : {}),
         ...(providerHint ? { providerHint } : {}),
@@ -544,10 +574,10 @@ function registerAccountPages(
           : sendAuthorizationRestartPage(reply);
       }
       if (credentials && (response.status === 401 || response.status === 429)) {
-        return sendSignInPage(reply.code(response.status), {
+        return sendAppReviewSignInPage(reply.code(response.status), {
           returnTo,
           oauthQuery: form.oauth_query ?? "",
-          appReviewFailure:
+          failure:
             response.status === 429
               ? "Too many attempts. Try again in a minute."
               : "Email or password is incorrect.",

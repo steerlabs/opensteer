@@ -85,8 +85,6 @@ export function signInBody(input: {
   readonly reauthorization: boolean;
   readonly hostedOAuth?: boolean;
   readonly appleSignIn?: boolean;
-  readonly appReviewSignIn?: boolean;
-  readonly appReviewFailure?: string;
   readonly providerHint?: AccountSignInProvider;
 }): string {
   const apple = input.appleSignIn
@@ -104,12 +102,23 @@ export function signInBody(input: {
   const hintLine = activeHint
     ? `<p class="lead">Continue with ${escapeHtml(accountSignInProviderLabel(activeHint))}, like on your Mac</p>`
     : "";
-  const email = input.appReviewSignIn
-    ? `<details${input.appReviewFailure ? " open" : ""}><summary class="fine">Sign in with email</summary>${input.appReviewFailure ? `<p class="fine" role="alert">${escapeHtml(input.appReviewFailure)}</p>` : ""}<form class="form" method="post" action="/sign-in/app-review">${input.hiddenFields}<label class="field"><input type="email" name="email" aria-label="Email" placeholder="Email" autocomplete="username" required></label><label class="field"><input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required></label><button class="btn btn--block" type="submit">Sign in</button></form></details>`
-    : "";
   return card({
     head: `${brandMark()}<h1 class="title">${input.reauthorization ? "Confirm it’s you" : "Sign in to Opensteer"}</h1>`,
-    content: `${input.hostedOAuth ? '<p class="lead">Sign in with the Opensteer account linked to that Home.</p>' : ""}${hintLine}<div class="sign-in-options">${providers}${email}</div>`,
+    content: `${input.hostedOAuth ? '<p class="lead">Sign in with the Opensteer account linked to that Home.</p>' : ""}${hintLine}<div class="sign-in-options">${providers}</div>`,
+  });
+}
+
+/**
+ * The App Review account's own sign-in, at its own address
+ * (`/sign-in/app-review`); the ordinary sign-in page never shows it.
+ */
+export function appReviewSignInBody(input: {
+  readonly hiddenFields: string;
+  readonly failure?: string;
+}): string {
+  return card({
+    head: `${brandMark()}<h1 class="title">Sign in to Opensteer</h1>`,
+    content: `${input.failure ? `<p class="fine" role="alert">${escapeHtml(input.failure)}</p>` : ""}<form class="form" method="post" action="/sign-in/app-review">${input.hiddenFields}<label class="field"><input type="email" name="email" aria-label="Email" placeholder="Email" autocomplete="username" required></label><label class="field"><input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required></label><button class="btn btn--block btn--primary" type="submit">Sign in</button></form>`,
   });
 }
 

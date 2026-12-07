@@ -384,8 +384,19 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         payload: new URLSearchParams({ ...appReview, ...fields }).toString(),
       });
     try {
-      const page = await server.inject({ method: "GET", url: "/sign-in" });
-      expect(page.body).toContain("Sign in with email");
+      // The ordinary sign-in page offers Apple and Google only; the reviewer's
+      // form is at its own address, carrying the same request.
+      const page = await server.inject({ method: "GET", url: "/sign-in?client_id=c&state=s" });
+      expect(page.body).not.toContain("app-review");
+      expect(page.body).not.toContain('type="password"');
+      const reviewer = await server.inject({
+        method: "GET",
+        url: "/sign-in/app-review?client_id=c&state=s",
+      });
+      expect(reviewer.statusCode).toBe(200);
+      expect(reviewer.body).toContain('action="/sign-in/app-review"');
+      expect(reviewer.body).toContain('value="client_id=c&amp;state=s"');
+      expect(reviewer.body).not.toContain('action="/sign-in/google"');
       const wrongPassword = await signIn({ password: "wrong" });
       expect(wrongPassword.statusCode).toBe(401);
       expect(wrongPassword.body).toContain("Email or password is incorrect.");
