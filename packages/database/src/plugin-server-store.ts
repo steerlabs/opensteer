@@ -534,13 +534,9 @@ export class PluginServerStore {
           .executeTakeFirst())
       )
         return false;
-      const changed = await this.setLastErrorIn(
-        tx,
-        pluginId,
-        generation,
-        result.error ?? null,
-        result.error === undefined ? undefined : "stopped",
-      );
+      // A refused start keeps its running intent: with its error it reads failed, and reconcile
+      // leaves it until the next Start.
+      const changed = await this.setLastErrorIn(tx, pluginId, generation, result.error ?? null);
       if (changed && result.tools)
         await this.replaceTools(tx, pluginPlacement(row), row.descriptor.transportId ?? pluginId, {
           tools: result.tools,
@@ -687,11 +683,10 @@ export class PluginServerStore {
     pluginId: string,
     generation: number,
     error: string | null,
-    desiredState?: PluginPlacement["desiredState"],
   ) {
     const updated = await db
       .updateTable("pluginServers")
-      .set({ lastError: error, launchPending: false, updatedAt: new Date(), desiredState })
+      .set({ lastError: error, launchPending: false, updatedAt: new Date() })
       .where("pluginId", "=", pluginId)
       .where("generation", "=", generation)
       .executeTakeFirst();

@@ -85,6 +85,7 @@ async function fixture(test: TestContext) {
   });
   const dispatches: { type: string; generation: number }[] = [];
   let loseStop = false;
+  let failStarts = false;
   let failRemoval = false;
   let dataOnline = false;
   const removals: string[] = [];
@@ -113,7 +114,7 @@ async function fixture(test: TestContext) {
         });
       }
       dispatches.push({ type: request.type, generation });
-      const fails = start && request.spec.command === "fail";
+      const fails = start && (failStarts || request.spec.command === "fail");
       return {
         type: "runner.app.result",
         requestId: request.requestId,
@@ -268,6 +269,9 @@ async function fixture(test: TestContext) {
     },
     loseStop: () => {
       loseStop = true;
+    },
+    failStarts: () => {
+      failStarts = true;
     },
   };
 }
@@ -702,6 +706,33 @@ it("withdraws intent but throws when the Runner cannot confirm Stop", async (tes
   expect(await f.store.attempts({ pluginId: server.pluginId })).toMatchObject([
     { terminalEvidenceAt: null },
   ]);
+});
+
+it("keeps a Start the computer refused running in intent, so it reads failed and reconcile leaves it", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  f.failStarts();
+  await expect(
+    f.part.start({
+      owner: f.home.userId,
+      pluginId: server.pluginId,
+      command: {
+        type: "plugins.server.start",
+        pluginId: server.pluginId,
+        idempotencyKey: "start-refused",
+      },
+    }),
+  ).rejects.toSatisfy(isConfirmedCommandFailure);
+  // The catalogue reads a running intent with an error as failed; a stopped intent reads stopped.
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+    lastError: expect.any(String),
+    launchPending: false,
+  });
+  const starts = () => f.dispatches.filter(({ type }) => type === "host.app.start").length;
+  const before = starts();
+  await f.part.reconcile(f.home.runnerId);
+  expect(starts()).toBe(before);
 });
 
 it("keeps a replacement Start stopped when the earlier generation could not be stopped", async (test) => {
