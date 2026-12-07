@@ -27,7 +27,7 @@ const StableVersionSchema = z
   .regex(/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/u);
 const maximumArtifactBytes = 1 * 1_024 * 1_024 * 1_024;
 const maximumArchitectureHeaderBytes = 64 * 1_024;
-const maximumReleaseEntries = 4_096;
+const maximumReleaseEntries = 8_192;
 
 /**
  * What each shipped engine's runtime is, in the manifest's own vocabulary: a
@@ -58,8 +58,11 @@ export const PersonalRuntimeReleaseManifestSchema = z
       initdb: RelativeArtifactPathSchema,
       nativeFsHelper: RelativeArtifactPathSchema,
       node: RelativeArtifactPathSchema,
+      pgDump: RelativeArtifactPathSchema,
       pgIsReady: RelativeArtifactPathSchema,
+      pgRestore: RelativeArtifactPathSchema,
       postgres: RelativeArtifactPathSchema,
+      psql: RelativeArtifactPathSchema,
       runner: RelativeArtifactPathSchema,
     }),
     files: z
@@ -71,7 +74,7 @@ export const PersonalRuntimeReleaseManifestSchema = z
         }),
       )
       .min(6)
-      .max(2_048),
+      .max(4_096),
     /**
      * The harness runtimes the Runner spawns, exactly one per engine whose
      * bytes this distribution ships — an enum-keyed record admits no other key
@@ -83,11 +86,22 @@ export const PersonalRuntimeReleaseManifestSchema = z
     // Strip retired runtime keys so the previous release's receipt remains readable.
     harnesses: z.object(shippedHarnessKindRecord(() => RelativeArtifactPathSchema)),
     hostVersion: StableVersionSchema,
+    /**
+     * Minimal earlier-major PostgreSQL server bundled for automatic in-place
+     * dump-and-restore upgrades when an update replaces the previous app bundle.
+     */
+    legacyPostgres: z
+      .strictObject({
+        major: z.number().int().min(14).max(99),
+        postgres: RelativeArtifactPathSchema,
+        version: StableVersionSchema,
+      })
+      .optional(),
     operatingSystem: z.enum(["darwin", "linux", "win32"]),
     postgresMajor: z.number().int().min(14).max(99),
     postgresVersion: StableVersionSchema,
     runnerVersion: StableVersionSchema,
-    schemaVersion: z.literal(7),
+    schemaVersion: z.literal(8),
   })
   .superRefine((manifest, context) => {
     const files = new Map<string, (typeof manifest.files)[number]>();
@@ -173,6 +187,30 @@ export const PersonalRuntimeReleaseManifestSchema = z
         path: ["postgresMajor"],
       });
     }
+    if (manifest.legacyPostgres) {
+      if (files.get(manifest.legacyPostgres.postgres)?.mode !== "executable") {
+        context.addIssue({
+          code: "custom",
+          message: "Legacy PostgreSQL entrypoint must reference an executable artifact",
+          path: ["legacyPostgres", "postgres"],
+        });
+      }
+      const legacyMajor = Number(manifest.legacyPostgres.version.split(".", 1)[0]);
+      if (legacyMajor !== manifest.legacyPostgres.major) {
+        context.addIssue({
+          code: "custom",
+          message: "Legacy PostgreSQL version and major version do not match",
+          path: ["legacyPostgres", "major"],
+        });
+      }
+      if (manifest.legacyPostgres.major >= manifest.postgresMajor) {
+        context.addIssue({
+          code: "custom",
+          message: "Legacy PostgreSQL major version must be older than the runtime major version",
+          path: ["legacyPostgres", "major"],
+        });
+      }
+    }
   });
 export type PersonalRuntimeReleaseManifest = z.infer<typeof PersonalRuntimeReleaseManifestSchema>;
 
@@ -216,8 +254,11 @@ export interface VerifiedPersonalRuntimeRelease {
     readonly initdb: string;
     readonly nativeFsHelper: string;
     readonly node: string;
+    readonly pgDump: string;
     readonly pgIsReady: string;
+    readonly pgRestore: string;
     readonly postgres: string;
+    readonly psql: string;
     readonly runner: string;
   };
   readonly harnesses: Record<ShippedHarnessKind, string>;
@@ -230,7 +271,22 @@ export interface VerifiedPersonalRuntimeRelease {
     readonly postgresVersion: string;
     readonly runnerVersion: string;
   };
+  readonly legacyPostgres: {
+    readonly major: number;
+    readonly postgres: string;
+    readonly version: string;
+  } | null;
   readonly manifest: PersonalRuntimeReleaseManifest;
+}
+
+/**
+ * Directory holding the verified runtime's PostgreSQL binaries (`postgres`,
+ * `initdb`, `pg_isready`, `pg_dump`, `pg_restore`, `psql`).
+ */
+export function personalRuntimePostgresBinDirectory(
+  release: Pick<VerifiedPersonalRuntimeRelease, "entrypoints">,
+): string {
+  return path.dirname(release.entrypoints.postgres);
 }
 
 interface ReadPersonalRuntimeReleaseOptions {
@@ -315,10 +371,14 @@ export async function readPersonalRuntimeRelease(
       )
       .map((file) => [file.path, file.path]),
   );
+  const legacyPrograms = manifest.legacyPostgres
+    ? { postgres: manifest.legacyPostgres.postgres }
+    : {};
   const programPaths = new Set([
     ...Object.values(manifest.entrypoints),
     ...Object.values(machineCodeHarnesses),
     ...Object.values(pluginPrograms),
+    ...Object.values(legacyPrograms),
   ]);
   const programHeaders = new Map<string, Buffer>();
   for (const file of manifest.files) {
@@ -339,6 +399,7 @@ export async function readPersonalRuntimeRelease(
     ["entrypoint", manifest.entrypoints],
     ["harness", machineCodeHarnesses],
     ["plugin runtime", pluginPrograms],
+    ["legacy PostgreSQL", legacyPrograms],
   ] as const) {
     for (const [name, program] of Object.entries(programs)) {
       const content = programHeaders.get(program);
@@ -369,8 +430,11 @@ export async function readPersonalRuntimeRelease(
       initdb: resolveArtifactPath(directory, manifest.entrypoints.initdb),
       nativeFsHelper: resolveArtifactPath(directory, manifest.entrypoints.nativeFsHelper),
       node: resolveArtifactPath(directory, manifest.entrypoints.node),
+      pgDump: resolveArtifactPath(directory, manifest.entrypoints.pgDump),
       pgIsReady: resolveArtifactPath(directory, manifest.entrypoints.pgIsReady),
+      pgRestore: resolveArtifactPath(directory, manifest.entrypoints.pgRestore),
       postgres: resolveArtifactPath(directory, manifest.entrypoints.postgres),
+      psql: resolveArtifactPath(directory, manifest.entrypoints.psql),
       runner: resolveArtifactPath(directory, manifest.entrypoints.runner),
     },
     harnesses: shippedHarnessKindRecord((kind) =>
@@ -385,6 +449,13 @@ export async function readPersonalRuntimeRelease(
       postgresVersion: manifest.postgresVersion,
       runnerVersion: manifest.runnerVersion,
     },
+    legacyPostgres: manifest.legacyPostgres
+      ? {
+          major: manifest.legacyPostgres.major,
+          postgres: resolveArtifactPath(directory, manifest.legacyPostgres.postgres),
+          version: manifest.legacyPostgres.version,
+        }
+      : null,
     manifest,
   };
 }

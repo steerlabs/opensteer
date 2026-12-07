@@ -163,12 +163,14 @@ jobs:
           java -version 2> "$RUNNER_TEMP/release-java"
           echo "java=$(shasum -a 256 "$RUNNER_TEMP/release-java" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       # No restore prefixes: PR caches and other toolchains cannot supply release products.
-      - name: Cache unsigned PostgreSQL distribution
+      - name: Cache unsigned PostgreSQL distributions
         id: postgres-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ${{ runner.temp }}/macos-build/postgres
-          key: release-only-postgres-v1-${{ runner.arch }}-${{ steps.release-cache.outputs.toolchain }}-${{ hashFiles('scripts/build-desktop-macos.ts', '.github/workflows/release.yml') }}
+          path: |
+            ${{ runner.temp }}/macos-build/postgres
+            ${{ runner.temp }}/macos-build/postgres-17
+          key: release-only-postgres-v2-${{ runner.arch }}-${{ steps.release-cache.outputs.toolchain }}-${{ hashFiles('scripts/build-desktop-macos.ts', '.github/workflows/release.yml') }}
       - name: Fingerprint unsigned Swift products
         id: native-cache
         if: hashFiles('apps/desktop/scripts/release-native-cache-inputs.ts') != ''

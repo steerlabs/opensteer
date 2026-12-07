@@ -16,7 +16,14 @@ function validLayout(cloudflared: string) {
   for (const directory of ["postgres/bin", "postgres/lib", "postgres/share", "node/bin"]) {
     mkdirSync(path.join(root, directory), { recursive: true });
   }
-  for (const file of ["postgres/bin/postgres", "postgres/bin/initdb", "postgres/bin/pg_isready"]) {
+  for (const file of [
+    "postgres/bin/postgres",
+    "postgres/bin/initdb",
+    "postgres/bin/pg_isready",
+    "postgres/bin/pg_dump",
+    "postgres/bin/pg_restore",
+    "postgres/bin/psql",
+  ]) {
     writeFileSync(path.join(root, file), "");
   }
   writeFileSync(path.join(root, "node/bin/node"), "");
@@ -33,7 +40,7 @@ function validLayout(cloudflared: string) {
 describe("contributor package inputs", () => {
   it("reports every missing input and the required layout in one error", () => {
     expect(() => contributorPackageInputs({})).toThrow(
-      /OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE[\s\S]*OPENSTEER_PERSONAL_RUNTIME_NODE_SOURCE[\s\S]*OPENSTEER_CLOUDFLARED_BINARY_SOURCE[\s\S]*OPENSTEER_CLOUDFLARED_RELEASE_VERSION[\s\S]*OPENSTEER_CLOUDFLARED_BINARY_SHA256[\s\S]*bin\/postgres[\s\S]*bin\/initdb[\s\S]*bin\/pg_isready[\s\S]*bin\/node/,
+      /OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE[\s\S]*OPENSTEER_PERSONAL_RUNTIME_NODE_SOURCE[\s\S]*OPENSTEER_CLOUDFLARED_BINARY_SOURCE[\s\S]*OPENSTEER_CLOUDFLARED_RELEASE_VERSION[\s\S]*OPENSTEER_CLOUDFLARED_BINARY_SHA256[\s\S]*bin\/postgres[\s\S]*bin\/initdb[\s\S]*bin\/pg_isready[\s\S]*bin\/pg_dump[\s\S]*bin\/pg_restore[\s\S]*bin\/psql[\s\S]*bin\/node/,
     );
   });
   it("rejects malformed digests and non-stable versions before building", () => {
