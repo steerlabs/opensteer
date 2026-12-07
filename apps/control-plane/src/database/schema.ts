@@ -465,6 +465,20 @@ export interface DeploymentConnectResourceTable {
   updatedAt: Timestamp;
 }
 
+/**
+ * Connect resources at the provider whose Deployment is gone (the one-Opensteer
+ * migration unlinked it). The Connect sweep removes them there, then the row.
+ */
+export interface DeploymentConnectOrphanTable {
+  deploymentId: DeploymentId;
+  hostname: string;
+  legacyHostname: string | null;
+  tunnelName: string;
+  tunnelId: string | null;
+  dnsRecordId: string | null;
+  createdAt: Generated<Date>;
+}
+
 export interface DeploymentConnectOperationTable {
   deploymentId: DeploymentId;
   operationId: ConnectOperationId;
@@ -633,6 +647,7 @@ export interface ControlPlaneDatabaseSchema {
   deploymentConnect: DeploymentConnectTable;
   personalHostAccountLinkChallenges: PersonalHostAccountLinkChallengeTable;
   deploymentConnectResources: DeploymentConnectResourceTable;
+  deploymentConnectOrphans: DeploymentConnectOrphanTable;
   deploymentConnectOperations: DeploymentConnectOperationTable;
   deploymentAdoptionOperations: DeploymentAdoptionOperationTable;
   notificationDevices: NotificationDeviceTable;

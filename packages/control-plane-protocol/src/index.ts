@@ -1151,6 +1151,8 @@ export type AccountOperationRefusalReason = z.infer<typeof AccountOperationRefus
 
 export const ControlPlaneErrorReasonSchema = z.enum([
   "personal-account-link-challenge-expired",
+  /** The issue an operation ID names expired before its answer was used: start a new one. */
+  "personal-account-link-issue-expired",
   ...AccountOperationRefusalReasonSchema.options,
   "personal-account-link-already-active",
   "personal-host-already-linked",

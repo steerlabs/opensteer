@@ -908,6 +908,47 @@ integration("Opensteer Connect lifecycle PostgreSQL boundary", () => {
     await currentLifecycle.revoke(ownerAccountId, fixture.deploymentId, revokeRequest(fixture));
     expect(deleted.at(-1)?.hostname).toBe(new URL(expectedNewOrigin).hostname);
   });
+
+  it("revokes the Connect resources of an unlinked Deployment, keeping the work until it succeeds", async () => {
+    const deploymentId = `dep_${crypto.randomUUID()}` as DeploymentId;
+    await sql`
+      insert into public.deployment_connect_orphans(
+        deployment_id, hostname, legacy_hostname, tunnel_name, tunnel_id, dns_record_id
+      ) values (
+        ${deploymentId}, 'connect-gone.connect.test.opensteer.invalid', null, 'opensteer-gone',
+        '22222222-2222-4222-8222-222222222222', ${"e".repeat(32)}
+      )
+    `.execute(database);
+    const failing = new ConnectLifecycleService(
+      database,
+      {
+        delete: () => Promise.reject(new Error("provider unavailable")),
+        ensure: (input) => provider.ensure(input),
+        readConnectorToken: (resource) => provider.readConnectorToken(resource),
+        rotateConnectorToken: (resource, id) => provider.rotateConnectorToken(resource, id),
+      },
+      { managedConnectDomain: testDomain },
+    );
+    const errors: string[] = [];
+    expect(await failing.revokeOrphanedResources((id) => errors.push(id))).toBe(0);
+    expect(errors).toEqual([deploymentId]);
+
+    expect(await lifecycle.revokeOrphanedResources()).toBe(1);
+    expect(provider.deleteInputs).toEqual([
+      {
+        deploymentId,
+        expected: {
+          dnsRecordId: "e".repeat(32),
+          hostname: "connect-gone.connect.test.opensteer.invalid",
+          tunnelId: "22222222-2222-4222-8222-222222222222",
+          tunnelName: "opensteer-gone",
+        },
+        hostname: "connect-gone.connect.test.opensteer.invalid",
+      },
+    ]);
+    const left = await database.selectFrom("deploymentConnectOrphans").selectAll().execute();
+    expect(left).toEqual([]);
+  });
 });
 
 class FakeConnectProvider implements ConnectResourceProvider {

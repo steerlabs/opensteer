@@ -1294,6 +1294,7 @@ describe("the main computer's entry screens", () => {
         prepareErase: vi.fn(async () => ({
           entries: [{ destination: "/data/opensteer-old-1", source: "/data/opensteer" }],
         })),
+        cancelErase: vi.fn(async () => undefined),
         startFresh: vi.fn(async () => undefined),
       },
       select: vi.fn(async () => undefined),
@@ -1513,8 +1514,15 @@ describe("the main computer's entry screens", () => {
     expect(mac.button("Sign in as ada@example.test").className).toContain("btn--primary");
     expect(mac.button("Erase from this Mac…").className).not.toContain("btn--primary");
     expect(mac.button("Erase from this Mac…").className).not.toContain("btn--danger");
+    // Closed without erasing: the plan goes with it.
     await act(async () => mac.button("Erase from this Mac…").click());
     await vi.waitFor(() => expect(mac.bridge.personalDataReset.prepareErase).toHaveBeenCalled());
+    await act(async () => mac.button("Cancel").click());
+    expect(mac.bridge.personalDataReset.cancelErase).toHaveBeenCalledTimes(1);
+    await act(async () => mac.button("Erase from this Mac…").click());
+    await vi.waitFor(() =>
+      expect(mac.bridge.personalDataReset.prepareErase).toHaveBeenCalledTimes(2),
+    );
     expect(mac.text()).toContain("Erase ada@example.test’s Opensteer from this Mac?");
     expect(mac.text()).toContain("there’s no backup to restore them from.");
     await act(async () => mac.button("Erase").click());

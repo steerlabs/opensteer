@@ -2,6 +2,7 @@ import { handleProvePresence } from "./methods/presence.js";
 import { iphoneHandlers } from "./methods/iphone.js";
 import {
   handleOldPersonalData,
+  handleCancelErase,
   handlePrepareErase,
   handleStartFresh,
 } from "./methods/personal-data-reset.js";
@@ -420,6 +421,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.personalOldData, handleOldPersonalData(context));
   register(desktopBridgeChannels.personalStartFresh, handleStartFresh(context));
   register(desktopBridgeChannels.personalPrepareErase, handlePrepareErase(context));
+  register(desktopBridgeChannels.personalCancelErase, handleCancelErase(context));
   register(desktopBridgeChannels.cloudComputerRead, handleCloudComputerRead(context));
   register(desktopBridgeChannels.cloudComputerAct, handleCloudComputerAct(context));
   register(desktopBridgeChannels.webLinkDelivery, (event, envelope) => {

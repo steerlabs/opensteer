@@ -15,6 +15,10 @@ export function stageDesktopUpdatePolicy(
     const { accountUrl: _account, portalUrl: _portal, ...development } = withoutUpdates;
     return development;
   }
+  // Signing in is how anyone uses Opensteer: a release always has the account to sign in to.
+  // Only a development package (above) or a source build runs without one.
+  if (!withoutUpdates.accountUrl)
+    throw new Error("A desktop release must name its Opensteer account address.");
   if (!updates || operatingSystem !== "darwin" || architecture !== "arm64") return withoutUpdates;
   const host = hostOverride?.trim();
   if (host && !/^[a-zA-Z0-9.-]+(?::[0-9]+)?$/u.test(host))

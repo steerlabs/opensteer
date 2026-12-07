@@ -1498,6 +1498,7 @@ async function runDesktop(
       beginSignIn: () => nativeAuth.beginAccountSignIn(),
       currentState: () => nativeAuth.state(),
       signOut: () => nativeAuth.signOutAccount(),
+      credentialRetained: () => nativeAuth.accountCredentialRetained,
       subscribe: (listener) => nativeAuth.subscribe(listener),
     },
     catalog: {
@@ -1554,8 +1555,8 @@ async function runDesktop(
     },
     // This Mac as the account's main computer: the one reconciler that links it and lets the
     // person's other devices reach it, and Sign out stopping it. Remote access is no longer a
-    // switch anyone sets; the reconciler turns it on whenever it is off, which is also how an
-    // "off" an earlier app stored becomes "on" (its stored intent is rewritten by turning on).
+    // switch anyone sets; the reconciler turns it on whenever it is not on, which is also how an
+    // "off" or a private network an earlier app stored becomes "on" (turning on rewrites it).
     mainComputer: {
       localHome: async () => {
         const manifest = await personalFiles.load();
@@ -1786,6 +1787,29 @@ async function runDesktop(
   let noteBadgeCount: (count: number, deploymentId?: string) => void = () => undefined;
   /** Touch ID for an action that needs the person present (`presence-prompt.ts`). */
   const presencePrompt = macPresencePrompt(systemPreferences);
+  const personalDataReset = desktopPersonalDataReset({
+    personal,
+    eraseTarget: () => access.eraseTarget(),
+    quiesce: async () => {
+      access.dispose();
+      detachAccountDirectoryRefresh();
+      nativeAuth.dispose();
+      for (const sessions of sessionOwners) sessions.dispose();
+      hostTransport.dispose();
+      await resetWrites.quiesce();
+    },
+    clearSession: async (deploymentId) => {
+      await hostNetwork
+        .clearDeploymentSession(deploymentId)
+        .catch((error: unknown) => reportNonFatal("desktop.personal.reset-session-failed", error));
+    },
+    restart: () => {
+      app.relaunch();
+      shutdown.request("start-fresh");
+    },
+    confirmErase: () => presencePrompt("erase another account’s Opensteer on this Mac"),
+  });
+  const detachEraseIdentity = access.subscribe(() => personalDataReset.identityChanged());
   const unregisterBridge = registerDesktopBridge({
     updates: {
       state: () => updater.state(),
@@ -1805,29 +1829,7 @@ async function runDesktop(
     cloudComputers: new AccountCloudComputerClient({
       transport: loaded.config.accountUrl ? accountDirectory : null,
     }),
-    personalDataReset: desktopPersonalDataReset({
-      personal,
-      quiesce: async () => {
-        access.dispose();
-        detachAccountDirectoryRefresh();
-        nativeAuth.dispose();
-        for (const sessions of sessionOwners) sessions.dispose();
-        hostTransport.dispose();
-        await resetWrites.quiesce();
-      },
-      clearSession: async (deploymentId) => {
-        await hostNetwork
-          .clearDeploymentSession(deploymentId)
-          .catch((error: unknown) =>
-            reportNonFatal("desktop.personal.reset-session-failed", error),
-          );
-      },
-      restart: () => {
-        app.relaunch();
-        shutdown.request("start-fresh");
-      },
-      confirmErase: () => presencePrompt("erase another account’s Opensteer on this Mac"),
-    }),
+    personalDataReset,
     presencePrompt,
     integrationAuthorizations,
     mcpAuthorizationLinks,
@@ -2605,6 +2607,7 @@ async function runDesktop(
       detachAccountDirectoryRefresh();
       detachOpenAtLogin();
       detachReopenMenu();
+      detachEraseIdentity();
       detachSetupOffers();
       computerAppSetup.close();
       fullDiskAccessPanel.close();

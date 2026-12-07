@@ -5,6 +5,7 @@ export const desktopBridgeChannels = {
   personalOldData: "opensteer.desktop.personal.old-data",
   personalStartFresh: "opensteer.desktop.personal.start-fresh",
   personalPrepareErase: "opensteer.desktop.personal.prepare-erase",
+  personalCancelErase: "opensteer.desktop.personal.cancel-erase",
   addThisMac: "opensteer.desktop.access.add-this-mac",
   cloudComputerRead: "opensteer.desktop.cloud-computers.read",
   cloudComputerAct: "opensteer.desktop.cloud-computers.act",

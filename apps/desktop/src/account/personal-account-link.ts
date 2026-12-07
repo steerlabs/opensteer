@@ -179,11 +179,25 @@ export class DesktopPersonalAccountLinkCoordinator {
         issueOperationId: operationId,
         operation: null,
       });
-      const challenge = await this.#account.issuePersonalHostAccountLinkChallenge({
-        authorityEnvelope: runtime.discoveryEnvelope,
-        name: manifest.name,
-        operationId,
-      });
+      let challenge;
+      try {
+        challenge = await this.#account.issuePersonalHostAccountLinkChallenge({
+          authorityEnvelope: runtime.discoveryEnvelope,
+          name: manifest.name,
+          operationId,
+        });
+      } catch (error) {
+        // The issue this id names expired unused (its answer was lost): a new id starts anew.
+        if (
+          !retriedAfterExpiry &&
+          error instanceof AccountRequestError &&
+          error.reason === "personal-account-link-issue-expired"
+        ) {
+          await this.#store.save(deploymentId, { ...state, issueOperationId: null });
+          return this.ensureLinkedForMutation(true);
+        }
+        throw error;
+      }
       operation = { challenge, completion: null, operationId, proof: null };
       state = await this.#store.save(deploymentId, {
         ...state,

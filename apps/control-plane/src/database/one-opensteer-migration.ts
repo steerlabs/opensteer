@@ -22,12 +22,17 @@ export const dropDeploymentDirectoryMigration: Migration = {
  * keeps exactly one per Account and unlinks the rest, as unlinking a Personal
  * Host does: the Deployment row goes (its credential, Connect state and
  * resources, hosted sign-in attempts and other children cascade with it) and
- * its link record becomes an `unlinked` tombstone. Nothing reaches the
+ * its link record becomes an `unlinked` tombstone. A Connect tunnel and DNS
+ * record it still had at the provider are first recorded in
+ * `deployment_connect_orphans`, which the Account's Connect sweep revokes. Nothing reaches the
  * computers: a Mac whose Opensteer was unlinked learns it when its credential
  * stops being accepted, and keeps every file on its disk.
  *
- * Kept: the Deployment of the Account's live Cloud Computer (paid and always
- * on), else the most recently active one. Recency is the later of the
+ * Kept: one the Account's directory lists (a personal Opensteer whose authority
+ * is published) before one it does not yet; among those, the Deployment of the
+ * Account's Cloud Computer while it is paid for and running, else the most recently
+ * active one. A legacy team Deployment is never listed, so it is never kept and
+ * never holds the Account's one Opensteer. Recency is the later of the
  * Deployment's `updated_at` and its last Connect liveness observation
  * (`deployment_connect.observed_at`); the newest `created_at`, then the id,
  * break ties. Running it again finds nothing to do; an empty database is a
@@ -36,20 +41,35 @@ export const dropDeploymentDirectoryMigration: Migration = {
 export const oneOpensteerPerAccountMigration: Migration = {
   async up(database: Kysely<unknown>): Promise<void> {
     await sql`
-      do $one$ declare leaked text; begin
+      do $one$ begin
         -- A rolling-deploy instance must not add a Deployment between the choice and the unlink.
         lock table public.deployments in share row exclusive mode;
         create temporary table one_opensteer_extra on commit drop as
           select ranked.id, ranked.oidc_client_id from (
             select deployment.id, deployment.oidc_client_id,
+              coalesce(
+                deployment.authority_envelope->'document'->'deploymentShape'->>'kind',
+                'personal'
+              ) <> 'personal' as legacy_team,
               row_number() over (
                 partition by deployment.owner_account_id
                 order by
+                  -- What the Account's directory lists: a personal Opensteer whose authority is
+                  -- published. A legacy team Deployment is never listed and never kept.
+                  coalesce(
+                    deployment.authority_envelope->'document'->'deploymentShape'->>'kind',
+                    'personal'
+                  ) = 'personal' desc,
+                  deployment.authority_envelope is not null desc,
+                  -- A Cloud Computer leads only while it is paid for and running; a canceled
+                  -- or suspended one is ranked by recency like any other.
                   exists (
                     select 1 from public.cloud_computers computer
                     where computer.deployment_id = deployment.id
                       and computer.tombstoned_at is null
                       and computer.deletion_requested_at is null
+                      and computer.billing_status = 'active'
+                      and computer.state = 'active'
                   ) desc,
                   greatest(deployment.updated_at, connect.observed_at) desc,
                   deployment.created_at desc,
@@ -58,16 +78,30 @@ export const oneOpensteerPerAccountMigration: Migration = {
             from public.deployments deployment
             left join public.deployment_connect connect on connect.deployment_id = deployment.id
           ) ranked
-          where ranked.rank > 1;
-        -- A Connect tunnel and DNS record live at the provider, which a migration cannot reach.
-        select string_agg(resource.deployment_id || ' (' || resource.tunnel_name || ')', ', ')
-          into leaked
+          where ranked.rank > 1 or ranked.legacy_team;
+        -- A Connect tunnel and DNS record live at the provider, which a migration cannot
+        -- reach. What the provider needs to remove them outlives the Deployment row as
+        -- clean-up work; the Account's Connect sweep removes them there and then the row.
+        create table if not exists public.deployment_connect_orphans (
+          deployment_id text primary key,
+          hostname text not null,
+          legacy_hostname text,
+          tunnel_name text not null,
+          tunnel_id text,
+          dns_record_id text,
+          created_at timestamptz not null default now(),
+          constraint deployment_connect_orphan_ids_check
+            check ((tunnel_id is null) = (dns_record_id is null))
+        );
+        insert into public.deployment_connect_orphans(
+          deployment_id, hostname, legacy_hostname, tunnel_name, tunnel_id, dns_record_id
+        )
+          select resource.deployment_id, resource.hostname, resource.legacy_hostname,
+            resource.tunnel_name, resource.tunnel_id, resource.dns_record_id
           from public.deployment_connect_resources resource
           join one_opensteer_extra extra on extra.id = resource.deployment_id
-          where resource.state <> 'revoked';
-        if leaked is not null then
-          raise notice 'Unlinked Deployments still had Connect resources at the provider; remove them there: %', leaked;
-        end if;
+          where resource.state <> 'revoked'
+          on conflict (deployment_id) do nothing;
         update public.personal_host_account_link_challenges challenge
           set state = case when challenge.state = 'activated' then 'unlinked' else 'cancelled' end,
             sealed_issue = null,

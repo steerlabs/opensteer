@@ -26,6 +26,14 @@ export const handlePrepareErase =
     return DesktopPersonalOldDataStateSchema.parse(await prepare());
   };
 
+/** The person closed Erase without it: the plan goes. */
+export const handleCancelErase =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    context.options.personalDataReset?.cancelErase?.();
+  };
+
 export const handleStartFresh =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {

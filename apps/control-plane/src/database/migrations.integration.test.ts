@@ -209,12 +209,18 @@ integration("one Opensteer per Account migration", () => {
     readonly owner: string;
     readonly updatedAt: string;
     readonly observedAt?: string;
+    /** The published authority's shape; unset leaves the authority unpublished. */
+    readonly shape?: "personal" | "team";
   }) {
     const digit = input.id.slice(4, 5);
+    const envelope = input.shape
+      ? JSON.stringify({ document: { deploymentShape: { kind: input.shape } } })
+      : null;
     await sql`
       insert into public.deployments(
         id, owner_account_id, name, reachability, active_host_instance_id,
-        canonical_origin, host_key_fingerprint, account_link, created_at, updated_at
+        canonical_origin, host_key_fingerprint, account_link, authority_envelope,
+        created_at, updated_at
       ) values (
         ${input.id}, ${input.owner}, ${`Home ${digit}`}, 'routed', ${`hst_${uuid(digit)}`},
         ${`https://home-${digit}.example.test`}, ${`sha256:${digit.repeat(43)}`},
@@ -223,6 +229,7 @@ integration("one Opensteer per Account migration", () => {
           issuer: "https://accounts.example.test",
           subject: input.owner,
         })}::jsonb,
+        ${envelope}::jsonb,
         '2026-01-01T00:00:00Z', ${input.updatedAt}
       )
     `.execute(database);
@@ -337,6 +344,126 @@ integration("one Opensteer per Account migration", () => {
     // Running it again changes nothing.
     await oneOpensteerPerAccountMigration.up(database);
     expect(await kept()).toHaveLength(3);
+  });
+
+  it("keeps the Opensteer the Account's directory lists, never a legacy team one", async () => {
+    // D: a published Mac and a team Deployment seen more recently, which no directory lists.
+    await sql`
+      insert into public.users(id, display_name, email)
+      values (${account("d")}, 'Person d', 'd@example.test')
+    `.execute(database);
+    await insertDeployment({
+      id: deployment("6"),
+      owner: account("d"),
+      updatedAt: "2026-02-01T00:00:00Z",
+      shape: "personal",
+    });
+    await insertDeployment({
+      id: deployment("7"),
+      owner: account("d"),
+      updatedAt: "2026-07-01T00:00:00Z",
+      observedAt: "2026-07-01T00:00:00Z",
+      shape: "team",
+    });
+
+    await oneOpensteerPerAccountMigration.up(database);
+
+    const owned = await sql<{ id: string }>`
+      select id from public.deployments where owner_account_id = ${account("d")}
+    `.execute(database);
+    expect(owned.rows).toEqual([{ id: deployment("6") }]);
+  });
+
+  it("gives a Cloud Computer priority only while it is paid for and running", async () => {
+    // E: a canceled, suspended Cloud Computer, and a Mac active more recently.
+    await sql`
+      insert into public.users(id, display_name, email)
+      values (${account("e")}, 'Person e', 'e@example.test')
+    `.execute(database);
+    await insertDeployment({
+      id: deployment("8"),
+      owner: account("e"),
+      updatedAt: "2026-03-01T00:00:00Z",
+      shape: "personal",
+    });
+    await insertDeployment({
+      id: deployment("9"),
+      owner: account("e"),
+      updatedAt: "2026-06-01T00:00:00Z",
+      shape: "personal",
+    });
+    await sql`
+      insert into public.cloud_computers (
+        id, account_id, generation, state, hostname, region, server_type, release,
+        readiness_started_at, phase, stripe_checkout_id, stripe_customer_id,
+        stripe_subscription_id, stripe_price_id, billing_currency, billing_status,
+        deployment_id, created_at, updated_at
+      ) values (
+        ${`cc_${uuid("e")}`}, ${account("e")}, 1, 'suspended', 'cc-e.home.example.test',
+        'us-central1-a', 'default', '{}'::jsonb, now(), 'ready', 'cs_e', 'cus_e', 'sub_e',
+        'price_1', 'usd', 'canceled', ${deployment("8")}, now(), now()
+      )
+    `.execute(database);
+
+    await oneOpensteerPerAccountMigration.up(database);
+
+    const owned = await sql<{ id: string }>`
+      select id from public.deployments where owner_account_id = ${account("e")}
+    `.execute(database);
+    expect(owned.rows).toEqual([{ id: deployment("9") }]);
+  });
+
+  it("leaves an unlinked Deployment's provider resources as Connect clean-up work", async () => {
+    // F: the losing Mac still has a tunnel and DNS record at the provider.
+    await sql`
+      insert into public.users(id, display_name, email)
+      values (${account("f")}, 'Person f', 'f@example.test')
+    `.execute(database);
+    const kept = `dep_${uuid("f")}`;
+    const lost = `dep_${uuid("0")}`;
+    await insertDeployment({
+      id: kept,
+      owner: account("f"),
+      updatedAt: "2026-06-01T00:00:00Z",
+      shape: "personal",
+    });
+    await insertDeployment({
+      id: lost,
+      owner: account("f"),
+      updatedAt: "2026-03-01T00:00:00Z",
+      shape: "personal",
+    });
+    await sql`
+      insert into public.deployment_connect_resources(
+        deployment_id, provider, state, hostname, tunnel_name, tunnel_id, dns_record_id,
+        local_origin, credential_generation, legacy_hostname
+      ) values (
+        ${lost}, 'cloudflare', 'ready', 'connect-lost.example.test', 'opensteer-lost',
+        '22222222-2222-4222-8222-222222222222', ${"e".repeat(32)}, 'http://127.0.0.1:1', 1,
+        'connect-lost.legacy.example.test'
+      )
+    `.execute(database);
+
+    await oneOpensteerPerAccountMigration.up(database);
+
+    const owned = await sql<{ id: string }>`
+      select id from public.deployments where owner_account_id = ${account("f")}
+    `.execute(database);
+    expect(owned.rows).toEqual([{ id: kept }]);
+    const orphans = await sql`
+      select deployment_id, hostname, legacy_hostname, tunnel_name, tunnel_id, dns_record_id
+      from public.deployment_connect_orphans
+    `.execute(database);
+    expect(orphans.rows).toEqual([
+      {
+        deploymentId: lost,
+        dnsRecordId: "e".repeat(32),
+        hostname: "connect-lost.example.test",
+        legacyHostname: "connect-lost.legacy.example.test",
+        tunnelId: "22222222-2222-4222-8222-222222222222",
+        tunnelName: "opensteer-lost",
+      },
+    ]);
   });
 });
 

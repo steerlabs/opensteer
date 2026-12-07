@@ -365,6 +365,45 @@ describe("DesktopPersonalAccountLinkCoordinator", () => {
     });
   });
 
+  it("replaces the journaled issue id when the Account says that issue expired", async () => {
+    const runtime = personalRuntime();
+    const challenge = accountLinkChallenge(runtime);
+    const proof = accountLinkProof(challenge);
+    const account = new LostResponseAccount(challenge, accountLinkCompletion());
+    const host = new IdempotentLostResponseHost(proof);
+    const store = new DurableMemoryLinkStore();
+    const stale = PersonalHostAccountLinkOperationIdSchema.parse(`plo_${crypto.randomUUID()}`);
+    await store.save(runtime.discovery.deploymentId, {
+      authority: runtime,
+      issueOperationId: stale,
+      operation: null,
+      schemaVersion: 4,
+      unlinkOperation: null,
+    });
+    account.expiredIssue = stale;
+    const coordinator = new DesktopPersonalAccountLinkCoordinator({
+      account,
+      host,
+      manifest: {
+        load: async () =>
+          ({ deploymentId: runtime.discovery.deploymentId, name: "This computer" }) as never,
+        save: async (_previous, next) => next,
+      },
+      runtime: { current: async () => runtime },
+      store,
+    });
+
+    await expect(coordinator.ensureLinked()).rejects.toThrow("Host consume response was lost");
+    expect(account.issueCalls.map(({ operationId }) => operationId)).toEqual([
+      stale,
+      expect.not.stringMatching(stale),
+    ]);
+    await expect(store.load(runtime.discovery.deploymentId)).resolves.toMatchObject({
+      issueOperationId: null,
+      operation: { challenge },
+    });
+  });
+
   it("finishes a still-valid challenge instead of racing its central reservation", async () => {
     const runtime = personalRuntime();
     const challenge = accountLinkChallenge(runtime);
@@ -619,6 +658,8 @@ class LostResponseAccount implements PersonalAccountLinkControlPlane {
   readonly #challenge: IssuePersonalHostAccountLinkChallengeResponse;
   readonly #completion: CompletePersonalHostAccountLinkResponse;
   #issueResponseLost = false;
+  /** An issue the Account answers as expired. */
+  expiredIssue: string | null = null;
 
   constructor(
     challenge: IssuePersonalHostAccountLinkChallengeResponse,
@@ -636,6 +677,13 @@ class LostResponseAccount implements PersonalAccountLinkControlPlane {
     input: IssuePersonalHostAccountLinkChallengeRequest,
   ): Promise<IssuePersonalHostAccountLinkChallengeResponse> {
     this.issueCalls.push(structuredClone(input));
+    if (input.operationId === this.expiredIssue)
+      throw new AccountRequestError({
+        code: "conflict",
+        message: "Account-link issue has expired",
+        reason: "personal-account-link-issue-expired",
+        status: 409,
+      });
     if (this.loseFirstIssueResponse && !this.#issueResponseLost) {
       this.#issueResponseLost = true;
       throw new Error("Account issue response was lost");

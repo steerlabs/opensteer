@@ -25,6 +25,7 @@ import {
 } from "./connection-attachment.js";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import type { CatalogProjection, DeploymentAccessCatalogDeployment } from "./access-projection.js";
+import type { EraseTarget } from "../app/personal-data-reset.js";
 import type { HostSessionObservation } from "@opensteer/client/auth";
 import {
   emptyMarks,
@@ -54,6 +55,11 @@ interface AccountPort {
   beginSignIn(): Promise<DesktopAccountAuthState>;
   currentState(): Promise<DesktopAccountAuthState>;
   signOut(): Promise<DesktopAccountAuthState>;
+  /**
+   * Whether the last sign-out left the account's saved credential on disk, so a relaunch
+   * would restore the account it signed out.
+   */
+  credentialRetained?(): boolean;
   subscribe(listener: (state: DesktopAccountAuthState) => void): () => void;
 }
 
@@ -346,6 +352,17 @@ export class DeploymentAccessService {
         // when the account's state next says.
         if (this.#interruptedSignOut && this.#initialized)
           void this.#finishInterruptedSignOut(started);
+        // A Sign out whose saved credential stayed on disk is released only by the person
+        // signing in here again.
+        else if (
+          started &&
+          this.#account.status === "signed-in" &&
+          this.#initialized &&
+          this.#signOutInterrupted()
+        ) {
+          const local = this.#local!;
+          void this.#settleSignOutMark(local.deploymentId).then(() => this.#mainComputer?.nudge());
+        }
         if (this.#account.status === "signed-in" && !sameSignedInAccount(previous, this.#account)) {
           const who = accountIdentity(this.#account);
           // The place left waiting for this sign-in reopens with it; any other
@@ -562,6 +579,9 @@ export class DeploymentAccessService {
 
   async connectPrivate(input: DesktopConnectPrivateDeploymentInput): Promise<void> {
     this.#assertActive();
+    // Signing in is how a device joins Opensteer: an address is entered only in a development
+    // build with no account service.
+    if (this.#ports.account.available) throw operationUnavailable("connectPrivate");
     await this.#catalogMutation(
       {
         kind: "direct-connect",
@@ -573,6 +593,10 @@ export class DeploymentAccessService {
 
   async createPersonalDeployment(input: DesktopCreatePersonalDeploymentInput = {}): Promise<void> {
     this.#assertActive();
+    // An Opensteer is set up for the account signed in here; only a development build with no
+    // account service sets one up without.
+    if (this.#ports.account.available && this.#account.status !== "signed-in")
+      throw operationUnavailable("createPersonalDeployment");
     const personal = this.#personalSetup();
     // A setup that stopped before its Deployment was listed has nothing to
     // retry through the list, so starting it again here is its way on.
@@ -787,7 +811,11 @@ export class DeploymentAccessService {
       if (parked) await this.#settleSignOutMark(parked);
       throw error;
     }
-    if (parked) await this.#settleSignOutMark(parked);
+    // Until the saved credential is gone, a relaunch would restore the account and read as it
+    // signing in again: the mark stays, so that launch finishes this sign-out instead, and only
+    // a sign-in the person makes here releases it.
+    if (parked && !this.#ports.account.credentialRetained?.())
+      await this.#settleSignOutMark(parked);
     return state;
   }
 
@@ -836,11 +864,17 @@ export class DeploymentAccessService {
       if (!local || !parked?.signingOut) return;
       const who = accountIdentity(this.#account);
       if (who && sameIdentity(who, parked) && !signedInHere) {
-        await this.#exclusive({ kind: "sign-out-of-app" }, (operationId) =>
+        const signedOut = await this.#exclusive({ kind: "sign-out-of-app" }, (operationId) =>
           this.#accountOperationTurn(operationId, () => this.#ports.account.signOut()),
-        ).catch((error: unknown) =>
-          this.#ports.mainComputer?.log?.("desktop.main-computer.sign-out-resume-failed", error),
+        ).then(
+          () => true,
+          (error: unknown) => {
+            this.#ports.mainComputer?.log?.("desktop.main-computer.sign-out-resume-failed", error);
+            return false;
+          },
         );
+        // Still on disk: the next launch tries again.
+        if (signedOut && this.#ports.account.credentialRetained?.()) return;
       }
       await this.#settleSignOutMark(local.deploymentId);
     } finally {
@@ -1230,7 +1264,13 @@ export class DeploymentAccessService {
       }
       // Known only for the account it was read for, and only through a projection that applies
       // without failing (`#mainComputerFacts` checks that part, as later reads can fail too).
-      if (read && who && stillFor()) this.#accountList = { catalogRead, owned: outcome.owned, who };
+      if (read && who && stillFor()) {
+        this.#accountList = { catalogRead, owned: outcome.owned, who };
+        // A refusal is remembered only while the account's list names its Opensteer elsewhere:
+        // a known list naming none says a reservation held the slot, and that one expires.
+        const facts = this.#mainComputerFacts();
+        if (facts.accountKnown && facts.ownedElsewhere.length === 0) this.#refusedFor = null;
+      }
       this.#publish();
       return (
         stillFor() &&
@@ -1721,6 +1761,25 @@ export class DeploymentAccessService {
     ]);
     if (local && this.#local === null) this.#local = local;
     this.#marks = marks;
+  }
+
+  /**
+   * This Mac's own Opensteer while it is another account's, with who is signed in and whose it
+   * is: what Erase may remove. Null when this Mac holds no other account's Opensteer.
+   */
+  eraseTarget(): EraseTarget | null {
+    const facts = this.#mainComputerFacts();
+    const local = facts.local;
+    const who = accountIdentity(this.#account);
+    if (!local || !who || mainComputerStanding(facts).here !== "other-account") return null;
+    const marks = this.#currentMarks(local.deploymentId);
+    const link = this.#personalLink.deploymentId === local.deploymentId ? this.#personalLink : null;
+    const owner = marks.parked ?? link?.account ?? marks.owner ?? null;
+    return {
+      account: { issuer: who.issuer, subject: who.subject },
+      deploymentId: local.deploymentId,
+      owner: owner ? { issuer: owner.issuer, subject: owner.subject } : null,
+    };
   }
 
   /** Whether the marks say a Sign out began and never finished. */
