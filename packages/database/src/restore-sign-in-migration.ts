@@ -30,6 +30,7 @@ export async function applyRestoreSignIn(database: Kysely<unknown>): Promise<voi
           'watch-halted',
           'outcome-unknown',
           'skipped-after-restore',
+          'skipped-overdue',
           'skipped-after-move'
         )
       );

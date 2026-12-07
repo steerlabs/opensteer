@@ -345,6 +345,7 @@ integration("main computer wire agreement: real Host client against real Account
             hostVersion: "1.0.0",
             verificationKeys: [{ algorithm: "Ed25519", spki }],
           },
+          trees: [],
           database: {
             postgresMajor: 17,
             latestMigration: "0001_baseline",
@@ -447,6 +448,7 @@ integration("main computer wire agreement: real Host client against real Account
             kind: "mac",
             name: "Source Mac",
             lastSeenAt: new Date(firstSent).toISOString(),
+            signedOut: false,
           },
         }),
       ]);
@@ -464,6 +466,7 @@ integration("main computer wire agreement: real Host client against real Account
             kind: "mac",
             name: "Source Mac",
             lastSeenAt: new Date(secondSent).toISOString(),
+            signedOut: false,
           },
         }),
       ]);

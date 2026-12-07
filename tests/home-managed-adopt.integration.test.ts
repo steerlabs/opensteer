@@ -36,6 +36,7 @@ import {
 } from "../apps/host/src/identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../apps/host/src/identity/host-keys.js";
 import { privateMachineHostConfig } from "../apps/host/src/runtime/private-machine-host.test-support.js";
+import { ensureArchivedHostTrees } from "../apps/host/src/transfer/archived-trees.js";
 import { exportDeployment } from "../apps/host/src/transfer/deployment-transfer.js";
 
 const root = resolve(import.meta.dirname, "..");
@@ -128,6 +129,7 @@ it("adopts a real sealed deployment archive end to end through managed-adopt.py 
     `${JSON.stringify({ hostInstanceId: run.hostInstanceId, schemaVersion: 1 })}\n`,
     { mode: 0o600 },
   );
+  await ensureArchivedHostTrees(source.config.dataDirectory);
   await mkdir(source.config.personal!.agentHome, { recursive: true });
   await writeFile(
     join(source.config.personal!.agentHome, "MEMORY.md"),

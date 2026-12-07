@@ -216,6 +216,7 @@ integration("account deletion with main computer backups and transfers", () => {
         kind: "mac",
         name: "Tim's MacBook Pro",
         lastSeenAt: clock.toISOString(),
+        signedOut: false,
       },
       leaseEndsAt: null,
     });
