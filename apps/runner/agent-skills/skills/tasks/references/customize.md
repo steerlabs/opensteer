@@ -6,7 +6,9 @@
 2. On the Home computer, clone `https://github.com/steerlabs/opensteer` into
    `<Agent home>/ui/opensteer`. Run `git switch -c custom <sourceRevision>` in the clone.
 3. Edit `apps/web`. From the clone root, run `pnpm install --frozen-lockfile` and
-   `pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist"`.
+   `pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist" --emptyOutDir` (the folder is
+   outside the clone, so Vite empties it only when told: a build that keeps an earlier build's
+   files publishes them again).
 4. Call `opensteer_command` with `type: "ui.publish"`, `platform: "web"` and
    `path: "ui/web-dist"`. Open the Home to verify it and check the active build in `opensteer_state`.
 
