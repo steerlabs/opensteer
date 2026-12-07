@@ -165,6 +165,10 @@ export class PluginPublisher {
         return { execution, binding, reservation };
       })(),
     );
+    context.authority?.registerReceipt?.(
+      command.type,
+      async () => reservation.kind === "replay" || (await this.#landed(owner, key)) !== null,
+    );
     if (reservation.kind === "replay") return this.#published(context, reservation.receipt);
     const { pluginId, nextVersion } = reservation;
     let staged: StagedServer | undefined;

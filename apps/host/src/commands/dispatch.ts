@@ -78,6 +78,9 @@ export type AgentCommandOutcome =
 /** The earlier name of the waiting outcome. */
 export type CommandAsk = Extract<AgentCommandOutcome, { readonly status: "ask" }>;
 
+/** Registers an effect's own commit evidence for the in-flight call's receipt. */
+export type RegisterCommandReceipt = (type: CommandType, committed: () => Promise<boolean>) => void;
+
 export interface CommandDoor {
   readonly registry: CommandRegistry;
   /**
@@ -88,6 +91,7 @@ export interface CommandDoor {
 }
 /** The door as an agent meets it: the same registry, and the one admission. */
 export interface AgentCommandDoor extends CommandDoor {
+  readonly registerReceipt?: RegisterCommandReceipt | undefined;
   /** Private Host HMAC key (derived from credentialKey) for secret-field idempotency digests. */
   readonly secretDigestKey: Buffer;
   readonly admit: (
@@ -258,7 +262,14 @@ export async function dispatchCommand(
         code: "internal",
         message: "An agent's admission names its subject",
       });
-    const authority = commandAuthority(actor, subject, command, row, door.secretDigestKey);
+    const authority = commandAuthority(
+      actor,
+      subject,
+      command,
+      row,
+      door.secretDigestKey,
+      door.registerReceipt,
+    );
     const readmit = door.readmit;
     const effect = await runCommandEffect({
       row,
@@ -329,6 +340,7 @@ export interface CommandAuthority {
   /** The subject the door admitted this command as: every later admission reads it again. */
   readonly subject: AuthoritySubject;
   readonly identity: CommandIdentity;
+  readonly registerReceipt?: RegisterCommandReceipt | undefined;
 }
 const authorities = new WeakSet<object>();
 
@@ -338,6 +350,7 @@ function commandAuthority(
   command: HostApiCommand,
   row: CommandRow,
   secretDigestKey: Buffer,
+  registerReceipt?: RegisterCommandReceipt,
 ): CommandAuthority {
   const { type, idempotencyKey, ...request } = command as HostApiCommand & {
     readonly idempotencyKey?: string;
@@ -355,6 +368,7 @@ function commandAuthority(
   const authority = Object.freeze({
     caller,
     subject,
+    ...(registerReceipt ? { registerReceipt } : {}),
     identity: {
       requestedBy: caller.userId,
       idempotencyKey,

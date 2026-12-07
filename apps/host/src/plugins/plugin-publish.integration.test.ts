@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { AgentConnectionStore, PluginHostingStore } from "@opensteer/database";
+import { AgentConnectionStore, PluginHostingStore, PluginStore } from "@opensteer/database";
 import { sql } from "kysely";
 import { expect, it, vi, type TestContext } from "vitest";
 import { z } from "zod";
@@ -683,43 +683,63 @@ it("gives a key to one command: a publish under the key of an install in flight 
   expect(await home.versions(pluginId)).toHaveLength(1);
 }, 240_000);
 
-it("answers a publish that committed with its receipt, whatever its caller holds by then", async (test) => {
-  const home = await publishingHome(test);
-  const { host, db } = home;
-  const agent = await connectAgent(host, { scope: "everything" });
-  test.onTestFinished(() => agent.close());
-  // The engine commits the version; before the publisher reads that it landed, the person
-  // narrows the connection to nothing. Asking again as the caller would now be refused.
-  const install = host.runtime.plugins.install.bind(host.runtime.plugins);
-  vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async (...input) => {
-    const installed = await install(...input);
-    const { narrowed } = await new AgentConnectionStore(db).update(host.ownerId, {
-      connectionId: agent.id,
-      expectedRevision: 1,
-      grant: { scope: "selected", tasks: false, resources: [] },
+it.for(["available", "unavailable"] as const)(
+  "settles a committed publish when access changes and its receipt is %s",
+  { timeout: 240_000 },
+  async (receipt, test) => {
+    const home = await publishingHome(test);
+    const { host } = home;
+    const agent = await connectAgent(host, { scope: "everything" });
+    test.onTestFinished(() => agent.close());
+    const committed = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const install = host.runtime.plugins.install.bind(host.runtime.plugins);
+    vi.spyOn(host.runtime.plugins, "install").mockImplementationOnce(async (...input) => {
+      const installed = await install(...input);
+      committed.resolve();
+      await release.promise;
+      return installed;
     });
-    expect(narrowed).toBe(true);
-    return installed;
-  });
-  const idempotencyKey = randomUUID();
-  const answered = await agent.call("opensteer_command", {
-    command: {
-      type: "plugins.publish",
-      name: "Landed",
-      idempotencyKey,
-      parts: home.parts({ sandbox: "plain" }),
-    },
-  });
-  const [row] = await home.rows("Landed");
-  expect(row).toEqual({ id: expect.any(String), activeVersion: 1 });
-  // Not "this change may have happened": it did, and the receipt says which version.
-  expect(answered.structuredContent).toMatchObject({
-    status: "done",
-    result: { type: "plugins.publish", pluginId: row!.id, version: 1 },
-  });
-  expect(await home.rows("Landed")).toHaveLength(1);
-  expect(await home.call(row!.id, "count")).toMatchObject(counted(7));
-}, 240_000);
+    const publishing = agent.call("opensteer_command", {
+      command: {
+        type: "plugins.publish",
+        name: "Landed",
+        idempotencyKey: randomUUID(),
+        parts: home.parts({ sandbox: "plain" }),
+      },
+    });
+    try {
+      await Promise.race([committed.promise, publishing]);
+      const [row] = await home.rows("Landed");
+      expect(row).toEqual({ id: expect.any(String), activeVersion: 1 });
+      if (receipt === "unavailable")
+        vi.spyOn(PluginStore.prototype, "published").mockRejectedValueOnce(
+          new Error("Receipt read failed"),
+        );
+
+      // The change retires the MCP call while the engine's reply is held at the commit boundary.
+      const narrowed = await host.api["commands.dispatch"]({
+        type: "connection.update",
+        connectionId: agent.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [] },
+        idempotencyKey: randomUUID(),
+      });
+      expect(narrowed).toMatchObject({ ok: true });
+      const answered = await publishing;
+      expect(answered.isError).not.toBe(true);
+      expect(answered.structuredContent).toEqual(
+        receipt === "available"
+          ? { status: "done", result: { type: "plugins.publish" } }
+          : { status: "unknown", next: "Opensteer could not confirm whether the command ran." },
+      );
+      expect(await home.rows("Landed")).toEqual([row]);
+      expect(await home.call(row!.id, "count")).toMatchObject(counted(7));
+    } finally {
+      release.resolve();
+    }
+  },
+);
 
 it("lets a connection granted only the computer use a plugin's server tools, and nothing else of the plugin", async (test) => {
   const home = await publishingHome(test);

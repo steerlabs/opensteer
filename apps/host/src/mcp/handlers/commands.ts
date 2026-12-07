@@ -247,7 +247,12 @@ export class CommandTools {
     });
   }
 
-  async opensteer_command({ caller, input, operationKey }: ToolCall<"opensteer_command">) {
+  async opensteer_command({
+    caller,
+    input,
+    operationKey,
+    registerCommandReceipt,
+  }: ToolCall<"opensteer_command">) {
     const requests = this.#requests();
     if ((input.command === undefined) === (input.withdraw === undefined))
       throw new OpensteerError({
@@ -282,14 +287,20 @@ export class CommandTools {
             : { occurrenceId: caller.program.occurrenceId };
       const task = caller.kind === "run" ? caller.thread : caller.anchor;
       return tooled(
-        await dispatchCommand(caller, command, this.#door(caller, origin, task.id, reason)),
+        await dispatchCommand(caller, command, {
+          ...this.#door(caller, origin, task.id, reason),
+          registerReceipt: registerCommandReceipt,
+        }),
       );
     }
     // A connected agent's command goes through the door as the connection, like any agent's:
     // admitted by the one rule in the statement that admits it and again at commit, asked by
     // the door's own Request, recorded by the store as the connection's.
     return tooled(
-      await dispatchCommand(caller, command, this.#connectionDoor(caller, input.taskId, reason)),
+      await dispatchCommand(caller, command, {
+        ...this.#connectionDoor(caller, input.taskId, reason),
+        registerReceipt: registerCommandReceipt,
+      }),
     );
   }
 

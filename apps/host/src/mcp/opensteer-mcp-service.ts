@@ -100,6 +100,7 @@ import { browserConnectCompletedNext } from "./handlers/browser.js";
 import { endedScriptOutput } from "./handlers/direct.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import type { AgentToolHandlers, ToolCall } from "./handlers/types.js";
+import type { RegisterCommandReceipt } from "../commands/dispatch.js";
 
 /**
  * The tool a name resolves to for this caller. `discover` exists only for a connected agent;
@@ -179,6 +180,7 @@ const retiringRefusalGraceMs = 1_000;
 interface McpCall {
   readonly stop: AbortController;
   operationKey?: string;
+  commandReceipt?: Parameters<RegisterCommandReceipt>;
   ended?: Promise<AgentAccessChange>;
 }
 
@@ -722,7 +724,14 @@ export class OpensteerMcpService {
         );
         const result = await this.callToolResult(extra.authInfo?.token ?? "", toolName, args, {
           operationKey,
-          ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
+          ...(call
+            ? {
+                keyed: (key: string) => (call.operationKey = key),
+                registerCommandReceipt: (...receipt: Parameters<RegisterCommandReceipt>) => {
+                  call.commandReceipt = receipt;
+                },
+              }
+            : {}),
           signal:
             disconnected instanceof AbortSignal
               ? AbortSignal.any([extra.signal, disconnected])
@@ -732,10 +741,18 @@ export class OpensteerMcpService {
             ? { caller: extra.authInfo.extra.caller as AgentCaller }
             : {}),
         });
-        // The one place a result is written: once the session's authority has ended, only an
-        // ending goes out (a stopped operation's unknown, or a refusal), never a result. A
-        // result that completed in the meantime stays true in its operation's record.
-        return call?.ended ? receiptAfterAccessChange(result, await call.ended) : result;
+        // After the session's authority ends, only the effect's receipt is visible. A command
+        // can read its own commit evidence even when the transport aborted the tool's wait.
+        if (!call?.ended) return result;
+        if (call.commandReceipt) {
+          const [type, committed] = call.commandReceipt;
+          return agentToolRecordResult(
+            (await committed().catch(() => false))
+              ? { status: "done", result: { type } }
+              : { status: "unknown", next: "Opensteer could not confirm whether the command ran." },
+          );
+        }
+        return receiptAfterAccessChange(result, await call.ended);
       });
     };
 
@@ -848,6 +865,7 @@ export class OpensteerMcpService {
       readonly longRequestHold?: boolean;
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
+      readonly registerCommandReceipt?: RegisterCommandReceipt;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
     },
@@ -953,6 +971,9 @@ export class OpensteerMcpService {
             operationKey: identity.operationKey,
             signal,
             ...(identity.keyed ? { keyed: identity.keyed } : {}),
+            ...(identity.registerCommandReceipt
+              ? { registerCommandReceipt: identity.registerCommandReceipt }
+              : {}),
             ...(pluginHome ? { resolveCaller } : {}),
             ...(identity.hold === false ? { hold: false as const } : {}),
           },
@@ -1084,6 +1105,7 @@ export class OpensteerMcpService {
       readonly resolveCaller?: () => Promise<AgentCaller>;
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
+      readonly registerCommandReceipt?: RegisterCommandReceipt;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
     },
@@ -1309,6 +1331,9 @@ export class OpensteerMcpService {
         input,
         operationKey: key,
         ...(identity.signal ? { signal: identity.signal } : {}),
+        ...(identity.registerCommandReceipt
+          ? { registerCommandReceipt: identity.registerCommandReceipt }
+          : {}),
         ...(identity.hold === false ? { hold: false as const } : {}),
       };
       // A registry key fixes both schemas and the handler. Parsing above supplies
