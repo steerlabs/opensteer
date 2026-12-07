@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
   chmod,
@@ -529,6 +529,43 @@ it(
   wholeLoopMs * 2,
 );
 
+/** A made-up manifest for an archive that is refused before its database is read. */
+function plainManifest(): ArchiveManifest {
+  return {
+    format: 1,
+    deploymentId: createId("deployment"),
+    archiveId: `arc_${randomUUID()}`,
+    createdAt: new Date().toISOString(),
+    quiesced: true,
+    source: {
+      hostInstanceId: createId("hostInstance"),
+      epoch: 1,
+      shape: { kind: "personal" },
+      hostVersion: "99.0.0",
+      verificationKeys: [
+        {
+          algorithm: "Ed25519",
+          spki: generateKeyPairSync("ed25519")
+            .publicKey.export({ format: "der", type: "spki" })
+            .toString("base64url"),
+        },
+      ],
+    },
+    trees: [],
+    database: { postgresMajor: 18, latestMigration: "0003_browser_source_binding" },
+  };
+}
+
+function plainArchiveInput(dump: string, spool: string) {
+  return {
+    manifest: plainManifest(),
+    databaseDumpPath: dump,
+    trees: [],
+    credentialKey: Buffer.alloc(32, 1),
+    spoolDirectory: spool,
+  };
+}
+
 it("refuses an archive a newer Opensteer made, writing nothing", async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-newer-")));
   try {
@@ -537,30 +574,12 @@ it("refuses an archive a newer Opensteer made, writing nothing", async () => {
     const dump = join(scratch, "database.dump");
     await writeFile(dump, "not read");
     const manifest: ArchiveManifest = {
-      format: 1,
-      deploymentId: createId("deployment"),
-      archiveId: `arc_${crypto.randomUUID()}`,
-      createdAt: new Date().toISOString(),
-      quiesced: true,
-      source: {
-        hostInstanceId: createId("hostInstance"),
-        epoch: 1,
-        shape: { kind: "personal" },
-        hostVersion: "99.0.0",
-        verificationKeys: [{ algorithm: "Ed25519", spki: "AAAA" }],
-      },
-      trees: [],
+      ...plainManifest(),
       database: { postgresMajor: 18, latestMigration: "9999_from_the_future" },
     };
     const archivePath = join(scratch, "newer.osarchive");
     await packArchive(
-      {
-        manifest,
-        databaseDumpPath: dump,
-        trees: [],
-        credentialKey: Buffer.alloc(32, 1),
-        spoolDirectory: scratch,
-      },
+      { ...plainArchiveInput(dump, scratch), manifest },
       createWriteStream(archivePath, { flags: "wx" }),
     );
     const error = await adoptDeployment(
@@ -570,6 +589,32 @@ it("refuses an archive a newer Opensteer made, writing nothing", async () => {
     ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(DeploymentArchiveNeedsUpdateError);
     expect((error as Error).message).toMatch(/^Update Opensteer on this computer\./u);
+    expect(await databaseIsEmpty(target.database)).toBe(true);
+    await destination.close();
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+it("refuses a live backup as a move, writing nothing", async () => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-live-")));
+  try {
+    const target = await emptyDatabase();
+    const destination = await computer("live", target.url, scratch);
+    const dump = join(scratch, "database.dump");
+    await writeFile(dump, "not read");
+    const archivePath = join(scratch, "live.osarchive");
+    await packArchive(
+      { ...plainArchiveInput(dump, scratch), manifest: { ...plainManifest(), quiesced: false } },
+      createWriteStream(archivePath, { flags: "wx" }),
+    );
+    await expect(
+      adoptDeployment(
+        destination.config,
+        { unauthenticatedPlain: createReadStream(archivePath) },
+        { kind: "change" },
+      ),
+    ).rejects.toThrow(/can only be restored/u);
     expect(await databaseIsEmpty(target.database)).toBe(true);
     await destination.close();
   } finally {

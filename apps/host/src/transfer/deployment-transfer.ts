@@ -300,6 +300,13 @@ export async function adoptDeployment(
         throw new DeploymentArchiveNeedsUpdateError(
           `It was made with PostgreSQL ${manifest.database.postgresMajor}; this computer has ${localMajor}.`,
         );
+      // A move hands over a Home that was sealed and stopped first; a live backup is a restore.
+      if (options.kind === "change" && !manifest.quiesced)
+        throw new OpensteerError({
+          code: "conflict",
+          message:
+            "This archive was made while Opensteer was running, so it can only be restored, not adopted as a move",
+        });
       const missing = archiveTreeRoots.filter((root) => !manifest.trees.includes(root));
       if (missing.length > 0)
         throw new OpensteerError({
