@@ -585,7 +585,7 @@ function ReadyActions({
               <button
                 className="btn btn--small"
                 disabled={unlisted}
-                onClick={() => open("/settings/devices")}
+                onClick={() => open("/devices")}
                 type="button"
               >
                 {cloudWords("cloud.ready.start")}

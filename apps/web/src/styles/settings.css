@@ -2278,3 +2278,65 @@ a.connected-agents__row:focus-visible {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ---- A page of its own beside the sidebar (Devices, Account) ----
+
+   Settings' type, rows and measure without its navigation: the column sits
+   in the middle of the main pane, as Automations and Apps do. */
+
+.settings-layout--page .settings-content__inner,
+.settings-layout--page .device-page__content {
+  margin-inline: auto;
+}
+
+@media (min-width: 901px) {
+  .settings-layout--page {
+    --settings-top: var(--space-32);
+  }
+}
+
+/* ---- Account ---- */
+
+.account-person {
+  display: flex;
+  align-items: center;
+  gap: var(--space-16);
+  min-width: 0;
+}
+
+.account-person__words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-layout .account-person__name {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.account-person__email {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.account-person__brand {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-plate);
+  box-shadow: var(--edge-plate);
+}
+
+.account-person__brand img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}

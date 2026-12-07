@@ -266,9 +266,7 @@ describe("agent consent with grants", () => {
     expect(approved).toHaveBeenCalledOnce();
     expect(plugins).toHaveBeenCalledOnce();
     expect(toggle(device(container, cloudDevice)!, "All apps")?.checked).toBe(false);
-    expect(container.querySelector('a[href="/settings/devices"]')?.textContent).toBe(
-      "Open Devices",
-    );
+    expect(container.querySelector('a[href="/devices"]')?.textContent).toBe("Open Devices");
     // Everything is read once: choosing everything and back reads nothing again.
     await act(async () =>
       container.querySelector<HTMLInputElement>('input[value="everything"]')!.click(),

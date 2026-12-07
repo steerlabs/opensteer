@@ -12,7 +12,6 @@ export type { DesktopUpdates } from "../connections/desktop-updates-contract.js"
 export const settingsPages = [
   "general",
   "account",
-  "devices",
   "messaging",
   "external-agents",
   "ai",
@@ -21,23 +20,25 @@ export const settingsPages = [
 ] as const;
 export const settingsRedirects = [
   ["/settings/account/remote-access", "/settings/account"],
-  ["/settings/account/sessions", "/settings/devices"],
+  ["/settings/account/sessions", "/devices"],
   ["/settings/devices/remote-access", "/settings/account"],
-  ["/settings/devices/sessions", "/settings/devices"],
+  ["/settings/devices/sessions", "/devices"],
   ["/settings/apps/messaging", "/settings/messaging"],
   ["/settings/apps/tools", "/settings/plugins"],
   ["/settings/ai-engines", "/settings/ai"],
   ["/settings/connections", "/settings/account"],
   ["/settings/integrations", "/settings/plugins"],
-  ["/settings/computers", "/settings/devices"],
-  ["/settings/devices/computers", "/settings/devices"],
+  ["/settings/computers", "/devices"],
+  ["/settings/devices/computers", "/devices"],
   ["/settings/remote-access", "/settings/account"],
-  ["/settings/this-device", "/settings/devices"],
+  ["/settings/this-device", "/devices"],
   ["/settings/browser-profiles", "/settings/sign-ins/browsers"],
   ["/settings/passwords", "/settings/sign-ins/passwords"],
   ["/settings/chrome", "/settings/sign-ins/chrome"],
   ["/settings/apps", "/settings/plugins"],
-  ["/computers", "/settings/devices"],
+  // Devices left Settings for a page of its own; its detail pages moved with it.
+  ["/settings/devices", "/devices"],
+  ["/computers", "/devices"],
   ["/channels", "/settings/messaging"],
 ] as const;
 const pagesWithoutChildren: ReadonlySet<string> = new Set([

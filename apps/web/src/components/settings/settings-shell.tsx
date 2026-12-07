@@ -25,7 +25,6 @@ import {
 } from "./copy.js";
 import { SectionHeader, type SettingsView } from "./primitives.js";
 import { MessagingPage } from "../messaging-page.js";
-import { DevicesSection } from "../devices/devices-page.js";
 import { AccountSection } from "./sections/account.js";
 import { AiEnginesSection } from "./sections/ai-engines.js";
 import { IdleCompactionSection } from "./sections/idle-compaction.js";
@@ -172,9 +171,7 @@ export function SettingsShell() {
           </button>
         </div>
         <nav className="settings-navigation__links" aria-label="Settings sections">
-          {(
-            ["setup", "general", "account", "devices", "messaging", "external-agents"] as const
-          ).map((id) => (
+          {(["setup", "general", "account", "messaging", "external-agents"] as const).map((id) => (
             <SettingsNavigationLink key={id} item={settingsItem(id, view.kind)} />
           ))}
           <div
@@ -230,7 +227,7 @@ function SettingsNavigationLink({ item }: { readonly item: SettingsRailItem }) {
 export function SettingsSectionRoute({
   section,
 }: {
-  readonly section: Exclude<SettingsSectionId, "apps" | "computers">;
+  readonly section: Exclude<SettingsSectionId, "apps" | "computers" | "devices">;
 }) {
   const { settingsView: view, hostClient } = useOutletContext<SettingsContext>();
   let content;
@@ -299,9 +296,6 @@ export function SettingsSectionRoute({
       break;
     case "general":
       content = <GeneralSection view={view} />;
-      break;
-    case "devices":
-      content = <DevicesSection />;
       break;
   }
   return <SettingsPage title={settingsItem(section, view.kind).label}>{content}</SettingsPage>;

@@ -202,7 +202,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       (candidate) => candidate.textContent === "Start",
     )[1]!;
     await act(async () => mac.click());
-    expect(path).toBe("/settings/devices");
+    expect(path).toBe("/devices");
     expect(bridge.select).toHaveBeenCalledTimes(3);
   });
 

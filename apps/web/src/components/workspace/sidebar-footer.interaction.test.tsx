@@ -8,7 +8,7 @@ import {
 } from "@opensteer/protocol/desktop";
 import { ComputerFactsStore, type ComputerFacts } from "../../desktop/computer-facts.js";
 import type { DesktopPlaces } from "../../desktop/places-context.js";
-import { mount, element, click } from "./workspace.interaction.test-support.js";
+import { mount, element, click, history } from "./workspace.interaction.test-support.js";
 
 const readFacts = vi.fn<(computer: { readonly id: string }) => Promise<ComputerFacts>>();
 let places: DesktopPlaces | null = null;
@@ -21,8 +21,11 @@ afterEach(() => {
   readFacts.mockReset();
 });
 
+function footerButton() {
+  return element<HTMLButtonElement>(".sidebar__me");
+}
 async function openMenu() {
-  const button = element<HTMLButtonElement>(".sidebar__place");
+  const button = footerButton();
   vi.spyOn(button, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
   await click(button);
 }
@@ -31,7 +34,23 @@ function menuLabels() {
     (row) => row.textContent,
   );
 }
-function desktop(expired = false, onThisComputer = false) {
+function menuItem(label: string) {
+  const row = [...document.querySelectorAll<HTMLButtonElement>('.popover [role="menuitem"]')].find(
+    (item) => item.textContent === label,
+  );
+  if (!row) throw new Error(`Missing menu item ${label}`);
+  return row;
+}
+async function key(target: Element, name: string) {
+  await act(async () =>
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })),
+  );
+}
+function desktop(
+  expired = false,
+  onThisComputer = false,
+  status: "signed-in" | "signed-out" | "error" = expired ? "error" : "signed-in",
+) {
   const id = createId("deployment");
   const secondId = createId("deployment");
   const facts = { homeName: null, needsYou: 3, unread: false };
@@ -53,8 +72,8 @@ function desktop(expired = false, onThisComputer = false) {
     snapshot: DeploymentAccessSnapshotSchema.parse({
       account: {
         available: true,
-        status: expired ? "error" : "signed-in",
-        email: "alex@example.test",
+        status,
+        ...(status === "signed-in" ? { email: "alex@example.test" } : {}),
       },
       deployments: [
         {
@@ -109,29 +128,77 @@ function desktop(expired = false, onThisComputer = false) {
   return { id, secondId, select, onAddPlace, signIn, checkDeployments, facts };
 }
 
-it("web keeps only app pages in the menu; ? still opens shortcuts", async () => {
+const fiveItems = ["Automations", "Apps", "Devices", "Settings", "Account…"];
+
+it("is one button that shows the person, and its menu holds the five places in order", async () => {
   await mount("/");
+  const button = footerButton();
+  expect(button.getAttribute("aria-haspopup")).toBe("menu");
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  // The mock Home's owner is Alex, with no picture: initials on the Account's avatar.
+  expect(element(".sidebar__me-name").textContent).toBe("Alex");
+  expect(button.getAttribute("aria-label")).toBe("Alex. Menu");
+  expect(element(".sidebar__me .account-avatar").textContent).toBe("A");
+  // Where the work runs and whether it connects are no longer this button's.
+  expect(document.querySelector(".sidebar__status-dot")).toBeNull();
+  expect(document.querySelector(".sidebar__footer")!.textContent).not.toContain("this computer");
   await openMenu();
-  expect(menuLabels()).toEqual(["Automations", "Apps", "Settings"]);
+  expect(button.getAttribute("aria-expanded")).toBe("true");
+  expect(menuLabels()).toEqual(fiveItems);
+  // The fifth sits apart, after a divider.
+  const sections = document.querySelectorAll(".popover .picker__section");
+  expect(sections).toHaveLength(2);
+  expect(sections[1]!.textContent).toBe("Account…");
   expect(document.body.textContent).not.toContain("Switch computer…");
   expect(document.body.textContent).not.toContain("Keyboard shortcuts");
-  await act(async () =>
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
-  );
-  element<HTMLButtonElement>(".sidebar__place").focus();
-  await act(async () =>
-    document.activeElement?.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "?", bubbles: true }),
-    ),
-  );
+});
+it("opens from the keyboard, moves with the arrows, and Escape gives focus back", async () => {
+  await mount("/");
+  const button = footerButton();
+  vi.spyOn(button, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
+  await act(async () => button.focus());
+  await key(button, "ArrowUp");
+  expect(document.querySelector(".popover")).not.toBeNull();
+  expect(document.activeElement).toBe(menuItem("Automations"));
+  await key(document.activeElement!, "ArrowDown");
+  expect(document.activeElement).toBe(menuItem("Apps"));
+  await key(document.activeElement!, "Escape");
+  expect(document.querySelector(".popover")).toBeNull();
+  expect(document.activeElement).toBe(button);
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  // ? still opens shortcuts from the button.
+  await key(button, "?");
   expect(element(".dialog__title").textContent).toBe("Keyboard shortcuts");
 });
-it("desktop shows computers with attention facts, then closes on selection or add", async () => {
+it("Devices and Account open beside the sidebar; Settings covers the window", async () => {
+  await mount("/");
+  await openMenu();
+  await click(menuItem("Devices"));
+  expect(history.at(-1)!.path).toBe("/devices");
+  expect(element(".settings-layout--page")).toBeTruthy();
+  expect(document.querySelector(".settings-navigation")).toBeNull();
+  await openMenu();
+  await click(menuItem("Account…"));
+  expect(history.at(-1)!.path).toBe("/account");
+  expect(element(".account-person__name").textContent).toBe("Alex");
+  expect(element(".account-person__email").textContent).toBe("alex@example.com");
+  await openMenu();
+  await click(menuItem("Settings"));
+  expect(history.at(-1)!.path).toBe("/settings/general");
+  expect(element(".settings-navigation")).toBeTruthy();
+});
+it("desktop keeps the five places; the switcher and Sign out live on the Account page", async () => {
   const fixture = desktop();
   await mount("/");
   expect(readFacts).not.toHaveBeenCalled();
   await openMenu();
-  expect(menuLabels()).toEqual(["Automations", "Apps", "Settings"]);
+  expect(menuLabels()).toEqual(fiveItems);
+  expect(document.querySelector('.popover [aria-label="Your Opensteers"]')).toBeNull();
+  expect(document.querySelector(".popover")!.textContent).not.toContain("alex@example.test");
+  await click(menuItem("Account…"));
+  expect(history.at(-1)!.path).toBe("/account");
+  // The Desktop's Account email, under the Home's owner name.
+  expect(element(".account-person__email").textContent).toBe("alex@example.test");
   const computers = element('[aria-label="Your Opensteers"]');
   expect([...computers.querySelectorAll(".place-row__name")].map((row) => row.textContent)).toEqual(
     ["Home Mac", "Lab Mac"],
@@ -139,56 +206,80 @@ it("desktop shows computers with attention facts, then closes on selection or ad
   const lab = [...computers.querySelectorAll<HTMLButtonElement>(".place-row")].find((row) =>
     row.textContent?.includes("Lab Mac"),
   )!;
-  expect(lab.querySelector('[aria-label="3 need you"]')).not.toBeNull();
-  expect(computers.querySelector('[aria-label="Unread task results"]')).not.toBeNull();
-  expect(document.body.textContent).not.toContain("Projects");
-  expect(document.body.textContent).not.toContain("Switch computer…");
-  expect(document.body.textContent).toContain("alex@example.test");
-  expect(document.querySelector("[role=dialog]")).toBeNull();
-  expect(fixture.select).not.toHaveBeenCalled();
-
-  fixture.facts.needsYou = 1;
-  await act(async () => window.dispatchEvent(new Event("focus")));
-  expect(lab.querySelector('[aria-label="1 need you"]')).not.toBeNull();
+  await vi.waitFor(() => expect(lab.querySelector('[aria-label="3 need you"]')).not.toBeNull());
   await click(lab);
   expect(fixture.select).toHaveBeenCalledWith({ deploymentId: fixture.id });
-  expect(document.querySelector(".popover")).toBeNull();
-  expect(document.activeElement).toBe(element(".sidebar__place"));
-  // Reopened, the menu draws what each computer said last while it asks again.
-  readFacts.mockImplementation(() => new Promise<never>(() => undefined));
-  await openMenu();
-  const reopened = [...document.querySelectorAll<HTMLButtonElement>(".popover .place-row")].find(
-    (row) => row.textContent?.includes("Lab Mac"),
-  )!;
-  expect(reopened.querySelector('[aria-label="1 need you"]')).not.toBeNull();
-  const add = [...document.querySelectorAll<HTMLButtonElement>(".popover button")].find(
+  const add = [...document.querySelectorAll<HTMLButtonElement>(".account-switcher button")].find(
     (button) => button.textContent === "Add a computer or server",
   );
-  expect(add).toBeDefined();
   await click(add!);
   expect(fixture.onAddPlace).toHaveBeenCalledOnce();
+});
+it("the Account page shows no switcher while there is only one Opensteer", async () => {
+  desktop();
+  places = {
+    ...places!,
+    snapshot: { ...places!.snapshot, deployments: places!.snapshot.deployments.slice(0, 1) },
+  };
+  await mount("/account");
+  expect(element(".account-person__name").textContent).toBe("Alex");
+  expect(document.querySelector(".account-switcher")).toBeNull();
+  expect(document.querySelector('[aria-label="Your Opensteers"]')).toBeNull();
+});
+it("signs out from the Account page exactly as the footer did", async () => {
+  const fixture = desktop();
+  const signOut = vi.fn(async () => undefined);
+  const preview = vi.fn(async () => [{ name: "Lab Mac" }]);
+  Object.assign(places!.bridge, { signOut, accountSignOutPreview: preview });
+  await mount("/account");
+  const open = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent === "Sign out…",
+  )!;
+  await click(open);
+  await vi.waitFor(() =>
+    expect(element(".dialog__title").textContent).toBe("Sign out of alex@example.test?"),
+  );
+  await vi.waitFor(() => expect(document.body.textContent).toContain("removed from Lab Mac"));
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>(".dialog button")].find(
+    (button) => button.textContent === "Sign out",
+  )!;
+  await click(confirm);
+  await vi.waitFor(() => expect(signOut).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+  expect(fixture.select).not.toHaveBeenCalled();
+});
+it("with nobody signed in, it shows Opensteer and its last row signs in", async () => {
+  const fixture = desktop(false, true, "signed-out");
+  await mount("/");
+  expect(element(".sidebar__me-name").textContent).toBe("Opensteer");
+  expect(document.querySelector(".sidebar__me .sidebar__me-brand")).not.toBeNull();
+  expect(document.querySelector(".sidebar__me .account-avatar")).toBeNull();
+  expect(document.querySelector(".sidebar__me-alert")).toBeNull();
+  await openMenu();
+  expect(menuLabels()).toEqual(["Automations", "Apps", "Devices", "Settings", "Sign in…"]);
+  await click(menuItem("Sign in…"));
+  expect(fixture.signIn).toHaveBeenCalledOnce();
   expect(document.querySelector(".popover")).toBeNull();
 });
-it("ended sign-in keeps its footer alert and offers sign-in in the computer menu", async () => {
+it("an ended sign-in keeps its alert on the button and the menu offers to sign in again", async () => {
   const fixture = desktop(true);
   await mount("/");
-  expect(document.querySelector(".sidebar__place-alert")).not.toBeNull();
-  expect(element(".sidebar__place").getAttribute("aria-label")).toContain(
-    "Sign in again. Places and menu",
-  );
+  expect(document.querySelector(".sidebar__me-alert")).not.toBeNull();
+  expect(footerButton().getAttribute("aria-label")).toBe("Opensteer. Sign in again. Menu");
   await openMenu();
-  expect(element(".popover .place-card__title").textContent).toBe("Sign in again");
-  expect(document.querySelector("[role=dialog]")).toBeNull();
-  const signIn = [...document.querySelectorAll<HTMLButtonElement>(".popover button")].find(
-    (button) => button.textContent === "Sign in again",
-  );
-  await click(signIn!);
+  expect(menuLabels().at(-1)).toBe("Sign in again…");
+  await click(menuItem("Sign in again…"));
   expect(fixture.signIn).toHaveBeenCalledOnce();
   expect(fixture.select).not.toHaveBeenCalled();
 });
-it("on this computer keeps only recurring app destinations in the menu, never Setup", async () => {
-  desktop(false, true);
-  await mount("/", { shell: { desktopDeployment: places!.snapshot.deployments[0]! } });
-  await openMenu();
-  expect(menuLabels()).toEqual(["Automations", "Apps", "Settings"]);
+it("the Account page offers the same sign-in when nobody is signed in", async () => {
+  const fixture = desktop(true);
+  await mount("/account");
+  expect(element(".account-person__name").textContent).toBe("Not signed in");
+  expect(element(".place-card__title").textContent).toBe("Sign in again");
+  const signIn = [...document.querySelectorAll<HTMLButtonElement>(".place-card button")].find(
+    (button) => button.textContent === "Sign in again",
+  )!;
+  await click(signIn);
+  expect(fixture.signIn).toHaveBeenCalledOnce();
 });

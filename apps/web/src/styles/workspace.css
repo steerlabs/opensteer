@@ -1502,24 +1502,24 @@
   padding: var(--space-6) 0 var(--space-6);
 }
 
-.sidebar__place {
+.sidebar__me {
   width: 100%;
   text-align: left;
 }
 
-/* The place button and, while a release is pending, the update mark laid
+/* The person's button and, while a release is pending, the update mark laid
    over it just inside the chevron: one row, so hovering either lights both. */
-.sidebar__place-row {
+.sidebar__me-row {
   --update-size: 24px;
   position: relative;
 }
 
-.sidebar__place-row:hover > .sidebar__place {
+.sidebar__me-row:hover > .sidebar__me {
   background-color: var(--fill-quiet);
 }
 
-/* Room for the mark, so a long place name ends before it. */
-.sidebar__place-row:has(.sidebar__update) .sidebar__place-settings {
+/* Room for the mark, so a long name ends before it. */
+.sidebar__me-row:has(.sidebar__update) .sidebar__me-chevron {
   margin-left: calc(var(--update-size) + var(--space-2));
 }
 
@@ -1634,7 +1634,7 @@
 }
 
 @media (any-pointer: coarse) {
-  .sidebar__place-row {
+  .sidebar__me-row {
     --update-size: var(--touch-target);
   }
 

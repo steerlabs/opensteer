@@ -64,6 +64,9 @@ import { hostsDeployment } from "@opensteer/client/computers";
 import { UnreachableHomeLine } from "./components/asleep-moment.js";
 import { DevicePage } from "./components/devices/device-page.js";
 import { OtherDevicePage } from "./components/devices/other-device-page.js";
+import { DevicesListPage } from "./components/devices/devices-list-page.js";
+import { AccountPage } from "./components/account/account-page.js";
+import { PageArea } from "./components/page-area.js";
 
 const McpAuthorization = lazy(() =>
   import("./components/mcp-authorization.js").then((module) => ({
@@ -536,7 +539,7 @@ export function App({
             />
             <Route
               path="computers/*"
-              element={<SettingsRedirect from="/computers" to="/settings/devices" />}
+              element={<SettingsRedirect from="/computers" to="/devices" />}
             />
             <Route
               path="triggers"
@@ -544,6 +547,12 @@ export function App({
             />
             <Route path="automations" element={<AutomationsPage />} />
             <Route path="apps" element={<AppsPage />} />
+            <Route element={<PageArea />}>
+              <Route path="devices" element={<DevicesListPage />} />
+              <Route path="devices/:deviceId" element={<DevicePage />} />
+              <Route path="devices/other/:pluginId" element={<OtherDevicePage />} />
+              <Route path="account" element={<AccountPage />} />
+            </Route>
             <Route path="automations/:triggerId" element={<AutomationDetailPage />} />
             <Route path="automations/:triggerId/edit" element={<AutomationEditorPage />} />
             <Route path="settings" element={<SettingsShell />}>
@@ -566,9 +575,6 @@ export function App({
                   element={<SettingsSectionRoute section={section} />}
                 />
               ))}
-              <Route path="devices" element={<SettingsSectionRoute section="devices" />} />
-              <Route path="devices/:deviceId" element={<DevicePage />} />
-              <Route path="devices/other/:pluginId" element={<OtherDevicePage />} />
               <Route path="sign-ins/chrome/*" element={<SettingsSectionRoute section="chrome" />} />
               <Route
                 path="sign-ins/browsers/*"

@@ -967,7 +967,7 @@ svg.icon {
   summary,
   .brand-link,
   .sidebar__nav-item,
-  .sidebar__place,
+  .sidebar__me,
   .page__back {
     min-height: var(--touch-target);
   }

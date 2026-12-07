@@ -13,9 +13,9 @@ function targetRoute(row: SetupViewRow): string {
     case "ai":
       return "/settings/ai";
     case "devices":
-      return "/settings/devices";
+      return "/devices";
     case "add-mac":
-      return "/settings/devices";
+      return "/devices";
     case "phone":
       return "/settings/account";
     case "chrome":
@@ -31,7 +31,7 @@ function targetRoute(row: SetupViewRow): string {
     case "passwords":
       return "/settings/sign-ins/passwords";
     case "device":
-      return row.deviceId ? deviceRoute(row.deviceId) : "/settings/devices";
+      return row.deviceId ? deviceRoute(row.deviceId) : "/devices";
   }
 }
 

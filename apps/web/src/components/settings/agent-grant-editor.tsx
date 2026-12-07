@@ -37,7 +37,7 @@ import { IntegrationIcon } from "../integration-icon.js";
 import { ProfileAvatar } from "../workspace/identity.js";
 import { SentenceText } from "../../ui/address-text.js";
 
-const devicesPath = "/settings/devices";
+const devicesPath = "/devices";
 /** A device lists its apps whole up to this many; past it, a search and Show all. */
 const appsShownAtOnce = 8;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;

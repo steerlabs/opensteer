@@ -94,7 +94,7 @@ export function useOpenPersonalDestination(
         case "automation":
           return openPage(automationPath(destination.triggerId));
         case "computer":
-          return void navigate(`/settings/devices/${encodeURIComponent(destination.runnerId)}`);
+          return void navigate(`/devices/${encodeURIComponent(destination.runnerId)}`);
         case "attachment":
           return openFile({
             source: { kind: "attachment", attachmentId: destination.attachmentId },
