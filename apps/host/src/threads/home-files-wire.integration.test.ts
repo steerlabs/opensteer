@@ -23,7 +23,6 @@ import {
   type RunId,
 } from "@opensteer/core";
 import {
-  AppStore,
   findPersonalSettings,
   personalSettings,
   readThreadOutputImage,
@@ -62,8 +61,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
-import type { RunToolScope } from "../agents/run-tool-tokens.js";
-import { AppService } from "../apps/app-service.js";
+import { PagesPart } from "../plugins/parts/pages-part.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
 import { withFolderPluginPackage } from "../plugins/folder-plugin-package.js";
 import { exportPluginSource, pluginSourceFiles } from "../plugins/plugin-source.js";
@@ -402,7 +400,7 @@ it("serves Agent home files, published output images, folder plugins, static app
 
     // Build an AgentHomeFiles proxy whose Host-side path points to a NON-EXISTENT directory to
     // prove no direct Host disk read can succeed — only Runner-proxied reads work!
-    const hostFiles = (await personalHost.localServers.options.files()) as AgentHomeFiles;
+    const hostFiles = personalHost.files;
     const unreachablePathFiles = new AgentHomeFiles({
       agentHome: async () => ({
         computerId: runnerId,
@@ -535,76 +533,26 @@ it("serves Agent home files, published output images, folder plugins, static app
       join(expectedCanonicalAgentHome, "apps/hello.html"),
       "<!doctype html><html><body><h1>Wire App</h1></body></html>",
     );
-    const grantRow = await waitUntil(
+    await waitUntil(
       async () =>
         personalHost.store.database
           .selectFrom("grants")
           .innerJoin("runs", "runs.id", "grants.runId")
-          .select(["grants.id", "grants.bindingGeneration", "grants.runnerBootId", "grants.runId"])
+          .select("grants.id")
           .where("runs.threadId", "=", thread.id)
           .where("runs.status", "=", "running")
           .where("grants.status", "=", "active")
           .executeTakeFirst(),
       "active Run grant",
     );
-    const appScope: RunToolScope = {
-      aud: "opensteer-run-tools",
-      bindingGeneration: grantRow.bindingGeneration,
-      environmentId,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-      grantId: grantRow.id,
-      iat: Math.floor(Date.now() / 1000),
-      iss: "opensteer-host",
-      jti: randomUUID(),
-      requestedBy: settings.ownerId,
-      runId: grantRow.runId,
-      runnerBootId: grantRow.runnerBootId,
-      runnerId,
-      threadId: thread.id,
-    };
-    const appService = new AppService({
-      agentHome: async () => ({
-        computerId: runnerId,
-        path: join(root, "nonexistent-host-view-of-agent-home"),
-      }),
-      apps: new AppStore(personalHost.store.database),
-      changed: () => undefined,
-      dataDirectory: hostDataDir,
-      files: unreachablePathFiles,
-      tabs: { removeTabs: async () => [] },
-      tokens: { reauthorize: async (claims) => claims },
-      tunnels: {
-        accept: () => undefined,
-        close: () => undefined,
-        connect: async () => {
-          throw new Error("unused");
-        },
-        connection: () => undefined,
-        start: async () => {
-          throw new Error("unused");
-        },
-        stop: async () => undefined,
-        sync: async () => {
-          throw new Error("unused");
-        },
-      },
-    });
-    const publishedApp = await appService.publish(appScope, "publish-hello-html", {
-      name: "Wire Hello",
-      path: "apps/hello.html",
-    });
+    // A plugin's static page is read out of Agent home over the same wire, into the Home's own
+    // copy: it is still served once its source is gone.
+    const pages = new PagesPart({ dataDirectory: hostDataDir, files: unreachablePathFiles });
+    const storedPages = await pages.prepare({ path: "apps/hello.html" });
     await rm(join(expectedCanonicalAgentHome, "apps/hello.html"));
-    const rendered = await appService.ownerPageResponse(
-      {
-        appId: publishedApp.appId,
-        theme: "light",
-        method: "GET",
-        path: "/",
-        prefix: "",
-        headers: { accept: "text/html" },
-        signal: AbortSignal.timeout(2_000),
-      },
-      settings.ownerId,
+    const rendered = await pages.response(
+      { theme: "light", method: "GET", path: "/", headers: { accept: "text/html" } },
+      storedPages,
     );
     expect(await text(rendered.body)).toContain("Wire App");
 

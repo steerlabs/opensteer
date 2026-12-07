@@ -24,6 +24,7 @@ import {
   waitForCondition,
 } from "../runtime/private-machine-host.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
+import { publishSandbox } from "./plugin-publish.test-support.js";
 import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
@@ -146,13 +147,11 @@ export default defineApp({}, { tools: router({ tick, count, fire }), schedules: 
 } });`,
       },
     ];
-    const installed = (await host.runtime.plugins.install(
-      { kind: "files", name: "Ticker", files: [...tickerFiles] },
-      { caller: "personal", mode: "automatic" } as never,
-    )) as { status: string; plugin?: { id: string } };
-    if (installed.status !== "installed")
-      throw new Error(`The plugin did not build: ${JSON.stringify(installed)}`);
-    pluginId = installed.plugin!.id;
+    ({ pluginId } = await publishSandbox(host, {
+      name: "Ticker",
+      folder: "ticker",
+      files: tickerFiles,
+    }));
   }, 300_000);
   afterAll(async () => {
     for (const step of close) await step().catch(() => undefined);
@@ -1202,26 +1201,23 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
           owner,
         );
       else {
-        const installed = await host.runtime.plugins.install(
-          {
-            kind: "files",
-            plugin: pluginId,
-            name: "Ticker",
-            files: tickerFiles.map((file) =>
-              file.path === "index.ts"
-                ? {
-                    ...file,
-                    content: file.content.replace(
-                      'return "ticked " + source;',
-                      'return "updated " + source;',
-                    ),
-                  }
-                : file,
-            ),
-          },
-          { caller: "personal", mode: "automatic" },
-        );
-        expect(installed).toMatchObject({ status: "installed", plugin: { id: pluginId } });
+        const updated = await publishSandbox(host, {
+          name: "Ticker",
+          folder: "ticker",
+          pluginId,
+          files: tickerFiles.map((file) =>
+            file.path === "index.ts"
+              ? {
+                  ...file,
+                  content: file.content.replace(
+                    'return "ticked " + source;',
+                    'return "updated " + source;',
+                  ),
+                }
+              : file,
+          ),
+        });
+        expect(updated.pluginId).toBe(pluginId);
       }
       await vi.waitFor(
         async () =>

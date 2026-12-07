@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -114,12 +114,23 @@ it("cold starts and shuts down a fresh personal Host with independent version ad
       OPENSTEER_AGENT_HOME: join(directory, "agent-home"),
       OPENSTEER_LOCAL_PASSWORD_ENABLED: "false",
     });
+    // A page file no version names, old enough to be past the sweep's grace.
+    const stalePage = join(directory, "apps", "a".repeat(64));
+    await mkdir(join(directory, "apps"), { recursive: true });
+    await writeFile(stalePage, "<!doctype html>");
+    await utimes(stalePage, new Date(0), new Date(0));
     const owned = await ownTestDatabaseProducer(database.url, async () => {
       const host = await createHostRuntime(config);
       return { host, close: () => host.close() };
     });
     runtime = owned.host;
     expect(runtime.kind).toBe(kind);
+    // The Home has no owner and no hosting computer yet: it boots all the same, and the plugin
+    // sweep that runs at boot has already looked over its page files.
+    expect(
+      await runtime.store.database.selectFrom("personalSettings").select("ownerId").execute(),
+    ).toEqual([]);
+    await expect(access(stalePage)).rejects.toMatchObject({ code: "ENOENT" });
     const descriptor = await runtime.app.inject({ method: "GET", url: "/.well-known/opensteer" });
     expect(descriptor.statusCode).toBe(200);
     expect(descriptor.json()).toMatchObject({

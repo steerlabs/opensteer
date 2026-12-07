@@ -14,8 +14,7 @@ import { computerAppIntegrations } from "@opensteer/integration-catalog/devices"
 
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import { sql } from "kysely";
-import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -125,9 +124,6 @@ integration.sequential("Host computer-use approval transactions", () => {
     };
     const service = createDeviceServices({
       listConnections: (owner) => connections.listConnections(owner),
-      secretVault: new AesGcmSecretVault(
-        new StaticEncryptionKeyProvider(new Map([[1, randomBytes(32)]]), 1),
-      ),
       computerApps: {
         deviceStatus: () => null,
         agentSessionGuardsSupported: () => true,
@@ -156,7 +152,6 @@ integration.sequential("Host computer-use approval transactions", () => {
         send: vi.fn(),
       },
       computerUse,
-      dataDirectory,
       definitions: [definition],
       isRunnerConnected: () => true,
       onConnectionsChanged: vi.fn(),

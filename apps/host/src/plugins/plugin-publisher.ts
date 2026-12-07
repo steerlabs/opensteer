@@ -421,12 +421,15 @@ export class PluginPublisher {
    * whose row was still waiting. Each is skipped while an attempt of its server is open. Then
    * deletes page files no version references.
    */
-  async collectGarbage(owner: UserId, graceMs?: number): Promise<void> {
-    for (const pluginId of await this.#plugins.drafts(owner))
-      await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
-    for (const pluginId of await this.#plugins.deleting(owner)) {
-      await this.#options.hosting.removed(pluginId);
-      await this.#plugins.remove(owner, pluginId).catch(() => false);
+  async collectGarbage(owner: UserId | null, graceMs?: number): Promise<void> {
+    // A Home nobody owns yet has no plugins, only page files to look over.
+    if (owner) {
+      for (const pluginId of await this.#plugins.drafts(owner))
+        await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
+      for (const pluginId of await this.#plugins.deleting(owner)) {
+        await this.#options.hosting.removed(pluginId);
+        await this.#plugins.remove(owner, pluginId).catch(() => false);
+      }
     }
     const referenced = () => this.#plugins.referencedDigests();
     await this.#options.pages.collectGarbage(
