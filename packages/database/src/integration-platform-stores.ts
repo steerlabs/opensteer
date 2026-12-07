@@ -30,7 +30,6 @@ import {
 } from "./local-mcp-server-store.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
-  pluginsOff,
   connectionStandsAsAdmitted,
   grantedDeviceApprovals,
   type GrantedDeviceApproval,
@@ -41,7 +40,6 @@ import {
 import {
   integrationConnectionGrantAccess,
   integrationConnectionGrantTargets,
-  runnerTransportGrantAccess,
 } from "./agent-grant-targets.js";
 import { requestSettlementActor } from "./request-settlement.js";
 
@@ -1594,15 +1592,9 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       rows.push(...page);
       if (page.length < discoveryInventoryPage) break;
     }
-    const runner = await runnerInstallationQuery(this.database).execute();
-    const installed = new Map(rows.map((row) => [row.id, installationFromRow(row)]));
-    for (const { installation } of runner) {
-      const parsed = IntegrationInstallationSchema.parse(installation);
-      if (!installed.has(parsed.id)) installed.set(parsed.id, parsed);
-    }
-    return [...installed.values()].sort((left, right) =>
-      left.title < right.title ? -1 : left.title > right.title ? 1 : 0,
-    );
+    return rows
+      .map(installationFromRow)
+      .sort((left, right) => (left.title < right.title ? -1 : left.title > right.title ? 1 : 0));
   }
 
   /** The installations of one plugin, however many installations there are. */
@@ -1613,17 +1605,7 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       .where("pluginId", "=", pluginId)
       .orderBy("id", "asc")
       .execute();
-    const runner = await runnerInstallationQuery(this.database)
-      .where(sql<boolean>`plugin.source->'installation'->>'pluginId' = ${pluginId}`)
-      .execute();
-    return [
-      ...new Map(
-        [
-          ...rows.map(installationFromRow),
-          ...runner.map(({ installation }) => IntegrationInstallationSchema.parse(installation)),
-        ].map((installation) => [installation.id, installation]),
-      ).values(),
-    ];
+    return rows.map(installationFromRow);
   }
 
   async listComputerDeviceIdsForInstallation(
@@ -1670,14 +1652,7 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       .where("deviceDrivers.runnerId", "is not", null)
       .orderBy("deviceDrivers.runnerId", "asc")
       .execute();
-    const servers = await this.database
-      .selectFrom(placedRunnerPlugins(this.database).as("server"))
-      .select("server.runnerId")
-      .where("server.installationId", "=", installationId)
-      .execute();
-    return [
-      ...new Set([...rows, ...servers].flatMap(({ runnerId }) => (runnerId ? [runnerId] : []))),
-    ].sort();
+    return rows.flatMap(({ runnerId }) => (runnerId ? [runnerId] : []));
   }
 
   async listDiscoveryInventory(input: IntegrationDiscoveryRequester): Promise<
@@ -1740,33 +1715,11 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
         if (next.length < discoveryInventoryPage) return rows;
       }
     };
-    const [shared, local, authority, grants] = await Promise.all([
+    const [installations, authority, grants] = await Promise.all([
       allInstallations(),
-      provider && !("serverId" in provider)
-        ? []
-        : this.database
-            .selectFrom(placedRunnerPlugins(this.database).as("server"))
-            .select(sql<unknown>`server.source->'installation'`.as("installation"))
-            .where("server.ownerId", "=", input.ownerUserId)
-            .$if(provider !== undefined && "serverId" in provider, (query) =>
-              query.where(
-                "server.id",
-                "=",
-                (provider as { serverId: IntegrationServerId }).serverId,
-              ),
-            )
-            .execute(),
       this.authoritySnapshot(input.ownerUserId),
       this.activeGrants({ ownerUserId: input.ownerUserId }),
     ]);
-    const installations = new Map(shared.map((item) => [item.id, installationFromRow(item)]));
-    const runnerInstallations = new Set<IntegrationInstallationId>();
-    for (const { installation } of local) {
-      const parsed = IntegrationInstallationSchema.safeParse(installation).data;
-      if (!parsed) continue;
-      runnerInstallations.add(parsed.id);
-      if (!installations.has(parsed.id)) installations.set(parsed.id, parsed);
-    }
     const { connections } = authority;
     const requesterAccess = await resolveResourceAccess(this.database, requesterSubject(input));
     const lineageGrant = requesterAccess.execution.agentConnection?.grant;
@@ -1814,7 +1767,8 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
           )
         : null;
     const entries = await Promise.all(
-      [...installations.values()].map(async (installation) => {
+      installations.map(async (row) => {
+        const installation = installationFromRow(row);
         const [servers, allTools] = await Promise.all([
           this.listServers(installation.id),
           this.listTools(installation.id, input.ownerUserId),
@@ -1839,7 +1793,6 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
           requiredAccess: IntegrationAccess,
         ) => {
           if (!integrationAccessCovers(requesterAccess.runAccess, requiredAccess)) return false;
-          if (connectionId === null && runnerInstallations.has(installation.id)) return true;
           const connection =
             connectionId === null
               ? null
@@ -1930,16 +1883,12 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       }),
     );
     if (!lineageGrant || !grantedConnections) return entries;
-    // A selected grant sees only its granted local servers and device accounts.
+    // A selected grant sees only its granted device accounts.
     return entries.flatMap((entry) => {
       const accounts = entry.accounts.filter(
         ({ connectionId }) => (grantedConnections.get(connectionId) ?? null) !== null,
       );
-      const servers = entry.servers.filter((server) =>
-        server.transport.type === "runner"
-          ? runnerTransportGrantAccess(lineageGrant, server.id) !== null
-          : accounts.length > 0,
-      );
+      const servers = accounts.length ? entry.servers : [];
       if (!servers.length) return [];
       const serverIds = new Set(servers.map(({ id }) => id));
       const tools = entry.tools.filter(
@@ -1977,32 +1926,7 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       .orderBy("name", "asc")
       .limit(100)
       .execute();
-    const runner = await this.database
-      .selectFrom(placedRunnerPlugins(this.database).as("server"))
-      .selectAll()
-      .where("server.installationId", "=", installationId)
-      .where("server.status", "!=", "disabled")
-      .orderBy("server.name")
-      .limit(100)
-      .execute();
-    return [
-      ...rows.map(serverFromRow),
-      ...runner.map((row) =>
-        IntegrationServerSchema.parse({
-          id: row.id,
-          installationId: row.installationId,
-          name: row.name,
-          status: row.status,
-          statusDetail: row.statusDetail,
-          connectionRequirement: row.connectionRequirement,
-          toolGeneration: row.toolGeneration,
-          updatedAt: row.updatedAt.toISOString(),
-          transport: { type: "runner", runnerId: row.runnerId, launch: row.launch },
-        }),
-      ),
-    ]
-      .sort((left, right) => left.name.localeCompare(right.name))
-      .slice(0, 100);
+    return rows.map(serverFromRow).sort((left, right) => left.name.localeCompare(right.name));
   }
 
   async listTools(
@@ -2033,40 +1957,7 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
       .orderBy("integrationTools.name", "asc")
       .limit(5_000)
       .execute();
-    const runner = await this.database
-      .selectFrom(placedRunnerPlugins(this.database).as("server"))
-      .innerJoin("pluginServerTools as tool", (join) =>
-        join
-          .onRef("tool.pluginId", "=", "server.pluginId")
-          .onRef("tool.version", "=", "server.version")
-          .onRef("tool.generation", "=", "server.toolGeneration"),
-      )
-      .select([
-        "tool.annotations",
-        "tool.description",
-        "tool.id",
-        "tool.name",
-        "tool.schemaDigest",
-        "tool.status",
-        "tool.title",
-        "server.id as serverId",
-      ])
-      .where("server.installationId", "=", installationId)
-      .where("server.status", "!=", "disabled")
-      .where("tool.status", "=", "active")
-      .orderBy("server.name")
-      .orderBy("tool.name")
-      .limit(5_000)
-      .execute();
-    return [
-      ...rows.map(toolFromRow),
-      ...runner.map((tool) =>
-        IntegrationToolSchema.parse({
-          ...tool,
-          connectionId: null,
-        }),
-      ),
-    ].slice(0, 5_000);
+    return rows.map(toolFromRow);
   }
 }
 
@@ -2277,8 +2168,8 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
             ...(await this.grantedApprovalTools(input, connection)),
           ]
         : personal;
-      const targetIds = tools.flatMap(({ grant, server }) =>
-        grant.connectionId && server.transport.type !== "runner" ? [grant.connectionId] : [],
+      const targetIds = tools.flatMap(({ grant }) =>
+        grant.connectionId ? [grant.connectionId] : [],
       );
       const targets =
         connection && targetIds.length
@@ -2298,12 +2189,7 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
         if (grant?.scope !== "selected") return [tool];
         // Each tool's own effect is intersected with what the grant allows of its target.
         const target = tool.grant.connectionId ? targets?.get(tool.grant.connectionId) : undefined;
-        const allowed =
-          tool.server.transport.type === "runner"
-            ? runnerTransportGrantAccess(grant, tool.server.id)
-            : target
-              ? agentGrantAccess(grant, target)
-              : null;
+        const allowed = target ? agentGrantAccess(grant, target) : null;
         const access = intersectResourceAccess(tool.grant.access, allowed);
         if (access === null || (write && access !== "read-write")) return [];
         // The tool carries the access this reading gives it, never one read before it.
@@ -2317,11 +2203,7 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
       const generation = await this.authorityGeneration(input.ownerUserId);
       const cached = this.#callableToolsCache.get({ ...scope, generation });
       if (cached) return permitted(cached);
-      const [shared, runner] = await Promise.all([
-        this.resolveCallableTools(input),
-        this.resolveRunnerTools(input.ownerUserId),
-      ]);
-      const resolved = [...shared, ...runner];
+      const resolved = await this.resolveCallableTools(input);
       const verifiedGeneration = await this.authorityGeneration(input.ownerUserId);
       if (verifiedGeneration !== generation) continue;
       this.#callableToolsCache.set({ ...scope, generation }, resolved);
@@ -2410,79 +2292,6 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
       input.lent?.approvals,
     );
     return grants.length ? this.resolveCallableTools(input, grants) : [];
-  }
-
-  private async resolveRunnerTools(ownerId: UserId): Promise<readonly CallableIntegrationTool[]> {
-    const rows = await this.database
-      .selectFrom(placedRunnerPlugins(this.database).as("server"))
-      .innerJoin("pluginServerTools as tool", (join) =>
-        join
-          .onRef("tool.pluginId", "=", "server.pluginId")
-          .onRef("tool.version", "=", "server.version")
-          .onRef("tool.generation", "=", "server.toolGeneration"),
-      )
-      .selectAll("server")
-      .select([
-        "tool.id as toolId",
-        "tool.name as toolName",
-        "tool.title",
-        "tool.description",
-        "tool.annotations",
-        "tool.schemaDigest",
-      ])
-      .where("server.ownerId", "=", ownerId)
-      .where("server.status", "=", "active")
-      .where("server.desiredState", "=", "running")
-      .where("tool.status", "=", "active")
-      .where("server.pluginId", "not in", pluginsOff(this.database, ownerId))
-      .orderBy("server.name")
-      .orderBy("tool.name")
-      .execute();
-    return rows.flatMap((row) => {
-      const installation = IntegrationInstallationSchema.safeParse(row.source.installation).data;
-      if (!installation || installation.status !== "active") return [];
-      // A plugin left on is All: the grant and the mode decide each call, at the door.
-      const access = "read-write" as const;
-      return [
-        {
-          installation,
-          grant: {
-            access,
-            alias: installation.title.slice(0, 80),
-            connectionId: null,
-            createdAt: installation.createdAt,
-            id: sharedApprovalGrantId(ownerId, row.id),
-            installationId: installation.id,
-            isDefault: true,
-            ownerUserId: ownerId,
-            revokedAt: null,
-            status: "active" as const,
-          },
-          server: IntegrationServerSchema.parse({
-            id: row.id,
-            installationId: row.installationId,
-            name: row.name,
-            status: row.status,
-            statusDetail: row.statusDetail,
-            connectionRequirement: row.connectionRequirement,
-            toolGeneration: row.toolGeneration,
-            updatedAt: row.updatedAt.toISOString(),
-            transport: { type: "runner", runnerId: row.runnerId, launch: row.launch },
-          }),
-          tool: IntegrationToolSchema.parse({
-            id: row.toolId,
-            serverId: row.id,
-            connectionId: null,
-            name: row.toolName,
-            title: row.title,
-            description: row.description,
-            annotations: row.annotations,
-            schemaDigest: row.schemaDigest,
-            status: "active",
-          }),
-        },
-      ];
-    });
   }
 
   private async resolveCallableTools(
